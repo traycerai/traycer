@@ -20,7 +20,11 @@ import {
 
 /** The environment's skills as the app reads them, once parsed. */
 function answered(skills: readonly ListedSkill[]): readonly AnsweredSkill[] {
-  return skillListSchema.parse({ reviewer: true, skills }).skills;
+  return skillListSchema.parse({
+    reviewer: true,
+    newSkillsMode: "self_evolving",
+    skills,
+  }).skills;
 }
 
 /** Needs approval's rows for the team's environment, of these already-read skills. */

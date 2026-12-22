@@ -665,10 +665,10 @@ describe("Restore this version", () => {
   });
 });
 
-describe("Restore this version for a member on a frozen skill", () => {
+describe("Restore this version for a member on a supervised skill", () => {
   it("sends the restore, says Sent for approval and not Restored, and leaves the current version as it was", async () => {
     const shell = new SkillStoreShell();
-    shell.skills = [skillInUse("v2", { reviewer: false, frozen: true })];
+    shell.skills = [skillInUse("v2", { reviewer: false, mode: "supervised" })];
     shell.histories.set("notes", [
       historyVersion({ version: "v1", reason: "First draft" }),
       historyVersion({ version: "v2", reason: "Second draft" }),

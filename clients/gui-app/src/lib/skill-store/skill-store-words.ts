@@ -24,31 +24,21 @@ export function sayChangedWhileLooking(): void {
 }
 
 /** The frozen lock's tooltip, on a row. */
-const FROZEN_LOCK_TOOLTIP =
-  "Frozen. Nothing changes until an admin accepts it.";
+export const FROZEN_LOCK_TOOLTIP = "Frozen. Agents can't change it.";
 
-export function frozenLockTooltip(personal: boolean): string {
-  return personal
-    ? "Frozen. Nothing changes until you accept it."
-    : FROZEN_LOCK_TOOLTIP;
-}
-
-/** Short label for the `follows` mode option and toast. */
-export function followsModeLabel(source: SkillSource): string {
-  return `Follows ${source.label}`;
-}
-
-/** Short label for a skill's current mode. */
+/** What the page calls each mode: the one place that names them. */
 export function skillModeLabel(
   mode: SkillMode,
   source: SkillSource | null,
 ): string {
   switch (mode) {
-    case "follows":
-      // A skill with no repository to follow keeps what it has, as Frozen does.
-      return source === null ? "Frozen" : followsModeLabel(source);
+    case "auto_update":
+      // A skill with no repository to follow keeps what it has, as Supervised does.
+      return source === null ? "Supervised" : `Follows ${source.label}`;
     case "self_evolving":
       return "Self-evolving";
+    case "supervised":
+      return "Supervised";
     case "frozen":
       return "Frozen";
   }

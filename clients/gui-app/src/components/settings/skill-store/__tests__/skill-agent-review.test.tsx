@@ -199,7 +199,7 @@ function waitingSkillsSet(): ListedSkill[] {
     listedSkill({
       skillId: "deploy",
       shared: null,
-      frozen: true,
+      mode: "supervised",
       inUse: null,
       waiting: [
         waitingChange({
@@ -215,7 +215,7 @@ function waitingSkillsSet(): ListedSkill[] {
     listedSkill({
       skillId: "triage",
       shared: "triage-v1",
-      frozen: true,
+      mode: "supervised",
       inUse: {
         version: "triage-v1",
         name: "triage",
@@ -238,7 +238,7 @@ function waitingSkillsSet(): ListedSkill[] {
       customized: true,
       source: importedFrom("review-settled"),
       shared: "review-ours",
-      frozen: true,
+      mode: "supervised",
       inUse: {
         version: "review-ours",
         name: "review-rules",
@@ -267,7 +267,7 @@ function waitingSkillsSet(): ListedSkill[] {
       customized: true,
       source: importedFrom("changed-settled"),
       shared: "changed-ours",
-      frozen: true,
+      mode: "supervised",
       inUse: {
         version: "changed-ours",
         name: "imported-notes",
@@ -820,7 +820,7 @@ describe("Review with an agent and Merge with an agent", () => {
       skillId: "team-shared",
       owner: { kind: "team", name: "Acme" },
       reviewer: true,
-      frozen: true,
+      mode: "supervised",
       shared: "team-shared-v1",
       inUse: {
         version: "team-shared-v1",

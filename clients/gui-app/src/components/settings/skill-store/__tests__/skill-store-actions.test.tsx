@@ -142,9 +142,9 @@ async function confirmRemoval(
 
 describe("changing the skill setting", () => {
   it("sends set_mode Frozen with its reason, says Set to Frozen., and the lock appears on the row once the server has taken it", async () => {
-    const shell = shellWith(notes({ frozen: false }));
+    const shell = shellWith(notes({}));
     shell.onWrite = () => {
-      shell.skills = [notes({ frozen: true, mode: "frozen" })];
+      shell.skills = [notes({ mode: "frozen" })];
       return answered({
         outcome: "mode_set",
         skillId: "notes",
@@ -177,9 +177,9 @@ describe("changing the skill setting", () => {
   });
 
   it("sends set_mode Self-evolving with its reason, and says Set to Self-evolving.", async () => {
-    const shell = shellWith(notes({ frozen: true }));
+    const shell = shellWith(notes({ mode: "supervised" }));
     shell.onWrite = () => {
-      shell.skills = [notes({ frozen: false, mode: "self_evolving" })];
+      shell.skills = [notes({ mode: "self_evolving" })];
       return answered({
         outcome: "mode_set",
         skillId: "notes",
@@ -211,21 +211,21 @@ describe("changing the skill setting", () => {
   it.each([
     {
       held: 1,
-      notice: "Set to Frozen. A change that was in use now waits.",
+      notice: "Set to Supervised. A change that was in use now waits.",
     },
     {
       held: 2,
-      notice: "Set to Frozen. 2 changes that were in use now wait.",
+      notice: "Set to Supervised. 2 changes that were in use now wait.",
     },
   ])(
-    "says what setting Frozen took out of use when $held change(s) were in use",
+    "says what setting Supervised took out of use when $held change(s) were in use",
     async ({ held, notice }) => {
-      const shell = shellWith(notes({ frozen: false, waiting: [CHANGE] }));
+      const shell = shellWith(notes({ waiting: [CHANGE] }));
       shell.onWrite = () =>
         answered({
           outcome: "mode_set",
           skillId: "notes",
-          mode: "frozen",
+          mode: "supervised",
           held: Array.from({ length: held }, () => ({
             environmentName: "Acme",
           })),
@@ -235,7 +235,7 @@ describe("changing the skill setting", () => {
       const user = userEvent.setup();
       const dialog = await openSkill(user);
 
-      chooseSkillMode(dialog, "frozen");
+      chooseSkillMode(dialog, "supervised");
 
       await findNotice(notice);
     },
@@ -253,7 +253,7 @@ describe("changing the skill setting", () => {
   ])(
     "says what setting Self-evolving put into use when $released change(s) were waiting",
     async ({ released, notice }) => {
-      const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+      const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
       shell.onWrite = () =>
         answered({
           outcome: "mode_set",
@@ -275,7 +275,7 @@ describe("changing the skill setting", () => {
   );
 
   it("leaves the setting where it was and says it could not update when the server refuses", async () => {
-    const shell = shellWith(notes({ frozen: false }));
+    const shell = shellWith(notes({}));
     shell.onWrite = () => ({ status: 500, body: { code: "internal" } });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -516,7 +516,7 @@ describe("every failure is said with what failed and why", () => {
   it.each(WHY)(
     "Accept fails with $cause and leaves the review open",
     async ({ answer, line }) => {
-      const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+      const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
       failWith(shell, answer);
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
@@ -539,7 +539,7 @@ describe("every failure is said with what failed and why", () => {
   );
 
   it("Decline names its own failure", async () => {
-    const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+    const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
     failWith(shell, { status: 500, body: { code: "x" } });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -624,12 +624,12 @@ describe("every failure is said with what failed and why", () => {
 
 describe("a click that comes too late", () => {
   it("does nothing, says the skill changed, closes the review and shows the current state", async () => {
-    const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+    const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user);
     // Another admin settled it first.
-    shell.skills = [notes({ frozen: true })];
+    shell.skills = [notes({ mode: "supervised" })];
     shell.onWrite = () => ({
       status: 409,
       body: { outcome: "stale", skillId: "notes", version: "v1" },
@@ -652,7 +652,7 @@ describe("a click that comes too late", () => {
 
 describe("while a write is on its way", () => {
   it("keeps Accept and Decline off, with their labels unchanged, even when the review is closed and opened again", async () => {
-    const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+    const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user);
@@ -693,13 +693,13 @@ describe("while a write is on its way", () => {
   });
 
   it("closes only the dialog that started the write, and says nothing of a change under the person", async () => {
-    const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+    const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
     const other = listedSkill({ skillId: "other" });
     shell.skills = [...shell.skills, other];
     shell.addVersion("other-v1", { "SKILL.md": "other\n" }, {});
     shell.histories.set("other", [historyVersion({ version: "other-v1" })]);
     shell.onWrite = () => {
-      shell.skills = [notes({ frozen: true }), other];
+      shell.skills = [notes({ mode: "supervised" }), other];
       return answered({ outcome: "live", skillId: "notes", version: "v1" });
     };
     mountSkillsPage(shell, "team", "admin");
@@ -724,7 +724,7 @@ describe("while a write is on its way", () => {
   });
 
   it("keeps the lock off while a decision on the same skill is on its way", async () => {
-    const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+    const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user);
@@ -798,11 +798,11 @@ describe("the page keeps itself true", () => {
   );
 
   it("closes an open review whose change was settled elsewhere, and says so", async () => {
-    const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+    const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await openReview(user);
-    shell.skills = [notes({ frozen: true })];
+    shell.skills = [notes({ mode: "supervised" })];
 
     refocus();
 
@@ -889,7 +889,7 @@ describe("the page keeps itself true", () => {
   });
 
   it("leaves a failed action's dialog and search as they were when there is no network", async () => {
-    const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+    const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);

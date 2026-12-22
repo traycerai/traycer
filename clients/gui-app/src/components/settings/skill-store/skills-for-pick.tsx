@@ -260,12 +260,13 @@ export function SkillsForPick(props: {
           onClose={() => setOpen(null)}
         />
       ) : null}
-      {shown?.kind === "review" ? (
+      {shown?.kind === "review" && list.data ? (
         <>
           <SkillChangeReviewDialog
             environmentId={environmentId}
             skill={shown.skill}
             change={shown.change}
+            newSkillsMode={list.data.newSkillsMode}
             steps={steps}
             onStep={openManually}
             onDecided={() => onDecided(shown)}

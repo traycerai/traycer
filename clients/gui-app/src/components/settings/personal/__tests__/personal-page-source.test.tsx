@@ -460,7 +460,7 @@ function mountSection(options: {
       skillsRequests.push({ route, body, expectedUserId });
       const answer =
         route === "list"
-          ? { reviewer: false, newSkillsFrozen: false, skills: [] }
+          ? { reviewer: false, newSkillsMode: "self_evolving", skills: [] }
           : { skills: [] };
       return Promise.resolve({
         kind: "answered",

@@ -15,6 +15,8 @@ import {
   newSkillsSettingSchema,
   skillStaleSchema,
   skillWrittenSchema,
+  type NewSkillsMode,
+  type SkillMode,
   traycerSkillSettingSchema,
   type SkillRepositoryImportAnswer,
   type SkillRepositoryScanAnswer,
@@ -217,18 +219,18 @@ export async function writeSkillsSeen(
   answerAs(answer, skillSeenSchema);
 }
 
-/** Sets how new skills start in the caller's environment, and answers whether they now start Frozen. Only the environment's reviewer is let. */
+/** Sets the mode new skills start on in the caller's environment, and answers the one now held. Only the environment's reviewer is let. */
 export async function writeNewSkillsSetting(
   caller: SkillStoreCaller,
-  frozen: boolean,
-): Promise<boolean> {
+  mode: NewSkillsMode,
+): Promise<NewSkillsMode> {
   const answer = await callSkillStore(
     caller.auth,
     caller.userId,
     "new-skills",
-    requestInEnvironment(caller, { frozen }),
+    requestInEnvironment(caller, { mode }),
   );
-  return answerAs(answer, newSkillsSettingSchema).frozen;
+  return answerAs(answer, newSkillsSettingSchema).mode;
 }
 
 /** Removes one of Traycer's skills from the caller's environment, or brings it back, for anyone in it. */
@@ -301,7 +303,7 @@ export async function importSkillRepository(
     };
     readonly skillNames: readonly string[];
     readonly appliesTo: object;
-    readonly mode: "follows" | "self_evolving" | "frozen";
+    readonly mode: SkillMode;
   },
 ): Promise<SkillRepositoryImportAnswer> {
   const answer = await callSkillStore(

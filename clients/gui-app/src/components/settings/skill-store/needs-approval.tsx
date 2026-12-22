@@ -22,6 +22,8 @@ import {
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   isNewSkill,
+  modeOnceAccepted,
+  type NewSkillsMode,
   skillIsCustomized,
   skillName,
   type SkillInUse,
@@ -36,6 +38,7 @@ import {
   possessive,
   reviewAllWaitingPrompt,
   reviewSelectedWaitingPrompt,
+  skillModeLabel,
   sourceUpdateName,
   waitingRowKindLabel,
   waitingSkillSummary,
@@ -44,7 +47,7 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { AuthorChatMark } from "./author-chat-mark";
 import { InfoTip } from "./info-tip";
-import { CUSTOMIZED, FROZEN, customizedMark } from "./skill-dialog-words";
+import { CUSTOMIZED, customizedMark } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { unavailableAria } from "./unavailable-aria";
@@ -159,12 +162,18 @@ function headerCheckboxState(
   return "indeterminate";
 }
 
-function acceptTargetsFor(rows: readonly WaitingRow[]): SkillBulkSettleInput {
+function acceptTargetsFor(
+  rows: readonly WaitingRow[],
+  newSkillsMode: NewSkillsMode,
+): SkillBulkSettleInput {
   return {
     choice: "accept",
     targets: rows.map((row) => ({
       skill: row.skill,
       change: row.changes[0],
+      mode: isNewSkill(row.skill)
+        ? modeOnceAccepted(row.skill, newSkillsMode)
+        : null,
     })),
   };
 }
@@ -186,7 +195,7 @@ export function NeedsApproval(props: {
   readonly pickKey: string;
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
-  readonly newSkillsFrozen: boolean;
+  readonly newSkillsMode: NewSkillsMode;
   readonly newSkillsDisabled: boolean;
   readonly onChangeNewSkills: () => void;
   readonly onOpenReview: (row: WaitingRow) => void;
@@ -194,7 +203,8 @@ export function NeedsApproval(props: {
   if (props.rows.length === 0) return null;
   const selectableRows = props.rows.filter((row) => row.skill.reviewer);
   const explainsNewSkills =
-    props.newSkillsFrozen && props.rows.some((row) => isNewSkill(row.skill));
+    props.newSkillsMode === "supervised" &&
+    props.rows.some((row) => isNewSkill(row.skill));
   if (selectableRows.length === 0) {
     return (
       <MemberNeedsApproval
@@ -211,6 +221,7 @@ export function NeedsApproval(props: {
       environment={props.environment}
       rows={props.rows}
       selectableRows={selectableRows}
+      newSkillsMode={props.newSkillsMode}
       explainsNewSkills={explainsNewSkills}
       newSkillsDisabled={props.newSkillsDisabled}
       onChangeNewSkills={props.onChangeNewSkills}
@@ -227,8 +238,8 @@ function NeedsApprovalNewSkillsLine(props: {
 }): ReactNode {
   return (
     <p className="px-3 pb-1.5 text-ui-xs text-muted-foreground wrap-anywhere">
-      New skills in {props.environmentName} start {FROZEN}, so new ones wait
-      here.
+      New skills in {props.environmentName} start{" "}
+      {skillModeLabel("supervised", null)}, so new ones wait here.
       {props.reviewer ? (
         <>
           {" "}
@@ -304,6 +315,7 @@ function AdminNeedsApproval(props: {
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly selectableRows: readonly WaitingRow[];
+  readonly newSkillsMode: NewSkillsMode;
   readonly explainsNewSkills: boolean;
   readonly newSkillsDisabled: boolean;
   readonly onChangeNewSkills: () => void;
@@ -400,7 +412,7 @@ function AdminNeedsApproval(props: {
       return;
     }
     if (parts.competing.length === 0 && parts.customizedUpdates.length === 0) {
-      runBulk(acceptTargetsFor(selectedRows));
+      runBulk(acceptTargetsFor(selectedRows, props.newSkillsMode));
       return;
     }
     setConfirmState({ kind: "accept", snapshotRows: selectedRows });
@@ -486,7 +498,7 @@ function AdminNeedsApproval(props: {
             });
             runBulk(
               activeConfirm.kind === "accept"
-                ? acceptTargetsFor(targets)
+                ? acceptTargetsFor(targets, props.newSkillsMode)
                 : declineTargetsFor(targets),
             );
           }}
@@ -655,7 +667,7 @@ function NeedsApprovalRow(props: {
           <span className="min-w-0 truncate font-medium">{name}</span>
           {source !== null && source.customized ? (
             <TooltipWrapper
-              label={customizedMark(source).tooltip}
+              label={customizedMark(source, row.skill.mode).tooltip}
               side="top"
               sideOffset={undefined}
               align="center"

@@ -34,8 +34,9 @@ import {
   authorIsAgent,
   authorName,
   authorWhere,
-  frozenLockTooltip,
+  FROZEN_LOCK_TOOLTIP,
   reachesWholeEnvironment,
+  skillModeLabel,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
 import {
@@ -115,7 +116,7 @@ export function SkillListTab(props: {
           pickKey={skillsPickKey(props.pick)}
           environment={props.pick.environment}
           rows={listing.waiting}
-          newSkillsFrozen={list.data.newSkillsFrozen}
+          newSkillsMode={list.data.newSkillsMode}
           newSkillsDisabled={list.isError || changingNewSkills}
           onChangeNewSkills={props.onChangeNewSkills}
           onOpenReview={(row) =>
@@ -387,7 +388,10 @@ function SkillRowChips(props: { readonly row: ListRow }): ReactNode {
         <>
           <TextChip mark={sourceMark(row.source)} truncate />
           {row.source.customized ? (
-            <TextChip mark={customizedMark(row.source)} truncate={false} />
+            <TextChip
+              mark={customizedMark(row.source, row.mode)}
+              truncate={false}
+            />
           ) : null}
         </>
       )}
@@ -450,14 +454,14 @@ function SkillListEntry(props: {
         </span>
         {row.mode === "frozen" ? (
           <TooltipWrapper
-            label={frozenLockTooltip(row.owner.kind === "user")}
+            label={FROZEN_LOCK_TOOLTIP}
             side="top"
             sideOffset={undefined}
             align="center"
           >
             <Lock
               role="img"
-              aria-label="Frozen"
+              aria-label={skillModeLabel("frozen", null)}
               className="size-3 shrink-0 text-muted-foreground"
             />
           </TooltipWrapper>

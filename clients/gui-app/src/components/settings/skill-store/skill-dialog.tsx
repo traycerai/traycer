@@ -220,7 +220,7 @@ function copyMarks(
 ): SkillMarks {
   const label = source === null ? null : derivedFromLine(source);
   return {
-    chips: importedMarks(skill.source),
+    chips: importedMarks(skill.source, skill.mode),
     derivedFrom:
       source === null || label === null
         ? null
@@ -228,10 +228,13 @@ function copyMarks(
   };
 }
 
-function importedMarks(source: SkillWithCopy["source"]): readonly SkillMark[] {
+function importedMarks(
+  source: SkillWithCopy["source"],
+  mode: SkillMode,
+): readonly SkillMark[] {
   if (source === null) return [];
   return source.customized
-    ? [sourceMark(source), customizedMark(source)]
+    ? [sourceMark(source), customizedMark(source, mode)]
     : [sourceMark(source)];
 }
 
@@ -330,7 +333,7 @@ function SkillDialogView(props: SkillDialogViewProps): ReactNode {
     });
   const handleSelectMode = (next: SkillMode): void => {
     if (next === props.mode) return;
-    if (next === "follows" && canConfirmFollow) {
+    if (next === "auto_update" && canConfirmFollow) {
       setConfirmFollow(true);
       return;
     }
@@ -388,7 +391,7 @@ function SkillDialogView(props: SkillDialogViewProps): ReactNode {
           onConfirmRemoval={remove}
           onCancelFollow={() => setConfirmFollow(false)}
           onConfirmFollow={() => {
-            props.onSetMode("follows", () => setConfirmFollow(false));
+            props.onSetMode("auto_update", () => setConfirmFollow(false));
           }}
         />
       }

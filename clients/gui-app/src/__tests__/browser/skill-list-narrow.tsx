@@ -46,11 +46,12 @@ const WIDTH_PX = Number(
 /** The answer the list reads, as the server sends it. */
 const SKILLS: SkillList = skillListSchema.parse({
   reviewer: true,
+  newSkillsMode: "supervised",
   skills: [
     {
       skillId: "triage",
       owner: { kind: "team", name: "Acme", environmentId: null },
-      frozen: false,
+      mode: "self_evolving",
       reviewer: true,
       shared: "triage-v1",
       inUse: {
@@ -73,7 +74,7 @@ const SKILLS: SkillList = skillListSchema.parse({
     {
       skillId: "release-gate",
       owner: { kind: "team", name: "Acme", environmentId: null },
-      frozen: true,
+      mode: "supervised",
       reviewer: true,
       shared: null,
       inUse: null,
@@ -110,7 +111,7 @@ const SKILLS: SkillList = skillListSchema.parse({
     {
       skillId: "review-rules",
       owner: { kind: "team", name: "Acme", environmentId: null },
-      frozen: true,
+      mode: "supervised",
       reviewer: true,
       source: { kind: "repo", label: "acme/kit", customized: true },
       shared: "review-ours",
@@ -165,7 +166,7 @@ const SKILLS: SkillList = skillListSchema.parse({
     {
       skillId: "format-rules",
       owner: { kind: "team", name: "Acme", environmentId: null },
-      frozen: true,
+      mode: "supervised",
       reviewer: true,
       source: { kind: "repo", label: "acme/kit", customized: true },
       shared: "format-ours",

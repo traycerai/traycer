@@ -220,7 +220,10 @@ function listResult(answer: ListAnswer): SkillsRequestResult {
   return {
     kind: "answered",
     status: 200,
-    text: JSON.stringify({ newSkillsFrozen: false, skills: answer.skills }),
+    text: JSON.stringify({
+      newSkillsMode: "self_evolving",
+      skills: answer.skills,
+    }),
   };
 }
 
@@ -389,7 +392,7 @@ function AcceptChange(props: {
       type="button"
       onClick={() => {
         const change = props.skill.waiting[0];
-        settle.mutate({ choice: "accept", change, frozen: null });
+        settle.mutate({ choice: "accept", change, mode: null });
       }}
     >
       Accept

@@ -8,8 +8,24 @@ import { savedBotAppearanceSchema } from "./skills-pick";
  * milliseconds.
  */
 
-const skillModeSchema = z.enum(["follows", "self_evolving", "frozen"]);
+/**
+ * Who may change a skill, and what its source may do to it. `auto_update` is
+ * only on a skill with a source to take updates from.
+ */
+const skillModeSchema = z.enum([
+  "self_evolving",
+  "supervised",
+  "frozen",
+  "auto_update",
+]);
 export type SkillMode = z.infer<typeof skillModeSchema>;
+
+/** The modes an environment can start its new skills on. */
+const newSkillsModeSchema = skillModeSchema.extract([
+  "self_evolving",
+  "supervised",
+]);
+export type NewSkillsMode = z.infer<typeof newSkillsModeSchema>;
 
 export const skillSourceRefKindSchema = z.enum(["branch", "pinned"]);
 export type SkillSourceRefKind = z.infer<typeof skillSourceRefKindSchema>;
@@ -205,9 +221,7 @@ const inUseWireSchema = inUseSchema.extend({
 const listedSkillFields = {
   skillId: z.string(),
   owner: ownerSchema,
-  frozen: z.boolean(),
-  /** Three-value setting; older servers omit it and it is inferred from `frozen`. */
-  mode: skillModeSchema.optional(),
+  mode: skillModeSchema,
   /** Whether a sourced skill carries local edits distinct from its source marker. */
   customized: z.boolean().optional(),
   /** Optional external repo source metadata for imported skills. */
@@ -222,14 +236,6 @@ const listedSkillFields = {
    */
   usedInstead: z.string().nullable().default(null),
 };
-
-function resolveMode(skill: {
-  readonly mode: SkillMode | undefined;
-  readonly frozen: boolean;
-}): SkillMode {
-  if (skill.mode !== undefined) return skill.mode;
-  return skill.frozen ? "frozen" : "self_evolving";
-}
 
 /**
  * A skill has a copy in use here or nothing in use. With nothing in use it is
@@ -248,13 +254,11 @@ const listedSkillSchema = z.union([
       ({
         inUse: { usedInstead: legacyUsedInstead, ...inUse },
         usedInstead,
-        mode,
         customized,
         source,
         ...rest
       }) => ({
         ...rest,
-        mode: resolveMode({ mode, frozen: rest.frozen }),
         source: normalizeRepoSource(source, customized),
         inUse,
         usedInstead:
@@ -267,9 +271,8 @@ const listedSkillSchema = z.union([
       inUse: z.null(),
       waiting: z.tuple([waitingChangeSchema], waitingChangeSchema),
     })
-    .transform(({ mode, customized, source, ...rest }) => ({
+    .transform(({ customized, source, ...rest }) => ({
       ...rest,
-      mode: resolveMode({ mode, frozen: rest.frozen }),
       source: normalizeRepoSource(source, customized),
     })),
 ]);
@@ -280,6 +283,17 @@ export function skillSourceOf(skill: ListedSkill): SkillSource | null {
   return skill.source !== null && skill.source.refKind === "branch"
     ? { kind: "repo", label: skill.source.label }
     : null;
+}
+
+/**
+ * The mode the review of a new skill starts on: how new skills start here, or
+ * Frozen for one that was added so, as one taken at a commit or tag is.
+ */
+export function modeOnceAccepted(
+  skill: ListedSkill,
+  newSkillsMode: NewSkillsMode,
+): SkillMode {
+  return skill.mode === "frozen" ? "frozen" : newSkillsMode;
 }
 
 /** Whether a sourced skill carries local edits distinct from its update source. */
@@ -323,12 +337,8 @@ export const skillListSchema = z.object({
    * may change how new skills start.
    */
   reviewer: z.boolean().default(false),
-  /**
-   * A new skill here starts Frozen and waits for an admin; false is
-   * Self-evolving. A server from before the setting leaves it out, and new
-   * skills there start as Self-evolving ones do.
-   */
-  newSkillsFrozen: z.boolean().default(false),
+  /** The mode a skill created here starts on. */
+  newSkillsMode: newSkillsModeSchema,
   /** A server from before they were served leaves them out. */
   traycerSkills: z.array(traycerSkillSchema).default([]),
   skills: z.array(listedSkillSchema),
@@ -336,7 +346,7 @@ export const skillListSchema = z.object({
 export type SkillList = z.infer<typeof skillListSchema>;
 
 /** `new-skills`: how new skills start here once the change is made. */
-export const newSkillsSettingSchema = z.object({ frozen: z.boolean() });
+export const newSkillsSettingSchema = z.object({ mode: newSkillsModeSchema });
 
 /** `traycer-skill`: whether the environment has the skill once the change is made. */
 export const traycerSkillSettingSchema = z.object({ enabled: z.boolean() });

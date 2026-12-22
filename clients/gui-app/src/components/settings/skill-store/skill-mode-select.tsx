@@ -15,12 +15,7 @@ import type {
 import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
 import { LOCK_TOOLTIP_MEMBER, skillModeOptions } from "./skill-dialog-words";
 
-/**
- * Dropdown for a skill's change setting: two choices (`Self-evolving`,
- * `Frozen`) on ordinary, derived, or commit/tag-pinned skills, and three
- * choices (`Follows <source>`, `Self-evolving`, `Frozen`) on branch-imported
- * skills.
- */
+/** Dropdown for a skill's change setting, offering what {@link skillModeOptions} lists for it. */
 export function SkillModeSelect(props: {
   readonly value: SkillMode;
   readonly source: SkillSource | null;
@@ -32,17 +27,15 @@ export function SkillModeSelect(props: {
   readonly onChange: (mode: SkillMode) => void;
 }): ReactNode {
   const options = skillModeOptions(props.source, props.personal);
-  const effectiveValue: SkillMode =
-    props.value === "follows" && props.source === null ? "frozen" : props.value;
   const triggerDisabled = props.memberReadOnly || props.disabled;
   return (
     <span className="inline-flex max-w-full items-center gap-1.5">
       <Select
-        value={effectiveValue}
+        value={props.value}
         disabled={triggerDisabled}
         onValueChange={(value) => {
           const picked = options.find((option) => option.mode === value);
-          if (picked !== undefined && picked.mode !== effectiveValue)
+          if (picked !== undefined && picked.mode !== props.value)
             props.onChange(picked.mode);
         }}
       >
@@ -60,7 +53,7 @@ export function SkillModeSelect(props: {
               data-testid="skill-mode-select"
             >
               <SelectValue>
-                {skillModeLabel(effectiveValue, props.source)}
+                {skillModeLabel(props.value, props.source)}
               </SelectValue>
             </SelectTrigger>
           </span>
