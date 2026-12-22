@@ -603,6 +603,12 @@ function HiddenChatLink({
   const chat = useEpicStore((state) =>
     Object.hasOwn(state.chats.byId, item.id) ? state.chats.byId[item.id] : null,
   );
+  const parentId = chat?.threadOf ?? chat?.parentId;
+  const parentTitle = useEpicStore((state) =>
+    parentId && Object.hasOwn(state.chats.byId, parentId)
+      ? state.chats.byId[parentId].title
+      : null,
+  );
   if (!chat) return null;
   let source = "Other chat";
   if (chat.archivedAt !== null) source = "Archived";
@@ -619,6 +625,7 @@ function HiddenChatLink({
     >
       <span className="truncate">
         {source} · {chat.title || "Untitled"}
+        {parentTitle ? ` in ${parentTitle}` : ""}
       </span>
       <span>Open{count > 1 ? ` (${String(count)})` : ""}</span>
     </Button>

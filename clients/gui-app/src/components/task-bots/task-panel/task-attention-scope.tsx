@@ -8,6 +8,7 @@ import { chatFailureKey } from "@/stores/notifications/notification-indicator-st
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   use,
+  createContext,
   useCallback,
   useMemo,
   useRef,
@@ -188,11 +189,10 @@ function ReadyAttention({
       const state = handle.store.getState();
       const { id } = item;
       if (item.kind === "terminal") {
-        if (openTerminal(id, router.navigate)) {
-          current.current = item;
-          close?.();
-        }
-        return;
+        if (!openTerminal(id, router.navigate)) return false;
+        current.current = item;
+        close?.();
+        return true;
       }
       let node;
       if (item.kind === "artifact") {
@@ -201,7 +201,7 @@ function ReadyAttention({
           !Object.hasOwn(state.artifacts.byId, id) ||
           !isOpenableEpicNodeKind(artifact.kind)
         )
-          return;
+          return false;
         node = makeOpenableNodeRef({
           id,
           instanceId: uuidv4(),
@@ -211,7 +211,8 @@ function ReadyAttention({
         });
       } else {
         const chat = state.chats.byId[id];
-        if (!Object.hasOwn(state.chats.byId, id) || chat.pendingMove) return;
+        if (!Object.hasOwn(state.chats.byId, id) || chat.pendingMove)
+          return false;
         node = taskChatTileRef({
           taskId: epicId,
           chatId: id,
@@ -239,27 +240,33 @@ function ReadyAttention({
       );
       current.current = item;
       close?.();
+      return true;
     },
     [close, epicId, handle, tabId, router, mobileTarget],
   );
   useActivePaneEffect(
     useCallback(() => {
       function move(direction: 1 | -1, tone: AttentionFilter) {
-        const match = nextAttention(
+        const matches =
           tone === null
             ? items
-            : items.filter((item) => matchesAttention(item, tone)),
-          current.current,
-          direction,
-        );
-        if (!match) return;
-        if (
-          filter !== null &&
-          match.kind === "chat" &&
-          !matchesAttention(match, filter)
-        )
-          setFilter(match.tone);
-        open(match);
+            : items.filter((item) => matchesAttention(item, tone));
+        let cursor = current.current;
+        for (let remaining = matches.length; remaining > 0; remaining--) {
+          const match = nextAttention(matches, cursor, direction);
+          if (!match) return;
+          if (!open(match)) {
+            cursor = match;
+            continue;
+          }
+          if (
+            filter !== null &&
+            match.kind === "chat" &&
+            !matchesAttention(match, filter)
+          )
+            setFilter(match.tone);
+          return;
+        }
       }
       const cleanups = [
         registerDynamicActionHandler("attention.next", () => move(1, filter)),
@@ -283,8 +290,30 @@ function ReadyAttention({
   return <AttentionContext value={value}>{children}</AttentionContext>;
 }
 
+const ChooserItems = createContext<readonly AttentionItem[] | null>(null);
+
+// Both mobile choosers need the dots without registering a second set of shortcuts.
+export function TaskAttentionDots(props: Pick<Props, "epicId" | "children">) {
+  return useMaybeOpenEpicHandle() === null ? (
+    props.children
+  ) : (
+    <ReadyAttentionDots {...props} />
+  );
+}
+
+function ReadyAttentionDots({
+  epicId,
+  children,
+}: {
+  epicId: string;
+  children: ReactNode;
+}) {
+  const items = useTaskAttention(epicId);
+  return <ChooserItems value={items}>{children}</ChooserItems>;
+}
+
 export function AttentionDot({ panelId }: { panelId: string }) {
-  const { items } = use(AttentionContext);
+  const items = use(ChooserItems) ?? use(AttentionContext).items;
   const panels = { chat: "bots", artifact: "artifacts", terminal: "terminals" };
   const item = items.find((entry) => panels[entry.kind] === panelId);
   if (!item) return null;

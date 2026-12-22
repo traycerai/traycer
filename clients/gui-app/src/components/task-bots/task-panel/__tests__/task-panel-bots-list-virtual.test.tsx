@@ -1,3 +1,5 @@
+import { dispatchAction } from "@/lib/keybindings/dispatch";
+import { stubRouter } from "@/components/epic-canvas/canvas/__tests__/pane-opener-test-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -468,6 +470,18 @@ describe("virtual Bots rows", () => {
     expect(screen.getByRole("button", { name: "↑ 1 unread" })).toBeTruthy();
   });
 
+  it("skips a moving chat when advancing to the next unread reply", () => {
+    botsListState.unreadReplies = new Set(["moving", "available"]);
+    mountBotsList([
+      { ...bot("moving", 20), pendingMove: true },
+      bot("available", 10),
+    ]);
+    act(() => {
+      dispatchAction("attention.next", stubRouter);
+    });
+    expect(previews()).toEqual(["available"]);
+  });
+
   it("reuses the active preview for consecutive offscreen replies", () => {
     taskPanelLayout.setViewport(240);
     botsListState.unreadReplies = new Set(["edge-00", "edge-29"]);
@@ -495,7 +509,7 @@ describe("virtual Bots rows", () => {
       thread("quiet", "parent", 5),
       archived(bot("archived", 6)),
       archived(bot("old", 2)),
-      { ...bot("worker", 3), chatKind: "agent", parentId: "parent" },
+      { ...bot("worker", 3), chatKind: "agent", parentId: "quiet-bot" },
     ]);
     const initial = botRowIds();
     const bell = screen.getByRole("button", {
@@ -513,7 +527,9 @@ describe("virtual Bots rows", () => {
     );
     expect(previews()).toEqual(["archived"]);
     expect(
-      screen.getByRole("button", { name: /Worker · Bot worker.*Open/ }),
+      screen.getByRole("button", {
+        name: /Worker · Bot worker in Bot quiet-bot.*Open/,
+      }),
     ).toBeTruthy();
     expect(screen.queryByText(/Bot old/)).toBeNull();
     fireEvent.click(bell);
