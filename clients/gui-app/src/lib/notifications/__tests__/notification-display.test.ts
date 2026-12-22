@@ -13,6 +13,7 @@ import {
   displayHostChannelEmission,
   displayNotificationRows,
   notificationReplaceKey,
+  resetNotificationRequestToastTracking,
   resetNotificationFeedDisplayReceiptsForTests,
   type NotificationDisplayTarget,
 } from "@/lib/notifications/notification-display";
@@ -47,6 +48,8 @@ interface CapturedToast {
   readonly options: {
     readonly description: string | undefined;
     readonly id: string;
+    readonly onDismiss: (() => void) | undefined;
+    readonly onAutoClose: (() => void) | undefined;
   };
 }
 
@@ -2218,7 +2221,10 @@ describe("forwarded foreground display gate", () => {
 });
 
 describe("dismissing resolved request.opened toasts", () => {
+  let previousAuthState = useAuthStore.getState();
+
   beforeEach(() => {
+    previousAuthState = useAuthStore.getState();
     toastCalls.length = 0;
     toastDismissCalls.length = 0;
     resetNotificationFeedDisplayReceiptsForTests();
@@ -2228,6 +2234,7 @@ describe("dismissing resolved request.opened toasts", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     cleanup();
+    useAuthStore.setState(previousAuthState);
   });
 
   function requestRow(
@@ -2263,8 +2270,14 @@ describe("dismissing resolved request.opened toasts", () => {
     const replaceKey = notificationReplaceKey(request);
     expect(toastCalls[0]?.options.id).toBe(replaceKey);
 
-    dismissResolvedRequestNotificationToasts(["req-1"]);
-    dismissResolvedRequestNotificationToasts(["req-1"]);
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-1"],
+      notificationIds: [],
+    });
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-1"],
+      notificationIds: [],
+    });
 
     expect(toastDismissCalls).toEqual([replaceKey]);
   });
@@ -2275,7 +2288,10 @@ describe("dismissing resolved request.opened toasts", () => {
     displayNotificationRows([request], target, "origin-host-1");
     displayNotificationRows([row("Agent finished")], target, "origin-host-1");
 
-    dismissResolvedRequestNotificationToasts(["req-1"]);
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-1"],
+      notificationIds: [],
+    });
 
     expect(toastDismissCalls).toEqual([]);
   });
@@ -2323,10 +2339,192 @@ describe("dismissing resolved request.opened toasts", () => {
     );
 
     expect(toastCalls).toHaveLength(1);
-    dismissResolvedRequestNotificationToasts(["req-relayed"]);
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-relayed"],
+      notificationIds: [],
+    });
 
     expect(toastDismissCalls).toEqual([replaceKey]);
-    useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  });
+
+  it("remembers resolution while native display is pending and ignores a late relay", async () => {
+    const showGate: {
+      resolve: ((outcome: NotificationShowOutcome) => void) | null;
+    } = { resolve: null };
+    const target = {
+      showNotification: vi.fn(
+        () =>
+          new Promise<NotificationShowOutcome>((resolve) => {
+            showGate.resolve = resolve;
+          }),
+      ),
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    };
+    const request = {
+      ...requestRow("secret-c", "chat-1"),
+      sourceId: "request.opened:chat-secret-c:secret-c",
+    };
+    const pending = displayHostChannelEmission(
+      [
+        {
+          ...hostEntry("request.opened:chat-secret-c:secret-c", "chat-1", null),
+          kind: "request.opened",
+          outcome: null,
+          resolvedAt: null,
+          sourceRef: "secret-c",
+          payload: {
+            kind: "agent_request",
+            epicId: "epic-1",
+            chatId: "chat-1",
+            chatTitle: "Chat",
+            taskTitle: "Task",
+            requestId: "secret-c",
+            requestKind: "input",
+          },
+        },
+      ],
+      target,
+      "origin-host-1",
+    );
+    const replaceKey = notificationReplaceKey(request);
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["secret-c"],
+      notificationIds: [],
+    });
+    const newer = { ...row("Newer notification"), feedId: request.feedId };
+    displayNotificationRows([newer], displayTarget(), "origin-host-1");
+    showGate.resolve?.("presented");
+    await pending;
+
+    displayForwardedForegroundNotification(
+      {
+        title: "Question needs you",
+        body: "Chat • Needs you",
+        payload: null,
+        replaceKey,
+        deliveryKey: null,
+        feedSource: "host",
+        foregroundAppLocal: null,
+        feedOccurrences: [
+          {
+            key: JSON.stringify([
+              "feed-occurrence-v1",
+              null,
+              "origin-host-1",
+              "request.opened:chat-secret-c:secret-c",
+              10,
+              "secret-c",
+            ]),
+            userId: null,
+            chimeEventType: "needs_action",
+            title: "Question needs you",
+            body: "Chat • Needs you",
+            payload: null,
+            replaceKey,
+            feedSource: "host",
+            originHostId: "origin-host-1",
+            epicId: "epic-1",
+            chatId: "chat-1",
+            senderMark: null,
+          },
+        ],
+      },
+      { playChime: vi.fn(), onToastClick: vi.fn(), notifies: () => true },
+    );
+    expect(toastCalls).toHaveLength(1);
+    expect(toastCalls[0]?.options.id).toBe(replaceKey);
+    expect(toastDismissCalls).toEqual([]);
+  });
+
+  it("dismisses a composite wire id by either its notification id or request id", () => {
+    const composite = {
+      ...requestRow("secret-c", "chat-1"),
+      sourceId: "request.opened:chat-secret-c:secret-c",
+    };
+    const replaceKey = notificationReplaceKey(composite);
+    displayNotificationRows([composite], displayTarget(), "origin-host-1");
+    dismissResolvedRequestNotificationToasts({
+      requestIds: [],
+      notificationIds: ["request.opened:chat-secret-c:secret-c"],
+    });
+    expect(toastDismissCalls).toEqual([replaceKey]);
+
+    resetNotificationRequestToastTracking();
+    toastDismissCalls.length = 0;
+    displayNotificationRows([composite], displayTarget(), "origin-host-1");
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["secret-c"],
+      notificationIds: [],
+    });
+    expect(toastDismissCalls).toEqual([replaceKey]);
+  });
+
+  it("cleans up callbacks by toast token and resets active and resolved tracking", async () => {
+    const first = requestRow("req-1", "chat-1");
+    const second = requestRow("req-2", "chat-1");
+    const replaceKey = notificationReplaceKey(first);
+    displayNotificationRows([first], displayTarget(), "origin-host-1");
+    const firstDismiss = toastCalls[0]?.options.onDismiss;
+    displayNotificationRows([second], displayTarget(), "origin-host-1");
+    firstDismiss?.();
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-2"],
+      notificationIds: [],
+    });
+    expect(toastDismissCalls).toEqual([replaceKey]);
+
+    const secondAutoClose = toastCalls[1]?.options.onAutoClose;
+    secondAutoClose?.();
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-2"],
+      notificationIds: [],
+    });
+    expect(toastDismissCalls).toEqual([replaceKey]);
+
+    displayNotificationRows([first], displayTarget(), "origin-host-1");
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-1"],
+      notificationIds: [],
+    });
+    resetNotificationRequestToastTracking();
+    toastDismissCalls.length = 0;
+    const beforeReplay = toastCalls.length;
+    await displayHostChannelEmission(
+      [
+        {
+          id: "request.opened:req-1",
+          updatedAt: 10,
+          readAt: null,
+          kind: "request.opened",
+          sourceRef: "req-1",
+          severity: "needs_action",
+          outcome: null,
+          resolvedAt: null,
+          epicId: "epic-1",
+          chatId: "chat-1",
+          payload: {
+            kind: "agent_request",
+            epicId: "epic-1",
+            chatId: "chat-1",
+            chatTitle: "Chat",
+            taskTitle: "Task",
+            requestId: "req-1",
+            requestKind: "input",
+          },
+        },
+      ],
+      displayTarget(),
+      "origin-host-1",
+    );
+    expect(toastCalls).toHaveLength(beforeReplay + 1);
+    expect(toastCalls.at(-1)?.options.onDismiss).toBeDefined();
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-1"],
+      notificationIds: [],
+    });
+    expect(toastDismissCalls).toEqual([replaceKey]);
   });
 });
 

@@ -6026,6 +6026,269 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     },
   );
 
+  it("keeps a retained turn isolated while a deferred cold turn streams and seats", () => {
+    const harness = createDeferredFlushHarness();
+    try {
+      const retainedA = assistantWithBlocks("assistant-a", 1, "turn-a", [
+        textBlock("b-a", "alpha"),
+      ]);
+      const retainedPublished =
+        retainedA.role === "assistant"
+          ? { ...retainedA, blocksVersion: 1 }
+          : retainedA;
+      const initial = windowedSnapshot({
+        epoch: 1,
+        rowCount: 2,
+        tailFromOrdinal: 0,
+        tailMessages: [userMessage("u-a", 1), retainedPublished],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...initial,
+        snapshot: {
+          ...initial.snapshot,
+          runStatus: "running",
+          activeTurn: runningTurn("turn-a"),
+        },
+      });
+      const deferred = windowedSnapshot({
+        epoch: 1,
+        rowCount: 4,
+        tailFromOrdinal: 4,
+        tailMessages: [],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...deferred,
+        snapshot: {
+          ...deferred.snapshot,
+          runStatus: "running",
+          activeTurn: runningTurn("turn-b"),
+        },
+      });
+      streamTextDelta(harness, "beta");
+
+      const retained = harness.handle.store
+        .getState()
+        .messages.find((message) => message.messageId === "assistant-a");
+      const initialRetainedBlock = blockOf(retained, "b-a");
+      expect({
+        text:
+          initialRetainedBlock?.type === "text"
+            ? initialRetainedBlock.text
+            : null,
+        blocksVersion:
+          retained?.role === "assistant" ? retained.blocksVersion : null,
+      }).toEqual({ text: "alpha", blocksVersion: 1 });
+
+      harness.handle.store.getState().reportVisibleTranscriptRange({
+        fromOrdinal: 2,
+        toOrdinal: 3,
+      });
+      const scrollbackRequestId = harness.lastRangeRequestId();
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: scrollbackRequestId,
+          epoch: 1,
+          fromOrdinal: 2,
+          rowIds: ["row-2"],
+          messages: [userMessage("u-scrollback", 2)],
+        }),
+      );
+      const afterUnrelatedRange = harness.handle.store
+        .getState()
+        .messages.find((message) => message.messageId === "assistant-a");
+      const retainedBlock = blockOf(afterUnrelatedRange, "b-a");
+      expect({
+        text: retainedBlock?.type === "text" ? retainedBlock.text : null,
+        blocksVersion:
+          afterUnrelatedRange?.role === "assistant"
+            ? afterUnrelatedRange.blocksVersion
+            : null,
+      }).toEqual({ text: "alpha", blocksVersion: 1 });
+
+      harness.handle.store.getState().reportVisibleTranscriptRange({
+        fromOrdinal: 3,
+        toOrdinal: 4,
+      });
+      const turnBRequestId = harness.lastRangeRequestId();
+      const turnB = assistantWithBlocks("assistant-b", 3, "turn-b", [
+        textBlock("b-1", "beta"),
+      ]);
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: turnBRequestId,
+          epoch: 1,
+          fromOrdinal: 3,
+          rowIds: [assistantRowId("turn-b")],
+          messages: [turnB],
+        }),
+      );
+      harness.flushDeltas();
+
+      const retainedAfterB = harness.handle.store
+        .getState()
+        .messages.find((message) => message.messageId === "assistant-a");
+      const turnBBlock = blockOf(
+        harness.handle.store
+          .getState()
+          .messages.find((message) => message.messageId === "assistant-b"),
+        "b-1",
+      );
+      const retainedAfterBBlock = blockOf(retainedAfterB, "b-a");
+      expect({
+        retainedText:
+          retainedAfterBBlock?.type === "text"
+            ? retainedAfterBBlock.text
+            : null,
+        retainedVersion:
+          retainedAfterB?.role === "assistant"
+            ? retainedAfterB.blocksVersion
+            : null,
+        turnBText: turnBBlock?.type === "text" ? turnBBlock.text : null,
+      }).toEqual({
+        retainedText: "alpha",
+        retainedVersion: 1,
+        turnBText: "beta",
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it.each(["current", "overtaken"] as const)(
+    "seats a deferred cold tail with a non-idempotent text delta when the range is %s",
+    (slice) => {
+      const harness = createDeferredFlushHarness();
+      try {
+        const initial = windowedSnapshot({
+          epoch: 1,
+          rowCount: 11,
+          tailFromOrdinal: 11,
+          tailMessages: [],
+          accumulatedFileChangeCount: 0,
+        });
+        harness.callbacks().onWindowedSnapshot({
+          ...initial,
+          snapshot: {
+            ...initial.snapshot,
+            runStatus: "running",
+            activeTurn: runningTurn("t-9"),
+          },
+        });
+        const requestId = harness.lastRangeRequestId();
+        streamTextDelta(harness, " latest");
+        const seated = turnBodyAt(
+          slice === "current" ? "before latest" : "before",
+          slice === "current" ? 2 : 1,
+        );
+        harness.callbacks().onRange(
+          rangeFrame({
+            requestId,
+            epoch: 1,
+            fromOrdinal: 10,
+            rowIds: [assistantRowId("t-9")],
+            messages: [seated],
+          }),
+        );
+
+        if (slice === "current") {
+          harness.flushDeltas();
+          const current = harness.handle.store
+            .getState()
+            .messages.find((message) => message.messageId === "assistant-10");
+          expect({
+            text: publishedTurnText(harness),
+            blocksVersion:
+              current?.role === "assistant" ? current.blocksVersion : null,
+          }).toEqual({ text: "before latest", blocksVersion: 2 });
+        } else {
+          const repairRequestId = harness.lastRangeRequestId();
+          expect(repairRequestId).not.toBe(requestId);
+          harness.callbacks().onRange(
+            rangeFrame({
+              requestId: repairRequestId,
+              epoch: 1,
+              fromOrdinal: 10,
+              rowIds: [assistantRowId("t-9")],
+              messages: [turnBodyAt("before latest", 2)],
+            }),
+          );
+          harness.flushDeltas();
+          const repaired = harness.handle.store
+            .getState()
+            .messages.find((message) => message.messageId === "assistant-10");
+          expect({
+            text: publishedTurnText(harness),
+            blocksVersion:
+              repaired?.role === "assistant" ? repaired.blocksVersion : null,
+          }).toEqual({ text: "before latest", blocksVersion: 2 });
+        }
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
+
+  it("does not replay a text delta onto a current retained-turn range while deferred", () => {
+    const harness = createDeferredFlushHarness();
+    try {
+      const retained = turnBodyAt("alpha", 1);
+      const initial = windowedSnapshot({
+        epoch: 1,
+        rowCount: 11,
+        tailFromOrdinal: 10,
+        tailMessages: [retained],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...initial,
+        snapshot: {
+          ...initial.snapshot,
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+      const deferred = windowedSnapshot({
+        epoch: 1,
+        rowCount: 12,
+        tailFromOrdinal: 12,
+        tailMessages: [],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...deferred,
+        snapshot: {
+          ...deferred.snapshot,
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+      const requestId = harness.lastRangeRequestId();
+      streamTextDelta(harness, " beta");
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId,
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-9"), "row-2"],
+          messages: [turnBodyAt("alpha beta", 2), userMessage("u-2", 12)],
+        }),
+      );
+      harness.flushDeltas();
+      const current = harness.handle.store
+        .getState()
+        .messages.find((message) => message.messageId === "assistant-10");
+      expect({
+        text: publishedTurnText(harness),
+        blocksVersion:
+          current?.role === "assistant" ? current.blocksVersion : null,
+      }).toEqual({ text: "alpha beta", blocksVersion: 2 });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("drains buffered deltas before seating a windowed snapshot that replaces a deferred snapshot", () => {
     const harness = createDeferredFlushHarness();
     try {

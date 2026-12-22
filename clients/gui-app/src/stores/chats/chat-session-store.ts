@@ -5938,13 +5938,17 @@ export function createChatSessionStoreWithNotificationDependencies(
           rawSet({ heldStop: held });
       }
     }
+    interface BufferedBlockDelta {
+      readonly event: OpenRuntimeEvent;
+      readonly turnId: string | null;
+    }
+
     // `blockDelta` coalescing. Deltas accumulate here and are folded into a
     // single `set()` per coordinator tick (one animation frame in production)
-    // instead of one `set()` per token. Every non-delta frame that consumes
-    // message/turn state (`onSnapshot`, `onTurnStateChanged`, `onMessageAccepted`,
-    // `onInterviewRequested`) flushes the buffer first, so observable ordering
-    // matches arrival order.
-    let bufferedDeltas: OpenRuntimeEvent[] = [];
+    // instead of one `set()` per token. Each entry records the writing turn
+    // active on arrival so a deferred snapshot's pending turn can never fold
+    // into an older published turn.
+    let bufferedDeltas: BufferedBlockDelta[] = [];
 
     // `providers.list` nudge driven by the DURABLE auth-failure signal: an
     // error block tagged `code: "auth"` persisted on the latest assistant row
@@ -5986,11 +5990,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       options.onProviderAuthError();
     };
 
-    const drainBufferedDeltas = (): void => {
-      if (bufferedDeltas.length === 0) return;
-      const batch = bufferedDeltas;
-      bufferedDeltas = [];
-      if (disposed) return;
+    const applyBufferedDeltaBatch = (
+      batch: ReadonlyArray<BufferedBlockDelta>,
+    ): void => {
+      if (batch.length === 0 || disposed) return;
       set((state) => {
         // Fold the batch through the same reducer used for a single delta,
         // threading the accumulated state so later deltas see earlier ones.
@@ -5998,8 +6001,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         // object on a no-op; skip both to keep the result reference stable
         // when nothing changed (zustand then fires no listeners).
         let merged: ChatSessionState = state;
-        for (const event of batch) {
-          const partial = applyBlockDelta(merged, event, imageWitnesses);
+        for (const entry of batch) {
+          const partial = applyBlockDelta(
+            merged,
+            entry.event,
+            imageWitnesses,
+            entry.turnId,
+          );
           if (partial === merged || Object.keys(partial).length === 0) {
             continue;
           }
@@ -6038,11 +6046,91 @@ export function createChatSessionStoreWithNotificationDependencies(
       recencyStamp = memory.stampChatRecency();
     };
 
+    const drainBufferedDeltas = (): void => {
+      if (bufferedDeltas.length === 0) return;
+      const batch = bufferedDeltas;
+      bufferedDeltas = [];
+      applyBufferedDeltaBatch(batch);
+    };
+
+    // Reconcile buffered deltas against an incoming range or snapshot body
+    // BEFORE seating it. Outside deferral, every buffered delta drains as
+    // before. While a snapshot is deferred, only deltas targeting a row that
+    // is BOTH held in `before` and present in `incomingMessages` apply into
+    // `before` (by their stamped `turnId`, never against a mismatched published
+    // `activeTurn`); deltas for a cold turn that `incomingMessages` is about
+    // to seat are dropped so they can neither mutate an unrelated turn nor
+    // replay onto the seated body (overtaken cold slices are already marked
+    // unsound in `recordTurnWrite` for bounded catch-up); unmatched deltas stay
+    // buffered until their turn is served or deferral finishes.
+    const drainBufferedDeltasBeforeSeat = (
+      incomingMessages: ReadonlyArray<OpenMessage>,
+    ): void => {
+      if (bufferedDeltas.length === 0) return;
+      if (deferredWindowedSnapshot === null) {
+        drainBufferedDeltas();
+        return;
+      }
+      const state = get();
+      const incomingAssistantTurnIds = new Set<string>();
+      const incomingMessageIds = new Set<string>();
+      for (const message of incomingMessages) {
+        if (message.role !== "assistant") continue;
+        incomingMessageIds.add(message.messageId);
+        if (message.turnId !== null) {
+          incomingAssistantTurnIds.add(message.turnId);
+        }
+      }
+      const toApply: BufferedBlockDelta[] = [];
+      const retained: BufferedBlockDelta[] = [];
+      const incoming = {
+        messages: incomingMessages,
+        assistantTurnIds: incomingAssistantTurnIds,
+        messageIds: incomingMessageIds,
+      };
+      for (const entry of bufferedDeltas) {
+        const disposition = deferredSeatDeltaDisposition(
+          state,
+          entry,
+          incoming,
+        );
+        if (disposition === "apply") {
+          toApply.push(entry);
+        } else if (disposition === "retain") {
+          retained.push(entry);
+        }
+      }
+      bufferedDeltas = retained;
+      applyBufferedDeltaBatch(toApply);
+    };
+
+    const drainBufferedDeltasBeforeWindowedSnapshot = (
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+    ): void => {
+      const currentWindow = get().transcriptWindow;
+      if (
+        snapshot.transcriptEpoch === currentWindow.epoch &&
+        snapshot.indexRevision !== null &&
+        !currentWindow.indexRevisionRebuilding &&
+        snapshot.indexRevision < currentWindow.indexRevision
+      ) {
+        return;
+      }
+      drainBufferedDeltasBeforeSeat(snapshot.tail.messages);
+    };
+
+    const clearBufferedDeltasForSnapshotBoundary = (
+      rebased: boolean,
+      window: TranscriptWindow,
+    ): void => {
+      if (rebased || !isTailHydrated(window)) {
+        clearBufferedDeltas();
+      }
+    };
+
     // Coordinator ticks and non-seating consuming frames hold deltas while a
     // windowed snapshot waits for its tail; seating paths (`seatRangeAnswer`,
-    // `onWindowedSnapshot`) call `drainBufferedDeltas` directly so buffered
-    // pre-seat deltas are always folded before a served copy is compared and
-    // can never be replayed on top of a freshly seated body.
+    // `onWindowedSnapshot`) reconcile via `drainBufferedDeltasBeforeSeat`.
     const applyBufferedDeltas = (): void => {
       if (bufferedDeltas.length === 0 || deferredWindowedSnapshot !== null) {
         return;
@@ -6476,16 +6564,19 @@ export function createChatSessionStoreWithNotificationDependencies(
         readonly proof: SnapshotProof | null;
         /** See `ReconcileSnapshotInput.tailMessageIds`. */
         readonly tailMessageIds: ReadonlySet<string> | null;
+        readonly flushPendingDeltas: "before" | "after";
       },
     ): void => {
-      const { proof, tailMessageIds } = evidence;
+      const { proof, tailMessageIds, flushPendingDeltas } = evidence;
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
       }
       const opening = !get().snapshotLoaded;
       if (opening) restoreDisplacedChatDrafts();
       nudgeProviderAuthFailure(authFailureTurnKey);
-      flushBlockDeltas();
+      if (flushPendingDeltas === "before") {
+        flushBlockDeltas();
+      }
       // Pendings dispatched on an earlier connection never see their ack, so
       // the snapshot drops them (below). Computed here, before the set, so a
       // swept `editUserMessage` gets its staged worktree intent restored the
@@ -7551,6 +7642,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         mark > (observedTurnWriteMarks.get(nextTurnId) ?? 0)
       )
         observedTurnWriteMarks.set(nextTurnId, mark);
+      if (bufferedDeltas.length > 0) {
+        bufferedDeltas = bufferedDeltas.map((entry) =>
+          entry.turnId === previousTurnId
+            ? { ...entry, turnId: nextTurnId }
+            : entry,
+        );
+      }
     };
 
     /** The mark a request was sent under, retired from the map. */
@@ -7639,7 +7737,9 @@ export function createChatSessionStoreWithNotificationDependencies(
       // catch-up as an index echo that arrived with no local copy.
       if (
         echoWhileUnheld ||
-        (deferredWindowedSnapshot !== null && turnId !== markedWriter)
+        (deferredWindowedSnapshot !== null &&
+          (turnId !== markedWriter ||
+            !holdsActiveTurnAssistantMessage(window, turnId)))
       ) {
         catchUpBudget = {
           turnId,
@@ -9935,11 +10035,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       // one is behind it and kept out by the held-copy rules. The mark cannot
       // see the gap either, since it counts a write when the frame arrives.
       //
-      // Always drain BEFORE seating, even while a snapshot is deferred, so
-      // `before` reflects every received delta and no pre-seat delta can
-      // survive to replay on top of the served body. Only a current repair may
-      // replace the held copy while a deferred snapshot waits for its tail.
-      drainBufferedDeltas();
+      // Reconcile buffered deltas against `response.messages` BEFORE seating so
+      // matching held rows absorb their writes prior to comparison, cold rows
+      // seated here cannot replay covered writes, and unrelated deferred writes
+      // never spill into another published turn.
+      drainBufferedDeltasBeforeSeat(response.messages);
       const before = get().transcriptWindow;
       const activeTurnId = get().activeTurn?.turnId ?? null;
       const servedInterviewProgress = interviewProgressForServe(
@@ -11226,8 +11326,13 @@ export function createChatSessionStoreWithNotificationDependencies(
           tailMessageIds: new Set(
             frame.snapshot.tail.messages.map((message) => message.messageId),
           ),
+          flushPendingDeltas: "after",
         },
       );
+      // Any deltas retained across deferral for rows not covered by the seat
+      // (or for a live unmaterialized turn whose `activeTurn` just published)
+      // now fold against the published window and active turn.
+      flushBlockDeltas();
     };
 
     function setTriggerAccess(allowed: boolean): void {
@@ -11319,7 +11424,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             codexGoal: frame.snapshot.codexGoal ?? null,
           },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-          { proof, tailMessageIds: null },
+          { proof, tailMessageIds: null, flushPendingDeltas: "before" },
         );
         commitLegacyTranscriptBudget();
         return;
@@ -11393,7 +11498,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // A downgrade frame is a LEGACY snapshot - full records - so the
         // scan is again the whole-transcript answer.
         latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-        { proof, tailMessageIds: null },
+        { proof, tailMessageIds: null, flushPendingDeltas: "before" },
       );
       commitLegacyTranscriptBudget();
     };
@@ -12966,12 +13071,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         // one resnapshot per approval or queue change while the real answer
         // is still streaming.
         //
-        // Before the fold, unconditionally (including while a prior snapshot
-        // is deferred): a queued delta applied after an authoritative snapshot
-        // would re-add a block the snapshot already carries, and skipping the
-        // drain here would compare `windowBeforeSnapshot` without deltas that
-        // already arrived.
-        drainBufferedDeltas();
+        // Before the fold: reconcile buffered deltas against the incoming tail
+        // so matching held rows fold first, cold rows seated by this tail do
+        // not replay covered deltas, and deferred writes for another turn never
+        // mutate an older published turn. Skip a same-epoch straggler whose
+        // transcript tail `seatWindowedSnapshot` will refuse.
+        drainBufferedDeltasBeforeWindowedSnapshot(frame.snapshot);
         // Budgeted here as well as in `onRange`, because seating a tail is the
         // OTHER way this window grows: `insertSpan` has exactly two callers
         // (`applyWindowedSnapshot` and `applyRangeResponse`) and leaving one
@@ -13070,6 +13175,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // next episode the rounds it is entitled to.
           forgetCatchUpBudget();
           imageWitnesses.invalidateAll();
+          clearBufferedDeltasForSnapshotBoundary(rebased, window);
         }
         if (window.skeletonComplete) {
           recovery.skeletonCompleted(window.epoch);
@@ -14505,7 +14611,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           if (window !== before) publishWindowedTranscript(window, null);
           withholdWrittenTurnUnavailableProof(writingTurn);
         }
-        bufferedDeltas.push(frame.event);
+        bufferedDeltas.push({ event: frame.event, turnId: writingTurn });
         lease.requestFlush();
         // The `code: "auth"` error frame is the one live push that flips the
         // re-auth banner on mid-session. The failed turn's error block also
@@ -20461,14 +20567,74 @@ function withoutPendingInterview(
   return interviews.filter((interview) => interview.blockId !== blockId);
 }
 
+function eventTurnIdOf(event: OpenRuntimeEvent): string | null {
+  return "turnId" in event && typeof event.turnId === "string"
+    ? event.turnId
+    : null;
+}
+
+function deferredSeatDeltaDisposition(
+  state: ChatSessionState,
+  entry: { readonly event: OpenRuntimeEvent; readonly turnId: string | null },
+  incoming: {
+    readonly messages: ReadonlyArray<OpenMessage>;
+    readonly assistantTurnIds: ReadonlySet<string>;
+    readonly messageIds: ReadonlySet<string>;
+  },
+): "apply" | "drop" | "retain" {
+  const { event, turnId } = entry;
+  if (event.type === "usage.updated") return "retain";
+  if (event.type === "image_resolution.updated") {
+    const heldInBefore = state.messages.some(
+      (message) =>
+        message.role === "assistant" && message.messageId === event.messageId,
+    );
+    return heldInBefore || incoming.messageIds.has(event.messageId)
+      ? "apply"
+      : "retain";
+  }
+  const detachedTarget = detachedSubagentOwnerTarget(event);
+  if (detachedTarget !== null) {
+    if (
+      state.messages.some((message) =>
+        assistantMessageOwnsBlock(message, detachedTarget.ownerBlockId),
+      )
+    ) {
+      return "apply";
+    }
+    if (
+      incoming.messages.some((message) =>
+        assistantMessageOwnsBlock(message, detachedTarget.ownerBlockId),
+      )
+    ) {
+      return "drop";
+    }
+    if (
+      detachedTarget.ownerMustExist ||
+      state.openedSubagentCardBlockIds.has(detachedTarget.ownerBlockId)
+    ) {
+      return "retain";
+    }
+  }
+  const effectiveTurnId = eventTurnIdOf(event) ?? turnId;
+  if (effectiveTurnId === null) return "retain";
+  const heldInBefore =
+    findAssistantMessageIndex(state.messages, effectiveTurnId) >= 0;
+  const servedInIncoming = incoming.assistantTurnIds.has(effectiveTurnId);
+  if (heldInBefore && servedInIncoming) return "apply";
+  if (!heldInBefore && servedInIncoming) return "drop";
+  return "retain";
+}
+
 function applyBlockDelta(
   state: ChatSessionState,
   event: OpenRuntimeEvent,
   witnesses: ImageWitnessStore | null,
+  targetTurnId: string | null | undefined,
 ): Partial<ChatSessionState> {
   return event.type === "image_resolution.updated"
     ? applyImageResolutionDelta(state, event, witnesses)
-    : applyContentDelta(state, event, witnesses);
+    : applyContentDelta(state, event, witnesses, targetTurnId);
 }
 
 function applyImageResolutionDelta(
@@ -20568,10 +20734,28 @@ function applyImageResolutionDelta(
   return patch;
 }
 
+function usageUpdateMatchesTurn(
+  state: ChatSessionState,
+  eventTurnId: string,
+  targetTurnId: string | null | undefined,
+): boolean {
+  const activeTurnId = state.activeTurn?.turnId ?? null;
+  if (activeTurnId !== null && eventTurnId !== activeTurnId) return false;
+  if (
+    targetTurnId !== undefined &&
+    targetTurnId !== null &&
+    eventTurnId !== targetTurnId
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function applyContentDelta(
   state: ChatSessionState,
   event: Exclude<OpenRuntimeEvent, { type: "image_resolution.updated" }>,
   witnesses: ImageWitnessStore | null,
+  targetTurnId: string | null | undefined,
 ): Partial<ChatSessionState> {
   // `usage.updated` carries the live in-flight context usage so the
   // "% context left" composer chip can update during the turn. It must
@@ -20581,20 +20765,23 @@ function applyContentDelta(
   // previous turn (possible on OpenCode's SSE event ordering) can't
   // pollute the new turn's chip.
   if (event.type === "usage.updated") {
-    const activeTurnId = state.activeTurn?.turnId ?? null;
-    if (activeTurnId !== null && event.turnId !== activeTurnId) {
-      return {};
-    }
-    return { liveTurnUsage: event.usage };
+    return usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
+      ? { liveTurnUsage: event.usage }
+      : {};
   }
   // `turn.started` opens a new turn - drop the previous turn's live
   // value (it would briefly attribute the prior turn's number to the
   // new turn until its first usage.updated arrives). Always full reset.
   if (event.type === "turn.started") {
     if (state.liveTurnUsage === null) {
-      return applyContentBlockDelta(state, event, witnesses);
+      return applyContentBlockDelta(state, event, witnesses, targetTurnId);
     }
-    const partial = applyContentBlockDelta(state, event, witnesses);
+    const partial = applyContentBlockDelta(
+      state,
+      event,
+      witnesses,
+      targetTurnId,
+    );
     return { ...partial, liveTurnUsage: null };
   }
   // `turn.completed` / `turn.stopped` / `turn.interrupted` / `error`:
@@ -20613,7 +20800,12 @@ function applyContentDelta(
     event.type === "turn.interrupted" ||
     event.type === "error"
   ) {
-    const partial = applyContentBlockDelta(state, event, witnesses);
+    const partial = applyContentBlockDelta(
+      state,
+      event,
+      witnesses,
+      targetTurnId,
+    );
     const finalUsage =
       event.type === "turn.completed" && event.usage !== undefined
         ? event.usage
@@ -20622,7 +20814,7 @@ function applyContentDelta(
       ? partial
       : { ...partial, liveTurnUsage: finalUsage };
   }
-  return applyContentBlockDelta(state, event, witnesses);
+  return applyContentBlockDelta(state, event, witnesses, targetTurnId);
 }
 
 // The block id whose OWNING message a detached backgrounded-subagent event
@@ -20754,6 +20946,7 @@ function activeTurnOwnsBlock(
   state: ChatSessionState,
   assistantIndex: number,
   blockId: string,
+  effectiveTurnId: string | null,
 ): boolean {
   if (
     assistantIndex >= 0 &&
@@ -20766,6 +20959,7 @@ function activeTurnOwnsBlock(
   return (
     live !== null &&
     activeTurnId !== null &&
+    effectiveTurnId === activeTurnId &&
     live.turnId === activeTurnId &&
     live.blocks.some((block) => block.blockId === blockId)
   );
@@ -21470,8 +21664,14 @@ function applyContentBlockDelta(
   state: ChatSessionState,
   event: OpenRuntimeEvent,
   witnesses: ImageWitnessStore | null,
+  targetTurnId: string | null | undefined,
 ): Partial<ChatSessionState> {
-  const applied = reduceContentBlockDelta(state, event, witnesses);
+  const applied = reduceContentBlockDelta(
+    state,
+    event,
+    witnesses,
+    targetTurnId,
+  );
   if (applied === state) return applied;
   if (
     event.type === "text.delta" &&
@@ -21505,10 +21705,18 @@ function reduceContentBlockDelta(
   state: ChatSessionState,
   event: OpenRuntimeEvent,
   witnesses: ImageWitnessStore | null,
+  targetTurnId: string | null | undefined,
 ): Partial<ChatSessionState> {
+  const effectiveTurnId =
+    eventTurnIdOf(event) ??
+    (targetTurnId !== undefined
+      ? targetTurnId
+      : (state.activeTurn?.turnId ??
+        state.liveAssistantMessage?.turnId ??
+        null));
   const assistantIndex = findAssistantMessageIndex(
     state.messages,
-    state.activeTurn?.turnId ?? state.liveAssistantMessage?.turnId ?? null,
+    effectiveTurnId,
   );
   // Detached backgrounded-subagent activity: its card lives in an earlier,
   // already-settled message. Route the event to that message when the active
@@ -21517,7 +21725,12 @@ function reduceContentBlockDelta(
   const detachedTarget = detachedSubagentOwnerTarget(event);
   if (
     detachedTarget !== null &&
-    !activeTurnOwnsBlock(state, assistantIndex, detachedTarget.ownerBlockId)
+    !activeTurnOwnsBlock(
+      state,
+      assistantIndex,
+      detachedTarget.ownerBlockId,
+      effectiveTurnId,
+    )
   ) {
     const routed = applyEventToOwningMessage(
       state,
@@ -21658,6 +21871,9 @@ function reduceContentBlockDelta(
         timestamp: event.timestamp,
       },
     };
+  }
+  if (effectiveTurnId !== activeTurn.turnId) {
+    return state;
   }
   const liveAssistant = liveAssistantForActiveTurn(
     state.liveAssistantMessage,

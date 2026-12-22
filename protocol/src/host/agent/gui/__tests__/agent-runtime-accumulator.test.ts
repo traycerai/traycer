@@ -4540,6 +4540,26 @@ describe("accumulateEvent - blocks of different types sharing one blockId", () =
     });
     expect(replayedOpen).toBe(withOpen);
 
+    const foreignSettlementAgainstOpen = accumulateTurnContent(withOpen, {
+      type: "request.stamped",
+      blockId: "req-tool-1",
+      timestamp: 3,
+      blockType: "tool_call",
+      request: {
+        requestId: "r-2",
+        input: null,
+        secret: null,
+        settlement: {
+          outcome: "answered",
+          at: 3,
+          by: "owner",
+          answers: [],
+          note: null,
+        },
+      },
+    });
+    expect(foreignSettlementAgainstOpen).toBe(withOpen);
+
     const settled = {
       ...opened,
       settlement: {

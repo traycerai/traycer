@@ -60,7 +60,9 @@ import {
 import {
   hostNotificationsSubscribeClientFrameSchema,
   type HostNotificationEntry,
+  type HostNotificationEntryV28,
   type HostNotificationsCloudFeedRow,
+  type HostNotificationsCloudFeedRowV112,
   type HostNotificationsCloudFeedRowV17,
   type HostNotificationsIndicatorStateResponse,
   type HostNotificationsMarkReadRequest,
@@ -1117,6 +1119,42 @@ function cloudRow(
         taskTitle: "Cloud epic",
         agentName: "Cloud chat",
         outcome: "completed",
+      },
+    },
+    presentation: { epicTitle: "Cloud epic", chatTitle: "Cloud chat" },
+  };
+}
+
+function cloudRequestRow(
+  entryId: string,
+  requestId: string,
+  updatedAt: number,
+): Omit<HostNotificationsCloudFeedRowV112, "entry"> & {
+  readonly entry: Extract<HostNotificationEntryV28, { kind: "request.opened" }>;
+} {
+  return {
+    entryId,
+    originHostId: "host-a",
+    coalesceKey: `request.opened:chat-${requestId}:${requestId}`,
+    entry: {
+      id: `request.opened:chat-${requestId}:${requestId}`,
+      updatedAt,
+      readAt: null,
+      kind: "request.opened",
+      sourceRef: requestId,
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-cloud",
+      chatId: "chat-cloud",
+      payload: {
+        kind: "agent_request",
+        epicId: "epic-cloud",
+        chatId: "chat-cloud",
+        chatTitle: "Cloud chat",
+        taskTitle: "Cloud epic",
+        requestId,
+        requestKind: "input",
       },
     },
     presentation: { epicTitle: "Cloud epic", chatTitle: "Cloud chat" },
@@ -2825,6 +2863,7 @@ describe("<NotificationsSessionProvider />", () => {
     } = await import("@/lib/notifications/notification-display");
     const { toast } = await import("sonner");
     resetNotificationFeedDisplayReceiptsForTests();
+    showNotificationMock.mockClear();
     const dismissSpy = vi.spyOn(toast, "dismiss");
 
     streamState.cloudFeedSupport = "supported";
@@ -2836,9 +2875,9 @@ describe("<NotificationsSessionProvider />", () => {
     });
 
     const hostRequestRow = {
-      feedId: "host:request.opened:req-host-1",
+      feedId: "host:request.opened:chat-secret-c:secret-c",
       source: "host" as const,
-      sourceId: "request.opened:req-host-1",
+      sourceId: "request.opened:chat-secret-c:secret-c",
       originHostId: mockLocalHostEntry.hostId,
       createdAt: 10,
       readAt: null,
@@ -2851,7 +2890,7 @@ describe("<NotificationsSessionProvider />", () => {
       severity: "needs_action" as const,
       outcome: null,
       resolvedAt: null,
-      sourceRef: "req-host-1",
+      sourceRef: "secret-c",
       category: "task" as const,
     };
     const cloudRequestRow = {
@@ -2864,7 +2903,7 @@ describe("<NotificationsSessionProvider />", () => {
         epicId: "epic-cloud",
         chatId: "chat-cloud",
       },
-      sourceRef: "req-cloud-1",
+      sourceRef: "secret-cloud",
     };
     const target = {
       showNotification: vi.fn(() =>
@@ -2879,17 +2918,11 @@ describe("<NotificationsSessionProvider />", () => {
       target,
       mockLocalHostEntry.hostId,
     );
-    displayNotificationRows(
-      [cloudRequestRow],
-      target,
-      mockLocalHostEntry.hostId,
-    );
-
     act(() => {
       streamClient.session.emitServerFrame({
         kind: "readStateChanged",
         hasBinaryPayload: false,
-        ids: ["request.opened:req-host-1"],
+        ids: ["request.opened:chat-secret-c:secret-c"],
         entityRefs: [{ epicId: "epic-a", chatId: "chat-a" }],
         readAt: 20,
         resolvedAt: 20,
@@ -2900,20 +2933,52 @@ describe("<NotificationsSessionProvider />", () => {
     expect(dismissSpy).toHaveBeenCalledWith(
       notificationReplaceKey(hostRequestRow),
     );
+    const hostRemovedRow = {
+      ...hostRequestRow,
+      feedId: "host:request.opened:chat-secret-rm:secret-rm",
+      sourceId: "request.opened:chat-secret-rm:secret-rm",
+      sourceRef: "secret-rm",
+    };
+    displayNotificationRows(
+      [hostRemovedRow],
+      target,
+      mockLocalHostEntry.hostId,
+    );
+    act(() => {
+      streamClient.session.emitServerFrame({
+        kind: "removed",
+        hasBinaryPayload: false,
+        removedIds: ["request.opened:chat-secret-rm:secret-rm"],
+        summary: { unreadCount: 0, attentionCount: 0 },
+      });
+    });
+    expect(dismissSpy).toHaveBeenCalledWith(
+      notificationReplaceKey(hostRemovedRow),
+    );
 
     const cloudSession = streamClient.sessionFor(
       "host.notifications.cloudFeed.subscribe",
     );
+    act(() => {
+      cloudSession.emitServerFrame({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        connectionState: "connected",
+        version: 0,
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      });
+    });
     const unresolvedCloudEntry = {
       entryId: "entry-req-cloud-1",
       originHostId: mockLocalHostEntry.hostId,
-      coalesceKey: "request.opened:req-cloud-1",
+      coalesceKey: "request.opened:chat-secret-cloud:secret-cloud",
       entry: {
-        id: "request.opened:req-cloud-1",
+        id: "request.opened:chat-secret-cloud:secret-cloud",
         updatedAt: 10,
         readAt: null,
         kind: "request.opened" as const,
-        sourceRef: "req-cloud-1",
+        sourceRef: "secret-cloud",
         severity: "needs_action" as const,
         outcome: null,
         resolvedAt: null,
@@ -2925,7 +2990,7 @@ describe("<NotificationsSessionProvider />", () => {
           chatId: "chat-cloud",
           chatTitle: "Cloud chat",
           taskTitle: "Cloud epic",
-          requestId: "req-cloud-1",
+          requestId: "secret-cloud",
           requestKind: "input" as const,
         },
       },
@@ -2941,7 +3006,10 @@ describe("<NotificationsSessionProvider />", () => {
         summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
       });
     });
-    expect(dismissSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(showNotificationMock).toHaveBeenCalled();
+    });
+    expect(dismissSpy).toHaveBeenCalledTimes(2);
 
     act(() => {
       cloudSession.emitServerFrame({
@@ -2964,6 +3032,233 @@ describe("<NotificationsSessionProvider />", () => {
     });
     expect(dismissSpy).toHaveBeenCalledWith(
       notificationReplaceKey(cloudRequestRow),
+    );
+  });
+
+  it("reconciles cloud request toasts through accepted copy deltas and keeps stale or replaced requests", async () => {
+    const { resetNotificationFeedDisplayReceiptsForTests } =
+      await import("@/lib/notifications/notification-display");
+    const { toast } = await import("sonner");
+    resetNotificationFeedDisplayReceiptsForTests();
+    showNotificationMock.mockClear();
+    const dismissSpy = vi.spyOn(toast, "dismiss");
+    streamState.cloudFeedSupport = "supported";
+    const { streamClient } = await renderHostNotificationsProvider();
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+    const cloudSession = streamClient.sessionFor(
+      "host.notifications.cloudFeed.subscribe",
+    );
+    const publishRows = (
+      version: number,
+      rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
+    ): void => {
+      act(() => {
+        cloudSession.emitServerFrame({
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          connectionState: "connected",
+          version,
+          rows: [...rows],
+          summary: {
+            totalCount: rows.length,
+            unreadCount: rows.length,
+            attentionCount: rows.length,
+          },
+        });
+      });
+    };
+    const awaitToastDisplayed = async (
+      expectedCalls: number,
+    ): Promise<void> => {
+      await waitFor(() =>
+        expect(showNotificationMock).toHaveBeenCalledTimes(expectedCalls),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+    };
+    const reportAndApplyDelta = (input: {
+      readonly copyVersion: number;
+      readonly rows: ReadonlyArray<HostNotificationEntryV28>;
+      readonly patches: ReadonlyArray<{
+        readonly entryId: string;
+        readonly readAt: number | null;
+        readonly resolvedAt: number | null;
+      }>;
+      readonly hiddenIds: ReadonlyArray<string>;
+    }): void => {
+      useHostNotificationsStore.setState({ copyReport: input.copyVersion });
+      useHostNotificationsStore.getState().applyCopyDelta({
+        copyVersion: input.copyVersion,
+        rows: [...input.rows],
+        patches: [...input.patches],
+        hiddenIds: [...input.hiddenIds],
+      });
+    };
+
+    publishRows(6, []);
+    const patched = cloudRequestRow("entry-patch", "req-patch", 10);
+    publishRows(7, [patched]);
+    await awaitToastDisplayed(1);
+    expect(useCloudNotificationsStore.getState().rows).toHaveProperty(
+      cloudNotificationFeedId("entry-patch"),
+    );
+    reportAndApplyDelta({
+      copyVersion: 7,
+      rows: [],
+      patches: [{ entryId: "entry-patch", readAt: 11, resolvedAt: 12 }],
+      hiddenIds: [],
+    });
+    await waitFor(() => expect(dismissSpy).toHaveBeenCalledTimes(1));
+
+    const hidden = cloudRequestRow("entry-hidden", "req-hidden", 20);
+    publishRows(8, [hidden]);
+    await awaitToastDisplayed(2);
+    reportAndApplyDelta({
+      copyVersion: 8,
+      rows: [],
+      patches: [],
+      hiddenIds: ["entry-hidden"],
+    });
+    await waitFor(() => expect(dismissSpy).toHaveBeenCalledTimes(2));
+
+    const replaced = cloudRequestRow("entry-replaced", "req-replaced", 30);
+    publishRows(9, [replaced]);
+    await awaitToastDisplayed(3);
+    reportAndApplyDelta({
+      copyVersion: 9,
+      rows: [
+        {
+          ...replaced.entry,
+          id: "request.opened:delta-row:req-replaced",
+          sourceRef: "req-replaced",
+        },
+      ],
+      patches: [],
+      hiddenIds: ["entry-replaced"],
+    });
+    expect(dismissSpy).toHaveBeenCalledTimes(2);
+    reportAndApplyDelta({
+      copyVersion: 9,
+      rows: [
+        {
+          ...replaced.entry,
+          id: "request.opened:delta-row:req-replaced",
+          sourceRef: "req-replaced",
+          resolvedAt: 35,
+        },
+      ],
+      patches: [],
+      hiddenIds: ["entry-replaced"],
+    });
+    await waitFor(() => expect(dismissSpy).toHaveBeenCalledTimes(3));
+
+    const stale = cloudRequestRow("entry-stale", "req-stale", 40);
+    publishRows(10, [stale]);
+    await awaitToastDisplayed(4);
+    const dismissCallsBeforeStaleDelta = dismissSpy.mock.calls.length;
+    reportAndApplyDelta({
+      copyVersion: 9,
+      rows: [],
+      patches: [{ entryId: "entry-stale", readAt: 41, resolvedAt: 42 }],
+      hiddenIds: [],
+    });
+    expect(dismissSpy).toHaveBeenCalledTimes(dismissCallsBeforeStaleDelta);
+    reportAndApplyDelta({
+      copyVersion: 10,
+      rows: [],
+      patches: [{ entryId: "entry-stale", readAt: 41, resolvedAt: 42 }],
+      hiddenIds: [],
+    });
+    await waitFor(() =>
+      expect(dismissSpy).toHaveBeenCalledTimes(
+        dismissCallsBeforeStaleDelta + 1,
+      ),
+    );
+
+    const otherOrigin = cloudRequestRow("entry-other-origin", "req-other", 50);
+    publishRows(11, [otherOrigin]);
+    await awaitToastDisplayed(5);
+    const dismissCallsBeforeOtherOrigin = dismissSpy.mock.calls.length;
+    useHostNotificationsStore.getState().noteDeltaOrigin("host-b");
+    useHostNotificationsStore.getState().setOriginReport("host-b", 11);
+    useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+      copyVersion: 11,
+      rows: [],
+      patches: [{ entryId: "entry-other-origin", readAt: 51, resolvedAt: 51 }],
+      hiddenIds: [],
+    });
+    await waitFor(() =>
+      expect(dismissSpy).toHaveBeenCalledTimes(
+        dismissCallsBeforeOtherOrigin + 1,
+      ),
+    );
+  });
+
+  it("clears tracked request toasts when the account signs out", async () => {
+    const {
+      displayNotificationRows,
+      dismissResolvedRequestNotificationToasts,
+      resetNotificationFeedDisplayReceiptsForTests,
+      notificationReplaceKey,
+    } = await import("@/lib/notifications/notification-display");
+    const { toast } = await import("sonner");
+    resetNotificationFeedDisplayReceiptsForTests();
+    const dismissSpy = vi.spyOn(toast, "dismiss");
+    const { streamClient } = await renderHostNotificationsProvider();
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.feed.subscribe",
+      );
+    });
+    const requestRow = {
+      feedId: "host:request.opened:request.opened:chat-signout:req-signout",
+      source: "host" as const,
+      sourceId: "request.opened:chat-signout:req-signout",
+      originHostId: mockLocalHostEntry.hostId,
+      createdAt: 10,
+      readAt: null,
+      title: "Needs you",
+      body: "Question waiting",
+      payload: { kind: "chat" as const, epicId: "epic-a", chatId: "chat-a" },
+      hostKind: "request.opened" as const,
+      appLocalKind: null,
+      globalEntry: null,
+      severity: "needs_action" as const,
+      outcome: null,
+      resolvedAt: null,
+      sourceRef: "req-signout",
+      category: "task" as const,
+    };
+    displayNotificationRows(
+      [requestRow],
+      {
+        showNotification: showNotificationMock,
+        playChime: vi.fn(),
+        onToastClick: vi.fn(),
+        notifies: () => true,
+      },
+      mockLocalHostEntry.hostId,
+    );
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+    });
+    await waitFor(() => {
+      expect(
+        streamClient.sessionFor("host.notifications.feed.subscribe").closeCount,
+      ).toBeGreaterThan(0);
+    });
+    dismissSpy.mockClear();
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-signout"],
+      notificationIds: [],
+    });
+    expect(dismissSpy).not.toHaveBeenCalledWith(
+      notificationReplaceKey(requestRow),
     );
   });
 
