@@ -43,10 +43,6 @@ import {
   wrapperFor,
 } from "./artifact-attachment-fixtures";
 
-const mocks = vi.hoisted(() => ({
-  readHeldEpicAttachmentBytes: vi.fn(),
-}));
-
 const originalCreateObjectURL = Object.getOwnPropertyDescriptor(
   URL,
   "createObjectURL",
@@ -61,10 +57,6 @@ const fakeHandle = { epicId: "epic-1" };
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () => fakeHandle,
   useOpenEpicHandle: () => fakeHandle,
-}));
-
-vi.mock("@/lib/epic-replica-reads", () => ({
-  readHeldEpicAttachmentBytes: mocks.readHeldEpicAttachmentBytes,
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -103,7 +95,6 @@ afterEach(() => {
   }
   useAuthStore.getState().setSignedOut();
   vi.useRealTimers();
-  mocks.readHeldEpicAttachmentBytes.mockReset();
   resetEpicImageFetcherIdentity();
 });
 
@@ -137,11 +128,9 @@ describe("useEpicImageFetcher", () => {
     // The host's verdict, sniffed from the delivered bytes - the only
     // non-forgeable statement about what this image IS.
     expect(resolved.mediaType).toBe("image/png");
-    expect(mocks.readHeldEpicAttachmentBytes).not.toHaveBeenCalled();
   });
 
-  it("checks held bytes when the host reports the hash missing", async () => {
-    mocks.readHeldEpicAttachmentBytes.mockResolvedValue(new Uint8Array([9, 9]));
+  it("reports a hash the host is missing as unavailable", async () => {
     const requestWithSignal = vi.fn(() =>
       Promise.resolve({
         ok: false as const,
@@ -152,19 +141,13 @@ describe("useEpicImageFetcher", () => {
       wrapper: wrapperFor(scopeWith(requestWithSignal)),
     });
 
-    const resolved = await result.current.fetch(
-      HASH,
-      new AbortController().signal,
-    );
-
-    expect(Array.from(resolved.bytes)).toEqual([9, 9]);
-    // The doc map holds raw bytes with no sniffed header, so this leg has no
-    // verdict and the caller's declared type stands.
-    expect(resolved.mediaType).toBeNull();
+    await expect(
+      result.current.fetch(HASH, new AbortController().signal),
+    ).rejects.toThrow(/unavailable/);
+    expect(requestWithSignal).toHaveBeenCalledTimes(1);
   });
 
-  it("reports an unavailable hash", async () => {
-    mocks.readHeldEpicAttachmentBytes.mockResolvedValue(null);
+  it("reports a hash as unavailable when no host can be asked", async () => {
     const { result } = renderHook(() => useEpicImageFetcher(), {
       wrapper: wrapperFor(null),
     });
@@ -304,8 +287,6 @@ describe("useEpicImageFetcher", () => {
       writable: true,
       value: () => undefined,
     });
-    mocks.readHeldEpicAttachmentBytes.mockResolvedValue(null);
-
     const oldBuildError = new HostRpcError({
       code: "E_HOST_UNSUPPORTED",
       message: "The old computer build does not serve artifact attachments",
@@ -418,11 +399,9 @@ describe("useEpicImageFetcher", () => {
 describe("useEpicImageFetcher - an image the host is still downloading", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    // What a lane-arm replica holds for an artifact image: nothing.
-    mocks.readHeldEpicAttachmentBytes.mockResolvedValue(null);
   });
 
-  it("asks again on the downloading backoff until the bytes land, reading no replica", async () => {
+  it("asks again on the downloading backoff until the bytes land", async () => {
     const requestWithSignal = vi
       .fn<ArtifactAttachmentReadClient["requestWithSignal"]>()
       .mockResolvedValueOnce(DOWNLOADING_ANSWER)
@@ -452,7 +431,6 @@ describe("useEpicImageFetcher - an image the host is still downloading", () => {
       bytes: new Uint8Array([1, 2, 3]),
       mediaType: "image/png",
     });
-    expect(mocks.readHeldEpicAttachmentBytes).not.toHaveBeenCalled();
   });
 
   it("stops asking when the viewer changes during a wait", async () => {

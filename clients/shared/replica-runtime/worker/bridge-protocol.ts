@@ -200,8 +200,11 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 30 adds the remote archive confirmation variant. A v29 worker
  * would dispatch it as a confirmed removal.
+ *
+ * Version 31 removes the attachment calls. A v30 renderer's picture read would
+ * come back `unserved` and reject, where it used to answer `null`.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 30;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 31;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -987,7 +990,7 @@ export function isStreamProxyEvent(
  * Every call the main thread may issue, paired with its answer.
  *
  * One map rather than two parallel unions so a request and its response cannot
- * drift: `call("attachment/read", ...)` is typed by construction, and adding a
+ * drift: `call("body/demote", ...)` is typed by construction, and adding a
  * member without its response arm does not compile.
  */
 export type RuntimeWriteAdoptionRequest =
@@ -996,42 +999,6 @@ export type RuntimeWriteAdoptionRequest =
   | { readonly phase: "cancel" };
 
 export interface RuntimeWorkerCallMap {
-  /**
-   * Attachment bytes, WAITING for a hash that has not replicated yet.
-   *
-   * The other half of the attachment class, and not a flag on
-   * `attachment/read`: `lib/epic-replica-reads.ts`'s header says outright that
-   * the two "look like one function with a flag and they are not - collapsing
-   * them is a regression one way and a hang the other". Guarding the waiting
-   * leg turns "still replicating" into "missing" for exactly the images the
-   * design expects to be late; dropping the guard on the other parks the chat
-   * chain forever.
-   *
-   * `awaitId` is the CALLER's, minted per read, because the wait has to be
-   * cancellable and a call in flight has no other name. Without cancellation
-   * this is the indefinite park that `attachment/read` was fixed to avoid - a
-   * call slot held for the life of the worker.
-   */
-  "attachment/await": {
-    request: { readonly awaitId: number; readonly hash: string };
-    /** `null` when cancelled or when the runtime tore down. */
-    response: { readonly bytes: Uint8Array | null };
-  };
-  /**
-   * Stop waiting. The pending `attachment/await` settles `null`.
-   *
-   * Its own CALL rather than a `runtime/command` push, and the difference is
-   * delivery: a dropped push leaves the worker holding a wait forever, which
-   * is the exact leak this pair exists to prevent, while a call has an answer
-   * that says it arrived. `cancelled: false` for an id that was never pending
-   * or has already settled - that race is inherent (bytes can land while the
-   * cancel is in flight) and is a no-op, not a fault.
-   */
-  "attachment/cancel": {
-    request: { readonly awaitId: number };
-    response: { readonly cancelled: boolean };
-  };
-
   /**
    * The chat creations the worker holds open, for a session swap to carry.
    *
@@ -1094,19 +1061,6 @@ export interface RuntimeWorkerCallMap {
     response: EpicMutationResult;
   };
 
-  /**
-   * Content-addressed attachment bytes out of the worker-held root replica.
-   *
-   * The response carries bytes, so it is the call that exercises the transfer
-   * path. `bytes: null` means the worker cannot answer for this hash - either
-   * it holds no replica yet, or the hash is not in the one it holds. The
-   * caller cannot tell those apart and must not: both mean "not available from
-   * here", and the surviving read paths already treat that as a skip.
-   */
-  readonly "attachment/read": {
-    readonly request: { readonly hash: string };
-    readonly response: { readonly bytes: Uint8Array | null };
-  };
   /**
    * Materialize an artifact body: the worker hands back the cold bytes, the
    * main thread builds the live `Y.Doc` from them.
@@ -1826,7 +1780,6 @@ export type RuntimeWorkerCallKind = keyof RuntimeWorkerCallMap;
 const RUNTIME_WORKER_CALL_COVERAGE: {
   readonly [K in RuntimeWorkerCallKind]: true;
 } = {
-  "attachment/read": true,
   "body/materialize": true,
   "body/release": true,
   "body/demote": true,
@@ -1839,8 +1792,6 @@ const RUNTIME_WORKER_CALL_COVERAGE: {
   "command/enqueue": true,
   "command/adopt-replacement": true,
   "chat-creations/read": true,
-  "attachment/await": true,
-  "attachment/cancel": true,
 };
 
 export const RUNTIME_WORKER_CALL_KINDS: readonly RuntimeWorkerCallKind[] =
@@ -1877,7 +1828,7 @@ export type RuntimeWorkerCallByKind = {
  * A call as it travels: the kind and its request, in one clonable value.
  *
  * Distributed over the map's keys so `kind` and `request` stay correlated
- * inside the union - a frame naming `"attachment/read"` cannot carry
+ * inside the union - a frame naming `"body/release"` cannot carry
  * `body/demote`'s request.
  */
 export type RuntimeWorkerCall = RuntimeWorkerCallByKind[RuntimeWorkerCallKind];
@@ -1888,7 +1839,7 @@ export type RuntimeWorkerCall = RuntimeWorkerCallByKind[RuntimeWorkerCallKind];
  * One line per call rather than one generic builder, and the repetition is the
  * safety. Inside each arrow `K` is a concrete literal, so TypeScript checks the
  * object against that call's own member of {@link RuntimeWorkerCallByKind} -
- * meaning a constructor that paired `"attachment/read"` with the probe's
+ * meaning a constructor that paired `"body/demote"` with the probe's
  * request would not compile. The generic alternative can only be made to
  * compile with an assertion, and an assertion here is the worst possible
  * place for one: the envelope's discriminant is the single point where a
@@ -1900,7 +1851,6 @@ const CALL_BUILDERS: {
     request: RuntimeWorkerCallRequest<K>,
   ) => RuntimeWorkerCallByKind[K];
 } = {
-  "attachment/read": (request) => ({ kind: "attachment/read", request }),
   "body/materialize": (request) => ({ kind: "body/materialize", request }),
   "body/release": (request) => ({ kind: "body/release", request }),
   "body/demote": (request) => ({ kind: "body/demote", request }),
@@ -1917,11 +1867,6 @@ const CALL_BUILDERS: {
   }),
   "chat-creations/read": (request) => ({
     kind: "chat-creations/read",
-    request,
-  }),
-  "attachment/await": (request) => ({ kind: "attachment/await", request }),
-  "attachment/cancel": (request) => ({
-    kind: "attachment/cancel",
     request,
   }),
 };
@@ -2078,7 +2023,7 @@ export function isWorkerToMainFrame(
 /**
  * Per-call response parsers, keyed by call kind.
  *
- * These exist so the endpoint can hand a caller of `call("attachment/read",
+ * These exist so the endpoint can hand a caller of `call("body/demote",
  * …)` a value of that call's response type without an assertion anywhere. The
  * pending-call table is keyed by call id and therefore cannot carry each
  * entry's response type; a parser indexed by the kind restores it, and does so
@@ -2095,17 +2040,6 @@ export const CALL_RESPONSE_PARSERS: {
     value: unknown,
   ) => RuntimeWorkerCallResponse<K> | null;
 } = {
-  "attachment/await": (value) => {
-    if (!isRecord(value)) return null;
-    if (value.bytes === null) return { bytes: null };
-    return isUint8Array(value.bytes) ? { bytes: value.bytes } : null;
-  },
-  "attachment/cancel": (value) => {
-    if (!isRecord(value)) return null;
-    return typeof value.cancelled === "boolean"
-      ? { cancelled: value.cancelled }
-      : null;
-  },
   "chat-creations/read": (value) => {
     if (!isRecord(value)) return null;
     const creations: unknown = value.creations;
@@ -2149,12 +2083,6 @@ export const CALL_RESPONSE_PARSERS: {
         : null;
     }
     return null;
-  },
-
-  "attachment/read": (value) => {
-    if (!isRecord(value)) return null;
-    if (value.bytes === null) return { bytes: null };
-    return isUint8Array(value.bytes) ? { bytes: value.bytes } : null;
   },
   "body/materialize": (value) => {
     if (!isRecord(value)) return null;

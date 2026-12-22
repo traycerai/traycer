@@ -723,12 +723,6 @@ function createDirtyEpicHandle(
     ingestFenceIdentity: 0,
     deleteArtifact: () => Promise.resolve(false),
     reparentArtifact: () => Promise.resolve(false),
-    readAttachmentBytes: () => Promise.resolve(null),
-    hasAttachmentBytes: () => false,
-    // The WAITING leg, distinct from the prompt read above - see
-    // `epic-replica-reads.ts`, whose headers say the two must not be merged.
-    awaitAttachmentBytes: () => Promise.resolve(null),
-    heldAttachmentHashes: [],
     bodyResidencyVersion: 0,
     getArtifactFragment: () => null,
     getArtifactBodyAwareness: () => null,

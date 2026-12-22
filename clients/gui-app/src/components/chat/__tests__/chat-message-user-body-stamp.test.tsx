@@ -39,11 +39,6 @@ const openEpicHandleMocks = vi.hoisted(() => ({
     store: {
       getState: () => {
         chats: { byId: Record<string, never>; allIds: string[] };
-        hasAttachmentBytes: (hash: string) => boolean;
-        readAttachmentBytes: (
-          hash: string,
-          signal: AbortSignal,
-        ) => Promise<Uint8Array | null>;
       };
       subscribe: (listener: () => void) => () => void;
     };
@@ -97,9 +92,6 @@ beforeEach(() => {
     store: {
       getState: () => ({
         chats: { byId: {}, allIds: [] },
-        hasAttachmentBytes: () => false,
-        readAttachmentBytes: (_hash: string, _signal: AbortSignal) =>
-          Promise.resolve(null),
       }),
       subscribe: () => () => undefined,
     },
