@@ -1754,14 +1754,16 @@ export function createScreencastController(options: {
           namesNoSurface(input))));
 
   /**
-   * A copy's frame leaving waits for its answer under the identity it
-   * carries; one that cannot leave (`null`) has no answer coming, and
-   * failed.
+   * A menu choice leaving waits for its answer once sent: a copy under the
+   * identity it carries, a clear for its `touchSelection: null`. One that
+   * cannot leave (`null`) has no answer coming.
    */
-  const noteCopyLeaving = (
+  const noteTouchMenuActionLeaving = (
     input: ControllerInput,
     identity: { readonly armEpoch: number; readonly seq: number } | null,
   ): void => {
+    if (input.kind !== "touchMenuAction") return;
+    if (unsentClears.delete(input) && identity !== null) pendingClears += 1;
     const copy = takeUnsentCopy(input);
     if (copy === undefined) return;
     if (identity === null) copy.fail();
@@ -1769,8 +1771,9 @@ export function createScreencastController(options: {
   };
 
   /** The copy waiting on `input`, taken from those whose frame has not left. */
-  const takeUnsentCopy = (input: ControllerInput): PendingCopy | undefined => {
-    if (input.kind !== "touchMenuAction") return undefined;
+  const takeUnsentCopy = (
+    input: TouchMenuActionInput,
+  ): PendingCopy | undefined => {
     const copy = unsentCopies.get(input);
     unsentCopies.delete(input);
     return copy;
@@ -1781,7 +1784,7 @@ export function createScreencastController(options: {
     channel: BrowserInputChannelLabel | null,
   ): void => {
     if (!accessAdmits(input)) {
-      noteCopyLeaving(input, null);
+      noteTouchMenuActionLeaving(input, null);
       return;
     }
     sendAllowedWireInput(input, channel);
@@ -1886,7 +1889,7 @@ export function createScreencastController(options: {
   ): void => {
     const armEpoch = inputEnabled ? leavingEpoch(input) : null;
     if (armEpoch === null) {
-      noteCopyLeaving(input, null);
+      noteTouchMenuActionLeaving(input, null);
       return;
     }
     trackSentKey(input);
@@ -1902,7 +1905,7 @@ export function createScreencastController(options: {
       armEpoch,
       seq: inputSequence,
     };
-    noteCopyLeaving(input, { armEpoch, seq: inputSequence });
+    noteTouchMenuActionLeaving(input, { armEpoch, seq: inputSequence });
     inputSequence += 1;
     const transport = inputTransport;
     const preferred = usableChannel(channel, frame);
@@ -2038,6 +2041,7 @@ export function createScreencastController(options: {
    * `clipboardText` the host answers each with: by their frame until it
    * leaves, then by the arm epoch and sequence it left under.
    */
+  const unsentClears = new Set<TouchMenuActionInput>();
   const unsentCopies = new Map<TouchMenuActionInput, PendingCopy>();
   const sentCopies = new Map<string, PendingCopy>();
   const selectionHandleInput = rafCoalescer<ScreencastTouchGestureInput>(
@@ -2129,6 +2133,19 @@ export function createScreencastController(options: {
     return true;
   };
 
+  const noteTouchSelection = (
+    selection: ScreencastTouchGestures["selection"],
+  ): void => {
+    // On the stream's order, every selection the host made before a
+    // clear arrives ahead of the null that answers it.
+    if (pendingClears > 0 || unsentClears.size > 0) {
+      if (selection !== null) return;
+      if (pendingClears > 0) pendingClears -= 1;
+    }
+    if (selection === null) releaseSelectionHandle(false);
+    publishTouchGestures({ ...touchGestures, selection });
+  };
+
   const noteTouchGestureFrame = (frame: TouchGestureFrame): void => {
     // A rect or point measured in a view the tile no longer shows would land
     // in the wrong place: such a frame is dropped.
@@ -2147,14 +2164,7 @@ export function createScreencastController(options: {
         publishTouchGestures({ ...touchGestures, menu: frame.menu });
         return;
       case "touchSelection":
-        // On the stream's order, every selection the host made before a
-        // clear arrives ahead of the null that answers it.
-        if (pendingClears > 0) {
-          if (frame.selection !== null) return;
-          pendingClears -= 1;
-        }
-        if (frame.selection === null) releaseSelectionHandle(false);
-        publishTouchGestures({ ...touchGestures, selection: frame.selection });
+        noteTouchSelection(frame.selection);
         return;
       case "touchDrag": {
         const {
@@ -2355,12 +2365,13 @@ export function createScreencastController(options: {
     releaseSelectionHandle(false);
     publishTouchGestures({ ...touchGestures, selection: null });
     if (activeArmEpoch === null || inputAccess !== "all") return;
-    pendingClears += 1;
-    sendTouchMenuAction({
+    const frame: TouchMenuActionInput = {
       kind: "touchMenuAction",
       action: "clearSelection",
       text: null,
-    });
+    };
+    unsentClears.add(frame);
+    sendTouchMenuAction(frame);
   };
 
   /**
@@ -2372,12 +2383,11 @@ export function createScreencastController(options: {
   ): void => {
     // A dropped Cut is typing the field lost, and is told as that.
     for (const frame of dropped) {
+      unsentClears.delete(frame);
       const copy = takeUnsentCopy(frame);
       if (frame.action === "cut") copy?.withdraw();
       else copy?.fail();
     }
-    const clears = dropped.filter((frame) => frame.action === "clearSelection");
-    pendingClears = Math.max(0, pendingClears - clears.length);
   };
 
   const releaseWaitsForDown = (input: ControllerInput): boolean => {
@@ -2395,7 +2405,10 @@ export function createScreencastController(options: {
   // A wheel still waiting for its animation frame goes ahead of the discrete
   // input that follows it, on the same ordered paths.
   const sendInput = (input: ControllerInput): void => {
-    if (!inputEnabled) return;
+    if (!inputEnabled) {
+      noteTouchMenuActionLeaving(input, null);
+      return;
+    }
     // A keyup can arrive outside the textarea after focus moved.
     const waitForDown = releaseWaitsForDown(input);
     if (

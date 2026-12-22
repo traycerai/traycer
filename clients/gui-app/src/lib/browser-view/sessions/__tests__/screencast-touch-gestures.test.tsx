@@ -506,6 +506,43 @@ describe("dismissing the selection", () => {
 
     expect(lastState(mounted).selection).toEqual(SELECTION);
   });
+
+  it("keeps holding back across a reconnect that keeps the field until the sent clear is answered", () => {
+    const mounted = mirroredPhoneHoldingAnArrow();
+    const { controller } = mounted;
+    controller.noteViewportEpoch(VIEW.viewportEpoch);
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    controller.dismissTouchSelection();
+    expect(framesOf(mounted, "touchMenuAction")).toEqual([]);
+
+    loseStream(mounted);
+    const resume = reopenStream(mounted);
+    if (resume === null) throw new Error("the reconnect asked for no arm");
+    controller.noteArmed(resume.armEpoch);
+    controller.noteViewportEpoch(VIEW.viewportEpoch);
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    expect(lastState(mounted).selection).toBeNull();
+
+    controller.noteTextFieldReady(true);
+    controller.noteTextField(
+      field({
+        text: "ab",
+        selectionStart: 2,
+        selectionEnd: 2,
+        sampleSeq: 9,
+        appliedSeq: 0,
+      }),
+    );
+    expect(framesOf(mounted, "touchMenuAction")).toMatchObject([
+      { action: "clearSelection", armEpoch: resume.armEpoch },
+    ]);
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    expect(lastState(mounted).selection).toBeNull();
+
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, null));
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    expect(lastState(mounted).selection).toEqual(SELECTION);
+  });
 });
 
 describe("the host closing the menu", () => {
@@ -607,6 +644,38 @@ describe("a clear whose answer never comes", () => {
     controller.dismissTouchSelection();
 
     controller.noteTouchGestureFrame(menuFrame(VIEW));
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+
+    expect(lastState(mounted).selection).toEqual(SELECTION);
+  });
+
+  it("is forgotten when access narrows before the clear frame can leave", () => {
+    const mounted = mountPhone();
+    const { controller } = mounted;
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    fireEvent.pointerMove(mounted.overlay, {
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: 120,
+      clientY: 160,
+    });
+    const originalPush = mounted.sent.push.bind(mounted.sent);
+    mounted.sent.push = (...frames) => {
+      const length = originalPush(...frames);
+      if (
+        frames.some(
+          (frame) => frame.kind === "pointer" && frame.type === "move",
+        )
+      )
+        controller.setInputAccess("navigation");
+      return length;
+    };
+
+    controller.dismissTouchSelection();
+    mounted.sent.push = originalPush;
+    expect(framesOf(mounted, "touchMenuAction")).toEqual([]);
+
+    controller.setInputAccess("all");
     controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
 
     expect(lastState(mounted).selection).toEqual(SELECTION);
