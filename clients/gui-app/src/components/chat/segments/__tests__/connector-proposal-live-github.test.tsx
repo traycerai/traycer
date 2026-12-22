@@ -3,6 +3,8 @@ import {
   ENVIRONMENT_ID,
   proposalDirectory,
   harness,
+  deferred,
+  scopeKey,
   servicesAnswer,
   renderLive,
   environmentAnswer,
@@ -191,6 +193,37 @@ describe("ConnectorProposalLive GitHub", () => {
     expect(wire.calls).toEqual([]);
     expect(card.runner.launchUrls).toEqual([]);
     expect(card.botRefreshes()).toBe(0);
+  });
+
+  it("says the connection changed when an unchanged reread lands during the press's own read", async () => {
+    const own = deferred<Response>();
+    let holding = false;
+    harness.servicesRoute = () => {
+      if (!holding) return githubServices([]);
+      holding = false;
+      return own.promise;
+    };
+    const wire = newReturnsWire(["github"]);
+    const card = await mountCard({
+      wire,
+      catalogueId: "github",
+      directory: proposalDirectory,
+    });
+    expect(await screen.findByText("Connect GitHub to Personal")).toBeTruthy();
+    holding = true;
+    await pressConnect("GitHub");
+    await waitFor(() => expect(holding).toBe(false));
+
+    await act(() =>
+      card.live.queryClient.invalidateQueries({ queryKey: scopeKey() }),
+    );
+    own.resolve(githubServices([]));
+
+    expect(
+      await screen.findByText("The GitHub connection changed. Try again."),
+    ).toBeTruthy();
+    expect(wire.calls).toEqual([]);
+    expect(card.runner.launchUrls).toEqual([]);
   });
 
   it("offers no Connect and reads no capability for the released row shape", async () => {

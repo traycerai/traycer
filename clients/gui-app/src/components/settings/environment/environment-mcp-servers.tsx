@@ -1304,7 +1304,7 @@ function EnvironmentMcpServers({
       name: label,
       current: () =>
         pageCurrent() &&
-        (target.kind === "custom" || renderedRead?.current() === true),
+        (target.kind === "custom" || renderedRead?.accessCurrent() === true),
       lifetime: pageCurrent,
       refused: (code, createdId, failed) => {
         if (
