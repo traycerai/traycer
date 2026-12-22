@@ -19,8 +19,6 @@ import { LABEL_COLORS } from "@/components/organization/label-colors";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { cn } from "@/lib/utils";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
-import { useRegisteredEpicLocalHome } from "@/lib/epic-selectors";
-import { isPreservedOrphanEpic } from "./preserved-orphan-epic";
 import { useTabTaskRights } from "./tab-task-rights";
 
 export function TabColorPicker(props: {
@@ -132,8 +130,6 @@ function EpicOrganizationMenu(props: {
   const epicId = props.tab.epicId;
   const organization = useOrganization();
   const rights = useTabTaskRights(epicId);
-  const preservedOrphan = isPreservedOrphanEpic(epicId);
-  const localHome = useRegisteredEpicLocalHome(epicId);
   return (
     <>
       {organization !== null && rights.rightsUnknown ? (
@@ -146,7 +142,7 @@ function EpicOrganizationMenu(props: {
       <TaskOrganizationMenu
         taskId={epicId}
         poolLabelFallback
-        includeType={!preservedOrphan && !localHome}
+        includeType={false}
         rightsUnknown={rights.rightsUnknown}
         title={props.tab.name}
         canEdit={rights.canEdit}

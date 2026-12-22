@@ -1422,10 +1422,12 @@ function TaskListSectionBlock(props: {
       data-section-dragging={isDraggingSection ? true : undefined}
       className={cn(
         "relative flex flex-col gap-0.5",
-        !props.first && "mt-1 border-t border-border/60",
+        !props.first && "mt-1",
         // A run with no heading (the draft below the environments) keeps the
-        // room a heading's row gives the others below the line.
-        !props.first && section.heading === null && "pt-1.5",
+        // separator and room a heading's row gives the others.
+        !props.first &&
+          section.heading === null &&
+          "border-t border-border/60 pt-1.5",
         isDraggingSection && "opacity-60",
       )}
     >
@@ -1529,7 +1531,7 @@ function TaskListSectionHeader(props: {
         <div
           data-testid={`task-list-section-header-${section.key}`}
           className={cn(
-            "group/section-header flex shrink-0 items-center gap-1 ps-1.5 pe-1",
+            "group/section-header flex shrink-0 items-center gap-1 border-y border-border/60 ps-1.5 pe-1",
             box,
           )}
         >

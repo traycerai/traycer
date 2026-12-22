@@ -308,7 +308,33 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         complete: true,
         copyDelta: null,
       }),
-      "epic.getTaskContexts": () => ({ tasks: {} }),
+      "epic.getTaskContexts": (request) => {
+        const pinnedIds = new Set(serverPinned.map(idOf));
+        const byId = new Map(ALL_TASKS.map((task) => [idOf(task), task]));
+        const tasks: Record<
+          string,
+          | { readonly status: "found"; readonly task: ListTaskLight }
+          | { readonly status: "confirmed-absent" }
+        > = {};
+        const localHomedTaskIds: string[] = [];
+        const ownerEnvironmentIdByTaskId: Record<string, string> = {};
+        for (const taskId of request.taskIds) {
+          const found = byId.get(taskId);
+          if (found === undefined) {
+            tasks[taskId] = { status: "confirmed-absent" };
+            continue;
+          }
+          tasks[taskId] = {
+            status: "found",
+            task: { ...found, pinned: pinnedIds.has(taskId) },
+          };
+          if (found.home === "local") localHomedTaskIds.push(taskId);
+          if (found.ownerEnvironmentId !== undefined) {
+            ownerEnvironmentIdByTaskId[taskId] = found.ownerEnvironmentId;
+          }
+        }
+        return { tasks, localHomedTaskIds, ownerEnvironmentIdByTaskId };
+      },
       "epic.listPinned": () => ({
         version: String(serverVersion),
         tasks: [...serverPinned],

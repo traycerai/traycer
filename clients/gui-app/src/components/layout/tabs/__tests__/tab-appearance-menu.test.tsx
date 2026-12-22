@@ -65,13 +65,6 @@ interface OrganizationFixtureState {
   loadTaskContext: Mock<() => Promise<GetTaskContextsResponse>>;
 }
 
-const localHomeState = vi.hoisted(() => ({ value: false }));
-
-vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
-  useRegisteredEpicLocalHome: () => localHomeState.value,
-}));
-
 vi.mock("@/components/task-bots/task-type-menu", () => ({
   TaskTypeMenu: () => <div data-testid="stub-task-type-menu" />,
 }));
@@ -876,20 +869,15 @@ describe("tab appearance controls", () => {
     expect(screen.queryByLabelText("Icon")).toBeNull();
   });
 
-  it("hides Type for a local-home epic while keeping Labels available", async () => {
+  it("omits Type from the task tab right-click menu while keeping Labels available", async () => {
     organizationState.organization = organizationFixture(accountView());
     organizationState.loadTaskContext.mockResolvedValue(
       taskContextsResponse(personalTaskContextScenarios(["epic-a"])),
     );
-    localHomeState.value = true;
-    try {
-      renderMenu();
-      expect(
-        await screen.findByRole("menuitem", { name: "Labels" }),
-      ).toBeTruthy();
-      expect(screen.queryByTestId("stub-task-type-menu")).toBeNull();
-    } finally {
-      localHomeState.value = false;
-    }
+    renderMenu();
+    expect(
+      await screen.findByRole("menuitem", { name: "Labels" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("stub-task-type-menu")).toBeNull();
   });
 });
