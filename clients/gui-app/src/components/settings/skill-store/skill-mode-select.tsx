@@ -18,8 +18,8 @@ import { LOCK_TOOLTIP_MEMBER, skillModeOptions } from "./skill-dialog-words";
 /**
  * Dropdown for a skill's change setting: two choices (`Self-evolving`,
  * `Frozen`) on ordinary, derived, or commit/tag-pinned skills, and three
- * choices (`Follows <source>`, `Self-evolving`, `Frozen`) on built-ins and
- * branch-imported skills.
+ * choices (`Follows <source>`, `Self-evolving`, `Frozen`) on branch-imported
+ * skills.
  */
 export function SkillModeSelect(props: {
   readonly value: SkillMode;

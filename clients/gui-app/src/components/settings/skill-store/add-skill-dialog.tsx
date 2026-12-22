@@ -19,8 +19,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
-import { useShippedSkillsQuery } from "@/hooks/skill-store/use-shipped-skills-query";
 import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   useSkillAdd,
@@ -415,24 +413,18 @@ function AddSkillDialogBody(props: {
 }
 
 /**
- * Every name the environment's skills go by, as the page lists them: each
- * listed skill's, and each built-in's the app on its computer ships. Null
- * until the environment's own list is read: the store does not refuse a name
- * already in use, so Add waits for it. A built-in's name needs no wait, as the
- * store keeps names starting `traycer-` for the built-ins.
+ * Every name the environment's skills go by, as the page lists them, and those
+ * of Traycer's skills. Null until the list is read: the store does not refuse
+ * a name already in use, so Add waits for it.
  */
 function useEnvironmentSkillNames(
   environmentId: string,
 ): ReadonlySet<string> | null {
   const list = useSkillListQuery(environmentId);
-  const scope = useTeamViewingHost();
-  const shipped = useShippedSkillsQuery(environmentId, scope.client);
   if (list.data === undefined || list.data === null) return null;
   return new Set([
     ...list.data.skills.map(skillName),
-    ...(shipped.data?.outcome === "listed"
-      ? shipped.data.skills.map((skill) => skill.name)
-      : []),
+    ...list.data.traycerSkills.map((skill) => skill.name),
   ]);
 }
 
@@ -796,7 +788,6 @@ function RepositoryImportForm(props: {
               environment={props.environment}
               appliesTo={props.appliesTo}
               appliesNow={null}
-              othersKeepTraycers={false}
               place={{ labelledBy: appliesToLabel }}
               trigger={null}
               open={choosing}
@@ -922,7 +913,6 @@ function ReadSkillForm(props: {
               environment={props.environment}
               appliesTo={props.appliesTo}
               appliesNow={null}
-              othersKeepTraycers={false}
               place={{ labelledBy: appliesToLabel }}
               trigger={null}
               open={choosing}

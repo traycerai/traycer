@@ -2575,8 +2575,6 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   // What the app on a computer ships changes only when that app updates: read
   // when asked, never polled.
-  "environment.builtInSkills.list": { ...LATEST_SCHEDULING, poll: null },
-  "environment.builtInSkills.read": { ...LATEST_SCHEDULING, poll: null },
   "environment.move.accept": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

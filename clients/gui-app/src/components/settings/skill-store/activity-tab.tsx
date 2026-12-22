@@ -35,9 +35,8 @@ import type {
 import type { SkillsPick } from "@/lib/skill-store/skills-pick";
 import { ActivityChangeDialog } from "./activity-change-dialog";
 import { InfoTip } from "./info-tip";
-import { listedForPick, listedRows } from "./skill-list-model";
+import { listedForPick, listedRows, type PickListing } from "./skill-list-model";
 import type { OpenOverList } from "./skill-open-selection";
-import type { PickListing } from "./use-pick-listing";
 
 /** A person who never looked has seen nothing: every change of someone else's is new. */
 const NEVER_SEEN = Number.NEGATIVE_INFINITY;
@@ -49,7 +48,7 @@ const NEVER_SEEN = Number.NEGATIVE_INFINITY;
  */
 export function ActivityTab(props: {
   readonly pick: SkillsPick;
-  readonly listing: PickListing;
+  readonly listing: PickListing | undefined;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   // What is new, and the seen moment the tab moves, are one environment's.
@@ -65,7 +64,7 @@ export function ActivityTab(props: {
 
 function EnvironmentActivity(props: {
   readonly pick: SkillsPick;
-  readonly listing: PickListing;
+  readonly listing: PickListing | undefined;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   const { pick } = props;
@@ -186,10 +185,12 @@ function useActivityLook(
 }
 
 /** What each skill's name opens: its row on the Skills tab, for the skills the pick lists. */
-function listedOpens(listing: PickListing): ReadonlyMap<string, OpenOverList> {
-  if (listing.list === undefined) return new Map();
+function listedOpens(
+  listing: PickListing | undefined,
+): ReadonlyMap<string, OpenOverList> {
+  if (listing === undefined) return new Map();
   return new Map(
-    listedRows(listing.list.groups).flatMap((row) =>
+    listedRows(listing.groups).flatMap((row) =>
       row.skill === null ? [] : [[row.skill.skillId, row.opens] as const],
     ),
   );

@@ -15,6 +15,7 @@ import {
   newSkillsSettingSchema,
   skillStaleSchema,
   skillWrittenSchema,
+  traycerSkillSettingSchema,
   type SkillRepositoryImportAnswer,
   type SkillRepositoryScanAnswer,
   type SkillWritten,
@@ -151,6 +152,7 @@ export async function readSkillStore<T>(
   route: Exclude<
     SkillsRoute,
     | "write"
+    | "traycer-skill"
     | "places"
     | "seen"
     | "repository/scan"
@@ -223,6 +225,21 @@ export async function writeNewSkillsSetting(
     requestInEnvironment(caller, { frozen }),
   );
   return answerAs(answer, newSkillsSettingSchema).frozen;
+}
+
+/** Removes one of Traycer's skills from the caller's environment, or brings it back, for anyone in it. */
+export async function writeTraycerSkillSetting(
+  caller: SkillStoreCaller,
+  name: string,
+  enabled: boolean,
+): Promise<void> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "traycer-skill",
+    requestInEnvironment(caller, { name, enabled }),
+  );
+  answerAs(answer, traycerSkillSettingSchema);
 }
 
 export type SkillStoreWriteAnswer =

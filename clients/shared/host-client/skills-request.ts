@@ -17,6 +17,8 @@ export const SKILLS_ROUTES = [
   "files",
   "write",
   "new-skills",
+  "traycer-skill",
+  "traycer-files",
   "places",
   "activity",
   "seen",

@@ -29,6 +29,7 @@ import {
   skillVersionSchema,
   type DeletedSkill,
   type SkillActivity,
+  type SkillFiles,
   type SkillHistory,
   type SkillList,
   type SkillVersion,
@@ -494,19 +495,43 @@ export function useSkillFileTextQuery(
             { skillId, version: file.version, sha256: [file.sha256] },
             skillFilesSchema,
           );
-          const read = answer.files.find(
-            (entry) => entry.sha256 === file.sha256,
-          );
-          if (read === undefined) throw new Error();
-          return textOf(decodeBase64(read.content));
+          return textIn(answer, file.sha256);
         },
     "fixed",
     null,
   );
 }
 
+/** One file's text of one of Traycer's skills, as {@link useSkillFileTextQuery} reads a store skill's. */
+export function useTraycerSkillFileTextQuery(
+  environmentId: string,
+  sha256: string,
+): UseQueryResult<string | null> {
+  return useSkillStoreRead(
+    (userId) => skillStoreQueryKeys.fileText(userId, sha256),
+    async (auth, userId) =>
+      textIn(
+        await readSkillStore(
+          { auth, environmentId, userId },
+          "traycer-files",
+          { sha256: [sha256] },
+          skillFilesSchema,
+        ),
+        sha256,
+      ),
+    "fixed",
+    null,
+  );
+}
+
+function textIn(answer: SkillFiles, sha256: string): string | null {
+  const read = answer.files.find((entry) => entry.sha256 === sha256);
+  if (read === undefined) throw new Error();
+  return textOf(decodeBase64(read.content));
+}
+
 /** Text when the bytes are UTF-8 with no NUL; anything else has no preview. */
-export function textOf(bytes: Uint8Array): string | null {
+function textOf(bytes: Uint8Array): string | null {
   let text: string;
   try {
     text = utf8Text(bytes);

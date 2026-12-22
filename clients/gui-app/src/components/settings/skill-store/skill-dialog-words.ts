@@ -6,10 +6,7 @@ import type {
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import {
-  followsModeLabel,
-  sourceDisplayName,
-} from "@/lib/skill-store/skill-store-words";
+import { followsModeLabel } from "@/lib/skill-store/skill-store-words";
 
 /**
  * The sentences the skill and review dialogs build from values. Several were
@@ -75,7 +72,7 @@ export interface SkillModeOption {
 
 /**
  * The dropdown options for a skill's setting: 3 choices when the skill has an
- * update source (built-in or imported), 2 choices otherwise.
+ * repository to follow, 2 choices otherwise.
  */
 export function skillModeOptions(
   source: SkillSource | null,
@@ -96,34 +93,29 @@ export function skillModeOptions(
       },
     ];
   }
-  const sourceName = sourceDisplayName(source);
-  const sourceVersion =
-    source.kind === "built_in"
-      ? "Traycer's version"
-      : "the repository's version";
   const waiter = personal ? "you" : "an admin";
   return [
     {
       mode: "follows",
       label: followsModeLabel(source),
-      description: `Always ${sourceVersion}. An agent's change waits for ${waiter}.`,
+      description: `Always the repository's version. An agent's change waits for ${waiter}.`,
     },
     {
       mode: "self_evolving",
       label: SELF_EVOLVING,
-      description: `Agents change it at once. Updates from ${sourceName} apply until it is changed here.`,
+      description: `Agents change it at once. Updates from ${source.label} apply until it is changed here.`,
     },
     {
       mode: "frozen",
       label: FROZEN,
-      description: `Nothing changes until ${acceptor} it, an update from ${sourceName} included.`,
+      description: `Nothing changes until ${acceptor} it, an update from ${source.label} included.`,
     },
   ];
 }
 
 /** Confirmation dialog when switching a Customized skill back to Follows <source>. */
 export function followAgainTitle(source: SkillSource): string {
-  return `Follow ${sourceDisplayName(source)} again?`;
+  return `Follow ${source.label} again?`;
 }
 
 export function followAgainDescription(
@@ -131,11 +123,11 @@ export function followAgainDescription(
   personal: boolean,
 ): string {
   const edits = personal ? "your edits" : "your team's edits";
-  return `Agents will use the latest version from ${sourceDisplayName(source)}, replacing ${edits}. Your earlier version stays in History if you want to restore it.`;
+  return `Agents will use the latest version from ${source.label}, replacing ${edits}. Your earlier version stays in History if you want to restore it.`;
 }
 
 export function followAgainAction(source: SkillSource): string {
-  return `Follow ${sourceDisplayName(source)}`;
+  return `Follow ${source.label}`;
 }
 
 /** Confirmation dialog when restoring a customized version from History onto a Follows skill. */
@@ -154,13 +146,15 @@ export function acceptingFollowsNotice(personal: boolean): string {
     : "Accepting moves this skill to Frozen so future changes wait for approval.";
 }
 
-/** Source chip beside a sourced skill's name (Built-in or From <repo>). */
-export function sourceMark(source: SkillSource | ListedSkillSource): {
+/** A chip beside a skill's name, and what its tooltip says. */
+export interface SkillMark {
   readonly label: string;
   readonly tooltip: string;
-} {
-  if (source.kind === "built_in") return BUILT_IN_MARK;
-  if ("refKind" in source && source.refKind === "pinned") {
+}
+
+/** The source chip beside an imported skill's name (From <repo>). */
+export function sourceMark(source: ListedSkillSource): SkillMark {
+  if (source.refKind === "pinned") {
     const shortSha =
       source.commitSha !== null
         ? source.commitSha.slice(0, 7)
@@ -170,7 +164,7 @@ export function sourceMark(source: SkillSource | ListedSkillSource): {
       tooltip: `Taken at commit ${shortSha}. It will not update.`,
     };
   }
-  if ("ref" in source && source.ref !== null) {
+  if (source.ref !== null) {
     const pathPart = source.subpath.length > 0 ? ` (${source.subpath})` : "";
     return {
       label: `From ${source.label}`,
@@ -183,27 +177,23 @@ export function sourceMark(source: SkillSource | ListedSkillSource): {
   };
 }
 
-/** The marks beside a built-in's name, with their tooltips. */
-const BUILT_IN_MARK = {
+/** The chip beside one of Traycer's skills, which only follow Traycer. */
+export const TRAYCER_SKILL_MARK: SkillMark = {
   label: "Built-in",
-  tooltip: "Shipped with the app.",
-} as const;
-export const CUSTOMIZED_MARK = {
-  label: "Customized",
-  tooltip: "Edited here. Updates from Traycer wait for approval.",
-} as const;
+  tooltip: "Always Traycer's version.",
+};
 
-/** Tooltip for the `Customized` chip on a built-in or repository-imported skill. */
-export function customizedTooltipFor(
-  source: SkillSource | ListedSkillSource | null,
-): string {
-  if (source === null || source.kind === "built_in") {
-    return CUSTOMIZED_MARK.tooltip;
-  }
-  if ("refKind" in source && source.refKind === "pinned") {
-    return "Edited here.";
-  }
-  return `Updates from ${source.label} wait for approval.`;
+export const CUSTOMIZED = "Customized";
+
+/** The chip on an imported skill with edits of its own. */
+export function customizedMark(source: ListedSkillSource): SkillMark {
+  return {
+    label: CUSTOMIZED,
+    tooltip:
+      source.refKind === "pinned"
+        ? "Edited here."
+        : `Updates from ${source.label} wait for approval.`,
+  };
 }
 export const DERIVED_FROM_TOOLTIP = "Started as a copy of this skill.";
 
