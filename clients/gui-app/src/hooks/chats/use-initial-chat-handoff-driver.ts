@@ -1,3 +1,14 @@
+import {
+  requireAccountStorageLock,
+  supportsExclusiveDraftWrites,
+} from "@/lib/persist/account-storage-lock";
+import {
+  type DraftOwnerLifetime,
+  readDraftOwnerLifetimeSnapshot,
+  subscribeDraftOwnerLifetime,
+  draftOwnerLifetimeCurrent,
+} from "@/lib/persist/draft-owner";
+import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
@@ -33,9 +44,11 @@ import {
   type FailedSendRestorationState,
 } from "@/stores/chats/chat-session-store";
 import {
+  refreshInitialHandoff,
   isOpeningPendingConsume,
   releaseRestoredFollowUps,
   restoreTaskFollowUps,
+  taskFollowUpBlocks,
   selectInitialChatHandoff,
   selectSettledFollowUpIds,
   selectUnsettledFollowUps,
@@ -140,15 +153,16 @@ export function useInitialChatHandoffDriver(
     getDraftBlobBridgeSupported,
     isQueueEditOpen,
   } = options;
-  const { handoff, hasUnsettledFollowUps, openingSettled } =
+  const { handoff, firstUnsettled, openingSettled } =
     useInitialChatHandoffStore(
       useShallow((state) => {
         const current = selectInitialChatHandoff(state, scope);
         return {
           handoff: current,
-          hasUnsettledFollowUps:
-            current?.chatId === nodeId &&
-            selectUnsettledFollowUps(state, current).length > 0,
+          firstUnsettled:
+            current?.chatId === nodeId
+              ? selectUnsettledFollowUps(state, current).at(0)
+              : undefined,
           openingSettled: isOpeningPendingConsume(state, current),
         };
       }),
@@ -187,26 +201,30 @@ export function useInitialChatHandoffDriver(
     messages,
     snapshotLoaded,
   } = chatSnapshot;
-  const withdrawing =
-    hasUnsettledFollowUps &&
-    delivery?.state.phase === "withdrawn" &&
-    delivery.messageId === handoff?.messageId;
+  const withdrawn = delivery?.state.phase === "withdrawn";
+  const hasUnsettledFollowUps = firstUnsettled !== undefined;
+  const watchEdits = hasUnsettledFollowUps || withdrawn;
   // Closing the last edit publishes to the staging store even if no folder
   // was picked. Follow-ups still to settle listen for that change: none of
   // them goes back to the composer while an edit is open.
   const editing = useSyncExternalStore(
-    hasUnsettledFollowUps
-      ? useWorktreeIntentStagingStore.subscribe
-      : noEditSubscription,
-    () => hasUnsettledFollowUps && isQueueEditOpen(),
+    watchEdits ? useWorktreeIntentStagingStore.subscribe : noEditSubscription,
+    () => watchEdits && isQueueEditOpen(),
   );
+  const seed = seededMessage(handoff, firstUnsettled);
+  const preparedActionId = seed?.clientActionId ?? null;
   const sendContent = useSeededSendContent(
-    handoff,
+    seed,
     nodeId,
     getDraftBlobBridgeSupported,
   );
   // The request context every stream of this window dials with.
   const sender = useHostBinding()?.hostClient ?? null;
+  const lifetime = useSyncExternalStore(
+    subscribeDraftOwnerLifetime,
+    readDraftOwnerLifetimeSnapshot,
+    readDraftOwnerLifetimeSnapshot,
+  );
   const retryRevision = useDraftRestoreRetryRevision();
   const failedPersistRef = useRef<FailedOpeningPersist | null>(null);
 
@@ -235,15 +253,15 @@ export function useInitialChatHandoffDriver(
       deliveryMessageId: delivery?.messageId ?? null,
       openingSettled,
     });
-    if (step.kind !== "consume" || handoff === null) {
+    if (step.kind !== "consume") {
       failedPersistRef.current = null;
     }
     const holdOpeningConsume =
       !openingSettled &&
       handoff?.opensNewTask === true &&
       !taskReady &&
-      delivery?.state.phase !== "withdrawn";
-    applyInitialChatHandoffStep({
+      !withdrawn;
+    const input: ApplyInitialChatHandoffStepInput = {
       draftAddress,
       failedPersistRef,
       handoff,
@@ -255,11 +273,19 @@ export function useInitialChatHandoffDriver(
       retryRevision,
       scope,
       sendContent,
+      preparedActionId,
       sender,
       state,
       readState: handle.store.getState,
       step,
-    });
+    };
+    if (
+      step.kind === "consume" &&
+      handoff?.opening &&
+      !desktopUndeliveredSends()
+    )
+      return consumeBrowserOpening(input, handoff, lifetime);
+    applyInitialChatHandoffStep(input);
   }, [
     acceptedActions,
     canAct,
@@ -271,6 +297,7 @@ export function useInitialChatHandoffDriver(
     handle.store,
     handoff,
     isQueueEditOpen,
+    lifetime,
     messages,
     nodeId,
     openingSettled,
@@ -279,11 +306,35 @@ export function useInitialChatHandoffDriver(
     retryRevision,
     scope,
     sendContent,
+    preparedActionId,
     sender,
     snapshotLoaded,
     taskReady,
+    withdrawn,
   ]);
-  return withdrawing;
+  // Legacy openings return the queue first. A saved create is restored with
+  // its queue by the delivery driver under one claim.
+  return (
+    withdrawn &&
+    (editing ||
+      (handoff?.chatId === nodeId &&
+        delivery.messageId === handoff.messageId &&
+        (handoff.opening ? !handoff.opening.committed : hasUnsettledFollowUps)))
+  );
+}
+
+function seededMessage(
+  handoff: InitialChatHandoff | null,
+  first: TaskFollowUp | undefined,
+) {
+  if (handoff?.opening === undefined) return handoff;
+  if (first?.content === undefined) return null;
+  return {
+    key: handoff.key,
+    hostId: handoff.hostId,
+    clientActionId: first.clientActionId,
+    content: first.content,
+  };
 }
 
 /**
@@ -320,7 +371,10 @@ export function useInitialChatHandoffDriver(
  * nothing to decide, no state, no extra render.
  */
 function useSeededSendContent(
-  handoff: InitialChatHandoff | null,
+  handoff: Pick<
+    InitialChatHandoff,
+    "key" | "clientActionId" | "hostId" | "content"
+  > | null,
   nodeId: string,
   getDraftBlobBridgeSupported: () => boolean,
 ): JsonContent | null {
@@ -447,6 +501,7 @@ interface ApplyInitialChatHandoffStepInput {
    * cannot resolve.
    */
   readonly sendContent: JsonContent | null;
+  readonly preparedActionId: string | null;
   /** What the resend goes out on; see {@link applyInitialChatHandoffStep}. */
   readonly sender: QueuedWriteSender | null;
   readonly state: ChatSessionState;
@@ -477,6 +532,16 @@ export function composerDraftIsEmpty(address: ChatDraftAddress): boolean {
   return !contentIsSubmittable(draft.content);
 }
 
+function matchingDeliveryPhase(
+  state: ChatSessionState,
+  handoff: InitialChatHandoff,
+) {
+  const delivery = state.messageDelivery;
+  return delivery?.messageId === handoff.messageId
+    ? delivery.state.phase
+    : null;
+}
+
 /** The host can hold an opening long before the agent has it. Only the
  * started phase or a legacy acknowledgement may release its follow-ups. */
 function settleFollowUps(
@@ -484,7 +549,8 @@ function settleFollowUps(
   handoff: InitialChatHandoff,
   items: readonly TaskFollowUp[],
 ): boolean {
-  const { state, scope } = input;
+  const { scope } = input;
+  const state = input.readState();
   const owner = handoff.userId;
   if (
     owner === null ||
@@ -497,10 +563,9 @@ function settleFollowUps(
       handoff
   )
     return false;
-  const phase =
-    state.messageDelivery?.messageId === handoff.messageId
-      ? state.messageDelivery.state.phase
-      : null;
+  const phase = matchingDeliveryPhase(state, handoff);
+  if (handoff.opening !== undefined)
+    return deliverFollowUps(input, owner, items, handoff);
   if (phase === "pending" || phase === "preparing") return false;
   if (phase !== "withdrawn")
     return deliverFollowUps(input, owner, items, handoff);
@@ -544,6 +609,21 @@ function followUpsClaim(
     : input.state.draftRestoreClaim("handoff-follow-ups", messageId);
 }
 
+function followUpContent(
+  item: TaskFollowUp,
+  index: number,
+  input: ApplyInitialChatHandoffStepInput,
+): JsonContent | null {
+  if (item.content === undefined)
+    return { type: "doc", content: plainTextParagraphs(item.text) };
+  if (hashOnlyImageHashes(item.content).length === 0) return item.content;
+  // Settled items can remain in storage if rewriting the queue failed.
+  // Only the action whose bytes were prepared can use this document.
+  return index === 0 && input.preparedActionId === item.clientActionId
+    ? input.sendContent
+    : null;
+}
+
 /**
  * Sends the follow-ups in order. One that cannot go out puts it and the rest
  * back in the composer; while that composer cannot take them, the unsent
@@ -570,11 +650,14 @@ function deliverFollowUps(
       item.deliveryPolicy === "after_safe_point" && live.steerProtocolSupported
         ? "after_safe_point"
         : "after_turn";
+    const content = followUpContent(item, index, input);
+    if (content === null)
+      return keepUnsentFollowUps(input, handoff, unsent, index > 0);
     const sent = live.sendSeededUserMessage({
       ...(item.desktopDraft === true ? { draftDeliveries: [] } : {}),
       messageId: item.messageId,
       clientActionId: item.clientActionId,
-      content: { type: "doc", content: plainTextParagraphs(item.text) },
+      content,
       sender: { type: "user", userId: owner },
       settings: handoff.settings,
       accountContext: item.accountContext ?? handoff.accountContext,
@@ -587,6 +670,8 @@ function deliverFollowUps(
         .markFollowUpsSettled(handoff, [item.clientActionId]);
       continue;
     }
+    if (handoff.opening !== undefined)
+      return keepUnsentFollowUps(input, handoff, unsent, index > 0);
     // Kept off the composer while a queue edit is open, as a withdrawn
     // opening's are; closing the edit settles them again.
     if (
@@ -700,6 +785,54 @@ function applyInitialChatHandoffStep(
   }
 }
 
+function openingDelivered(
+  input: ApplyInitialChatHandoffStepInput,
+  handoff: InitialChatHandoff,
+): boolean {
+  const live = input.readState();
+  if (
+    input.scope.hostId !== handoff.hostId ||
+    input.profileUserId !== handoff.userId ||
+    live.connectionStatus !== "open" ||
+    connectionChatAccessVerdict(live).kind !== "allowed"
+  )
+    return false;
+  const phase = matchingDeliveryPhase(live, handoff);
+  if (phase === "withdrawn" || handoff.opening?.withdrawn) return false;
+  return phase === "started" || handoff.opening?.intent?.kind === "delivered";
+}
+
+function consumeBrowserOpening(
+  input: ApplyInitialChatHandoffStepInput,
+  handoff: InitialChatHandoff,
+  lifetime: DraftOwnerLifetime | null,
+): (() => void) | undefined {
+  if (
+    !supportsExclusiveDraftWrites() ||
+    lifetime?.owner !== handoff.userId ||
+    !openingDelivered(input, handoff)
+  )
+    return undefined;
+  let active = true;
+  void requireAccountStorageLock(() => {
+    // A sibling's append needs a fresh render to prepare its own image bytes.
+    if (
+      !active ||
+      !draftOwnerLifetimeCurrent(lifetime) ||
+      !sendsAsQueueOwner(input.sender, handoff.userId) ||
+      refreshInitialHandoff(input.scope, false) !== handoff ||
+      !draftOwnerLifetimeCurrent(lifetime)
+    )
+      return;
+    consumeOpening(input, null);
+  }).catch(() => {
+    // Keep the queue for a later delivery pass if storage is unavailable.
+  });
+  return () => {
+    active = false;
+  };
+}
+
 /**
  * Last failed persistence write for this mounted driver's opening handoff, so
  * a desktop reload of the exact same unchanged record after a persistent save
@@ -811,6 +944,8 @@ function consumeOpening(
     handoff === null ||
     selectInitialChatHandoff(store, input.scope) !== handoff
   )
+    return;
+  if (handoff.opening !== undefined && !openingDelivered(input, handoff))
     return;
   const followUps = handoff.followUps?.length ? handoff.followUps : null;
   if (input.holdOpeningConsume && followUps === null) return;
@@ -1024,7 +1159,7 @@ function writeRefusedPrompt(back: {
           draftAddress,
           appendBlocks(
             readComposerDraftSnapshot(draftAddress).content,
-            queued.flatMap((item) => plainTextParagraphs(item.text)),
+            taskFollowUpBlocks(queued),
           ),
           null,
         );

@@ -10,10 +10,12 @@ import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
+  initialChatHandoffKey,
   registerInitialChatHandoff,
   selectInitialChatHandoff,
   selectNewTaskHandoff,
@@ -108,7 +110,16 @@ describe("a just-sent task's opening preview across an account switch", () => {
     expect(durableRecordOf(ALICE)?.chatId).toBe(CHAT_ID);
     expect(durableRecordOf(ALICE)?.status).toBe("pending");
     expect(
-      window.localStorage.getItem(persistKey(STORE_KEYS.initialChatHandoff)),
+      window.localStorage.getItem(
+        recordMapStorageKey(
+          persistKey(STORE_KEYS.initialChatHandoff),
+          initialChatHandoffKey({
+            hostId: null,
+            userId: ALICE,
+            epicId: EPIC_ID,
+          }),
+        ),
+      ),
     ).toContain(CHAT_ID);
     expect(
       useEpicCanvasStore

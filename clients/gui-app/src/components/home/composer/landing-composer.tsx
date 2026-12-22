@@ -11,6 +11,10 @@ import {
   isPreferenceServed,
   preferenceStorage,
 } from "@/lib/persist/preference-storage";
+import {
+  selectDraftOpening,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
@@ -154,6 +158,7 @@ import { useResolvedWorkspaceFolders } from "@/hooks/workspace/use-resolved-work
 import { deriveFolderlessAllowedWorkspaceAvailability } from "@/lib/composer/workspace-composer-availability";
 import {
   useLandingComposerActions,
+  type LandingComposerActions,
   type LandingComposerSubmitArgs,
   type LandingPlacementRefusal,
   type LandingStagedSandboxResult,
@@ -290,15 +295,52 @@ function liveSubmitToolbar(store: ComposerToolbarStore): LandingSubmitToolbar {
  * Retry, ahead of the host's own notice.
  */
 function useSendFailureNotice(
+  actions: LandingComposerActions,
   runtime: DraftRuntime | null,
-  hostNotice: ComposerHostNoticeState | null,
-  dismissHostNotice: () => void,
+  isSubmitting: boolean,
+  {
+    notice: hostNotice,
+    dismiss: dismissHostNotice,
+  }: {
+    readonly notice: ComposerHostNoticeState | null;
+    readonly dismiss: () => void;
+  },
 ): {
   readonly shown: ComposerHostNoticeState | null;
   readonly dismiss: () => void;
 } {
   const failure = usePendingTaskFailure(runtime?.pendingTask ?? null);
+  const userId = useAuthStore((state) => state.profile?.userId ?? null);
+  const opening = useInitialChatHandoffStore((state) =>
+    runtime === null
+      ? null
+      : selectDraftOpening(state, runtime.draftId, userId),
+  );
   return useMemo(() => {
+    if (
+      opening &&
+      isSubmitting &&
+      actions.retryingActionId !== opening.clientActionId
+    )
+      return { shown: hostNotice, dismiss: dismissHostNotice };
+    if (opening) {
+      return {
+        shown: {
+          kind: "refused",
+          pending: actions.isPending,
+          message:
+            failure?.message ??
+            "Couldn’t confirm task creation. Retry to check.",
+          action: {
+            label: "Retry",
+            onAction: () => {
+              void actions.retryOpening(opening);
+            },
+          },
+        },
+        dismiss: dismissHostNotice,
+      };
+    }
     if (failure === null || runtime === null)
       return { shown: hostNotice, dismiss: dismissHostNotice };
     const task = runtime.pendingTask;
@@ -317,7 +359,15 @@ function useSendFailureNotice(
         task.dismiss();
       },
     };
-  }, [dismissHostNotice, failure, hostNotice, runtime]);
+  }, [
+    dismissHostNotice,
+    failure,
+    hostNotice,
+    runtime,
+    opening,
+    actions,
+    isSubmitting,
+  ]);
 }
 
 /** Both preparation and the create itself hold this window's Send. */
@@ -1589,13 +1639,18 @@ function ComputerLandingComposer(
   // Submit-time refusal copy. The G4 re-point used to
   // share this slot; it narrates as a toast now, and only when it actually
   // reset staged intent — see the effect below.
+  const hostNotice = useComposerHostNotice(resolvedHostId, sendRefusal);
   const {
-    notice: hostNotice,
     raise: raiseHostNotice,
     raiseSendRefusal,
     dismiss: dismissHostNotice,
-  } = useComposerHostNotice(resolvedHostId, sendRefusal);
-  const notice = useSendFailureNotice(runtime, hostNotice, dismissHostNotice);
+  } = hostNotice;
+  const notice = useSendFailureNotice(
+    actions,
+    runtime,
+    isSubmitting,
+    hostNotice,
+  );
   // G4: this composer FOLLOWS the effective host only when nothing else
   // answered its placement - no override, no pin IN FORCE - and only then
   // does a derivation move re-point it and its host-dependent state must not

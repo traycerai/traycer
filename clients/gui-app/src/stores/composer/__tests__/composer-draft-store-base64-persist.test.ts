@@ -1,3 +1,4 @@
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -7,7 +8,6 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "../composer-draft-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { recordMapStorageKey } from "@/lib/persist/keys";
 
 const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
 const USER_ID = "user-b64-persist";
@@ -43,9 +43,11 @@ function pendingB64ImageDoc(): JsonContent {
 function persistedDraftsFromLocalStorage(
   taskId: string,
 ): Record<string, unknown> {
-  const rowKey = recordMapStorageKey(
-    recordMapStorageKey(STORAGE_KEY, USER_ID),
-    JSON.stringify(["drafts", stamped(taskId)]),
+  const rowKey = phoneDraftRowKey(
+    STORAGE_KEY,
+    USER_ID,
+    "drafts",
+    stamped(taskId),
   );
   const raw = window.localStorage.getItem(rowKey);
   expect(raw).not.toBeNull();

@@ -20,6 +20,7 @@ import {
   act,
   fireEvent,
   screen,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import {
@@ -35,8 +36,13 @@ import type { EpicExistenceVerdict } from "@/lib/epics/epic-existence-poll";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import {
+  HOST_ID,
   LANDING_SURFACE,
   editComposerContent,
   mountComposer,
@@ -80,6 +86,10 @@ import {
   type TaskReservation,
 } from "@/stores/home/pending-task";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 
 const lostAnswer = vi.hoisted(() => ({
   enabled: false,
@@ -409,25 +419,32 @@ describe("a pending new task across draft and chat transitions", () => {
 });
 
 describe("an unanswered create", () => {
-  it.each(["retry", "edit and resubmit"] as const)(
+  // A browser answer is saved under the composer lock.
+  beforeEach(async () => {
+    installComposerWebLocks();
+    await useComposerDraftStore.persist.rehydrate();
+  });
+  afterEach(removeComposerWebLocks);
+
+  it.each(["retry", "edit and resubmit", "intent retry"] as const)(
     "%s reuses the first create's wire fields and billing after the clock and selection change",
     async (recovery) => {
       lostAnswer.enabled = true;
+      if (recovery === "intent retry") {
+        // A local handshake advertises only unary methods.
+        recordNegotiatedHostManifest(HOST_ID, {
+          "epic.create": { major: 1, minor: 7 },
+        });
+        onTestFinished(resetNegotiatedManifests);
+      }
       useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
       markOpenedDraftAsNewTask(DRAFT_ID);
       mountComposer(DRAFT_ID, null);
       await prepareComposerContent();
       vi.useFakeTimers();
       vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-      createEpic.mockRejectedValueOnce(
-        new HostTransportFailureError({
-          code: "RPC_ERROR",
-          message: "connection closed before reply",
-          requestId: "lost-create",
-          method: "epic.create",
-          fatalDetails: null,
-        }),
-      );
+      const firstAnswer = Promise.withResolvers<unknown>();
+      createEpic.mockImplementationOnce(() => firstAnswer.promise);
       createEpic.mockImplementation(() => new Promise(() => undefined));
 
       press();
@@ -437,6 +454,17 @@ describe("an unanswered create", () => {
       expect(
         payloadAt(first, ["chat", "initialMessage", "accountContext"]),
       ).toEqual({ type: "PERSONAL" });
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      firstAnswer.reject(
+        new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "connection closed before reply",
+          requestId: "lost-create",
+          method: "epic.create",
+          fatalDetails: null,
+        }),
+      );
+      await advance(0);
       await advance(HELD_LANDING_SEND_DEADLINE_MS + 1);
       expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
       act(() => {
@@ -445,13 +473,21 @@ describe("an unanswered create", () => {
         });
       });
       vi.setSystemTime(Date.now() + 10_000);
-      if (recovery === "retry") {
+      if (recovery !== "edit and resubmit") {
         fireEvent.click(screen.getByRole("button", { name: "Retry" }));
       } else {
         press();
       }
       await advance(0);
       expect(createEpic).toHaveBeenCalledTimes(2);
+      if (recovery === "intent retry") {
+        const pending = screen.getByRole("button", { name: "Retry" });
+        expect(pending.hasAttribute("disabled")).toBe(true);
+        expect(
+          within(pending).getByTestId("composer-host-notice-action-pending"),
+        ).toBeTruthy();
+        expect(lostAnswer.probes).toBe(0);
+      }
       const second = createEpic.mock.calls[1]?.[0];
       expect(payloadAt(second, ["epic"])).toEqual(payloadAt(first, ["epic"]));
       expect(payloadAt(second, ["chat"])).toEqual(payloadAt(first, ["chat"]));

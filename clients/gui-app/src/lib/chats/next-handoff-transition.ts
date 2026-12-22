@@ -113,6 +113,8 @@ export function nextHandoffTransition(
     return { kind: "noop" };
   }
 
+  if (handoff.opening !== undefined) return hostOpeningStep(handoff, ctx);
+
   if (ctx.openingSettled) {
     return {
       kind: "consume",
@@ -147,6 +149,20 @@ export function nextHandoffTransition(
   }
 
   return { kind: "noop" };
+}
+
+function hostOpeningStep(
+  handoff: InitialChatHandoff,
+  ctx: HandoffTransitionContext,
+): HandoffStep {
+  // A receipt only identifies the chat. Only the host can dispatch the opening.
+  return handoff.opening?.committed &&
+    ctx.snapshotLoaded &&
+    ctx.canAct &&
+    (handoff.opening.intent?.kind === "delivered" ||
+      deliveryViewNamesHandoff(handoff, ctx))
+    ? { kind: "consume", clientActionId: null }
+    : { kind: "noop" };
 }
 
 function canConsumeBeforeWaitingChat(
