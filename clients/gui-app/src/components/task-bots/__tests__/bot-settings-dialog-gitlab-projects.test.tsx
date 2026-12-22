@@ -4,6 +4,7 @@ import {
   KEY,
   dialogState,
   openDialog,
+  openDialogAtTab,
   saveButton,
   setupDialogChannelsHooks,
 } from "./bot-settings-dialog-channels-support";
@@ -19,6 +20,7 @@ import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/c
 import {
   createServer,
   ENABLED_SLACK,
+  NOT_CONNECTED_SLACK,
   isChecked,
   opsOf,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
@@ -290,6 +292,61 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     await user.click(card.getByRole("button", { name: "Clear" }));
     expect(saveButton().disabled).toBe(false);
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("keeps the project to connect when GitLab refuses it, and offers Save again", async () => {
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      descriptors: [
+        {
+          ...GITLAB_DESCRIPTOR,
+          bindingSchema: {
+            ...GITLAB_DESCRIPTOR.bindingSchema,
+            mentionScope: {
+              key: "all",
+              label: "All connected projects",
+              narrowKind: "project",
+            },
+          },
+        },
+      ],
+      mentions: [{ provider: "gitlab", state: "everywhere", scopes: [] }],
+      gitlabProjects: [],
+      optionsByScopeKind: {
+        "mention-project": [],
+        project: [{ key: "project:43", label: "acme/two" }],
+      },
+      mentionsUpdateFailure: { kind: "not_found" },
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = await screen.findByRole("dialog");
+    const openGitlab = async () => {
+      await user.click(
+        await within(dialog).findByRole("button", { name: "GitLab" }),
+      );
+      return screen.findByRole("dialog", { name: "GitLab" });
+    };
+    const menu = await openGitlab();
+    await user.click(
+      within(menu).getByRole("button", { name: "Connect a project" }),
+    );
+    await user.click(
+      await within(menu).findByRole("button", { name: "acme/two" }),
+    );
+    await user.keyboard("{Escape}");
+    await user.click(saveButton());
+
+    await screen.findByText(
+      "Couldn't save Code and issues. Save again to retry.",
+    );
+    const reopened = await openGitlab();
+    expect(
+      within(reopened)
+        .getByRole("button", { name: "acme/two" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(saveButton().disabled).toBe(false);
   });
 
   it("offers More instead of an empty notice when the first project is on the next page", async () => {
