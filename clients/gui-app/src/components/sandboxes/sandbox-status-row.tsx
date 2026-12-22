@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { Box } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
@@ -87,20 +87,22 @@ export function SandboxStatusRow(props: SandboxStatusRowProps): ReactNode {
             >
               {props.name}
             </span>
-            {props.pills.map((pill) => (
-              <Badge
-                key={pill.word}
-                variant={pill.tone}
-                className="rounded-full"
-                data-testid="sandbox-status-row-state"
-              >
-                <SandboxStateDot dot={pill.dot} />
-                {pill.word}
-              </Badge>
+            {props.pills.map((pill, index) => (
+              <Fragment key={pill.word}>
+                <Badge
+                  variant={pill.tone}
+                  className="rounded-full"
+                  data-testid="sandbox-status-row-state"
+                >
+                  <SandboxStateDot dot={pill.dot} />
+                  {pill.word}
+                </Badge>
+                {/* How long it has been in its state, which comes first. */}
+                {index === 0 && props.timer !== null ? (
+                  <SandboxStatusElapsed timer={props.timer} />
+                ) : null}
+              </Fragment>
             ))}
-            {props.timer === null ? null : (
-              <SandboxStatusElapsed timer={props.timer} />
-            )}
           </div>
           {props.details.length === 0 ? null : (
             <p

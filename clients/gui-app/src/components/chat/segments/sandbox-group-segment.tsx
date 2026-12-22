@@ -199,7 +199,6 @@ const PAST_WORKERS: ReadonlySet<HostSandboxState> = new Set([
   "destroying",
   "destroyed",
   "failed",
-  "released",
 ]);
 
 function GroupedSandboxTile(props: {

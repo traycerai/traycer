@@ -1988,11 +1988,19 @@ describe("a card of several sandboxes", () => {
     serveList([
       row("a", { frozen: true, lastTransitionAt: NOW - 180 * 60_000 }),
     ]);
-    mount(cardRegion(["a"]));
+    mount(
+      <>
+        {cardRegion(["a"])}
+        <PanelRowRegion sandboxId="a" />
+      </>,
+    );
 
     await region("card").findByText("Out of credits");
     expect(region("card").getByTestId("sandbox-tile").textContent).toMatch(
-      /Awake .+ · Out of credits/,
+      /Awake \d.* · Out of credits/,
+    );
+    expect(screen.getByRole("region", { name: "a" }).textContent).toMatch(
+      /Awake\d.*Out of credits/,
     );
   });
 

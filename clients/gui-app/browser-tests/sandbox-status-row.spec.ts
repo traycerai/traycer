@@ -293,7 +293,12 @@ for (const presses of [["Add 3"], ["Add 1", "Add 1", "Add 1"]] as const) {
       return {
         opening: section
           .getAnimations({ subtree: true })
-          .some((animation) => animation.playState === "running"),
+          .some(
+            ({ effect, playState }) =>
+              playState === "running" &&
+              effect instanceof KeyframeEffect &&
+              effect.target instanceof HTMLLIElement,
+          ),
         perRow: [...Map.groupBy(tops, (top) => top).values()].map(
           (row) => row.length,
         ),
