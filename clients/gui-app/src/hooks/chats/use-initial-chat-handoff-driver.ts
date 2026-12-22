@@ -13,7 +13,13 @@ import {
 import type { ChatDraftRestoreClaim } from "@traycer-clients/shared/landing-send-operations";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox-send";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { useStore } from "zustand";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -133,8 +139,16 @@ export function useInitialChatHandoffDriver(
     getDraftBlobBridgeSupported,
     isQueueEditOpen,
   } = options;
-  const handoff = useInitialChatHandoffStore((state) =>
-    selectInitialChatHandoff(state, scope),
+  const { handoff, hasUnsettledFollowUps } = useInitialChatHandoffStore(
+    useShallow((state) => {
+      const current = selectInitialChatHandoff(state, scope);
+      return {
+        handoff: current,
+        hasUnsettledFollowUps:
+          current?.chatId === nodeId &&
+          selectUnsettledFollowUps(state, current).length > 0,
+      };
+    }),
   );
   // A chat can confirm the folded first message before the task has a
   // snapshot. Its canvas and sidebar still need this window's opening.
@@ -170,18 +184,18 @@ export function useInitialChatHandoffDriver(
     messages,
     snapshotLoaded,
   } = chatSnapshot;
-  const hasFollowUps =
-    handoff?.chatId === nodeId && Boolean(handoff.followUps?.length);
   const withdrawing =
-    hasFollowUps &&
+    hasUnsettledFollowUps &&
     delivery?.state.phase === "withdrawn" &&
-    delivery.messageId === handoff.messageId;
+    delivery.messageId === handoff?.messageId;
   // Closing the last edit publishes to the staging store even if no folder
   // was picked. Follow-ups still to settle listen for that change: none of
   // them goes back to the composer while an edit is open.
   const editing = useSyncExternalStore(
-    hasFollowUps ? useWorktreeIntentStagingStore.subscribe : noEditSubscription,
-    () => hasFollowUps && isQueueEditOpen(),
+    hasUnsettledFollowUps
+      ? useWorktreeIntentStagingStore.subscribe
+      : noEditSubscription,
+    () => hasUnsettledFollowUps && isQueueEditOpen(),
   );
   const sendContent = useSeededSendContent(
     handoff,
@@ -191,6 +205,7 @@ export function useInitialChatHandoffDriver(
   // The request context every stream of this window dials with.
   const sender = useHostBinding()?.hostClient ?? null;
   const retryRevision = useDraftRestoreRetryRevision();
+  const failedPersistRef = useRef<FailedOpeningPersist | null>(null);
 
   useEffect(() => {
     const state = handle.store.getState();
@@ -216,12 +231,16 @@ export function useInitialChatHandoffDriver(
       ),
       deliveryMessageId: delivery?.messageId ?? null,
     });
+    if (step.kind !== "consume" || handoff === null) {
+      failedPersistRef.current = null;
+    }
     const holdOpeningConsume =
       handoff?.opensNewTask === true &&
       !taskReady &&
       delivery?.state.phase !== "withdrawn";
     applyInitialChatHandoffStep({
       draftAddress,
+      failedPersistRef,
       handoff,
       holdOpeningConsume,
       isQueueEditOpen,
@@ -395,6 +414,7 @@ function useSeededSendContent(
 }
 
 interface ApplyInitialChatHandoffStepInput {
+  readonly failedPersistRef: { current: FailedOpeningPersist | null };
   readonly handoff: InitialChatHandoff | null;
   /** Keep the opening record until the task snapshot loads while still settling queued follow-ups. */
   readonly holdOpeningConsume: boolean;
@@ -669,7 +689,15 @@ function applyInitialChatHandoffStep(
   }
 }
 
+/**
+ * Last failed persistence write for this mounted driver's opening handoff, so
+ * a desktop reload of the exact same unchanged record after a persistent save
+ * failure does not spin the driver in a tight write-reload loop. Cleared when
+ * persistence succeeds, when the opening disappears or changes identity, or on
+ * unmount.
+ */
 interface FailedOpeningPersist {
+  readonly persistKey: string;
   readonly kind: "clear-follow-ups" | "consume";
   readonly handoffSignature: string;
   readonly retryRevision: string;
@@ -677,14 +705,6 @@ interface FailedOpeningPersist {
   readonly messages: ChatSessionState["messages"];
   readonly messageDelivery: ChatSessionState["messageDelivery"];
 }
-
-/**
- * Last failed persistence write per opening handoff, so a desktop reload of
- * the exact same unchanged record after a persistent save failure does not
- * spin the driver in a tight write-reload loop. Any CAS-reloaded record change
- * or meaningful driver state transition retries once.
- */
-const failedOpeningPersists = new Map<string, FailedOpeningPersist>();
 
 function openingPersistKey(
   input: ApplyInitialChatHandoffStepInput,
@@ -702,17 +722,16 @@ function openingPersistKey(
 
 function sameFailedPersistState(
   failed: FailedOpeningPersist,
-  kind: FailedOpeningPersist["kind"],
-  handoffSignature: string,
-  input: ApplyInitialChatHandoffStepInput,
+  next: FailedOpeningPersist,
 ): boolean {
   return (
-    failed.kind === kind &&
-    failed.handoffSignature === handoffSignature &&
-    failed.retryRevision === input.retryRevision &&
-    failed.acceptedActions === input.state.acceptedActions &&
-    failed.messages === input.state.messages &&
-    failed.messageDelivery === input.state.messageDelivery
+    failed.persistKey === next.persistKey &&
+    failed.kind === next.kind &&
+    failed.handoffSignature === next.handoffSignature &&
+    failed.retryRevision === next.retryRevision &&
+    failed.acceptedActions === next.acceptedActions &&
+    failed.messages === next.messages &&
+    failed.messageDelivery === next.messageDelivery
   );
 }
 
@@ -735,32 +754,35 @@ function persistOpeningSettlement(
   claim: ChatDraftRestoreClaim | null,
   actionId: string | null,
 ): void {
-  const kind: FailedOpeningPersist["kind"] = input.holdOpeningConsume
-    ? "clear-follow-ups"
-    : "consume";
-  const persistKey = openingPersistKey(input, handoff);
-  const handoffSignature = JSON.stringify(handoff);
-  const previousFailure = failedOpeningPersists.get(persistKey);
+  const attempt: FailedOpeningPersist = {
+    persistKey: openingPersistKey(input, handoff),
+    kind: input.holdOpeningConsume ? "clear-follow-ups" : "consume",
+    handoffSignature: JSON.stringify(handoff),
+    retryRevision: input.retryRevision,
+    acceptedActions: input.state.acceptedActions,
+    messages: input.state.messages,
+    messageDelivery: input.state.messageDelivery,
+  };
+  const previousFailure = input.failedPersistRef.current;
   if (
-    previousFailure !== undefined &&
-    sameFailedPersistState(previousFailure, kind, handoffSignature, input)
+    previousFailure !== null &&
+    sameFailedPersistState(previousFailure, attempt)
   )
     return;
+  if (
+    previousFailure !== null &&
+    previousFailure.persistKey !== attempt.persistKey
+  ) {
+    input.failedPersistRef.current = null;
+  }
   const persisted = input.holdOpeningConsume
     ? clearHeldFollowUps(input, handoff, claim)
     : useInitialChatHandoffStore.getState().consume(input.scope);
   if (!persisted) {
-    failedOpeningPersists.set(persistKey, {
-      kind,
-      handoffSignature,
-      retryRevision: input.retryRevision,
-      acceptedActions: input.state.acceptedActions,
-      messages: input.state.messages,
-      messageDelivery: input.state.messageDelivery,
-    });
+    input.failedPersistRef.current = attempt;
     return;
   }
-  failedOpeningPersists.delete(persistKey);
+  input.failedPersistRef.current = null;
   if (input.holdOpeningConsume) return;
   if (claim !== null) acknowledgeDesktopDraftRestore(claim);
   if (actionId !== null) input.state.ackAcceptedAction(actionId);

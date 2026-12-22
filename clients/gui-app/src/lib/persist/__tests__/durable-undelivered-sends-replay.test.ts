@@ -593,4 +593,139 @@ describe("undelivered sends on the desktop", () => {
       handle.dispose();
     }
   });
+
+  it("releases the withdrawn opening prompt restorer once follow-ups are restored even when desktop consume fails", async () => {
+    const fs = new SwitchableFs();
+    const main = await start(null, fs);
+    const win = await openWindow(main, "w1");
+    const base = handoffFor("epic-withdrawn", "withdrawn");
+    const scope = { hostId: base.hostId, userId: USER, epicId: base.epicId };
+    expect(win.handoffs.registerInitialChatHandoff(base)).toBe(true);
+    expect(
+      win.handoffs.useInitialChatHandoffStore
+        .getState()
+        .markChatCreated(scope, base.chatId),
+    ).toBe(true);
+    expect(
+      win.handoffs.useInitialChatHandoffStore.getState().markWaitingChat(scope),
+    ).toBe(true);
+    expect(
+      win.handoffs.useInitialChatHandoffStore
+        .getState()
+        .attachFollowUps(scope, base.chatId, base.messageId, [
+          {
+            text: "queued after withdrawal",
+            messageId: "follow-withdrawn",
+            clientActionId: "action-follow-withdrawn",
+            deliveryPolicy: "after_safe_point",
+          },
+        ]),
+    ).toBe(true);
+
+    const driver =
+      await import("@/hooks/chats/use-initial-chat-handoff-driver");
+    const restoreDriver =
+      await import("@/hooks/chats/use-chat-message-delivery-restore-driver");
+    const restoreTarget =
+      await import("@/hooks/chats/test-support/plain-restore-target");
+    const composerDrafts =
+      await import("@/stores/composer/composer-draft-store");
+    const textExtract = await import("@/lib/composer/tiptap-json-content");
+
+    const draftText = (): string =>
+      textExtract.extractPlainTextFromComposerJSONContent(
+        composerDrafts.readComposerDraftSnapshot({
+          epicId: base.epicId,
+          chatId: base.chatId,
+        }).content,
+      );
+
+    const sent: ChatSubscribeClientFrame[] = [];
+    const handle = await openDriverSession({
+      epicId: base.epicId,
+      chatId: base.chatId,
+      hostId: base.hostId ?? "host-a",
+      sent,
+      deliveryMessageId: base.messageId,
+      deliveryState: {
+        phase: "withdrawn",
+        code: "MESSAGE_START_INTERRUPTED",
+        reason: "Not started",
+        missingHashes: [],
+        restore: { content: MESSAGE_CONTENT },
+        restoreClaimed: false,
+      },
+    });
+    const firstReload = Promise.withResolvers<void>();
+    let hydrations = 0;
+    const stopHydrationWatch =
+      win.handoffs.useInitialChatHandoffStore.persist.onFinishHydration(() => {
+        hydrations += 1;
+        firstReload.resolve();
+      });
+    try {
+      fs.failWrites = true;
+      const draftTarget = restoreTarget.plainRestoreTarget(
+        base.epicId,
+        base.chatId,
+      );
+      const getDraftBlobBridgeSupported = (): boolean => false;
+      const { result } = renderHook(() => {
+        const waitingForFollowUps = driver.useInitialChatHandoffDriver({
+          handle,
+          nodeId: base.chatId,
+          draftTarget,
+          scope,
+          profileUserId: USER,
+          getDraftBlobBridgeSupported,
+          isQueueEditOpen: () => false,
+        });
+        restoreDriver.useChatMessageDeliveryRestoreDriver({
+          waitingForFollowUps,
+          handle,
+          draftTarget,
+          profileUserId: USER,
+        });
+        return waitingForFollowUps;
+      });
+
+      await firstReload.promise;
+      await waitFor(() =>
+        expect(draftText()).toBe("fix the login bug\nqueued after withdrawal"),
+      );
+      expect(result.current).toBe(false);
+      // Handoff still awaits cleanup on disk without spinning or duplicating text.
+      expect(
+        win.handoffs.selectInitialChatHandoff(
+          win.handoffs.useInitialChatHandoffStore.getState(),
+          scope,
+        )?.followUps,
+      ).toHaveLength(1);
+      expect(fs.rejectedWriteData).toHaveLength(1);
+      expect(hydrations).toBe(1);
+
+      // Once disk writes recover, consume removes the opening without
+      // duplicating the restored follow-ups in the composer.
+      fs.failWrites = false;
+      act(() => {
+        handle.store.setState({ acceptedActions: {} });
+      });
+      await waitFor(() =>
+        expect(
+          win.handoffs.selectInitialChatHandoff(
+            win.handoffs.useInitialChatHandoffStore.getState(),
+            scope,
+          ),
+        ).toBeNull(),
+      );
+      expect(draftText()).toBe("fix the login bug\nqueued after withdrawal");
+      expect(main.read(recordKey(HANDOFFS, `${USER}\x1f${base.epicId}`))).toBe(
+        UNDELIVERED_SEND_TOMBSTONE,
+      );
+    } finally {
+      stopHydrationWatch();
+      cleanup();
+      handle.dispose();
+    }
+  });
 });
