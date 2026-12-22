@@ -2168,6 +2168,98 @@ describe("AuthService provisional boot session", () => {
       expect(service.currentSubscriptionStatus()).toBe("PRO");
     });
 
+    it("C13f2c: failed sign-out while reactive post-rotate validation is open does not coalesce the new generation's 1s retry onto the obsolete ordinary revalidation", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeService();
+      await signInStoredCredentials(host, "user-1", "token-a");
+      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+
+      let phase: "boot" | "reactive" = "boot";
+      const staleReactiveBValidation = createDeferredResponse();
+      let tokenBValidationCalls = 0;
+      restoreFetch();
+      restoreFetch = installFetch((_input, init) => {
+        const authHeader = init?.headers?.Authorization ?? "";
+        const bearer = authHeader.startsWith("Bearer ")
+          ? authHeader.slice("Bearer ".length)
+          : authHeader;
+        if (phase === "boot") {
+          return status(500);
+        }
+        if (bearer === "token-b") {
+          tokenBValidationCalls += 1;
+          if (tokenBValidationCalls === 1) {
+            return staleReactiveBValidation.promise;
+          }
+          return okWithUserTeams("user-1", "PRO", []);
+        }
+        return status(401);
+      });
+
+      host.tokenStore.rotate = () =>
+        Promise.resolve({
+          outcome: "applied" as const,
+          diskPressure: null,
+          pair: {
+            token: "token-b",
+            refreshToken: "token-b-refresh",
+            user: {
+              id: "user-1",
+              email: "user-1@example.com",
+              name: "Test User",
+            },
+            savedAt: "2026-01-01T00:00:00.000Z",
+          },
+          rejection: null,
+        });
+
+      await service.startWithMainSession(() =>
+        Promise.resolve({
+          status: "unverified",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+          verified: false,
+        }),
+      );
+      for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+        await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Reactive revalidation observes 401 on token-a, rotates to token-b, and
+      // holds token-b's validation open inside the ordinary currentRevalidation slot.
+      phase = "reactive";
+      const obsoleteReactive = service.revalidateCurrentContext();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tokenBValidationCalls).toBe(1);
+      expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
+
+      // Fail sign-out deletion (advancing identityGeneration) while token-b's
+      // ordinary reactive validation is still pending.
+      host.tokenStore.deleteIfAccount = () =>
+        Promise.reject(new Error("disk read-only"));
+      await expect(service.signOut()).resolves.toBe(false);
+      expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
+
+      // Advance the 1s retry while the obsolete pre-sign-out reactive read is
+      // STILL open: the retry must not coalesce onto the prior generation's
+      // ordinary revalidation, and must verify immediately.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(tokenBValidationCalls).toBe(2);
+      expect(
+        useAuthStore.getState().profile?.displayCachedAvatar,
+      ).toBeUndefined();
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+
+      // Late resolution of the obsolete pre-sign-out read resolves superseded
+      // and leaves the verified session intact.
+      staleReactiveBValidation.resolve(await status(401));
+      await expect(obsoleteReactive).resolves.toEqual({ kind: "superseded" });
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+    });
+
     it("C13g: failed local sign-in launch re-arms provisional validation under the new generation so main receives a verified snapshot", async () => {
       vi.useFakeTimers();
       const { service, host } = makeService();

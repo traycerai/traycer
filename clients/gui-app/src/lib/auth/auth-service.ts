@@ -1262,6 +1262,7 @@ export class AuthService
   private currentRevalidation: Promise<LiveRevalidationOutcome | null> | null =
     null;
   private currentRevalidationBearer: OpenFrameBearerSource | null = null;
+  private currentRevalidationGeneration: number | null = null;
   private currentProvisionalPostRotateRevalidation: Promise<LiveRevalidationOutcome | null> | null =
     null;
   private pendingInvalidationRevalidation: {
@@ -3081,6 +3082,17 @@ export class AuthService
     );
   }
 
+  private activeRevalidationFor(
+    expected: OpenFrameBearerSource,
+    generation: number,
+  ): Promise<LiveRevalidationOutcome | null> | null {
+    return this.currentRevalidation !== null &&
+      this.currentRevalidationBearer === expected &&
+      this.currentRevalidationGeneration === generation
+      ? this.currentRevalidation
+      : null;
+  }
+
   private runProvisionalValidation(
     pending: ProvisionalValidationPending,
     logMessage: string,
@@ -3090,15 +3102,12 @@ export class AuthService
       return;
     }
     const expected = this.contextProvider.current()?.credentials ?? null;
-    if (
-      expected !== null &&
-      this.currentRevalidation !== null &&
-      this.currentRevalidationBearer === expected
-    ) {
-      this.ensureProvisionalRetryAfterActiveRevalidation(
-        this.currentRevalidation,
-        pending,
-      );
+    const active =
+      expected !== null
+        ? this.activeRevalidationFor(expected, pending.startGeneration)
+        : null;
+    if (active !== null) {
+      this.ensureProvisionalRetryAfterActiveRevalidation(active, pending);
       return;
     }
     void this.settleProvisionalSession(
@@ -3143,14 +3152,12 @@ export class AuthService
     if (expected === null) {
       return;
     }
-    if (
-      this.currentRevalidation !== null &&
-      this.currentRevalidationBearer === expected
-    ) {
-      this.ensureProvisionalRetryAfterActiveRevalidation(
-        this.currentRevalidation,
-        pending,
-      );
+    const active = this.activeRevalidationFor(
+      expected,
+      pending.startGeneration,
+    );
+    if (active !== null) {
+      this.ensureProvisionalRetryAfterActiveRevalidation(active, pending);
       return;
     }
     const tracked = this.validateRotatedLiveBearer(
@@ -3162,6 +3169,7 @@ export class AuthService
       if (this.currentRevalidation === tracked) {
         this.currentRevalidation = null;
         this.currentRevalidationBearer = null;
+        this.currentRevalidationGeneration = null;
       }
       if (this.currentProvisionalPostRotateRevalidation === tracked) {
         this.currentProvisionalPostRotateRevalidation = null;
@@ -3169,6 +3177,7 @@ export class AuthService
     });
     this.currentRevalidation = tracked;
     this.currentRevalidationBearer = expected;
+    this.currentRevalidationGeneration = pending.startGeneration;
     this.currentProvisionalPostRotateRevalidation = tracked;
     void tracked.catch((error: unknown) => {
       appLogger.warn(logMessage, {
@@ -3242,6 +3251,7 @@ export class AuthService
     if (invalidated !== null && this.currentRevalidation === invalidated) {
       this.currentRevalidation = null;
       this.currentRevalidationBearer = null;
+      this.currentRevalidationGeneration = null;
     }
     if (this.provisionalValidationTimer !== null) {
       AuthService.cancelTimeout(this.provisionalValidationTimer);
@@ -4378,7 +4388,10 @@ export class AuthService
     const queued = this.pendingInvalidationRevalidation;
     if (queued?.expected === expected && queued.generation === generation)
       return queued.promise;
-    const running = this.currentRevalidation;
+    const running =
+      this.currentRevalidationGeneration === generation
+        ? this.currentRevalidation
+        : null;
     if (running === null) return this.revalidateCurrentContext();
 
     // A failed earlier call still leaves this signal needing a fresh read.
@@ -4415,6 +4428,7 @@ export class AuthService
     }
     if (
       this.currentRevalidation !== null &&
+      this.currentRevalidationGeneration === generation &&
       this.currentRevalidationBearer !== expected
     ) {
       return "superseded";
@@ -4444,21 +4458,28 @@ export class AuthService
   private revalidateExpectedContext(
     expected: OpenFrameBearerSource,
   ): Promise<LiveRevalidationOutcome | null> {
-    if (this.currentRevalidation !== null) {
+    const generation = this.identityGeneration;
+    if (
+      this.currentRevalidation !== null &&
+      this.currentRevalidationGeneration === generation
+    ) {
       return this.currentRevalidationBearer === expected
         ? this.currentRevalidation
         : Promise.resolve(null);
     }
     const revalidation = this.revalidateAfterPendingForceRefresh(
       expected,
+      generation,
     ).finally(() => {
       if (this.currentRevalidation === revalidation) {
         this.currentRevalidation = null;
         this.currentRevalidationBearer = null;
+        this.currentRevalidationGeneration = null;
       }
     });
     this.currentRevalidation = revalidation;
     this.currentRevalidationBearer = expected;
+    this.currentRevalidationGeneration = generation;
     return revalidation;
   }
 
@@ -4473,10 +4494,15 @@ export class AuthService
    */
   private async revalidateAfterPendingForceRefresh(
     expected: OpenFrameBearerSource,
+    generation: number,
   ): Promise<LiveRevalidationOutcome | null> {
     if (this.currentForceRefresh !== null) {
       await this.currentForceRefresh;
-      if (this.isDisposed() || !this.isExpectedBearerCurrent(expected)) {
+      if (
+        this.isDisposed() ||
+        !this.isIdentityCurrent(generation) ||
+        !this.isExpectedBearerCurrent(expected)
+      ) {
         return null;
       }
     }
@@ -6740,7 +6766,10 @@ export class AuthService
     // `rotate`; awaiting here serializes the proactive and reactive refreshes
     // within this process, and the file lock serializes across processes - so at
     // most one process ever spends a given refresh token.
-    if (this.currentRevalidation !== null) {
+    if (
+      this.currentRevalidation !== null &&
+      this.currentRevalidationGeneration === expected.generation
+    ) {
       await this.currentRevalidation;
       if (!this.isCloudAuthorizedAuthority(expected) || allCancelled()) {
         return;
