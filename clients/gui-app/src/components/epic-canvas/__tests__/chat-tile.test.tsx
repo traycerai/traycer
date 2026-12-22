@@ -677,6 +677,21 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
         ? real
         : { ...real, data: { sandboxes }, isLoading: false };
     },
+    useSandboxRow: (...args: Parameters<typeof actual.useSandboxRow>) => {
+      const real = actual.useSandboxRow(...args);
+      const [field, id] = args;
+      const sandboxes = taskSandboxTestState.sandboxes;
+      return sandboxes === null
+        ? real
+        : sandboxes.find((row) => row[field] === id);
+    },
+    useSandboxHostListed: (hostId: string) => {
+      const real = actual.useSandboxHostListed(hostId);
+      return (
+        taskSandboxTestState.sandboxes?.some((row) => row.hostId === hostId) ??
+        real
+      );
+    },
     useSandboxListSelection: <T,>(
       ...args: Parameters<typeof actual.useSandboxListSelection<T>>
     ) => {
@@ -5374,14 +5389,12 @@ describe("<ChatTile />", () => {
     });
     expect(screen.getByText("Windowed pool message")).toBeTruthy();
     await advanceLegendListTime(60_000);
-    expect(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
 
     const redial = vi.spyOn(sessionConnectivity, "redialHostForRetry");
     const reopen = vi.spyOn(hostConnectionRegistry, "reopenHostConnectionNow");
     const originalRetry = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     const streamsBeforeRetry = chatHarness.streamCreations();
     const retryWallTime = Date.now();
@@ -5734,12 +5747,11 @@ describe("<ChatTile />", () => {
       expect(screen.getByText("Pool copy before remount retry")).toBeTruthy();
     });
     await advanceLegendListTime(60_000);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Retry original computer" }),
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+      "disabled",
+      true,
     );
-    expect(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    ).toHaveProperty("disabled", true);
     expect(
       workspaceRpcTestState.calls.filter(
         (call) => call.method === "host.status",
@@ -5780,9 +5792,10 @@ describe("<ChatTile />", () => {
     });
     expectMountedChatTileHandle(node.instanceId, remountedPoolHandle);
     expect(screen.queryByText("Pool copy before remount retry")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    ).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+      "disabled",
+      true,
+    );
     expect(
       workspaceRpcTestState.calls.filter(
         (call) => call.method === "host.status",
@@ -5791,7 +5804,7 @@ describe("<ChatTile />", () => {
 
     await advanceLegendListTime(50_001);
     const retryAfterCorrection = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     expect(retryAfterCorrection).toHaveProperty("disabled", false);
     fireEvent.click(retryAfterCorrection);
@@ -5850,9 +5863,7 @@ describe("<ChatTile />", () => {
     expect(
       chatHarness.sent.filter((frame) => frame.kind === "send"),
     ).toHaveLength(1);
-    expect(
-      screen.queryByRole("button", { name: "Retry original computer" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(
       registry
         .listHandles()
@@ -5892,7 +5903,7 @@ describe("<ChatTile />", () => {
       ).toBeTruthy();
     });
     const secondRetry = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     expect(secondRetry).toHaveProperty("disabled", false);
     fireEvent.click(secondRetry);
@@ -6132,7 +6143,7 @@ describe("<ChatTile />", () => {
     expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, poolHandle);
     await advanceLegendListTime(60_000);
     const ownerRetry = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     const redial = vi.spyOn(sessionConnectivity, "redialHostForRetry");
     const reopen = vi.spyOn(hostConnectionRegistry, "reopenHostConnectionNow");
@@ -6243,7 +6254,7 @@ describe("<ChatTile />", () => {
     });
     expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, secondPoolHandle);
     const secondOwnerRetry = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     expect(secondOwnerRetry).toHaveProperty("disabled", false);
     const secondRetryStreamIndex = chatHarness.streamCreations();
@@ -6359,9 +6370,7 @@ describe("<ChatTile />", () => {
     await advanceLegendListTime(60_000);
 
     const firstOwnerStreamIndex = chatHarness.streamCreations();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => {
       expect(chatHarness.streamCreations()).toBe(firstOwnerStreamIndex + 1);
     });
@@ -6396,9 +6405,7 @@ describe("<ChatTile />", () => {
     });
     expect(screen.getByText("Published copy before refusal")).toBeTruthy();
     await advanceLegendListTime(60_001);
-    expect(
-      screen.queryByRole("button", { name: "Retry original computer" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(
       ownerHandle.store.getState().pendingActions[sent.clientActionId],
     ).toMatchObject({
@@ -6456,9 +6463,7 @@ describe("<ChatTile />", () => {
     });
     expect(screen.getByText("Published copy before refusal")).toBeTruthy();
     const retryIndex = chatHarness.streamCreations();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(chatHarness.streamCreations()).toBe(retryIndex + 1),
     );

@@ -69,6 +69,7 @@ import {
   useHostSupportsMethod,
 } from "@/hooks/host/use-host-supports-method";
 import { openThread } from "@/lib/bots-in-tasks";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   inBotOrder,
   ownBotRankKey,
@@ -325,7 +326,7 @@ function TaskBotsList(
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const archived = useArchivedTaskBots(showArchived);
   const teammateBots = use(TeammateTaskBotsContext);
-  const open = useOpenCloudTaskChat(epicId);
+  const open = useOpenCloudTaskChat(epicId, use(MobileTileOpenTargetContext));
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
   const loaded = useEpicSnapshotLoaded();
@@ -1347,6 +1348,7 @@ function TaskBotRow(props: {
   const { epicId, bot, startsThreads, revealed } = props;
   const title = displayTitle(bot.chat.title, "bot");
   const holdAnchor = use(OverlayAnchorHoldContext);
+  const mobileTarget = use(MobileTileOpenTargetContext);
   const powers = useChatRowPowers(bot.chat.id, bot.chat.hostId);
   const setAside = powers === "set-aside";
   // Opened by a press, and moved by a drag in the list.
@@ -1460,7 +1462,12 @@ function TaskBotRow(props: {
                       cursorClass,
                     )}
                     onClick={() => {
-                      openBotTab(epicId, bot.chat, props.sessionHostId);
+                      openBotTab(
+                        epicId,
+                        bot.chat,
+                        props.sessionHostId,
+                        mobileTarget,
+                      );
                     }}
                   >
                     {title}
@@ -1630,6 +1637,7 @@ function TaskThreadRow(props: {
   /** Whether another row of its bot is the selected one, so it is not lit. */
   readonly outranked: boolean;
 }): ReactNode {
+  const mobileTarget = use(MobileTileOpenTargetContext);
   const { thread } = props;
   const title = useThreadDisplayTitle(thread.chat);
   const inFront = useChatInFrontOnCanvas([
@@ -1723,7 +1731,7 @@ function TaskThreadRow(props: {
           isDragging && "opacity-60",
         )}
         onClick={() => {
-          openThread(props.epicId, thread.chat.id);
+          openThread(props.epicId, thread.chat.id, mobileTarget);
         }}
       >
         <ThreadMark className="size-3.5" />

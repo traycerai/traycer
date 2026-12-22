@@ -32,7 +32,10 @@ import { contentHasInput } from "@/lib/composer/composer-content";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type {
+  ChatProjection,
+  ChatsSlice,
+} from "@/stores/epics/open-epic/types";
 import {
   NEW_THREAD_TITLE,
   openCreatedThread,
@@ -305,29 +308,55 @@ export function createBotThread(
   createBotThreadWithDraft(taskId, botChatId, anchor, { draft: null, fork });
 }
 
+type ThreadsByAnchor = Map<string, ChatProjection[]>;
+const threadsByChats = new WeakMap<
+  ChatsSlice["byId"],
+  Map<string, ThreadsByAnchor>
+>();
+const NO_THREADS: readonly ChatProjection[] = [];
+
 /**
- * Whether `chat` is the person's own live thread of `bot` from the message
- * `anchorMessageId`, on the bot's computer.
+ * The button and the chips under every bubble read the same immutable chat
+ * projection. Index only existing threads, so looking at more messages
+ * cannot grow the index. Preserve projection order for chips and ties.
  */
-export function isViewersThreadAt(
-  chat: ChatProjection,
-  bot: {
-    readonly id: string;
-    readonly hostId: string | null;
-    readonly userId: string | null;
-  },
+export function viewerThreadsAt(
+  chats: ChatsSlice["byId"],
+  botChatId: string,
   anchorMessageId: string,
-): boolean {
-  return (
-    threadListedUnderBot(
-      { threadOf: chat.threadOf, hostId: chat.hostId, userId: chat.userId },
-      bot,
-    ) &&
-    chat.anchorMessageId === anchorMessageId &&
-    chat.ownedByViewer &&
-    chat.archivedAt === null &&
-    chat.hostId === bot.hostId
-  );
+): readonly ChatProjection[] {
+  let byBot = threadsByChats.get(chats);
+  if (byBot === undefined) {
+    byBot = new Map<string, ThreadsByAnchor>();
+    for (const chat of Object.values(chats)) {
+      const { threadOf, anchorMessageId: anchor, hostId, userId } = chat;
+      if (
+        threadOf === undefined ||
+        anchor === undefined ||
+        !chat.ownedByViewer ||
+        chat.archivedAt !== null ||
+        !Object.hasOwn(chats, threadOf)
+      )
+        continue;
+      const bot = chats[threadOf];
+      if (
+        hostId !== bot.hostId ||
+        !threadListedUnderBot({ threadOf, hostId, userId }, bot)
+      )
+        continue;
+
+      let byAnchor = byBot.get(threadOf);
+      if (byAnchor === undefined) {
+        byAnchor = new Map<string, ChatProjection[]>();
+        byBot.set(threadOf, byAnchor);
+      }
+      const rows = byAnchor.get(anchor);
+      if (rows === undefined) byAnchor.set(anchor, [chat]);
+      else rows.push(chat);
+    }
+    threadsByChats.set(chats, byBot);
+  }
+  return byBot.get(botChatId)?.get(anchorMessageId) ?? NO_THREADS;
 }
 
 /**
@@ -340,11 +369,8 @@ export function viewersThreadAt(
   botChatId: string,
   anchorMessageId: string,
 ): ChatProjection | null {
-  if (!Object.hasOwn(chats, botChatId)) return null;
-  const bot = chats[botChatId];
   let earliest: ChatProjection | null = null;
-  for (const chat of Object.values(chats)) {
-    if (!isViewersThreadAt(chat, bot, anchorMessageId)) continue;
+  for (const chat of viewerThreadsAt(chats, botChatId, anchorMessageId)) {
     if (earliest === null || chat.createdAt < earliest.createdAt)
       earliest = chat;
   }
@@ -373,7 +399,7 @@ export function createBotThreadWithDraft(
         ? null
         : viewersThreadAt(chats, botChatId, anchor.messageId);
     if (existing !== null) {
-      openThread(taskId, existing.id);
+      openThread(taskId, existing.id, null);
       return;
     }
   }

@@ -680,12 +680,13 @@ function savedComposerRows(
   drafts: ComposerDraftStore["drafts"],
   owner: string,
 ) {
-  const rows = new Map<string, DraftState | string>();
-  for (const [key, draft] of Object.entries(drafts)) {
-    if (draft !== undefined)
-      rows.set(stampDraftKey(owner, key), savedRow(draft));
+  const rows: Record<string, DraftState | string> = {};
+  for (const key in drafts) {
+    if (!Object.hasOwn(drafts, key)) continue;
+    const draft = drafts[key];
+    if (draft !== undefined) rows[stampDraftKey(owner, key)] = savedRow(draft);
   }
-  return Object.fromEntries(rows);
+  return rows;
 }
 
 export const useComposerDraftStore = create<ComposerDraftStore>()(

@@ -87,6 +87,10 @@ class TraycerStreamingHighlighter {
    */
   private coreLoad: Promise<void> | null = null;
 
+  get cold(): boolean {
+    return this.core === null;
+  }
+
   private ensureBoot(): void {
     this.attachObserversOnce();
     void this.ensureCore();
@@ -235,6 +239,7 @@ const traycerStreamingHighlighter = new TraycerStreamingHighlighter();
 
 /** One fenced block's highlighter, kept for the block's life. */
 export interface CodeBlockHighlighter extends StreamingHighlighter {
+  readonly cold: boolean;
   /** Whether the block's markdown is streaming (see the cache slot). */
   setStreaming(streaming: boolean): void;
   /** The block committed (see the cache slot). */
@@ -252,6 +257,9 @@ export function createCodeBlockHighlighter(): CodeBlockHighlighter {
   const slot = createHighlightCacheSlot();
   let lastRuns: FenceRuns | null = null;
   return {
+    get cold() {
+      return traycerStreamingHighlighter.cold;
+    },
     highlight: (code, lang) => {
       const highlighted = traycerStreamingHighlighter.highlight(
         code,

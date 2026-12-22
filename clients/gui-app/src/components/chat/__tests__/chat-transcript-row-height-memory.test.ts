@@ -465,6 +465,43 @@ describe("chat transcript row height memory", () => {
     expect(memory.placeholderHeight(unseen)).toBe(8224);
   });
 
+  it("tracks sub-percent ratios for tool-heavy bot turns instead of inflating unseen placeholders", () => {
+    const memory = createChatTranscriptRowHeightMemory();
+    const measured = Array.from({ length: 4 }, (_unused, index) =>
+      entry({
+        rowId: `bot-turn-${index}`,
+        role: "assistant",
+        byteLength: 710_971,
+      }),
+    );
+    const unseenLarge = entry({
+      rowId: "unseen-large",
+      role: "assistant",
+      byteLength: 710_971,
+    });
+    const unseenSmall = entry({
+      rowId: "unseen-small",
+      role: "assistant",
+      byteLength: 4_000,
+    });
+    memory.observeSkeleton([...measured, unseenLarge, unseenSmall]);
+
+    measured.forEach((row, ordinal) => {
+      memory.recordMeasuredHeight({
+        rowId: row.rowId,
+        partIndex: 0,
+        partCount: 1,
+        ordinal,
+        height: 120,
+      });
+    });
+
+    // Real measured ratio is ~0.00061, well below 0.01; an unseen row of the
+    // same size should reserve ~120px instead of being clamped up to ~1,956px.
+    expect(memory.placeholderHeight(unseenLarge)).toBe(120);
+    expect(memory.placeholderHeight(unseenSmall)).toBe(44);
+  });
+
   it("separates two roles that carry the same bytes and render 39x apart", () => {
     // Measured off a real 403-row transcript: user rows averaged 31,612 bytes
     // and drew 212px (a clamped bubble) while assistant rows averaged 30,902

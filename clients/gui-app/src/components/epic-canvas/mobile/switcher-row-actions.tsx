@@ -5,7 +5,13 @@ import {
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { useArtifactById } from "@/lib/epic-selectors";
-import { useCallback, useState, type ReactElement } from "react";
+import {
+  useCallback,
+  useImperativeHandle,
+  useState,
+  type ReactElement,
+  type Ref,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 import { FileDown, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -44,6 +50,7 @@ import { hasNestedMarkdownArtifacts } from "@/lib/artifacts/artifact-export-sele
 import { useEpicDeleteArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import type { ArtifactExportFormat } from "@/lib/artifacts/artifact-export";
 import { useTerminalKillFor } from "@/hooks/terminal/use-terminal-kill-for-mutation";
+import type { SwitcherRowMenuHandle } from "@/components/epic-canvas/mobile/switcher-row-menu-press";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -62,6 +69,11 @@ interface SwitcherRowActionsProps {
   /** Content id: the node id for chats/artifacts, the session id for a PTY. */
   readonly nodeId: string;
   readonly name: string;
+  /**
+   * Set where the row's own long press opens the menu (`SwitcherRowMenuPress`):
+   * the row opens it through this, and no "…" is drawn. `null` draws the "…".
+   */
+  readonly pressHandle: Ref<SwitcherRowMenuHandle> | null;
 }
 
 const RENAME_TITLE: Record<SwitcherRowKind, string> = {
@@ -182,8 +194,8 @@ function rowMenuEntries(
  * The per-row "…" actions for the switcher's flat lists: Rename + Delete for
  * agents/artifacts (delete confirmed), Rename + Close for PTY terminals (Close
  * is immediate, matching desktop parity), and Export ahead of those on an
- * artifact row - the phone has no hover or right-click, so this menu is the
- * only way to reach the desktop sidebar's export items. Reuses the exact
+ * artifact row - this menu is the phone's only way to reach the desktop
+ * sidebar's export items. Reuses the exact
  * desktop mutation hooks and the shared row-menu item renderer. Export is a
  * read, so an artifact row keeps its menu for a viewer with Rename and Delete
  * disabled, as the desktop row does; every other kind is editor-gated (a
@@ -213,6 +225,13 @@ export function SwitcherRowActions(props: SwitcherRowActionsProps) {
  * the body on the press itself and replays a keyboard open on the mounted
  * trigger, so the first press behaves as the trigger would have, focus on the
  * first item included.
+ *
+ * Where the row's long press opens the menu, the same trigger stays in the row
+ * with nothing to see: a screen reader still finds "Actions for …" beside the
+ * row and a keyboard still tabs to it. It takes no pointer, so every tap is the
+ * row's, and opens from a key or from a click sent straight to it, as assistive
+ * technology sends one. It is the row's height, at its end: the menu hangs from
+ * it, so from the row.
  */
 function SwitcherRowActionsGate(
   props: SwitcherRowActionsProps & { readonly canMutate: boolean },
@@ -221,33 +240,62 @@ function SwitcherRowActionsGate(
     mounted,
     open,
     setOpen,
+    openMenu,
     triggerIdProps,
     triggerRef,
     onPointerDown,
     onKeyDown,
     onClick,
   } = useSidebarRowDropdownMount(false);
-  const trigger = (
-    <Button
-      type="button"
-      variant="muted"
-      size="icon-sm"
-      ref={triggerRef}
-      {...triggerIdProps}
-      aria-label={`Actions for ${props.name}`}
-      aria-haspopup="menu"
-      aria-expanded={open}
-      data-state={open ? "open" : "closed"}
-      data-slot="dropdown-menu-trigger"
-      data-testid={`switcher-more-${props.nodeId}`}
-      className="shrink-0"
-      onPointerDown={onPointerDown}
-      onKeyDown={onKeyDown}
-      onClick={onClick}
-    >
-      <MoreHorizontal className="size-4" />
-    </Button>
-  );
+  // A menu a finger opened gives focus back to the trigger, and a browser may
+  // call that focus visible: the row's ring stays off until focus moves on.
+  const [ringOff, setRingOff] = useState(false);
+  useImperativeHandle(props.pressHandle, () => ({
+    open: (byTouch) => {
+      setRingOff(byTouch);
+      openMenu();
+    },
+  }));
+  const triggerProps = {
+    type: "button" as const,
+    ref: triggerRef,
+    ...triggerIdProps,
+    "aria-label": `Actions for ${props.name}`,
+    "aria-haspopup": "menu" as const,
+    "aria-expanded": open,
+    "data-state": open ? "open" : "closed",
+    "data-slot": "dropdown-menu-trigger",
+    "data-testid": `switcher-more-${props.nodeId}`,
+    onPointerDown,
+    onKeyDown,
+    onClick,
+  };
+  const trigger =
+    props.pressHandle === null ? (
+      <Button
+        variant="muted"
+        size="icon-sm"
+        className="shrink-0"
+        {...triggerProps}
+      >
+        <MoreHorizontal className="size-4" />
+      </Button>
+    ) : (
+      <button
+        data-row-press-trigger={ringOff ? "no-ring" : "ring"}
+        className="pointer-events-none absolute inset-y-0 right-0 w-px outline-none"
+        {...triggerProps}
+        onKeyDown={(event) => {
+          setRingOff(false);
+          onKeyDown(event);
+        }}
+        // Radix's trigger opens on a pointerdown, which such a click may lack.
+        onClick={openMenu}
+        onBlur={() => {
+          if (!open) setRingOff(false);
+        }}
+      />
+    );
   if (!mounted) return trigger;
   return (
     <SwitcherRowActionsBody

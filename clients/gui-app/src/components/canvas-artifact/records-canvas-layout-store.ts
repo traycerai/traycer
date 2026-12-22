@@ -1,5 +1,4 @@
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
-import { isUnsyncedExitFenceHeld } from "@/lib/windows/unsynced-exit-fence";
 import type {
   IStreamSession,
   StreamConnectionStatus,
@@ -335,12 +334,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   }
 
   private canMutate(): boolean {
-    return (
-      !this.disposed &&
-      this.streamWritable &&
-      !this.state.readOnly &&
-      !isUnsyncedExitFenceHeld()
-    );
+    return !this.disposed && this.streamWritable && !this.state.readOnly;
   }
 
   private clearRefusalIfPresent(): void {

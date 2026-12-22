@@ -534,8 +534,10 @@ function EnvironmentProviders(
   const profiles = (
     <ConfigurationProfiles
       key={personalFocusKey ?? undefined}
+      providerId={providerId}
       providerLabel={providerName}
-      profiles={profileRows.map(({ item }) => item)}
+      environmentName={environmentName}
+      profiles={profileRows}
       accounts={accountDropdown}
       focusProfileKey={personalFocusKey}
       onProfileSignIn={resolvePersonalProfileSignIn({

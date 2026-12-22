@@ -61,6 +61,7 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
+import { useTaskPanelDrawerClose } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { NavigatorResourceHotspotChip } from "@/components/resources/resource-usage-chip";
 import { cn } from "@/lib/utils";
@@ -164,6 +165,7 @@ function TerminalsPanelBodyLive(props: {
   const { epicId, tabId } = props;
   const panel = useEpicTerminalsPanel({ epicId });
   const { openTile } = useEpicTileNavigation();
+  const closeDrawer = useTaskPanelDrawerClose();
 
   const { onFirstList } = props;
   const firstListPending =
@@ -195,8 +197,11 @@ function TerminalsPanelBodyLive(props: {
         },
         "user",
       );
+      // The phone's drawer gets out of the way even of the terminal already in
+      // front, whose tile does not change.
+      closeDrawer?.();
     },
-    [openTile, prepareOpenRow, tabId],
+    [closeDrawer, openTile, prepareOpenRow, tabId],
   );
 
   return (

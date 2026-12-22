@@ -1,4 +1,11 @@
-import { use, useCallback, useEffect, useRef, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from "react";
 import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
 import { useTabPresented } from "@/components/epic-canvas/mobile/use-tab-presented";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
@@ -13,6 +20,8 @@ import {
 } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -27,7 +36,13 @@ interface MobileTaskPanelDrawerProps {
   readonly epicId: string;
   readonly tabId: string;
   /**
-   * The tile on screen, `null` while none is; the drawer gives way when it
+   * The tile this drawer belongs to. Where two show, each has its own: the
+   * second's opens only from that tile's header, and a pick in it lands there;
+   * the first's opens for everything else.
+   */
+  readonly slot: MobileTileSlot;
+  /**
+   * The tile on screen in that slot, `null` while none is; the drawer gives way when it
    * changes.
    */
   readonly frontInstanceId: string | null;
@@ -63,14 +78,25 @@ export function MobileTaskPanelDrawer(
 function PresentedTaskPanelDrawer(
   props: MobileTaskPanelDrawerProps,
 ): ReactNode {
-  const { epicId, tabId, frontChat } = props;
-  const open = useMobileTaskPanelStore((state) => state.openTabId === tabId);
+  const { epicId, tabId, slot, frontChat } = props;
+  const open = useMobileTaskPanelStore(
+    (state) =>
+      state.openTabId === tabId && (state.openedFrom ?? "primary") === slot,
+  );
   const setOpen = useMobileTaskPanelStore((state) => state.setOpen);
+  // Its own only: the two tiles' drawers share the open flag.
   const close = useCallback(() => {
-    setOpen(tabId, false);
-  }, [setOpen, tabId]);
+    const { openedFrom } = useMobileTaskPanelStore.getState();
+    if ((openedFrom ?? "primary") === slot) setOpen(tabId, false);
+  }, [setOpen, slot, tabId]);
+  // An open with no target takes the first tile, which is the first's own.
+  const pickTarget = useMemo(
+    () => (slot === "secondary" ? { tabId, slot } : null),
+    [slot, tabId],
+  );
   // Drawn only while its task is on screen, so leaving the task closes it
-  // rather than leaving it to open over the next visit.
+  // rather than leaving it to open over the next visit; so does its tile
+  // leaving the screen.
   useEffect(() => close, [close]);
   useCloseOnFrontTileChange(props.frontInstanceId, close);
   useApplyPendingView(epicId, tabId);
@@ -127,15 +153,17 @@ function PresentedTaskPanelDrawer(
                 defaultOpen
                 className="h-full min-h-0 w-full flex-col"
               >
-                {sessionReady || handoff !== null ? (
-                  <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
-                ) : (
-                  <TaskPanelLoading
-                    key={epicId}
-                    epicId={epicId}
-                    tabId={tabId}
-                  />
-                )}
+                <MobileTileOpenTargetContext value={pickTarget}>
+                  {sessionReady || handoff !== null ? (
+                    <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
+                  ) : (
+                    <TaskPanelLoading
+                      key={epicId}
+                      epicId={epicId}
+                      tabId={tabId}
+                    />
+                  )}
+                </MobileTileOpenTargetContext>
               </SidebarProvider>
             </ColumnEdgeContext.Provider>
           </TaskPanelDrawerFrontItemsContext>

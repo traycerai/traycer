@@ -4,6 +4,7 @@ import {
   json,
   newWorld,
   servicesReads,
+  environmentARead,
   topConnects,
   mountGithub,
   renderPage,
@@ -34,6 +35,7 @@ import {
   negotiateMethods,
   reachableHost,
 } from "./mcp-skills-test-support";
+import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { HOST_LIST_ITEM_GOLDEN_FIXTURE } from "@traycer/protocol/host/__fixtures__/host-status-golden-fixture";
 import { authnMcpServer } from "./team-environment-cloud-handlers";
 import {
@@ -638,11 +640,12 @@ describe("GitHub beside the tools read", () => {
         name: "Remove Legacy GitHub",
       }),
     );
-    fireEvent.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
-        name: "Remove server",
-      }),
+    const confirm = within(await screen.findByRole("dialog")).getByRole(
+      "button",
+      { name: "Remove server" },
     );
+    await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
+    fireEvent.click(confirm);
 
     await waitFor(() =>
       expect(within(github).queryByText("Legacy GitHub")).toBeNull(),
@@ -736,11 +739,12 @@ describe("GitHub beside the tools read", () => {
         name: "Remove Legacy GitHub",
       }),
     );
-    fireEvent.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
-        name: "Remove server",
-      }),
+    const confirm = within(await screen.findByRole("dialog")).getByRole(
+      "button",
+      { name: "Remove server" },
     );
+    await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
+    fireEvent.click(confirm);
 
     await waitFor(() =>
       expect(within(github).queryByText("Legacy GitHub")).toBeNull(),
@@ -802,6 +806,12 @@ describe("GitHub beside the tools read", () => {
       ],
       [],
     );
+    harness.queryClient.setQueryDefaults(
+      connectorServicesEnvironmentKey("env-a"),
+      {
+        retryDelay: 0,
+      },
+    );
     harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
       json(500, {}),
     );
@@ -820,8 +830,34 @@ describe("GitHub beside the tools read", () => {
   });
 });
 
-describe("GitHub while the accounts read is loading", () => {
-  it("shows the muted spinner and no load failure on the GitHub row until the read answers, then the normal actions", async () => {
+describe("initial Connectors loading", () => {
+  function expectPageLoading() {
+    expect(
+      screen
+        .getByText("Loading connectors…")
+        .closest("[data-settings-loading]"),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("muted-agent-spinner")).toBeNull();
+    expect(screen.queryByText("GitHub", { exact: true })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Connectors" })).toBeNull();
+  }
+
+  it("waits for tools even when the account is already connected", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    const harness = mountGithub(world, "editor", [], []);
+    const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+    harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, () => held.promise);
+    renderPage(harness);
+    await waitFor(() =>
+      expect(environmentARead(harness).state.status).toBe("success"),
+    );
+    expectPageLoading();
+    held.resolve(json(200, { servers: [] }));
+    await screen.findByRole("button", { name: "Disconnect octo-1" });
+    expect(screen.queryByText("Loading connectors…")).toBeNull();
+  });
+
+  it("waits for accounts when the managed tools arrive first", async () => {
     const account = githubAccount(1, {});
     const managed = managedGithubServer(account);
     const world = newWorld([account]);
@@ -844,20 +880,14 @@ describe("GitHub while the accounts read is loading", () => {
     );
     renderPage(harness);
 
-    // The tools list answers while the accounts read is still held.
-    await screen.findByRole("button", { name: "Tools for octo-1" });
-    const loading = await githubItem();
-    await waitFor(() => expect(loading.querySelector(SPINNER)).not.toBeNull());
-    expect(
-      within(loading).queryByText("Couldn't load GitHub accounts. Try again."),
-    ).toBeNull();
-    for (const name of [
-      "Connect",
-      "Connect another account",
-      "Link my account",
-    ]) {
-      expect(within(loading).queryByRole("button", { name })).toBeNull();
-    }
+    await waitFor(() => {
+      const tools = harness.queryClient.getQueryCache().findAll({
+        predicate: (query) =>
+          query.queryKey.includes("environment.configuration.mcpServers.list"),
+      });
+      expect(tools.map((read) => read.state.status)).toEqual(["success"]);
+    });
+    expectPageLoading();
 
     held.resolve(
       json(200, {
@@ -865,7 +895,6 @@ describe("GitHub while the accounts read is loading", () => {
       }),
     );
 
-    // Resolving can move the list item between groups, so look it up after the actions.
     expect(
       await screen.findByRole("button", { name: "Connect another account" }),
     ).toBeTruthy();

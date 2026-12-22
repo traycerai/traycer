@@ -77,6 +77,7 @@ export function MobileFrontTabInHeader(props: {
       <MobileTaskPanelDrawer
         epicId={epicId}
         tabId={tabId}
+        slot="primary"
         frontInstanceId={tile.instanceId}
         frontChat={
           chatId === null

@@ -65,6 +65,7 @@ import {
   verifyStepUpChallengeViaHttp,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
+import { registeredHostList } from "../host/registered-host-list";
 import { verifyDesktopHostKey } from "../host/host-key-pins";
 import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
@@ -132,7 +133,10 @@ import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { registerLocalAuthSessionRestore } from "./local-auth-session";
 import { registerAuthTokenStoreIpc } from "./auth-token-store-ipc";
-import { registerAuthSessionIpc } from "./auth-session-ipc";
+import {
+  registerAuthSessionIpc,
+  type RegisteredAuthSessionIpc,
+} from "./auth-session-ipc";
 
 const STEP_UP_EXPIRY_SKEW_MS = 5_000;
 
@@ -1258,7 +1262,9 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
   );
 }
 
-export function registerAuthIpc(bridge: RunnerIpcBridge): void {
+export function registerAuthIpc(
+  bridge: RunnerIpcBridge,
+): RegisteredAuthSessionIpc {
   registerLocalAuthSessionRestore(bridge);
   let retainedStepUpCredential: RetainedStepUpCredential | null = null;
   /**
@@ -1342,6 +1348,39 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
       const session = bridge.authSession.get();
       if (!session.verified || session.token !== bearerToken)
         return { kind: "network-error" };
+      const joined = bridge.joinPendingVerificationFleetRead?.(session) ?? null;
+      if (joined !== null) {
+        const joinedOutcome = await joined;
+        if (bridge.authSession.get() !== session) {
+          return { kind: "network-error" };
+        }
+        if (joinedOutcome.kind === "result") {
+          if (joinedOutcome.result.kind !== "ok") {
+            return joinedOutcome.result;
+          }
+          const admittedHosts = joinedOutcome.result.response.hosts.filter(
+            (host) =>
+              isHostKeyRowAdmitted(
+                host.hostId,
+                host.publicKey,
+                host.pqPublicKey ?? null,
+              ),
+          );
+          const allStillAdmitted =
+            admittedHosts.length === joinedOutcome.result.response.hosts.length;
+          return {
+            kind: "ok",
+            response: {
+              ...joinedOutcome.result.response,
+              hosts: admittedHosts,
+            },
+            ...(joinedOutcome.adoptedInFleetRevision !== null &&
+            allStillAdmitted
+              ? { adoptedInFleetRevision: joinedOutcome.adoptedInFleetRevision }
+              : {}),
+          };
+        }
+      }
       const result = await fetchRegisteredHostsUnpinned(
         bridge.options.authnBaseUrl,
         bearerToken,
@@ -1364,25 +1403,14 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
           host.pqPublicKey ?? null,
         ),
       );
-      const allowed = new Set(hosts.map((host) => host.hostId));
-      const blockedHosts = result.response.hosts
-        .filter((host) => !allowed.has(host.hostId))
-        .map((host) => ({
-          hostId: host.hostId,
-          displayName: host.displayName,
-          staging: config.environment === "staging",
-          canVerify:
-            admitted.changedStaticKeys?.has(host.hostId) === true &&
-            host.kind !== "sandbox" &&
-            host.owner?.kind === "user" &&
-            host.owner.id === session.profile?.userId,
-        }));
       return {
         kind: "ok",
-        response: {
+        response: registeredHostList({
           hosts,
-          ...(blockedHosts.length === 0 ? {} : { blockedHosts }),
-        },
+          offered: result.response.hosts,
+          changedStaticKeys: admitted.changedStaticKeys,
+          userId: session.profile?.userId,
+        }),
       };
     },
   );
@@ -1603,7 +1631,7 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
     },
   );
 
-  registerAuthSessionIpc(bridge, () => {
+  return registerAuthSessionIpc(bridge, () => {
     retainedStepUpCredential = null;
   });
 }

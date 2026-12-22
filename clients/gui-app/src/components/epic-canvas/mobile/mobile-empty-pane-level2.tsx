@@ -8,7 +8,8 @@ import { useMobileTileListForm } from "@/components/epic-canvas/mobile/use-mobil
  * Level 2 around a task with no tile on screen. On a phone the opener in
  * `children` draws, with the task's drawer behind the header's trigger to get
  * a tile back from; everywhere wider the list fills the pane itself, as it does in a
- * pane a Split opened, and the pick is what ends it.
+ * pane a Split opened, and the pick is what ends it. In both, the edge swipe
+ * opens the task's drawer.
  */
 export function MobileEmptyPaneLevel2(props: {
   readonly epicId: string;
@@ -25,6 +26,7 @@ export function MobileEmptyPaneLevel2(props: {
         <MobileTaskPanelDrawer
           epicId={epicId}
           tabId={tabId}
+          slot="primary"
           frontInstanceId={null}
           frontChat={null}
         />
@@ -32,11 +34,23 @@ export function MobileEmptyPaneLevel2(props: {
     );
   }
   return (
-    <MobileTileChooserPane
-      epicId={epicId}
-      tabId={tabId}
-      slot="primary"
-      onClose={null}
-    />
+    <>
+      <MobileTileChooserPane
+        epicId={epicId}
+        tabId={tabId}
+        slot="primary"
+        onClose={null}
+      />
+      {/* The edge swipe opens the task's drawer here too, as it does over a
+          tile. */}
+      <MobileTabSwitcherMount tabId={tabId} />
+      <MobileTaskPanelDrawer
+        epicId={epicId}
+        tabId={tabId}
+        slot="primary"
+        frontInstanceId={null}
+        frontChat={null}
+      />
+    </>
   );
 }

@@ -9,6 +9,27 @@ import type {
   McpServerSave,
 } from "@/hooks/environment/team/use-mcp-servers";
 
+export type ConnectorSecret = Pick<
+  EnvironmentSecret,
+  "secretId" | "name" | "kind" | "destinations" | "revoked"
+>;
+
+/** Credentials created with a server go with it. A picked one stays. */
+export function connectorCredential(
+  server: EnvironmentMcpServer,
+  secrets: readonly ConnectorSecret[],
+) {
+  const { credential } = server;
+  const secret = secrets.find((row) => row.secretId === credential.secretId);
+  if (secret === undefined) return credential;
+  const prefix = `MCP_${server.serverId.replace(/-/g, "").toUpperCase()}_`;
+  return {
+    ...credential,
+    secretName: secret.name,
+    owned: secret.kind === "mcp_credential" && secret.name.startsWith(prefix),
+  };
+}
+
 /** What the Add or Edit dialog holds while the person types. */
 export interface McpServerForm {
   readonly name: string;
@@ -94,7 +115,7 @@ export function urlHost(url: string): string | null {
 }
 
 /** The hosts a secret is sent to, once each, its destinations' ports dropped. */
-function secretHosts(secret: EnvironmentSecret): readonly string[] {
+function secretHosts(secret: ConnectorSecret): readonly string[] {
   const hosts = secret.destinations.map(
     (destination) => destination.split(":")[0]?.toLowerCase() ?? "",
   );
@@ -103,9 +124,9 @@ function secretHosts(secret: EnvironmentSecret): readonly string[] {
 
 /** The secrets a server at `url` can be bound to: live, and sent there. */
 export function pickableSecrets(
-  secrets: readonly EnvironmentSecret[],
+  secrets: readonly ConnectorSecret[],
   url: string,
-): readonly EnvironmentSecret[] {
+): readonly ConnectorSecret[] {
   const host = urlHost(url);
   if (host === null) return [];
   return secrets.filter(
@@ -120,7 +141,7 @@ export function pickableSecrets(
 export function refusedSecret(
   form: McpServerForm,
   server: EnvironmentMcpServer | null,
-  secrets: readonly EnvironmentSecret[],
+  secrets: readonly ConnectorSecret[],
 ): { readonly name: string; readonly hosts: readonly string[] } | null {
   const id =
     form.authTouched && form.secretChoice !== "new"

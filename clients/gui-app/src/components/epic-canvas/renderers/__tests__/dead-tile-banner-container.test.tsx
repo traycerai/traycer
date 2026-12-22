@@ -399,9 +399,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useSandboxList: () => ({
-      data: { sandboxes: sandboxHookSources.sandboxes },
-    }),
+    useSandboxRow: (field: "hostId" | "id", id: string | null) =>
+      sandboxHookSources.sandboxes.find((row) => row[field] === id),
   };
 });
 
@@ -483,7 +482,10 @@ function seedChatOwnedBy(ownerUserId: string): EpicHarnessSeed {
 // snapshot generation has moved on - and its installed role never lands.
 // Distinct ids make every test's session its own.
 let epicSeq = 0;
-let activeHarness: TestEpicHarness | null = null;
+let activeHarness: {
+  readonly epicId: string;
+  readonly harness: TestEpicHarness;
+} | null = null;
 let taskOnPool: {
   readonly epicId: string;
   readonly transport: PoolTaskTransportSpy;
@@ -543,6 +545,7 @@ function renderContainer(input: {
   readonly session?: OpenedStoreForTest;
   /** Mounted beside the container, inside the epic session. */
   readonly probe?: ReactNode;
+  readonly renderExtraActions?: (inBanner: boolean) => ReactNode;
 }) {
   if (!hasActiveTestSelectionAuthority()) {
     mountTestSelectionAuthority({
@@ -565,8 +568,9 @@ function renderContainer(input: {
         __setEpicRuntimeWorkerFactoryForTests(previousWorker),
       );
     } else {
-      activeHarness = createEpicSessionTestHarness(epicId);
-      activeHarness.install(seedChatOwnedBy(input.ownerUserId), "editor");
+      const harness = createEpicSessionTestHarness(epicId);
+      harness.install(seedChatOwnedBy(input.ownerUserId), "editor");
+      activeHarness = { epicId, harness };
     }
   }
   const queryClient = new QueryClient({
@@ -591,6 +595,7 @@ function renderContainer(input: {
             ? (input.providedOwnerUserId ?? input.ownerUserId)
             : input.providedOwnerUserId
         }
+        renderExtraActions={input.renderExtraActions}
       />
     </EpicSessionHostClientContext>
   );
@@ -627,16 +632,31 @@ function renderContainer(input: {
   return rendered;
 }
 
-/** The harness delivers its snapshot on a `setTimeout(0)`; flush it so the
- *  epic store holds the seeded chat and the installed role. */
+/** Wait until the epic store holds the seeded snapshot and installed role. */
 async function settleEpicSession(): Promise<void> {
   if (taskOnPool !== null) {
     await publishBannerTask(taskOnPool, POOL_HOST_ID, 0);
     expect(screen.getByTestId("banner-under-test")).toBeTruthy();
     return;
   }
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 1));
+  const harness = activeHarness;
+  if (harness !== null) {
+    await waitFor(() => {
+      const state = getEpicSessionController()
+        .readTabSnapshot(harness.epicId, harness.epicId)
+        .handle?.store.getState();
+      expect(state?.snapshotLoaded).toBe(true);
+      expect(state?.permissionRole).toBe("editor");
+      expect(state?.chatRecordListAuthoritative).toBe(true);
+    });
+    return;
+  }
+  const directSession = accountSwitchSession;
+  expect(directSession).not.toBeNull();
+  await waitFor(() => {
+    const state = directSession?.store.getState();
+    expect(state?.snapshotLoaded).toBe(true);
+    expect(state?.permissionRole).toBe("editor");
   });
 }
 
@@ -700,7 +720,7 @@ afterEach(() => {
   listedWire?.spine.dispose();
   listedWire = null;
   useSelectionAuthorityStore.getState().reset();
-  activeHarness?.teardown();
+  activeHarness?.harness.teardown();
   activeHarness = null;
   taskOnPool = null;
   accountSwitchSession?.dispose();
@@ -1301,6 +1321,58 @@ describe("ChatDeadTileBannerContainer - the sandbox's own state", () => {
       expect(screen.queryByTestId("banner-under-test")).toBeNull();
     },
   );
+
+  it("keeps recovery actions mounted standalone when a destroyed sandbox suppresses a copy's banner", async () => {
+    destroy();
+    renderContainer({
+      ownerUserId: VIEWER_USER_ID,
+      providedOwnerUserId: undefined,
+      showsPublishedCopy: true,
+      reason: "sandbox-removed",
+      renderExtraActions: (inBanner) => (
+        <button
+          type="button"
+          data-testid="standalone-recovery"
+          data-in-banner={String(inBanner)}
+        >
+          Retry
+        </button>
+      ),
+    });
+    await settleEpicSession();
+
+    expect(screen.queryByTestId("banner-under-test")).toBeNull();
+    expect(
+      screen.getByTestId("standalone-recovery").getAttribute("data-in-banner"),
+    ).toBe("false");
+  });
+
+  it("keeps recovery actions mounted standalone when a sandbox footer line suppresses the banner", async () => {
+    sandboxHookSources.sandboxes = [
+      sandboxSummaryFixture({ ...ROW, state: "suspended" }),
+    ];
+    renderContainer({
+      ownerUserId: VIEWER_USER_ID,
+      providedOwnerUserId: undefined,
+      showsPublishedCopy: true,
+      reason: "host-offline",
+      renderExtraActions: (inBanner) => (
+        <button
+          type="button"
+          data-testid="standalone-recovery"
+          data-in-banner={String(inBanner)}
+        >
+          Retry
+        </button>
+      ),
+    });
+    await settleEpicSession();
+
+    expect(screen.queryByTestId("banner-under-test")).toBeNull();
+    expect(
+      screen.getByTestId("standalone-recovery").getAttribute("data-in-banner"),
+    ).toBe("false");
+  });
 });
 
 describe("ChatDeadTileBannerContainer - answered-host reasons", () => {
