@@ -2071,6 +2071,12 @@ export interface ChatSessionState {
    */
   readonly pendingRequests: ReadonlyArray<ChatRequest>;
   /**
+   * The settlements the stream has told this client, by request id. A closed
+   * request leaves {@link pendingRequests} before its settled row is read, and
+   * a settlement is final, so a card reads it here until the row says so.
+   */
+  readonly settledRequests: ReadonlyMap<string, ChatRequestSettlement>;
+  /**
    * Requests whose "Interrupt now" the host refused: there was no turn left to
    * end. Only a refusal drops the button, so a reconnect that lost the
    * interrupt's ack leaves it for another press.
@@ -14095,6 +14101,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           // Seated at arrival on both paths: a card reads its block from the
           // transcript, so an entry ahead of its row draws nothing.
           pendingRequests: frame.snapshot.pendingRequests,
+          settledRequests: withSettledRequests(
+            get().settledRequests,
+            frame.snapshot.pendingRequests,
+          ),
           accumulatedFileChangeCount: frame.snapshot.accumulatedFileChangeCount,
           // A rebase replaces the coordinate space, so a pending "this row was
           // rewritten while cold" note is about rows that no longer exist under
@@ -15571,6 +15581,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           }
           const next = frame.request;
           return {
+            settledRequests: withSettledRequests(state.settledRequests, [next]),
             pendingRequests: state.pendingRequests.some(
               (request) => request.id === next.id,
             )
@@ -16616,6 +16627,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       pendingFileEditApprovals: [],
       pendingInterviews: [],
       pendingRequests: [],
+      settledRequests: new Map(),
       refusedInterruptRequestIds: [],
       accumulatedFileChanges: [],
       transcriptWindow: emptyTranscriptWindow(),
@@ -23252,4 +23264,18 @@ function withHostAcknowledged(
   );
   if (index === -1 || messages[index].hostAcknowledged) return messages;
   return messages.with(index, { ...messages[index], hostAcknowledged: true });
+}
+
+/** `held` with each settlement `requests` carries; `held` itself when none is new. */
+function withSettledRequests(
+  held: ReadonlyMap<string, ChatRequestSettlement>,
+  requests: ReadonlyArray<ChatRequest>,
+): ReadonlyMap<string, ChatRequestSettlement> {
+  let next: Map<string, ChatRequestSettlement> | null = null;
+  for (const { id, settlement } of requests) {
+    if (settlement === null || held.has(id)) continue;
+    next ??= new Map(held);
+    next.set(id, settlement);
+  }
+  return next ?? held;
 }
