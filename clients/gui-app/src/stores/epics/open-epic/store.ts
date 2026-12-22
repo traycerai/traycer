@@ -7158,19 +7158,8 @@ export function createOpenEpicStore(
           acquireResidentArtifactBodyLease: (artifactId, retention) =>
             acquireResidentBodyLease(artifactId, retention),
           readArtifactTitle: (artifactId) => {
-            // The PROJECTION, in the doc read's own family order: artifacts,
-            // then chats, falling through on ENTRY
-            // PRESENCE exactly as the doc version falls through on a missing
-            // map entry.
-            //
-            // RESIDUAL, stated precisely rather than waved at: the projected
-            // maps carry `readMaybeString`, which collapses "no `title` key"
-            // and `""` into `""`. So the two forms differ in exactly one case -
-            // an entry that EXISTS in an earlier family with no `title` key
-            // AND the same id existing in a later family. The doc read falls
-            // through on the missing key and finds the later title; this
-            // returns `""`. For every id that lives in one family, which is
-            // every id the projector builds, the two are identical.
+            // Artifacts first, then chats, falling through on ENTRY PRESENCE:
+            // an entry with an empty title still answers.
             const state = get();
             if (Object.hasOwn(state.artifacts.byId, artifactId)) {
               return state.artifacts.byId[artifactId].title;

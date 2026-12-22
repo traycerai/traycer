@@ -34,10 +34,7 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  GUI_PROJECTS_EPIC_DOC_REPLICA,
-  isChatVisibleToUser,
-} from "@/stores/epics/open-epic/projection-helpers";
+import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 // Publication-target entries can outlive any one record-list query. A new
@@ -378,10 +375,8 @@ export function useEpicSyncChatRecords(
   // not projecting.
   const client = useEpicSessionHostClient();
   const handle = useMaybeOpenEpicHandle();
-  // `hasDocReplica` decides whether the host serves the doc-resident
-  // remainder - see `GUI_PROJECTS_EPIC_DOC_REPLICA`. Declared by us because
-  // only we know it: the host would have to infer it from `epic.subscribe`'s
-  // negotiated major, which this method's own version cannot see.
+  // `hasDocReplica: false` asks the host to serve the doc-resident chats too:
+  // this app holds no copy of the task document to read them from.
   //
   // `knownRevision: null` here is the QUERY KEY's value, not the payload's:
   // the stamp is replaced per dispatch through `buildRequest` below, and it
@@ -394,7 +389,7 @@ export function useEpicSyncChatRecords(
   const params = useMemo(
     () => ({
       epicId,
-      hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+      hasDocReplica: false,
       knownRevision: null,
     }),
     [epicId],
