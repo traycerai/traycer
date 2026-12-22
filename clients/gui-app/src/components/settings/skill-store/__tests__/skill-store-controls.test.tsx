@@ -1,11 +1,14 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import {
   SkillStoreShell,
+  answered,
+  chooseSkillMode,
   expectRemoveOffForWaiting,
+  findNotice,
   historyVersion,
   listedSkill,
   modeLabelOf,
@@ -18,6 +21,7 @@ import {
   UNAVAILABLE_WHILE_WAITING,
   unmountSkillsPage,
   waitingChange,
+  type SkillMode,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -36,7 +40,7 @@ afterEach(unmountSkillsPage);
  */
 function shellWithOneSkill(options: {
   readonly reviewer: boolean;
-  readonly frozen: boolean;
+  readonly mode: SkillMode;
   readonly waiting: boolean;
 }): SkillStoreShell {
   const shell = new SkillStoreShell();
@@ -45,7 +49,7 @@ function shellWithOneSkill(options: {
     listedSkill({
       skillId: "release-notes",
       reviewer: options.reviewer,
-      frozen: options.frozen,
+      mode: options.mode,
       shared: "v2",
       inUse: {
         version: "v2",
@@ -107,7 +111,7 @@ describe("a skill's setting dropdown follows its reviewer flag alone, and Remove
     async ({ role, reviewer }) => {
       const shell = shellWithOneSkill({
         reviewer,
-        frozen: true,
+        mode: "supervised",
         waiting: false,
       });
       mountSkillsPage(shell, "team", role);
@@ -115,9 +119,9 @@ describe("a skill's setting dropdown follows its reviewer flag alone, and Remove
 
       const dialog = await openSkill(user);
 
-      // A person who may not decide still sees that the skill is frozen.
+      // A person who may not decide still sees how the skill is set.
       const select = modeSelectOf(dialog);
-      expect(modeLabelOf(dialog)).toBe("Frozen");
+      expect(modeLabelOf(dialog)).toBe("Supervised");
       expect(select.hasAttribute("disabled")).toBe(!reviewer);
       expect(tooltipTextNear(select)).toBe(
         reviewer ? null : MEMBER_SETTING_TOOLTIP,
@@ -131,10 +135,68 @@ describe("a skill's setting dropdown follows its reviewer flag alone, and Remove
     },
   );
 
+  it("turns Restore this version off on a Frozen skill, saying why, and restores once an admin sets it to Supervised", async () => {
+    const shell = shellWithOneSkill({
+      reviewer: true,
+      mode: "frozen",
+      waiting: false,
+    });
+    shell.onWrite = (operation) => {
+      if (operation.kind !== "set_mode")
+        return answered({
+          outcome: "live",
+          skillId: "release-notes",
+          version: "v3",
+        });
+      shell.skills = shell.skills.map((skill) => ({
+        ...skill,
+        mode: "supervised",
+      }));
+      return answered({
+        outcome: "mode_set",
+        skillId: "release-notes",
+        mode: "supervised",
+        held: [],
+        released: [],
+      });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
+    await chooseOlderVersion(user, dialog);
+    const refused = within(dialog).getByRole("button", {
+      name: "Restore this version",
+    });
+    expect(refused.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(refused)).toBe("Unavailable while it is Frozen.");
+    await user.click(refused);
+    expect(shell.writes()).toEqual([]);
+
+    chooseSkillMode(dialog, "supervised");
+    await findNotice("Set to Supervised.");
+    const restore = within(dialog).getByRole("button", {
+      name: "Restore this version",
+    });
+    await waitFor(() => {
+      expect(restore.hasAttribute("aria-disabled")).toBe(false);
+      expect(restore.hasAttribute("disabled")).toBe(false);
+    });
+    await user.click(restore);
+
+    await findNotice("Restored");
+    expect(shell.writes().at(-1)).toEqual({
+      kind: "restore",
+      skillId: "release-notes",
+      base: "v2",
+      version: "v1",
+      reason: "Restored",
+    });
+  });
+
   it("offers Remove in the menu to the reviewer", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
-      frozen: false,
+      mode: "self_evolving",
       waiting: false,
     });
     mountSkillsPage(shell, "team", "admin");
@@ -151,7 +213,7 @@ describe("a skill's setting dropdown follows its reviewer flag alone, and Remove
   it("has no Restore this version on the current version, even for the reviewer", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
-      frozen: false,
+      mode: "self_evolving",
       waiting: false,
     });
     mountSkillsPage(shell, "team", "admin");
@@ -172,10 +234,10 @@ describe("a skill's setting dropdown follows its reviewer flag alone, and Remove
     ).toBeNull();
   });
 
-  it("leaves a reviewer the lock and Review, Remove in the menu off and Restore this version off, each saying why, while a change waits", async () => {
+  it("leaves a reviewer the setting and Review, Remove in the menu off and Restore this version off, each saying why, while a change waits", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
-      frozen: false,
+      mode: "self_evolving",
       waiting: true,
     });
     mountSkillsPage(shell, "team", "admin");
@@ -212,7 +274,7 @@ describe("a waiting change on the Needs approval strip", () => {
     async ({ reviewer }) => {
       const shell = shellWithOneSkill({
         reviewer,
-        frozen: true,
+        mode: "supervised",
         waiting: true,
       });
       mountSkillsPage(shell, "team", "editor");
@@ -250,7 +312,7 @@ describe("a waiting change on the Needs approval strip", () => {
   it("gives the person selection checkboxes and header actions in their own environment", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
-      frozen: true,
+      mode: "supervised",
       waiting: true,
     });
     // A change to a team's skill is the team's to decide, so Personal lists
@@ -281,7 +343,7 @@ describe("the review of a waiting change", () => {
   it("gives the reviewer Decline and Accept, and leaves the change waiting on Close", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
-      frozen: true,
+      mode: "supervised",
       waiting: true,
     });
     mountSkillsPage(shell, "team", "admin");
@@ -310,10 +372,10 @@ describe("the review of a waiting change", () => {
   });
 
   it("shows anyone else the same change with no Accept or Decline and no notes about a decision", async () => {
-    // Not frozen: a reviewer would see the "Already in use" note; a member does not.
+    // Self-evolving: a reviewer would see the "Already in use" note; a member does not.
     const shell = shellWithOneSkill({
       reviewer: false,
-      frozen: false,
+      mode: "self_evolving",
       waiting: true,
     });
     mountSkillsPage(shell, "team", "editor");

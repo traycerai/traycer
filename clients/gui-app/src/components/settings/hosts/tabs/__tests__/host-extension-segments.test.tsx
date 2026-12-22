@@ -127,6 +127,7 @@ async function mountHostHarnessWithSource(
     kind: "answered",
     status: 200,
     text: JSON.stringify({
+      newSkillsMode: "self_evolving",
       skills: [listedSkill({ skillId: "cloud-visible-skill" })],
     }),
   });
@@ -1219,7 +1220,7 @@ describe("host extension segments", () => {
       skillId: "20b7be99-8a63-40ed-b2d0-5aa54fe7c554",
       builtIn: { name: "review", settled: "v1" },
       inUse: null,
-      mode: "follows",
+      mode: "auto_update",
     });
     const edited = listedSkill({
       skillId: "78110f7f-3b80-443e-acbd-adaf005473ec",
@@ -1228,7 +1229,7 @@ describe("host extension segments", () => {
     harness.skillsRequest.mockResolvedValue({
       kind: "answered",
       status: 200,
-      text: JSON.stringify({ skills: [shipped, edited] }),
+      text: JSON.stringify({ newSkillsMode: "self_evolving", skills: [shipped, edited] }),
     });
     const save = holdPut(harness, "skill_provider_toggle");
     render(
@@ -1274,12 +1275,12 @@ describe("host extension segments", () => {
         places: [{ kind: "all_environments" }],
       },
       inUse: null,
-      mode: "follows",
+      mode: "auto_update",
     });
     harness.skillsRequest.mockResolvedValue({
       kind: "answered",
       status: 200,
-      text: JSON.stringify({ skills: [skill] }),
+      text: JSON.stringify({ newSkillsMode: "self_evolving", skills: [skill] }),
     });
     const override: HostOverrideRow = {
       hostId: localHostId,
@@ -1329,12 +1330,12 @@ describe("host extension segments", () => {
       skillId,
       builtIn,
       inUse: null,
-      mode: "follows",
+      mode: "auto_update",
     });
     harness.skillsRequest.mockResolvedValue({
       kind: "answered",
       status: 200,
-      text: JSON.stringify({ skills: [shipped] }),
+      text: JSON.stringify({ newSkillsMode: "self_evolving", skills: [shipped] }),
     });
     const props = {
       ...emptySegmentProps(),
@@ -1371,7 +1372,7 @@ describe("host extension segments", () => {
     harness.skillsRequest.mockResolvedValue({
       kind: "answered",
       status: 200,
-      text: JSON.stringify({ skills: [listedSkill({ skillId, builtIn })] }),
+      text: JSON.stringify({ newSkillsMode: "self_evolving", skills: [listedSkill({ skillId, builtIn })] }),
     });
     await harness.queryClient.refetchQueries({
       queryKey: skillStoreQueryKeys.list(TEAM_TEST_VIEWER, "env-a"),
@@ -1391,18 +1392,23 @@ describe("host extension segments", () => {
 
   it.each([
     {
+      copy: "a supervised copy offline",
+      mode: "supervised",
+      providerId: "claude-code",
+    },
+    {
       copy: "a frozen copy offline",
       mode: "frozen",
       providerId: "claude-code",
     },
     {
       copy: "a following copy renamed by the app",
-      mode: "follows",
+      mode: "auto_update",
       providerId: "claude-code",
     },
     {
       copy: "a renamed copy after selecting an Antigravity account",
-      mode: "follows",
+      mode: "auto_update",
       providerId: "antigravity",
     },
   ] as const)(
@@ -1441,7 +1447,7 @@ describe("host extension segments", () => {
       harness.skillsRequest.mockResolvedValue({
         kind: "answered",
         status: 200,
-        text: JSON.stringify({ skills: [copy] }),
+        text: JSON.stringify({ newSkillsMode: "self_evolving", skills: [copy] }),
       });
       const opposite: HostOverrideRow = {
         hostId: localHostId,
@@ -1454,7 +1460,7 @@ describe("host extension segments", () => {
       const offline = { ...readiness(), liveReadable: false, client: null };
       const props = {
         ...emptySegmentProps(),
-        readiness: mode === "frozen" ? offline : readiness(),
+        readiness: mode === "auto_update" ? readiness() : offline,
         providerId,
         liveState,
         antigravityContext,
@@ -1472,7 +1478,7 @@ describe("host extension segments", () => {
       );
       const toggle = await card.findByRole("switch", { checked: true });
       expect(harness.paramsOf("environment.builtInSkills.list")).toEqual(
-        mode === "frozen" ? [] : [{ environmentId: "env-a" }],
+        mode === "auto_update" ? [{ environmentId: "env-a" }] : [],
       );
       if (providerId === "antigravity") {
         await waitFor(() =>
@@ -1563,12 +1569,13 @@ describe("host extension segments", () => {
         skillId: "20b7be99-8a63-40ed-b2d0-5aa54fe7c554",
         builtIn: { id: "review", name: "review", settled: "v1" },
         inUse: null,
-        mode: "follows",
+        mode: "auto_update",
       });
       harness.skillsRequest.mockResolvedValue({
         kind: "answered",
         status: 200,
         text: JSON.stringify({
+          newSkillsMode: "self_evolving",
           skills: [copy, listedSkill({ skillId: "independent" })],
         }),
       });
@@ -1630,12 +1637,12 @@ describe("host extension segments", () => {
         places: [{ kind: "factory", taskId: "task", name: "Task" }],
       },
       inUse: null,
-      mode: "follows",
+      mode: "auto_update",
     });
     harness.skillsRequest.mockResolvedValue({
       kind: "answered",
       status: 200,
-      text: JSON.stringify({ skills: [narrowed] }),
+      text: JSON.stringify({ newSkillsMode: "self_evolving", skills: [narrowed] }),
     });
     const stored: HostOverrideRow = {
       hostId: localHostId,

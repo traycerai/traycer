@@ -48,7 +48,7 @@ describe("built-ins on the Skills tab", () => {
       skillId: "copy-new",
       builtIn: { name: "traycer-new", settled: "marker-v1" },
       shared: "marker-v1",
-      frozen: true,
+      mode: "auto_update",
       inUse: null,
       waiting: [],
     });
@@ -89,7 +89,7 @@ describe("built-ins on the Skills tab", () => {
     expect(shell.writes()).toEqual([]);
   });
 
-  it("shows the three built-in setting choices with descriptions in the dropdown", async () => {
+  it("shows the four built-in setting choices with descriptions in the dropdown", async () => {
     const shell = shellWith();
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
@@ -101,7 +101,7 @@ describe("built-ins on the Skills tab", () => {
 
     const listbox = openModeSelect(dialog);
     expect(
-      within(listbox).getByTestId("skill-mode-option-follows").textContent,
+      within(listbox).getByTestId("skill-mode-option-auto_update").textContent,
     ).toContain(
       "Always Traycer's version. An agent's change waits for an admin.",
     );
@@ -112,9 +112,14 @@ describe("built-ins on the Skills tab", () => {
       "Agents change it at once. Updates from Traycer apply until it is changed here.",
     );
     expect(
-      within(listbox).getByTestId("skill-mode-option-frozen").textContent,
+      within(listbox).getByTestId("skill-mode-option-supervised").textContent,
     ).toContain(
       "Nothing changes until an admin accepts it, an update from Traycer included.",
+    );
+    expect(
+      within(listbox).getByTestId("skill-mode-option-frozen").textContent,
+    ).toContain(
+      "Agents can't change it, and no update from Traycer arrives.",
     );
     closeModeSelect();
   });
@@ -130,8 +135,7 @@ describe("built-ins on the Skills tab", () => {
         },
         shared: "old",
         inUse: null,
-        frozen: true,
-        mode: "follows",
+        mode: "auto_update",
       }),
     );
     shell.onWrite = (operation) =>
@@ -240,8 +244,7 @@ describe("built-ins on the Skills tab", () => {
           skillId: "copy-new",
           version: "copy-new-v1",
           waiting: [],
-          frozen: true,
-          mode: "follows",
+          mode: "auto_update",
         });
         return answered({
           outcome: "adopted",
@@ -251,7 +254,6 @@ describe("built-ins on the Skills tab", () => {
       }
       shell.skills = shell.skills.map((skill) => ({
         ...skill,
-        frozen: false,
         mode: "self_evolving",
       }));
       return answered({
@@ -311,8 +313,7 @@ describe("built-ins on the Skills tab", () => {
         skillId: "copy-new",
         builtIn: { name: "traycer-new", settled: "release-a-v1" },
         shared: "release-a-v1",
-        frozen: true,
-        mode: "follows",
+        mode: "auto_update",
         inUse: null,
         waiting: [],
       }),
@@ -329,8 +330,7 @@ describe("built-ins on the Skills tab", () => {
             skillId: "copy-new",
             builtIn: { name: "traycer-new", settled: "release-b-v2" },
             shared: "release-b-v2",
-            frozen: true,
-            mode: "follows",
+            mode: "auto_update",
             inUse: null,
             waiting: [],
           }),
@@ -348,7 +348,6 @@ describe("built-ins on the Skills tab", () => {
       }
       shell.skills = shell.skills.map((skill) => ({
         ...skill,
-        frozen: false,
         mode: "self_evolving",
       }));
       return answered({
@@ -394,7 +393,7 @@ describe("built-ins on the Skills tab", () => {
     });
   });
 
-  it("uses the following copy's existing skill ID when pinning it Frozen, and shows its pinned files instead of the host read", async () => {
+  it("uses the following copy's existing skill ID when pinning it Supervised, and shows its pinned files instead of the host read", async () => {
     const shell = shellWith(
       listedSkill({
         skillId: "copy-new",
@@ -412,13 +411,12 @@ describe("built-ins on the Skills tab", () => {
     shell.onWrite = () => {
       shell.skills = shell.skills.map((skill) => ({
         ...skill,
-        frozen: true,
-        mode: "frozen",
+        mode: "supervised",
       }));
       return answered({
         outcome: "mode_set",
         skillId: "copy-new",
-        mode: "frozen",
+        mode: "supervised",
         held: [],
         released: [],
       });
@@ -438,15 +436,15 @@ describe("built-ins on the Skills tab", () => {
     );
     const callsBeforeSetMode = shell.calls.length;
     expect(modeSelectOf(detail).hasAttribute("disabled")).toBe(false);
-    chooseSkillMode(detail, "frozen");
+    chooseSkillMode(detail, "supervised");
 
     await waitFor(() =>
       expect(shell.writes()).toEqual([
         {
           kind: "set_mode",
           skillId: "copy-new",
-          mode: "frozen",
-          reason: "Set to Frozen",
+          mode: "supervised",
+          reason: "Set to Supervised",
         },
       ]),
     );
@@ -465,7 +463,7 @@ describe("built-ins on the Skills tab", () => {
         .slice(0, setModeCallIndex)
         .some((call) => call.route === "list"),
     ).toBe(false);
-    await waitFor(() => expect(modeLabelOf(detail)).toBe("Frozen"));
+    await waitFor(() => expect(modeLabelOf(detail)).toBe("Supervised"));
     shippedRead.resolve();
     expect(await within(detail).findByText("Pinned marker copy.")).toBeTruthy();
     expect(within(detail).queryByText("Shipped copy.")).toBeNull();
@@ -480,7 +478,7 @@ describe("built-ins on the Skills tab", () => {
           skillId: "copy-new",
           version: "copy-new-v1",
           waiting: [],
-          frozen: true,
+          mode: "auto_update",
         });
         return answered({
           outcome: "adopted",
@@ -566,7 +564,7 @@ describe("built-ins on the Skills tab", () => {
         skillId: "copy-new",
         builtIn: { name: "traycer-new", settled: "marker-v1" },
         shared: "marker-v1",
-        frozen: true,
+        mode: "auto_update",
         inUse: null,
         waiting: [],
       });
@@ -575,7 +573,7 @@ describe("built-ins on the Skills tab", () => {
         skillId: "copy-new",
         builtIn: { name: "traycer-new", settled: "marker-v2" },
         shared: "marker-v2",
-        frozen: true,
+        mode: "auto_update",
         inUse: null,
         waiting: [],
       });
@@ -681,12 +679,12 @@ describe("built-ins on the Skills tab", () => {
     },
   );
 
-  it("does not remove a frozen following copy when a wait appears after Remove opens", async () => {
+  it("does not remove a following copy when a wait appears after Remove opens", async () => {
     const following = listedSkill({
       skillId: "copy-new",
       builtIn: { name: "traycer-new", settled: "marker-v1" },
       shared: "marker-v1",
-      frozen: true,
+      mode: "auto_update",
       inUse: null,
       waiting: [],
     });
@@ -750,7 +748,7 @@ describe("built-ins on the Skills tab", () => {
       skillId: "copy-new",
       builtIn: { name: "traycer-new", settled: "marker-v1" },
       shared: "marker-v1",
-      frozen: true,
+      mode: "auto_update",
       inUse: null,
       waiting: [],
     });
@@ -827,7 +825,7 @@ describe("built-ins on the Skills tab", () => {
           skillId: "copy-new",
           version: "copy-new-v1",
           waiting: [],
-          frozen: true,
+          mode: "auto_update",
         });
         return answered({
           outcome: "adopted",
@@ -920,7 +918,7 @@ describe("built-ins on the Skills tab", () => {
           skillId: "copy-new",
           version: "copy-new-v1",
           waiting: [change],
-          frozen: true,
+          mode: "auto_update",
         });
         return answered({
           outcome: "adopted",
@@ -972,7 +970,7 @@ describe("built-ins on the Skills tab", () => {
             skillId: "copy-changed",
             builtIn: { name: "traycer-changed", settled: "settled-v1" },
             shared: "restored-v1",
-            mode: "follows",
+            mode: "auto_update",
             inUse: null,
             waiting: [],
           }),
@@ -980,7 +978,7 @@ describe("built-ins on the Skills tab", () => {
         return answered({
           outcome: "mode_set",
           skillId: "copy-changed",
-          mode: "follows",
+          mode: "auto_update",
           held: [],
           released: [],
         });
@@ -991,7 +989,7 @@ describe("built-ins on the Skills tab", () => {
           skillId: "copy-changed",
           version: "adopted-v1",
           waiting: [],
-          frozen: true,
+          mode: "auto_update",
         });
         return answered({
           outcome: "adopted",
@@ -1018,7 +1016,7 @@ describe("built-ins on the Skills tab", () => {
     ).toBeNull();
     await user.keyboard("{Escape}");
 
-    chooseSkillMode(dialog, "follows");
+    chooseSkillMode(dialog, "auto_update");
     await confirmFollowAgain(user, "Traycer");
 
     await findNotice("Set to Follows Traycer.");
@@ -1026,7 +1024,7 @@ describe("built-ins on the Skills tab", () => {
       {
         kind: "set_mode",
         skillId: "copy-changed",
-        mode: "follows",
+        mode: "auto_update",
         reason: "Switched to Follows Traycer",
       },
     ]);
@@ -1069,7 +1067,7 @@ describe("built-ins on the Skills tab", () => {
   });
 
   it("asks a member once before removing a changed built-in, without a reviewer-only control, and queues that removal", async () => {
-    const shell = shellWith(changedSkill({ reviewer: false, frozen: true }));
+    const shell = shellWith(changedSkill({ reviewer: false, mode: "supervised" }));
     const removal = waitingChange({
       version: "gone-v1",
       name: "traycer-changed",
@@ -1079,7 +1077,7 @@ describe("built-ins on the Skills tab", () => {
       shell.skills = [
         changedSkill({
           reviewer: false,
-          frozen: true,
+          mode: "supervised",
           shared: "copy-v2",
           waiting: [removal],
         }),
@@ -1154,7 +1152,7 @@ describe("built-ins on the Skills tab", () => {
           skillId: "copy-new",
           version: "copy-new-v1",
           waiting: [],
-          frozen: true,
+          mode: "auto_update",
         });
         return answered({
           outcome: "adopted",
@@ -1167,7 +1165,7 @@ describe("built-ins on the Skills tab", () => {
           skillId: "copy-new",
           builtIn: { name: "traycer-new", settled: "copy-new-v1" },
           shared: "copy-new-v1",
-          frozen: true,
+          mode: "auto_update",
           reviewer: false,
           inUse: null,
           waiting: [removal],
@@ -1229,7 +1227,6 @@ describe("built-ins on the Skills tab", () => {
     const shell = shellWith(
       changedSkill({
         reviewer: false,
-        frozen: false,
         shared: "copy-v2",
       }),
     );
@@ -1319,7 +1316,7 @@ describe("built-ins on the Skills tab", () => {
   });
 
   it("re-words an open removal question as a member's when reviewer access is lost, and sends nothing", async () => {
-    const shell = shellWith(changedSkill({ frozen: true }));
+    const shell = shellWith(changedSkill({ mode: "supervised" }));
     const harness = mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
     const dialog = await openShippedSkill(user, "traycer-changed");
@@ -1334,7 +1331,7 @@ describe("built-ins on the Skills tab", () => {
       ),
     ).toBeTruthy();
 
-    shell.skills = [changedSkill({ reviewer: false, frozen: true })];
+    shell.skills = [changedSkill({ reviewer: false, mode: "supervised" })];
     await act(async () => {
       await harness.queryClient.invalidateQueries({
         queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
@@ -1402,7 +1399,7 @@ describe("built-ins on the Skills tab", () => {
     expect(shell.writes()).toEqual([]);
   });
 
-  it("opens a pinned Frozen built-in's stored detail offline even with a waiting update, and keeps Applies to active", async () => {
+  it("opens the stored detail of a built-in that keeps its text offline, Supervised or Frozen, even with a waiting update, and keeps Applies to active", async () => {
     const pinnedWithUpdate = listedSkill({
       skillId: "copy-pinned",
       builtIn: {
@@ -1411,8 +1408,7 @@ describe("built-ins on the Skills tab", () => {
         places: [{ kind: "environment" }],
       },
       shared: "pinned-v1",
-      mode: "frozen",
-      frozen: true,
+      mode: "supervised",
       inUse: null,
       waiting: [
         waitingChange({
@@ -1432,7 +1428,6 @@ describe("built-ins on the Skills tab", () => {
       },
       shared: "quiet-v1",
       mode: "frozen",
-      frozen: true,
       inUse: null,
       waiting: [],
     });
@@ -1458,7 +1453,7 @@ describe("built-ins on the Skills tab", () => {
       await within(pinnedDetail).findByText("Pinned stored version."),
     ).toBeTruthy();
     expect(within(pinnedDetail).getByText("Built-in")).toBeTruthy();
-    expect(modeLabelOf(pinnedDetail)).toBe("Frozen");
+    expect(modeLabelOf(pinnedDetail)).toBe("Supervised");
     expect(
       within(pinnedDetail).getByRole("button", { name: "Review" }),
     ).toBeTruthy();
@@ -1494,7 +1489,7 @@ describe("Follow Traycer again on a built-in its owner changed", () => {
     const user = userEvent.setup();
     const dialog = await openShippedSkill(user, "traycer-changed");
 
-    chooseSkillMode(dialog, "follows");
+    chooseSkillMode(dialog, "auto_update");
 
     const question = await screen.findByRole("dialog", {
       name: "Follow Traycer again?",
@@ -1611,7 +1606,7 @@ describe("Restore this version in History of Traycer's own row", () => {
           places: [{ kind: "environment" }],
         },
         shared: "traycer-v1",
-        mode: "follows",
+        mode: "auto_update",
         inUse: null,
       }),
     ];
