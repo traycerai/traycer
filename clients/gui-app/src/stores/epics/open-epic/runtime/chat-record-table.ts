@@ -1,3 +1,4 @@
+import { spliceIdSlice } from "./epic-projector";
 import {
   sessionKeyOf,
   sessionKeyPartsOf,
@@ -37,6 +38,7 @@ import {
   FIRST_MESSAGE_WITHOUT_TIME,
 } from "../types";
 import {
+  chatProjectionsEq,
   chatRecordsSlice,
   chatSlicesEq,
   isChatVisibleToUser,
@@ -1036,8 +1038,8 @@ export function createChatRecordTable(
           currentUserId !== null &&
           currentUserId === answeredForViewer
         )
-          return next;
-        return {
+          return keepingUnchangedRows(next);
+        return keepingUnchangedRows({
           ...next,
           byId: Object.fromEntries(
             next.allIds.map((id) => [
@@ -1045,7 +1047,7 @@ export function createChatRecordTable(
               { ...next.byId[id], external: undefined },
             ]),
           ),
-        };
+        });
       },
       slicesEq: chatSlicesEq,
       emptySlice: EMPTY_CHATS_SLICE,
@@ -1062,6 +1064,15 @@ export function createChatRecordTable(
       onUpsertAdmitted: expirePendingCreationForRecord,
     },
   );
+
+  /**
+   * Every rebuild makes every row anew. The rows that say the same keep the
+   * reference they were published under, which is how the worker bridge tells
+   * the few to send (`projection-list-changes.ts`).
+   */
+  function keepingUnchangedRows(next: ChatsSlice): ChatsSlice {
+    return spliceIdSlice(next, table.current(), chatProjectionsEq);
+  }
 
   // Invalidate on the first operation observing a new viewer, before it can
   // retain that viewer's facts. The snapshot still controls publication.
