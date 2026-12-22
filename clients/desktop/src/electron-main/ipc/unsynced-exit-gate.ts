@@ -3,6 +3,7 @@ import { log } from "../app/logger";
 import { applyQuitDecision } from "../startup/quit-decision";
 import { appIconBadgeWindows } from "../windows/app-icon-badge-windows";
 import type { UnsyncedEditsSnapshot } from "../../ipc-contracts/app-lifecycle-types";
+import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import { aggregateUnsyncedSnapshots } from "./lifecycle-ipc";
 import type {
   IpcManagedWindow,
@@ -140,11 +141,34 @@ export class UnsyncedExitGate {
             const aggregatedRows = aggregateUnsyncedSnapshots(
               dirtyWindows.map(({ rows }) => rows),
             );
+            let lastSnapshotKey = JSON.stringify(aggregatedRows);
             const unsubscribe = this.bridge.onUnsyncedSnapshotsChanged(() => {
-              if (!this.bridge.hasUnsyncedEdits()) {
+              const currentDirty = this.bridge
+                .getUnsyncedEditsSnapshot()
+                .filter((row) => row.isDirty);
+              if (currentDirty.length === 0) {
                 this.bridge.quitDecisions.resolveWindowAndWithdraw(
                   target.record.windowId,
                   "proceed",
+                );
+                return;
+              }
+              const nextKey = JSON.stringify(currentDirty);
+              if (nextKey === lastSnapshotKey) return;
+              lastSnapshotKey = nextKey;
+              const requestId = this.bridge.quitDecisions.activeRequestId(
+                target.record.windowId,
+              );
+              if (requestId !== null) {
+                this.bridge.safeSendToWindow(
+                  target.record.windowId,
+                  RunnerHostEvent.quitRequested,
+                  {
+                    requestId,
+                    kind: "quit",
+                    aggregated: true,
+                    snapshot: currentDirty,
+                  },
                 );
               }
             });

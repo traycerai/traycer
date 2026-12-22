@@ -302,19 +302,23 @@ export class FakeRenderer {
       return;
     }
     if (message.channel !== RunnerHostEvent.quitRequested) return;
-    this.quitQuestions.push(requestId);
     const asked: unknown = Reflect.get(payload, "snapshot");
-    this.quitEpicIds.push(
-      Array.isArray(asked)
-        ? asked.flatMap((row: unknown) => {
-            const epicId: unknown =
-              row !== null && typeof row === "object"
-                ? Reflect.get(row, "epicId")
-                : undefined;
-            return typeof epicId === "string" ? [epicId] : [];
-          })
-        : [],
-    );
+    const epicIds = Array.isArray(asked)
+      ? asked.flatMap((row: unknown) => {
+          const epicId: unknown =
+            row !== null && typeof row === "object"
+              ? Reflect.get(row, "epicId")
+              : undefined;
+          return typeof epicId === "string" ? [epicId] : [];
+        })
+      : [];
+    const existingIndex = this.quitQuestions.indexOf(requestId);
+    if (existingIndex !== -1) {
+      this.quitEpicIds[existingIndex] = epicIds;
+      return;
+    }
+    this.quitQuestions.push(requestId);
+    this.quitEpicIds.push(epicIds);
     const aggregated = Reflect.get(payload, "aggregated") === true;
     this.quitAggregated.push(aggregated);
     void Promise.resolve().then(async () => {

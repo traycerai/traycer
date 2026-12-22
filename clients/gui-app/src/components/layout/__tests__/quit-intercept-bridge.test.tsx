@@ -1264,6 +1264,23 @@ describe("QuitInterceptBridge", () => {
       expect(fake.respondToQuitRequest).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId("quit-intercept-dialog")).not.toBeNull();
 
+      // Main refreshing the same requestId updates the displayed task list in
+      // place without re-acknowledging or resetting the sign-out generation.
+      const acksBeforeRefresh = fake.acknowledgeQuitRequest.mock.calls.length;
+      act(() => {
+        fake.emitQuitRequest({
+          requestId: "agg-open",
+          kind: "quit",
+          aggregated: true,
+          snapshot: [{ epicId: "eRemote", title: "Remote", queueSize: 1 }],
+        });
+      });
+      expect(fake.acknowledgeQuitRequest).toHaveBeenCalledTimes(
+        acksBeforeRefresh,
+      );
+      expect(screen.getByText("Remote")).not.toBeNull();
+      expect(screen.queryByText("Alpha")).toBeNull();
+
       // Sign-out (disposeAll) still cancels unconditionally.
       act(() => {
         registry.disposeAll();

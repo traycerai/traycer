@@ -21,6 +21,7 @@ installHeldBodyJournalSuiteHooks();
 interface QuitLifecyclePort {
   readonly emitFresh: (requestId: string) => void;
   readonly emitQuit: (requestId: string, snapshot: readonly unknown[]) => void;
+  readonly emitWithdraw: (requestId: string) => void;
   readonly decisions: readonly unknown[];
   readonly ambientPushes: readonly unknown[];
   readonly freshReply: Promise<{
@@ -32,6 +33,9 @@ interface QuitLifecyclePort {
 function installQuitLifecyclePort(): QuitLifecyclePort {
   let freshHandler: ((request: unknown) => void) | null = null;
   let quitHandler: ((request: unknown) => void) | null = null;
+  let withdrawHandler:
+    | ((payload: { readonly requestId: string }) => void)
+    | null = null;
   const decisions: unknown[] = [];
   const ambientPushes: unknown[] = [];
   const freshReply = Promise.withResolvers<{
@@ -47,7 +51,12 @@ function installQuitLifecyclePort(): QuitLifecyclePort {
       quitHandler = handler;
       return { dispose: () => undefined };
     },
-    onQuitRequestWithdrawn: () => ({ dispose: () => undefined }),
+    onQuitRequestWithdrawn: (
+      handler: (payload: { readonly requestId: string }) => void,
+    ) => {
+      withdrawHandler = handler;
+      return { dispose: () => undefined };
+    },
     acknowledgeQuitRequest: () => Promise.resolve(),
     respondToQuitRequest: (decision: unknown) => {
       decisions.push(decision);
@@ -78,7 +87,12 @@ function installQuitLifecyclePort(): QuitLifecyclePort {
     },
     emitQuit: (requestId, snapshot) => {
       if (quitHandler === null) throw new Error("quit request not subscribed");
-      quitHandler({ requestId, kind: "quit", snapshot });
+      quitHandler({ requestId, kind: "quit", aggregated: true, snapshot });
+    },
+    emitWithdraw: (requestId) => {
+      if (withdrawHandler === null)
+        throw new Error("quit withdrawal not subscribed");
+      withdrawHandler({ requestId });
     },
     decisions,
     ambientPushes,
@@ -208,14 +222,13 @@ describe("ordinary quit and stored artifact-body edits", () => {
       pending.release();
     }
 
-    // Once the held IDB write finally commits, the stalled flag clears and the
-    // modal auto-proceeds.
+    // Once the held IDB write finally commits, the stalled flag clears, no
+    // unilateral renderer-side proceed is sent (production Quit uses
+    // aggregated: true), and the clean ambient push lets main withdraw the modal.
     await world.registry.getOpenEpicRegistry().flushHeldBodyJournal();
     expect(world.registry.getOpenEpicRegistry().unsyncableWork()).toEqual([]);
-    expect(port.decisions).toEqual([
-      { requestId: "quit-slow-idb", decision: "proceed" },
-    ]);
-    expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+    expect(port.decisions).toEqual([]);
+    expect(screen.queryByTestId("quit-intercept-dialog")).not.toBeNull();
 
     // While the 100ms clean push is still pending (main still caches dirty),
     // multiple consecutive offline keystrokes whose IDB commits complete in
@@ -229,11 +242,15 @@ describe("ordinary quit and stored artifact-body edits", () => {
     expect(port.ambientPushes).toHaveLength(pushesWhileCleanPending);
     expect(world.registry.getOpenEpicRegistry().unsyncableWork()).toEqual([]);
 
-    // Once the 100ms clean push actually lands in main, the leading edge
-    // re-arms: the next same-batch edit pushes clean->dirty once with
-    // unsyncable: false (never reactivating the cleared stall on earlier cuts).
+    // Once the 100ms clean push actually lands in main, main withdraws the open
+    // Quit dialog and the leading edge re-arms: the next same-batch edit pushes
+    // clean->dirty once with unsyncable: false (never reactivating the cleared
+    // stall on earlier cuts).
     expect(timers.fire(100)).toBe(1);
     expect(port.ambientPushes.at(-1)).toEqual([]);
+    act(() => port.emitWithdraw("quit-slow-idb"));
+    expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+    expect(port.decisions).toEqual([]);
     const pushesAfterCleanSent = port.ambientPushes.length;
     const nextPending = faults.holdNextWrite();
     try {

@@ -240,11 +240,18 @@ export function QuitInterceptBridge(): null | React.ReactElement {
   useEffect(() => {
     if (appLifecycle === null) return;
     const subscription = appLifecycle.onQuitRequested((incoming) => {
+      const parsed = parseQuitRequest(incoming);
+      const isRefresh =
+        parsed.requestId !== null &&
+        currentRequest.current?.requestId === parsed.requestId;
       const request: QuitRequest = {
-        ...parseQuitRequest(incoming),
-        generation: registry.getDisposalGeneration(),
+        ...parsed,
+        generation: isRefresh
+          ? (currentRequest.current?.generation ??
+            registry.getDisposalGeneration())
+          : registry.getDisposalGeneration(),
       };
-      if (request.requestId !== null) {
+      if (request.requestId !== null && !isRefresh) {
         void appLifecycle.acknowledgeQuitRequest?.(request.requestId);
       }
       if (

@@ -204,6 +204,14 @@ export class RendererDecisionRequests<TDecision> {
     return waiter;
   }
 
+  /** The active sent request id waiting on `windowId`, if any. */
+  activeRequestId(windowId: string): string | null {
+    return (
+      this.waiters.find((entry) => entry.windowId === windowId && entry.sent)
+        ?.requestId ?? null
+    );
+  }
+
   /**
    * Resolve `windowId`'s pending request with `decision` and notify the
    * renderer that the prompt is withdrawn (when it was already sent).
