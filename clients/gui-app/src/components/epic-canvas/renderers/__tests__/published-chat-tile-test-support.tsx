@@ -8,7 +8,11 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
-import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  setCourierDetailedView,
+  setDefaultDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import type { ComponentProps, ReactNode } from "react";
@@ -1149,7 +1153,32 @@ export async function readyState(
   });
 }
 
-export function installPublishedChatTileHooks(): void {
+type PublishedChatSetup = {
+  readonly setDetailedChoice?: boolean;
+  readonly seedOwnerRecord?: boolean;
+};
+
+let publishedSetupForTest: (
+  testName: string,
+) => PublishedChatSetup = () => ({});
+
+function clearChatChoices(): void {
+  const key = persistKey(STORE_KEYS.courierDetailedView);
+  const oldValue = localStorage.getItem(key);
+  const newValue = JSON.stringify({
+    state: { detailedChatIds: {}, conversationChatIds: {} },
+    version: 1,
+  });
+  localStorage.setItem(key, newValue);
+  window.dispatchEvent(
+    new StorageEvent("storage", { key, oldValue, newValue }),
+  );
+}
+
+export function installPublishedChatTileHooks(
+  setupForTest: ((testName: string) => PublishedChatSetup) | undefined,
+): void {
+  publishedSetupForTest = setupForTest ?? (() => ({}));
   beforeEach(() => {
     fixtureState.queryClient = new QueryClient();
     runnerHostState.current = new MockRunnerHost({
@@ -2077,9 +2106,16 @@ export function mountPublishedChatCanvas() {
   }
 
   beforeEach(async () => {
-    // A task's top-level chat draws as a conversation unless this device
-    // shows it in Detailed view; these cases read the transcript's rows.
-    setCourierDetailedView("chat-1", true);
+    const setup = publishedSetupForTest(
+      expect.getState().currentTestName ?? "",
+    );
+    if (setup.setDetailedChoice !== false) {
+      // A task's top-level chat draws as a conversation unless this device
+      // shows it in Detailed view; these cases read the transcript's rows.
+      setCourierDetailedView("chat-1", true);
+    } else {
+      clearChatChoices();
+    }
     poolSessionFixtures = [];
     setPoolDirectoryEntryForTest = null;
     __resetEpicParkingForTests();
@@ -2155,11 +2191,19 @@ export function mountPublishedChatCanvas() {
       factories: silentLaneFactories(),
       writeCommand: null,
     });
-    seedOwnerRecord("u-1", OWNER_NODE.hostId);
+    if (setup.seedOwnerRecord !== false) {
+      seedOwnerRecord("u-1", OWNER_NODE.hostId);
+    }
   });
 
   afterEach(() => {
-    setCourierDetailedView("chat-1", false);
+    const setup = publishedSetupForTest(
+      expect.getState().currentTestName ?? "",
+    );
+    if (setup.setDetailedChoice !== false) {
+      setCourierDetailedView("chat-1", false);
+    }
+    setDefaultDetailedView(false);
     restoreLegendListTestClock();
     setEpicSurfaceVisibility(TASK_ID, TAB_ID, true);
     __resetEpicParkingForTests();

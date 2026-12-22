@@ -26,7 +26,7 @@ import {
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
 
-installPublishedChatTileHooks();
+installPublishedChatTileHooks(undefined);
 
 const FATAL_REASON_OFF = "off";
 const LIVE_TEXT = "The live window after the retry";

@@ -132,6 +132,13 @@ describe("settings search", () => {
     expect(labelsFor("panel animations", DESKTOP)[0]).toBe("Panel animations");
   });
 
+  it.each(["default view", "detailed", "focused"])(
+    "finds Default chat view with %s",
+    (query) => {
+      expect(labelsFor(query, DESKTOP)).toContain("Default chat view");
+    },
+  );
+
   it("tolerates a typo", () => {
     // The whole reason this runs through Fuse rather than `includes`.
     expect(labelsFor("minmap", DESKTOP)[0]).toBe("Minimap");

@@ -32,7 +32,6 @@ export function textDocument(value: string): JsonContent {
 export function sendingBeginInput(content: JsonContent): TaskBeginInput {
   return {
     content,
-    detailedView: false,
     hostId: SENDING_HOST_ID,
     account: { type: "PERSONAL" },
     userId: SENDING_USER_ID,

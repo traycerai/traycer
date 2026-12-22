@@ -49,7 +49,7 @@ import { __setAgentActivityPlaneAnsweringForTests } from "@/stores/agent-activit
 
 import { publishTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
-installPublishedChatTileHooks();
+installPublishedChatTileHooks(undefined);
 
 /** A completed tool call on a published copy; `overrides` sets the stamp under test. */
 function publishedToolCall(blockId: string, overrides: JsonObject): JsonObject {

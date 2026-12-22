@@ -513,8 +513,9 @@ export const PERSIST_STORES = [
     leaf: "courier-detailed-view",
     kind: "static",
   },
-  // The view this device's next new bot starts in. Its own key, so a pick
-  // here and a chat's switch in another window never overwrite each other.
+  // The view every bot chat and thread the person has not switched shows on
+  // this device. Its own key, so a pick here and a chat's switch in another
+  // window never overwrite each other. Named for the new bots it once covered.
   {
     camelName: "courierNewBotsView",
     leaf: "courier-new-bots-view",
