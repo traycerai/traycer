@@ -194,6 +194,7 @@ function resolveCandidatePresentation(args: {
   readonly liveReadable: boolean;
   readonly liveState: ProviderCliState | null;
   readonly candidate: ProviderCliCandidate | undefined;
+  readonly isCustom: boolean;
 }): {
   readonly versionLabel: string;
   readonly unavailable: boolean;
@@ -204,7 +205,10 @@ function resolveCandidatePresentation(args: {
   }
   if (
     args.liveState.availabilityPending ||
-    args.candidate?.versionPending === true
+    args.candidate?.versionPending === true ||
+    // A host lists every custom path it holds, found or not, so one it does
+    // not list is a save it has not picked up yet.
+    (args.isCustom && args.candidate === undefined)
   ) {
     return {
       versionLabel: "Checking…",
@@ -1042,6 +1046,7 @@ function HostCliPathsTable(props: {
             liveReadable: props.readiness.liveReadable,
             liveState: props.liveState,
             candidate,
+            isCustom,
           });
           return (
             <HostCliCandidateRow
