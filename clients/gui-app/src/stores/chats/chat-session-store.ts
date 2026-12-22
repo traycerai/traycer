@@ -5969,6 +5969,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly lastChargedRequestId: string | null;
     }
 
+    const MAX_UNCONFIRMED_COLD_WRITES = 64;
+
     // Cold writes dropped before seating a replacement body (deferred cold-turn
     // deltas or cold image-resolution updates). Retained across rebased and
     // back-to-back null-revision snapshots until a post-write range proves the
@@ -5978,6 +5980,39 @@ export function createChatSessionStoreWithNotificationDependencies(
     // response proves ownership), never on deduplicated span demotions.
     const unconfirmedColdTurns = new Map<string, UnconfirmedColdWrite>();
     const unconfirmedColdMessages = new Map<string, UnconfirmedColdWrite>();
+
+    const hasInFlightColdRepair = (entry: UnconfirmedColdWrite): boolean =>
+      entry.lastChargedRequestId !== null &&
+      hydrationRequestMarks.has(entry.lastChargedRequestId);
+
+    const isProtectedColdWrite = (
+      target: Map<string, UnconfirmedColdWrite>,
+      key: string,
+      candidate: UnconfirmedColdWrite,
+      activeTurnId: string | null,
+    ): boolean => {
+      if (hasInFlightColdRepair(candidate)) return true;
+      if (activeTurnId === null) return false;
+      if (target === unconfirmedColdTurns) return key === activeTurnId;
+      const record = get().transcriptWindow.records.messages.get(key)?.record;
+      return record?.role === "assistant" && record.turnId === activeTurnId;
+    };
+
+    const evictOldestUnconfirmedColdWrite = (
+      target: Map<string, UnconfirmedColdWrite>,
+    ): void => {
+      const activeTurnId = writingTurnId();
+      let fallbackKey: string | null = null;
+      for (const [key, candidate] of target) {
+        fallbackKey ??= key;
+        if (isProtectedColdWrite(target, key, candidate, activeTurnId)) {
+          continue;
+        }
+        target.delete(key);
+        return;
+      }
+      if (fallbackKey !== null) target.delete(fallbackKey);
+    };
 
     const recordUnconfirmedColdWrite = (
       target: Map<string, UnconfirmedColdWrite>,
@@ -5990,6 +6025,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         (writeMark > existing.writeMark &&
           existing.rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS)
       ) {
+        if (
+          existing === undefined &&
+          target.size >= MAX_UNCONFIRMED_COLD_WRITES
+        ) {
+          evictOldestUnconfirmedColdWrite(target);
+        }
+        target.delete(id);
         target.set(id, {
           writeMark,
           rounds: 0,
@@ -5998,6 +6040,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           lastChargedRequestId: null,
         });
       } else if (writeMark > existing.writeMark) {
+        target.delete(id);
         target.set(id, { ...existing, writeMark });
       }
     };
@@ -6006,10 +6049,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       unconfirmedColdTurns.clear();
       unconfirmedColdMessages.clear();
     };
-
-    const hasInFlightColdRepair = (entry: UnconfirmedColdWrite): boolean =>
-      entry.lastChargedRequestId !== null &&
-      hydrationRequestMarks.has(entry.lastChargedRequestId);
 
     const invalidateUnconfirmedColdOrdinals = (): void => {
       for (const [turnId, entry] of [...unconfirmedColdTurns]) {

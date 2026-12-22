@@ -7237,6 +7237,128 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     }
   });
 
+  it("bounds unconfirmed cold turn tracking while preserving the active turn", () => {
+    const harness = createDeferredFlushHarness();
+    try {
+      const initial = windowedSnapshot({
+        epoch: 1,
+        indexRevision: 1,
+        rowCount: 11,
+        tailFromOrdinal: 11,
+        tailMessages: [],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...initial,
+        snapshot: {
+          ...initial.snapshot,
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+      streamTextDelta(harness, " latest");
+      for (let index = 0; index < 70; index += 1) {
+        harness.callbacks().onBlockDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "turn.completed",
+            blockId: `turn-absent-${index}`,
+            timestamp: index,
+            turnId: `t-absent-${index}`,
+          },
+        });
+      }
+
+      const omittedTail = windowedSnapshot({
+        epoch: 1,
+        indexRevision: null,
+        rowCount: 11,
+        tailFromOrdinal: 11,
+        tailMessages: [],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...omittedTail,
+        snapshot: {
+          ...omittedTail.snapshot,
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+
+      const beforeAbsentSnapshot = harness.rangeRequests.length;
+      const absent = windowedSnapshot({
+        epoch: 1,
+        indexRevision: null,
+        rowCount: 11,
+        tailFromOrdinal: 10,
+        tailMessages: [
+          assistantWithBlocks("assistant-absent-0", 10, "t-absent-0", [
+            textBlock("b-0", "old"),
+          ]),
+        ],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...absent,
+        snapshot: {
+          ...absent.snapshot,
+          tail: {
+            ...absent.snapshot.tail,
+            rowIds: [assistantRowId("t-absent-0")],
+          },
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+      expect(harness.rangeRequests).toHaveLength(beforeAbsentSnapshot);
+
+      const beforeActiveSnapshot = harness.rangeRequests.length;
+      const activeTurnSnapshot = windowedSnapshot({
+        epoch: 1,
+        indexRevision: null,
+        rowCount: 11,
+        tailFromOrdinal: 10,
+        tailMessages: [turnBodyAt("before", 1)],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...activeTurnSnapshot,
+        snapshot: {
+          ...activeTurnSnapshot.snapshot,
+          tail: {
+            ...activeTurnSnapshot.snapshot.tail,
+            rowIds: [assistantRowId("t-9")],
+          },
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+      expect(harness.rangeRequests.length).toBeGreaterThan(
+        beforeActiveSnapshot,
+      );
+      expect(harness.rangeRequests.at(-1)?.toOrdinal).toBe(10);
+      const requestsBeforeRepair = harness.rangeRequests.length;
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: harness.lastRangeRequestId(),
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-9")],
+          messages: [turnBodyAt("before latest", 2)],
+        }),
+      );
+      harness.flushDeltas();
+      expect(publishedTurnText(harness)).toBe("before latest");
+      expect(harness.rangeRequests).toHaveLength(requestsBeforeRepair);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("retries an overtaken cold image repair after another rebuilding snapshot", () => {
     const harness = createDeferredFlushHarness();
     try {

@@ -96,17 +96,17 @@ const PRIVATE_COLLECTION_DECISIONS = {
   opened: "temporary copy of a charged state collection",
   seen: "ephemeral local Set in appendDistinctOrdinals while deduplicating hydration-protected ordinals for one call; released on return",
   chargedRoundsByTurn:
-    "ephemeral local Map deduplicating per-request cold catch-up charges; at mint retained only on at most eight HydrationRequestMark entries",
+    "temporary Map deduplicating per-request cold catch-up charges; at mint retained on HydrationRequestMark (steady-state cap of eight open ranges after eviction), and on range response released on return",
   incomingAssistantTurnIds:
     "ephemeral local Set indexing incoming assistant turn IDs during drainBufferedDeltasBeforeSeat; released on return",
   incomingMessageIds:
     "ephemeral local Set indexing incoming assistant message IDs during drainBufferedDeltasBeforeSeat; released on return",
   steers:
-    "ephemeral local Set collecting steer row IDs for one span during steerRowIdsForTurnInSpan; released on return",
+    "temporary Set returned by steerRowIdsForTurnInSpan and consumed during one span pass of knownFreshRowOrdinalsForTurn; released on return",
   unconfirmedColdMessages:
-    "scalar repair state per assistant message whose cold update was dropped before seating; retired on post-write settlement, rebase pruning or cap exhaustion, and cleared on downgrade or disposal",
+    "bounded at 64 entries per store (evicting oldest non-active, non-in-flight entry first); each entry holds scalar repair state and optional fresh-span ordinals, retired on post-write settlement, rebased hydrated-tail pruning or cap exhaustion (once no charged repair is in flight), and cleared on downgrade or disposal",
   unconfirmedColdTurns:
-    "scalar repair state per turn whose cold delta was dropped before seating; retired on post-write settlement, snapshot pruning or cap exhaustion, and cleared on downgrade or disposal",
+    "bounded at 64 entries per store (evicting oldest non-active, non-in-flight entry first); each entry holds scalar repair state and optional fresh-span ordinals, retired on post-write settlement, hydrated-tail pruning or cap exhaustion (once no charged repair is in flight), and cleared on downgrade or disposal",
 } as const;
 
 const IMAGE_WITNESS_COLLECTION_DECISIONS = {
