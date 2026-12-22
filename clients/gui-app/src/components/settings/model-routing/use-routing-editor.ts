@@ -1,0 +1,134 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  draftFromPolicy,
+  policyFromDraft,
+  samePolicy,
+  withSavableTiers,
+  type RoutingDraft,
+} from "./routing-draft";
+import {
+  RoutingSaveQueue,
+  type RoutingSaved,
+  type RoutingSaveStatus,
+} from "./routing-save-queue";
+import type { RoutingStore } from "./routing-store";
+
+export interface RoutingEditor {
+  readonly draft: RoutingDraft;
+  /** Applies a change to the draft as it is now; a change to what is saved saves at once. */
+  readonly edit: (change: (draft: RoutingDraft) => RoutingDraft) => void;
+  readonly status: RoutingSaveStatus;
+  /** Clears a passing message such as "Saved". */
+  readonly settle: () => void;
+  /** Asks again whether a write whose answer was lost arrived. */
+  readonly checkAgain: () => void;
+}
+
+/** Whether a read is news to the page rather than an echo of what it saved. */
+function isNewer(incoming: RoutingSaved, saved: RoutingSaved): boolean {
+  if (incoming.revision !== null && saved.revision !== null)
+    return incoming.revision > saved.revision;
+  if (incoming.revision !== null) return true;
+  if (saved.revision !== null) return false;
+  return !samePolicy(incoming.policy, saved.policy);
+}
+
+/**
+ * The page's draft over one store and its save queue. Mount it once per
+ * environment or computer, never per revision: a save keeps focus, Undo and
+ * an open picker.
+ */
+export function useRoutingEditor(
+  store: RoutingStore,
+  initial: RoutingSaved,
+): RoutingEditor {
+  const [queue] = useState(() => new RoutingSaveQueue(initial));
+  const state = useSyncExternalStore(
+    queue.subscribe,
+    queue.snapshot,
+    queue.snapshot,
+  );
+  const [draft, setDraft] = useState(() =>
+    draftFromPolicy(initial.policy, null),
+  );
+  const draftRef = useRef(draft);
+  useLayoutEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+  const show = useCallback((next: RoutingDraft): void => {
+    draftRef.current = next;
+    setDraft(next);
+  }, []);
+
+  const prepareWrite = store.prepareWrite;
+  const edit = useCallback(
+    (change: (draft: RoutingDraft) => RoutingDraft): void => {
+      const before = draftRef.current;
+      const next = withSavableTiers(change(before));
+      if (next === before) return;
+      show(next);
+      const policy = policyFromDraft(next);
+      if (samePolicy(policy, policyFromDraft(before))) return;
+      queue.submit(prepareWrite(policy));
+    },
+    [prepareWrite, queue, show],
+  );
+
+  const [handled, setHandled] = useState(state.status);
+  if (handled !== state.status) {
+    setHandled(state.status);
+    if (state.status.kind === "failed")
+      setDraft(draftFromPolicy(state.saved.policy, draft));
+  }
+
+  const reread = store.reread;
+  const reconcile = useCallback(
+    async (sent: RoutingSaved["policy"]): Promise<void> => {
+      const saved = await reread();
+      if (saved === null) return;
+      queue.adopt(
+        saved,
+        samePolicy(saved.policy, sent)
+          ? { kind: "saved" }
+          : {
+              kind: "failed",
+              message:
+                "That change wasn't saved, so the saved settings are back.",
+            },
+      );
+      show(draftFromPolicy(saved.policy, draftRef.current));
+    },
+    [queue, reread, show],
+  );
+  const unknownSent =
+    state.status.kind === "unknown" ? state.status.sent : null;
+  useEffect(() => {
+    if (unknownSent === null) return;
+    void reconcile(unknownSent);
+  }, [reconcile, unknownSent]);
+
+  const incoming = store.read.kind === "ready" ? store.read.saved : null;
+  useEffect(() => {
+    if (incoming === null || state.busy || !isNewer(incoming, state.saved))
+      return;
+    queue.adopt(incoming, state.status);
+    show(draftFromPolicy(incoming.policy, draftRef.current));
+  }, [incoming, queue, show, state.busy, state.saved, state.status]);
+
+  return {
+    draft,
+    edit,
+    status: state.status,
+    settle: useCallback(() => queue.settle(), [queue]),
+    checkAgain: useCallback(() => {
+      if (unknownSent !== null) void reconcile(unknownSent);
+    }, [reconcile, unknownSent]),
+  };
+}
