@@ -149,13 +149,19 @@ export function QuitInterceptBridge(): null | React.ReactElement {
   // not vanish mid-dialog if the underlying session disposes.
   const [quitRequest, setQuitRequest] = useState<QuitRequest | null>(null);
 
-  const cancelAmbientPushRef = useRef<() => void>(() => undefined);
+  const ambientPushRef = useRef<{
+    cancel: () => void;
+    noteSent: (snapshot: ReadonlyArray<UnsyncedEditsEntry>) => void;
+  }>({
+    cancel: () => undefined,
+    noteSent: () => undefined,
+  });
 
   useDebouncedPushSnapshot(
     appLifecycle,
     registry,
     liveUnsynced,
-    cancelAmbientPushRef,
+    ambientPushRef,
   );
 
   // Respond to main's fresh-snapshot query from the live registry. Cancel any
@@ -173,14 +179,16 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     const respond = appLifecycle.respondFreshUnsyncedSnapshot;
     if (onGet === undefined || respond === undefined) return;
     const subscription = onGet((request) => {
-      cancelAmbientPushRef.current();
+      ambientPushRef.current.cancel();
       const reply = (): Promise<void> => {
         // Cancel any ambient debounce scheduled while the bounded flush was in
         // flight so a stale pre-flush push cannot overwrite our fresh reply.
-        cancelAmbientPushRef.current();
+        ambientPushRef.current.cancel();
+        const snapshot = registry.getUnsyncedEditsAfterFlush();
+        ambientPushRef.current.noteSent(snapshot);
         return respond({
           requestId: request.requestId,
-          snapshot: registry.getUnsyncedEditsAfterFlush(),
+          snapshot,
         });
       };
       if (request.reviewOnly === true) {
@@ -259,8 +267,10 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     if (withdrawn !== undefined) {
       // Advertising readiness after the first debounce leaves a newly
       // mounted bridge out of quit's fresh query.
-      cancelAmbientPushRef.current();
-      void appLifecycle.setUnsyncedEditsSnapshot(registry.getUnsyncedEdits());
+      ambientPushRef.current.cancel();
+      const initial = registry.getUnsyncedEdits();
+      ambientPushRef.current.noteSent(initial);
+      void appLifecycle.setUnsyncedEditsSnapshot(initial);
     }
     return () => {
       subscription.dispose();
@@ -571,37 +581,51 @@ function useDebouncedPushSnapshot(
   appLifecycle: AppLifecycleWindowBridge | null,
   registry: OpenEpicSessionRegistry,
   snapshot: ReadonlyArray<UnsyncedEditsEntry>,
-  cancelRef: React.RefObject<() => void>,
+  controlRef: React.RefObject<{
+    cancel: () => void;
+    noteSent: (snapshot: ReadonlyArray<UnsyncedEditsEntry>) => void;
+  }>,
 ): void {
-  const prevHadDirtyRef = useRef<boolean | null>(null);
-  const prevHadUnsyncableRef = useRef<boolean | null>(null);
+  const hasMountedRef = useRef(false);
+  const lastSentHasDirtyRef = useRef(false);
+  const lastSentHasUnsyncableRef = useRef(false);
 
   useEffect(() => {
+    const noteSent = (sent: ReadonlyArray<UnsyncedEditsEntry>): void => {
+      lastSentHasDirtyRef.current = sent.length > 0;
+      lastSentHasUnsyncableRef.current = sent.some((entry) => entry.unsyncable);
+    };
     if (appLifecycle === null) {
-      cancelRef.current = () => undefined;
+      controlRef.current = { cancel: () => undefined, noteSent };
       return;
     }
+    const mounted = hasMountedRef.current;
+    hasMountedRef.current = true;
     const hasDirty = snapshot.length > 0;
     const hasUnsyncable = snapshot.some((entry) => entry.unsyncable);
-    const risingDirty = prevHadDirtyRef.current === false && hasDirty;
+    const risingDirty = mounted && !lastSentHasDirtyRef.current && hasDirty;
     const risingUnsyncable =
-      prevHadUnsyncableRef.current === false && hasUnsyncable;
-    prevHadDirtyRef.current = hasDirty;
-    prevHadUnsyncableRef.current = hasUnsyncable;
+      mounted && !lastSentHasUnsyncableRef.current && hasUnsyncable;
     if (risingDirty || risingUnsyncable) {
+      noteSent(snapshot);
       void appLifecycle.setUnsyncedEditsSnapshot(snapshot);
-      cancelRef.current = () => undefined;
+      controlRef.current = { cancel: () => undefined, noteSent };
       return;
     }
     const timer = setTimeout(() => {
-      void appLifecycle.setUnsyncedEditsSnapshot(registry.getUnsyncedEdits());
+      const latest = registry.getUnsyncedEdits();
+      noteSent(latest);
+      void appLifecycle.setUnsyncedEditsSnapshot(latest);
     }, SNAPSHOT_DEBOUNCE_MS);
-    cancelRef.current = () => {
-      clearTimeout(timer);
+    controlRef.current = {
+      cancel: () => {
+        clearTimeout(timer);
+      },
+      noteSent,
     };
     return () => {
       clearTimeout(timer);
-      cancelRef.current = () => undefined;
+      controlRef.current = { cancel: () => undefined, noteSent };
     };
-  }, [appLifecycle, registry, snapshot, cancelRef]);
+  }, [appLifecycle, registry, snapshot, controlRef]);
 }

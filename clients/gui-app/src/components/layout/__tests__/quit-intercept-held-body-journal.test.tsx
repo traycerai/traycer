@@ -217,18 +217,30 @@ describe("ordinary quit and stored artifact-body edits", () => {
     ]);
     expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
 
-    // A later healthy edit appended to the same open batch must not reactivate
-    // the cleared stall on the earlier cut: it pushes clean->dirty with
-    // unsyncable: false (never unsyncable: true), and a follow-up edit while
-    // dirty stays debounced.
-    if (timers.pending(100) > 0) timers.fire(100);
-    const pushesAfterRecovery = port.ambientPushes.length;
+    // While the 100ms clean push is still pending (main still caches dirty),
+    // multiple consecutive offline keystrokes whose IDB commits complete in
+    // between must NOT re-fire immediate dirty IPCs on every keystroke.
+    expect(timers.pending(100)).toBe(1);
+    const pushesWhileCleanPending = port.ambientPushes.length;
+    await world.rig.type(world.edits.append(0, " one"));
+    await world.registry.getOpenEpicRegistry().flushHeldBodyJournal();
+    await world.rig.type(world.edits.append(0, " two"));
+    await world.registry.getOpenEpicRegistry().flushHeldBodyJournal();
+    expect(port.ambientPushes).toHaveLength(pushesWhileCleanPending);
+    expect(world.registry.getOpenEpicRegistry().unsyncableWork()).toEqual([]);
+
+    // Once the 100ms clean push actually lands in main, the leading edge
+    // re-arms: the next same-batch edit pushes clean->dirty once with
+    // unsyncable: false (never reactivating the cleared stall on earlier cuts).
+    expect(timers.fire(100)).toBe(1);
+    expect(port.ambientPushes.at(-1)).toEqual([]);
+    const pushesAfterCleanSent = port.ambientPushes.length;
     const nextPending = faults.holdNextWrite();
     try {
       await world.rig.type(world.edits.append(0, " more"));
       await nextPending.whenParked;
       expect(world.registry.getOpenEpicRegistry().unsyncableWork()).toEqual([]);
-      expect(port.ambientPushes).toHaveLength(pushesAfterRecovery + 1);
+      expect(port.ambientPushes).toHaveLength(pushesAfterCleanSent + 1);
       expect(port.ambientPushes.at(-1)).toEqual([
         expect.objectContaining({
           epicId: world.epicId,
@@ -237,7 +249,7 @@ describe("ordinary quit and stored artifact-body edits", () => {
         }),
       ]);
       await world.rig.type(world.edits.append(0, "!"));
-      expect(port.ambientPushes).toHaveLength(pushesAfterRecovery + 1);
+      expect(port.ambientPushes).toHaveLength(pushesAfterCleanSent + 1);
       expect(timers.pending(100)).toBe(0);
     } finally {
       nextPending.release();

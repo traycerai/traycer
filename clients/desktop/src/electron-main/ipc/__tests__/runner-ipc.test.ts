@@ -6435,6 +6435,52 @@ exit 1
           unsyncable: true,
         },
       ]);
+
+      // Conversely, when A answers with two syncable dirty tasks and one drains
+      // while B is still polling, the remaining reviewed syncable task must stay
+      // unsyncable: false (no false Update/Move discard prompt).
+      const drainReviewPromise =
+        bridge.requestFreshUnsyncedSnapshotForReview(500);
+      const reqA2 = readQuitRequestId(windowA.sentMessages.at(-1));
+      const reqB2 = readQuitRequestId(windowB.sentMessages.at(-1));
+      await freshResponseHandler(senderA, {
+        requestId: reqA2,
+        snapshot: [
+          {
+            epicId: "epic-drained",
+            title: "Drained",
+            queueSize: 1,
+            isDirty: true,
+            unsyncable: false,
+          },
+          {
+            epicId: "epic-remaining",
+            title: "Remaining",
+            queueSize: 2,
+            isDirty: true,
+            unsyncable: false,
+          },
+        ],
+      });
+      await setSnapshotHandler(senderA, [
+        {
+          epicId: "epic-remaining",
+          title: "Remaining",
+          queueSize: 2,
+          isDirty: true,
+          unsyncable: false,
+        },
+      ]);
+      await freshResponseHandler(senderB, { requestId: reqB2, snapshot: [] });
+      await expect(drainReviewPromise).resolves.toEqual([
+        {
+          epicId: "epic-remaining",
+          title: "Remaining",
+          queueSize: 2,
+          isDirty: true,
+          unsyncable: false,
+        },
+      ]);
     } finally {
       bridge.dispose();
     }

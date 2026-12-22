@@ -41,6 +41,7 @@ import type {
   QuitDecision,
   QuitRequest,
   UnsyncedEditsSnapshot,
+  UnsyncedEditsSnapshotEntry,
 } from "../../ipc-contracts/app-lifecycle-types";
 import { UnsyncedExitGate } from "./unsynced-exit-gate";
 import type {
@@ -839,7 +840,7 @@ function runnerIpcFaultLog(
 export interface WindowUnsyncedSnapshot {
   readonly record: IpcWindowRecord;
   readonly snapshot: UnsyncedEditsSnapshot;
-  readonly answered: boolean;
+  readonly answeredSnapshot: UnsyncedEditsSnapshot | null;
 }
 
 /**
@@ -1391,13 +1392,24 @@ export class RunnerIpcBridge {
       reviewOnly: true,
     }).then((results) =>
       aggregateUnsyncedSnapshots(
-        results.map(({ snapshot, answered }) =>
-          answered
-            ? snapshot
-            : snapshot.map((entry) =>
-                entry.isDirty ? { ...entry, unsyncable: true } : entry,
-              ),
-        ),
+        results.map(({ snapshot, answeredSnapshot }) => {
+          if (answeredSnapshot === snapshot) return snapshot;
+          const reviewedSyncable = new Map<
+            string,
+            UnsyncedEditsSnapshotEntry
+          >();
+          for (const entry of answeredSnapshot ?? []) {
+            if (!entry.unsyncable) reviewedSyncable.set(entry.epicId, entry);
+          }
+          return snapshot.map((entry) => {
+            if (entry.unsyncable || !entry.isDirty) return entry;
+            const prior = reviewedSyncable.get(entry.epicId);
+            if (prior !== undefined && entry.queueSize <= prior.queueSize) {
+              return entry;
+            }
+            return { ...entry, unsyncable: true };
+          });
+        }),
       ),
     );
   }
@@ -1455,7 +1467,7 @@ export class RunnerIpcBridge {
         {
           record,
           snapshot,
-          answered: answeredSnapshots.get(record.windowId) === snapshot,
+          answeredSnapshot: answeredSnapshots.get(record.windowId) ?? null,
         },
       ];
     });
