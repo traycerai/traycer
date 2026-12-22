@@ -239,6 +239,8 @@ export type NativeCaptureTouchGestureReport = z.infer<
 const videoHelperIdSchema = lazySchema(() => z.string().min(1).max(128));
 export const NATIVE_CAPTURE_VIDEO_HELPER_MAX_ERROR_LENGTH = 512;
 export const NATIVE_CAPTURE_VIDEO_HELPER_MAX_REASON_LENGTH = 256;
+export const NATIVE_CAPTURE_VIDEO_HELPER_MAX_BINDING_NAME_LENGTH = 128;
+export const NATIVE_CAPTURE_VIDEO_HELPER_MAX_BINDING_PAYLOAD_LENGTH = 65_536;
 
 export const nativeCaptureVideoHelperCdpMethodSchema = lazySchema(() =>
   z.enum(["Runtime.evaluate", "Runtime.enable", "Runtime.addBinding"]),
@@ -322,8 +324,13 @@ export const nativeCaptureClientFrameSchema = lazySchema(() =>
         method: z.literal("Runtime.bindingCalled"),
         params: z
           .object({
-            name: z.string().min(1).max(128),
-            payload: z.string().max(65_536),
+            name: z
+              .string()
+              .min(1)
+              .max(NATIVE_CAPTURE_VIDEO_HELPER_MAX_BINDING_NAME_LENGTH),
+            payload: z
+              .string()
+              .max(NATIVE_CAPTURE_VIDEO_HELPER_MAX_BINDING_PAYLOAD_LENGTH),
           })
           .strict(),
       })

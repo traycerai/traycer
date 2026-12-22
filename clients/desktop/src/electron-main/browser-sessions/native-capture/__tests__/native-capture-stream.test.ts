@@ -637,4 +637,36 @@ describe("openNativeCaptureStream", () => {
       reason: "r".repeat(NATIVE_CAPTURE_VIDEO_HELPER_MAX_REASON_LENGTH),
     });
   });
+
+  it("drops a videoHelper event the host's schema would refuse and keeps sending on the stream", () => {
+    const h = setup(3);
+    h.client.session.status("open", null);
+    const send = (name: string, payload: string): void => {
+      h.stream.sendVideoHelperCdpEvent?.("vh-1", "Runtime.bindingCalled", {
+        name,
+        payload,
+      });
+    };
+
+    send("traycerHelperInput", "p".repeat(65_537));
+    send("n".repeat(129), "{}");
+    send("", "{}");
+    expect(h.client.session.sent).toEqual([]);
+
+    send("traycerHelperInput", "p".repeat(65_536));
+    send("n".repeat(128), "{}");
+    h.stream.sendFrame(frameHeader(), new Uint8Array([1, 2]));
+
+    const sentEnvelopes = h.client.session.sent.map((entry) => entry.envelope);
+    for (const envelope of sentEnvelopes) {
+      expect(nativeCaptureOpenV13.clientFrameSchema.parse(envelope)).toEqual(
+        envelope,
+      );
+    }
+    expect(sentEnvelopes).toMatchObject([
+      { kind: "videoHelperCdpEvent", params: { name: "traycerHelperInput" } },
+      { kind: "videoHelperCdpEvent", params: { name: "n".repeat(128) } },
+      { kind: "frame", sequence: 0 },
+    ]);
+  });
 });

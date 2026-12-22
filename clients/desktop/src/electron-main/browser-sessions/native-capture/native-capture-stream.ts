@@ -2,6 +2,8 @@ import {
   NATIVE_CAPTURE_OPEN_METHOD,
   NATIVE_CAPTURE_FIELD_MIRROR_MINOR,
   NATIVE_CAPTURE_TOUCH_GESTURES_MINOR,
+  NATIVE_CAPTURE_VIDEO_HELPER_MAX_BINDING_NAME_LENGTH,
+  NATIVE_CAPTURE_VIDEO_HELPER_MAX_BINDING_PAYLOAD_LENGTH,
   NATIVE_CAPTURE_VIDEO_HELPER_MAX_ERROR_LENGTH,
   NATIVE_CAPTURE_VIDEO_HELPER_MAX_REASON_LENGTH,
   NATIVE_CAPTURE_VIDEO_HELPER_MINOR,
@@ -355,6 +357,16 @@ export function openNativeCaptureStream(
         ended ||
         version?.major !== 1 ||
         version.minor < NATIVE_CAPTURE_VIDEO_HELPER_MINOR
+      )
+        return;
+      // The host ends the capture on a frame its schema refuses, stills
+      // included. An event it cannot carry is dropped here instead.
+      if (
+        params.name.length === 0 ||
+        params.name.length >
+          NATIVE_CAPTURE_VIDEO_HELPER_MAX_BINDING_NAME_LENGTH ||
+        params.payload.length >
+          NATIVE_CAPTURE_VIDEO_HELPER_MAX_BINDING_PAYLOAD_LENGTH
       )
         return;
       session.sendClientFrame(
