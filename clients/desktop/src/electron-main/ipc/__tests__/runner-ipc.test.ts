@@ -6481,8 +6481,9 @@ exit 1
         },
       ]);
 
-      // Dirty -> clean -> dirty for the same epicId during fan-out invalidates
-      // the earlier review evidence even when the new cut has queueSize 0 <= 1.
+      // Dirty -> clean -> dirty for the same epicId at the same queueSize during
+      // fan-out proves the snapshot listener invalidates evidence on disappearance
+      // rather than relying on a queueSize change, while keeping unchanged siblings.
       const cycleReviewPromise =
         bridge.requestFreshUnsyncedSnapshotForReview(500);
       const reqA3 = readQuitRequestId(windowA.sentMessages.at(-1));
@@ -6519,7 +6520,7 @@ exit 1
         {
           epicId: "epic-cycled",
           title: "Cycled",
-          queueSize: 0,
+          queueSize: 1,
           isDirty: true,
           unsyncable: false,
         },
@@ -6536,7 +6537,7 @@ exit 1
         {
           epicId: "epic-cycled",
           title: "Cycled",
-          queueSize: 0,
+          queueSize: 1,
           isDirty: true,
           unsyncable: true,
         },
