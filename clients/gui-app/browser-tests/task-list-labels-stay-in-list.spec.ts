@@ -43,8 +43,10 @@ async function openPopulatedStrip(page: Page): Promise<void> {
     .toBe(true);
 }
 
-async function expectContainedAbsoluteLabels(page: Page): Promise<void> {
-  const result = await taskList(page).evaluate((scroller) => {
+async function expectContainedAbsoluteLabels(
+  container: Locator,
+): Promise<void> {
+  const result = await container.evaluate((scroller) => {
     const outside: string[] = [];
     for (const element of scroller.querySelectorAll<HTMLElement>("*")) {
       if (getComputedStyle(element).position !== "absolute") continue;
@@ -86,7 +88,11 @@ for (const height of [840, 834]) {
     await page.setViewportSize({ width: 1400, height });
     await openPopulatedStrip(page);
     await expectDocumentLocked(page);
-    await expectContainedAbsoluteLabels(page);
+    // The headings' labels stay in the list, and the rows' in their section.
+    await expectContainedAbsoluteLabels(
+      page.getByRole("tablist", { name: "Open tabs" }),
+    );
+    await expectContainedAbsoluteLabels(taskList(page));
   });
 }
 
