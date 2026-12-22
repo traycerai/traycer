@@ -1071,6 +1071,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   readonly systemBack: null = null;
   // No status bar to tap on the desktop.
   readonly statusBarTap: null = null;
+  readonly haptics: null = null;
   readonly hostControllerStatus: DesktopHostControllerStatusBridge;
   readonly selectionAuthority: SelectionAuthorityClient;
   private readonly refreshSelectionFleet: () => Promise<FleetRefreshOutcome>;

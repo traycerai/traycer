@@ -66,6 +66,7 @@ const SHEET_BODY_LAYOUTS = {
   bare: "",
   panel: "overflow-hidden",
   strip: "flex-row gap-0.5 px-4 pb-4",
+  pill: "flex-row items-center gap-0.5 px-4 pb-4",
 } as const;
 
 /**

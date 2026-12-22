@@ -71,6 +71,7 @@ export function makeServer(input: {
     authType: "NO_AUTH",
     oauthConnected: false,
     oauthPresent: false,
+    ownCredential: false,
     ...input.overrides,
   };
 }

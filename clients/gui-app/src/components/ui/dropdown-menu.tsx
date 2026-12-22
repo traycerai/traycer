@@ -46,6 +46,11 @@ type DropdownMenuContentProps = React.ComponentProps<
   readonly container?: React.ComponentProps<
     typeof DropdownMenuPrimitive.Portal
   >["container"];
+  /**
+   * `touch-menu`: phone long-press menu — dims the page behind a lifted,
+   * rounded menu card with touch-sized icon rows.
+   */
+  readonly appearance?: "default" | "touch-menu";
 };
 
 function DropdownMenuContent({
@@ -55,6 +60,7 @@ function DropdownMenuContent({
   sideOffset = 4,
   collisionPadding,
   container,
+  appearance = "default",
   onCloseAutoFocus,
   children,
   ...props
@@ -76,35 +82,50 @@ function DropdownMenuContent({
   const contentRef = useOverlayDragSuppressionRef(ref);
   if (!paneFocused || concealed) return null;
   const portalContainer = container ?? surfaceContainer ?? null;
+  const touchMenu = appearance === "touch-menu";
   return (
-    <DropdownMenuPrimitive.Portal container={portalContainer ?? undefined}>
-      <DropdownMenuPrimitive.Content
-        ref={contentRef}
-        data-slot="dropdown-menu-content"
-        sideOffset={sideOffset}
-        align={align}
-        collisionPadding={collisionPadding ?? safeAreaInsets}
-        className={cn(
-          // `max-w-safe-dvw` is primitive-owned and sits ahead of the caller's
-          // `className`, so an unmodified caller `max-w-*` displaces it -
-          // CSS allows one width clamp per element, so the cap is a default,
-          // not a floor. It only conflicts at all because the token is
-          // registered in `cn()`'s merge config (`lib/utils.ts`).
-          "z-50 max-h-(--radix-dropdown-menu-content-available-height) w-(--radix-dropdown-menu-trigger-width) max-w-safe-dvw min-w-32 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
-          className,
-        )}
-        onCloseAutoFocus={handleCloseAutoFocus}
-        {...props}
-      >
-        {/* Mounted with the open menu: no hover card opens meanwhile. */}
-        <MenuOpenMarker />
-        <DialogOverlayBoundaryContext.Provider
-          value={nestedOverlayBoundary(portalContainer)}
+    <>
+      {touchMenu ? (
+        <DropdownMenuPrimitive.Portal container={portalContainer ?? undefined}>
+          <div
+            aria-hidden
+            data-slot="dropdown-menu-backdrop"
+            className="pointer-events-none fixed inset-0 z-50 bg-black/25 duration-100 animate-in fade-in-0 motion-reduce:animate-none dark:bg-black/45"
+          />
+        </DropdownMenuPrimitive.Portal>
+      ) : null}
+      <DropdownMenuPrimitive.Portal container={portalContainer ?? undefined}>
+        <DropdownMenuPrimitive.Content
+          ref={contentRef}
+          data-slot="dropdown-menu-content"
+          data-appearance={appearance}
+          sideOffset={sideOffset}
+          align={align}
+          collisionPadding={collisionPadding ?? safeAreaInsets}
+          className={cn(
+            // `max-w-safe-dvw` is primitive-owned and sits ahead of the caller's
+            // `className`, so an unmodified caller `max-w-*` displaces it -
+            // CSS allows one width clamp per element, so the cap is a default,
+            // not a floor. It only conflicts at all because the token is
+            // registered in `cn()`'s merge config (`lib/utils.ts`).
+            "group/dropdown-menu-content z-50 max-h-(--radix-dropdown-menu-content-available-height) w-(--radix-dropdown-menu-trigger-width) max-w-safe-dvw min-w-32 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+            touchMenu &&
+              "w-auto min-w-56 max-w-[min(18rem,var(--radix-dropdown-menu-content-available-width),var(--safe-area-width))] rounded-3xl p-1.5 shadow-2xl ring-foreground/12 dark:ring-foreground/15",
+            className,
+          )}
+          onCloseAutoFocus={handleCloseAutoFocus}
+          {...props}
         >
-          {children}
-        </DialogOverlayBoundaryContext.Provider>
-      </DropdownMenuPrimitive.Content>
-    </DropdownMenuPrimitive.Portal>
+          {/* Mounted with the open menu: no hover card opens meanwhile. */}
+          <MenuOpenMarker />
+          <DialogOverlayBoundaryContext.Provider
+            value={nestedOverlayBoundary(portalContainer)}
+          >
+            {children}
+          </DialogOverlayBoundaryContext.Provider>
+        </DropdownMenuPrimitive.Content>
+      </DropdownMenuPrimitive.Portal>
+    </>
   );
 }
 
@@ -153,7 +174,7 @@ function DropdownMenuItem({
       data-inset={inset}
       data-variant={variant}
       className={cn(
-        "group/dropdown-menu-item relative flex cursor-default aria-[current=true]:bg-primary/10 items-center gap-1.5 rounded-md px-1.5 py-1 text-ui-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-[variant=muted]:text-muted-foreground data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive",
+        "group/dropdown-menu-item relative flex cursor-default aria-[current=true]:bg-primary/10 items-center gap-1.5 rounded-md px-1.5 py-1 text-ui-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-[variant=muted]:text-muted-foreground data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 group-data-[appearance=touch-menu]/dropdown-menu-content:min-h-11 group-data-[appearance=touch-menu]/dropdown-menu-content:gap-3 group-data-[appearance=touch-menu]/dropdown-menu-content:rounded-2xl group-data-[appearance=touch-menu]/dropdown-menu-content:px-3 group-data-[appearance=touch-menu]/dropdown-menu-content:py-2.5 group-data-[appearance=touch-menu]/dropdown-menu-content:text-ui group-data-[appearance=touch-menu]/dropdown-menu-content:leading-snug group-data-[appearance=touch-menu]/dropdown-menu-content:active:bg-foreground/8 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 group-data-[appearance=touch-menu]/dropdown-menu-content:[&_svg:not([class*='size-'])]:size-4.5 data-[variant=destructive]:*:[svg]:text-destructive",
         className,
       )}
       {...props}

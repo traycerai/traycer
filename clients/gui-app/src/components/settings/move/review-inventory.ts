@@ -6,6 +6,7 @@
  */
 import type { EnvironmentItemStatus } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentHostRecordV11 } from "@traycer/protocol/host/environment/contracts";
+import { canonicalEnvOverrideKey } from "@traycer/protocol/host/environment/env-override-key";
 import type { EnvironmentPlanes } from "@/components/settings/move/cohort-rows";
 import {
   envOverrideProviderName,
@@ -116,8 +117,14 @@ export function sharedInUseFromItems(
     }
   >();
   const order: string[] = [];
+  const seenEnvOverrides = new Set<string>();
   for (const item of items) {
     if (!isApplied(item) || ROOM_KINDS.has(item.kind)) continue;
+    if (item.kind === "env_override") {
+      const canonical = canonicalEnvOverrideKey(item.key);
+      if (seenEnvOverrides.has(canonical)) continue;
+      seenEnvOverrides.add(canonical);
+    }
     const page = pageForItem(item);
     if (page === null) continue;
     const key = groupKey(item, page);

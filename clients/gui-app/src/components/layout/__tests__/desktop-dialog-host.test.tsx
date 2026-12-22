@@ -487,6 +487,7 @@ function createBaseRunnerHost(): IRunnerHost {
     appIconBadge: null,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
   };
 }

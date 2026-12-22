@@ -21,6 +21,7 @@ type ParentReaderClass =
   | "teammate"
   | "exists-only"
   | "privacy-ancestry"
+  | "task-move-plan"
   | "worker-only"
   | "routed";
 
@@ -35,6 +36,8 @@ const classMeaning: Record<ParentReaderClass, string> = {
     "checks parent existence; its raw-parent forest has no production caller and would group a thread under its origin, so normalize before reuse",
   "privacy-ancestry":
     "walks the cloud privacy hierarchy using parent only for non-thread descendants",
+  "task-move-plan":
+    "mirrors the server task-move plan's stored-parent tree selection",
   "worker-only": "reads the parent only to place workers",
   routed: "routes a thread fork under its bot; other chats use session parent",
 };
@@ -48,8 +51,10 @@ const expectedReaders: Record<string, ParentReaderClass> = {
   "components/task-bots/task-panel/teammate-task-chats.ts": "teammate",
   "hooks/chats/use-epic-chat-records.ts": "sync",
   "hooks/epic/use-epic-chat-mutations.ts": "pending",
+  "hooks/task-move/use-task-move-reads.ts": "task-move-plan",
   "lib/chats/chat-privacy-hierarchy.ts": "privacy-ancestry",
   "lib/chats/unified-chat-list.ts": "exists-only",
+  "lib/task-move/task-move-overview.ts": "task-move-plan",
   "stores/epics/open-epic/pending-chat-creations.ts": "pending",
   "stores/epics/open-epic/projection-helpers.ts": "projection",
   "stores/epics/open-epic/runtime/chat-record-table.ts": "merge",

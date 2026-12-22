@@ -30,6 +30,9 @@ import {
   type BrowserPictureInPictureControl,
 } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
 import { BrowserDialogOverlay } from "./browser-dialog-overlay";
+import { touchUiPlatform } from "./browser-touch-labels";
+import { BrowserTouchLayer } from "./browser-touch-selection";
+import { cropFrameRegion } from "@/lib/browser-view/tiles/frame-region-crop";
 import {
   BrowserContinueHereButton,
   BrowserNativeElsewhereSurface,
@@ -291,11 +294,12 @@ interface BrowserPeekViewerProps extends BrowserPeekTileProps {
   readonly onStreamStopped: (failure: string | null) => boolean;
 }
 
-/** A press on the streamed page itself, which the screencast takes as input. */
-function isScreencastSurfacePress(event: SyntheticEvent): boolean {
+function isScreencastInputPress(event: SyntheticEvent): boolean {
   return (
     event.target instanceof Element &&
-    event.target.closest("[data-screencast-surface]") !== null
+    event.target.closest(
+      "[data-screencast-surface], [data-selection-handle]",
+    ) !== null
   );
 }
 
@@ -499,6 +503,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     viewerId,
     agentHoldsInput,
     visible,
+    openingLayout: viewport.openingPending ? viewport.openingLayout : undefined,
     hasRetainedPicture: snapshot.image !== null,
     suppressSubscription: crashed || props.retryDelay !== null,
     onFreshPixels: props.onFreshPixels,
@@ -509,7 +514,11 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     onStreamStarted: props.onStreamStarted,
     onStreamStopped: props.onStreamStopped,
   });
-  const awaitingOwnSize = useOpeningLoader(viewport, session);
+  const { openingPending, endOpening } = viewport;
+  const { awaitingOwnSize } = session;
+  useEffect(() => {
+    if (openingPending && !awaitingOwnSize) endOpening();
+  }, [openingPending, awaitingOwnSize, endOpening]);
   const { image, navState, armedEpoch, dialog } = session;
   const noteLatest = snapshot.noteLatest;
   useLayoutEffect(() => {
@@ -669,7 +678,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   // would then land on a layout that is gone, and the host refuses it, so the
   // claim waits for that press.
   const claimFitOn = (event: SyntheticEvent): void => {
-    if (session.inputAccess !== "all") return;
+    if (session.pageInputAccess !== "all") return;
     if (
       viewport.nativeShape &&
       (presentedViewport.agentHoldsSize ||
@@ -693,12 +702,12 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
       ref={tileRef}
       className="flex h-full w-full flex-col bg-canvas text-foreground"
       onPointerDownCapture={(event) => {
-        // A press on the page claims once the surface has taken it
-        // (`onPointerDown`), so that the claim waits for that press too.
-        if (!isScreencastSurfacePress(event)) claimFitOn(event);
+        // The page and selection handles register their press on pointer down.
+        // Wait until it bubbles so Fit sees the new press.
+        if (!isScreencastInputPress(event)) claimFitOn(event);
       }}
       onPointerDown={(event) => {
-        if (isScreencastSurfacePress(event)) claimFitOn(event);
+        if (isScreencastInputPress(event)) claimFitOn(event);
       }}
       onFocusCapture={(event) => {
         // Focus the window hands around on its way back is nobody using the
@@ -792,13 +801,13 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
             <ScreencastPeekSurface
               session={session}
               claimFitOn={claimFitOn}
+              retryOpeningFit={viewport.retryOpeningFit}
               visible={visible}
               unavailable={unavailable}
               agentHoldsInput={agentHoldsInput}
               overlay={status.overlay}
               showStartPage={showStartPage}
               keyboardInput={keyboard.inline}
-              awaitingOwnSize={awaitingOwnSize}
               videoSnapshot={retainedPicture(
                 snapshot.image,
                 snapshot.paintedJpeg,
@@ -872,38 +881,6 @@ function useVideoSnapshot(key: string, generation: number) {
     );
   }, []);
   return { noteLatest, image, paintedJpeg, capture, notePresented };
-}
-
-const OPENING_STREAM_ENDS: ReadonlySet<ScreencastLifecycle> = new Set([
-  "stale",
-  "disconnected",
-  "failed",
-  "complete",
-]);
-
-/**
- * Whether a streamed opening still shows its loader: its claim is out, and
- * the picture up is not of the layout the list reports applied for it. A
- * lost stream ends the opening; the lost-stream picture rules apply from
- * there.
- */
-function useOpeningLoader(
-  viewport: BrowserViewportPresentation,
-  session: ScreencastSession,
-): boolean {
-  const { openingPending, openingLayout, endOpening } = viewport;
-  const shown = session.frameSize;
-  const landed =
-    session.presentation === "live" &&
-    openingLayout !== null &&
-    shown !== null &&
-    Math.abs(shown.width - openingLayout.width) <= 1 &&
-    Math.abs(shown.height - openingLayout.height) <= 1;
-  const over = landed || OPENING_STREAM_ENDS.has(session.lifecycle);
-  useEffect(() => {
-    if (openingPending && over) endOpening();
-  }, [openingPending, over, endOpening]);
-  return openingPending && !over;
 }
 
 function retainedPicture(
@@ -1131,7 +1108,7 @@ function screencastKeyboardInput({
     // focus to the app's next field instead of sending Enter to the page.
     enterKeyHint: "enter" as const,
     disabled: showStartPage || agentHoldsInput || unavailable,
-    "aria-disabled": session.inputAccess !== "all" || undefined,
+    "aria-disabled": session.pageInputAccess !== "all" || undefined,
     className: "pointer-events-none absolute left-0 top-0 size-px opacity-0",
     ...session.imeHandlers,
   };
@@ -1160,6 +1137,7 @@ function screencastKeyboardInput({
 }
 
 interface ScreencastPeekSurfaceProps {
+  readonly retryOpeningFit: BrowserViewportPresentation["retryOpeningFit"];
   readonly claimFitOn: (event: SyntheticEvent) => void;
   readonly session: ScreencastSession;
   readonly visible: boolean;
@@ -1168,8 +1146,6 @@ interface ScreencastPeekSurfaceProps {
   readonly overlay: string | null;
   readonly showStartPage: boolean;
   readonly keyboardInput: ReactNode;
-  /** The opening's claim is out and its picture is not up yet. */
-  readonly awaitingOwnSize: boolean;
   readonly videoSnapshot: string | null;
 }
 
@@ -1195,11 +1171,11 @@ function openingSurface(
   props: ScreencastPeekSurfaceProps,
   presentation: ScreencastSession["presentation"] | null,
 ): { readonly loader: boolean; readonly videoSnapshot: string | null } {
-  const loader =
-    presentation !== null &&
-    (props.awaitingOwnSize ||
-      (presentation === "opening" && props.videoSnapshot === null));
-  return { loader, videoSnapshot: loader ? null : props.videoSnapshot };
+  const fitting = props.session.awaitingOwnSize && presentation !== "opening";
+  return {
+    loader: presentation !== null && (fitting || presentation === "opening"),
+    videoSnapshot: fitting ? null : props.videoSnapshot,
+  };
 }
 
 function fieldEditStatus(session: ScreencastSession): string | null {
@@ -1209,6 +1185,71 @@ function fieldEditStatus(session: ScreencastSession): string | null {
   if (session.fieldDraft !== null)
     return `Not sent yet: “${session.fieldDraft}”`;
   return session.composing ? "Composing text…" : null;
+}
+
+function OpeningStatus({
+  session,
+  disabled,
+  retry,
+}: {
+  readonly session: ScreencastSession;
+  readonly disabled: boolean;
+  readonly retry: BrowserViewportPresentation["retryOpeningFit"];
+}) {
+  return (
+    <>
+      <span role="status" className="sr-only">
+        Connecting
+      </span>
+      {session.awaitingOwnSize &&
+      session.inputAccess !== "none" &&
+      !disabled &&
+      retry !== null ? (
+        <RetryOpeningFit retry={retry} tileRef={session.refs.tileRef} />
+      ) : null}
+    </>
+  );
+}
+
+// Elapsed time offers another attempt. Only the applied layout and its
+// painted picture can retire the loader.
+const FIT_RETRY_DELAY_MS = 5_000;
+
+function RetryOpeningFit({
+  retry,
+  tileRef,
+}: {
+  readonly retry: NonNullable<BrowserViewportPresentation["retryOpeningFit"]>;
+  readonly tileRef: ScreencastSession["refs"]["tileRef"];
+}) {
+  const [phase, setPhase] = useState<"waiting" | "ready" | "sent">("waiting");
+  useEffect(() => {
+    const owner = tileRef.current?.ownerDocument;
+    if (phase === "ready" || !owner) return;
+    return scheduleBrowserPeekRetry(owner, FIT_RETRY_DELAY_MS, () =>
+      setPhase("ready"),
+    );
+  }, [phase, tileRef]);
+  if (phase === "waiting") return null;
+  const disabled = phase !== "ready" || retry.settling;
+  return (
+    <Button
+      type="button"
+      data-viewport-action=""
+      className="absolute left-1/2 top-1/2 z-10 mt-8 -translate-x-1/2 aria-disabled:opacity-50"
+      aria-disabled={disabled}
+      onClick={(event) => {
+        if (
+          disabled ||
+          !retryDocumentVisible(event.currentTarget.ownerDocument)
+        )
+          return;
+        if (retry.send()) setPhase("sent");
+      }}
+    >
+      Retry Fit
+    </Button>
+  );
 }
 
 /** The pixels and everything that reaches them. */
@@ -1225,7 +1266,11 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
   const frameSize = session.frameSize;
   // During a recoverable hold the same IME must keep the keyboard and focus.
   const controlsDisabled = props.agentHoldsInput || props.unavailable;
-  const pageDisabled = session.inputAccess !== "all";
+  const pageDisabled = session.pageInputAccess !== "all";
+  // The touch UI draws, and claims Back, only on a tile that is on screen and
+  // takes this viewer's input.
+  const touchUiInteractive =
+    props.visible && !controlsDisabled && !pageDisabled;
   return (
     <>
       <button
@@ -1258,10 +1303,37 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
           </div>
         ) : null}
       </button>
+      {props.showStartPage ? null : (
+        // Beside the overlay button, not in it: the handles, bar and menu are
+        // controls of their own, and a press on them is not a page touch.
+        <BrowserTouchLayer
+          gestures={session.touchGestures}
+          frameSize={frameSize}
+          platform={touchUiPlatform()}
+          interactive={touchUiInteractive}
+          fieldCaret={session.textFieldCaret}
+          onBeginHandle={session.beginTouchSelectionHandle}
+          onMoveHandle={session.moveTouchSelectionHandle}
+          onEndHandle={session.endTouchSelectionHandle}
+          onAction={session.chooseTouchMenuAction}
+          onDismissMenu={session.dismissTouchMenu}
+          onDismissSelection={session.dismissTouchSelection}
+          cropShownFrame={(region) => {
+            const source = session.video.active
+              ? session.refs.videoRef.current
+              : session.refs.imageRef.current;
+            return source === null || frameSize === null
+              ? null
+              : cropFrameRegion(source, frameSize, region);
+          }}
+        />
+      )}
       {opening.loader ? (
-        <span role="status" className="sr-only">
-          Connecting
-        </span>
+        <OpeningStatus
+          session={session}
+          disabled={controlsDisabled}
+          retry={props.retryOpeningFit}
+        />
       ) : null}
       {props.keyboardInput}
       {fieldStatus !== null ? (

@@ -3,6 +3,7 @@ import type {
   BlankTileRef,
   BrowserSessionTileRef,
   CommGraphTileRef,
+  DashboardTileRef,
   DeletedArtifactsTileRef,
   EpicArtifactRef,
   EpicTerminalRef,
@@ -43,6 +44,7 @@ export interface TileKindToRefMap {
   readonly "snapshot-diff": SnapshotDiffTileRef;
   readonly "managed-command-output": ManagedCommandOutputTileRef;
   readonly "comm-graph": CommGraphTileRef;
+  readonly dashboard: DashboardTileRef;
   readonly "deleted-artifacts": DeletedArtifactsTileRef;
   readonly "published-chat": PublishedChatTileRef;
   readonly "agent-conversation": AgentConversationTileRef;

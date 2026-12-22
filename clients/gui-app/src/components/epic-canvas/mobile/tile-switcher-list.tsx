@@ -1,3 +1,4 @@
+import { TaskAttentionDots } from "@/components/task-bots/task-panel/task-attention-scope";
 import {
   Suspense,
   lazy,
@@ -181,12 +182,14 @@ export function TileSwitcherList(props: TileSwitcherListProps) {
     >
       <SwitcherLastTileRow epicId={epicId} tabId={tabId} onClose={onClose} />
       <div className="shrink-0 border-b border-canvas-border/70">
-        <SwitcherCategoryTabs
-          categories={categories}
-          activeCategory={activeCategory}
-          onSelect={handleCategoryChange}
-          trailing={null}
-        />
+        <TaskAttentionDots epicId={epicId}>
+          <SwitcherCategoryTabs
+            categories={categories}
+            activeCategory={activeCategory}
+            onSelect={handleCategoryChange}
+            trailing={null}
+          />
+        </TaskAttentionDots>
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
         {[...categories.bar, ...categories.more].map((definition) => (

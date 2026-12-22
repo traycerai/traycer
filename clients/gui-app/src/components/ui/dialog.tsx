@@ -449,18 +449,26 @@ function DialogClose({
 
 function DialogOverlay({
   className,
+  backdrop = "blur",
   ...props
-}: React.ComponentProps<typeof DialogPrimitive.Overlay>) {
+}: React.ComponentProps<typeof DialogPrimitive.Overlay> & {
+  readonly backdrop?: "blur" | "scrim";
+}) {
+  const scrim = backdrop === "scrim";
   return (
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
+      data-backdrop={backdrop}
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/10 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 isolate z-50 duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        scrim
+          ? "bg-black/40"
+          : "bg-black/10 supports-backdrop-filter:backdrop-blur-xs",
         className,
       )}
       {...props}
     >
-      <BackdropDimSource strength="10" />
+      <BackdropDimSource strength={scrim ? "40" : "10"} />
     </DialogPrimitive.Overlay>
   );
 }
@@ -472,6 +480,7 @@ function DialogContent({
   showCloseButton = true,
   closeDisabled = false,
   layout = "padded",
+  appearance = "default",
   onCloseAutoFocus,
   onFocusReturnComplete,
   returnFocusTo,
@@ -502,6 +511,11 @@ function DialogContent({
    * name for the composition is what settles that.
    */
   layout?: "padded" | "banded";
+  /**
+   * `touch-menu`: phone long-press dialog — plain dark scrim without backdrop
+   * blur, ~77% width capped cleanly, small corner radius, and soft elevation.
+   */
+  appearance?: "default" | "touch-menu";
 }) {
   // Dialog roots retain their logical open state so operation/staging state
   // survives split focus changes. A modal dialog kept mounted in the background
@@ -532,13 +546,15 @@ function DialogContent({
       requestClose,
     });
   if (!paneFocused || concealed) return null;
+  const touchMenu = appearance === "touch-menu";
   return (
     <DialogPortal>
-      <DialogOverlay />
+      <DialogOverlay backdrop={touchMenu ? "scrim" : "blur"} />
       <DialogPrimitive.Content
         ref={preArmContentRef}
         data-slot="dialog-content"
         data-layout={layout}
+        data-appearance={appearance}
         data-close-button={showCloseButton ? "true" : "false"}
         className={cn(
           // `top-safe-center-y` / `left-safe-center-x`, not `top-1/2` /
@@ -574,6 +590,8 @@ function DialogContent({
           "group/dialog-content fixed top-safe-center-y left-safe-center-x z-50 grid max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom))] min-h-0 grid-cols-1 w-full max-w-[min(calc(100%-2rem),var(--safe-area-width))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-4 text-ui-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           // The bands carry the padding, so the box carries none.
           layout === "banded" && "gap-0 p-0",
+          touchMenu &&
+            "max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)] w-[77%] max-w-[min(22rem,var(--safe-area-width))] rounded-md shadow-xl sm:max-w-[min(22rem,var(--safe-area-width))]",
           className,
         )}
         onOpenAutoFocus={declineListSearchAutoFocus}
@@ -614,6 +632,7 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
         // carries `pr-12`.
         "group-data-[close-button=true]/dialog-content:pr-8",
         "group-data-[layout=banded]/dialog-content:border-b group-data-[layout=banded]/dialog-content:px-5 group-data-[layout=banded]/dialog-content:py-4 group-data-[layout=banded]/dialog-content:pr-12",
+        "group-data-[appearance=touch-menu]/dialog-content:px-4 group-data-[appearance=touch-menu]/dialog-content:py-3.5 group-data-[appearance=touch-menu]/dialog-content:pr-4",
         className,
       )}
       {...props}

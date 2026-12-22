@@ -22,6 +22,7 @@ import {
   TILE_KIND_BLANK,
   TILE_KIND_BROWSER_SESSION,
   TILE_KIND_COMM_GRAPH,
+  TILE_KIND_DASHBOARD,
   TILE_KIND_DELETED_ARTIFACTS,
   TILE_KIND_AGENT_CONVERSATION,
   TILE_KIND_GIT_DIFF,
@@ -639,6 +640,15 @@ export interface DeletedArtifactsTileRef {
   readonly epicId: string;
 }
 
+export interface DashboardTileRef {
+  readonly type: typeof TILE_KIND_DASHBOARD;
+  readonly id: string;
+  readonly instanceId: string;
+  readonly name: string;
+  readonly hostId: string;
+  readonly epicId: string;
+}
+
 /**
  * A chat rendered from the last copy its owning host published.
  *
@@ -801,6 +811,7 @@ export type EpicCanvasTileRef =
   | SnapshotDiffTileRef
   | ManagedCommandOutputTileRef
   | CommGraphTileRef
+  | DashboardTileRef
   | DeletedArtifactsTileRef
   | PublishedChatTileRef
   | AgentConversationTileRef
