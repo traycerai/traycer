@@ -3247,8 +3247,14 @@ export class AuthService
   }
 
   private clearProvisionalValidationRetry(): void {
-    this.provisionalValidationRunId += 1;
-    this.provisionalValidationInFlightRunId = null;
+    // Advance the run epoch only when a provisional run is actually in flight:
+    // steady-state `/api/v3/user` revalidations call this on every valid read,
+    // and bumping an enumerable counter unconditionally churns structural query
+    // hashes (`authQueryKeys.user(auth)`) in QueryClients using the default hash.
+    if (this.provisionalValidationInFlightRunId !== null) {
+      this.provisionalValidationRunId += 1;
+      this.provisionalValidationInFlightRunId = null;
+    }
     const invalidated = this.currentProvisionalPostRotateRevalidation;
     this.currentProvisionalPostRotateRevalidation = null;
     if (invalidated !== null && this.currentRevalidation === invalidated) {

@@ -58,12 +58,10 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => mocks.entry,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({
-    data: mocks.list,
-    isError: false,
-    isFetching: false,
-    refetch: vi.fn(),
-  }),
+  useSandboxRow: (field: "hostId" | "id", id: string | null) =>
+    mocks.list?.sandboxes.find((row) => row[field] === id),
+  useSandboxRows: () => ({ data: mocks.list?.sandboxes ?? null }),
+  useSandboxListAnswered: () => ({ data: true }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: mocks.costs }),

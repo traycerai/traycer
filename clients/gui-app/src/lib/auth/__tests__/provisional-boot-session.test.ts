@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
@@ -7,6 +8,7 @@ import {
 } from "@traycer-clients/shared/auth/auth-validation";
 import { authenticatedUserResponseRecordV100 } from "@traycer/protocol/auth/registry";
 import type { SubscriptionStatus } from "@traycer/protocol/auth";
+import { authUserQueryOptions } from "@/hooks/auth/use-auth-user-query";
 import {
   AuthService,
   AUTH_ERROR_LAUNCH_FAILED,
@@ -2836,6 +2838,46 @@ describe("AuthService provisional boot session", () => {
 
       await service.signOut();
       expect(host.secureStorageEntries.has(SNAPSHOT_KEY)).toBe(false);
+    });
+
+    it("D18: steady-state fetchAuthenticatedUser preserves default TanStack query-key hash stability", async () => {
+      const { service, host } = makeService();
+      await signInStoredCredentials(host, "user-1", "persisted-token");
+      let userFetches = 0;
+      restoreFetch();
+      restoreFetch = installFetch((input) => {
+        if (String(input).includes("/api/v3/user")) {
+          userFetches += 1;
+        }
+        return okWithUser("user-1", "PRO");
+      });
+
+      await service.start();
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      const fetchesAfterStart = userFetches;
+
+      // Default QueryClient without `hashAppQueryKey` hashes `AuthService`
+      // structurally; a steady-state user read must not mutate enumerable
+      // provisional counters and orphan the cached query entry.
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      try {
+        const options = authUserQueryOptions(service, true, "user-1");
+        const first = await queryClient.fetchQuery(options);
+        expect(first?.user.id).toBe("user-1");
+        expect(userFetches).toBeGreaterThan(fetchesAfterStart);
+        const fetchesAfterFirst = userFetches;
+
+        const cached = queryClient.getQueryData(options.queryKey);
+        expect(cached?.user.id).toBe("user-1");
+
+        const ensured = await queryClient.ensureQueryData(options);
+        expect(ensured?.user.id).toBe("user-1");
+        expect(userFetches).toBe(fetchesAfterFirst);
+      } finally {
+        queryClient.clear();
+      }
     });
   });
 });

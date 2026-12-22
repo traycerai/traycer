@@ -134,6 +134,7 @@ import {
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import {
   useSandboxList,
+  useSandboxRow,
   sandboxListReadSentAt,
   sandboxListReadSequence,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
@@ -5809,10 +5810,7 @@ export function SandboxReadyLineForChat(props: {
       ) ?? null,
   );
   const sandboxId = delivered?.delivery?.sandboxId ?? null;
-  const row =
-    useSandboxList().data?.sandboxes.find(
-      (candidate) => candidate.id === sandboxId,
-    ) ?? null;
+  const row = useSandboxRow("id", sandboxId, true);
   if (delivered === null || delivered.delivery === null) return null;
   return (
     <SandboxReadyLine

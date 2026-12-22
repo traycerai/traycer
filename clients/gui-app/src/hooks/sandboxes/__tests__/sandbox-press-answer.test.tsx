@@ -3,6 +3,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   within,
 } from "@testing-library/react";
@@ -148,7 +149,12 @@ import {
   type SandboxBatchResult,
   type SandboxDestroyBatchRequest,
 } from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
-import { recordSandboxRowAnswer } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  recordSandboxRowAnswer,
+  sandboxListReadSentAt,
+  sandboxListReadSequence,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxPresence } from "@/hooks/sandboxes/use-sandbox-presence";
 import { useTaskSandboxRows } from "@/hooks/sandboxes/use-task-sandbox-rows";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
@@ -507,6 +513,98 @@ function holdSettleReads(harness: {
 }
 
 describe("a sandbox press the server answers with its row", () => {
+  it("shows a verb row written during list failure without making it fresh evidence", async () => {
+    const harness = setup();
+    harness.fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+    await harness.mount("live");
+    const before = harness.queryClient.getQueryData<SandboxListResponse>(
+      harness.listKey,
+    );
+    if (before === undefined)
+      throw new Error(
+        "expected a successful list answer before refetch failure",
+      );
+
+    const presence = renderHook(
+      () =>
+        useSandboxPresence({ sandboxId: testRow("awake").id, hostId: HOST }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={harness.queryClient}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
+    );
+    expect(presence.result.current.kind).toBe("present");
+    harness.binding.auth.listSandboxes.mockRejectedValueOnce(
+      new Error("list read failed"),
+    );
+    await act(async () => {
+      await harness.queryClient.refetchQueries({
+        queryKey: harness.listKey,
+        exact: true,
+      });
+    });
+    expect(harness.queryClient.getQueryState(harness.listKey)?.status).toBe(
+      "error",
+    );
+    expect(presence.result.current).toMatchObject({
+      kind: "stale",
+      summary: { state: "awake" },
+    });
+    const held = holdSettleReads(harness);
+    harness.binding.auth.runSandboxVerb.mockResolvedValueOnce(
+      answered("suspending", false),
+    );
+    const { done } = await startPress(
+      () => actions().verb("suspend"),
+      Promise.resolve(),
+    );
+    await act(async () => {
+      await done;
+      await Promise.all([held.list.started, held.registered.started]);
+    });
+
+    const after = harness.queryClient.getQueryData<SandboxListResponse>(
+      harness.listKey,
+    );
+    expect(harness.queryClient.getQueryState(harness.listKey)?.status).toBe(
+      "error",
+    );
+    if (after === undefined) throw new Error("missing verb answer");
+    expect(presence.result.current).toMatchObject({
+      kind: "stale",
+      summary: { state: "suspending" },
+    });
+    // The picker still trusts the registry and usage hides a failed list.
+    expect(chipWord()).toBe("Awake");
+    expect(taskWord()).toBeNull();
+    expect(
+      screen.getByRole("region", { name: "Chat status" }).textContent,
+    ).toContain("Suspending test-box");
+    expect(sandboxListReadSentAt(after)).toBe(sandboxListReadSentAt(before));
+    expect(sandboxListReadSequence(after)).toBe(
+      sandboxListReadSequence(before),
+    );
+
+    await act(async () => {
+      held.list.answer(listed("suspending"));
+      held.registered.answer(registry("awake"));
+      await harness.settleReads(harness.listKey, harness.registryKey);
+    });
+    expect(chipWord()).toBe("Suspending");
+    expect(taskWord()).toBe("Suspending");
+    expect(presence.result.current.kind).toBe("present");
+    const recovered = harness.queryClient.getQueryData<SandboxListResponse>(
+      harness.listKey,
+    );
+    if (recovered === undefined) throw new Error("missing recovery");
+    expect(sandboxListReadSequence(recovered)).toBeGreaterThan(
+      sandboxListReadSequence(before) ?? 0,
+    );
+  });
+
   it("shows the answered state on the picker, the chat card and the task row with no further read", async () => {
     const harness = setup();
     harness.fetchRegisteredHosts.mockResolvedValue(registry("awake"));
