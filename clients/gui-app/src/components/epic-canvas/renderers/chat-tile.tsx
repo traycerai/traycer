@@ -2621,15 +2621,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     () => ({ hostId: props.ownerHostId ?? null, userId: ownerUserId }),
     [ownerUserId, props.ownerHostId],
   );
-  useMarkCourierChatSeen({
-    chatId: view.node.id,
-    visible: view.surfaceVisible,
-    snapshotLoaded: view.snapshotLoaded,
-    failed: view.fatalClose !== null,
-    isLiveSession: props.isLiveSession,
-    messages: view.messages,
-    transcriptWindow: view.transcriptWindow,
-  });
   // Viewport → hydration bridge: `ChatMessages` computes which ordinals the
   // reader is looking at; the session store turns that into range requests.
   // Keyed on the handle so a reconnected store keeps receiving reports.
@@ -3742,9 +3733,35 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     <CourierReactionsContext value={view.reactions}>
       <ChatSurfaceAttentionContext value={surfaceAttention}>
         {tile}
+        <ChatReadReceipt
+          chatId={view.node.id}
+          visible={view.surfaceVisible}
+          snapshotLoaded={view.snapshotLoaded}
+          failed={view.fatalClose !== null}
+          isLiveSession={props.isLiveSession}
+          messages={view.messages}
+          transcriptWindow={view.transcriptWindow}
+        />
       </ChatSurfaceAttentionContext>
     </CourierReactionsContext>
   );
+}
+
+interface ChatReadReceiptProps {
+  readonly chatId: string;
+  readonly visible: boolean;
+  readonly snapshotLoaded: boolean;
+  readonly failed: boolean;
+  readonly isLiveSession: boolean;
+  readonly messages: ReadonlyArray<ChatMessageModel>;
+  readonly transcriptWindow: TranscriptWindow | null;
+}
+
+// Keep presence changes local to the receipt. The transcript can install a
+// history hold in layout before the receipt rechecks focus in its effect.
+function ChatReadReceipt(props: ChatReadReceiptProps) {
+  useMarkCourierChatSeen(props);
+  return null;
 }
 
 function useRestoredComposerForTile(input: {
