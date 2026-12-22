@@ -30,7 +30,10 @@ import {
 } from "@/stores/epics/initial-chat-handoff-store";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
-import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import {
+  messageDeliveryIsFrom,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import {
   readComposerDraftSnapshot,
   restoreBrowserComposerDraft,
@@ -210,9 +213,8 @@ export function useChatMessageDeliveryRestoreDriver(
         !queueEditOpenForChat(hostId, epicId, chatId) &&
         live.connectionStatus === "open" &&
         live.accessVerdictEpoch === live.connectionEpoch &&
-        live.access?.role === "owner" &&
-        live.access.canAct &&
-        live.access.ownerUserId === profileUserId &&
+        live.access?.canAct === true &&
+        messageDeliveryIsFrom(live, profileUserId) &&
         delivery?.messageId === messageId &&
         delivery.revision === revision &&
         delivery.state.phase === "withdrawn"
