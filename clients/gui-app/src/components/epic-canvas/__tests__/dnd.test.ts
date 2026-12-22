@@ -328,7 +328,6 @@ describe("epic canvas dnd-kit data guards", () => {
       epicId: "epic-1",
       viewTabId: "view-1",
       ref,
-      reveal: null,
     });
   });
 

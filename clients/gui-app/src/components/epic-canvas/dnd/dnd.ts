@@ -216,7 +216,7 @@ export interface EpicCanvasWorkspaceFileDragData {
   readonly reveal?: {
     readonly line: number;
     readonly col: number | null;
-  } | null;
+  };
 }
 
 /**
@@ -862,7 +862,7 @@ function readWorkspaceFileSource(
 function readFileReveal(
   value: unknown,
 ): EpicCanvasWorkspaceFileDragData["reveal"] {
-  if (!isRecord(value) || typeof value.line !== "number") return null;
+  if (!isRecord(value) || typeof value.line !== "number") return undefined;
   return {
     line: value.line,
     col: typeof value.col === "number" ? value.col : null,

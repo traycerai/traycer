@@ -935,7 +935,7 @@ describe("ChatMarkdownLinkProvider file link drags", () => {
             workspacePath: "/repo",
             filePath: "src/app.ts",
           },
-          reveal: null,
+          reveal: undefined,
         },
       ],
       [

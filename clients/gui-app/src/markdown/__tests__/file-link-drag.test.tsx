@@ -253,7 +253,7 @@ describe("dragging a file link out of a chat reply", () => {
       link: "naming no line",
       markdown: "[the app](/repo/README.md)",
       filePath: "README.md",
-      reveal: null,
+      reveal: undefined,
     },
   ])(
     "drags the file a link $link opens, once the computer has it",

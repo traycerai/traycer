@@ -1330,7 +1330,7 @@ describe("root dnd commits - a dropped file's line", () => {
   } as const;
   const LINE = { line: 12, col: 3 };
 
-  function fileSource(reveal: typeof LINE | null) {
+  function fileSource(reveal: typeof LINE | undefined) {
     return {
       kind: "workspace-file",
       epicId: EPIC_ID,
@@ -1368,7 +1368,7 @@ describe("root dnd commits - a dropped file's line", () => {
   }
 
   function canvasDrop(
-    reveal: typeof LINE | null,
+    reveal: typeof LINE | undefined,
     position: "center" | "right",
   ): boolean {
     return commitResolvedCanvasDrop(
@@ -1402,7 +1402,7 @@ describe("root dnd commits - a dropped file's line", () => {
       reveal: LINE,
       requested: requestIn(VIEW_TAB_ID),
     },
-    { file: "no line", reveal: null, requested: {} },
+    { file: "no line", reveal: undefined, requested: {} },
   ])(
     "asks the view a canvas drop lands in, for a file naming $file",
     ({ reveal, requested }) => {
@@ -1416,7 +1416,7 @@ describe("root dnd commits - a dropped file's line", () => {
 
   it.each([
     { file: "a line", reveal: LINE, requested: requestIn("new-tab") },
-    { file: "no line", reveal: null, requested: {} },
+    { file: "no line", reveal: undefined, requested: {} },
   ])(
     "asks the view a header strip drop opens, for a file naming $file",
     ({ reveal, requested }) => {
@@ -1440,8 +1440,8 @@ describe("root dnd commits - a dropped file's line", () => {
   });
 
   it("opens each drop of one link as a tile of its own", () => {
-    commitHeaderStripDrop(fileSource(null), 0);
-    commitHeaderStripDrop(fileSource(null), 1);
+    commitHeaderStripDrop(fileSource(undefined), 0);
+    commitHeaderStripDrop(fileSource(undefined), 1);
 
     const [[, first], [, second]] = vi.mocked(
       testState.canvasStore.openTileInNewTab,

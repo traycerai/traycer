@@ -65,7 +65,11 @@ export function useFileLinkDragSource(link: MarkdownFileLink | null): {
     () =>
       chat === null || tile === null
         ? null
-        : fileLinkDragData(chat, tile, line === null ? null : { line, col }),
+        : fileLinkDragData(
+            chat,
+            tile,
+            line === null ? undefined : { line, col },
+          ),
     [chat, col, line, tile],
   );
   return {
