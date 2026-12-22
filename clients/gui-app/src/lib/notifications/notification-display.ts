@@ -458,13 +458,17 @@ function feedOccurrenceKey(
       : null;
   const burstAt =
     payload?.kind === "chat" ? payload.personReply?.burstAt : undefined;
+  const occurrenceRef =
+    entry.kind === "request.opened"
+      ? requestOpenedIdOfEntry(entry)
+      : entry.sourceRef;
   return JSON.stringify([
     "feed-occurrence-v1",
     useAuthStore.getState().contextMetadata?.userId ?? null,
     originHostId,
     coalesceKey,
     burstAt ?? entry.updatedAt,
-    entry.sourceRef,
+    occurrenceRef,
   ]);
 }
 

@@ -2457,6 +2457,92 @@ describe("dismissing resolved request.opened toasts", () => {
     expect(toastDismissCalls).toEqual([replaceKey]);
   });
 
+  it("tracks a forwarded null-sourceRef request occurrence across cloud-only resolution", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    const capturedDisplays: NotificationForegroundDisplay[] = [];
+    const showNotification = vi.fn((input: NotificationForegroundDisplay) => {
+      capturedDisplays.push(input);
+      return Promise.resolve<NotificationShowOutcome>("presented");
+    });
+    const target: NotificationDisplayTarget = {
+      showNotification,
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    };
+    await displayHostChannelEmission(
+      [
+        {
+          id: "request.opened:host-wire-null",
+          updatedAt: 10,
+          readAt: null,
+          kind: "request.opened",
+          sourceRef: null,
+          severity: "needs_action",
+          outcome: null,
+          resolvedAt: null,
+          epicId: "epic-1",
+          chatId: "chat-1",
+          payload: {
+            kind: "agent_request",
+            epicId: "epic-1",
+            chatId: "chat-1",
+            chatTitle: "Chat",
+            taskTitle: "Task",
+            requestId: "req-relay-null",
+            requestKind: "input",
+          },
+        },
+      ],
+      target,
+      "origin-host-1",
+    );
+    const capturedDisplay = capturedDisplays[0];
+    expect(capturedDisplay.feedOccurrences).toHaveLength(1);
+    expect(typeof capturedDisplay.feedOccurrences?.[0]?.key).toBe("string");
+    expect(capturedDisplay.feedOccurrences).toEqual([
+      expect.objectContaining({
+        feedSource: "host",
+        originHostId: "origin-host-1",
+      }),
+    ]);
+    const forwardedDisplay = capturedDisplay;
+    const resolution = {
+      requestIds: ["req-relay-null"],
+      cloudEntryIds: ["cloud-entry-distinct"],
+      hostNotificationIds: [],
+    };
+
+    resetNotificationFeedDisplayReceiptsForTests();
+    resetNotificationRequestToastTracking();
+    toastCalls.length = 0;
+    toastDismissCalls.length = 0;
+    displayForwardedForegroundNotification(forwardedDisplay, {
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    });
+    expect(toastCalls).toHaveLength(1);
+    const relayedReplaceKey = forwardedDisplay.replaceKey;
+    dismissResolvedRequestNotificationToasts(resolution);
+    expect(toastDismissCalls).toContain(relayedReplaceKey);
+
+    resetNotificationFeedDisplayReceiptsForTests();
+    resetNotificationRequestToastTracking();
+    toastCalls.length = 0;
+    toastDismissCalls.length = 0;
+    dismissResolvedRequestNotificationToasts(resolution);
+    displayForwardedForegroundNotification(forwardedDisplay, {
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    });
+    expect(toastCalls).toHaveLength(0);
+  });
+
   it("scopes host wire IDs by origin host", async () => {
     const hostA = {
       ...requestRow("req-a", "chat-a"),
