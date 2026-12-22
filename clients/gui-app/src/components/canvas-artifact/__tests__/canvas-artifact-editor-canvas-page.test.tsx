@@ -16,7 +16,6 @@ function editor() {
           notes: {},
           order: [],
         })}
-        awareness={null}
         user={{ name: "Ada", color: "#112233" }}
         sourceForBoard={() => null}
         boardFiles={null}

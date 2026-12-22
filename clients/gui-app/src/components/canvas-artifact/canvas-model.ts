@@ -8,7 +8,6 @@ import type {
 import type { SandboxArtifactBridge } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import { artifactMountsShareSite } from "@/lib/sandbox/artifact-serving/artifact-address";
 
-export const CANVAS_LOCAL_ORIGIN = Symbol("canvas-local");
 const LIVE_BOARD_BYTES_PER_SLOT = 40 * 1024;
 /**
  * How many board frames a canvas keeps live, in slots of

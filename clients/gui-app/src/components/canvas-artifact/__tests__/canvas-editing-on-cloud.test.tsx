@@ -18,12 +18,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Fragment, type ComponentType, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeProps } from "@xyflow/react";
-import type * as Y from "yjs";
 import { parseHtmlSource } from "@traycer/html-source";
-import {
-  openCanvasLayout,
-  readCanvasLayout,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -62,7 +57,11 @@ import {
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "../canvas-selection-store";
-import { ARTIFACT_ID, docFromFixture } from "./canvas-fixtures";
+import {
+  ARTIFACT_ID,
+  storeFromFixture,
+  type FixtureCanvasStore,
+} from "./canvas-fixtures";
 import {
   canvasElement,
   disposeBridges,
@@ -266,7 +265,7 @@ function pageBridge() {
 }
 
 let messenger: MockHostMessenger<HostRpcRegistry>;
-let doc: Y.Doc;
+let store: FixtureCanvasStore;
 
 /** A real client over a recording transport, as the task's requester of `hostId`. */
 function startHost(hostId: string): void {
@@ -309,7 +308,7 @@ function startHost(hostId: string): void {
 }
 
 function mountEditing() {
-  doc = docFromFixture({
+  store = storeFromFixture({
     pages: [{ id: "flow", name: "Flow" }],
     boards: { [HOME]: { x: 0, y: 0, w: 640, h: 400, title: "Home" } },
     notes: {},
@@ -338,8 +337,7 @@ function mountEditing() {
     head: { files, capturedAt: 0 },
   };
   const binding: CanvasArtifactFixture = {
-    doc,
-    awareness: null,
+    store,
     user: { name: "Ada", color: "#112233" },
     treePath: "wiring",
     readSpan,
@@ -499,7 +497,7 @@ describe.each([
     ).toHaveProperty("value", "Welcome home");
   });
 
-  it("moves a board: its room update is written", async () => {
+  it("moves a board: the edit goes to the server, not to the board file", async () => {
     await openTileOn(hostId);
     const node = flow.nodes.find(
       (candidate) => candidate.id === `board:${HOME}`,
@@ -514,9 +512,10 @@ describe.each([
       dragStop(new MouseEvent("mouseup"), moved, [moved]);
     });
 
-    expect(
-      readCanvasLayout(openCanvasLayout(doc, ARTIFACT_ID)).boards[HOME],
-    ).toMatchObject({ x: 300, y: 40 });
+    expect(store.getLatestLayout().boards[HOME]).toMatchObject({
+      x: 300,
+      y: 40,
+    });
     expect(editFrames()).toEqual([]);
   });
 });

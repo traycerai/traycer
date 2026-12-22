@@ -18,21 +18,8 @@ import {
   type Mock,
 } from "vitest";
 import type { NodeChange, NodeProps } from "@xyflow/react";
-import {
-  Awareness,
-  applyAwarenessUpdate,
-  encodeAwarenessUpdate,
-} from "y-protocols/awareness";
-import * as Y from "yjs";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
-import {
-  applyCanvasJson,
-  canvasJsonV1Schema,
-  readCanvasLayout,
-  removeNote,
-  setBoardFrame,
-  upsertNote,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
+import type { CanvasBoardFrame } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { expectFocusRingInset } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 import { CanvasArtifactEditor } from "../canvas-artifact-editor";
@@ -40,12 +27,13 @@ import { useCanvasSelectionStore } from "../canvas-selection-store";
 import type { CanvasFrameEvents } from "../canvas-frame";
 import type { CanvasCommentView } from "../canvas-frame-registry";
 import type { CanvasFlowNode } from "../canvas-node-context";
-import type { CanvasLayoutStore } from "../canvas-layout-store";
 import { canvasElement } from "./canvas-edit-test-support";
 import {
   ARTIFACT_ID,
+  snapshotFromFixture,
   storeFromFixture,
   type CanvasFixtureFile,
+  type FixtureCanvasStore,
 } from "./canvas-fixtures";
 
 type DragStop = (
@@ -265,13 +253,23 @@ const file: CanvasFixtureFile = {
   order: [HOME, CHECKOUT, DETAILS],
 };
 
+function moveHomeElsewhere(
+  store: FixtureCanvasStore,
+  frame: CanvasBoardFrame,
+): void {
+  store.changeElsewhere((layout) => ({
+    ...layout,
+    boards: { ...layout.boards, [HOME]: { ...layout.boards[HOME], ...frame } },
+  }));
+}
+
 interface Mounted {
-  readonly store: CanvasLayoutStore;
+  readonly store: FixtureCanvasStore;
   readonly sourceForBoard: Mock<(path: string) => SandboxSource | null>;
 }
 
 function editorElement(
-  store: CanvasLayoutStore,
+  store: FixtureCanvasStore,
   sourceForBoard: Mounted["sourceForBoard"],
   frameEvents: CanvasFrameEvents | null,
 ): ReactNode {
@@ -279,7 +277,6 @@ function editorElement(
     <CanvasArtifactEditor
       artifactId={ARTIFACT_ID}
       store={store}
-      awareness={null}
       user={{ name: "Ada", color: "#112233" }}
       sourceForBoard={sourceForBoard}
       boardFiles={null}
@@ -1050,9 +1047,7 @@ describe("CanvasArtifactEditor resize", () => {
 
     // A peer moves the board. A leftover local override would hide this.
     act(() => {
-      store.doc.transact(() => {
-        setBoardFrame(store.handle, HOME, { x: 5, y: 6, w: 700, h: 500 });
-      }, "remote");
+      moveHomeElsewhere(store, { x: 5, y: 6, w: 700, h: 500 });
     });
     expect(frameOfNode(boardId)).toEqual({
       x: 5,
@@ -1127,9 +1122,7 @@ describe("CanvasArtifactEditor drag in flight", () => {
     expect(nodeNamed(boardId).position).toEqual({ x: 300, y: 40 });
 
     act(() => {
-      store.doc.transact(() => {
-        setBoardFrame(store.handle, HOME, { x: 9, y: 9, w: 1280, h: 800 });
-      }, "remote");
+      moveHomeElsewhere(store, { x: 9, y: 9, w: 1280, h: 800 });
     });
     expect(nodeNamed(boardId).position).toEqual({ x: 9, y: 9 });
   });
@@ -1299,14 +1292,12 @@ describe("CanvasArtifactEditor late resize commits", () => {
     const { store } = mountEditor();
     const gestureStart = resizeEndAtGestureStart(noteId);
     act(() => {
-      store.doc.transact(() => {
-        removeNote(store.handle, "note-1");
-      }, "remote");
+      store.changeElsewhere((layout) => ({ ...layout, notes: {} }));
     });
 
     callResizeEnd(gestureStart, frame);
 
-    expect(readCanvasLayout(store.handle).notes).not.toHaveProperty("note-1");
+    expect(store.getLatestLayout().notes).not.toHaveProperty("note-1");
     expect(store.getSnapshot().canUndo).toBe(false);
   });
 
@@ -1315,20 +1306,17 @@ describe("CanvasArtifactEditor late resize commits", () => {
     const gestureStart = resizeEndAtGestureStart(noteId);
     // A peer turns the sticky into an arrow that points up and to the left.
     act(() => {
-      store.doc.transact(() => {
-        upsertNote(store.handle, "note-1", {
-          type: "arrow",
-          x: 150,
-          y: 250,
-          x2: 50,
-          y2: 100,
-        });
-      }, "remote");
+      store.changeElsewhere((layout) => ({
+        ...layout,
+        notes: {
+          "note-1": { type: "arrow", x: 150, y: 250, x2: 50, y2: 100 },
+        },
+      }));
     });
 
     callResizeEnd(gestureStart, frame);
 
-    expect(readCanvasLayout(store.handle).notes["note-1"]).toMatchObject({
+    expect(store.getLatestLayout().notes["note-1"]).toMatchObject({
       type: "arrow",
       x: 150,
       y: 250,
@@ -1344,7 +1332,7 @@ describe("CanvasArtifactEditor late resize commits", () => {
 
     callResizeEnd(gestureStart, { x: 80, y: 50, width: 1000, height: 700 });
 
-    expect(readCanvasLayout(store.handle).boards[HOME]).toMatchObject({
+    expect(store.getLatestLayout().boards[HOME]).toMatchObject({
       x: 0,
       y: 0,
       w: 1280,
@@ -1352,14 +1340,14 @@ describe("CanvasArtifactEditor late resize commits", () => {
     });
   });
 
-  it("writes nothing once the document is destroyed, even before the editor unmounts", () => {
+  it("writes nothing once the store is disposed, even before the editor unmounts", () => {
     const { store } = mountEditor();
     const gestureStart = resizeEndAtGestureStart(`board:${HOME}`);
-    store.doc.destroy();
+    store.dispose();
 
     callResizeEnd(gestureStart, { x: 80, y: 50, width: 1000, height: 700 });
 
-    expect(readCanvasLayout(store.handle).boards[HOME]).toMatchObject({
+    expect(store.getLatestLayout().boards[HOME]).toMatchObject({
       x: 0,
       y: 0,
       w: 1280,
@@ -1388,7 +1376,7 @@ describe("CanvasArtifactEditor late resize commits", () => {
     callResizeEnd(gestureStart, { x: 80, y: 50, width: 1000, height: 700 });
 
     for (const store of [first, second]) {
-      expect(readCanvasLayout(store.handle).boards[HOME]).toMatchObject({
+      expect(store.getLatestLayout().boards[HOME]).toMatchObject({
         x: 0,
         y: 0,
         w: 1280,
@@ -1405,7 +1393,7 @@ describe("CanvasArtifactEditor late resize commits", () => {
 
     callResizeEnd(gestureStart, { x: 80, y: 50, width: 1000, height: 700 });
 
-    expect(readCanvasLayout(store.handle).boards[HOME]).toMatchObject({
+    expect(store.getLatestLayout().boards[HOME]).toMatchObject({
       x: 0,
       y: 0,
       w: 1280,
@@ -1439,7 +1427,7 @@ describe("CanvasArtifactEditor placing items", () => {
     return screen.getByRole("button", { name }).getAttribute("aria-pressed");
   }
 
-  function noteTypes(store: CanvasLayoutStore): (string | undefined)[] {
+  function noteTypes(store: FixtureCanvasStore): (string | undefined)[] {
     return Object.values(store.getSnapshot().layout.notes).map(
       (note) => note.type,
     );
@@ -1599,12 +1587,12 @@ describe("CanvasArtifactEditor where a page's view lands", () => {
     { id: "page-2", name: "Details" },
   ];
 
-  function mountLayout(layout: CanvasFixtureFile): CanvasLayoutStore {
+  function mountLayout(layout: CanvasFixtureFile): FixtureCanvasStore {
     const store = storeFromFixture(layout);
     mountStore(store);
     return store;
   }
-  function mountStore(store: CanvasLayoutStore): void {
+  function mountStore(store: FixtureCanvasStore): void {
     render(
       <TooltipProvider>
         {editorElement(
@@ -1616,15 +1604,9 @@ describe("CanvasArtifactEditor where a page's view lands", () => {
     );
   }
   // A peer's edit, as the layout arrives after the canvas has opened.
-  function layoutChanges(store: CanvasLayoutStore, next: CanvasFixtureFile) {
+  function layoutChanges(store: FixtureCanvasStore, next: CanvasFixtureFile) {
     act(() => {
-      store.doc.transact(() => {
-        applyCanvasJson(
-          store.handle,
-          canvasJsonV1Schema.parse({ v: 1, title: "Study", ...next }),
-          { baseline: null, protectedBoardPaths: [] },
-        );
-      }, "remote");
+      store.changeElsewhere(() => snapshotFromFixture(next));
     });
   }
   // A person's pan, which xyflow reports with a real event.
@@ -1806,7 +1788,6 @@ describe("CanvasArtifactEditor zoom menu", () => {
         <CanvasArtifactEditor
           artifactId={ARTIFACT_ID}
           store={store}
-          awareness={null}
           user={{ name: "Ada", color: "#112233" }}
           sourceForBoard={sourceForBoard}
           boardFiles={null}
@@ -1905,7 +1886,6 @@ describe("CanvasArtifactEditor wheel settling", () => {
         <CanvasArtifactEditor
           artifactId={ARTIFACT_ID}
           store={store}
-          awareness={null}
           user={{ name: "Ada", color: "#112233" }}
           sourceForBoard={sourceForBoard}
           boardFiles={null}
@@ -2717,7 +2697,6 @@ describe("CanvasArtifactEditor hidden-pane geometry", () => {
         <CanvasArtifactEditor
           artifactId={ARTIFACT_ID}
           store={store}
-          awareness={null}
           user={{ name: "Ada", color: "#112233" }}
           sourceForBoard={sourceForBoard}
           boardFiles={null}
@@ -2774,16 +2753,14 @@ describe("CanvasArtifactEditor hidden-pane geometry", () => {
 
 describe("an expanded canvas is the same editor the tile rendered", () => {
   interface Expandable {
-    readonly store: CanvasLayoutStore;
-    readonly awareness: Awareness | null;
+    readonly store: FixtureCanvasStore;
     readonly frameEvents: CanvasFrameEvents | null;
     readonly viewOnly: boolean;
   }
 
-  function mountExpandable(overrides: Partial<Expandable>): CanvasLayoutStore {
+  function mountExpandable(overrides: Partial<Expandable>): FixtureCanvasStore {
     const options: Expandable = {
       store: storeFromFixture(file),
-      awareness: null,
       frameEvents: null,
       viewOnly: false,
       ...overrides,
@@ -2793,7 +2770,6 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
         <CanvasArtifactEditor
           artifactId={ARTIFACT_ID}
           store={options.store}
-          awareness={options.awareness}
           user={{ name: "Ada", color: "#112233" }}
           sourceForBoard={() => null}
           boardFiles={null}
@@ -2832,75 +2808,36 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
   });
 
   describe("presence", () => {
-    function remoteCursorOn(awareness: Awareness, page: string): void {
-      const remote = new Awareness(new Y.Doc());
-      remote.setLocalState({
-        canvasCursor: {
-          x: 10,
-          y: 20,
-          artifactId: ARTIFACT_ID,
-          page,
-          user: { name: "Grace", color: "#aabbcc" },
-        },
-      });
-      applyAwarenessUpdate(
-        awareness,
-        encodeAwarenessUpdate(remote, [remote.clientID]),
-        "remote",
-      );
-    }
-
     it("shows a collaborator's cursor on the expanded canvas", () => {
-      const awareness = new Awareness(new Y.Doc());
-      mountExpandable({ awareness });
+      const store = mountExpandable({});
       const dialog = expandCanvas();
 
-      act(() => remoteCursorOn(awareness, "page-1"));
+      act(() =>
+        store.peer.last.cursor({
+          page: "page-1",
+          x: 10,
+          y: 20,
+          user: { name: "Grace", color: "#aabbcc" },
+        }),
+      );
 
       expect(within(dialog).getByText("Grace")).toBeTruthy();
     });
 
-    it("announces the reader for as long as the canvas is open, wherever the pointer is", () => {
-      const awareness = new Awareness(new Y.Doc());
-      mountExpandable({ awareness });
-      const pane = screen.getByRole("group", { name: "Canvas pane" });
-
-      expect(awareness.getLocalState()).toMatchObject({
-        user: { name: "Ada", color: "#112233" },
+    it("publishes the reader's own pointer from the expanded canvas, and takes it back when it leaves", () => {
+      const store = mountExpandable({});
+      const pane = within(expandCanvas()).getByRole("group", {
+        name: "Canvas pane",
       });
 
       fireEvent.pointerMove(pane, { clientX: 40, clientY: 50 });
+      expect(store.peer.last.sent).toMatchObject([
+        { kind: "presence.cursor", page: "page-1", user: { name: "Ada" } },
+      ]);
+
       fireEvent.pointerLeave(pane);
-
-      expect(awareness.getLocalState()).toMatchObject({
-        canvasCursor: null,
-        user: { name: "Ada", color: "#112233" },
-      });
-
-      cleanup();
-
-      expect(awareness.getLocalState()).toMatchObject({ user: null });
-    });
-
-    it("publishes the reader's own pointer from the expanded canvas", () => {
-      const awareness = new Awareness(new Y.Doc());
-      mountExpandable({ awareness });
-      const dialog = expandCanvas();
-
-      fireEvent.pointerMove(
-        within(dialog).getByRole("group", { name: "Canvas pane" }),
-        {
-          clientX: 40,
-          clientY: 50,
-        },
-      );
-
-      expect(awareness.getLocalState()).toMatchObject({
-        canvasCursor: {
-          artifactId: ARTIFACT_ID,
-          page: "page-1",
-          user: { name: "Ada" },
-        },
+      expect(store.peer.last.sent.at(-1)).toMatchObject({
+        kind: "presence.cursor.clear",
       });
     });
   });
