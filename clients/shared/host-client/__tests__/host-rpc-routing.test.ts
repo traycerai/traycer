@@ -319,7 +319,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes exactly the four pool-only streams to the pool", () => {
+  it("routes the four pool-only streams and the team guide to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -331,6 +331,9 @@ describe("host RPC routing table", () => {
       "chat.serving.subscribe",
       "environment.chats.subscribe",
       "environment.communicationGraph.subscribe",
+      "environment.configuration.guide.get",
+      "environment.configuration.guide.reset",
+      "environment.configuration.guide.set",
       "environment.plainTerminals.subscribe",
     ]);
     expect(
@@ -578,6 +581,7 @@ describe("decideHostRpcDispatch", () => {
               let expected: typeof result;
               switch (route) {
                 case "account-wide-stream":
+                case "pool-only":
                   expected =
                     plan.pool !== null
                       ? { kind: "dispatch", entry: plan.pool }

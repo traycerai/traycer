@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { EnvironmentConfigurationGuideGetResponseV11 } from "@traycer/protocol/host/environment/configuration-contracts";
 import { AgentSelectionGuideEditorSurface } from "@/components/agent-selection-guide-editor-surface";
 import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
@@ -21,6 +22,7 @@ import {
   type GuideWrite,
   type GuideTarget,
 } from "@/hooks/environment/team/use-guide-query";
+import { useConfigurationReadClient } from "@/hooks/environment/team/use-configuration-read-client";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import {
   useCanEditConfiguration,
@@ -77,7 +79,10 @@ export function TeamGuide(): ReactNode {
   };
   const name = useConfigurationName();
   const [picking, setPicking] = useState(false);
-  const hostId = scope.viewingHost?.hostId ?? null;
+  // Traycer cloud answers for the guide; in a build without it, the picked host.
+  const client = useConfigurationReadClient();
+  const hostId = client.getActiveHostId();
+  const fromCloud = hostId === POOL_HOST_ID;
   const supported = useHostMethodSupport(
     hostId,
     "environment.configuration.guide.get",
@@ -91,19 +96,21 @@ export function TeamGuide(): ReactNode {
   );
   return (
     <section className="flex h-full min-h-0 flex-col gap-3 p-5">
-      <TeamViewingHostPicker
-        open={picking}
-        onOpenChange={setPicking}
-        configurationName={name}
-      />
-      {scope.client === null ||
+      {fromCloud ? null : (
+        <TeamViewingHostPicker
+          open={picking}
+          onOpenChange={setPicking}
+          configurationName={name}
+        />
+      )}
+      {(!fromCloud && scope.client === null) ||
       environmentId === null ||
       supported === false ? (
         needsHost
       ) : (
         <GuideOnHost
           key={JSON.stringify([viewerId, environmentId, hostId])}
-          target={{ client: scope.client, environmentId, viewerId }}
+          target={{ client, environmentId, viewerId }}
           page={{ edits, holder, update, run }}
           needsHost={needsHost}
         />
