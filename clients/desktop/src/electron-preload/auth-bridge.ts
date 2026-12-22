@@ -21,6 +21,10 @@ import type {
   TaskEnvironmentAttachmentRequest,
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
+import type {
+  TaskMoveCall,
+  TaskMoveResult,
+} from "@traycer-clients/shared/host-client/task-move";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import { ipcRenderer } from "electron";
@@ -223,6 +227,7 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult>;
+  taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult>;
   skillsRequest(
     bearerToken: string,
     route: SkillsRoute,
@@ -503,6 +508,12 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         request,
       ) as Promise<BotConnectorSettingsResult>,
+    taskMove: (bearerToken, call) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.taskMove,
+        bearerToken,
+        call,
+      ) as Promise<TaskMoveResult>,
     skillsRequest: (bearerToken, route, body) =>
       invokeRunnerHost(
         RunnerHostInvoke.skillsRequest,

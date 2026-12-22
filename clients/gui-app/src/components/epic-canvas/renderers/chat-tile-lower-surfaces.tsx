@@ -105,6 +105,8 @@ import {
   type ChatPinnedStackTopSpacing,
 } from "@/components/chat/chat-pinned-stack";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
+import { TASK_MOVING_MESSAGE } from "@/lib/task-move/task-move-progress";
 import {
   useAgentStopControls,
   type AgentRow,
@@ -1911,7 +1913,12 @@ function AgentChatNotice(props: {
   const status = turn?.activeTurnStatus ?? null;
   const migrationReason = useContext(ChatReadOnlyReasonContext);
   const chatKind = useTileChatTitleKind();
-  const notice = readOnlyChatNotice(migrationReason, chatKind);
+  const notice =
+    migrationReason === "task-moving" ? (
+      <TaskMovingNotice epicId={props.chat.epicId} />
+    ) : (
+      readOnlyChatNotice(migrationReason, chatKind)
+    );
   const olderHostId = olderNoticeHostId(migrationReason);
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
@@ -1988,6 +1995,7 @@ function AgentChatReasonActions(props: {
     case "unchecked-elsewhere":
       return <UncheckedChatReport />;
     case "updating":
+    case "task-moving":
       return null;
     case "set-aside":
       return (
@@ -2084,7 +2092,15 @@ function readOnlyChatNotice(
   if (reason === "conflict") return conflictChatNotice(chatKind);
   if (reason === "access-unconfirmed") return unconfirmedAccessNotice(chatKind);
   if (reason === "access-unavailable") return unavailableAccessNotice(chatKind);
+  if (reason === "task-moving") return TASK_MOVING_MESSAGE;
   return <OlderComputerNotice hostId={reason.hostId} />;
+}
+
+/** A moving task's chat, naming where the task goes. */
+function TaskMovingNotice(props: { readonly epicId: string }): ReactNode {
+  const toName = useTaskMoveFreeze(props.epicId)?.toName ?? null;
+  if (toName === null) return TASK_MOVING_MESSAGE;
+  return `This task is moving to ${toName}. You can message its bots when it is done.`;
 }
 
 /**

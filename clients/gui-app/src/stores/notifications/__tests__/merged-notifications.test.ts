@@ -3,7 +3,7 @@ import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV111,
-  HostNotificationsCloudFeedRowV112,
+  HostNotificationsCloudFeedRowV113,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   type NotificationEntry,
@@ -1398,7 +1398,7 @@ describe("merged notifications feed", () => {
   describe("a team's waiting review count cloud rows", () => {
     const pendingRow = (
       payload: Record<string, unknown>,
-    ): HostNotificationsCloudFeedRowV112 => ({
+    ): HostNotificationsCloudFeedRowV113 => ({
       entryId: "review-pending-1",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "a2a-review-queue:env-1",
@@ -1545,7 +1545,7 @@ describe("merged notifications feed", () => {
     });
 
     it("strips markdown from personReply preview on cloud rows", () => {
-      const feedRow: HostNotificationsCloudFeedRowV112 = {
+      const feedRow: HostNotificationsCloudFeedRowV113 = {
         entryId: "cloud-reply-md-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "agent.stopped:chat-1",

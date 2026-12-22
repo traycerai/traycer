@@ -7,6 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -84,6 +85,8 @@ const state = vi.hoisted(() => {
     collaboratorRows,
     organization,
     override,
+    moveMenuVisible: false,
+    forceNoOrganization: false,
     view,
   };
 });
@@ -107,7 +110,10 @@ vi.mock("@/hooks/organization/organization-context", async (load) => {
     await import("@/__tests__/organization-view-source");
   return {
     ...actual,
-    useOrganization: () => state.override.current ?? state.organization,
+    useOrganization: () =>
+      state.forceNoOrganization
+        ? null
+        : (state.override.current ?? state.organization),
     useOrganizationTasks: () => state.override.current ?? state.organization,
     ...organizationViewHookOverrides(
       () => (state.override.current ?? state.organization).readView(),
@@ -115,6 +121,12 @@ vi.mock("@/hooks/organization/organization-context", async (load) => {
     ),
   };
 });
+
+// The task menu's "Move to…" has its own tests; these are about Labels.
+vi.mock("@/components/task-move/task-move-submenu", () => ({
+  TaskMoveSubmenu: () =>
+    state.moveMenuVisible ? <div role="menuitem">Move to…</div> : null,
+}));
 
 vi.mock("@/lib/host", () => ({
   useHostClient: () => ({}),
@@ -173,6 +185,8 @@ function renderDialog(dialog: OrganizationDialog) {
 
 function resetOrganization(): void {
   state.override.current = null;
+  state.forceNoOrganization = false;
+  state.moveMenuVisible = false;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   state.command.mockReset();
   state.command.mockImplementation(() => Promise.resolve());
@@ -734,9 +748,35 @@ describe("a task's Labels submenu", () => {
     ).toBe(true);
   });
 
+  it("stands a disabled 'Labels · This task is moving' in place of the submenu while the task moves", () => {
+    ownAndOthers();
+    useTaskMoveDialogStore.getState().setFrozenTask("task-1", {
+      moveId: "move-1",
+      toName: "Acme",
+      line: "Moving to Acme",
+    });
+    try {
+      renderMenu(true);
+      const item = screen.getByRole("menuitem", {
+        name: "Labels · This task is moving",
+      });
+      expect(item.getAttribute("aria-disabled")).toBe("true");
+      expect(screen.queryByRole("menu", { name: /Labels/ })).toBeNull();
+    } finally {
+      useTaskMoveDialogStore.getState().setFrozenTask("task-1", null);
+    }
+  });
+
   it("draws the same panel in the dropdown", async () => {
     ownAndOthers();
-    render(<TaskOrganizationDropdown taskId="task-1" canEdit title="Task" />);
+    render(
+      <TaskOrganizationDropdown
+        taskId="task-1"
+        canEdit
+        title="Task"
+        moveSource={{ teamId: null, permissionRole: "owner" }}
+      />,
+    );
     await userEvent
       .setup()
       .click(screen.getByRole("button", { name: "Organize Task" }));
@@ -846,5 +886,25 @@ describe("a History row's organize menus and their last row", () => {
     expect(last?.previousElementSibling?.getAttribute("role")).toBe(
       "separator",
     );
+  });
+});
+
+describe("task dropdown without organization data", () => {
+  it("still offers Move to… when organization data is unavailable", async () => {
+    state.override.current = null;
+    state.forceNoOrganization = true;
+    state.moveMenuVisible = true;
+    render(
+      <TaskOrganizationDropdown
+        taskId="task-1"
+        canEdit={false}
+        title="Task"
+        moveSource={{ teamId: null, permissionRole: "owner" }}
+      />,
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Organize Task" }));
+    expect(screen.getByRole("menuitem", { name: "Move to…" })).toBeTruthy();
   });
 });

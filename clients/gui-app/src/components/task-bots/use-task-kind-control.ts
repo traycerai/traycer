@@ -7,6 +7,8 @@ import {
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { useEpicSetTaskKind } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
+import { TASK_MOVING_REASON } from "@/lib/task-move/task-move-progress";
 import {
   useListedTask,
   useNextFactoryBadgeColor,
@@ -88,6 +90,7 @@ export function useTaskKindControl(
   const environmentColor = useListedTaskFactoryBadgeColor(taskId);
   const nextColor = useNextFactoryBadgeColor();
   const setTaskKind = useEpicSetTaskKind();
+  const moving = useTaskMoveFreeze(taskId) !== null;
   const { row } = listed;
   const currentKind: TaskKind | null = row?.kind ?? null;
   const key =
@@ -101,7 +104,7 @@ export function useTaskKindControl(
     if (caughtUp && key !== null) setPendingKind(key, null);
   }, [caughtUp, key]);
   const busy = pending !== undefined && !caughtUp;
-  const blocker = taskKindBlocker(listed, hostCanChange, canEdit);
+  const blocker = taskKindBlocker(listed, hostCanChange, canEdit, moving);
   const effectiveKind = pending !== undefined ? pending.kind : currentKind;
 
   return {
@@ -167,8 +170,10 @@ function taskKindBlocker(
   listed: ListedTask,
   hostCanChange: boolean,
   canEdit: boolean,
+  moving: boolean,
 ): string | null {
   const { row } = listed;
+  if (moving) return TASK_MOVING_REASON;
   if (listed.reading) return "Checking this task…";
   if (listed.failed || row === null || row.kind === null) {
     return "This task couldn't be read.";

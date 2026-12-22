@@ -200,6 +200,7 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import type { EpicCanvasState, EpicViewTab } from "@/stores/epics/canvas/types";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 
@@ -1110,6 +1111,41 @@ describe("<EpicsListPanel />", () => {
       ids: ["epic-two"],
       worktreeCleanup: null,
     });
+  });
+
+  it("skips a moving Task in Select all, so a bulk delete never submits it", async () => {
+    testState.items = [
+      historyItem({}),
+      historyItem({
+        id: "history-epic-2",
+        epicId: "epic-two",
+        title: "Second history item",
+      }),
+    ];
+    useTaskMoveDialogStore.getState().setFrozenTask("epic-from-history", {
+      moveId: "move-1",
+      toName: "Acme",
+      line: "Moving to Acme",
+    });
+    renderPanel("page", "/");
+    await screen.findByRole("link", { name: "Open task Open from landing" });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Select history items" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
+    fireEvent.click(screen.getByTestId("delete-tasks-confirm"));
+
+    const deleteCall = testState.mutate.mock.calls.at(0);
+    if (deleteCall === undefined) {
+      throw new Error("expected selected epic delete mutation call");
+    }
+    expect(deleteRequestShape(deleteCall[0])).toEqual({
+      ids: ["epic-two"],
+      worktreeCleanup: null,
+    });
+    useTaskMoveDialogStore.getState().setFrozenTask("epic-from-history", null);
   });
 
   describe("a Task whose deletion is in flight", () => {
