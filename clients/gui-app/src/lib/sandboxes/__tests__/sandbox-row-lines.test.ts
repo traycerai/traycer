@@ -1247,9 +1247,32 @@ describe("a stopped row's clock, by who stopped it", () => {
 
   it("says Stopped after a failed wake for a wake rolled back to stopped", () => {
     expect(
-      lead(operation({ cause: "wake", outcomeCause: "failure", actor: null })),
+      lead(
+        operation({
+          fromState: "suspended",
+          cause: "wake",
+          outcomeCause: "failure",
+          actor: null,
+        }),
+      ),
     ).toBe("Stopped after a failed wake");
   });
+
+  it.each([
+    {
+      name: "the viewer suspended",
+      cause: "verb",
+      actor: { userId: "u-me", displayName: "Me" },
+    },
+    { name: "the idle rule suspended", cause: "idle", actor: null },
+  ])(
+    "says only Stopped for an awake sandbox $name that landed stopped by a failure",
+    ({ cause, actor }) => {
+      expect(lead(operation({ cause, outcomeCause: "failure", actor }))).toBe(
+        "Stopped",
+      );
+    },
+  );
 
   it("says Stopped unexpectedly for a stop its node's deletion caused", () => {
     expect(
@@ -1342,6 +1365,7 @@ describe("a stopped row's clock, by who stopped it", () => {
         restingSince: SINCE,
         failureCode: "start:firecracker-node-template-mismatch",
         operation: operation({
+          fromState: "stopped",
           cause: "wake",
           outcomeCause: "failure",
           actor: null,
