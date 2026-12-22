@@ -503,7 +503,7 @@ function dispatchTouch(
       frameDocument: null,
     },
     session.inputResetCount(),
-    (send) => send({ scale: guestScale, bounds: null }),
+    (send) => send(guestScale),
     () => null,
   );
 }

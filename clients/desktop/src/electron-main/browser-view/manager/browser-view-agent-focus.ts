@@ -9,7 +9,6 @@ import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import type {
   BrowserViewAgentFocusReport,
   BrowserViewAgentFocusSignal,
-  BrowserViewGuestBounds,
 } from "@traycer-clients/shared/platform/browser-view";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import { describeLogError, log } from "../../app/logger";
@@ -322,13 +321,8 @@ interface WindowFocus {
   readonly removeListeners: () => void;
 }
 
-/** Layout for this input (1 / densityScale without a guard), or no permission to send it. */
-type BeginOutcome =
-  | {
-      readonly scale: number;
-      readonly bounds: BrowserViewGuestBounds | null;
-    }
-  | "abandoned";
+/** Scale for this input (1 / densityScale without a guard), or no permission to send it. */
+type BeginOutcome = number | "abandoned";
 
 interface PendingBegin {
   readonly entry: BrowserViewEntry;
@@ -670,8 +664,8 @@ export class BrowserViewAgentFocus {
           release();
           throw error;
         }
-        const layout = result;
-        const opened = layout !== "abandoned";
+        const scale = result;
+        const opened = scale !== "abandoned";
         void moved.promise.then(release);
         if (kind === "press") tab.pressesInFlight += 1;
         if (opened) tab.inFlight += 1;
@@ -696,7 +690,7 @@ export class BrowserViewAgentFocus {
             entry,
             kind,
             moved.resolve,
-            () => send(layout),
+            () => send(scale),
             releaseField,
             markHandBack,
             beforeMove,
@@ -761,10 +755,9 @@ export class BrowserViewAgentFocus {
         window?.pendingBegins.get(report.bracketId)?.hold();
         return;
       case "bracketOpened":
-        window?.pendingBegins.get(report.bracketId)?.finish({
-          scale: report.guestScale ?? 1,
-          bounds: report.guestBounds ?? null,
-        });
+        window?.pendingBegins
+          .get(report.bracketId)
+          ?.finish(report.guestScale ?? 1);
         return;
       case "tileTookFocus":
         if (window !== undefined) {
@@ -1486,10 +1479,7 @@ export class BrowserViewAgentFocus {
     });
     const guard = this.guards.get(window.windowId);
     if (guard === undefined)
-      finish({
-        scale: 1 / (entry.debugSession?.currentViewportDensityScale() ?? 1),
-        bounds: null,
-      });
+      finish(1 / (entry.debugSession?.currentViewportDensityScale() ?? 1));
     else if (guard === "replaced" || !sent) finish("abandoned");
     return promise;
   }

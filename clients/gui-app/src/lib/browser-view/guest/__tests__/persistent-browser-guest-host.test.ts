@@ -1054,15 +1054,6 @@ describe("a guest whose input is held", () => {
   });
 
   describe("bracketOpened guestScale", () => {
-    // jsdom has no layout, so a connected guest's box is all zeros.
-    const guestBounds = {
-      left: 0,
-      top: 0,
-      width: 0,
-      height: 0,
-      perspectiveX: 0,
-      perspectiveY: 0,
-    };
     function placeGuest(scale: number, presented: boolean) {
       const bridge = new FakeBrowserViewBridge({});
       startHost(bridge, NOOP_ACTIVATE);
@@ -1108,13 +1099,11 @@ describe("a guest whose input is held", () => {
           kind: "bracketOpened",
           bracketId: "b1",
           guestScale: 217 / 402,
-          guestBounds,
         });
         expect(bridge.agentFocusReports).toContainEqual({
           kind: "bracketOpened",
           bracketId: "b2",
           guestScale: 335 / 402,
-          guestBounds,
         });
       } finally {
         stopGuard();
@@ -1130,7 +1119,6 @@ describe("a guest whose input is held", () => {
         expect(bridge.agentFocusReports).toContainEqual({
           kind: "bracketOpened",
           bracketId: "b1",
-          guestBounds,
         });
       } finally {
         stopGuard();
@@ -1161,7 +1149,6 @@ describe("a guest whose input is held", () => {
           expect(bridge.agentFocusReports).toContainEqual({
             kind: "bracketOpened",
             bracketId,
-            guestBounds,
           });
         }
       } finally {

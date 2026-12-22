@@ -1,7 +1,3 @@
-import type {
-  BrowserViewGuestBounds,
-  BrowserViewGuestDispatchLayout,
-} from "@traycer-clients/shared/platform/browser-view";
 import { recordValue, stringValue } from "../guards";
 import type {
   PointerFrameSession,
@@ -557,15 +553,6 @@ function composeStepMappers(
     }
     return cur;
   };
-}
-
-export function resolveGuestDispatchLayout(
-  layout: BrowserViewGuestDispatchLayout,
-): {
-  readonly scale: number;
-  readonly bounds: BrowserViewGuestBounds | null;
-} {
-  return typeof layout === "number" ? { scale: layout, bounds: null } : layout;
 }
 
 /**

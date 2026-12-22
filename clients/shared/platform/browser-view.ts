@@ -258,22 +258,6 @@ export type BrowserViewAgentFocusSignal =
  * the move is the person's, as their press there is. The page has classified
  * it itself, so no `personPress` follows.
  */
-export interface BrowserViewGuestBounds {
-  readonly left: number;
-  readonly top: number;
-  readonly width: number;
-  readonly height: number;
-  readonly perspectiveX: number;
-  readonly perspectiveY: number;
-}
-
-export type BrowserViewGuestDispatchLayout =
-  | number
-  | {
-      readonly scale: number;
-      readonly bounds: BrowserViewGuestBounds | null;
-    };
-
 export type BrowserViewAgentFocusReport =
   | { readonly kind: "guardStarted" }
   | { readonly kind: "guardStopped" }
@@ -282,7 +266,6 @@ export type BrowserViewAgentFocusReport =
       readonly kind: "bracketOpened";
       readonly bracketId: string;
       readonly guestScale?: number;
-      readonly guestBounds?: BrowserViewGuestBounds;
     }
   | { readonly kind: "tileTookFocus"; readonly registrationId: string }
   | { readonly kind: "reclaimStarting"; readonly reclaimId: string }

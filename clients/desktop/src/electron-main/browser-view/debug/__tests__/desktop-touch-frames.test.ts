@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { BrowserCdpTarget } from "@traycer/protocol/host/browser/contracts";
-import type { BrowserViewGuestDispatchLayout } from "@traycer-clients/shared/platform/browser-view";
 import { BrowserDebugSession } from "../browser-debug-session";
 import {
   DesktopTouchFrames,
@@ -736,24 +735,14 @@ describe("DesktopTouchFrames", () => {
     });
     harness.webContents.debugger.commands.length = 0;
 
-    const layout: BrowserViewGuestDispatchLayout = {
-      scale: 0.3,
-      bounds: {
-        left: 260,
-        top: 80,
-        width: 292.5,
-        height: 633,
-        perspectiveX: 0,
-        perspectiveY: 0,
-      },
-    };
+    const guestScale = 0.3;
 
     await expect(
       harness.session.dispatchAround(
         ROOT_TARGET,
         touchCommand("touchStart", [{ id: 1, x: 100, y: 120 }]),
         harness.session.inputResetCount(),
-        (send) => send(layout),
+        (send) => send(guestScale),
         () => null,
       ),
     ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
@@ -762,7 +751,7 @@ describe("DesktopTouchFrames", () => {
         ROOT_TARGET,
         touchCommand("touchEnd", []),
         harness.session.inputResetCount(),
-        (send) => send(layout),
+        (send) => send(guestScale),
         () => null,
       ),
     ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
@@ -772,7 +761,7 @@ describe("DesktopTouchFrames", () => {
         ROOT_TARGET,
         touchCommand("touchStart", [{ id: 2, x: 100, y: 260 }]),
         harness.session.inputResetCount(),
-        (send) => send(layout),
+        (send) => send(guestScale),
         () => null,
       ),
     ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
@@ -781,7 +770,7 @@ describe("DesktopTouchFrames", () => {
         ROOT_TARGET,
         touchCommand("touchMove", [{ id: 2, x: 10, y: 520 }]),
         harness.session.inputResetCount(),
-        (send) => send(layout),
+        (send) => send(guestScale),
         () => null,
       ),
     ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
@@ -790,7 +779,7 @@ describe("DesktopTouchFrames", () => {
         ROOT_TARGET,
         touchCommand("touchEnd", []),
         harness.session.inputResetCount(),
-        (send) => send(layout),
+        (send) => send(guestScale),
         () => null,
       ),
     ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
