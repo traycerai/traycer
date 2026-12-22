@@ -560,7 +560,8 @@ it("on touch, excludes descendants and moves to a thread of another bot", async 
   warmTaskWith([
     thread("child", "Child", { originThreadId: LIVE }),
     bot("other", "Engineering", {}),
-    thread("target", "Payments", { threadOf: "other" }),
+    thread("past", "Past", { threadOf: "other", archivedAt: 1 }),
+    thread("target", "Payments", { threadOf: "other", originThreadId: "past" }),
   ]);
   renderTab("bots", true);
   openContext(LIVE);
@@ -572,6 +573,7 @@ it("on touch, excludes descendants and moves to a thread of another bot", async 
   });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(within(picker).queryByRole("option", { name: /Child/ })).toBeNull();
+  expect(within(picker).queryByRole("option", { name: /Past/ })).toBeNull();
   await userEvent.selectOptions(
     picker,
     within(picker).getByRole("option", { name: "Engineering / Payments" }),

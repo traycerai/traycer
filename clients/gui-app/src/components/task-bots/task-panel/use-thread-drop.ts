@@ -17,7 +17,7 @@ type ThreadSource = Pick<
   "hostId" | "ownerUserId" | "nodeId"
 >;
 
-function eligible(
+function localRow(
   state: OpenEpicState,
   drag: ThreadSource,
   id: string,
@@ -30,8 +30,7 @@ function eligible(
     row.hostId === drag.hostId &&
     row.userId === drag.ownerUserId &&
     !row.external &&
-    !row.pendingMove &&
-    (id === drag.nodeId || row.archivedAt === null)
+    !row.pendingMove
     ? row
     : null;
 }
@@ -46,14 +45,14 @@ function validParent(
 ): boolean {
   if (target.chatKind === "bot") return true;
   if (target.chatKind !== "thread" || !target.threadOf) return false;
-  const bot = eligible(state, drag, target.threadOf);
-  if (bot?.chatKind !== "bot") return false;
+  const bot = localRow(state, drag, target.threadOf);
+  if (bot?.chatKind !== "bot" || bot.archivedAt !== null) return false;
   const seen = new Set([drag.nodeId]);
   let row = target;
   while (!seen.has(row.id)) {
     seen.add(row.id);
     if (!row.originThreadId) return true;
-    const parent = eligible(state, drag, row.originThreadId);
+    const parent = localRow(state, drag, row.originThreadId);
     if (parent?.chatKind !== "thread" || parent.threadOf !== target.threadOf)
       return false;
     row = parent;
@@ -66,11 +65,12 @@ export function threadDestination(
   source: ThreadSource,
   id: string,
 ) {
-  const chat = eligible(state, source, source.nodeId);
-  const target = eligible(state, source, id);
+  const chat = localRow(state, source, source.nodeId);
+  const target = localRow(state, source, id);
   if (
     chat?.chatKind !== "thread" ||
     !target ||
+    target.archivedAt !== null ||
     id === (chat.originThreadId ?? chat.threadOf) ||
     !validParent(state, source, target)
   )
@@ -117,7 +117,7 @@ export function useThreadDrop(input: {
       version.minor >= 1 &&
       state.connectionStatus !== "closed" &&
       isEditableRole(state.permissionRole ?? state.confirmedPermissionRole) &&
-      eligible(state, source, source.nodeId)?.chatKind === "thread"
+      localRow(state, source, source.nodeId)?.chatKind === "thread"
     );
   }
   function placement(source: EpicCanvasDragSourceData, key: string) {
