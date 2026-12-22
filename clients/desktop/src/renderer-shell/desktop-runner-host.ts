@@ -45,6 +45,7 @@ import type { DesktopMenuSnapshot } from "../ipc-contracts/window-types";
 import type {
   DesktopHostListFetchResult,
   DesktopSystemWake,
+  RegisteredHostsPush,
 } from "../ipc-contracts/host-types";
 import type {
   ActivateInstalledOk,
@@ -493,7 +494,7 @@ export interface DesktopPreloadBridge {
   onLocalHostChange(handler: (snapshot: LocalHostSnapshot | null) => void): {
     dispose: () => void;
   };
-  onRegisteredHostsChange(handler: (push: RegisteredHostsChange) => void): {
+  onRegisteredHostsChange(handler: (push: RegisteredHostsPush) => void): {
     dispose: () => void;
   };
   onLocalHostUnresponsive(
@@ -1078,8 +1079,12 @@ export class DesktopRunnerHost implements IRunnerHost {
     (event: SystemResumeEvent) => void
   >();
   private readonly bridgeSubscriptions: Disposable[] = [];
-  private readonly adoptedListings = new WeakMap<HostListResponse, number>();
+  private readonly adoptedListings = new WeakMap<
+    HostListResponse,
+    { readonly fence: number; readonly revision: number }
+  >();
   private adoptedListingFenceSeq = 0;
+  private latestFleetRevision = 0;
 
   constructor(options: DesktopRunnerHostOptions) {
     this.bridge = options.bridge;
@@ -1102,6 +1107,16 @@ export class DesktopRunnerHost implements IRunnerHost {
       toDisposable(
         this.windows.authSession.onChange(() => {
           this.adoptedListingFenceSeq += 1;
+        }),
+      ),
+      toDisposable(
+        this.bridge.onRegisteredHostsChange((push) => {
+          if (
+            typeof push.fleetRevision === "number" &&
+            push.fleetRevision > this.latestFleetRevision
+          ) {
+            this.latestFleetRevision = push.fleetRevision;
+          }
         }),
       ),
     );
@@ -1282,12 +1297,17 @@ export class DesktopRunnerHost implements IRunnerHost {
   /**
    * True only for a response object returned by `listRegisteredHosts` that
    * main's selection fleet already adopted (e.g. a verification-triggered read
-   * joined across IPC), and only while neither the auth session nor host-key
-   * pin state has moved since. Every other listing and every clone returns
-   * `false`.
+   * joined across IPC), and only while neither the auth session, host-key pin
+   * state, nor the fleet's published registry revision has moved past it.
+   * Every other listing and every clone returns `false`.
    */
   fleetHoldsListing(listing: HostListResponse): boolean {
-    return this.adoptedListings.get(listing) === this.adoptedListingFenceSeq;
+    const adopted = this.adoptedListings.get(listing);
+    return (
+      adopted !== undefined &&
+      adopted.fence === this.adoptedListingFenceSeq &&
+      adopted.revision >= this.latestFleetRevision
+    );
   }
 
   /**
@@ -1297,7 +1317,14 @@ export class DesktopRunnerHost implements IRunnerHost {
   onRegisteredHostsChange(
     handler: (push: RegisteredHostsChange) => void,
   ): Disposable | null {
-    return toDisposable(this.bridge.onRegisteredHostsChange(handler));
+    return toDisposable(
+      this.bridge.onRegisteredHostsChange((push) => {
+        handler({
+          identityKey: push.identityKey,
+          response: push.response,
+        });
+      }),
+    );
   }
 
   openMicrophoneSettings(): Promise<void> {
@@ -1328,8 +1355,11 @@ export class DesktopRunnerHost implements IRunnerHost {
     const fence = this.adoptedListingFenceSeq;
     const result = await this.bridge.listRegisteredHosts(bearerToken);
     if (result.kind !== "ok") return result;
-    if (result.adoptedInFleet === true) {
-      this.adoptedListings.set(result.response, fence);
+    if (typeof result.adoptedInFleetRevision === "number") {
+      this.adoptedListings.set(result.response, {
+        fence,
+        revision: result.adoptedInFleetRevision,
+      });
     }
     return { kind: "ok", response: result.response };
   }

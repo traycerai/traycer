@@ -68,16 +68,18 @@ export type { HostListFetchResult } from "@traycer-clients/shared/host-client/re
 
 /**
  * Desktop IPC return shape for `RunnerHostInvoke.listRegisteredHosts`.
- * Extends `HostListFetchResult` with an internal `adoptedInFleet` flag set
- * only when main joined a verification-triggered read that its selection fleet
- * already adopted, so `DesktopRunnerHost.fleetHoldsListing` can acknowledge
- * that exact response without issuing a duplicate `refreshHostFleet`.
+ * Extends `HostListFetchResult` with an internal `adoptedInFleetRevision`
+ * stamped only when main joined a verification-triggered read that its
+ * selection fleet already adopted at that monotonic registry revision, so
+ * `DesktopRunnerHost.fleetHoldsListing` can acknowledge that exact response
+ * without issuing a duplicate `refreshHostFleet` and reject it as soon as a
+ * newer fleet adoption publishes.
  */
 export type DesktopHostListFetchResult =
   | {
       readonly kind: "ok";
       readonly response: HostListResponse;
-      readonly adoptedInFleet?: true;
+      readonly adoptedInFleetRevision?: number;
     }
   | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
   | { readonly kind: "network-error" };
@@ -104,6 +106,7 @@ export type DesktopHostListFetchResult =
 export interface RegisteredHostsPush {
   readonly identityKey: string | null;
   readonly response: HostListResponse;
+  readonly fleetRevision?: number;
 }
 export type {
   ListUserSessionsFetchResult,

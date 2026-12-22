@@ -2019,6 +2019,7 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
     expect(published[0]).toEqual({
       identityKey: "user-a",
       response: { hosts: rows },
+      fleetRevision: 1,
     });
     // The FULL rows, not just ids: every field `buildHostListItem` sets
     // (the status DTO, publicKey, createdAt, ...) must survive intact - this
@@ -2235,6 +2236,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     expect(published[0]).toEqual({
       identityKey: "user-a",
       response: { hosts: pushedRows },
+      fleetRevision: 1,
     });
     expect(
       fleet
@@ -2613,6 +2615,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     expect(published[0]).toEqual({
       identityKey: "user-a",
       response: { hosts: [rowA, rowB, rowC] },
+      fleetRevision: 1,
     });
     expect(
       fleet
@@ -2669,6 +2672,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     expect(control.published[0]).toEqual({
       identityKey: "user-a",
       response: { hosts: [rowA] },
+      fleetRevision: 1,
     });
     control.fleet.dispose();
   });
@@ -2993,7 +2997,7 @@ describe("DesktopHostFleetSource fences a read on its credential", () => {
     await pushing;
 
     expect(published).toEqual([
-      { identityKey: "user-a", response: { hosts: [row] } },
+      { identityKey: "user-a", response: { hosts: [row] }, fleetRevision: 1 },
     ]);
     expect(hostIds(fleet)).toContain("remote-host");
     fleet.dispose();
@@ -4621,7 +4625,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     identity.dispose();
   });
 
-  it("shares the in-flight verification-triggered read with adoptedInFleet=true and returns null once it completes", async () => {
+  it("shares the in-flight verification-triggered read with adoptedInFleetRevision and returns null once it completes", async () => {
     const authSession = new DesktopAuthSession();
     authSession.set(signedInSnapshot("user-a", "token-1"));
     const identity = new DesktopAuthorityIdentitySource(authSession);
@@ -4653,7 +4657,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
         kind: "ok",
         response: { hosts: [remoteHost] },
       },
-      adoptedInFleet: true,
+      adoptedInFleetRevision: 1,
     });
     expect(registry.calls).toHaveLength(1);
     expect(fleet.joinPendingVerificationRead(verifiedSnapshot)).toBeNull();
@@ -4668,7 +4672,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     const identity = new DesktopAuthorityIdentitySource(authSession);
     const host = new FakeHostLifecycle();
     const registry = recordingRegistryFetch();
-    const { fleet, setNow } = buildFleetSourceWithPublisher({
+    const { fleet, published, setNow } = buildFleetSourceWithPublisher({
       identity,
       authSession,
       host,
@@ -4690,6 +4694,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
       response: { hosts: [remoteHost] },
     });
     await adopted;
+    expect(published.at(-1)?.fleetRevision).toBe(1);
 
     setNow(1_100);
     const claimed = fleet.joinPendingVerificationRead(verifiedSnapshot);
@@ -4700,11 +4705,52 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
         kind: "ok",
         response: { hosts: [remoteHost] },
       },
-      adoptedInFleet: true,
+      adoptedInFleetRevision: 1,
     });
     // One-shot: a subsequent call must fetch fresh rows.
     expect(fleet.joinPendingVerificationRead(verifiedSnapshot)).toBeNull();
     expect(registry.calls).toHaveLength(1);
+
+    fleet.dispose();
+    identity.dispose();
+  });
+
+  it("invalidates a completed verification claim and advances fleetRevision when a newer pushed listing is adopted", async () => {
+    const authSession = new DesktopAuthSession();
+    authSession.set(signedInSnapshot("user-a", "token-1"));
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const { fleet, published } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const verifiedSnapshot = authSession.get();
+    if (!verifiedSnapshot.verified) throw new Error("expected verified");
+    await registry.started(0);
+
+    const adopted = nextSnapshotWhere(
+      fleet,
+      (snapshot) => snapshot.registryComplete === true,
+    );
+    registry.calls[0]?.resolve({
+      kind: "ok",
+      response: { hosts: [buildHostListItem("remote-1")] },
+    });
+    await adopted;
+    expect(published.at(-1)?.fleetRevision).toBe(1);
+
+    await fleet.acceptPushedRows({
+      response: { hosts: [buildHostListItem("remote-2")] },
+      readAtMs: 2_000,
+      openedAtGeneration: identity.current().generation,
+    });
+    expect(published.at(-1)?.fleetRevision).toBe(2);
+    expect(fleet.joinPendingVerificationRead(verifiedSnapshot)).toBeNull();
 
     fleet.dispose();
     identity.dispose();

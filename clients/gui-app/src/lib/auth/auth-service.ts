@@ -5877,7 +5877,12 @@ export class AuthService
       "reactive",
     );
     if (result.status === "rotated") {
-      return this.validateRotatedLiveBearer(result.pair, userId, generation);
+      return this.validateRotatedLiveBearer(
+        result.pair,
+        userId,
+        generation,
+        false,
+      );
     }
     // Both terminal shapes report `rejected` to the request layer: the
     // credential cannot authorize this call either way. They differ in what
@@ -5892,56 +5897,75 @@ export class AuthService
     pair: StoredCredentials,
     userId: string,
     generation: number,
+    trackProvisionalRun: boolean,
   ): Promise<ValidationOutcome | null> {
     const postRotateCredentialGeneration = this.getCredentialGeneration();
-    const revalidated = await this.validateToken(pair.token);
-    if (
-      !this.isIdentityCurrent(generation) ||
-      !this.currentBearerIs(pair.token) ||
-      this.getCredentialGeneration() !== postRotateCredentialGeneration
-    ) {
-      return null;
+    const runId = trackProvisionalRun
+      ? (this.provisionalValidationRunId += 1)
+      : null;
+    if (runId !== null) {
+      this.provisionalValidationInFlightRunId = runId;
     }
-    if (this.isInteractiveAttemptInFlight()) {
-      if (revalidated.kind === "rejected") {
-        this.clearProvisionalValidationRetry();
-        this.deferredPostRotateRejection = {
-          token: pair.token,
-          generation,
-          credentialGeneration: postRotateCredentialGeneration,
-        };
-      } else if (this.currentProfile?.displayCachedAvatar === true) {
-        this.deferProvisionalValidation({
+    try {
+      const revalidated = await this.validateToken(pair.token);
+      if (runId !== null && this.provisionalValidationRunId !== runId) {
+        return null;
+      }
+      if (
+        !this.isIdentityCurrent(generation) ||
+        !this.currentBearerIs(pair.token) ||
+        this.getCredentialGeneration() !== postRotateCredentialGeneration
+      ) {
+        return null;
+      }
+      if (this.isInteractiveAttemptInFlight()) {
+        if (revalidated.kind === "rejected") {
+          this.clearProvisionalValidationRetry();
+          this.deferredPostRotateRejection = {
+            token: pair.token,
+            generation,
+            credentialGeneration: postRotateCredentialGeneration,
+          };
+        } else if (this.currentProfile?.displayCachedAvatar === true) {
+          this.deferProvisionalValidation({
+            stored: pair,
+            provisionalUserId: userId,
+            startGeneration: generation,
+            credentialGeneration: postRotateCredentialGeneration,
+          });
+        }
+        return null;
+      }
+      if (
+        revalidated.kind === "valid" ||
+        revalidated.kind === "network-error"
+      ) {
+        this.applyProvisionalPostRotateOutcome(revalidated, {
           stored: pair,
           provisionalUserId: userId,
           startGeneration: generation,
           credentialGeneration: postRotateCredentialGeneration,
         });
+        return revalidated;
       }
-      return null;
+      // The FRESHLY-ROTATED token is itself rejected. Nothing here changed
+      // session state before this fix, so the store stayed `signed-in` on a
+      // bearer authn had just refused: `cloudBearer()` kept handing it out,
+      // attach-grant mints stayed enabled, and the scheduler stayed armed.
+      //
+      // Startup has always handled the same post-rotate verdict correctly (see
+      // `rotateStoredSession`'s tail). This is the live path reaching the same
+      // state and doing nothing about it - the third intake path that failed to
+      // hold the plane, and the reason all of them were enumerated rather than
+      // fixed one at a time.
+      this.setLastError(AUTH_ERROR_SESSION_EXPIRED);
+      this.demoteLiveSessionOnTerminalVerdict(pair.token, "session-rejected");
+      return { kind: "rejected" };
+    } finally {
+      if (runId !== null) {
+        this.finishProvisionalValidationRun(runId);
+      }
     }
-    if (revalidated.kind === "valid" || revalidated.kind === "network-error") {
-      this.applyProvisionalPostRotateOutcome(revalidated, {
-        stored: pair,
-        provisionalUserId: userId,
-        startGeneration: generation,
-        credentialGeneration: postRotateCredentialGeneration,
-      });
-      return revalidated;
-    }
-    // The FRESHLY-ROTATED token is itself rejected. Nothing here changed
-    // session state before this fix, so the store stayed `signed-in` on a
-    // bearer authn had just refused: `cloudBearer()` kept handing it out,
-    // attach-grant mints stayed enabled, and the scheduler stayed armed.
-    //
-    // Startup has always handled the same post-rotate verdict correctly (see
-    // `rotateStoredSession`'s tail). This is the live path reaching the same
-    // state and doing nothing about it - the third intake path that failed to
-    // hold the plane, and the reason all of them were enumerated rather than
-    // fixed one at a time.
-    this.setLastError(AUTH_ERROR_SESSION_EXPIRED);
-    this.demoteLiveSessionOnTerminalVerdict(pair.token, "session-rejected");
-    return { kind: "rejected" };
   }
 
   // Rotate the live credential lease in place onto `bearerToken` - observably
@@ -6002,11 +6026,11 @@ export class AuthService
       this.provisionalStoredCredentials = pair;
       this.clearProvisionalValidationRetry();
       if (validateProvisionalReplacement) {
-        void this.settleProvisionalSession(
+        void this.validateRotatedLiveBearer(
           pair,
           userId,
           generation,
-          false,
+          true,
         ).catch((error: unknown) => {
           appLogger.warn("[auth] provisional post-rotation validation threw", {
             error: describeLogError(error),

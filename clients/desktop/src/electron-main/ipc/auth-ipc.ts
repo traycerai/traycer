@@ -1338,8 +1338,9 @@ export function registerAuthIpc(
               ...joinedOutcome.result.response,
               hosts: admittedHosts,
             },
-            ...(joinedOutcome.adoptedInFleet && allStillAdmitted
-              ? { adoptedInFleet: true as const }
+            ...(joinedOutcome.adoptedInFleetRevision !== null &&
+            allStillAdmitted
+              ? { adoptedInFleetRevision: joinedOutcome.adoptedInFleetRevision }
               : {}),
           };
         }

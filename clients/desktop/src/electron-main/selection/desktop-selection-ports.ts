@@ -206,7 +206,7 @@ export type VerificationFleetReadResult =
   | {
       readonly kind: "result";
       readonly result: HostListFetchResult;
-      readonly adoptedInFleet: boolean;
+      readonly adoptedInFleetRevision: number | null;
     }
   | { readonly kind: "superseded" };
 
@@ -258,6 +258,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   private readonly options: DesktopHostFleetSourceOptions;
   private currentSnapshot: HostFleetSnapshot;
   private revisionCounter = 0;
+  private registryPublishRevision = 0;
   /** The registry rows this port serves, held per scope. */
   private readonly rows: Record<RegistryScope, readonly HostListItem[]> = {
     personal: [],
@@ -515,6 +516,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.options.authSession.get() !== session ||
       this.completeRegistry === null ||
       this.completeRegistry.session !== session ||
+      completed.result.adoptedInFleetRevision === null ||
+      completed.result.adoptedInFleetRevision !==
+        this.registryPublishRevision ||
       this.options.now() - completed.adoptedAtMs >
         VERIFICATION_READ_CLAIM_WINDOW_MS ||
       completed.result.result.kind !== "ok" ||
@@ -554,7 +558,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         if (
           !pending.joined &&
           outcome.kind === "result" &&
-          outcome.adoptedInFleet &&
+          outcome.adoptedInFleetRevision !== null &&
           outcome.result.kind === "ok" &&
           !this.disposed &&
           this.options.authSession.get() === session &&
@@ -581,7 +585,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       pending.settle({
         kind: "result",
         result: { kind: "network-error" },
-        adoptedInFleet: false,
+        adoptedInFleetRevision: null,
       });
     } finally {
       if (this.pendingVerificationRead === pending) {
@@ -840,7 +844,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         verificationSink?.({
           kind: "result",
           result,
-          adoptedInFleet: false,
+          adoptedInFleetRevision: null,
         });
       } else {
         this.reissueIfInitialDiscoveryPending(generation);
@@ -1013,9 +1017,12 @@ export class DesktopHostFleetSource implements HostFleetSource {
             ...(admitted.team ?? this.rows.team),
           ]
         : [...(personal?.hosts ?? []), ...(team?.hosts ?? [])];
+      this.registryPublishRevision += 1;
+      const fleetRevision = this.registryPublishRevision;
       this.options.publishRegistryResponse({
         identityKey: identity.identityKey,
         response: { hosts: publishedHosts },
+        fleetRevision,
       });
       if (!isCurrent()) {
         if (bearer && !isAuthorized())
@@ -1040,6 +1047,11 @@ export class DesktopHostFleetSource implements HostFleetSource {
         heldKeys,
       );
       if (verificationSink !== null && rawResponse !== null) {
+        const adoptedInFleet =
+          authSnapshot !== null &&
+          this.completeRegistry !== null &&
+          this.completeRegistry.session === authSnapshot &&
+          this.registryPublishRevision === fleetRevision;
         verificationSink({
           kind: "result",
           result: {
@@ -1052,10 +1064,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
               ],
             },
           },
-          adoptedInFleet:
-            authSnapshot !== null &&
-            this.completeRegistry !== null &&
-            this.completeRegistry.session === authSnapshot,
+          adoptedInFleetRevision: adoptedInFleet ? fleetRevision : null,
         });
       }
     } finally {
@@ -1310,6 +1319,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       });
       return;
     }
+    this.completedVerificationRead = null;
     // A device push is only a personal-scope observation, even when it is
     // fresh. It cannot combine with an older team answer to prove absence.
     // Only one bearer read adopted for both scopes establishes completeness.

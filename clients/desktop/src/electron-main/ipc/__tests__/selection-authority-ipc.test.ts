@@ -239,13 +239,14 @@ vi.mock("electron", () => ({
 }));
 
 const electronLogWarnMock = vi.hoisted(() => vi.fn());
+const electronLogDebugMock = vi.hoisted(() => vi.fn());
 vi.mock("electron-log", () => ({
   default: {
     transports: { file: { level: "info" }, console: { level: "info" } },
     info: vi.fn(),
     warn: electronLogWarnMock,
     error: vi.fn(),
-    debug: vi.fn(),
+    debug: electronLogDebugMock,
   },
 }));
 
@@ -1555,7 +1556,7 @@ describe("an offline start", () => {
     },
   );
 
-  it("joins the in-flight verification fleet read when listRegisteredHosts arrives right after authSessionSet and marks adoptedInFleet", async () => {
+  it("joins the in-flight verification fleet read when listRegisteredHosts arrives right after authSessionSet and stamps adoptedInFleetRevision", async () => {
     const key = createSigningKey("kid-1", "bearer");
     const keys = recordedKeySource(key.publicJwk);
     keys.answer();
@@ -1567,7 +1568,6 @@ describe("an offline start", () => {
     });
     registry.add("window-a", 101, buildWindow());
     bridge.install();
-    await flushIo();
 
     try {
       await expect(
@@ -1605,7 +1605,7 @@ describe("an offline start", () => {
       await expect(rendererListPromise).resolves.toEqual({
         kind: "ok",
         response: { hosts: [remoteHost] },
-        adoptedInFleet: true,
+        adoptedInFleetRevision: 1,
       });
       // One fetch served both the desktop authority and the renderer invoke.
       expect(fetchRegisteredHostsMock.mock.calls.length).toBe(callsBefore + 1);
@@ -1614,7 +1614,7 @@ describe("an offline start", () => {
     }
   });
 
-  it("claims a just-completed verification fleet read once with adoptedInFleet, then fetches fresh on the next listRegisteredHosts", async () => {
+  it("claims a just-completed verification fleet read once with adoptedInFleetRevision, then fetches fresh on the next listRegisteredHosts", async () => {
     const key = createSigningKey("kid-1", "bearer");
     const keys = recordedKeySource(key.publicJwk);
     keys.answer();
@@ -1626,7 +1626,6 @@ describe("an offline start", () => {
     });
     registry.add("window-a", 101, buildWindow());
     bridge.install();
-    await flushIo();
 
     try {
       await expect(
@@ -1660,7 +1659,7 @@ describe("an offline start", () => {
       ).resolves.toEqual({
         kind: "ok",
         response: { hosts: [firstHost] },
-        adoptedInFleet: true,
+        adoptedInFleetRevision: 1,
       });
       expect(fetchRegisteredHostsMock.mock.calls.length).toBe(callsBefore + 1);
 
@@ -1689,7 +1688,6 @@ describe("an offline start", () => {
     });
     registry.add("window-a", 101, buildWindow());
     bridge.install();
-    await flushIo();
 
     try {
       await expect(
@@ -1738,13 +1736,26 @@ describe("an offline start", () => {
       });
 
       // Stale verification read A resolves last and is dropped.
+      const supersededDropped = Promise.withResolvers<void>();
+      electronLogDebugMock.mockImplementation((message: unknown) => {
+        if (
+          typeof message === "string" &&
+          (message.includes("dropped an older registry read") ||
+            message.includes(
+              "dropped a superseded registry read before publish",
+            ))
+        ) {
+          supersededDropped.resolve();
+        }
+      });
       verificationRead.resolve({
         kind: "ok",
         response: { hosts: [staleHost] },
       });
-      await flushIo();
+      await supersededDropped.promise;
       expect(await listedHostIds(101)).toEqual(["fresh-host"]);
     } finally {
+      electronLogDebugMock.mockReset();
       bridge.dispose();
     }
   });
@@ -1761,7 +1772,6 @@ describe("an offline start", () => {
     });
     registry.add("window-a", 101, buildWindow());
     bridge.install();
-    await flushIo();
 
     try {
       await expect(
@@ -1803,13 +1813,26 @@ describe("an offline start", () => {
         kind: "ok",
         response: { hosts: [] },
       });
+      const supersededDropped = Promise.withResolvers<void>();
+      electronLogDebugMock.mockImplementation((message: unknown) => {
+        if (
+          typeof message === "string" &&
+          (message.includes("dropped an older registry read") ||
+            message.includes(
+              "dropped a superseded registry read before publish",
+            ))
+        ) {
+          supersededDropped.resolve();
+        }
+      });
       preRemovalRead.resolve({
         kind: "ok",
         response: { hosts: [removedHost] },
       });
-      await flushIo();
+      await supersededDropped.promise;
       expect(await listedHostIds(101)).toEqual([]);
     } finally {
+      electronLogDebugMock.mockReset();
       bridge.dispose();
     }
   });

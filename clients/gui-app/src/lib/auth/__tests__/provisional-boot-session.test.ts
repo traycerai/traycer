@@ -7,7 +7,11 @@ import {
 } from "@traycer-clients/shared/auth/auth-validation";
 import { authenticatedUserResponseRecordV100 } from "@traycer/protocol/auth/registry";
 import type { SubscriptionStatus } from "@traycer/protocol/auth";
-import { AuthService, AUTH_ERROR_LAUNCH_FAILED } from "@/lib/auth/auth-service";
+import {
+  AuthService,
+  AUTH_ERROR_LAUNCH_FAILED,
+  AUTH_ERROR_SESSION_EXPIRED,
+} from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 // Mirrors `provisional-session-snapshot.ts`'s module-private key. Not exported
@@ -976,6 +980,97 @@ describe("AuthService provisional boot session", () => {
       });
     });
 
+    it("C13c2: proactive rotation while provisional demotes the live session and keeps local context without a second rotate when validation rejects the replacement", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      const { service, host } = makeService();
+      const nearExpiryPayload = Buffer.from(
+        JSON.stringify({
+          exp: Math.floor(Date.now() / 1_000) + 120,
+          iat: Math.floor(Date.now() / 1_000) - 60,
+        }),
+      ).toString("base64url");
+      const nearExpiryToken = `hdr.${nearExpiryPayload}.sig`;
+      const rotatedPayload = Buffer.from(
+        JSON.stringify({
+          exp: Math.floor(Date.now() / 1_000) + 3_600,
+          iat: Math.floor(Date.now() / 1_000),
+        }),
+      ).toString("base64url");
+      const rotatedToken = `hdr.${rotatedPayload}.sig`;
+
+      await signInStoredCredentials(host, "user-1", nearExpiryToken);
+      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+
+      const validatedBearers: string[] = [];
+      restoreFetch();
+      restoreFetch = installFetch((_input, init) => {
+        const authHeader = init?.headers?.Authorization ?? "";
+        const bearer = authHeader.startsWith("Bearer ")
+          ? authHeader.slice("Bearer ".length)
+          : authHeader;
+        validatedBearers.push(bearer);
+        if (bearer === rotatedToken) {
+          return status(401);
+        }
+        return status(500);
+      });
+
+      let rotateCalls = 0;
+      host.tokenStore.rotate = () => {
+        rotateCalls += 1;
+        return Promise.resolve({
+          outcome: "applied" as const,
+          diskPressure: null,
+          pair: {
+            token: rotatedToken,
+            refreshToken: "rotated-refresh",
+            user: {
+              id: "user-1",
+              email: "user-1@example.com",
+              name: "Test User",
+            },
+            savedAt: "2026-01-01T00:00:00.000Z",
+          },
+          rejection: null,
+        });
+      };
+
+      await service.startWithMainSession(() =>
+        Promise.resolve({
+          status: "unverified",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+          verified: false,
+        }),
+      );
+      const retainedContext = service.getRequestContextProvider().current();
+      expect(retainedContext).not.toBeNull();
+
+      for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+        await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
+
+      // Wake triggers proactive refresh of the near-expiry token; validation of
+      // the rotated replacement returns 401 and must demote in place without
+      // clearing the UI session or rotating the refused replacement again.
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(250);
+
+      expect(rotateCalls).toBe(1);
+      expect(validatedBearers).toContain(rotatedToken);
+      expect(useAuthStore.getState().status).toBe("unverified");
+      expect(service.getLastError()).toBe(AUTH_ERROR_SESSION_EXPIRED);
+      expect(service.getRequestContextProvider().current()).toBe(
+        retainedContext,
+      );
+      expect(retainedContext?.credentials.isReleased).toBe(false);
+      expect(retainedContext?.cloudAuthorized).toBe(false);
+    });
+
     it("C13d: reactive rotation while provisional validates the replacement once and retains the local plane without a second rotate on rejection", async () => {
       vi.useFakeTimers();
       const { service, host } = makeService();
@@ -1521,6 +1616,7 @@ describe("AuthService provisional boot session", () => {
     });
 
     it("C13h: a cleared provisional validation resolving late on the same bearer cannot overwrite a newer revalidateCurrentContext verdict", async () => {
+      vi.useFakeTimers();
       const { service, host } = makeService();
       await signInStoredCredentials(host, "user-1", "persisted-token");
       seedSnapshot(
@@ -1564,7 +1660,7 @@ describe("AuthService provisional boot session", () => {
       staleProvisional.resolve(
         await okWithUserNamed("user-1", "FREE", "Stale Name"),
       );
-      await flush();
+      await vi.advanceTimersByTimeAsync(0);
 
       expect(service.currentSubscriptionStatus()).toBe("PRO");
       expect(useAuthStore.getState().profile?.userName).toBe("Fresh Name");
@@ -1893,6 +1989,7 @@ describe("AuthService provisional boot session", () => {
     });
 
     it("C21b: a rejected verdict that lands after a revocation demoted the same bearer does not sign out or rotate the refused credential", async () => {
+      vi.useFakeTimers();
       const { service, host } = makeService();
       await signInStoredCredentials(host, "user-1", "persisted-token");
       seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
@@ -1920,7 +2017,7 @@ describe("AuthService provisional boot session", () => {
       expect(useAuthStore.getState().status).toBe("unverified");
 
       deferred.resolve(await status(401));
-      await flush();
+      await vi.advanceTimersByTimeAsync(0);
 
       expect(rotateCalls).toBe(0);
       expect(useAuthStore.getState().status).toBe("unverified");
