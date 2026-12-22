@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
@@ -145,6 +145,34 @@ describe("courier detailed view store: the device default", () => {
     expect(result.current).toBe(true);
   });
 
+  it("keeps eye choices across reloads while an unchosen chat follows default changes", async () => {
+    const store = await loadStore();
+    store.setDefaultDetailedView(true);
+    store.setCourierDetailedView("kept-focused", false);
+    let reloaded = await loadStore();
+    const { result } = renderHook(() => ({
+      focused: reloaded.useCourierDetailedView("kept-focused"),
+      defaulted: reloaded.useCourierDetailedView("never-switched"),
+    }));
+
+    expect(result.current).toEqual({ focused: false, defaulted: true });
+    act(() => reloaded.setDefaultDetailedView(false));
+    expect(result.current).toEqual({ focused: false, defaulted: false });
+    act(() => reloaded.setDefaultDetailedView(true));
+    expect(result.current).toEqual({ focused: false, defaulted: true });
+
+    reloaded.setCourierDetailedView("kept-detailed", true);
+    reloaded = await loadStore();
+    const afterReload = renderHook(() => ({
+      focused: reloaded.useCourierDetailedView("kept-focused"),
+      detailed: reloaded.useCourierDetailedView("kept-detailed"),
+    }));
+    expect(afterReload.result.current).toEqual({
+      focused: false,
+      detailed: true,
+    });
+  });
+
   it("loads the older new-bots key as the default before the first render", async () => {
     localStorage.setItem(
       NEW_BOTS_KEY,
@@ -172,7 +200,7 @@ describe("courier detailed view store: the device default", () => {
       NEW_BOTS_KEY,
       JSON.stringify({ state: { detailed: true }, version: 1 }),
     );
-    await act(async () => {
+    act(() => {
       window.dispatchEvent(
         new StorageEvent("storage", {
           key: NEW_BOTS_KEY,
@@ -180,10 +208,10 @@ describe("courier detailed view store: the device default", () => {
           newValue: localStorage.getItem(NEW_BOTS_KEY),
         }),
       );
-      await new Promise((resolve) => setTimeout(resolve, 0));
     });
-
-    expect(result.current).toEqual({ neverSwitched: true, switched: false });
+    await waitFor(() =>
+      expect(result.current).toEqual({ neverSwitched: true, switched: false }),
+    );
   });
 
   it("applies a default in this window when storage refuses the write", async () => {

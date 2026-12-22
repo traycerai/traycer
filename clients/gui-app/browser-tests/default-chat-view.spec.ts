@@ -1,268 +1,176 @@
-import {
-  expect,
-  test,
-  type Browser,
-  type BrowserContext,
-  type Page,
-} from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-interface PaintedFrame {
+const DEFAULT_KEY = "traycer-gui-app:courier-new-bots-view";
+const BOT = `${fixture("courier-old-chat-eye")}?history=new`;
+const THREAD = `${BOT}&thread=1`;
+
+type View = "focused" | "detailed";
+type Chat = "bot" | "thread";
+
+interface OpeningFrame {
   readonly pressed: string | null;
-  readonly focusedMarker: boolean;
-  readonly detailedMarker: boolean;
+  readonly row: boolean;
+  readonly focused: boolean;
+  readonly detailed: boolean;
 }
 
 declare global {
   interface Window {
-    __defaultViewFrames?: PaintedFrame[];
+    __defaultViewFrames?: OpeningFrame[];
   }
 }
 
-/** Record every painted transcript frame from document start. */
-async function recordFrames(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const frames: Array<{
-      readonly pressed: string | null;
-      readonly focusedMarker: boolean;
-      readonly detailedMarker: boolean;
-    }> = [];
-    Reflect.set(window, "__defaultViewFrames", frames);
-    const record = (): void => {
-      const transcript = document.querySelector(
-        '[data-testid="chat-transcript-container"]',
+async function seedDefault(page: Page, view: View): Promise<void> {
+  await page.addInitScript(
+    ({ key, detailed }) => {
+      localStorage.setItem(
+        key,
+        JSON.stringify({ state: { detailed }, version: 1 }),
       );
-      if (transcript !== null) {
-        const box = transcript.getBoundingClientRect();
-        if (box.width > 0 && box.height > 0) {
-          const eye = document.querySelector<HTMLElement>(
-            '[data-testid="courier-detailed-view-toggle"]',
-          );
-          frames.push({
-            pressed: eye?.getAttribute("aria-pressed") ?? null,
-            focusedMarker:
-              transcript.querySelector(
-                '[data-testid="courier-bubble-stamp"]',
-              ) !== null,
-            detailedMarker:
-              transcript.querySelector(
-                '[data-testid="chat-message-timestamp"]',
-              ) !== null,
-          });
+      const frames: OpeningFrame[] = [];
+      Reflect.set(window, "__defaultViewFrames", frames);
+      const painted = (element: Element | null): boolean => {
+        if (element === null) return false;
+        for (
+          let node: Element | null = element;
+          node !== null;
+          node = node.parentElement
+        ) {
+          const style = getComputedStyle(node);
+          const box = node.getBoundingClientRect();
+          if (
+            style.display === "none" ||
+            style.visibility === "hidden" ||
+            Number(style.opacity) === 0
+          )
+            return false;
+          if (
+            style.display !== "contents" &&
+            (box.width <= 0 || box.height <= 0)
+          )
+            return false;
         }
-      }
-      requestAnimationFrame(record);
-    };
-    requestAnimationFrame(record);
-  });
-}
-
-async function openSettings(settings: Page): Promise<void> {
-  await settings.goto(`${fixture("settings-modal-only")}?section=general`, {
-    waitUntil: "commit",
-  });
-  await settings.getByRole("combobox", { name: "Default chat view" }).waitFor();
-}
-
-async function openChat(page: Page, thread: boolean): Promise<void> {
-  await page.goto(
-    `${fixture("courier-old-chat-eye")}?history=new${thread ? "&thread=1" : ""}`,
-    { waitUntil: "commit" },
+        return true;
+      };
+      const sample = (): void => {
+        const eye = document.querySelector(
+          '[data-testid="courier-detailed-view-toggle"]',
+        );
+        const row = document.querySelector(
+          '[data-testid="chat-transcript-container"] p',
+        );
+        frames.push({
+          pressed:
+            eye !== null && painted(eye)
+              ? eye.getAttribute("aria-pressed")
+              : null,
+          row: painted(row),
+          focused: [
+            ...document.querySelectorAll(
+              '[data-testid="courier-bubble-stamp"]',
+            ),
+          ].some(painted),
+          detailed: [
+            ...document.querySelectorAll(
+              '[data-testid="chat-message-timestamp"]',
+            ),
+          ].some(painted),
+        });
+      };
+      const tick = (): void => {
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          sample();
+        });
+        observer.observe(document.documentElement);
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    },
+    { key: DEFAULT_KEY, detailed: view === "detailed" },
   );
-  await page.waitForFunction(() => window.__eyeProbe?.ready === true);
-  await expect(page.getByTestId("chat-tile")).toBeVisible();
 }
 
-async function expectOpeningFrames(
-  page: Page,
-  detailed: boolean,
-): Promise<void> {
-  await page.waitForFunction(() => {
-    const transcript = document.querySelector(
-      '[data-testid="chat-transcript-container"]',
-    );
-    return (
-      transcript !== null &&
-      transcript.querySelector("[data-message-id][data-row-key]") !== null
-    );
-  });
+async function assertOpening(page: Page, view: View): Promise<void> {
+  await expect(
+    page.getByTestId("chat-transcript-container").locator("p").first(),
+  ).toBeVisible();
   await nextFrames(page, 10);
   const frames = await page.evaluate(() => window.__defaultViewFrames ?? []);
-  const expected = detailed ? "true" : "false";
   expect(frames.length).toBeGreaterThan(5);
-  expect(frames[0]?.pressed).toBe(expected);
-  expect(frames.every((frame) => frame.pressed === expected)).toBe(true);
+  const expectDetailed = view === "detailed";
+  const wrongMarker = expectDetailed ? "focused" : "detailed";
+  const rightMarker = expectDetailed ? "detailed" : "focused";
+  expect(frames.some((frame) => frame[wrongMarker])).toBe(false);
+  const paintedFrames = frames.filter(
+    (frame) => frame.row || frame.pressed !== null,
+  );
+  expect(paintedFrames.length).toBeGreaterThan(0);
+  expect(paintedFrames[0]?.pressed).toBe(String(expectDetailed));
   expect(
-    frames.every((frame) =>
-      detailed
-        ? !frame.focusedMarker && frame.detailedMarker
-        : frame.focusedMarker && !frame.detailedMarker,
-    ),
+    paintedFrames.every((frame) => frame.pressed === String(expectDetailed)),
   ).toBe(true);
-  expect(
-    frames
-      .slice(-5)
-      .every((frame) =>
-        detailed ? frame.detailedMarker : frame.focusedMarker,
-      ),
-  ).toBe(true);
+  expect(frames.slice(-5).every((frame) => frame[rightMarker])).toBe(true);
 }
 
-async function chooseDefault(
-  settings: Page,
-  option: "Focused view" | "Detailed view",
-): Promise<void> {
-  const select = settings.getByRole("combobox", { name: "Default chat view" });
-  await select.click();
-  await settings.getByRole("option", { name: option }).click();
-  await expect(select).toContainText(option);
-}
-
-async function createContext(
-  browser: Browser,
-  viewport: { readonly width: number; readonly height: number },
-  isMobile: boolean,
-): Promise<{
-  readonly context: BrowserContext;
-  readonly settings: Page;
-  readonly bot: Page;
-  readonly thread: Page;
-}> {
-  const context = await browser.newContext({
-    viewport,
-    isMobile,
-    hasTouch: isMobile,
-  });
-  const settings = await context.newPage();
-  const bot = await context.newPage();
-  const thread = await context.newPage();
-  await recordFrames(bot);
-  await recordFrames(thread);
-  return { context, settings, bot, thread };
-}
-
-for (const viewport of [
-  { name: "desktop", width: 1280, height: 800, isMobile: false },
-  { name: "phone", width: 390, height: 844, isMobile: true },
-]) {
-  const size = { width: viewport.width, height: viewport.height };
-
-  test.describe(`default chat view on ${viewport.name}`, () => {
-    test.describe.configure({ mode: "serial" });
-    let context: BrowserContext;
-    let settings: Page;
-    let bot: Page;
-    let thread: Page;
-
-    test.beforeAll(async ({ browser }) => {
-      const journey = await createContext(browser, size, viewport.isMobile);
-      context = journey.context;
-      settings = journey.settings;
-      bot = journey.bot;
-      thread = journey.thread;
-    });
-
-    test.afterAll(async () => context.close());
-
-    test("a Settings click opens a fresh bot and thread Detailed", async () => {
-      await openSettings(settings);
-      await chooseDefault(settings, "Detailed view");
-      await Promise.all([openChat(bot, false), openChat(thread, true)]);
-      await Promise.all([
-        expectOpeningFrames(bot, true),
-        expectOpeningFrames(thread, true),
-      ]);
-    });
-
-    test("a later Settings click opens fresh bot and thread Focused", async () => {
-      await chooseDefault(settings, "Focused view");
-      await Promise.all([openChat(bot, false), openChat(thread, true)]);
-      await Promise.all([
-        expectOpeningFrames(bot, false),
-        expectOpeningFrames(thread, false),
-      ]);
-    });
-  });
-
-  test.describe(`hand-switched chat choices on ${viewport.name}`, () => {
-    test.describe.configure({ mode: "serial" });
-    let context: BrowserContext;
-    let settings: Page;
-    let bot: Page;
-    let thread: Page;
-
-    test.beforeAll(async ({ browser }) => {
-      const journey = await createContext(browser, size, viewport.isMobile);
-      context = journey.context;
-      settings = journey.settings;
-      bot = journey.bot;
-      thread = journey.thread;
-    });
-
-    test.afterAll(async () => context.close());
-
-    test("a bot switched to Focused stays Focused under the Detailed default", async () => {
-      await openSettings(settings);
-      await chooseDefault(settings, "Detailed view");
-      await Promise.all([openChat(bot, false), openChat(thread, true)]);
-      const botEye = bot.getByTestId("courier-detailed-view-toggle");
-      await expect(botEye).toHaveAttribute("aria-pressed", "true");
-      await expect(
-        thread.getByTestId("courier-detailed-view-toggle"),
-      ).toHaveAttribute("aria-pressed", "true");
-      await botEye.click();
-      await expect(botEye).toHaveAttribute("aria-pressed", "false");
-    });
-
-    test("the Focused choice survives reload while the thread follows the default live", async () => {
-      await bot.reload({ waitUntil: "commit" });
-      await bot.waitForFunction(() => window.__eyeProbe?.ready === true);
-      const botEye = bot.getByTestId("courier-detailed-view-toggle");
-      const threadEye = thread.getByTestId("courier-detailed-view-toggle");
-      await expect(botEye).toHaveAttribute("aria-pressed", "false");
-      await expect(threadEye).toHaveAttribute("aria-pressed", "true");
-      await chooseDefault(settings, "Focused view");
-      await expect(threadEye).toHaveAttribute("aria-pressed", "false");
-      await chooseDefault(settings, "Detailed view");
-      await expect(threadEye).toHaveAttribute("aria-pressed", "true");
-      await expect(botEye).toHaveAttribute("aria-pressed", "false");
-    });
-  });
-
-  test.describe(`Focused default with a hand-switched Detailed bot on ${viewport.name}`, () => {
-    test.describe.configure({ mode: "serial" });
-    let context: BrowserContext;
-    let settings: Page;
-    let bot: Page;
-
-    test.beforeAll(async ({ browser }) => {
-      context = await browser.newContext({
-        viewport: size,
-        isMobile: viewport.isMobile,
-        hasTouch: viewport.isMobile,
+for (const chat of ["bot", "thread"] as const satisfies readonly Chat[]) {
+  for (const view of [
+    "focused",
+    "detailed",
+  ] as const satisfies readonly View[]) {
+    test(`${chat} opens ${view} with no wrong painted frame on desktop`, async ({
+      page,
+    }) => {
+      await seedDefault(page, view);
+      await page.goto(chat === "thread" ? THREAD : BOT, {
+        waitUntil: "commit",
       });
-      settings = await context.newPage();
-      bot = await context.newPage();
+      await expect(page.getByTestId("chat-tile")).toBeVisible();
+      await assertOpening(page, view);
     });
-
-    test.afterAll(async () => context.close());
-
-    test("switching the bot to Detailed overrides the Focused default", async () => {
-      await openSettings(settings);
-      await chooseDefault(settings, "Focused view");
-      await openChat(bot, false);
-      const eye = bot.getByTestId("courier-detailed-view-toggle");
-      await expect(eye).toHaveAttribute("aria-pressed", "false");
-      await eye.click();
-      await expect(eye).toHaveAttribute("aria-pressed", "true");
-    });
-
-    test("the hand-switched Detailed choice survives reload under Focused default", async () => {
-      await bot.reload({ waitUntil: "commit" });
-      await bot.waitForFunction(() => window.__eyeProbe?.ready === true);
-      await expect(
-        bot.getByTestId("courier-detailed-view-toggle"),
-      ).toHaveAttribute("aria-pressed", "true");
-    });
-  });
+  }
 }
+
+test.describe("phone opening frames", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  for (const chat of ["bot", "thread"] as const satisfies readonly Chat[]) {
+    for (const view of [
+      "focused",
+      "detailed",
+    ] as const satisfies readonly View[]) {
+      test(`${chat} opens ${view} with no wrong painted frame on phone`, async ({
+        page,
+      }) => {
+        await seedDefault(page, view);
+        await page.goto(chat === "thread" ? THREAD : BOT, {
+          waitUntil: "commit",
+        });
+        await expect(page.getByTestId("chat-tile")).toBeVisible();
+        await assertOpening(page, view);
+      });
+    }
+  }
+});
+
+test("the General settings control changes an open bot between views", async ({
+  page,
+}) => {
+  await seedDefault(page, "focused");
+  await page.goto(`${BOT}&settings=1`, { waitUntil: "commit" });
+  const select = page.getByRole("combobox", { name: "Default chat view" });
+  await expect(select).toBeVisible();
+  const eye = page.getByTestId("courier-detailed-view-toggle");
+  await expect(eye).toHaveAttribute("aria-pressed", "false");
+  await select.click();
+  await page.getByRole("option", { name: "Detailed view" }).click();
+  await expect(eye).toHaveAttribute("aria-pressed", "true");
+  await select.click();
+  await page.getByRole("option", { name: "Focused view" }).click();
+  await expect(eye).toHaveAttribute("aria-pressed", "false");
+});

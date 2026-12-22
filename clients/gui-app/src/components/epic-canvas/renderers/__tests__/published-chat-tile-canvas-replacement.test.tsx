@@ -24,7 +24,7 @@ import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
-installPublishedChatTileHooks();
+installPublishedChatTileHooks(undefined);
 
 describe("TabGroupView with the live and published chat renderers", () => {
   const canvas = mountPublishedChatCanvas();

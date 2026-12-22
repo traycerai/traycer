@@ -1,7 +1,16 @@
-import { act, cleanup, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   OpeningBotContext,
+  PublishedCloudChatHistoryContext,
+  type PublishedCloudChatHistoryInfo,
   useResolvedChatHistoryFact,
 } from "@/components/courier/chat-history-fact";
 import {
@@ -32,6 +41,8 @@ import {
   setCourierDetailedView,
   setDefaultDetailedView,
   useCourierDetailedView,
+  useCourierViewChoice,
+  useDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import {
   noteNewTaskBot,
@@ -108,13 +119,15 @@ function viewOf(
   handleHostIds.set(handle, HOST);
   const { container } = render(
     <EpicSessionContext value={handle}>
-      {part === "probe" ? (
-        <Probe chatId={chatId} />
-      ) : (
-        <CourierViewEyeScope chatId={chatId} loaded hasMessages>
-          <CourierFloatingEye hidden={false} dock={null} />
-        </CourierViewEyeScope>
-      )}
+      <PublishedCloudChatHistoryContext value={null}>
+        {part === "probe" ? (
+          <Probe chatId={chatId} />
+        ) : (
+          <CourierViewEyeScope chatId={chatId} loaded hasMessages>
+            <CourierFloatingEye hidden={false} dock={null} />
+          </CourierViewEyeScope>
+        )}
+      </PublishedCloudChatHistoryContext>
     </EpicSessionContext>,
   );
   return part === "probe"
@@ -122,6 +135,26 @@ function viewOf(
     : (container
         .querySelector('[data-testid="courier-detailed-view-toggle"]')
         ?.getAttribute("aria-label") ?? null);
+}
+
+function renderEyeFor(
+  chatId: string,
+  chats: ReadonlyArray<ChatProjection>,
+  cloud: PublishedCloudChatHistoryInfo,
+) {
+  warmEpic(EPIC_ID, chats);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  handleHostIds.set(handle, HOST);
+  return render(
+    <EpicSessionContext value={handle}>
+      <PublishedCloudChatHistoryContext value={cloud}>
+        <CourierViewEyeScope chatId={chatId} loaded hasMessages={false}>
+          <CourierFloatingEye hidden={false} dock={null} />
+        </CourierViewEyeScope>
+      </PublishedCloudChatHistoryContext>
+    </EpicSessionContext>,
+  );
 }
 
 function chat(id: string, overrides: Partial<ChatProjection>): ChatProjection {
@@ -647,6 +680,94 @@ describe("the view a chat of the open task opens in", () => {
       });
     });
     expect(container.textContent).toBe("courier|detailed|full");
+  });
+
+  it("a published thread summary uses its own view without changing the default", async () => {
+    const id = "published-thread-summary";
+    setDefaultDetailedView(true);
+    const { container } = renderEyeFor(id, [], {
+      chatId: id,
+      chatKind: "thread",
+      threadOf: "published-parent",
+      oldHistory: NEW_HISTORY,
+    });
+    const eye = container.querySelector<HTMLElement>(
+      '[data-testid="courier-detailed-view-toggle"]',
+    );
+    expect(eye?.getAttribute("aria-pressed")).toBe("true");
+
+    if (eye === null) throw new Error("Expected the thread eye");
+    const choice = renderHook(() => useCourierViewChoice(id));
+    fireEvent.click(eye);
+
+    await waitFor(() => expect(choice.result.current).toBe("conversation"));
+    expect(renderHook(() => useDefaultDetailedView()).result.current).toBe(
+      true,
+    );
+  });
+
+  it("local thread and agent rows override a published bot summary", async () => {
+    const parent = chat("local-summary-parent", {
+      chatKind: "bot",
+      oldHistory: NEW_HISTORY,
+    });
+    const thread = chat("local-summary-thread", {
+      chatKind: "thread",
+      parentId: parent.id,
+      threadOf: parent.id,
+      oldHistory: NEW_HISTORY,
+    });
+    const agent = chat("local-summary-agent", {
+      chatKind: "agent",
+      oldHistory: NEW_HISTORY,
+    });
+    setDefaultDetailedView(true);
+    warmEpic(EPIC_ID, [parent, thread, agent]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    handleHostIds.set(handle, HOST);
+    const { container } = render(
+      <EpicSessionContext value={handle}>
+        <PublishedCloudChatHistoryContext
+          value={{
+            chatId: thread.id,
+            chatKind: "bot",
+            oldHistory: NEW_HISTORY,
+          }}
+        >
+          <CourierViewEyeScope chatId={thread.id} loaded hasMessages={false}>
+            <CourierFloatingEye hidden={false} dock={null} />
+          </CourierViewEyeScope>
+        </PublishedCloudChatHistoryContext>
+        <PublishedCloudChatHistoryContext
+          value={{
+            chatId: agent.id,
+            chatKind: "bot",
+            oldHistory: NEW_HISTORY,
+          }}
+        >
+          <CourierViewEyeScope chatId={agent.id} loaded hasMessages={false}>
+            <CourierFloatingEye hidden={false} dock={null} />
+          </CourierViewEyeScope>
+        </PublishedCloudChatHistoryContext>
+      </EpicSessionContext>,
+    );
+    const eye = container.querySelector<HTMLElement>(
+      '[data-testid="courier-detailed-view-toggle"]',
+    );
+    expect(
+      container.querySelectorAll(
+        '[data-testid="courier-detailed-view-toggle"]',
+      ),
+    ).toHaveLength(1);
+    if (eye === null) throw new Error("Expected the local thread eye");
+    const choice = renderHook(() => useCourierViewChoice(thread.id));
+    fireEvent.click(eye);
+
+    await waitFor(() => expect(choice.result.current).toBe("conversation"));
+    expect(renderHook(() => useDefaultDetailedView()).result.current).toBe(
+      true,
+    );
   });
 });
 

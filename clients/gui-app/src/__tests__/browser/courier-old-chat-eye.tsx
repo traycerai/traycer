@@ -143,6 +143,8 @@ const FIND = PARAMS.get("find") === "1";
 const LONG = PARAMS.get("long") === "1";
 /** `?subagent=1`: includes a subagent card that can be opened as a chat. */
 const SUBAGENT = PARAMS.get("subagent") === "1";
+/** `?settings=1`: mount the real General settings panel beside the chat. */
+const SETTINGS = PARAMS.get("settings") === "1";
 const SUBAGENT_BLOCK_ID = "subagent-block-1";
 const TILE_INSTANCE_ID = "inst-old-chat-eye";
 
@@ -783,6 +785,23 @@ const router = createRouter({
   history: createMemoryHistory({ initialEntries: ["/"] }),
 });
 createRoot(container).render(<RouterProvider router={router} />);
+
+if (SETTINGS) {
+  const settingsRoot = document.createElement("aside");
+  settingsRoot.dataset.testid = "fixture-settings-panel";
+  settingsRoot.style.cssText =
+    "position:fixed;inset:0 auto 0 0;width:420px;overflow:auto;background:white;z-index:1000";
+  document.body.append(settingsRoot);
+  void import("@/components/settings/panels/general-settings-panel").then(
+    ({ GeneralSettingsPanel }) => {
+      createRoot(settingsRoot).render(
+        <QueryClientProvider client={queryClient}>
+          <GeneralSettingsPanel />
+        </QueryClientProvider>,
+      );
+    },
+  );
+}
 
 window.__eyeProbe = {
   ready: true,

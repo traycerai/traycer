@@ -13,7 +13,7 @@ import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
 import { effectiveChatAccessVerdict } from "@/stores/chats/chat-session-store";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 
-installPublishedChatTileHooks();
+installPublishedChatTileHooks(undefined);
 
 describe("PublishedChatTile T5 inapplicable access verdict", () => {
   const canvas = mountPublishedChatCanvas();
