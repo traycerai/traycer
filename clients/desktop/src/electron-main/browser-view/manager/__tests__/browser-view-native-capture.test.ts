@@ -822,6 +822,13 @@ describe("DesktopVideoHelperHost", () => {
   class FakeHelperDebugger implements DesktopVideoHelperDebugger {
     attached = false;
     nextEvaluateResult: unknown = {};
+    /** The page restriction's answer: whether no capture call is left. */
+    restrictionResult: unknown = { result: { value: true } };
+    readonly commands: Array<{
+      readonly method: string;
+      readonly params: Record<string, unknown>;
+    }> = [];
+    private restriction: unknown = null;
     private readonly messageListeners: Array<
       (event: unknown, method: string, params: unknown) => void
     > = [];
@@ -845,10 +852,19 @@ describe("DesktopVideoHelperHost", () => {
     }
 
     sendCommand(
-      _method: string,
-      _commandParams: Record<string, unknown>,
+      method: string,
+      commandParams: Record<string, unknown>,
     ): Promise<unknown> {
-      return Promise.resolve(this.nextEvaluateResult);
+      this.commands.push({ method, params: commandParams });
+      if (method === "Page.addScriptToEvaluateOnNewDocument") {
+        this.restriction = commandParams["source"];
+      }
+      return Promise.resolve(
+        method === "Runtime.evaluate" &&
+          commandParams["expression"] === this.restriction
+          ? this.restrictionResult
+          : this.nextEvaluateResult,
+      );
     }
 
     on(
@@ -892,6 +908,13 @@ describe("DesktopVideoHelperHost", () => {
       (event: ElectronEvent, details: RenderProcessGoneDetails) => void
     > = [];
 
+    private readonly frameCreatedListeners: Array<
+      (
+        event: ElectronEvent,
+        details: { readonly frame: { readonly parent: unknown } | null },
+      ) => void
+    > = [];
+
     isDestroyed(): boolean {
       return this.destroyed;
     }
@@ -920,12 +943,30 @@ describe("DesktopVideoHelperHost", () => {
       ) => void,
     ): void;
     on(
-      event: "will-navigate" | "render-process-gone",
+      event: "frame-created",
+      listener: (
+        event: ElectronEvent,
+        details: { readonly frame: { readonly parent: unknown } | null },
+      ) => void,
+    ): void;
+    on(
+      event: "will-navigate" | "render-process-gone" | "frame-created",
       listener:
         | ((event: { preventDefault(): void }, url: string) => void)
-        | ((event: ElectronEvent, details: RenderProcessGoneDetails) => void),
+        | ((event: ElectronEvent, details: RenderProcessGoneDetails) => void)
+        | ((
+            event: ElectronEvent,
+            details: { readonly frame: { readonly parent: unknown } | null },
+          ) => void),
     ): void {
-      if (event === "will-navigate") {
+      if (event === "frame-created") {
+        this.frameCreatedListeners.push(
+          listener as (
+            event: ElectronEvent,
+            details: { readonly frame: { readonly parent: unknown } | null },
+          ) => void,
+        );
+      } else if (event === "will-navigate") {
         this.willNavigateListeners.push(
           listener as (event: { preventDefault(): void }, url: string) => void,
         );
@@ -949,7 +990,18 @@ describe("DesktopVideoHelperHost", () => {
       }
     }
 
+    emitFrameCreated(frame: { readonly parent: unknown } | null): void {
+      const fakeEvent: ElectronEvent = {
+        preventDefault: () => undefined,
+        defaultPrevented: false,
+      };
+      for (const listener of [...this.frameCreatedListeners]) {
+        listener(fakeEvent, { frame });
+      }
+    }
+
     removeAllListeners(): void {
+      this.frameCreatedListeners.length = 0;
       this.willNavigateListeners.length = 0;
       this.renderGoneListeners.length = 0;
     }
@@ -1257,11 +1309,13 @@ describe("DesktopVideoHelperHost", () => {
   async function openedHelper(helperUrl: string): Promise<{
     readonly host: DesktopVideoHelperHost;
     readonly permissions: DesktopVideoHelperPermissions;
+    readonly close: () => void;
   }> {
     const h = createVideoHelperHarness();
+    const owner = Symbol("owner-origin");
     await h.host.openHelper({
       helperId: "vh-origin",
-      owner: Symbol("owner-origin"),
+      owner,
       entry: createNativeCaptureEntry(new FakeWebContents()),
       url: helperUrl,
       callbacks: h.callbacks,
@@ -1269,7 +1323,11 @@ describe("DesktopVideoHelperHost", () => {
     const target = h.createdPartitions.get("video-helper-slot-0")
       ?.configuredTargets[0];
     if (target === undefined) throw new Error("expected a configured target");
-    return { host: h.host, permissions: target.permissions };
+    return {
+      host: h.host,
+      permissions: target.permissions,
+      close: () => h.host.closeForOwner("vh-origin", owner),
+    };
   }
 
   it("grants permissions to the helper's own origin only, in the form Electron reports it", async () => {
@@ -1291,7 +1349,7 @@ describe("DesktopVideoHelperHost", () => {
         url,
         [
           permissions.allowsCheck("media", url),
-          permissions.allowsRequest("display-capture", url, ["video"]),
+          permissions.allowsRequest("display-capture", url, ["video"], true),
         ],
       ]),
     );
@@ -1316,15 +1374,24 @@ describe("DesktopVideoHelperHost", () => {
     // A `media` request is what `getUserMedia` makes for camera and microphone.
     expect(
       names.filter((name) =>
-        permissions.allowsRequest(name, helperUrl, ["video"]),
+        permissions.allowsRequest(name, helperUrl, ["video"], true),
       ),
     ).toEqual(["display-capture"]);
     // A capture that asks for audio would hand the page the system sound.
     expect(
       [["video"], ["audio", "video"], ["audio"]].map((mediaTypes) =>
-        permissions.allowsRequest("display-capture", helperUrl, mediaTypes),
+        permissions.allowsRequest(
+          "display-capture",
+          helperUrl,
+          mediaTypes,
+          true,
+        ),
       ),
     ).toEqual([true, false, false]);
+    // A frame inside the page is not the page.
+    expect(
+      permissions.allowsRequest("display-capture", helperUrl, ["video"], false),
+    ).toBe(false);
     // A `media` check opens no device.
     expect(
       names.filter((name) =>
@@ -1333,6 +1400,128 @@ describe("DesktopVideoHelperHost", () => {
     ).toEqual(["media"]);
     host.dispose();
   });
+
+  it("refuses the tab capture once the helper is closed", async () => {
+    const helperUrl = "http://127.0.0.1:5123/session/browser-helper";
+    const { host, permissions, close } = await openedHelper(helperUrl);
+    const request = (): boolean =>
+      permissions.allowsRequest("display-capture", helperUrl, ["video"], true);
+    expect(request()).toBe(true);
+
+    close();
+
+    expect(request()).toBe(false);
+    host.dispose();
+  });
+
+  it.each([
+    { created: "a child frame", frame: { parent: {} } },
+    { created: "a frame it cannot name", frame: null },
+  ])("closes the helper whose page creates $created", async ({ frame }) => {
+    const h = createVideoHelperHarness();
+    await h.host.openHelper({
+      helperId: "vh-frame",
+      owner: Symbol("owner-frame"),
+      entry: createNativeCaptureEntry(new FakeWebContents()),
+      url: "http://127.0.0.1:7777/browser-helper",
+      callbacks: h.callbacks,
+    });
+    const view = h.createdViews[0];
+    if (view === undefined) throw new Error("expected helper view");
+
+    view.webContents.emitFrameCreated(frame);
+
+    expect(h.closedNotifications).toEqual([
+      { helperId: "vh-frame", reason: "helper-frame-created" },
+    ]);
+    expect(view.webContents.closed).toBe(true);
+    expect(h.heldDraws[0]?.releaseCount).toBe(1);
+    expect(h.host.hasHelperWindow()).toBe(false);
+    h.host.dispose();
+  });
+
+  it("keeps the helper when its own main frame is reported", async () => {
+    const h = createVideoHelperHarness();
+    await h.host.openHelper({
+      helperId: "vh-main-frame",
+      owner: Symbol("owner-main-frame"),
+      entry: createNativeCaptureEntry(new FakeWebContents()),
+      url: "http://127.0.0.1:7777/browser-helper",
+      callbacks: h.callbacks,
+    });
+    const view = h.createdViews[0];
+    if (view === undefined) throw new Error("expected helper view");
+
+    view.webContents.emitFrameCreated({ parent: null });
+
+    expect(h.closedNotifications).toEqual([]);
+    expect(view.webContents.closed).toBe(false);
+    expect(h.heldDraws[0]?.releaseCount).toBe(0);
+    expect(h.host.hasHelperWindow()).toBe(true);
+    h.host.dispose();
+  });
+
+  it("takes every getUserMedia form from the helper page before its open settles", async () => {
+    const h = createVideoHelperHarness();
+    await h.host.openHelper({
+      helperId: "vh-restrict",
+      owner: Symbol("owner-restrict"),
+      entry: createNativeCaptureEntry(new FakeWebContents()),
+      url: "http://127.0.0.1:7777/browser-helper",
+      callbacks: h.callbacks,
+    });
+    const inspector = h.createdViews[0]?.webContents.debugger;
+    if (inspector === undefined) throw new Error("expected helper view");
+
+    const source = inspector.commands[0]?.params["source"];
+    expect(inspector.commands).toEqual([
+      {
+        method: "Page.addScriptToEvaluateOnNewDocument",
+        params: { source, runImmediately: true },
+      },
+      {
+        method: "Runtime.evaluate",
+        params: { expression: source, returnByValue: true },
+      },
+    ]);
+    expect(source).toContain('"getUserMedia"');
+    expect(source).toContain('"webkitGetUserMedia"');
+    expect(source).toContain('"mozGetUserMedia"');
+    h.host.dispose();
+  });
+
+  it.each([
+    { answer: "a capture call left", result: { result: { value: false } } },
+    { answer: "no result", result: {} },
+  ])(
+    "closes a helper whose page answers the restriction with $answer",
+    async ({ result }) => {
+      const h = createVideoHelperHarness();
+      const open = {
+        helperId: "vh-unrestricted",
+        owner: Symbol("owner-unrestricted"),
+        entry: createNativeCaptureEntry(new FakeWebContents()),
+        url: "http://127.0.0.1:7777/browser-helper",
+        callbacks: h.callbacks,
+      };
+      const view = new FakeHelperView();
+      view.webContents.debugger.restrictionResult = result;
+      h.setNextView(view);
+
+      await expect(h.host.openHelper(open)).rejects.toThrow(
+        "Video helper page could not be restricted.",
+      );
+
+      expect(view.webContents.closed).toBe(true);
+      expect(h.heldDraws[0]?.releaseCount).toBe(1);
+      await h.host.openHelper({ ...open, helperId: "vh-next" });
+      expect(h.viewCreationPartitions).toEqual([
+        "video-helper-slot-0",
+        "video-helper-slot-0",
+      ]);
+      h.host.dispose();
+    },
+  );
 
   it("rejects non-loopback or non-/browser-helper URLs before holding draw or creating a window", async () => {
     const h = createVideoHelperHarness();

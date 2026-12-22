@@ -27,6 +27,35 @@ const APP_CPU_SHORT_SYSTEM_RATIO = 0.6;
 const STATIC_REPAINT_FOLLOWUP_DELAYS_MS = [30, 100, 220, 400] as const;
 /** Keep change-driven mainFrame capture ahead of the helper 20s idle stall probe (10s = 0.1 fps). */
 const IDLE_KEEPALIVE_TICKS = 5;
+/**
+ * Takes `getUserMedia` away from the helper page, in every form: Electron
+ * answers its older screen capture form with the whole screen, under the same
+ * permission as the capture of the tab. The page captures with
+ * `getDisplayMedia` only. Evaluates to whether none is left.
+ */
+const REMOVE_SCREEN_CAPTURE_CALL = `(() => {
+  const owners = [
+    [globalThis.MediaDevices ? MediaDevices.prototype : null, "getUserMedia"],
+    [Navigator.prototype, "getUserMedia"],
+    [Navigator.prototype, "webkitGetUserMedia"],
+    [Navigator.prototype, "mozGetUserMedia"],
+  ];
+  for (const [owner, key] of owners) {
+    if (owner === null) continue;
+    try {
+      Object.defineProperty(owner, key, {
+        value: undefined,
+        writable: false,
+        configurable: false,
+      });
+    } catch {}
+  }
+  return (
+    navigator.mediaDevices?.getUserMedia === undefined &&
+    navigator.getUserMedia === undefined &&
+    navigator.webkitGetUserMedia === undefined
+  );
+})()`;
 
 export interface DesktopVideoHelperDebugger {
   attach(protocolVersion: string): void;
@@ -57,6 +86,13 @@ export interface DesktopVideoHelperWebContents {
   on(
     event: "render-process-gone",
     listener: (event: ElectronEvent, details: RenderProcessGoneDetails) => void,
+  ): void;
+  on(
+    event: "frame-created",
+    listener: (
+      event: ElectronEvent,
+      details: { readonly frame: { readonly parent: unknown } | null },
+    ) => void,
   ): void;
   removeAllListeners(): void;
 }
@@ -89,13 +125,14 @@ export interface DesktopVideoHelperPermissions {
   allowsCheck(permission: string, requestingOrigin: string): boolean;
   /**
    * A request is what opens a device or a capture. Only a capture of video
-   * is granted: the page runs code the host sends, and it must never reach
-   * this computer's camera, microphone or system sound.
+   * from the page itself is granted: the page runs code the host sends, and
+   * it must never reach this computer's camera, microphone or system sound.
    */
   allowsRequest(
     permission: string,
     requestingUrl: string,
     mediaTypes: readonly string[],
+    isMainFrame: boolean,
   ): boolean;
 }
 
@@ -229,6 +266,7 @@ function createDefaultRuntime(): DesktopVideoHelperRuntime {
                   permission,
                   details.requestingUrl ?? "",
                   "mediaTypes" in details ? (details.mediaTypes ?? []) : [],
+                  details.isMainFrame,
                 ),
               );
             },
@@ -243,9 +281,15 @@ function createDefaultRuntime(): DesktopVideoHelperRuntime {
           });
         },
         clearHandlers: () => {
-          part.setDisplayMediaRequestHandler(null);
-          part.setPermissionCheckHandler(null);
-          part.setPermissionRequestHandler(null);
+          // Refusing, not unset: with no handler Electron grants, and a page
+          // that is closing can still ask.
+          part.setDisplayMediaRequestHandler((_request, callback) => {
+            callback({});
+          });
+          part.setPermissionCheckHandler(() => false);
+          part.setPermissionRequestHandler((_wc, _permission, callback) => {
+            callback(false);
+          });
           void part.clearStorageData().catch(() => undefined);
         },
       };
@@ -473,7 +517,9 @@ export class DesktopVideoHelperHost {
       const permissions: DesktopVideoHelperPermissions = {
         allowsCheck: (permission, requestingOrigin) =>
           permission === "media" && isHelperUrl(requestingOrigin),
-        allowsRequest: (permission, requestingUrl, mediaTypes) =>
+        allowsRequest: (permission, requestingUrl, mediaTypes, isMainFrame) =>
+          !record.closed &&
+          isMainFrame &&
           permission === "display-capture" &&
           !mediaTypes.includes("audio") &&
           isHelperUrl(requestingUrl),
@@ -487,6 +533,15 @@ export class DesktopVideoHelperHost {
       view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       view.webContents.on("will-navigate", (event, targetUrl) => {
         if (targetUrl !== input.url) event.preventDefault();
+      });
+      // The page creates no frame of its own. One made by code sent to it
+      // would hold an untouched copy of the screen capture call, so the
+      // helper ends with the first; Electron reports a frame before any
+      // request made through it.
+      view.webContents.on("frame-created", (_event, details) => {
+        if (details.frame === null || details.frame.parent !== null) {
+          this.closeHelper(input.helperId, "helper-frame-created");
+        }
       });
       view.webContents.on("render-process-gone", (_event, details) => {
         this.closeHelper(
@@ -526,6 +581,30 @@ export class DesktopVideoHelperHost {
       view.webContents.debugger.on("detach", (_event, reason) => {
         this.closeHelper(input.helperId, `debugger-detached:${reason}`);
       });
+
+      // Sent before the open settles, so they run ahead of anything the host
+      // sends: on this document, and on any the page is reloaded into.
+      const restricted = await Promise.all([
+        view.webContents.debugger.sendCommand(
+          "Page.addScriptToEvaluateOnNewDocument",
+          { source: REMOVE_SCREEN_CAPTURE_CALL, runImmediately: true },
+        ),
+        view.webContents.debugger.sendCommand("Runtime.evaluate", {
+          expression: REMOVE_SCREEN_CAPTURE_CALL,
+          returnByValue: true,
+        }),
+      ]);
+      if (record.closed || view.webContents.isDestroyed()) {
+        throw new Error("Video helper closed while loading.");
+      }
+      const removed = restricted[1];
+      if (
+        !isRecord(removed) ||
+        !isRecord(removed["result"]) ||
+        removed["result"]["value"] !== true
+      ) {
+        throw new Error("Video helper page could not be restricted.");
+      }
     } catch (error) {
       // A later open of the same id closed this helper and holds the id now.
       if (this.helpers.get(input.helperId) === record) {
