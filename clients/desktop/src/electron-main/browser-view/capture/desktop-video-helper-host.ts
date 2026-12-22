@@ -486,7 +486,10 @@ export class DesktopVideoHelperHost {
         this.closeHelper(input.helperId, `debugger-detached:${reason}`);
       });
     } catch (error) {
-      this.closeHelper(input.helperId, null);
+      // A later open of the same id closed this helper and holds the id now.
+      if (this.helpers.get(input.helperId) === record) {
+        this.closeHelper(input.helperId, null);
+      }
       throw error;
     }
   }
