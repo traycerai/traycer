@@ -1219,6 +1219,35 @@ describe("QuitInterceptBridge", () => {
       expect(fake.setUnsyncedEditsSnapshot.mock.calls[2][0]).toEqual([
         expect.objectContaining({ epicId: "eA", unsyncable: true }),
       ]);
+
+      // A second task becoming newly dirty/unsyncable while eA is already
+      // unsyncable also pushes immediately so main learns about it at once.
+      const handleB = buildHandle("eB", "Beta");
+      registry.acquireMounted("eB", () => handleB);
+      act(() => {
+        handleB.setDirty(true, 1);
+      });
+      expect(fake.setUnsyncedEditsSnapshot).toHaveBeenCalledTimes(4);
+      expect(fake.setUnsyncedEditsSnapshot.mock.calls[3][0]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ epicId: "eA", unsyncable: true }),
+          expect.objectContaining({ epicId: "eB", isDirty: true }),
+        ]),
+      );
+      act(() => {
+        const cleanB = buildHandle("eB", "Beta");
+        registry.replaceMounted("eB", handleB, cleanB, {
+          hostStamp: "host-b",
+          ownerIdentityKey: "key-b",
+        });
+      });
+      expect(fake.setUnsyncedEditsSnapshot).toHaveBeenCalledTimes(5);
+      expect(fake.setUnsyncedEditsSnapshot.mock.calls[4][0]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ epicId: "eA", unsyncable: true }),
+          expect.objectContaining({ epicId: "eB", unsyncable: true }),
+        ]),
+      );
     });
 
     it("aggregated: true blocks local auto-proceed when local edits clear, while snapshot: [] still proceeds and sign-out still cancels", () => {
@@ -1314,6 +1343,66 @@ describe("QuitInterceptBridge", () => {
       );
       expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
       expect(screen.queryByText("Stale Account")).toBeNull();
+
+      // Same-ID refresh arriving in the same act BEFORE React commits a
+      // sign-out must preserve the original disposal generation so sign-out
+      // still cancels and never leaves stale titles open.
+      act(() => {
+        fake.emitQuitRequest({
+          requestId: "agg-signout-race",
+          kind: "quit",
+          aggregated: true,
+          snapshot: [{ epicId: "eOld", title: "Old Account", queueSize: 1 }],
+        });
+        registry.disposeAll();
+        fake.emitQuitRequest({
+          requestId: "agg-signout-race",
+          kind: "quit",
+          aggregated: true,
+          refresh: true,
+          snapshotRevision: 1,
+          snapshot: [{ epicId: "eOld", title: "Old Account", queueSize: 1 }],
+        });
+      });
+      expect(fake.respondToQuitRequest).toHaveBeenLastCalledWith({
+        requestId: "agg-signout-race",
+        decision: "userCancelled",
+        snapshotRevision: 1,
+      });
+      expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+      expect(screen.queryByText("Old Account")).toBeNull();
+
+      // Clicking Discard on the already-rendered X-only button in the same act
+      // as an incoming X+Y refresh (before React commits the updated list) must
+      // report the RENDERED revision (0, omitted) rather than the uncommitted
+      // ref revision (1) so main cancels instead of discarding unseen Y.
+      act(() => {
+        fake.emitQuitRequest({
+          requestId: "agg-commit-race",
+          kind: "quit",
+          aggregated: true,
+          snapshot: [{ epicId: "eX", title: "Task X", queueSize: 1 }],
+        });
+      });
+      const discardButton = screen.getByTestId("quit-intercept-discard");
+      act(() => {
+        fake.emitQuitRequest({
+          requestId: "agg-commit-race",
+          kind: "quit",
+          aggregated: true,
+          refresh: true,
+          snapshotRevision: 1,
+          snapshot: [
+            { epicId: "eX", title: "Task X", queueSize: 1 },
+            { epicId: "eY", title: "Task Y", queueSize: 1 },
+          ],
+        });
+        fireEvent.click(discardButton);
+      });
+      expect(fake.respondToQuitRequest).toHaveBeenLastCalledWith({
+        requestId: "agg-commit-race",
+        decision: "userConfirmedDiscard",
+      });
     });
   });
 

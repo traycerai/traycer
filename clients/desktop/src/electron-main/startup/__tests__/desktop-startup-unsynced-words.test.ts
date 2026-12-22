@@ -905,6 +905,32 @@ describe("quit with several windows", () => {
     expect(shell.dialogCalls).toEqual([]);
   });
 
+  it("cancels Quit when task Y drains, refreshes A to [X], then Y re-dirties while the final refresh is dropped", async () => {
+    const { a, b } = await bootTwoWindows([WORDS], [OTHER_WORDS]);
+    b.answer = "hold";
+
+    shell.quit();
+    await vi.waitFor(() => {
+      expect(b.heldCount).toBe(1);
+    }, UNTIL_SETTLED);
+    expect(b.quitEpicIds).toEqual([[WORDS.epicId, OTHER_WORDS.epicId]]);
+
+    // Task Y (OTHER_WORDS) drains -> refresh revision 1 delivers [WORDS] to B.
+    await b.push([]);
+    expect(b.quitEpicIds).toEqual([[WORDS.epicId]]);
+
+    // Now drop the final refresh while Y acquires fresh unsaved work (revision 2).
+    b.dropRefreshes = true;
+    await b.push([OTHER_WORDS]);
+    expect(b.quitEpicIds).toEqual([[WORDS.epicId]]);
+
+    // Clicking Discard on the revision-1 [WORDS]-only prompt must NOT discard Y.
+    await b.answerHeld("userConfirmedDiscard");
+    expect(await quitOutcome()).toBe("app stayed open");
+    expect(shell.quitCompleted).toBe(0);
+    expect(shell.dialogCalls).toEqual([]);
+  });
+
   it("falls back to ambient snapshots on timeout with zero 'could not check' boxes", async () => {
     const { a, b } = await bootTwoWindows([WORDS], []);
     a.suppressFreshReply = true;

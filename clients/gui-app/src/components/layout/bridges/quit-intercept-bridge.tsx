@@ -305,7 +305,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
   }, [appLifecycle, clearRequest, registry]);
 
   const respond = useCallback(
-    (decision: QuitDecision) => {
+    (decision: QuitDecision, snapshotRevision: number) => {
       const request = currentRequest.current;
       if (appLifecycle === null || request === null) return;
       clearRequest();
@@ -321,11 +321,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
         }
       }
       void appLifecycle.respondToQuitRequest(
-        buildQuitDecisionPayload(
-          request.requestId,
-          decision,
-          request.snapshotRevision,
-        ),
+        buildQuitDecisionPayload(request.requestId, decision, snapshotRevision),
       );
     },
     [appLifecycle, clearRequest, registry],
@@ -343,11 +339,11 @@ export function QuitInterceptBridge(): null | React.ReactElement {
         quitRequest.kind === "quit" &&
         registry.getDisposalGeneration() !== quitRequest.generation
       ) {
-        respond("userCancelled");
+        respond("userCancelled", quitRequest.snapshotRevision);
         return;
       }
       if (!quitRequest.aggregated && registry.getUnsyncedEdits().length === 0) {
-        respond("proceed");
+        respond("proceed", quitRequest.snapshotRevision);
       }
     };
     const unsubscribe = registry.subscribe(check);
@@ -355,8 +351,24 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     return unsubscribe;
   }, [quitRequest, registry, respond]);
 
-  const handleDiscard = (): void => respond("userConfirmedDiscard");
-  const handleCancel = (): void => respond("userCancelled");
+  const handleDiscard = (): void => {
+    if (
+      quitRequest === null ||
+      currentRequest.current?.requestId !== quitRequest.requestId
+    ) {
+      return;
+    }
+    respond("userConfirmedDiscard", quitRequest.snapshotRevision);
+  };
+  const handleCancel = (): void => {
+    if (
+      quitRequest === null ||
+      currentRequest.current?.requestId !== quitRequest.requestId
+    ) {
+      return;
+    }
+    respond("userCancelled", quitRequest.snapshotRevision);
+  };
 
   if (appLifecycle === null || quitRequest === null) return null;
   if (quitRequest.kind === "close-window") {
@@ -646,13 +658,15 @@ function useDebouncedPushSnapshot(
   }>,
 ): void {
   const hasMountedRef = useRef(false);
-  const lastSentHasDirtyRef = useRef(false);
-  const lastSentHasUnsyncableRef = useRef(false);
+  const lastSentDirtyIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const lastSentUnsyncableIdsRef = useRef<ReadonlySet<string>>(new Set());
 
   useEffect(() => {
     const noteSent = (sent: ReadonlyArray<UnsyncedEditsEntry>): void => {
-      lastSentHasDirtyRef.current = sent.length > 0;
-      lastSentHasUnsyncableRef.current = sent.some((entry) => entry.unsyncable);
+      lastSentDirtyIdsRef.current = new Set(sent.map((entry) => entry.epicId));
+      lastSentUnsyncableIdsRef.current = new Set(
+        sent.filter((entry) => entry.unsyncable).map((entry) => entry.epicId),
+      );
     };
     if (appLifecycle === null) {
       controlRef.current = { cancel: () => undefined, noteSent };
@@ -660,11 +674,16 @@ function useDebouncedPushSnapshot(
     }
     const mounted = hasMountedRef.current;
     hasMountedRef.current = true;
-    const hasDirty = snapshot.length > 0;
-    const hasUnsyncable = snapshot.some((entry) => entry.unsyncable);
-    const risingDirty = mounted && !lastSentHasDirtyRef.current && hasDirty;
+    const risingDirty =
+      mounted &&
+      snapshot.some((entry) => !lastSentDirtyIdsRef.current.has(entry.epicId));
     const risingUnsyncable =
-      mounted && !lastSentHasUnsyncableRef.current && hasUnsyncable;
+      mounted &&
+      snapshot.some(
+        (entry) =>
+          entry.unsyncable &&
+          !lastSentUnsyncableIdsRef.current.has(entry.epicId),
+      );
     if (risingDirty || risingUnsyncable) {
       noteSent(snapshot);
       void appLifecycle.setUnsyncedEditsSnapshot(snapshot);

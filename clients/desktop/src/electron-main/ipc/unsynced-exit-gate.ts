@@ -141,7 +141,7 @@ export class UnsyncedExitGate {
             const aggregatedRows = aggregateUnsyncedSnapshots(
               dirtyWindows.map(({ rows }) => rows),
             );
-            const shownEpicIds = new Set(
+            let previousDirtyEpicIds = new Set(
               aggregatedRows.map((row) => row.epicId),
             );
             let snapshotRevision = 0;
@@ -165,14 +165,13 @@ export class UnsyncedExitGate {
               );
               if (requestId !== null) {
                 snapshotRevision += 1;
-                let addedNewEpic = false;
-                for (const row of currentDirty) {
-                  if (!shownEpicIds.has(row.epicId)) {
-                    shownEpicIds.add(row.epicId);
-                    addedNewEpic = true;
-                  }
-                }
-                if (addedNewEpic) {
+                const addedEpic = currentDirty.some(
+                  (row) => !previousDirtyEpicIds.has(row.epicId),
+                );
+                previousDirtyEpicIds = new Set(
+                  currentDirty.map((row) => row.epicId),
+                );
+                if (addedEpic) {
                   this.bridge.quitDecisions.setRequiredSnapshotRevision(
                     target.record.windowId,
                     requestId,
