@@ -266,7 +266,7 @@ export interface EpicReplicaRuntime {
   markChatRecordListAuthoritative(): void;
   /** Withdraw the record list's authority for a new viewer. */
   markChatRecordListNotAuthoritative(): void;
-  applyChatRecordDelta(delta: ChatRecordDelta): void;
+  applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
   republishRecordsForCurrentUser(): void;
   /**
@@ -2035,8 +2035,8 @@ export function createEpicReplicaRuntime(
     applyConfirmedChatMutation: (mutation) => {
       records.applyConfirmedChatMutation(mutation);
     },
-    applyChatRecordDelta: (delta) => {
-      records.applyChatRecordDelta(delta);
+    applyChatRecordDeltas: (deltas) => {
+      records.applyChatRecordDeltas(deltas);
     },
     reprojectForViewerChange: () => {
       records.project();

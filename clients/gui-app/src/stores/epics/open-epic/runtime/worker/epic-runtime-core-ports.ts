@@ -202,7 +202,7 @@ export interface EpicRuntimeCorePortSource {
     issuedAtSeq: number | null,
   ): void;
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
-  applyChatRecordDelta(delta: ChatRecordDelta): void;
+  applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
   markChatRecordListAuthoritative(): void;
   markChatRecordListNotAuthoritative(): void;
@@ -1055,7 +1055,7 @@ type RecordPlaneCommand = Extract<
     kind:
       | "apply-chat-records"
       | "apply-chat-record-touches"
-      | "apply-chat-record-delta"
+      | "apply-chat-record-deltas"
       | "apply-confirmed-chat-mutation"
       | "mark-chat-records-authoritative"
       | "mark-chat-records-not-authoritative";
@@ -1097,7 +1097,7 @@ function isRecordPlaneCommand(
     case "apply-chat-records":
     case "apply-chat-record-touches":
     case "apply-confirmed-chat-mutation":
-    case "apply-chat-record-delta":
+    case "apply-chat-record-deltas":
     case "mark-chat-records-authoritative":
     case "mark-chat-records-not-authoritative":
       return true;
@@ -1136,8 +1136,8 @@ function applyRecordPlaneCommand(
     case "apply-confirmed-chat-mutation":
       source.applyConfirmedChatMutation(command.payload.mutation);
       return;
-    case "apply-chat-record-delta":
-      source.applyChatRecordDelta(command.payload.delta);
+    case "apply-chat-record-deltas":
+      source.applyChatRecordDeltas(command.payload.deltas);
       return;
     case "mark-chat-records-authoritative":
       source.markChatRecordListAuthoritative();

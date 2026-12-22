@@ -218,7 +218,7 @@ describe("chats.byId projects the host's listed records", () => {
   });
 
   it("rejects a STALE poll answer for a row a later poll already advanced past", () => {
-    // The same `revision <= held.revision` guard `applyChatRecordDelta`
+    // The same `revision <= held.revision` guard `applyChatRecordDeltas`
     // applies to a push, now on the poll's OWN merge path: a delayed
     // `epic.listChatRecords` answer serving an OLDER revision of a row must
     // not regress it, or a healthy pending rename's overlay chain would read
@@ -263,22 +263,24 @@ describe("chats.byId projects the host's listed records", () => {
   });
 });
 
-describe("applyChatRecordDelta pushes into the same table the poll fills", () => {
+describe("applyChatRecordDeltas pushes into the same table the poll fills", () => {
   it("lands a brand-new chat, tree row included, with no poll in between", () => {
     const session = newLaneSession();
     const store = session.handle.store;
     store.getState().applyChatRecords([record({ chatId: "existing" })], null);
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({
-        chatId: "pushed",
-        title: "Pushed chat",
-        parentChatId: "existing",
-        revision: 1,
-      }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({
+          chatId: "pushed",
+          title: "Pushed chat",
+          parentChatId: "existing",
+          revision: 1,
+        }),
+      },
+    ]);
 
     const state = store.getState();
     expect(state.chats.allIds.slice().sort()).toEqual(["existing", "pushed"]);
@@ -304,29 +306,33 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
     signedInAs("user-a");
     const session = newLaneSession();
     const store = session.handle.store;
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({
-        chatId: "c",
-        title: "Mine",
-        ownerUserId: "user-a",
-        revision: 2,
-      }),
-    });
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({
-        chatId: "c",
-        title: "Theirs",
-        ownerUserId: "user-b",
-        originHostId: "host-2",
-        origin: "foreign",
-        visibility: "task",
-        revision: 99,
-      }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({
+          chatId: "c",
+          title: "Mine",
+          ownerUserId: "user-a",
+          revision: 2,
+        }),
+      },
+    ]);
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({
+          chatId: "c",
+          title: "Theirs",
+          ownerUserId: "user-b",
+          originHostId: "host-2",
+          origin: "foreign",
+          visibility: "task",
+          revision: 99,
+        }),
+      },
+    ]);
 
     expect(store.getState().chats.allIds).toEqual(["c"]);
     expect(store.getState().chats.byId.c.title).toBe("Mine");
@@ -396,18 +402,20 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
   it("takes a FOREIGN row - another host's replica - into chats.byId", () => {
     const session = newLaneSession();
     const store = session.handle.store;
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({
-        chatId: "elsewhere",
-        title: "On my other machine",
-        originHostId: "host-2",
-        origin: "foreign",
-        visibility: "task",
-        revision: 4,
-      }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({
+          chatId: "elsewhere",
+          title: "On my other machine",
+          originHostId: "host-2",
+          origin: "foreign",
+          visibility: "task",
+          revision: 4,
+        }),
+      },
+    ]);
 
     const state = store.getState();
     expect(state.chats.allIds).toEqual(["elsewhere"]);
@@ -426,18 +434,20 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
     // a boolean. Ablation: copy `archivedAt` straight through in
     // `chatProjectionFromRecord` and this row renders as an ACTIVE chat.
     const session = newLaneSession();
-    session.handle.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({
-        chatId: "foreign-archived",
-        origin: "foreign",
-        archived: true,
-        archivedAt: null,
-        updatedAt: 900,
-        revision: 2,
-      }),
-    });
+    session.handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({
+          chatId: "foreign-archived",
+          origin: "foreign",
+          archived: true,
+          archivedAt: null,
+          updatedAt: 900,
+          revision: 2,
+        }),
+      },
+    ]);
 
     const projection =
       session.handle.store.getState().chats.byId["foreign-archived"];
@@ -446,16 +456,18 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
     expect(projection.archivedAt).toBe(900);
     // An own row still reports its real timestamp - the derivation adds a
     // floor, it does not overwrite what the registry knows.
-    session.handle.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({
-        chatId: "own-archived",
-        archived: true,
-        archivedAt: 5_000,
-        revision: 2,
-      }),
-    });
+    session.handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({
+          chatId: "own-archived",
+          archived: true,
+          archivedAt: 5_000,
+          revision: 2,
+        }),
+      },
+    ]);
     expect(
       session.handle.store.getState().chats.byId["own-archived"].archivedAt,
     ).toBe(5_000);
@@ -475,27 +487,33 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
         null,
       );
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({ chatId: "c", title: "Old title", revision: 4 }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({ chatId: "c", title: "Old title", revision: 4 }),
+      },
+    ]);
     expect(store.getState().chats.byId.c.title).toBe("Current");
 
     // Equal is stale too: revisions are per-chat monotonic, so "not newer" is
     // the test, not "older".
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({ chatId: "c", title: "Same revision", revision: 5 }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({ chatId: "c", title: "Same revision", revision: 5 }),
+      },
+    ]);
     expect(store.getState().chats.byId.c.title).toBe("Current");
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({ chatId: "c", title: "Newer", revision: 6 }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({ chatId: "c", title: "Newer", revision: 6 }),
+      },
+    ]);
     expect(store.getState().chats.byId.c.title).toBe("Newer");
     session.handle.dispose();
   });
@@ -511,15 +529,17 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
       );
     expect(store.getState().tree.rootIds.slice().sort()).toEqual(["a", "gone"]);
 
-    store.getState().applyChatRecordDelta({
-      kind: "remove",
-      epicId: "epic-test",
-      chatId: "gone",
-      ownerUserId: "user-a",
-      originHostId: "host-1",
-      ownerEpoch: 0,
-      reason: "revoked",
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
+        chatId: "gone",
+        ownerUserId: "user-a",
+        originHostId: "host-1",
+        ownerEpoch: 0,
+        reason: "revoked",
+      },
+    ]);
 
     const state = store.getState();
     expect(state.chats.allIds).toEqual(["a"]);
@@ -539,15 +559,17 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
     // Ablation: gate `publishChatRecords` on `chatSlicesEq` alone and the open
     // tab is never told - it keeps rendering a transcript it may no longer read.
     const session = newLaneSession();
-    session.handle.store.getState().applyChatRecordDelta({
-      kind: "remove",
-      epicId: "epic-test",
-      chatId: "never-held",
-      ownerUserId: "user-a",
-      originHostId: "host-1",
-      ownerEpoch: 0,
-      reason: "deleted",
-    });
+    session.handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
+        chatId: "never-held",
+        ownerUserId: "user-a",
+        originHostId: "host-1",
+        ownerEpoch: 0,
+        reason: "deleted",
+      },
+    ]);
     expect(session.handle.store.getState().chatRetractions).toEqual({
       "never-held": { "host-1": { "user-a": "deleted" } },
     });
@@ -563,21 +585,25 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
     store
       .getState()
       .applyChatRecords([record({ chatId: "gone", revision: 1 })], null);
-    store.getState().applyChatRecordDelta({
-      kind: "remove",
-      epicId: "epic-test",
-      chatId: "gone",
-      ownerUserId: "user-a",
-      originHostId: "host-1",
-      ownerEpoch: 0,
-      reason: "deleted",
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
+        chatId: "gone",
+        ownerUserId: "user-a",
+        originHostId: "host-1",
+        ownerEpoch: 0,
+        reason: "deleted",
+      },
+    ]);
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({ chatId: "gone", revision: 99 }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({ chatId: "gone", revision: 99 }),
+      },
+    ]);
     expect(store.getState().chats.allIds).toEqual([]);
 
     // An `epic.listChatRecords` answer issued BEFORE the removal, landing after.
@@ -599,15 +625,17 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
       .applyChatRecords([record({ chatId: "a", revision: 2 })], null);
     const before = store.getState().chats;
 
-    store.getState().applyChatRecordDelta({
-      kind: "remove",
-      epicId: "epic-test",
-      chatId: "b",
-      ownerUserId: "user-a",
-      originHostId: "host-1",
-      ownerEpoch: 0,
-      reason: "deleted",
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
+        chatId: "b",
+        ownerUserId: "user-a",
+        originHostId: "host-1",
+        ownerEpoch: 0,
+        reason: "deleted",
+      },
+    ]);
     // The FIRST removal re-projects even though it changed no row - that is the
     // deliberate gate bypass that lets a cross-host tab hear about its own
     // retraction. Same content, new identity.
@@ -615,15 +643,17 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
     expect(afterFirstRemove).toEqual(before);
 
     // The redelivered one is a no-op end to end: same reason, row already gone.
-    store.getState().applyChatRecordDelta({
-      kind: "remove",
-      epicId: "epic-test",
-      chatId: "b",
-      ownerUserId: "user-a",
-      originHostId: "host-1",
-      ownerEpoch: 0,
-      reason: "deleted",
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
+        chatId: "b",
+        ownerUserId: "user-a",
+        originHostId: "host-1",
+        ownerEpoch: 0,
+        reason: "deleted",
+      },
+    ]);
     expect(store.getState().chats).toBe(afterFirstRemove);
 
     // And an unchanged poll answer still writes nothing, as it always has.
@@ -774,16 +804,18 @@ describe("pending chat creations", () => {
       ownerUserId: "user-a",
     });
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({
-        chatId: "just-created",
-        title: "Pushed title",
-        originHostId: "served-host",
-        revision: 1,
-      }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({
+          chatId: "just-created",
+          title: "Pushed title",
+          originHostId: "served-host",
+          revision: 1,
+        }),
+      },
+    ]);
 
     const state = store.getState();
     expect(
@@ -811,27 +843,33 @@ describe("pending chat creations", () => {
       ownerUserId: "user-a",
     });
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: streamRecord({ chatId: "c", title: "First", revision: 0 }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: streamRecord({ chatId: "c", title: "First", revision: 0 }),
+      },
+    ]);
     expect(store.getState().chats.byId.c.title).toBe("First");
 
     // A re-delivery of that same first revision is still stale and dropped.
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: streamRecord({ chatId: "c", title: "Replayed", revision: 0 }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: streamRecord({ chatId: "c", title: "Replayed", revision: 0 }),
+      },
+    ]);
     expect(store.getState().chats.byId.c.title).toBe("First");
 
     // A genuinely newer revision still applies normally.
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: streamRecord({ chatId: "c", title: "Second", revision: 1 }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: streamRecord({ chatId: "c", title: "Second", revision: 1 }),
+      },
+    ]);
     expect(store.getState().chats.byId.c.title).toBe("Second");
     session.handle.dispose();
   });
@@ -875,15 +913,17 @@ describe("pending chat creations", () => {
     });
     expect(store.getState().chats.allIds).toEqual(["doomed"]);
 
-    store.getState().applyChatRecordDelta({
-      kind: "remove",
-      epicId: "epic-test",
-      chatId: "doomed",
-      ownerUserId: "user-a",
-      originHostId: "host-1",
-      ownerEpoch: 0,
-      reason: "deleted",
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
+        chatId: "doomed",
+        ownerUserId: "user-a",
+        originHostId: "host-1",
+        ownerEpoch: 0,
+        reason: "deleted",
+      },
+    ]);
     expect(store.getState().chats.allIds).toEqual([]);
     expect(store.getState().chatRetractions).toEqual({
       doomed: { "host-1": { "user-a": "deleted" } },
@@ -956,11 +996,13 @@ describe("pending chat creations", () => {
     });
 
     // Push path.
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: theirs,
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: theirs,
+      },
+    ]);
     expect(store.getState().chats.allIds).toEqual(["c"]);
     expect(store.getState().chats.byId.c.userId).toBe("user-a");
     expect(store.getState().chats.byId.c.hostId).toBe("host-1");
@@ -999,11 +1041,13 @@ describe("pending chat creations", () => {
     const store = session.handle.store;
     const served = record({ chatId: "c", title: "Served", revision: 4 });
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: served,
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: served,
+      },
+    ]);
     store.getState().beginPendingChatCreation({
       chatId: "c",
       hostId: "host-1",
@@ -1154,16 +1198,18 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
     const titleBefore = store.getState().chats.byId["c"].title;
 
     const next: ChatRecordHeadStamp = { ...HEAD, publishedAt: 2_000 };
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: published({
-        chatId: "c",
-        revision: 4,
-        title: "ignored",
-        head: next,
-      }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: published({
+          chatId: "c",
+          revision: 4,
+          title: "ignored",
+          head: next,
+        }),
+      },
+    ]);
 
     expect(
       store.getState().chatRecordHeads[keyOf("user-a", "host-1", "c")],
@@ -1208,15 +1254,17 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
       .applyChatRecords([published({ chatId: "c", head: HEAD })], null);
     const held = store.getState().chatRecordHeads;
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: published({
-        chatId: "c",
-        revision: 9,
-        head: { ...HEAD, headSha256: "b".repeat(64), publishedAt: 500 },
-      }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: published({
+          chatId: "c",
+          revision: 9,
+          head: { ...HEAD, headSha256: "b".repeat(64), publishedAt: 500 },
+        }),
+      },
+    ]);
 
     // Same TABLE object, so nothing keyed on a stamp re-renders - which is
     // what makes the 20s poll free while an epic is quiet.
@@ -1231,15 +1279,17 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
       .getState()
       .applyChatRecords([published({ chatId: "c", head: HEAD })], null);
 
-    store.getState().applyChatRecordDelta({
-      kind: "remove",
-      epicId: "epic-test",
-      chatId: "c",
-      ownerUserId: "user-a",
-      originHostId: "host-1",
-      ownerEpoch: 0,
-      reason: "deleted",
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
+        chatId: "c",
+        ownerUserId: "user-a",
+        originHostId: "host-1",
+        ownerEpoch: 0,
+        reason: "deleted",
+      },
+    ]);
 
     expect(store.getState().chatRecordHeads).toEqual({});
     session.handle.dispose();
@@ -1311,16 +1361,18 @@ describe("chatRecordStarters follows the served chat rows", () => {
       null,
     );
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: starterStreamRecord({
-        chatId: "streamed",
-        ownerUserId: "owner-stream",
-        revision: 1,
-        starterUserId: "u-kai",
-      }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: starterStreamRecord({
+          chatId: "streamed",
+          ownerUserId: "owner-stream",
+          revision: 1,
+          starterUserId: "u-kai",
+        }),
+      },
+    ]);
 
     expect(store.getState().chatRecordStarters).toEqual({
       [keyOf("owner-list", "host-1", "listed")]: "u-priya",
@@ -1420,15 +1472,17 @@ describe("chatRecordStarters follows the served chat rows", () => {
       null,
     );
 
-    store.getState().applyChatRecordDelta({
-      kind: "remove",
-      epicId: "epic-test",
-      chatId: "shared-chat-id",
-      ownerUserId: "owner-a",
-      originHostId: "host-1",
-      ownerEpoch: 0,
-      reason: "deleted",
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
+        chatId: "shared-chat-id",
+        ownerUserId: "owner-a",
+        originHostId: "host-1",
+        ownerEpoch: 0,
+        reason: "deleted",
+      },
+    ]);
 
     const keyB1 = keyOf("owner-b", "host-1", "shared-chat-id");
     const keyA2 = keyOf("owner-a", "host-2", "shared-chat-id");
@@ -1478,45 +1532,49 @@ describe("chatRecordInitialPermissionModes follows the served chat rows", () => 
       );
     expect(store.getState().chatRecordInitialPermissionModes).toEqual({});
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: {
-        chatId,
-        ownerUserId,
-        originHostId: "host-1",
-        title: "A chat",
-        isTitleEditedByUser: false,
-        parentChatId: null,
-        createdAt: 1,
-        updatedAt: 2,
-        archived: false,
-        archivedAt: null,
-        runSettingsSummary: null,
-        revision: 2,
-        visibility: "private",
-        origin: "own",
-        head: null,
-        starterUserId: ownerUserId,
-        pendingMove: false,
-        initialPermissionMode: "full_access",
-        publicId: null,
-        ownerEpoch: 0,
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: {
+          chatId,
+          ownerUserId,
+          originHostId: "host-1",
+          title: "A chat",
+          isTitleEditedByUser: false,
+          parentChatId: null,
+          createdAt: 1,
+          updatedAt: 2,
+          archived: false,
+          archivedAt: null,
+          runSettingsSummary: null,
+          revision: 2,
+          visibility: "private",
+          origin: "own",
+          head: null,
+          starterUserId: ownerUserId,
+          pendingMove: false,
+          initialPermissionMode: "full_access",
+          publicId: null,
+          ownerEpoch: 0,
+        },
       },
-    });
+    ]);
     expect(store.getState().chatRecordInitialPermissionModes).toEqual({
       [key]: "full_access",
     });
 
-    store.getState().applyChatRecordDelta({
-      kind: "remove",
-      epicId: "epic-test",
-      chatId,
-      ownerUserId,
-      originHostId: "host-1",
-      ownerEpoch: 0,
-      reason: "deleted",
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
+        chatId,
+        ownerUserId,
+        originHostId: "host-1",
+        ownerEpoch: 0,
+        reason: "deleted",
+      },
+    ]);
     expect(store.getState().chatRecordInitialPermissionModes).toEqual({});
     session.handle.dispose();
   });
@@ -1530,81 +1588,95 @@ describe("chatRecordInitialPermissionModes follows the served chat rows", () => 
       publishedAt: 4_000,
     };
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: streamRecord({
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: streamRecord({
+          chatId: "chat-1",
+          ownerUserId: "owner-a",
+          originHostId: "host-1",
+          ownerEpoch: 0,
+          revision: 1,
+          starterUserId: "u-old",
+          initialPermissionMode: "auto",
+        }),
+      },
+    ]);
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: streamRecord({
+          chatId: "chat-1",
+          ownerUserId: "owner-a",
+          originHostId: "host-2",
+          ownerEpoch: 1,
+          revision: 2,
+        }),
+      },
+    ]);
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
+        chatId: "chat-1",
+        ownerUserId: "owner-a",
+        originHostId: "host-1",
+        ownerEpoch: 1,
+        reason: "moved",
+      },
+    ]);
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: streamRecord({
+          chatId: "chat-1",
+          ownerUserId: "owner-a",
+          originHostId: "host-1",
+          ownerEpoch: 2,
+          revision: 3,
+          head: headEpoch2,
+          starterUserId: "u-priya",
+          initialPermissionMode: "full_access",
+        }),
+      },
+    ]);
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
+        chatId: "chat-1",
+        ownerUserId: "owner-a",
+        originHostId: "host-2",
+        ownerEpoch: 2,
+        reason: "moved",
+      },
+    ]);
+
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
         chatId: "chat-1",
         ownerUserId: "owner-a",
         originHostId: "host-1",
         ownerEpoch: 0,
-        revision: 1,
-        starterUserId: "u-old",
-        initialPermissionMode: "auto",
-      }),
-    });
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: streamRecord({
-        chatId: "chat-1",
-        ownerUserId: "owner-a",
-        originHostId: "host-2",
-        ownerEpoch: 1,
-        revision: 2,
-      }),
-    });
-    store.getState().applyChatRecordDelta({
-      kind: "remove",
-      epicId: "epic-test",
-      chatId: "chat-1",
-      ownerUserId: "owner-a",
-      originHostId: "host-1",
-      ownerEpoch: 1,
-      reason: "moved",
-    });
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: streamRecord({
+        reason: "moved",
+      },
+    ]);
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
         chatId: "chat-1",
         ownerUserId: "owner-a",
         originHostId: "host-1",
-        ownerEpoch: 2,
-        revision: 3,
-        head: headEpoch2,
-        starterUserId: "u-priya",
-        initialPermissionMode: "full_access",
-      }),
-    });
-    store.getState().applyChatRecordDelta({
-      kind: "remove",
-      epicId: "epic-test",
-      chatId: "chat-1",
-      ownerUserId: "owner-a",
-      originHostId: "host-2",
-      ownerEpoch: 2,
-      reason: "moved",
-    });
-
-    store.getState().applyChatRecordDelta({
-      kind: "remove",
-      epicId: "epic-test",
-      chatId: "chat-1",
-      ownerUserId: "owner-a",
-      originHostId: "host-1",
-      ownerEpoch: 0,
-      reason: "moved",
-    });
-    store.getState().applyChatRecordDelta({
-      kind: "remove",
-      epicId: "epic-test",
-      chatId: "chat-1",
-      ownerUserId: "owner-a",
-      originHostId: "host-1",
-      ownerEpoch: 0,
-      reason: "deleted",
-    });
+        ownerEpoch: 0,
+        reason: "deleted",
+      },
+    ]);
 
     const key = chatRecordKey("owner-a", "host-1", "chat-1");
     expect(store.getState().chatRecordHeads).toEqual({ [key]: headEpoch2 });
@@ -1808,11 +1880,13 @@ describe("a chat's first message follows its record", () => {
       );
     expect(store.getState().chats.byId["chat-1"].firstMessageAt).toBeNull();
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: recordWith({ revision: 2, firstMessageAt: 77 }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: recordWith({ revision: 2, firstMessageAt: 77 }),
+      },
+    ]);
 
     expect(store.getState().chats.byId["chat-1"].firstMessageAt).toBe(77);
     session.handle.dispose();
@@ -1836,16 +1910,18 @@ describe("applyChatRecordEvictions watermark fencing", () => {
     const { store } = session.handle;
 
     // Chat moves to host-2 at ownerEpoch 1 (not evicted).
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({
-        chatId: "chat-1",
-        ownerUserId: "user-a",
-        originHostId: "host-2",
-        ownerEpoch: 1,
-      }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({
+          chatId: "chat-1",
+          ownerUserId: "user-a",
+          originHostId: "host-2",
+          ownerEpoch: 1,
+        }),
+      },
+    ]);
 
     // A delayed snapshot still lists host-1's old ownerEpoch 0 copy with evicted: true.
     const staleRow = record({
@@ -1912,11 +1988,13 @@ describe("same-copy first-message-without-time evidence", () => {
     store: LaneSession["handle"]["store"],
     record: ChatRecordSummaryStreamV114,
   ): void {
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record,
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record,
+      },
+    ]);
   }
 
   function emptyThreadStream() {

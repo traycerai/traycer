@@ -5127,15 +5127,17 @@ describe("<ChatTile />", () => {
     expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
 
     act(() => {
-      epicSession.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: EPIC_ID,
-        record: {
-          ...chatStarterRecord(null),
-          revision: 2,
-          pendingMove: false,
+      epicSession.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: EPIC_ID,
+          record: {
+            ...chatStarterRecord(null),
+            revision: 2,
+            pendingMove: false,
+          },
         },
-      });
+      ]);
     });
     await advanceLegendListTime(0);
     await waitForChatTileLoaded();

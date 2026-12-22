@@ -162,7 +162,7 @@ export interface EpicRecordsReplica {
    * rows are still current and only their recency moved.
    */
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
-  applyChatRecordDelta(delta: ChatRecordDelta): void;
+  applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
   peekChatIngestSeq(): number;
   markChatRecordListAuthoritative(): void;
@@ -1163,11 +1163,14 @@ export function createEpicRecordsReplica(
       );
     },
 
-    applyChatRecordDelta(delta): void {
+    applyChatRecordDeltas(deltas): void {
       if (isDisposed()) return;
       publishRecordApply(
         chatTable,
-        () => chatTable.applyDelta(delta),
+        () =>
+          chatTable.applyTogether(() => {
+            for (const delta of deltas) chatTable.applyDelta(delta);
+          }),
         chatRecordPatch,
       );
     },

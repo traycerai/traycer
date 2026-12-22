@@ -35,6 +35,11 @@ import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list
  */
 const HEALTHY_SESSION_RESET_MS = 30_000;
 
+interface ArrivedFrame {
+  readonly delta: ChatRecordDelta;
+  readonly listRevision: RecordListRevision;
+}
+
 /**
  * The record-change PUSH stream, mounted once per app.
  *
@@ -66,6 +71,16 @@ const HEALTHY_SESSION_RESET_MS = 30_000;
  * lets them advance without re-reading. Without the announcement every change
  * would still cost one full snapshot per open tab at the next 20s tick - the
  * deltas would be fresh and the list would be re-shipped anyway.
+ *
+ * ## What has arrived together is applied together
+ *
+ * Every apply rebuilds the epic's whole chat list, and the host sends one frame
+ * per row, so a list that fills row by row in a large epic cost the window one
+ * rebuild per chat. A frame is therefore held until the frames already queued
+ * behind it have been delivered, and the lot is applied as one change. It waits
+ * for nothing that has not arrived: a task posted by the first frame runs after
+ * the socket messages the browser hands over in one go, and a lone frame is
+ * applied in the next task.
  *
  * ## Terminal closes reopen on the host's lane
  *
@@ -134,55 +149,77 @@ export function ChatRecordsStreamMount(): ReactNode {
     // Narrowed capture: the guard above does not narrow `wsStreamClient`
     // inside the nested `openClient` function declaration.
     const streamClient = wsStreamClient;
-    const applyDelta = (
-      delta: ChatRecordDelta,
-      listRevision: RecordListRevision,
-      answeredForViewer: string | null,
+    /** Frames delivered and not yet applied, in stream order. */
+    const arrived: ArrivedFrame[] = [];
+    // The identity the stream session subscribes as: whom its frames answer
+    // for, taken from the client instance that answers them.
+    const answeredForViewer = readStreamClientViewer(streamClient);
+    const noteHistory = (userId: string, delta: ChatRecordDelta): void => {
+      if (delta.kind === "upsert") {
+        // The one helper, so a team host's environment-owned `own` row
+        // counts as the viewer's. The frame was answered for the identity
+        // its stream session opened under, so its `own` word is trusted
+        // only while that is still the viewer.
+        if (
+          isChatVisibleToUser(
+            delta.record.origin,
+            delta.record.ownerUserId,
+            userId,
+            answeredForViewer,
+          )
+        ) {
+          observeOwnHistoryRecordChange(
+            userId,
+            delta.epicId,
+            delta.record.updatedAt,
+          );
+        }
+      } else {
+        // The frozen removal frame has no owner. A bounded page refresh
+        // covers own deletes without projecting a collaborator's activity.
+        requestHistoryActivityRefresh(userId);
+      }
+    };
+
+    const applyArrived = (): void => {
+      const framesByEpic = new Map<string, ArrivedFrame[]>();
+      for (const frame of arrived.splice(0)) {
+        const frames = framesByEpic.get(frame.delta.epicId);
+        if (frames === undefined) framesByEpic.set(frame.delta.epicId, [frame]);
+        else frames.push(frame);
+      }
+      for (const [epicId, frames] of framesByEpic) applyFrames(epicId, frames);
+    };
+    const applyFrames = (
+      epicId: string,
+      frames: readonly ArrivedFrame[],
     ): void => {
+      const deltas = frames.map((frame) => frame.delta);
       // The stream also carries own-row changes for closed tasks. History
       // needs that edge even when there is no epic session to route into.
       const userId = useAuthStore.getState().contextMetadata?.userId;
       if ((userId ?? null) !== answeredForViewer) return;
       if (userId !== undefined) {
-        if (delta.kind === "upsert") {
-          // The one helper, so a team host's environment-owned `own` row
-          // counts as the viewer's. The frame was answered for the identity
-          // its stream session opened under, so its `own` word is trusted
-          // only while that is still the viewer.
-          if (
-            isChatVisibleToUser(
-              delta.record.origin,
-              delta.record.ownerUserId,
-              userId,
-              answeredForViewer,
-            )
-          ) {
-            observeOwnHistoryRecordChange(
-              userId,
-              delta.epicId,
-              delta.record.updatedAt,
-            );
-          }
-        } else {
-          // The frozen removal frame has no owner. A bounded page refresh
-          // covers own deletes without projecting a collaborator's activity.
-          requestHistoryActivityRefresh(userId);
-        }
+        for (const delta of deltas) noteHistory(userId, delta);
       }
       // Peek, not acquire, for every delta kind - a record change must never
       // construct an epic session or reorder the MRU (see the doc above).
-      const handle = getOpenEpicRegistry().peek(delta.epicId);
+      const handle = getOpenEpicRegistry().peek(epicId);
       if (handle === null) return;
       // The session's host, not just its epic - see the doc above.
       if (getEpicSessionHandleHostId(handle) !== hostId) return;
-      handle.store.getState().applyChatRecordDelta(delta);
-      handle.store.getState().applyChatRecordRefDelta(delta, answeredForViewer);
+      handle.store.getState().applyChatRecordDeltas(deltas);
+      handle.store
+        .getState()
+        .applyChatRecordRefDeltas(deltas, answeredForViewer);
       if (answeredForViewer !== null) {
-        invalidateCloudChatListOnRecordDelta(
-          queryClient,
-          { hostId, viewerUserId: answeredForViewer, taskId: delta.epicId },
-          delta,
-        );
+        for (const delta of deltas) {
+          invalidateCloudChatListOnRecordDelta(
+            queryClient,
+            { hostId, viewerUserId: answeredForViewer, taskId: epicId },
+            delta,
+          );
+        }
       }
       // AFTER the rows are dispatched, and only on the paths that dispatched
       // them: the stamp announces "this client now holds the list at that
@@ -202,8 +239,12 @@ export function ChatRecordsStreamMount(): ReactNode {
       ) {
         return;
       }
-      publishRecordListDeltaStamp(delta.epicId, listRevision);
+      for (const { listRevision } of frames) {
+        publishRecordListDeltaStamp(epicId, listRevision);
+      }
     };
+    const turn = new MessageChannel();
+    turn.port1.onmessage = applyArrived;
     const hostConnection = acquireHostConnection(hostId);
     let disposed = false;
     let currentClient: ChatRecordsStreamClient | null = null;
@@ -218,9 +259,6 @@ export function ChatRecordsStreamMount(): ReactNode {
       if (disposed) return;
       let client: ChatRecordsStreamClient | null = null;
       let openedAtMs = 0;
-      // The identity this session subscribes as: whom its frames answer for,
-      // taken from the client instance that answers them.
-      const answeredForViewer = readStreamClientViewer(streamClient);
       const openedGeneration = readStreamClientViewerGeneration(streamClient);
       if (
         openedGeneration === null ||
@@ -239,7 +277,9 @@ export function ChatRecordsStreamMount(): ReactNode {
             // A delivered delta is the usable-session proof for this stream
             // (it has no initial state frame to reset on).
             reopenScheduler.resetBackoff();
-            applyDelta(delta, listRevision, answeredForViewer);
+            if (arrived.push({ delta, listRevision }) === 1) {
+              turn.port2.postMessage(null);
+            }
           },
           onConnectionStatus: (status, reason) => {
             if (currentClient !== client) return;
@@ -273,6 +313,8 @@ export function ChatRecordsStreamMount(): ReactNode {
       const nextGeneration = currentViewerGeneration();
       if (nextGeneration === authGeneration) return;
       authGeneration = nextGeneration;
+      // Answered for the viewer who has just left.
+      arrived.length = 0;
       const client = currentClient;
       currentClient = null;
       client?.close();
@@ -280,6 +322,8 @@ export function ChatRecordsStreamMount(): ReactNode {
     openClient();
     return () => {
       disposed = true;
+      applyArrived();
+      turn.port1.close();
       unsubscribeAuth();
       reopenScheduler.dispose();
       const client = currentClient;

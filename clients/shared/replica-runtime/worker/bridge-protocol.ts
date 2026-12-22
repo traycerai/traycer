@@ -663,7 +663,7 @@ export interface RuntimeCommandMap {
   "apply-chat-record-touches": {
     readonly touched: readonly RecordListRecencyPatch[];
   };
-  "apply-chat-record-delta": { readonly delta: ChatRecordDelta };
+  "apply-chat-record-deltas": { readonly deltas: readonly ChatRecordDelta[] };
   "apply-confirmed-chat-mutation": { readonly mutation: ConfirmedChatMutation };
   "mark-chat-records-authoritative": Record<string, never>;
   "mark-chat-records-not-authoritative": Record<string, never>;
@@ -745,7 +745,7 @@ const RUNTIME_COMMAND_COVERAGE: {
 } = {
   "apply-chat-records": true,
   "apply-chat-record-touches": true,
-  "apply-chat-record-delta": true,
+  "apply-chat-record-deltas": true,
   "apply-confirmed-chat-mutation": true,
   "mark-chat-records-authoritative": true,
   "mark-chat-records-not-authoritative": true,
