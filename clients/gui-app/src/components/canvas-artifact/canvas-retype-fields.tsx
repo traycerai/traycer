@@ -22,7 +22,9 @@ export interface RetypeField {
   readonly target: CanvasRetypeTarget;
 }
 
-interface SentField extends RetypeField {
+interface KeptField extends RetypeField {
+  /** The board's version when the text was last sent; null before that. */
+  readonly sentOn: string | null;
   readonly saved: boolean;
 }
 
@@ -52,9 +54,10 @@ async function readRetypeText(
 }
 
 /**
- * The text fields over a board: the one open for typing, and those whose text
- * was sent. A sent field stays, whatever is selected next, until the board
- * shows its text or the person has seen why it was refused.
+ * The text fields over a board: the one just opened, and those the person has
+ * typed in. A field with a typed text stays, whatever is selected next and
+ * also when the board is replaced under it, until the board shows its text or
+ * the person closes it.
  */
 export function CanvasRetypeFields({
   opened,
@@ -70,34 +73,38 @@ export function CanvasRetypeFields({
     () => registry.get(boardPath).sha256,
   );
   const capturing = useCanvasSelectionStore((state) => state.capturing);
-  const [sentFields, setSentFields] = useState<readonly SentField[]>([]);
+  const [keptFields, setKeptFields] = useState<readonly KeptField[]>([]);
   // A saved text is in the board's next version, so its field goes with the
-  // version it was typed on.
-  const waiting = sentFields.filter(
-    (field) => !field.saved || sha256 === field.request.sha256,
+  // version it was sent on.
+  const current = keptFields.filter(
+    (field) => !field.saved || sha256 === field.sentOn,
   );
-  if (waiting.length !== sentFields.length) setSentFields(waiting);
-  const isSent = waiting.some(
+  if (current.length !== keptFields.length) setKeptFields(current);
+  const isKept = current.some(
     ({ request }) => request.id === opened?.request.id,
   );
   const fields: readonly RetypeField[] =
-    opened === null || isSent ? waiting : [...waiting, opened];
+    opened === null || isKept ? current : [...current, opened];
   if (fields.length === 0) return null;
 
   const close = ({ request: { id } }: RetypeField): void => {
-    setSentFields((sent) => sent.filter(({ request }) => request.id !== id));
+    setKeptFields((kept) => kept.filter(({ request }) => request.id !== id));
     if (registry.get(boardPath).retype?.id === id)
       registry.update(boardPath, { retype: null });
   };
-  const setSent = (field: RetypeField, saved: boolean): void =>
-    setSentFields((sent) => {
-      const next: SentField = { ...field, saved };
-      return sent.some(({ request }) => request.id === field.request.id)
-        ? sent.map((other) =>
-            other.request.id === field.request.id ? next : other,
+  const keep = (
+    field: RetypeField,
+    change: Partial<Pick<KeptField, "sentOn" | "saved">>,
+  ): void =>
+    setKeptFields((kept) =>
+      kept.some(({ request }) => request.id === field.request.id)
+        ? kept.map((other) =>
+            other.request.id === field.request.id
+              ? { ...other, ...change }
+              : other,
           )
-        : [...sent, next];
-    });
+        : [...kept, { ...field, sentOn: null, saved: false, ...change }],
+    );
   return (
     <div
       className={cn(
@@ -112,11 +119,13 @@ export function CanvasRetypeFields({
           target={field.target}
           readText={() => readRetypeText(registry, field)}
           onClose={() => close(field)}
-          onSend={() => setSent(field, false)}
+          detached={field.request.id !== opened?.request.id}
+          onKeep={() => keep(field, {})}
+          onSend={() => keep(field, { sentOn: registry.get(boardPath).sha256 })}
           onSaved={(sha256After) => {
             // An edit that changed nothing brings no version to wait for.
-            if (sha256After === field.request.sha256) close(field);
-            else setSent(field, true);
+            if (sha256After === registry.get(boardPath).sha256) close(field);
+            else keep(field, { saved: true });
           }}
         />
       ))}
