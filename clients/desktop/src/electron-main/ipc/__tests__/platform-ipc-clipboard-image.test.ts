@@ -8,11 +8,20 @@ import { MAX_ARTIFACT_IMAGE_BYTES } from "@traycer/protocol/host/epic/unary-sche
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import { registerPlatformIpc } from "../platform-ipc";
 
-const writeImageMock = vi.hoisted(() => vi.fn());
+const writeMock = vi.hoisted(() =>
+  vi.fn((_items: unknown[]): Promise<void> => Promise.resolve()),
+);
+const createClipboardItemMock = vi.hoisted(() =>
+  // A mock called with `new` cannot be an arrow function.
+  vi.fn(function (representations: Record<string, Blob>) {
+    return { representations };
+  }),
+);
 const createFromBufferMock = vi.hoisted(() =>
   vi.fn((buffer: Buffer) => ({
     isEmpty: () => buffer.byteLength === 0,
     getSize: () => ({ width: 32, height: 24 }),
+    toPNG: () => buffer,
   })),
 );
 
@@ -23,9 +32,9 @@ vi.mock("electron", () => ({
   BrowserWindow: {
     fromWebContents: (): null => null,
   },
+  ClipboardItem: createClipboardItemMock,
   clipboard: {
-    writeImage: writeImageMock,
-    readBuffer: (): Buffer => Buffer.alloc(0),
+    write: writeMock,
   },
   dialog: {
     showSaveDialog: vi.fn(async () => ({ canceled: true })),
@@ -203,7 +212,9 @@ const ALLOWLISTED_IMAGE_CASES: ReadonlyArray<{
 
 describe("platform IPC clipboard.writeImage validation", () => {
   beforeEach(() => {
-    writeImageMock.mockReset();
+    writeMock.mockReset();
+    writeMock.mockResolvedValue(undefined);
+    createClipboardItemMock.mockClear();
     createFromBufferMock.mockClear();
   });
 
@@ -217,12 +228,32 @@ describe("platform IPC clipboard.writeImage validation", () => {
       await handler?.(IPC_EVENT, { type, bytes });
 
       expect(createFromBufferMock).toHaveBeenCalledTimes(1);
-      expect(writeImageMock).toHaveBeenCalledTimes(1);
+      expect(writeMock).toHaveBeenCalledTimes(1);
+      expect(createClipboardItemMock).toHaveBeenCalledWith({
+        "image/png": expect.any(Blob),
+      });
+      expect(writeMock.mock.calls[0]?.[0]).toEqual([
+        { representations: { "image/png": expect.any(Blob) } },
+      ]);
     },
   );
 
   it("keeps the native clipboard allowlist to formats Electron decodes", () => {
     expect(clipboardImageMediaTypes).toEqual(["image/png", "image/jpeg"]);
+  });
+
+  it("returns a native clipboard write rejection to the caller", async () => {
+    writeMock.mockRejectedValueOnce(new Error("clipboard write failed"));
+    const handlers = installPlatformHandlers();
+    const handler = handlers.get(RunnerHostInvoke.clipboardWriteImage);
+
+    await expect(
+      handler?.(IPC_EVENT, {
+        type: "image/png",
+        bytes: pngWithDimensions(8, 8),
+      }),
+    ).rejects.toThrow("clipboard write failed");
+    expect(writeMock).toHaveBeenCalledTimes(1);
   });
 
   it("rejects a non-object payload without decoding", async () => {
@@ -232,7 +263,7 @@ describe("platform IPC clipboard.writeImage validation", () => {
       Promise.resolve().then(() => handler?.(IPC_EVENT, "not-an-object")),
     ).rejects.toThrow(/object payload/i);
     expect(createFromBufferMock).not.toHaveBeenCalled();
-    expect(writeImageMock).not.toHaveBeenCalled();
+    expect(writeMock).not.toHaveBeenCalled();
   });
 
   it("rejects non-allowlisted image/* MIME types before nativeImage", async () => {
@@ -280,6 +311,7 @@ describe("platform IPC clipboard.writeImage validation", () => {
     createFromBufferMock.mockImplementationOnce(() => ({
       isEmpty: () => true,
       getSize: () => ({ width: 0, height: 0 }),
+      toPNG: () => Buffer.alloc(0),
     }));
     const handlers = installPlatformHandlers();
     const handler = handlers.get(RunnerHostInvoke.clipboardWriteImage);
@@ -292,13 +324,14 @@ describe("platform IPC clipboard.writeImage validation", () => {
       ),
     ).rejects.toThrow(/clipboard image bytes are invalid/i);
     expect(createFromBufferMock).toHaveBeenCalledTimes(1);
-    expect(writeImageMock).not.toHaveBeenCalled();
+    expect(writeMock).not.toHaveBeenCalled();
   });
 
   it("rejects decoded images over 64 MP", async () => {
     createFromBufferMock.mockImplementationOnce(() => ({
       isEmpty: () => false,
       getSize: () => ({ width: 10_000, height: 10_000 }),
+      toPNG: () => Buffer.alloc(0),
     }));
     const handlers = installPlatformHandlers();
     const handler = handlers.get(RunnerHostInvoke.clipboardWriteImage);
@@ -310,7 +343,7 @@ describe("platform IPC clipboard.writeImage validation", () => {
         }),
       ),
     ).rejects.toThrow(/clipboard image bytes are invalid/i);
-    expect(writeImageMock).not.toHaveBeenCalled();
+    expect(writeMock).not.toHaveBeenCalled();
   });
 
   it("rejects oversized encoded PNG dimensions before native decoding", async () => {
@@ -349,6 +382,6 @@ describe("platform IPC clipboard.writeImage validation", () => {
       bytes: jpegWithLargeMetadata(32, 24),
     });
     expect(createFromBufferMock).toHaveBeenCalledTimes(1);
-    expect(writeImageMock).toHaveBeenCalledTimes(1);
+    expect(writeMock).toHaveBeenCalledTimes(1);
   });
 });

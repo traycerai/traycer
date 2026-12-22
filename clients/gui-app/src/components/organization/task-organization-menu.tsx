@@ -1,3 +1,6 @@
+import type { ReactNode } from "react";
+import { TaskTypeMenu } from "@/components/task-bots/task-type-menu";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { TaskLabelsSubmenu } from "./task-labels-submenu";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { TASK_MOVING_REASON } from "@/lib/task-move/task-move-progress";
@@ -5,7 +8,6 @@ import {
   TaskMoveSubmenu,
   type TaskMoveSource,
 } from "@/components/task-move/task-move-submenu";
-import { useTaskMoveMenuVisible } from "@/hooks/task-move/use-task-move-teams";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
   DropdownMenu,
@@ -31,56 +33,88 @@ export function TaskOrganizationMenu(props: {
   readonly title: string | undefined;
   readonly dropdown?: boolean;
   readonly poolLabelFallback?: boolean;
+  /** Whether the menu offers the task's Type, which a sidebar row's does not. */
+  readonly includeType: boolean;
   /** Whether the read that says if the person may change the task failed. */
   readonly rightsUnknown: boolean;
 }) {
-  const MenuItem = props.dropdown ? DropdownMenuItem : ContextMenuItem;
-  const MenuSeparator = props.dropdown
+  const isDropdown = props.dropdown === true;
+  const MenuSeparator = isDropdown
     ? DropdownMenuSeparator
     : ContextMenuSeparator;
   const organization = useOrganization();
   const hasView = useOrganizationView((view) => view !== undefined, Object.is);
   const moving = useTaskMoveFreeze(props.taskId) !== null;
+  const isMobile = useIsMobileViewport();
+  const showType = props.includeType;
+  const showLabels = organization !== null && hasView;
+  const showUpdatePrompt =
+    organization !== null && !hasView && organization.hostSupport === false;
+  const hasOrganizationEntry = showLabels || showUpdatePrompt;
+  if (!showType && !hasOrganizationEntry) return null;
   // A row's context menu goes on with its own items below these; the "⋯"
   // dropdown holds these alone, and a divider would end it.
-  const trailingSeparator = props.dropdown === true ? null : <MenuSeparator />;
-  if (organization === null) return null;
-  // A host that has answered and does not have the RPC is the one case worth
-  // saying out loud. Everything else - no handshake yet, a readiness flap, a
-  // momentary loss of cloud authorization - keeps the account's cached labels
-  // on screen and only stops them being changed.
-  if (!hasView)
-    return organization.hostSupport === false ? (
-      <>
-        <MenuItem disabled>
-          <Tag />
-          Update this device to organize tasks
-        </MenuItem>
-        {trailingSeparator}
-      </>
-    ) : null;
-  if (moving)
-    return (
-      <>
-        <MenuItem disabled>
-          <Tag />
-          Labels · {TASK_MOVING_REASON}
-        </MenuItem>
-        {trailingSeparator}
-      </>
-    );
+  const trailingSeparator = isDropdown ? null : <MenuSeparator />;
+  const labelsEntry = organizationLabelsEntry({
+    props,
+    isDropdown,
+    moving,
+    showLabels,
+    showUpdatePrompt,
+  });
   return (
     <>
-      <TaskLabelsSubmenu
-        taskId={props.taskId}
-        canEdit={props.canEdit}
-        title={props.title}
-        dropdown={props.dropdown === true}
-        poolLabelFallback={props.poolLabelFallback === true}
-        rightsUnknown={props.rightsUnknown}
-      />
+      {showType ? (
+        <TaskTypeMenu
+          taskId={props.taskId}
+          canEdit={props.canEdit}
+          dropdown={isDropdown}
+        />
+      ) : null}
+      {showType && hasOrganizationEntry && isMobile ? <MenuSeparator /> : null}
+      {labelsEntry}
       {trailingSeparator}
     </>
+  );
+}
+
+function organizationLabelsEntry(input: {
+  readonly props: {
+    readonly taskId: string;
+    readonly canEdit: boolean;
+    readonly title: string | undefined;
+    readonly poolLabelFallback?: boolean;
+    readonly rightsUnknown: boolean;
+  };
+  readonly isDropdown: boolean;
+  readonly moving: boolean;
+  readonly showLabels: boolean;
+  readonly showUpdatePrompt: boolean;
+}): ReactNode {
+  const MenuItem = input.isDropdown ? DropdownMenuItem : ContextMenuItem;
+  if (input.showLabels) {
+    return input.moving ? (
+      <MenuItem disabled>
+        <Tag />
+        Labels · {TASK_MOVING_REASON}
+      </MenuItem>
+    ) : (
+      <TaskLabelsSubmenu
+        taskId={input.props.taskId}
+        canEdit={input.props.canEdit}
+        title={input.props.title}
+        dropdown={input.isDropdown}
+        poolLabelFallback={input.props.poolLabelFallback === true}
+        rightsUnknown={input.props.rightsUnknown}
+      />
+    );
+  }
+  if (!input.showUpdatePrompt) return null;
+  return (
+    <MenuItem disabled>
+      <Tag />
+      Update this device to organize tasks
+    </MenuItem>
   );
 }
 
@@ -90,16 +124,6 @@ export function TaskOrganizationDropdown(props: {
   readonly title: string;
   readonly moveSource: TaskMoveSource;
 }) {
-  const organization = useOrganization();
-  const hasView = useOrganizationView((view) => view !== undefined, Object.is);
-  const hasOrgItems =
-    organization !== null && (hasView || organization.hostSupport === false);
-  const hasMoveMenu = useTaskMoveMenuVisible(
-    props.taskId,
-    props.moveSource,
-    !hasOrgItems,
-  );
-  if (!hasOrgItems && !hasMoveMenu) return null;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -120,15 +144,14 @@ export function TaskOrganizationDropdown(props: {
           source={props.moveSource}
           dropdown
         />
-        {hasOrgItems ? (
-          <TaskOrganizationMenu
-            taskId={props.taskId}
-            canEdit={props.canEdit}
-            title={props.title}
-            dropdown
-            rightsUnknown={false}
-          />
-        ) : null}
+        <TaskOrganizationMenu
+          taskId={props.taskId}
+          canEdit={props.canEdit}
+          title={props.title}
+          dropdown
+          includeType
+          rightsUnknown={false}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -155,6 +178,7 @@ export function HistoryTaskOrganizationMenu({
         taskId={item.epicId}
         canEdit={canEdit}
         title={item.title}
+        includeType
         rightsUnknown={false}
       />
     </>

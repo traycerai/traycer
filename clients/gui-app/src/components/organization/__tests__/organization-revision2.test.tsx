@@ -127,9 +127,6 @@ vi.mock("@/components/task-move/task-move-submenu", () => ({
   TaskMoveSubmenu: () =>
     state.moveMenuVisible ? <div role="menuitem">Move to…</div> : null,
 }));
-vi.mock("@/hooks/task-move/use-task-move-teams", () => ({
-  useTaskMoveMenuVisible: () => state.moveMenuVisible,
-}));
 
 vi.mock("@/lib/host", () => ({
   useHostClient: () => ({}),
@@ -140,25 +137,6 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
     data: { flatRows: state.collaboratorRows },
   }),
 }));
-
-// The Factory row reads the task list and the host's methods, which this file
-// does not stand up; its own cases are in use-epic-get-task-contexts-query.test.tsx.
-// Here it only marks where the panel puts it, in the menu it is drawn in.
-vi.mock("@/components/task-bots/factory-label", async () => {
-  const { ContextMenuCheckboxItem } =
-    await import("@/components/ui/context-menu");
-  const { DropdownMenuCheckboxItem } =
-    await import("@/components/ui/dropdown-menu");
-  return {
-    FactoryLabelItem: (props: { readonly dropdown: boolean }) => {
-      const CheckboxItem = props.dropdown
-        ? DropdownMenuCheckboxItem
-        : ContextMenuCheckboxItem;
-      return <CheckboxItem checked={false}>Factory</CheckboxItem>;
-    },
-    FactoryLabelSheetRow: () => <button type="button">Factory</button>,
-  };
-});
 
 vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
   TabColorPicker: (props: {
@@ -174,6 +152,10 @@ vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
       </button>
     </div>
   ),
+}));
+
+vi.mock("@/components/task-bots/task-type-menu", () => ({
+  TaskTypeMenu: () => null,
 }));
 
 function label(input: {
@@ -569,6 +551,7 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
             taskId="task-1"
             canEdit
             title="Task"
+            includeType
             rightsUnknown={false}
           />
         </ContextMenuContent>
@@ -664,6 +647,7 @@ describe("a task's Labels submenu", () => {
             taskId="task-1"
             canEdit={canEdit}
             title="Task"
+            includeType
             rightsUnknown={false}
           />
         </ContextMenuContent>
@@ -681,21 +665,21 @@ describe("a task's Labels submenu", () => {
     );
   }
 
-  it("lists the person's own labels, then Factory, and not other people's or system labels", () => {
+  it("lists the person's own labels and not other people's or system labels", () => {
     ownAndOthers();
     renderMenu(true);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Mine", "Factory"]);
+    expect(submenuItems()).toEqual(["Mine"]);
   });
 
-  it("offers Factory and a New label row when the person has no labels", () => {
+  it("offers a New label row when the person has no labels", () => {
     renderMenu(true);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Factory"]);
+    expect(submenuItems()).toEqual([]);
     expect(screen.getByRole("button", { name: "New label" })).toBeTruthy();
   });
 
@@ -799,7 +783,7 @@ describe("a task's Labels submenu", () => {
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Mine", "Factory"]);
+    expect(submenuItems()).toEqual(["Mine"]);
   });
 });
 
@@ -906,7 +890,7 @@ describe("a History row's organize menus and their last row", () => {
 });
 
 describe("task dropdown without organization data", () => {
-  it("offers Move to… when teams are available and hides the menu when none are offered", async () => {
+  it("still offers Move to… when organization data is unavailable", async () => {
     state.override.current = null;
     state.forceNoOrganization = true;
     state.moveMenuVisible = true;
@@ -922,18 +906,5 @@ describe("task dropdown without organization data", () => {
       .setup()
       .click(screen.getByRole("button", { name: "Organize Task" }));
     expect(screen.getByRole("menuitem", { name: "Move to…" })).toBeTruthy();
-    cleanup();
-    state.moveMenuVisible = false;
-    const empty = render(
-      <TaskOrganizationDropdown
-        taskId="task-1"
-        canEdit={false}
-        title="Task"
-        moveSource={{ teamId: null, permissionRole: "owner" }}
-      />,
-    );
-    expect(screen.queryByRole("button", { name: "Organize Task" })).toBeNull();
-    empty.unmount();
-    state.forceNoOrganization = false;
   });
 });

@@ -1,5 +1,4 @@
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useTaskMoveAvailable } from "@/hooks/task-move/use-task-move-calls";
 import type { PermissionRole } from "@/lib/epic-collaborator-roles";
 
 /** Who owns the task now, as the task list row says. */
@@ -100,20 +99,4 @@ export function taskMoveOfferForSource(
     toPerson,
     offered: teams.known && (targets.length > 0 || toPerson !== null),
   };
-}
-
-/**
- * Whether "Move to…" renders an entry in this task's menu. Pass `enabled: false`
- * when another menu section already guarantees the trigger is shown.
- */
-export function useTaskMoveMenuVisible(
-  taskId: string,
-  source: TaskMoveSource,
-  enabled: boolean,
-): boolean {
-  const rowAllows = enabled && rowAllowsTaskMove(source);
-  const teams = useTaskMoveTeams(rowAllows);
-  const { offered } = taskMoveOfferForSource(source, teams);
-  const available = useTaskMoveAvailable(offered ? taskId : null);
-  return rowAllows && teams.known && offered && available !== false;
 }

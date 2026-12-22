@@ -1039,4 +1039,183 @@ describe("useChatMessageDeliveryRestoreDriver: a plain browser without Web Locks
         ).not.toBeNull();
     },
   );
+
+  it("restores an ordinary withdrawal once a non-opening handoff's follow-up is restored and consume fails", async () => {
+    const baseHandoff = {
+      key: initialChatHandoffKey(handoffScope),
+      ...handoffScope,
+      chatId: CHAT_ID,
+      status: "waitingChat" as const,
+      content: RESTORED,
+      settings: {
+        ultracode: false,
+        harnessId: "codex" as const,
+        model: "gpt-5-codex",
+        permissionMode: "supervised" as const,
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular" as const,
+        profileId: null,
+      },
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: true,
+      clientActionId: "cai-ordinary-settled",
+      messageId: "message-1",
+      failureReason: null,
+      createdAt: 1,
+      updatedAt: 1,
+      followUps: [
+        {
+          text: "queued follow-up",
+          messageId: "follow-1",
+          clientActionId: "action-follow-1",
+          deliveryPolicy: "after_safe_point" as const,
+        },
+      ],
+    };
+
+    useComposerDraftStore.getState().replaceDraft(ADDRESS, typed, null);
+    await settleRestore();
+    window.localStorage.setItem(handoffKey, JSON.stringify(baseHandoff));
+    const hydrated = refreshInitialHandoff(handoffScope, false);
+    if (!hydrated) throw new Error("expected hydrated handoff");
+    useInitialChatHandoffStore
+      .getState()
+      .markFollowUpsSettled(hydrated, ["action-follow-1"]);
+
+    // Refuse the handoff delete so the stored row still holds the settled follow-up.
+    const localRemove = localStorage.removeItem.bind(localStorage);
+    const sessionRemove = sessionStorage.removeItem.bind(sessionStorage);
+    const localSet = localStorage.setItem.bind(localStorage);
+    const sessionSet = sessionStorage.setItem.bind(sessionStorage);
+    let deleteRefused = false;
+    const refuseRemove = vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(function (this: Storage, name) {
+        if (this === window.localStorage && name === handoffKey) {
+          deleteRefused = true;
+          throw new DOMException("quota", "QuotaExceededError");
+        }
+        (this === window.localStorage ? localRemove : sessionRemove)(name);
+      });
+    const refuseSet = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, name, value) {
+        if (this === window.localStorage && name === handoffKey) {
+          deleteRefused = true;
+          throw new DOMException("quota", "QuotaExceededError");
+        }
+        (this === window.localStorage ? localSet : sessionSet)(name, value);
+      });
+    try {
+      expect(useInitialChatHandoffStore.getState().consume(handoffScope)).toBe(
+        false,
+      );
+    } finally {
+      refuseRemove.mockRestore();
+      refuseSet.mockRestore();
+    }
+    expect(deleteRefused).toBe(true);
+    expect(window.localStorage.getItem(handoffKey)).not.toBeNull();
+
+    const harness = createHarness();
+    handles.push(harness.handle);
+    emitSnapshot(harness.callbacks(), {
+      messageDelivery: withdrawnDelivery("message-1", 1, { restore: RESTORED }),
+    });
+    mountDriver(harness.handle, CHAT_ID, OWNER_ID);
+    await settleRestore();
+
+    expect(harness.sent).toHaveLength(1);
+    expect(firstSentFrame(harness)).toMatchObject({
+      messageId: "message-1",
+      expectedRevision: 1,
+    });
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(merged);
+  });
+
+  it("blocks an ordinary withdrawal while a non-opening handoff has an unsettled or newly added follow-up in storage", async () => {
+    const firstFollowUp = {
+      text: "queued follow-up",
+      messageId: "follow-1",
+      clientActionId: "action-follow-1",
+      deliveryPolicy: "after_safe_point" as const,
+    };
+    const baseHandoff = {
+      key: initialChatHandoffKey(handoffScope),
+      ...handoffScope,
+      chatId: CHAT_ID,
+      status: "waitingChat" as const,
+      content: RESTORED,
+      settings: {
+        ultracode: false,
+        harnessId: "codex" as const,
+        model: "gpt-5-codex",
+        permissionMode: "supervised" as const,
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular" as const,
+        profileId: null,
+      },
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: true,
+      clientActionId: "cai-ordinary-blocked",
+      messageId: "message-1",
+      failureReason: null,
+      createdAt: 1,
+      updatedAt: 1,
+      followUps: [firstFollowUp],
+    };
+
+    useComposerDraftStore.getState().replaceDraft(ADDRESS, typed, null);
+    await settleRestore();
+    window.localStorage.setItem(handoffKey, JSON.stringify(baseHandoff));
+
+    // Unsettled follow-up blocks restore.
+    const unsettled = createHarness();
+    handles.push(unsettled.handle);
+    emitSnapshot(unsettled.callbacks(), {
+      messageDelivery: withdrawnDelivery("message-1", 1, { restore: RESTORED }),
+    });
+    mountDriver(unsettled.handle, CHAT_ID, OWNER_ID);
+    await settleRestore();
+    expect(unsettled.sent).toHaveLength(0);
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(typed);
+    cleanup();
+    unsettled.handle.dispose();
+
+    // Settling follow-1 does not bypass a newly added follow-2 written in storage.
+    const hydrated = refreshInitialHandoff(handoffScope, false);
+    if (!hydrated) throw new Error("expected hydrated handoff");
+    useInitialChatHandoffStore
+      .getState()
+      .markFollowUpsSettled(hydrated, ["action-follow-1"]);
+    window.localStorage.setItem(
+      handoffKey,
+      JSON.stringify({
+        ...baseHandoff,
+        followUps: [
+          firstFollowUp,
+          {
+            text: "second follow-up from sibling",
+            messageId: "follow-2",
+            clientActionId: "action-follow-2",
+            deliveryPolicy: "after_safe_point" as const,
+          },
+        ],
+      }),
+    );
+
+    const newlyAdded = createHarness();
+    handles.push(newlyAdded.handle);
+    emitSnapshot(newlyAdded.callbacks(), {
+      messageDelivery: withdrawnDelivery("message-1", 1, { restore: RESTORED }),
+    });
+    mountDriver(newlyAdded.handle, CHAT_ID, OWNER_ID);
+    await settleRestore();
+    expect(newlyAdded.sent).toHaveLength(0);
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(typed);
+  });
 });

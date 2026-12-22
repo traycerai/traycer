@@ -125,6 +125,15 @@ function readsOnServingHost(
  * it. Before the listing has loaded, which computer is the list's is not
  * known, and such a task stands under Personal as before.
  */
+function openTaskHostRow(
+  read: HostTaskRead | undefined,
+): TaskListGroupInput | null {
+  if (read === undefined || read.row === null) return null;
+  const row = groupInputFromTask(read.row);
+  if (row === null) return null;
+  return read.ownerAnswered ? row : { ...row, ownerUnverified: true };
+}
+
 function placedOpenTask(input: {
   readonly id: string;
   readonly hostId: string | null;
@@ -137,10 +146,7 @@ function placedOpenTask(input: {
 } {
   const { id, hostId, listing, read } = input;
   const listedRow = listingRowFor(listing, id, hostId);
-  const hostRow =
-    read === undefined || read.row === null
-      ? null
-      : groupInputFromTask(read.row);
+  const hostRow = openTaskHostRow(read);
   const row =
     listedRow === undefined ? hostRow : kindFilled(listedRow, hostRow);
   const cloud =

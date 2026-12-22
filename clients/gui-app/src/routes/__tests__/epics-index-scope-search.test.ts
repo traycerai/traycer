@@ -41,6 +41,26 @@ describe("/epics search: history scope", () => {
     ).toMatchObject({ historyQuery: "api", historyScope: "messages" });
   });
 
+  it("drops malformed historyKinds while preserving the other validated filters", () => {
+    expect(
+      validateSearch({
+        historyKinds: ["not-a-kind"],
+        historyQuery: "api",
+        historyLabels: ["Ops"],
+        historyRepos: ["traycer/gui-app"],
+        historySort: "oldest",
+        historyEnvironments: ["env-a"],
+      }),
+    ).toMatchObject({
+      historyKinds: [],
+      historyQuery: "api",
+      historyLabels: ["Ops"],
+      historyRepos: ["traycer/gui-app"],
+      historySort: "oldest",
+      historyEnvironments: ["env-a"],
+    });
+  });
+
   it("keeps scope out of loaderDeps so a scope change never re-runs the prefetch", () => {
     const base = { historyQuery: "api" };
     const all = loaderDeps({ search: validateSearch(base) });

@@ -20,8 +20,10 @@ import {
   organizationHistoryV11,
   organizationHistoryV12,
   organizationHistoryV13,
+  organizationHistoryV14,
   organizationHistoryUpgradeV10ToV11,
   organizationHistoryUpgradeV12ToV13,
+  organizationHistoryUpgradeV13ToV14,
   organizationSubscribeV10,
   organizationSubscribeV11,
   organizationSubscribeV12,
@@ -222,7 +224,7 @@ describe("organization contract registry minors", () => {
     };
     const line = hostRpcRegistry["organization.history"][1];
 
-    expect(line.latestMinor).toBe(3);
+    expect(line.latestMinor).toBe(4);
     expect(line.versions[2].contract).toBe(organizationHistoryV12);
     expect(
       organizationHistoryV10.requestSchema.safeParse(request).success,
@@ -297,6 +299,89 @@ describe("organization contract registry minors", () => {
     expect(
       organizationHistoryV13.responseSchema.parse(upgradedResponse),
     ).toEqual(v12Response);
+  });
+
+  it("carries environmentIds, taskKindsMatchSeparate, ownerEnvironmentId and appliedFilterContract on history v1.4 while keeping v1.3 frozen", () => {
+    const request = {
+      limit: 20,
+      filters: {
+        taskKinds: ["task" as const, "factory" as const],
+        taskKindsMatchSeparate: true as const,
+        labelNames: ["Ops"],
+        labelMatchMode: "all" as const,
+        environmentIds: ["env-personal", "env-team-1"],
+      },
+      sort: "created-desc" as const,
+      extensionPhaseVersion: "1.0.0",
+      extensionEpicVersion: "2.0.0",
+    };
+    const response = {
+      tasks: [
+        {
+          epic: null,
+          phase: null,
+          recentAt: 1_234,
+          kind: "factory" as const,
+          appearance: { color: "green" },
+          ownerEnvironmentId: "env-team-1",
+        },
+      ],
+      hasMore: false,
+      appliedFilterContract: "v1.4" as const,
+    };
+    const line = hostRpcRegistry["organization.history"][1];
+
+    expect(line.latestMinor).toBe(4);
+    expect(line.versions[4].contract).toBe(organizationHistoryV14);
+    expect(line.versions[4].upgradeFromPreviousVersion).toBe(
+      organizationHistoryUpgradeV13ToV14,
+    );
+
+    const v13Request = organizationHistoryV13.requestSchema.parse(request);
+    const v14Request = organizationHistoryV14.requestSchema.parse(request);
+    expect(v13Request.filters).not.toHaveProperty("environmentIds");
+    expect(v13Request.filters).not.toHaveProperty("taskKindsMatchSeparate");
+    expect(v14Request.filters?.environmentIds).toEqual([
+      "env-personal",
+      "env-team-1",
+    ]);
+    expect(v14Request.filters?.taskKindsMatchSeparate).toBe(true);
+
+    // Whitespace-only or over-limit environment IDs are rejected at the schema boundary.
+    expect(
+      organizationHistoryV14.requestSchema.safeParse({
+        ...request,
+        filters: { environmentIds: ["   "] },
+      }).success,
+    ).toBe(false);
+    expect(
+      organizationHistoryV14.requestSchema.safeParse({
+        ...request,
+        filters: {
+          environmentIds: Array.from({ length: 51 }, (_, i) => `env-${i}`),
+        },
+      }).success,
+    ).toBe(false);
+
+    const v13Response = organizationHistoryV13.responseSchema.parse(response);
+    const v14Response = organizationHistoryV14.responseSchema.parse(response);
+    expect(v13Response.tasks[0]).not.toHaveProperty("ownerEnvironmentId");
+    expect(v13Response).not.toHaveProperty("appliedFilterContract");
+    expect(v14Response.tasks[0]).toMatchObject({
+      ownerEnvironmentId: "env-team-1",
+    });
+    expect(v14Response.appliedFilterContract).toBe("v1.4");
+
+    const upgradedRequest =
+      organizationHistoryUpgradeV13ToV14.upgradeRequest(v13Request);
+    const upgradedResponse =
+      organizationHistoryUpgradeV13ToV14.upgradeResponse(v13Response);
+    expect(organizationHistoryV14.requestSchema.parse(upgradedRequest)).toEqual(
+      v13Request,
+    );
+    expect(
+      organizationHistoryV14.responseSchema.parse(upgradedResponse),
+    ).toEqual(v13Response);
   });
 
   it("installs v1.0, v1.1 and v1.2 for unary organization reads", () => {
