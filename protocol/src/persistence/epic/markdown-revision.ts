@@ -6,7 +6,7 @@ import {
 } from "./markdown-revision-json";
 import {
   MAX_MARKDOWN_REVISION_BYTES,
-  MarkdownDocumentTooLargeError,
+  MarkdownRevisionSizeError,
 } from "./markdown-revision-limits";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
@@ -45,7 +45,6 @@ export const MARKDOWN_REVISION_FORMAT = 1;
 export {
   MAX_MARKDOWN_STRING_UNITS,
   MAX_MARKDOWN_REVISION_BYTES,
-  MarkdownDocumentTooLargeError,
 } from "./markdown-revision-limits";
 
 /** The one file of a markdown head: the revision envelope. */
@@ -316,7 +315,7 @@ export function writeMarkdownRevision(
   const out = utf8Writer((bytes) => {
     size += bytes.length;
     if (size > MAX_MARKDOWN_REVISION_BYTES)
-      throw new MarkdownDocumentTooLargeError();
+      throw new MarkdownRevisionSizeError();
     send(bytes);
   });
   writeJson(parsed.data, out.write, null);
@@ -390,7 +389,7 @@ export function decodeMarkdownRevision(
 ): MarkdownRevisionEnvelope {
   if (bytes.byteLength <= 64 * 1024 * 1024) return decodeInMemory(bytes);
   if (bytes.byteLength > MAX_MARKDOWN_REVISION_BYTES)
-    throw new MarkdownDocumentTooLargeError();
+    throw new MarkdownRevisionSizeError();
   const reader = jsonReader([bytes]);
   let raw: unknown;
   try {
@@ -399,7 +398,7 @@ export function decodeMarkdownRevision(
       throw new InvalidMarkdownRevisionError("not canonically encoded");
   } catch (error) {
     if (
-      error instanceof MarkdownDocumentTooLargeError ||
+      error instanceof MarkdownRevisionSizeError ||
       error instanceof InvalidMarkdownRevisionError
     )
       throw error;

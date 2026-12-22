@@ -22,7 +22,7 @@ import {
 } from "@traycer/protocol/persistence/epic/markdown-revision";
 import {
   addMarkdownStringUnits,
-  MarkdownDocumentTooLargeError,
+  MarkdownRevisionSizeError,
   MAX_MARKDOWN_STRING_UNITS,
 } from "@traycer/protocol/persistence/epic/markdown-revision-limits";
 import {
@@ -1240,7 +1240,7 @@ describe("streamed Markdown revision projection", () => {
 
     expect(exactFit).toBe(MAX_MARKDOWN_STRING_UNITS);
     expect(() => addMarkdownStringUnits(exactFit, 1)).toThrow(
-      MarkdownDocumentTooLargeError,
+      MarkdownRevisionSizeError,
     );
 
     const renderedUnits = addMarkdownStringUnits(0, MAX_MARKDOWN_STRING_UNITS);

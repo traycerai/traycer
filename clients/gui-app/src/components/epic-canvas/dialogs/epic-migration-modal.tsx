@@ -31,7 +31,6 @@ const BODY_RUNNING = "This usually takes under a minute.";
 const FAILURE_MESSAGES = {
   SOURCE: "This task couldn't be read. Try again.",
   BINDING: "This task changed while it was being updated. Try again.",
-  DOCUMENT_TOO_LARGE: "A document in this task is too large to migrate.",
   OBJECT: "One of this task's files couldn't be loaded. Try again.",
   CHAT: "One of this task's conversations couldn't be moved. Try again.",
   PUBLISH: "The updated task couldn't be saved. Try again.",
@@ -127,9 +126,7 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
         message={
           ownValue(FAILURE_MESSAGES, migration.failureCode ?? "") ?? BODY_ERROR
         }
-        onRetry={
-          migration.failureCode === "DOCUMENT_TOO_LARGE" ? null : handleRetry
-        }
+        onRetry={handleRetry}
         onClose={handleClose}
       />
     );
@@ -268,7 +265,7 @@ function RunningBody(props: RunningBodyProps): ReactNode {
 
 interface ErrorBodyProps {
   readonly message: string;
-  readonly onRetry: (() => void) | null;
+  readonly onRetry: () => void;
   readonly onClose: () => void;
 }
 
@@ -296,15 +293,13 @@ function ErrorBody(props: ErrorBodyProps): ReactNode {
           presentation="text"
           className={undefined}
         />
-        {props.onRetry ? (
-          <Button
-            type="button"
-            onClick={props.onRetry}
-            data-testid="epic-migration-retry-button"
-          >
-            Retry
-          </Button>
-        ) : null}
+        <Button
+          type="button"
+          onClick={props.onRetry}
+          data-testid="epic-migration-retry-button"
+        >
+          Retry
+        </Button>
       </div>
     </>
   );
