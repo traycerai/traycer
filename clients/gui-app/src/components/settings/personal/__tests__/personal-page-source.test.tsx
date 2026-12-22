@@ -178,8 +178,11 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
-import { createDefaultFallbackPolicy } from "@traycer/protocol/host/fallback-policy";
-import type {} from "@traycer/protocol/host/environment/configuration-contracts";
+import {
+  createDefaultFallbackPolicy,
+  type FallbackPolicy,
+} from "@traycer/protocol/host/fallback-policy";
+import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -201,6 +204,8 @@ import {
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-settings-panel";
+import { seededRoutingPolicy } from "@/components/settings/model-routing/routing-draft";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import {
   buildEnvironmentClient,
@@ -310,6 +315,44 @@ const PROVIDERS_LIST = {
 };
 
 const HOST_READS = ["config.shell.get"];
+
+function fallbackItem(
+  policy: FallbackPolicy,
+  revision: number,
+): EnvironmentConfigurationItem {
+  return {
+    kind: "fallback_policy",
+    key: "fallback",
+    os: null,
+    value: { document: policy },
+    revision,
+    updatedAt: 1,
+    writtenBy: { source: "live", hostId: null, hostName: null },
+  };
+}
+
+/** Personal's model routing page, with the service answering as `handlers` say. */
+function mountPersonalRouting(
+  handlers: Partial<MockHandlerMap<HostRpcRegistry>>,
+) {
+  physicalOwnership.hostId = HOST_ID;
+  physicalOwnership.registry = "personal";
+  return mountSection({
+    section: "fallback",
+    page: (
+      <TooltipProvider>
+        <FallbackSettingsPanel />
+      </TooltipProvider>
+    ),
+    pick: { kind: "personal" },
+    methods: WINDOW_METHODS,
+    status: () => environmentStatusFixture({ principal: { kind: "personal" } }),
+    extraHandlers: handlers,
+  });
+}
+
+const routingSwitch = () =>
+  screen.findByRole("switch", { name: "Model routing" });
 
 interface Mounted {
   readonly queryClient: QueryClient;
@@ -652,6 +695,98 @@ describe("PersonalPageFrame's source, one per pick", () => {
       ]);
     });
     expect(mounted.sent("providers.fallbackPolicy.get")).toHaveLength(0);
+  });
+
+  it("saves the default tiers with Personal's first change, and each later one on the revision before", async () => {
+    let revision = 0;
+    const mounted = mountPersonalRouting({
+      "environment.configuration.items.put": () => {
+        revision += 1;
+        return { outcome: "saved", revision };
+      },
+    });
+
+    await userEvent.click(await routingSwitch());
+    await screen.findByText("Saved");
+    await userEvent.click(await routingSwitch());
+
+    const sent = mounted.sent("environment.configuration.items.put");
+    expect(sent).toMatchObject([
+      {
+        environmentId: "env-personal",
+        kind: "fallback_policy",
+        revision: null,
+        value: { document: { ...seededRoutingPolicy(), enabled: false } },
+      },
+      { revision: 1 },
+    ]);
+    expect(mounted.sent("providers.fallbackPolicy.set")).toHaveLength(0);
+  });
+
+  it("resets Personal model routing by saving the default policy, not by removing it", async () => {
+    const saved: FallbackPolicy = {
+      ...seededRoutingPolicy(),
+      enabled: true,
+      maxWaitMinutes: 60,
+    };
+    const mounted = mountPersonalRouting({
+      "environment.configuration.items": () => ({
+        items: [fallbackItem(saved, 7)],
+      }),
+      "environment.configuration.items.put": () => ({
+        outcome: "saved",
+        revision: 8,
+      }),
+    });
+
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "When to switch" }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Reset model routing" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Reset" }));
+
+    await waitFor(() => {
+      expect(mounted.sent("environment.configuration.items.put")).toMatchObject(
+        [
+          {
+            revision: 7,
+            value: { document: { ...seededRoutingPolicy(), enabled: false } },
+          },
+        ],
+      );
+    });
+    expect(mounted.sent("environment.configuration.items.delete")).toHaveLength(
+      0,
+    );
+  });
+
+  it("shows who changed Personal's routing and their values after losing a write", async () => {
+    const mine: FallbackPolicy = { ...seededRoutingPolicy(), enabled: true };
+    const theirs: FallbackPolicy = { ...mine, maxWaitMinutes: 90 };
+    let item = fallbackItem(mine, 7);
+    mountPersonalRouting({
+      "environment.configuration.items": () => ({ items: [item] }),
+      "environment.configuration.items.put": () => {
+        item = fallbackItem(theirs, 8);
+        return {
+          outcome: "conflict",
+          current: { revision: 8, changedBy: "Sam", changedAt: 2 },
+        };
+      },
+    });
+
+    await userEvent.click(await routingSwitch());
+
+    expect(await screen.findByText("Changed by Sam a moment ago")).toBeTruthy();
+    await waitFor(async () => {
+      expect(await routingSwitch()).toHaveProperty("ariaChecked", "true");
+    });
+    await userEvent.click(screen.getByRole("tab", { name: "When to switch" }));
+    expect(
+      screen.getByRole("combobox", { name: "Longest wait" }),
+    ).toHaveProperty("textContent", "90 minutes");
   });
 
   it("keeps explicit Local fallback on that computer's host route", async () => {

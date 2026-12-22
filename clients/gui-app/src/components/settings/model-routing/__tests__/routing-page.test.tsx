@@ -1,0 +1,588 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactElement, ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type {
+  FallbackPolicy,
+  TierCandidate,
+} from "@traycer/protocol/host/fallback-policy";
+import type { GuiAgentModelOption } from "@traycer/protocol/host/agent/gui/unary-schemas";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import type { HostRpcRegistry } from "@/lib/host";
+import { seededRoutingPolicy } from "../routing-draft";
+import { RoutingPage } from "../routing-page";
+import type { RoutingSaved, RoutingWriteResult } from "../routing-save-queue";
+import type { RoutingStore } from "../routing-store";
+import type { RoutingComputer } from "../use-routing-computer";
+
+/**
+ * The page over a store whose writes each test answers itself. The picker and
+ * the model lists are their own ticket's, so both are stood in for here.
+ */
+
+interface PickerProps {
+  readonly trigger: ReactElement;
+  readonly value: TierCandidate | null;
+  readonly onCommit: (
+    candidate: TierCandidate,
+    commit: "first" | "again",
+  ) => void;
+}
+
+const lists = vi.hoisted(
+  (): {
+    models: Partial<Record<string, readonly GuiAgentModelOption[]>>;
+    signedIn: ReadonlySet<string> | null;
+  } => ({ models: {}, signedIn: null }),
+);
+
+vi.mock("@/components/settings/model-routing/use-provider-models", () => ({
+  useProviderModels: (_client: unknown, harnessId: string) => ({
+    models: lists.models[harnessId] ?? [],
+    accountsPending: 0,
+    error: null,
+    loaded: lists.models[harnessId] !== undefined,
+    refresh: () => {},
+  }),
+}));
+
+vi.mock("@/components/settings/model-routing/use-signed-in-harnesses", () => ({
+  useSignedInHarnesses: (client: unknown) =>
+    client === null ? null : lists.signedIn,
+}));
+
+vi.mock("@/components/settings/model-routing/routing-model-picker", () => ({
+  RoutingModelPicker: (props: PickerProps) => {
+    const name = props.value?.modelFamily ?? "new";
+    const pick = (modelFamily: string, commit: "first" | "again") => () =>
+      props.onCommit(
+        { harnessId: "claude", modelFamily, reasoningEffort: null },
+        commit,
+      );
+    return (
+      <div>
+        {props.trigger}
+        <button type="button" onClick={pick("haiku", "first")}>
+          {name}: pick haiku
+        </button>
+        <button type="button" onClick={pick("sonnet", "again")}>
+          {name}: then sonnet
+        </button>
+      </div>
+    );
+  },
+}));
+
+function model(slug: string, label: string): GuiAgentModelOption {
+  return {
+    harnessId: "claude",
+    slug,
+    label,
+    description: null,
+    contextWindow: null,
+    maxOutputTokens: null,
+    defaultReasoningEffort: "high",
+    supportedReasoningEfforts: [
+      { id: "high", label: "High", description: null },
+      { id: "max", label: "Max", description: null },
+    ],
+    defaultServiceTier: null,
+    supportedServiceTiers: [],
+    metadata: {},
+  };
+}
+
+const CLAUDE_MODELS = [
+  model("opus", "Opus"),
+  model("sonnet", "Sonnet"),
+  model("haiku", "Haiku"),
+];
+
+function tier(id: string, models: readonly string[]) {
+  return {
+    id,
+    candidates: models.map((modelFamily) => ({
+      harnessId: "claude" as const,
+      modelFamily,
+      reasoningEffort: null,
+    })),
+  };
+}
+
+function policyWith(change: Partial<FallbackPolicy>): FallbackPolicy {
+  return {
+    ...seededRoutingPolicy(),
+    enabled: true,
+    tierGroups: [tier("standard", ["sonnet"]), tier("light", ["haiku"])],
+    defaultTierGroupId: "standard",
+    ...change,
+  };
+}
+
+interface FakeStore {
+  readonly store: RoutingStore;
+  /** Every policy sent, with the revision it was sent against. */
+  readonly writes: {
+    readonly policy: FallbackPolicy;
+    readonly revision: number | null;
+  }[];
+}
+
+function fakeStore(options: {
+  readonly saved: RoutingSaved;
+  readonly canEdit: boolean;
+  readonly answer: (
+    policy: FallbackPolicy,
+    revision: number | null,
+  ) => Promise<RoutingWriteResult>;
+  readonly reread: () => Promise<RoutingSaved | null>;
+}): FakeStore {
+  const writes: FakeStore["writes"] = [];
+  const prepareWrite =
+    (policy: FallbackPolicy) => (revision: number | null) => {
+      writes.push({ policy, revision });
+      return options.answer(policy, revision);
+    };
+  return {
+    writes,
+    store: {
+      read: { kind: "ready", saved: options.saved },
+      canEdit: options.canEdit,
+      prepareWrite,
+      reread: options.reread,
+    },
+  };
+}
+
+function accept(
+  policy: FallbackPolicy,
+  revision: number | null,
+): Promise<RoutingWriteResult> {
+  return Promise.resolve({
+    kind: "saved",
+    saved: { policy, revision: (revision ?? 0) + 1 },
+  });
+}
+
+function editable(policy: FallbackPolicy): FakeStore {
+  return fakeStore({
+    saved: { policy, revision: 1 },
+    canEdit: true,
+    answer: accept,
+    reread: () => Promise.resolve(null),
+  });
+}
+
+const NO_COMPUTER: RoutingComputer = {
+  client: null,
+  hostId: null,
+  hostLabel: null,
+  canSimulate: false,
+};
+
+/** Online, for the lists alone: nothing here sends it a request. */
+const ONLINE: RoutingComputer = {
+  client: {} as HostClient<HostRpcRegistry>,
+  hostId: "host-a",
+  hostLabel: "Studio",
+  canSimulate: false,
+};
+
+function Providers(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <QueryClientProvider client={new QueryClient()}>
+      <TooltipProvider>{props.children}</TooltipProvider>
+    </QueryClientProvider>
+  );
+}
+
+function page(
+  store: RoutingStore,
+  computer: RoutingComputer,
+  readOnlyNote: string | null,
+) {
+  return (
+    <RoutingPage
+      store={store}
+      computer={computer}
+      readOnlyNote={readOnlyNote}
+      inFlightCount={2}
+      unreadable={null}
+    />
+  );
+}
+
+function mount(store: RoutingStore, computer: RoutingComputer) {
+  return render(page(store, computer, null), { wrapper: Providers });
+}
+
+const master = () => screen.getByRole("switch", { name: "Model routing" });
+const tierRow = (name: RegExp) =>
+  within(screen.getByRole("list", { name: "Tiers" })).getByRole("button", {
+    name,
+  });
+const ids = (policy: FallbackPolicy) => policy.tierGroups.map(({ id }) => id);
+
+beforeEach(() => {
+  lists.models = {};
+  lists.signedIn = null;
+});
+afterEach(cleanup);
+
+describe("saving", () => {
+  it("writes the default tiers with the first change on an environment with nothing saved", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = fakeStore({
+      saved: { policy: seededRoutingPolicy(), revision: null },
+      canEdit: true,
+      answer: accept,
+      reread: () => Promise.resolve(null),
+    });
+    mount(store, NO_COMPUTER);
+    expect(tierRow(/Frontier/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+
+    await user.click(screen.getByRole("tab", { name: "When to switch" }));
+    await user.click(
+      screen.getByRole("switch", { name: "Wait for the limit to reset" }),
+    );
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0].revision).toBeNull();
+    expect(ids(writes[0].policy)).toEqual(["frontier", "flagship", "standard"]);
+    expect(writes[0].policy.ladder).toEqual(["profile", "tier", "notify"]);
+    expect(await screen.findByText("Saved")).toBeTruthy();
+  });
+
+  it("keeps both of two quick edits and sends the second against the first's revision", async () => {
+    const user = userEvent.setup();
+    const first = Promise.withResolvers<RoutingWriteResult>();
+    let calls = 0;
+    const { store, writes } = fakeStore({
+      saved: { policy: policyWith({}), revision: 1 },
+      canEdit: true,
+      answer: (policy, revision) => {
+        calls += 1;
+        return calls === 1 ? first.promise : accept(policy, revision);
+      },
+      reread: () => Promise.resolve(null),
+    });
+    mount(store, NO_COMPUTER);
+
+    await user.click(master());
+    await user.click(screen.getByRole("tab", { name: "When to switch" }));
+    await user.click(
+      screen.getByRole("switch", { name: "Wait for the limit to reset" }),
+    );
+    expect(writes).toHaveLength(1);
+    await act(async () => {
+      first.resolve({
+        kind: "saved",
+        saved: { policy: writes[0].policy, revision: 2 },
+      });
+      await first.promise;
+    });
+
+    expect(writes).toHaveLength(2);
+    expect(writes[1].revision).toBe(2);
+    expect(writes[1].policy.enabled).toBe(false);
+    expect(writes[1].policy.ladder).not.toContain("wait");
+  });
+
+  it("saves a rename once, on Enter, moving the default tier with it", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = editable(policyWith({}));
+    mount(store, NO_COMPUTER);
+    const name = screen.getByRole("textbox", { name: "Tier name" });
+
+    await user.clear(name);
+    await user.type(name, "Daily");
+    expect(writes).toHaveLength(0);
+    await user.keyboard("{Enter}");
+
+    expect(writes).toHaveLength(1);
+    expect(ids(writes[0].policy)).toEqual(["Daily", "light"]);
+    expect(writes[0].policy.defaultTierGroupId).toBe("Daily");
+    expect(document.activeElement).toBe(name);
+  });
+
+  it("sends a name still being typed when the page closes", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = editable(policyWith({}));
+    const view = mount(store, NO_COMPUTER);
+    const name = screen.getByRole("textbox", { name: "Tier name" });
+    await user.clear(name);
+    await user.type(name, "Daily");
+
+    view.unmount();
+
+    expect(writes.map((write) => ids(write.policy))).toEqual([
+      ["Daily", "light"],
+    ]);
+  });
+
+  it("refuses a name another tier has, without saving it", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = editable(policyWith({}));
+    mount(store, NO_COMPUTER);
+    const name = screen.getByRole("textbox", { name: "Tier name" });
+
+    await user.clear(name);
+    await user.type(name, "light{Enter}");
+
+    expect(screen.getByText("Another tier has this name")).toBeTruthy();
+    expect(writes).toHaveLength(0);
+  });
+
+  it("puts the saved values back and says so when a write fails", async () => {
+    const user = userEvent.setup();
+    const { store } = fakeStore({
+      saved: { policy: policyWith({}), revision: 1 },
+      canEdit: true,
+      answer: () =>
+        Promise.resolve({ kind: "failed", message: "Couldn't save." }),
+      reread: () => Promise.resolve(null),
+    });
+    mount(store, NO_COMPUTER);
+
+    await user.click(master());
+
+    expect(await screen.findByText("Couldn't save.")).toBeTruthy();
+    expect(master().getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("shows who changed it and their values after losing a write", async () => {
+    const user = userEvent.setup();
+    const { store } = fakeStore({
+      saved: { policy: policyWith({}), revision: 1 },
+      canEdit: true,
+      answer: () => Promise.resolve({ kind: "conflict", changedBy: "Sam" }),
+      reread: () => Promise.resolve(null),
+    });
+    const view = mount(store, NO_COMPUTER);
+    await user.click(master());
+
+    view.rerender(
+      page(
+        {
+          ...store,
+          read: {
+            kind: "ready",
+            saved: {
+              policy: policyWith({ tierGroups: [tier("theirs", ["opus"])] }),
+              revision: 2,
+            },
+          },
+        },
+        NO_COMPUTER,
+        null,
+      ),
+    );
+
+    expect(await screen.findByText("Changed by Sam a moment ago")).toBeTruthy();
+    expect(tierRow(/theirs/)).toBeTruthy();
+  });
+
+  it("reads back a write whose answer was lost before saying anything about it", async () => {
+    const user = userEvent.setup();
+    const reread = vi.fn(() =>
+      Promise.resolve({ policy: policyWith({}), revision: null }),
+    );
+    const { store } = fakeStore({
+      saved: { policy: policyWith({}), revision: null },
+      canEdit: true,
+      answer: (policy) =>
+        Promise.resolve({ kind: "unknown", message: "Lost.", sent: policy }),
+      reread,
+    });
+    mount(store, NO_COMPUTER);
+
+    await user.click(master());
+
+    expect(reread).toHaveBeenCalledOnce();
+    expect(
+      await screen.findByText(
+        "That change wasn't saved, so the saved settings are back.",
+      ),
+    ).toBeTruthy();
+    expect(master().getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("resets to routing off with the default steps and tiers, after asking", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = editable(
+      policyWith({ ladder: ["wait", "notify"], maxWaitMinutes: 60 }),
+    );
+    mount(store, NO_COMPUTER);
+    await user.click(screen.getByRole("tab", { name: "When to switch" }));
+
+    await user.click(
+      screen.getByRole("button", { name: "Reset model routing" }),
+    );
+    expect(writes).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "Reset" }));
+
+    expect(writes.map((write) => write.policy)).toEqual([
+      { ...seededRoutingPolicy(), enabled: false },
+    ]);
+  });
+});
+
+describe("tiers", () => {
+  it("keeps a new tier off the store until it has both a name and a model", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = editable(policyWith({}));
+    mount(store, NO_COMPUTER);
+
+    await user.click(screen.getByRole("button", { name: "New tier" }));
+    const name = screen.getByRole("textbox", { name: "Tier name" });
+    await user.type(name, "Docs{Enter}");
+    expect(writes).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "new: pick haiku" }));
+
+    expect(writes).toHaveLength(1);
+    expect(ids(writes[0].policy)).toEqual(["standard", "light", "Docs"]);
+  });
+
+  it("replaces the model it just added on a second pick, keeping Add model", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = editable(policyWith({}));
+    mount(store, NO_COMPUTER);
+    const add = screen.getByRole("button", { name: "Add model" });
+
+    await user.click(screen.getByRole("button", { name: "new: pick haiku" }));
+    await user.click(screen.getByRole("button", { name: "new: then sonnet" }));
+
+    expect(
+      writes
+        .at(-1)
+        ?.policy.tierGroups[0].candidates.map((entry) => entry.modelFamily),
+    ).toEqual(["sonnet", "sonnet"]);
+    expect(screen.getByRole("button", { name: "Add model" })).toBe(add);
+  });
+
+  it("saves no tiers and no default after the last one is deleted, and can undo", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = editable(
+      policyWith({ tierGroups: [tier("standard", ["sonnet"])] }),
+    );
+    mount(store, NO_COMPUTER);
+
+    await user.click(screen.getByRole("button", { name: "Delete tier" }));
+    expect(writes.at(-1)?.policy.tierGroups).toEqual([]);
+    expect(writes.at(-1)?.policy.defaultTierGroupId).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+
+    expect(ids(writes[1].policy)).toEqual(["standard"]);
+    expect(writes[1].policy.defaultTierGroupId).toBe("standard");
+    expect(screen.queryByRole("button", { name: /New tier/ })).toBeTruthy();
+    expect(
+      within(screen.getByRole("list", { name: "Tiers" })).getAllByRole(
+        "button",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("searches 40 tiers and reorders them with the keyboard", async () => {
+    const user = userEvent.setup();
+    const many = Array.from({ length: 40 }, (_, index) =>
+      tier(`tier ${String(index + 1)}`, ["sonnet"]),
+    );
+    const { store, writes } = editable(
+      policyWith({ tierGroups: many, defaultTierGroupId: null }),
+    );
+    mount(store, NO_COMPUTER);
+
+    tierRow(/^tier 2sonnet/).focus();
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    expect(ids(writes[0].policy).slice(0, 2)).toEqual(["tier 2", "tier 1"]);
+    expect(document.activeElement).toBe(tierRow(/^tier 2sonnet/));
+
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search tiers" }),
+      "tier 37",
+    );
+    expect(
+      within(screen.getByRole("list", { name: "Tiers" })).getAllByRole(
+        "button",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("shows what a pattern matches, a model's default effort and a signed-out provider", () => {
+    lists.models = { claude: CLAUDE_MODELS };
+    lists.signedIn = new Set(["codex"]);
+    mount(
+      editable(policyWith({ tierGroups: [tier("standard", ["*o*"])] })).store,
+      ONLINE,
+    );
+
+    expect(screen.getByText("matches Opus, Sonnet")).toBeTruthy();
+    expect(screen.getByText("· High")).toBeTruthy();
+    expect(screen.getByText("No Claude Code account signed in")).toBeTruthy();
+  });
+});
+
+describe("with nobody to answer, or nothing to change", () => {
+  it("claims no matches, effort or sign-out with no computer online, and can't test", () => {
+    lists.models = { claude: CLAUDE_MODELS };
+    mount(
+      editable(policyWith({ tierGroups: [tier("standard", ["*o*"])] })).store,
+      NO_COMPUTER,
+    );
+
+    expect(screen.queryByText(/^matches/)).toBeNull();
+    expect(screen.queryByText("· High")).toBeNull();
+    expect(screen.queryByText(/account signed in/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Test a model" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("hides Test a model on a computer that cannot run it", () => {
+    mount(editable(policyWith({})).store, ONLINE);
+
+    expect(screen.queryByRole("button", { name: "Test a model" })).toBeNull();
+  });
+
+  it("says why a team's page can't be changed, and offers nothing that would", () => {
+    const { store } = fakeStore({
+      saved: { policy: policyWith({}), revision: 1 },
+      canEdit: false,
+      answer: accept,
+      reread: () => Promise.resolve(null),
+    });
+    render(page(store, NO_COMPUTER, "This is set for your whole team."), {
+      wrapper: Providers,
+    });
+
+    expect(screen.getByText("This is set for your whole team.")).toBeTruthy();
+    expect(master()).toHaveProperty("disabled", true);
+    for (const name of ["New tier", "Add model", "Delete tier"])
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Tier name" })).toHaveProperty(
+      "readOnly",
+      true,
+    );
+  });
+
+  it("counts this person's agents still switching once routing is off", async () => {
+    mount(editable(policyWith({ enabled: false })).store, ONLINE);
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/2 of your agents on Studio are already switching/),
+      ).toBeTruthy(),
+    );
+  });
+});
