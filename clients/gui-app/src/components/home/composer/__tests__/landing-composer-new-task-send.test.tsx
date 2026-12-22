@@ -1370,22 +1370,25 @@ it("keeps queued and unfinished follow-ups as editable draft paragraphs after cl
   expect(createEpic).toHaveBeenCalledTimes(1);
 });
 
-it("retries a refused create, and the draft stays editable with its text after another refusal", async () => {
+it("shows the host's refusal, retries, and keeps the draft editable with its text after another refusal", async () => {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
   markOpenedDraftAsNewTask(DRAFT_ID);
   mountComposer(DRAFT_ID, null);
   await prepareComposerContent();
   vi.useFakeTimers();
-  createEpic.mockResolvedValue({ refusal: { message: "not now" } });
+  const message = "This computer can’t open its local store.";
+  createEpic.mockResolvedValue({
+    refusal: { kind: "local-store-unavailable", message, remedy: "Repair it." },
+  });
 
   press();
   await advance(0);
-  expect(screen.getByRole("alert").textContent).toContain(
-    "Couldn’t confirm delivery",
-  );
+  expect(screen.getByRole("alert").textContent).toContain(message);
+  expect(screen.queryByText(/confirm delivery/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await advance(0);
   expect(createEpic).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("alert").textContent).toContain(message);
   expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
   expect(
     screen.getByRole<HTMLButtonElement>("button", { name: "Submit landing" })

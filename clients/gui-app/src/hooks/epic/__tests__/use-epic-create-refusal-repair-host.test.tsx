@@ -292,6 +292,26 @@ describe("a refused epic.create repairs the host it was dispatched to", () => {
     expect(pending?.refusal).toEqual(REFUSAL);
   });
 
+  it("offers Repair again when a Retry is refused, after the first notice is gone", async () => {
+    const fixture = createFixture(REFUSED_RESPONSE);
+    const { result } = renderHook(
+      () => useEpicCreateForClient(fixture.client),
+      { wrapper: fixture.Wrapper },
+    );
+    for (const id of ["epic-1", "epic-retry"]) {
+      toastErrorCalls.length = 0;
+      await act(async () => {
+        await result.current.mutateAsync({
+          ...CREATE_VARIABLES,
+          epic: { ...CREATE_VARIABLES.epic, id },
+        });
+      });
+      expect(toastErrorCalls).toMatchObject([
+        { message: REFUSAL.message, action: { label: "Repair" } },
+      ]);
+    }
+  });
+
   it("scopes the dialog's gate and its rebind to that same host", () => {
     openLocalStoreRepair({ hostId: PLACEMENT_HOST_ID, refusal: REFUSAL });
 
