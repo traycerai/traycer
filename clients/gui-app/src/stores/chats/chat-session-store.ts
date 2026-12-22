@@ -6427,9 +6427,15 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly range: OrdinalRange;
       readonly chargedCatchUpTurnId: string | null;
       readonly chargedCatchUpRounds: number | null;
+      readonly chargedRoundsByTurn: Map<string, number>;
     }): void => {
-      const { requestId, range, chargedCatchUpTurnId, chargedCatchUpRounds } =
-        input;
+      const {
+        requestId,
+        range,
+        chargedCatchUpTurnId,
+        chargedCatchUpRounds,
+        chargedRoundsByTurn,
+      } = input;
       for (const [turnId, entry] of [...unconfirmedColdTurns]) {
         const updated = chargedColdWriteEntry({
           requestId,
@@ -6439,7 +6445,13 @@ export function createChatSessionStoreWithNotificationDependencies(
           chargedCatchUpTurnId,
           chargedCatchUpRounds,
         });
-        if (updated !== null) unconfirmedColdTurns.set(turnId, updated);
+        if (updated !== null) {
+          unconfirmedColdTurns.set(turnId, updated);
+          chargedRoundsByTurn.set(
+            turnId,
+            Math.max(chargedRoundsByTurn.get(turnId) ?? 0, updated.rounds),
+          );
+        }
       }
       const records = get().transcriptWindow.records.messages;
       for (const [messageId, entry] of [...unconfirmedColdMessages]) {
@@ -6453,7 +6465,15 @@ export function createChatSessionStoreWithNotificationDependencies(
           chargedCatchUpTurnId,
           chargedCatchUpRounds,
         });
-        if (updated !== null) unconfirmedColdMessages.set(messageId, updated);
+        if (updated !== null) {
+          unconfirmedColdMessages.set(messageId, updated);
+          if (turnId !== null) {
+            chargedRoundsByTurn.set(
+              turnId,
+              Math.max(chargedRoundsByTurn.get(turnId) ?? 0, updated.rounds),
+            );
+          }
+        }
       }
     };
 
@@ -6468,30 +6488,36 @@ export function createChatSessionStoreWithNotificationDependencies(
       catchUpBudget = { turnId, unsound, rounds };
     };
 
-    const chargeDeferredColdTurnWrite = (
-      turnId: string,
-      requestSeq: number,
-      activeTurnId: string | null,
-    ): number | null => {
-      const entry = unconfirmedColdTurns.get(turnId);
+    const chargeDeferredColdTurnWrite = (input: {
+      readonly turnId: string;
+      readonly requestSeq: number;
+      readonly activeTurnId: string | null;
+      readonly chargedRoundsByTurn: Map<string, number>;
+    }): void => {
+      const entry = unconfirmedColdTurns.get(input.turnId);
       if (
         entry === undefined ||
         entry.deferredChargeAfterSeq === null ||
-        requestSeq <= entry.deferredChargeAfterSeq
+        input.requestSeq <= entry.deferredChargeAfterSeq
       ) {
-        return null;
+        return;
       }
+      const alreadyCharged = input.chargedRoundsByTurn.get(input.turnId);
       const nextRounds =
-        Math.max(entry.rounds, budgetForTurn(turnId).rounds) + 1;
-      unconfirmedColdTurns.set(turnId, {
+        alreadyCharged !== undefined
+          ? Math.max(entry.rounds + 1, alreadyCharged)
+          : Math.max(entry.rounds, budgetForTurn(input.turnId).rounds) + 1;
+      unconfirmedColdTurns.set(input.turnId, {
         writeMark: entry.writeMark,
         rounds: nextRounds,
         pendingOrdinals: null,
         deferredChargeAfterSeq: null,
         lastChargedRequestId: null,
       });
-      syncDeferredChargeBudget(turnId, nextRounds, activeTurnId);
-      return nextRounds;
+      if (alreadyCharged === undefined) {
+        input.chargedRoundsByTurn.set(input.turnId, nextRounds);
+        syncDeferredChargeBudget(input.turnId, nextRounds, input.activeTurnId);
+      }
     };
 
     const chargeDeferredColdMessageWrite = (input: {
@@ -6543,18 +6569,18 @@ export function createChatSessionStoreWithNotificationDependencies(
         return;
       }
       const activeTurnId = writingTurnId();
-      const chargedRoundsByTurn = new Map<string, number>();
+      const chargedRoundsByTurn = new Map<string, number>(
+        sentUnderMark.chargedTurnRounds ?? undefined,
+      );
       for (const message of response.messages) {
         if (message.role !== "assistant") continue;
         if (message.turnId !== null) {
-          const chargedTurnRounds = chargeDeferredColdTurnWrite(
-            message.turnId,
-            sentUnderMark.seq,
+          chargeDeferredColdTurnWrite({
+            turnId: message.turnId,
+            requestSeq: sentUnderMark.seq,
             activeTurnId,
-          );
-          if (chargedTurnRounds !== null) {
-            chargedRoundsByTurn.set(message.turnId, chargedTurnRounds);
-          }
+            chargedRoundsByTurn,
+          });
         }
         chargeDeferredColdMessageWrite({
           messageId: message.messageId,
@@ -6614,9 +6640,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       requestId: string,
       range: OrdinalRange,
       repairs: boolean,
-    ): void => {
+    ): ReadonlyMap<string, number> | null => {
       let chargedTurnId: string | null = null;
       let chargedRounds: number | null = null;
+      const chargedRoundsByTurn = new Map<string, number>();
       if (repairs) {
         pendingCatchUp = null;
         if (catchUpBudget !== null) {
@@ -6626,6 +6653,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           };
           chargedTurnId = catchUpBudget.turnId;
           chargedRounds = catchUpBudget.rounds;
+          chargedRoundsByTurn.set(chargedTurnId, chargedRounds);
         }
       }
       chargeUnconfirmedColdWritesForRange({
@@ -6633,7 +6661,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         range,
         chargedCatchUpTurnId: chargedTurnId,
         chargedCatchUpRounds: chargedRounds,
+        chargedRoundsByTurn,
       });
+      return chargedRoundsByTurn.size === 0 ? null : chargedRoundsByTurn;
     };
 
     const settleUnconfirmedColdMessageWrite = (input: {
@@ -8148,6 +8178,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly write: number;
       readonly body: number;
       readonly completeIndex: boolean;
+      readonly chargedTurnRounds: ReadonlyMap<string, number> | null;
       writtenTurns: Set<string> | null;
       partialRewrites: Set<number> | null;
       wait: HydrationRequest | null;
@@ -9746,12 +9777,17 @@ export function createChatSessionStoreWithNotificationDependencies(
         writtenTurns: null,
         partialRewrites: null,
       };
+      const chargedTurnRounds = chargeCatchUpRepairForRange(
+        requestId,
+        next,
+        repairs,
+      );
       const mark: HydrationRequestMark = {
         ...requestMark,
+        chargedTurnRounds,
         wait: writingTurnId() === null ? request : null,
       };
       hydrationRequestMarks.set(requestId, mark);
-      chargeCatchUpRepairForRange(requestId, next, repairs);
       sendLoadRange(client, request, declaration);
       // The cap binding is a SUPERSEDE-AND-REPLAN, never silent trust: the
       // evicted oldest entries are replaced by one NEW wider request covering
@@ -9799,8 +9835,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // what it can contain is what the current mark says.
         hydrationRequestMarks.set(widerRequestId, {
           ...requestMark,
+          seq: ++mintedRangeSeq,
           viewportRead: evictedViewportRead,
           sentAt: performance.now(),
+          chargedTurnRounds: null,
           wait: null,
         });
         sendLoadRange(
