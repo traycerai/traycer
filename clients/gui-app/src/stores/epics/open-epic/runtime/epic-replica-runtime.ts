@@ -1885,6 +1885,10 @@ export function createEpicReplicaRuntime(
       return;
     }
     delivery.batch(() => {
+      // The verdicts of the connections being replaced say nothing about the
+      // new ones.
+      poolOpenStatus = "pending";
+      poolOpenRecordsDenied = false;
       if (installedArm === "lanes") resetLaneRole(false);
       control.beginFreshCycle(false);
       // Close BEFORE discarding and open AFTER: the re-subscribe reads the
