@@ -190,6 +190,8 @@ it.each([
   ["012345a6789", "0123456789", true],
   ["start wolf end", "start fox end", true],
   ["A different sentence", "Draft notes", false],
+  ["axxxxxxxxxxxx", "a substantial", false],
+  ["s", "substantial", false],
   ["", "Draft notes", false],
   ["anything", "", false],
 ])("tells whether %j is an edit of %j: %s", (text, base, edit) => {

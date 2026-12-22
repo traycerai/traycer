@@ -3,7 +3,15 @@
  * successful probe unlocks the records lane, and a refusal closes the
  * required lanes while keeping the replica and unacknowledged body work.
  */
-import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { encodeDocStateVectorBase64 } from "../runtime/dirty-watermark";
@@ -915,9 +923,9 @@ function buildCoalescingRig(): CoalescingRig {
   };
 }
 
-/** Drains the command queue's async send chain - native Promises only, so one macrotask flushes it regardless of chain depth. */
+/** Drains the command queue's async send chain - native Promises only, so one step of the fake clock flushes it regardless of chain depth. */
 async function flushMicrotasks(): Promise<void> {
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  await vi.advanceTimersByTimeAsync(0);
 }
 
 /** A rebuild too many forgets that this person may write, and nothing leaves. */
@@ -935,8 +943,13 @@ async function expectWritesStillSent(rig: CoalescingRig): Promise<void> {
 describe("replacement coalescing across the state and status lanes (FIX B)", () => {
   const runtimes: EpicReplicaRuntime[] = [];
 
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
   afterEach(() => {
     for (const runtime of runtimes.splice(0)) runtime.dispose();
+    vi.useRealTimers();
   });
 
   it("the state lane and the status lane both reporting the SAME authority epoch rebuild the replica exactly ONCE", async () => {
@@ -1041,8 +1054,13 @@ describe("replacement coalescing across the state and status lanes (FIX B)", () 
 describe("resume-too-old replacement scope (FIX C)", () => {
   const runtimes: EpicReplicaRuntime[] = [];
 
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
   afterEach(() => {
     for (const runtime of runtimes.splice(0)) runtime.dispose();
+    vi.useRealTimers();
   });
 
   it("does not clear the write gate, unlike an authority-epoch-changed replacement", async () => {

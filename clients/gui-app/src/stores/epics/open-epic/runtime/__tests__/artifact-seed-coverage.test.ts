@@ -293,6 +293,45 @@ describe("receipted replay bases and acknowledged archives", () => {
       });
     });
 
+    it("proves nothing for a cut without the beginning of its history", () => {
+      const source = paragraphDoc("spec", "Notes", 490);
+      const receipt = coverage("source-guid", source);
+      const known = Y.encodeStateVector(source);
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText("Unsaved")]);
+      source
+        .getXmlFragment(artifactBodyFragmentName("spec"))
+        .insert(1, [paragraph]);
+      const seed = paragraphDoc("spec", "Notes", 491);
+      const partial = Y.encodeStateAsUpdate(source, known);
+      const cut = {
+        artifactId: "spec",
+        binding: "binding-a",
+        attachment: "attachment-a",
+        cutId: "partial",
+        publishedSeq: null,
+        source: {
+          sourceDocGuid: "source-guid",
+          baseUpdate: Y.encodeStateAsUpdate(new Y.Doc()),
+          localUpdate: partial,
+          rawUpdate: partial,
+          includedLocalSequence: 1,
+        },
+      };
+      expect(
+        proveAcknowledgedArchive(
+          "spec",
+          [cut],
+          {
+            update: Y.encodeStateAsUpdate(seed),
+            receipt,
+            publishedSeq: undefined,
+          },
+          false,
+        ),
+      ).toBeNull();
+    });
+
     it("proves nothing from a receipt for another document", () => {
       const { archive, afterBoth } = acknowledgedCuts();
       expect(

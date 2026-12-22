@@ -192,15 +192,30 @@ function markChanges(
 }
 
 /** Text both changed: the seed's characters stay, with their identities, and
- * the writer's additions, deletions and marks are written among them. */
+ * the writer's additions, deletions and marks are written among them. What of
+ * the writer's `landed` in the seed counts as text both started from. */
 function writeJoinedText(
   schema: Schema,
-  base: readonly Y.XmlText[],
-  local: readonly Y.XmlText[],
-  seed: readonly Y.XmlText[],
+  {
+    base,
+    local,
+    leaves: seed,
+    landed,
+  }: Extract<ChildPlacement, { kind: "joined-run" }>,
 ): void {
-  const before = markedCharacters(schema, base);
+  const noMarks: CharacterMarks = new Map();
   const ours = markedCharacters(schema, local);
+  const start = markedCharacters(schema, base);
+  const before =
+    landed === null
+      ? start
+      : [
+          ...start.slice(0, landed.from),
+          ...ours
+            .slice(landed.from, landed.to)
+            .map((typed) => ({ ...typed, marks: noMarks })),
+          ...start.slice(landed.from),
+        ];
   const theirs = markedCharacters(schema, seed);
   const characters = (list: readonly MarkedCharacter[]): string[] =>
     list.map(({ character }) => character);
@@ -211,7 +226,6 @@ function writeJoinedText(
   );
   let place = { text: seed[0], offset: 0 };
   const writes: (() => void)[] = [];
-  const noMarks: CharacterMarks = new Map();
   let added = { text: "", marks: noMarks };
   const flush = (): void => {
     if (added.text === "") return;
@@ -360,7 +374,7 @@ export function writeBodyChildren(
         writeText(schema, part.base, part.local, part.leaves);
         break;
       case "joined-run":
-        writeJoinedText(schema, part.base, part.local, part.leaves);
+        writeJoinedText(schema, part);
         break;
       case "keep":
         recordPeerMatch(part, translated);

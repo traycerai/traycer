@@ -525,6 +525,8 @@ export function readArtifactBodyReplayProof(
   doc: Y.Doc,
   artifactId: string,
 ): ArtifactBodyReplayProof | null {
+  // Without its beginning a history may name no root either.
+  if (!hasCompleteHistory(doc)) return null;
   // A body nothing has written to yet has no root at all.
   if (doc.share.size === 0) return { body: null, snapshot: Y.snapshot(doc) };
   return readMarkdownBodyProof(doc, artifactBodyFragmentName(artifactId));
