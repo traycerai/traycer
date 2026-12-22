@@ -387,7 +387,6 @@ export function ProviderSections(props: {
   readonly badge: ReactNode;
   readonly action: ReactNode;
   readonly footer: ReactNode;
-  readonly beforeTabs: ReactNode;
   readonly tabs: readonly ProviderTabKey[];
   readonly activeTab: ProviderTabKey;
   readonly onActiveTabChange: (tab: ProviderTabKey) => void;
@@ -418,7 +417,6 @@ export function ProviderSections(props: {
         action={props.action}
         footer={props.footer}
       />
-      {props.beforeTabs}
       <div className="flex flex-1 flex-col md:min-h-0">
         <Tabs
           value={activeTab}

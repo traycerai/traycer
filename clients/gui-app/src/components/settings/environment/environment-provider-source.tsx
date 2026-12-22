@@ -643,7 +643,6 @@ function EnvironmentProviders(
                       />
                     }
                     footer={null}
-                    beforeTabs={null}
                     tabs={tabs}
                     activeTab={activeTab}
                     onActiveTabChange={(tab) => {

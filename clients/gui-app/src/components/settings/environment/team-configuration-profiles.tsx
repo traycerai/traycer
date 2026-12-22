@@ -189,6 +189,7 @@ export function ConfigurationProfiles(props: {
         onCloseAutoFocus={null}
         usagePresentation={null}
         eligibilityControls={{
+          offered: () => true,
           pending: () => setEnabledPut.isPending,
           disabledReason: () =>
             profileEnablementDisabledReason(canEdit, source),
