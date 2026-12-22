@@ -1546,6 +1546,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                 viewTabId={viewTabId}
                 hostId={tabHostId}
                 chatId={taskId}
+                mentionRoots={resolvedMentionRoots}
                 editorRef={editorRef}
               >
                 <ComposerShell

@@ -335,7 +335,7 @@ function SnapshotBundleFileRow(props: {
           isStreaming={false}
           endState={null}
           reason={props.entry.reason}
-          clickHandlers={null}
+          target={null}
         />
       </button>
     </TooltipWrapper>

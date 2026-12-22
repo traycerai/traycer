@@ -370,6 +370,7 @@ function MessageBox(props: {
         viewTabId={props.viewTabId}
         hostId={HOST_ID}
         chatId={null}
+        mentionRoots={[]}
         editorRef={editorRef}
       >
         <div

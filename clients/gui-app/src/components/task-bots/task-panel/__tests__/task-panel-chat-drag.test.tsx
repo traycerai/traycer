@@ -289,6 +289,7 @@ function MessageBox(): ReactNode {
       viewTabId={VIEW_TAB_ID}
       hostId={messageBoxHostId}
       chatId={null}
+      mentionRoots={[]}
       editorRef={editorRef}
     >
       <div data-testid="message-box">
