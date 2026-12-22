@@ -356,6 +356,17 @@ const TREE_ARTIFACTS = [
     { age: 9_000_000, kind: "spec", parentId: null, layout: "folder" },
   ),
 ];
+const WITH_SCROLL_TREE =
+  new URLSearchParams(window.location.search).get("scrolltree") === "1";
+const SCROLL_TREE_ARTIFACTS = Array.from({ length: 24 }, (_, index) => {
+  const id = `task-panel-tabs-scroll-${String(index + 1)}`;
+  return artifact(id, `Scrollable artifact ${String(index + 1)}`, {
+    age: 10_000_000 + index,
+    kind: "ticket",
+    parentId: null,
+    layout: "folder",
+  });
+});
 const TREE_CHATS = {
   "task-panel-tabs-bot-docs": chatProjection("task-panel-tabs-bot-docs", {
     title: "Docs helper",
@@ -475,7 +486,11 @@ const CONDUCTOR_CHATS = Object.fromEntries(
 );
 
 const SEEDED_ARTIFACTS = WITH_TREE
-  ? [...ARTIFACTS, ...TREE_ARTIFACTS]
+  ? [
+      ...ARTIFACTS,
+      ...TREE_ARTIFACTS,
+      ...(WITH_SCROLL_TREE ? SCROLL_TREE_ARTIFACTS : []),
+    ]
   : ARTIFACTS;
 const SEEDED_CHATS = {
   "task-panel-tabs-bot": chatProjection("task-panel-tabs-bot", {

@@ -37,8 +37,7 @@ function renderMoreMenu(edge: "left" | "right" | null): void {
     <SidebarRowMoreMenu
       nodeId={ROW_ID}
       label="Row actions"
-      className=""
-      size="icon-xs"
+      drawn={{ className: "", size: "icon-xs" }}
       entries={entries()}
     />
   );
