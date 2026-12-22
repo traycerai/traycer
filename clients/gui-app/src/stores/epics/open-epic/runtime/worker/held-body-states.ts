@@ -108,16 +108,9 @@ export class HeldBodyStates {
   ): boolean {
     if (this.head === null || !heldByHead(seed.child, this.head)) return false;
     const { key } = seed;
-    if (this.walked === null || index < this.walked.from)
-      this.walked = {
-        from: index,
-        to: index,
-        blocks: new Map(),
-        present: new Set(),
-      };
-    this.walk(this.walked);
+    const walked = this.walkedFrom(index);
     for (const block of blocks) {
-      const history = this.walked.blocks.get(block) ?? [];
+      const history = walked.blocks.get(block) ?? [];
       let current: string | null = null;
       for (const entry of history) {
         if (entry.from <= index) current = entry.key;
@@ -126,6 +119,28 @@ export class HeldBodyStates {
       if (current === key) return true;
     }
     return false;
+  }
+
+  /** The content key of the first of `blocks` that the last held edit leaves. */
+  last(index: number, blocks: Iterable<string>): string | null {
+    const walked = this.walkedFrom(index);
+    for (const block of blocks) {
+      const key = walked.blocks.get(block)?.at(-1)?.key;
+      if (key !== undefined && key !== null) return key;
+    }
+    return null;
+  }
+
+  private walkedFrom(index: number): Walked {
+    if (this.walked === null || index < this.walked.from)
+      this.walked = {
+        from: index,
+        to: index,
+        blocks: new Map(),
+        present: new Set(),
+      };
+    this.walk(this.walked);
+    return this.walked;
   }
 
   /** Whether the server holds `seed`'s block as the candidate had it before this pass. */

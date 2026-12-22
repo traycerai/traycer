@@ -250,6 +250,7 @@ export function proveAcknowledgedArchive(
           previous: new Map(),
           translated: new Map(),
           later: undefined,
+          last: undefined,
           served: () => true,
           client: undefined,
         });
