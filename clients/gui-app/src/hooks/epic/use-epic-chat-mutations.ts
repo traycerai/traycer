@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendWhenChatFileReady } from "@/lib/chats/held-file-create";
@@ -929,7 +930,9 @@ export function useThreadPlacement() {
         hostId,
         viewerHostId: sessionClient?.getActiveHostId() ?? null,
       }),
-      onSuccess: (_data, variables, ctx) => {
+      onSuccess: (result, variables, ctx) => {
+        if (!result.updated && variables.threadAction === "move")
+          toast.error("Couldn't move thread.");
         for (const host of new Set([
           ctx.hostId,
           ctx.viewerHostId,

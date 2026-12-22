@@ -20,6 +20,15 @@ export function BotOrderDropLine(props: {
 }): ReactNode {
   const edge = useTaskBotOrderLineEdge(props.listId, props.rowKey);
   if (edge === null) return null;
+  if (edge === "inside") {
+    return (
+      <div
+        aria-hidden
+        data-testid="thread-parent-highlight"
+        className="pointer-events-none absolute inset-0 z-20 rounded-md bg-primary/10 ring-2 ring-inset ring-primary"
+      />
+    );
+  }
   return (
     <div
       aria-hidden

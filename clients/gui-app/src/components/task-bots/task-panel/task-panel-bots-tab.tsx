@@ -1,3 +1,5 @@
+import { ThreadMovePending } from "./inline-thread-move";
+import { useThreadDrop } from "./use-thread-drop";
 import { BotAttentionBell } from "./bot-attention-bell";
 import {
   AttentionContext,
@@ -551,7 +553,14 @@ function TaskBotsList(
       };
     });
   }, [bots, isSetAside, props.bots]);
+  const threadDrop = useThreadDrop({
+    epicId,
+    tabId,
+    rows: live.focusChats,
+    isSetAside,
+  });
   const target = useBotOrderDropTarget({
+    threadDrop,
     epicId,
     tabId,
     listId,
@@ -602,6 +611,7 @@ function TaskBotsList(
       {filter === null && hidden.length > 0 && (
         <HiddenChatAttention hidden={hidden} />
       )}
+      {threadDrop.pending ? <ThreadMovePending /> : null}
       <BotOrderDropZone {...target.dropZone} />
       <BotOrderAnnouncer said={target.said} />
     </PendingRestoresContext>

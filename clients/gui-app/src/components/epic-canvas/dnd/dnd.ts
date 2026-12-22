@@ -331,12 +331,13 @@ export interface ComposerAttachmentDropTargetData {
 /**
  * Where a bot row dropped on its Bots list lands: before the bot whose rank
  * key is `before`, or at the end (`null`). The insertion line is drawn on the
- * `lineEdge` of the row `lineRowKey`.
+ * `lineEdge` of the row `lineRowKey`. For a thread, "inside" highlights
+ * the parent row itself and never changes the bot order.
  */
 export interface TaskBotOrderDrop {
   readonly before: string | null;
   readonly lineRowKey: string;
-  readonly lineEdge: "top" | "bottom";
+  readonly lineEdge: "top" | "bottom" | "inside";
 }
 
 /**
