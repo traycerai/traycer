@@ -926,7 +926,7 @@ export class OpenEpicSessionRegistry {
   private disposingBodyProgress = false;
   private readonly heldBodyJournal: HeldBodyJournal | null;
   /** Body cuts still unstored after a bounded exit-review flush. */
-  private readonly stalledBodyCuts = new WeakSet<RendererBodyCutRef>();
+  private readonly stalledBodyCuts = new Set<RendererBodyCutRef>();
   /**
    * Set while cuts are retired for a reason other than a server covering them
    * or the person discarding them (a binding fence, an identity change): their
@@ -953,9 +953,13 @@ export class OpenEpicSessionRegistry {
     this.heldBodyJournal?.observe({
       writerReleased: (account, epic) =>
         this.sessions.transact(() => this.retakeHeldBodies(account, epic)),
-      stored: () => this.sessions.notify(),
+      stored: () => {
+        this.clearStoredStalledBodyCuts();
+        this.sessions.notify();
+      },
       faulted: () => this.sessions.notify(),
       cleared: () => {
+        this.stalledBodyCuts.clear();
         for (const state of this.heldBodyRestores.values()) {
           for (const claim of state.pending) claim.stop();
           state.pending.clear();
@@ -1261,6 +1265,7 @@ export class OpenEpicSessionRegistry {
       },
       retireCut: (covered) => {
         this.bodyCutOrigins.delete(covered);
+        this.stalledBodyCuts.delete(covered);
         if (!this.disposingBodyProgress && !this.keepsHeldBodiesOnRetire)
           this.heldBodyJournal?.release(covered);
         covered.retire();
@@ -3049,6 +3054,7 @@ export class OpenEpicSessionRegistry {
       // The device copy outlives the identity; its next open restores it.
       for (const epicId of this.heldBodyRestores.keys())
         this.closeHeldBodies(epicId);
+      this.stalledBodyCuts.clear();
       this.heldBodyJournal?.forgetHeld();
     });
   }
@@ -3297,24 +3303,26 @@ export class OpenEpicSessionRegistry {
     return this.getUnsyncedEdits();
   }
 
+  private clearStoredStalledBodyCuts(): void {
+    const journal = this.heldBodyJournal;
+    if (journal === null) {
+      this.stalledBodyCuts.clear();
+      return;
+    }
+    for (const cut of this.stalledBodyCuts) {
+      if (!cut.isOwed() || journal.isStored(cut)) {
+        this.stalledBodyCuts.delete(cut);
+      }
+    }
+  }
+
   private markUnstoredCutsStalled(journal: HeldBodyJournal): void {
     for (const rooms of this.bodyProgress.values()) {
       for (const room of rooms.values()) {
         for (const cut of room.driver.cuts()) {
-          if (!journal.isStored(cut)) this.stalledBodyCuts.add(cut);
-        }
-      }
-    }
-    const handles: OpenEpicStoreHandle[] = [
-      ...this.sessions.list().map((session) => session.handle),
-      ...Array.from(this.retained.values()).flatMap((bucket) =>
-        bucket.map((buffer) => buffer.handle),
-      ),
-    ];
-    for (const handle of handles) {
-      for (const id of handle.store.getState().locallyDivergentRoomIds ?? []) {
-        for (const cut of handle.readOwedBodyCuts?.(id) ?? []) {
-          if (!journal.isStored(cut)) this.stalledBodyCuts.add(cut);
+          if (this.bodyCutOrigins.has(cut) && !journal.isStored(cut)) {
+            this.stalledBodyCuts.add(cut);
+          }
         }
       }
     }

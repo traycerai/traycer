@@ -137,11 +137,18 @@ describe("ordinary quit and stored artifact-body edits", () => {
     try {
       await world.rig.type(world.edits.append(0, WORDS));
       await pending.whenParked;
-      // Normal in-flight typing stays non-unsyncable: it schedules the 100ms
-      // trailing debounce instead of firing a leading-edge ambient IPC push.
+      // Clean -> dirty pushes once with unsyncable: false so a frozen window
+      // cannot hide its first edit; subsequent edits stay debounced (no per-key IPC).
       expect(world.registry.getOpenEpicRegistry().unsyncableWork()).toEqual([]);
-      expect(port.ambientPushes).toHaveLength(pushesAfterMount);
-      expect(timers.pending(100)).toBe(1);
+      expect(port.ambientPushes).toHaveLength(pushesAfterMount + 1);
+      expect(port.ambientPushes.at(-1)).toEqual([
+        expect.objectContaining({
+          epicId: world.epicId,
+          isDirty: true,
+          unsyncable: false,
+        }),
+      ]);
+      expect(timers.pending(100)).toBe(0);
 
       let replied = false;
       void port.freshReply.then(() => {
@@ -209,6 +216,33 @@ describe("ordinary quit and stored artifact-body edits", () => {
       { requestId: "quit-slow-idb", decision: "proceed" },
     ]);
     expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+
+    // A later healthy edit appended to the same open batch must not reactivate
+    // the cleared stall on the earlier cut: it pushes clean->dirty with
+    // unsyncable: false (never unsyncable: true), and a follow-up edit while
+    // dirty stays debounced.
+    if (timers.pending(100) > 0) timers.fire(100);
+    const pushesAfterRecovery = port.ambientPushes.length;
+    const nextPending = faults.holdNextWrite();
+    try {
+      await world.rig.type(world.edits.append(0, " more"));
+      await nextPending.whenParked;
+      expect(world.registry.getOpenEpicRegistry().unsyncableWork()).toEqual([]);
+      expect(port.ambientPushes).toHaveLength(pushesAfterRecovery + 1);
+      expect(port.ambientPushes.at(-1)).toEqual([
+        expect.objectContaining({
+          epicId: world.epicId,
+          isDirty: true,
+          unsyncable: false,
+        }),
+      ]);
+      await world.rig.type(world.edits.append(0, "!"));
+      expect(port.ambientPushes).toHaveLength(pushesAfterRecovery + 1);
+      expect(timers.pending(100)).toBe(0);
+    } finally {
+      nextPending.release();
+    }
+    await world.registry.getOpenEpicRegistry().flushHeldBodyJournal();
   }, 20_000);
 
   it("replies promptly with an unsyncable dirty row when IndexedDB throws a storage fault so Quit and relaunch gates prompt", async () => {

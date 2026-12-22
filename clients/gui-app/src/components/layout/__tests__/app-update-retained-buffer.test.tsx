@@ -21,10 +21,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { createMainBridgeEndpoint } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
-import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
-import { stubMainCallHandlers } from "@traycer-clients/shared/replica-runtime/worker/test-support/stub-main-call-handlers";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { AppUpdateHeaderButton } from "@/components/layout/header/app-update-button";
@@ -34,12 +31,10 @@ import { appLogger } from "@/lib/logger";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { liveHandleHasUnsyncedEdits } from "@/stores/epics/open-epic/session-registry";
-import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
-import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import {
-  createOpenEpicStore,
-  type EpicRuntimeBinding,
-} from "@/stores/epics/open-epic/store";
+  createBodyObligationWorker,
+  openBodyObligationStore,
+} from "@/stores/epics/open-epic/test-support/body-obligation-worker";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -577,60 +572,8 @@ describe("app update install vs a retained unsynced buffer", () => {
       .spyOn(appLogger, "error")
       .mockImplementation(() => undefined);
     const pair = createFakeBridgePair("sync");
-    const pendingBodyUpdateCallIds: number[] = [];
-    const unsubscribeWorker = pair.worker.subscribe((message) => {
-      if (!isMainToWorkerFrame(message) || message.frame !== "call") return;
-      if (message.call.kind === "body/materialize") {
-        const seed = new Y.Doc();
-        const update = Y.encodeStateAsUpdate(seed);
-        seed.destroy();
-        pair.worker.post(
-          {
-            frame: "result",
-            callId: message.callId,
-            result: {
-              outcome: "ok",
-              value: {
-                docKey: message.call.request.artifactId,
-                update,
-                hold: "hold-1",
-                docGuid: "guid-1",
-                attachment: "attachment-1",
-                seedMode: "full",
-                hostStateVector: null,
-                awarenessFrames: [],
-              },
-            },
-          },
-          [],
-        );
-        return;
-      }
-      if (message.call.kind === "body/update") {
-        pendingBodyUpdateCallIds.push(message.callId);
-      }
-    });
-    const main = createMainBridgeEndpoint(pair.main, stubMainCallHandlers({}));
-    const runtime: EpicRuntimeBinding = {
-      port: main,
-      command: () => undefined,
-      awarenessOut: () => undefined,
-      currentUser: () => undefined,
-      detach: () => undefined,
-      dispose: () => undefined,
-    };
-    const handle = createOpenEpicStore({
-      epicId,
-      userId: null,
-      hostId: "test-host",
-      onWakeTransport: () => undefined,
-      runtime,
-      accounting: createProcessBackedAccountingPort({
-        hostId: "test-host",
-        epicId,
-        environment: createRendererRuntimeEnvironment(),
-      }),
-    });
+    const worker = createBodyObligationWorker(pair);
+    const { handle } = openBodyObligationStore(pair, epicId);
 
     try {
       handle.projection.apply({ installedArm: "lanes" }, 1);
@@ -655,7 +598,8 @@ describe("app update install vs a retained unsynced buffer", () => {
       // 1. While the worker holds body/update without admitting it, the edit
       //    lives only in renderer memory and is unsyncable.
       typeParagraph("held edit");
-      expect(pendingBodyUpdateCallIds).toHaveLength(1);
+      expect(worker.bodyUpdateCalls).toHaveLength(1);
+      expect(handle.readOwedBodyCuts?.(artifactId)[0]?.state()).toBe("pending");
       expect(handle.store.getState().isDirty).toBe(true);
       expect(registry.unsyncableWork()).toEqual([
         expect.objectContaining({
@@ -665,61 +609,46 @@ describe("app update install vs a retained unsynced buffer", () => {
         }),
       ]);
 
-      // 2. Once the worker admits ownership, the session stays dirty yet
-      //    becomes syncable again (no false prompt on a healthy worker queue).
-      const acceptedCallId = pendingBodyUpdateCallIds.shift();
-      if (acceptedCallId === undefined) {
-        throw new Error("expected an outstanding body/update call");
-      }
-      pair.worker.post(
-        {
-          frame: "result",
-          callId: acceptedCallId,
-          result: {
-            outcome: "ok",
-            value: {
-              outcome: { kind: "queued", reason: "worker accepted" },
-              admission: { kind: "worker-owned", dirtyRevision: 2 },
-            },
-          },
-        },
-        [],
-      );
-      await waitFor(() => {
-        expect(registry.unsyncableWork()).toEqual([]);
+      // 2. Once the worker admits ownership and projects the divergent room,
+      //    the session stays dirty yet becomes syncable across both ambient
+      //    and post-flush reads (untracked cuts are not marked journal-stalled).
+      worker.respondBodyUpdate(0, {
+        outcome: { kind: "queued", reason: "worker accepted" },
+        admission: { kind: "worker-owned", dirtyRevision: 2 },
       });
+      await waitFor(() => {
+        expect(handle.readOwedBodyCuts?.(artifactId)[0]?.state()).toBe(
+          "worker-owned",
+        );
+      });
+      handle.projection.apply(
+        { isDirty: true, locallyDivergentRoomIds: [artifactId] },
+        2,
+      );
       expect(handle.store.getState().isDirty).toBe(true);
+      expect(registry.unsyncableWork()).toEqual([]);
+      expect(registry.getUnsyncedEditsAfterFlush()).toEqual([
+        expect.objectContaining({
+          epicId,
+          isDirty: true,
+          unsyncable: false,
+        }),
+      ]);
 
-      // 3. When the worker drops a subsequent body/update, the unjournaled
-      //    renderer edit stays unsyncable and blocks Restart with a prompt.
+      // 3. When the worker drops a subsequent body/update, the second cut
+      //    transitions to recoverable, stays unsyncable, and blocks Restart.
       typeParagraph("dropped edit");
-      expect(pendingBodyUpdateCallIds).toHaveLength(1);
-      const droppedCallId = pendingBodyUpdateCallIds.shift();
-      if (droppedCallId === undefined) {
-        throw new Error("expected a second body/update call");
-      }
-      pair.worker.post(
-        {
-          frame: "result",
-          callId: droppedCallId,
-          result: {
-            outcome: "ok",
-            value: {
-              outcome: {
-                kind: "dropped",
-                reason: "worker holds no replica",
-              },
-              admission: { kind: "refused" },
-            },
-          },
-        },
-        [],
-      );
+      expect(worker.bodyUpdateCalls).toHaveLength(2);
+      const droppedCut = handle.readOwedBodyCuts?.(artifactId)[1];
+      expect(droppedCut?.state()).toBe("pending");
+      worker.respondBodyUpdate(1, {
+        outcome: { kind: "dropped", reason: "worker holds no replica" },
+        admission: { kind: "refused" },
+      });
       await waitFor(() => {
-        expect(errorSpy).toHaveBeenCalledTimes(1);
+        expect(droppedCut?.state()).toBe("recoverable");
       });
 
-      expect(pendingBodyUpdateCallIds).toHaveLength(0);
       expect(handle.store.getState().isDirty).toBe(true);
       expect(registry.unsyncableWork()).toEqual([
         expect.objectContaining({
@@ -747,8 +676,7 @@ describe("app update install vs a retained unsynced buffer", () => {
       ).toEqual([epicId]);
       expect(registry.retainedCountForTests(epicId)).toBe(0);
     } finally {
-      main.dispose();
-      unsubscribeWorker();
+      worker.destroy();
       handle.dispose();
       errorSpy.mockRestore();
     }

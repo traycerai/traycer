@@ -1187,11 +1187,25 @@ describe("QuitInterceptBridge", () => {
       });
       expect(fake.setUnsyncedEditsSnapshot).toHaveBeenCalledTimes(1);
 
-      // Ordinary dirty edit stays debounced (not pushed synchronously).
+      // Clean -> dirty pushes on the leading edge so a frozen window's first
+      // edit is already cached in main before the 100ms debounce elapses.
       act(() => {
         handleA.setDirty(true, 1);
       });
-      expect(fake.setUnsyncedEditsSnapshot).toHaveBeenCalledTimes(1);
+      expect(fake.setUnsyncedEditsSnapshot).toHaveBeenCalledTimes(2);
+      expect(fake.setUnsyncedEditsSnapshot.mock.calls[1][0]).toEqual([
+        expect.objectContaining({
+          epicId: "eA",
+          isDirty: true,
+          unsyncable: false,
+        }),
+      ]);
+
+      // Subsequent edits while already dirty stay debounced (no per-key IPC).
+      act(() => {
+        handleA.setDirty(true, 2);
+      });
+      expect(fake.setUnsyncedEditsSnapshot).toHaveBeenCalledTimes(2);
 
       // Retaining the dirty handle flips unsyncable false -> true: pushes on leading edge.
       act(() => {
@@ -1201,8 +1215,8 @@ describe("QuitInterceptBridge", () => {
           ownerIdentityKey: "key-a",
         });
       });
-      expect(fake.setUnsyncedEditsSnapshot).toHaveBeenCalledTimes(2);
-      expect(fake.setUnsyncedEditsSnapshot.mock.calls[1][0]).toEqual([
+      expect(fake.setUnsyncedEditsSnapshot).toHaveBeenCalledTimes(3);
+      expect(fake.setUnsyncedEditsSnapshot.mock.calls[2][0]).toEqual([
         expect.objectContaining({ epicId: "eA", unsyncable: true }),
       ]);
     });

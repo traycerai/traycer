@@ -573,6 +573,7 @@ function useDebouncedPushSnapshot(
   snapshot: ReadonlyArray<UnsyncedEditsEntry>,
   cancelRef: React.RefObject<() => void>,
 ): void {
+  const prevHadDirtyRef = useRef<boolean | null>(null);
   const prevHadUnsyncableRef = useRef<boolean | null>(null);
 
   useEffect(() => {
@@ -580,11 +581,14 @@ function useDebouncedPushSnapshot(
       cancelRef.current = () => undefined;
       return;
     }
+    const hasDirty = snapshot.length > 0;
     const hasUnsyncable = snapshot.some((entry) => entry.unsyncable);
+    const risingDirty = prevHadDirtyRef.current === false && hasDirty;
     const risingUnsyncable =
       prevHadUnsyncableRef.current === false && hasUnsyncable;
+    prevHadDirtyRef.current = hasDirty;
     prevHadUnsyncableRef.current = hasUnsyncable;
-    if (risingUnsyncable) {
+    if (risingDirty || risingUnsyncable) {
       void appLifecycle.setUnsyncedEditsSnapshot(snapshot);
       cancelRef.current = () => undefined;
       return;

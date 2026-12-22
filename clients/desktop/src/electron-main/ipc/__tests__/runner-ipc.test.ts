@@ -6377,6 +6377,69 @@ exit 1
     }
   });
 
+  it("promotes a new ambient dirty row published on window A after A answered clean while window B is still polling", async () => {
+    const mod = await import("../register-runner-ipc");
+    const registry = new FakeWindowRegistry();
+    const windowA = buildWindow();
+    const windowB = buildWindow();
+    registry.add("window-a", 101, windowA);
+    registry.add("window-b", 202, windowB);
+    const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
+    bridge.install();
+    const setSnapshotHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.setUnsyncedEditsSnapshot,
+    );
+    const freshResponseHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+    );
+    if (
+      setSnapshotHandler === undefined ||
+      freshResponseHandler === undefined
+    ) {
+      throw new Error("appLifecycle handlers missing");
+    }
+
+    try {
+      const senderA = sender(101);
+      const senderB = sender(202);
+      await setSnapshotHandler(senderA, []);
+      await setSnapshotHandler(senderB, []);
+
+      const reviewPromise = bridge.requestFreshUnsyncedSnapshotForReview(500);
+      const reqA = readQuitRequestId(windowA.sentMessages.at(-1));
+      const reqB = readQuitRequestId(windowB.sentMessages.at(-1));
+
+      // A answers clean first while B is still polling.
+      await freshResponseHandler(senderA, { requestId: reqA, snapshot: [] });
+
+      // While B is still polling, A publishes a new unflushed ambient dirty row.
+      await setSnapshotHandler(senderA, [
+        {
+          epicId: "epic-typed-during-fanout",
+          title: "Mid-poll typing",
+          queueSize: 0,
+          isDirty: true,
+          unsyncable: false,
+        },
+      ]);
+
+      // B finishes clean. A's earlier review reply no longer matches A's latest
+      // cached snapshot, so the new unflushed dirty row is promoted to unsyncable.
+      await freshResponseHandler(senderB, { requestId: reqB, snapshot: [] });
+      await expect(reviewPromise).resolves.toEqual([
+        {
+          epicId: "epic-typed-during-fanout",
+          title: "Mid-poll typing",
+          queueSize: 0,
+          isDirty: true,
+          unsyncable: true,
+        },
+      ]);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
   it("suppresses quitRequested and quitRequestWithdrawn when resolveWindowAndWithdraw fires synchronously during revealTarget", async () => {
     const mod = await import("../register-runner-ipc");
     const registry = new FakeWindowRegistry();
