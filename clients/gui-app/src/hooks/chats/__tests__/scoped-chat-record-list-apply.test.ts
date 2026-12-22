@@ -583,3 +583,82 @@ describe("a stream loss around a scoped answer", () => {
     }
   });
 });
+
+describe("a scoped answer from before the list asked for changed", () => {
+  it("is refused when the coverage asked for has changed since it was dispatched, and applies nothing", async () => {
+    rig.store.getState().requestChatListCoverage("unarchived", "host-1");
+    const answer = listUnarchived(
+      rig.store,
+      [lookupRow("a", {})],
+      unarchivedStamp("epoch-1", 1),
+    );
+
+    rig.store.getState().requestChatListCoverage("whole", "host-1");
+
+    expect(await applyScoped(rig.store, answer)).toBe(false);
+    expect(rig.store.getState().chats.allIds).toEqual([]);
+    expect(rig.store.getState().scopedChatListStamp).toBeNull();
+  });
+
+  it("is refused after a round trip back to the same coverage, which moved the epoch twice", async () => {
+    rig.store.getState().requestChatListCoverage("unarchived", "host-1");
+    const answer = listUnarchived(
+      rig.store,
+      [lookupRow("a", {})],
+      unarchivedStamp("epoch-1", 1),
+    );
+
+    rig.store.getState().requestChatListCoverage("whole", "host-1");
+    rig.store.getState().requestChatListCoverage("unarchived", "host-1");
+
+    expect(await applyScoped(rig.store, answer)).toBe(false);
+    expect(rig.store.getState().chats.allIds).toEqual([]);
+  });
+
+  it("applies an answer dispatched under the epoch the list is asked for now", async () => {
+    rig.store.getState().requestChatListCoverage("unarchived", "host-1");
+    const answer = listUnarchived(
+      rig.store,
+      [lookupRow("a", {})],
+      unarchivedStamp("epoch-1", 1),
+    );
+
+    expect(await applyScoped(rig.store, answer)).toBe(true);
+    expect(rig.store.getState().chats.byId.a).toBeDefined();
+    expect(rig.store.getState().scopedChatListStamp).toEqual(answer.stamp);
+  });
+
+  it("is refused when the coverage changes while the worker holds it, and so is the answer queued behind it", async () => {
+    rig.store.getState().requestChatListCoverage("unarchived", "host-1");
+    const first = listUnarchived(
+      rig.store,
+      [lookupRow("a", {})],
+      unarchivedStamp("epoch-1", 1),
+    );
+    const behind = listUnarchived(
+      rig.store,
+      [lookupRow("b", {})],
+      unarchivedStamp("epoch-1", 2),
+    );
+    const held = Promise.withResolvers<void>();
+    const release = rig.session.holdMainFramesFrom((message) => {
+      const matches =
+        isMainToWorkerFrame(message) &&
+        message.frame === "call" &&
+        message.call.kind === "chat-records/apply-scoped-snapshot";
+      if (matches) held.resolve();
+      return matches;
+    });
+    const applyingFirst = applyScoped(rig.store, first);
+    await held.promise;
+    const applyingBehind = applyScoped(rig.store, behind);
+
+    rig.store.getState().requestChatListCoverage("whole", "host-1");
+    release();
+
+    expect(await applyingFirst).toBe(false);
+    expect(await applyingBehind).toBe(false);
+    expect(rig.store.getState().chats.byId.b).toBeUndefined();
+    expect(rig.store.getState().scopedChatListStamp).toBeNull();
+  });
+});

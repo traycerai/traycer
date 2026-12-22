@@ -108,6 +108,7 @@ beforeEach(() => {
   signInLookupViewer(OWNER_ID);
   const handle = handleOfTask();
   handle.store.setState({
+    requestedChatListCoverage: "unarchived",
     chatListCoverage: "unarchived",
     chatRecordListAuthoritative: true,
   });
@@ -2381,5 +2382,66 @@ describe("a title-only result of a host without title search", () => {
 
     expect(tileIds()).not.toContain("orphan-thread");
     expect(lookups.requests).toEqual([]);
+  });
+});
+
+describe("a host without title search while the list is widening to the whole one", () => {
+  /** The host downgraded to @1.12: the whole list is asked for, and the unarchived rows are all that is proven. */
+  function widening(): void {
+    resetNegotiatedManifests();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 0 },
+      "epic.listChatRecords": { major: 1, minor: 12 },
+    });
+    handleOfTask().store.setState({
+      requestedChatListCoverage: "whole",
+      chatListCoverage: "unarchived",
+    });
+  }
+
+  it("shows the search as loading, not as finding nothing, for a title the task never held", async () => {
+    widening();
+
+    await search("ghost");
+    // The message search has answered with nothing: what is still loading is the widening.
+    await messagesAsked(1);
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+
+    expect(screen.getByTestId(LOADING)).toBeTruthy();
+    expect(screen.queryByTestId(EMPTY)).toBeNull();
+  });
+
+  it("draws no held match, archived or not, until the whole list is proven, and then draws them", async () => {
+    showArchive(CHAT_ARCHIVE_VISIBILITY.All);
+    holdChat(
+      chatProjection("held-archived", {
+        title: "Needle archived",
+        userId: OWNER_ID,
+        hostId: HOST_ID,
+        chatKind: "bot",
+        archivedAt: 3,
+      }),
+    );
+    widening();
+
+    await search("needle");
+    // The message search has answered with nothing: what is still loading is the widening.
+    await messagesAsked(1);
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+
+    expect(screen.getByTestId(LOADING)).toBeTruthy();
+    expect(names()).toEqual([]);
+    expect(screen.queryByTestId(EMPTY)).toBeNull();
+    act(() => {
+      handleOfTask().store.setState({ chatListCoverage: "whole" });
+    });
+    await waitFor(() => {
+      expect(names()).toEqual(["Bot: Needle helper", "Bot: Needle archived"]);
+    });
+    expect(screen.queryByTestId(LOADING)).toBeNull();
   });
 });

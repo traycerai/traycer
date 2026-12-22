@@ -39,6 +39,8 @@ export interface ScopedChatListSnapshot {
   readonly publicIdStated: boolean;
   readonly publicationRedirectRevision: string | null;
   readonly publicationRedirectRevisionSupported: boolean;
+  /** {@link OpenEpicState.chatListCoverageEpoch} at dispatch. */
+  readonly coverageEpoch: number;
 }
 
 type ScopedChatPlanes = Pick<
@@ -151,6 +153,12 @@ export function createScopedChatRecordApplication(
     );
   };
 
+  // Every coverage change moves the epoch, so a snapshot asked before a
+  // pending widening, or before a round trip, is refused here.
+  const isCurrentAnswer = (answer: ScopedChatListSnapshot): boolean =>
+    isCurrent(answer.answeredForViewer) &&
+    store.getState().chatListCoverageEpoch === answer.coverageEpoch;
+
   async function apply(answer: ScopedChatListSnapshot): Promise<boolean> {
     const replacing = replacesAuthority(answer);
     if (replacing) {
@@ -199,7 +207,7 @@ export function createScopedChatRecordApplication(
     const current = store.getState();
     if (
       receipt === null ||
-      !isCurrent(answer.answeredForViewer) ||
+      !isCurrentAnswer(answer) ||
       current.absentIdsGeneration !== generation ||
       current.chatRecordRefs.viewerGeneration !== answer.refsViewerGeneration
     ) {
@@ -260,7 +268,7 @@ export function createScopedChatRecordApplication(
     answer: ScopedChatListSnapshot,
   ): Promise<boolean> {
     if (
-      !isCurrent(answer.answeredForViewer) ||
+      !isCurrentAnswer(answer) ||
       store.getState().chatRecordRefs.viewerGeneration !==
         answer.refsViewerGeneration
     ) {
@@ -273,7 +281,7 @@ export function createScopedChatRecordApplication(
     const prior = claim?.applied ?? Promise.resolve(false);
     const applyCurrent = (): Promise<boolean> => {
       if (
-        !isCurrent(answer.answeredForViewer) ||
+        !isCurrentAnswer(answer) ||
         store.getState().chatRecordRefs.viewerGeneration !==
           answer.refsViewerGeneration ||
         answer.answerSequence <= lastAppliedSequence ||

@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useSyncExternalStore,
 } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import type { StoreApi } from "zustand";
@@ -12,8 +13,10 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   CHAT_RECORD_PUBLIC_ID_LIST_MINOR,
+  CHAT_RECORD_SELECT_LIST_MINOR,
   type ChatRecordSummaryV18,
   type ListChatRecordsResponseV113,
+  type UnarchivedRecordListStamp,
 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   RecordListRecencyPatch,
@@ -28,16 +31,23 @@ import {
 import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { RequiredHostMethodVersion } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostSupportsPublicationRedirectRevision } from "@/hooks/chats/use-chat-publication-targets";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { hostQueryKeys, isWholeChatRecordsRead } from "@/lib/query-keys";
+import { UNARCHIVED_FIRST_LIST_ENABLED } from "@/hooks/chats/unarchived-first-list-switch";
+import { hostQueryKeys, isPrimaryChatRecordsRead } from "@/lib/query-keys";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   GUI_PROJECTS_EPIC_DOC_REPLICA,
   isChatVisibleToUser,
 } from "@/stores/epics/open-epic/projection-helpers";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type {
+  ChatListCoverage,
+  OpenEpicState,
+} from "@/stores/epics/open-epic/store";
+import type { ScopedChatListSnapshot } from "@/stores/epics/open-epic/scoped-chat-records";
+import { appLogger } from "@/lib/logger";
 
 // Publication-target entries can outlive any one record-list query. A new
 // answer must order after the old one even if that viewer's list was evicted.
@@ -94,24 +104,53 @@ const malformedAnswersByStore = new WeakMap<
   { readonly count: number; readonly countedSinceApply: boolean }
 >();
 
-type WholeReadAnswer = Extract<
+/**
+ * The unarchived read's floor, checked by the connection that carries it: a
+ * read asked under `@1.13` that leaves on an older connection is refused there
+ * rather than sent without its `select`.
+ */
+const UNARCHIVED_READ_FLOOR: RequiredHostMethodVersion = {
+  method: "epic.listChatRecords",
+  version: { major: 1, minor: CHAT_RECORD_SELECT_LIST_MINOR },
+};
+
+type ListReadAnswer = Extract<
   ListChatRecordsResponseV113,
-  { kind: "snapshot" | "unchanged" }
+  {
+    kind:
+      | "snapshot"
+      | "unchanged"
+      | "unarchivedSnapshot"
+      | "unarchivedUnchanged";
+  }
+>;
+
+const LIST_READ_ARMS = {
+  whole: { snapshot: "snapshot", unchanged: "unchanged" },
+  unarchived: {
+    snapshot: "unarchivedSnapshot",
+    unchanged: "unarchivedUnchanged",
+  },
+} as const satisfies Record<
+  ChatListCoverage,
+  { snapshot: ListReadAnswer["kind"]; unchanged: ListReadAnswer["kind"] }
 >;
 
 /**
- * Fails a whole read answered as it cannot be: in an arm only a read with
- * `select` receives, or `unchanged` to a read that sent no stamp, which only a
- * snapshot answers. The first such answer since a whole answer was applied
+ * Fails a list read answered as it cannot be: in an arm another read
+ * receives, or an `unchanged` arm to a read that sent no stamp, which only a
+ * snapshot answers. The first such answer since a list answer was applied
  * drops every tab's stamp.
  */
-function assertWholeReadAnswer(
+function assertListReadAnswer(
   response: ListChatRecordsResponseV113,
   store: StoreApi<OpenEpicState> | null,
+  coverage: ChatListCoverage,
   sentStamp: boolean,
-): asserts response is WholeReadAnswer {
-  if (response.kind === "snapshot") return;
-  if (response.kind === "unchanged" && sentStamp) return;
+): asserts response is ListReadAnswer {
+  const arms = LIST_READ_ARMS[coverage];
+  if (response.kind === arms.snapshot) return;
+  if (response.kind === arms.unchanged && sentStamp) return;
   const held = store === null ? undefined : malformedAnswersByStore.get(store);
   if (store !== null && held?.countedSinceApply !== true) {
     malformedAnswersByStore.set(store, {
@@ -120,11 +159,11 @@ function assertWholeReadAnswer(
     });
   }
   throw new Error(
-    `epic.listChatRecords answered a whole read that ${sentStamp ? "sent" : "sent no"} stamp with "${response.kind}".`,
+    `epic.listChatRecords answered a ${coverage} read that ${sentStamp ? "sent" : "sent no"} stamp with "${response.kind}".`,
   );
 }
 
-/** A whole answer was applied under the facts as they stand. */
+/** A list answer was applied under the facts as they stand. */
 function rearmMalformedAnswerCount(store: StoreApi<OpenEpicState>): void {
   const held = malformedAnswersByStore.get(store);
   if (held?.countedSinceApply === true) {
@@ -138,6 +177,26 @@ function rearmMalformedAnswerCount(store: StoreApi<OpenEpicState>): void {
 // follow-up under the facts now, and the edge is consumed by it, so a host
 // that keeps failing is not asked again until the facts move.
 const dispatchedFactsByStore = new WeakMap<StoreApi<OpenEpicState>, string>();
+
+// The answer, per store, whose repair has been asked for: every tab of the
+// task shares the store and the list's cache entry, so one tab asks and the
+// others do not restart its read.
+const repairedAnswerByStore = new WeakMap<StoreApi<OpenEpicState>, number>();
+
+/** Whether this tab is the first to repair `answerSequence` for `store`. */
+function claimAnswerRepair(
+  store: StoreApi<OpenEpicState>,
+  answerSequence: number,
+): boolean {
+  if (repairedAnswerByStore.get(store) === answerSequence) return false;
+  repairedAnswerByStore.set(store, answerSequence);
+  return true;
+}
+
+// The coverage epoch, per store, whose whole snapshot was held back and asked
+// for again at once. Once per widening: a busy task holds rows back often,
+// and after that one read the poll asks.
+const reaskedWideningByStore = new WeakMap<StoreApi<OpenEpicState>, number>();
 
 /**
  * Whether a list asked at the host's negotiated version states `publicId` on
@@ -165,9 +224,267 @@ function answeredForEarlierRows(
   );
 }
 
+/** What a list request read from the store at the moment it left. */
+interface ListRequestContext {
+  readonly seq: number;
+  readonly snapshotIncompleteSeq: number;
+  readonly deltaIncompleteSeq: number;
+  readonly streamInvalidationSeq: number;
+  readonly refsSeq: number;
+  readonly refsViewerGeneration: number;
+  readonly snapshotFacts: string;
+  readonly sentStamp: boolean;
+  readonly publicIdStated: boolean;
+  readonly viewerUserId: string;
+  readonly coverageEpoch: number;
+}
+
+/** The fields of a cached answer that its arm decides. */
+type ListAnswerArmFields = Pick<
+  ChatRecordListAnswer,
+  "chats" | "touched" | "listStamp" | "unarchivedStamp"
+>;
+
+/** The fields of a cached answer read at dispatch. */
+type ListAnswerDispatchFields = Pick<
+  ChatRecordListAnswer,
+  | "issuedAtSeq"
+  | "snapshotIncompleteSeqAtDispatch"
+  | "refsIssuedAtSeq"
+  | "refsViewerGenerationAtDispatch"
+  | "publicIdStated"
+  | "askedForViewer"
+  | "snapshotFacts"
+  | "coverageEpoch"
+  | "deltaIncompleteSeqAtDispatch"
+  | "streamInvalidationSeqAtDispatch"
+>;
+
+function listAnswerArmFields(response: ListReadAnswer): ListAnswerArmFields {
+  // `unchanged` maps to `null`, never to `[]`. An empty array is not the
+  // neutral value here: the store merges omissions against the dispatch
+  // fence, so an empty answer RETRACTS every row that landed before it.
+  // "Nothing changed" and "you have no chats" must not share a
+  // representation. A snapshot arm carries no patches by construction: its
+  // rows are the recency.
+  switch (response.kind) {
+    case "snapshot":
+      return {
+        chats: response.chats,
+        touched: [],
+        listStamp: response.listStamp,
+        unarchivedStamp: null,
+      };
+    case "unchanged":
+      return {
+        chats: null,
+        touched: response.touched,
+        listStamp: response.listStamp,
+        unarchivedStamp: null,
+      };
+    case "unarchivedSnapshot":
+      return {
+        chats: response.chats,
+        touched: [],
+        listStamp: null,
+        unarchivedStamp: response.listStamp,
+      };
+    case "unarchivedUnchanged":
+      return {
+        chats: null,
+        touched: response.touched,
+        listStamp: null,
+        unarchivedStamp: null,
+      };
+  }
+}
+
+/** Each `null` with no session at dispatch; the viewer is then the hook's. */
+function listAnswerDispatchFields(
+  context: ListRequestContext | null,
+  viewerUserId: string,
+): ListAnswerDispatchFields {
+  if (context === null) {
+    return {
+      issuedAtSeq: null,
+      snapshotIncompleteSeqAtDispatch: null,
+      refsIssuedAtSeq: null,
+      refsViewerGenerationAtDispatch: null,
+      publicIdStated: false,
+      askedForViewer: viewerUserId,
+      snapshotFacts: null,
+      coverageEpoch: null,
+      deltaIncompleteSeqAtDispatch: null,
+      streamInvalidationSeqAtDispatch: null,
+    };
+  }
+  return {
+    issuedAtSeq: context.seq,
+    snapshotIncompleteSeqAtDispatch: context.snapshotIncompleteSeq,
+    refsIssuedAtSeq: context.refsSeq,
+    refsViewerGenerationAtDispatch: context.refsViewerGeneration,
+    publicIdStated: context.publicIdStated,
+    askedForViewer: context.viewerUserId,
+    snapshotFacts: context.snapshotFacts,
+    coverageEpoch: context.coverageEpoch,
+    deltaIncompleteSeqAtDispatch: context.deltaIncompleteSeq,
+    streamInvalidationSeqAtDispatch: context.streamInvalidationSeq,
+  };
+}
+
+/**
+ * The coverage epoch `answer` was asked under, while the store still asks for
+ * its coverage under it; else `null`.
+ */
+function askedCoverageEpoch(
+  answer: ChatRecordListAnswer,
+  state: OpenEpicState,
+): number | null {
+  return answer.coverage === state.requestedChatListCoverage &&
+    answer.coverageEpoch === state.chatListCoverageEpoch
+    ? answer.coverageEpoch
+    : null;
+}
+
+/**
+ * An `unarchivedSnapshot` answer as the store applies it, with the dispatch
+ * facts its stamp is held under; `null` when no session was read at dispatch.
+ */
+function unarchivedSnapshotOf(
+  answer: ChatRecordListAnswer,
+  records: readonly ChatRecordSummaryV18[],
+): ScopedChatListSnapshot | null {
+  const {
+    coverageEpoch,
+    issuedAtSeq,
+    refsIssuedAtSeq,
+    refsViewerGenerationAtDispatch,
+    snapshotIncompleteSeqAtDispatch,
+    deltaIncompleteSeqAtDispatch,
+    streamInvalidationSeqAtDispatch,
+  } = answer;
+  if (
+    coverageEpoch === null ||
+    issuedAtSeq === null ||
+    refsIssuedAtSeq === null ||
+    refsViewerGenerationAtDispatch === null ||
+    snapshotIncompleteSeqAtDispatch === null ||
+    deltaIncompleteSeqAtDispatch === null ||
+    streamInvalidationSeqAtDispatch === null
+  ) {
+    return null;
+  }
+  return {
+    records,
+    stamp: answer.unarchivedStamp,
+    answerSequence: answer.answerSequence,
+    issuedAtSeq,
+    refsIssuedAtSeq,
+    refsViewerGeneration: refsViewerGenerationAtDispatch,
+    snapshotIncompleteSeq: snapshotIncompleteSeqAtDispatch,
+    deltaIncompleteSeq: deltaIncompleteSeqAtDispatch,
+    chatRecordsStreamInvalidationSeq: streamInvalidationSeqAtDispatch,
+    answeredForViewer: answer.askedForViewer,
+    publicIdStated: answer.publicIdStated,
+    publicationRedirectRevision: answer.publicationRedirectRevision,
+    publicationRedirectRevisionSupported:
+      answer.publicationRedirectRevisionSupported,
+    coverageEpoch,
+  };
+}
+
 function listVersionKey(hostId: string | null): string {
   const version = readHostMethodSchemaVersion(hostId, "epic.listChatRecords");
   return version === null ? "none" : `${version.major}.${version.minor}`;
+}
+
+/**
+ * Applies an answer to the unarchived read. `onApplied` runs once the store
+ * has taken it, `onRefused` when the store refused a snapshot, and `refetch`
+ * asks again when it cannot be applied at all.
+ */
+function applyUnarchivedAnswer(
+  store: StoreApi<OpenEpicState>,
+  answer: ChatRecordListAnswer,
+  handlers: {
+    readonly onApplied: () => void;
+    readonly onRefused: () => void;
+    readonly refetch: () => void;
+  },
+  epicId: string,
+): void {
+  const state = store.getState();
+  if (answer.chats === null) {
+    // `unarchivedUnchanged` says the stamp the read sent still stands at the
+    // host. A delta, or an apply this store did not take whole, since it
+    // left means the rows here are no longer the rows that stamp named: it
+    // applies nothing, and the list is read again without a stamp.
+    if (
+      state.chatRecordsStreamInvalidationSeq !==
+        answer.streamInvalidationSeqAtDispatch ||
+      state.chatDeltaIncompleteSeq !== answer.deltaIncompleteSeqAtDispatch ||
+      state.chatSnapshotIncompleteSeq !== answer.snapshotIncompleteSeqAtDispatch
+    ) {
+      if (state.scopedChatListStamp !== null) {
+        store.setState({ scopedChatListStamp: null });
+      }
+      if (claimAnswerRepair(store, answer.answerSequence)) handlers.refetch();
+      return;
+    }
+    // Its patches may name archived rows this task holds.
+    state.recordChatPublicationRedirectRevision(
+      answer.publicationRedirectRevision,
+      answer.publicationRedirectRevisionSupported,
+      answer.answerSequence,
+      null,
+    );
+    if (answer.touched.length > 0) state.applyChatRecordTouches(answer.touched);
+    handlers.onApplied();
+    state.markChatRecordListAuthoritative();
+    return;
+  }
+  const snapshot = unarchivedSnapshotOf(answer, answer.chats);
+  if (snapshot === null) {
+    handlers.refetch();
+    return;
+  }
+  // The store claims each answer once across the task's tabs, and marks the
+  // list complete itself once the worker has published it.
+  state.applyScopedChatListSnapshot(snapshot).then(
+    (applied) => {
+      if (applied) handlers.onApplied();
+      else handlers.onRefused();
+    },
+    (cause: unknown) => {
+      appLogger.error(
+        "[chat-records] could not apply the unarchived chat list",
+        { epicId },
+        cause,
+      );
+    },
+  );
+}
+
+/**
+ * What a task's list asks `hostId` for: its unarchived rows only with the
+ * switch on, from a host (never the pool) that negotiated `@1.13` or above of
+ * major 1. Every other case, an unknown version included, asks for the whole
+ * list.
+ */
+function firstListCoverage(hostId: string | null): ChatListCoverage {
+  if (
+    !UNARCHIVED_FIRST_LIST_ENABLED ||
+    hostId === null ||
+    hostId === POOL_HOST_ID
+  ) {
+    return "whole";
+  }
+  const version = readHostMethodSchemaVersion(hostId, "epic.listChatRecords");
+  return version !== null &&
+    version.major === 1 &&
+    version.minor >= CHAT_RECORD_SELECT_LIST_MINOR
+    ? "unarchived"
+    : "whole";
 }
 
 /**
@@ -283,10 +600,26 @@ interface ChatRecordListAnswer {
   readonly askedForViewer: string;
   /**
    * The facts the request left under (mutation invalidations, reconnects, the
-   * list's negotiated version). This answer's stamp is sent back only while
-   * they hold; any change asks for a snapshot. `null` with no session.
+   * list's negotiated version, the coverage epoch). This answer's stamp is
+   * sent back only while they hold; any change asks for a snapshot. `null`
+   * with no session.
    */
   readonly snapshotFacts: string | null;
+  /** The coverage the request asked for. */
+  readonly coverage: ChatListCoverage;
+  /**
+   * {@link OpenEpicState.chatListCoverageEpoch} at dispatch: the answer
+   * applies only while it stands. `null` with no session.
+   */
+  readonly coverageEpoch: number | null;
+  /**
+   * The stamp an `unarchivedSnapshot` carried, which the store holds only
+   * under the delta and stream counters read at dispatch. `null` on every
+   * other arm, and the counters `null` with no session.
+   */
+  readonly unarchivedStamp: UnarchivedRecordListStamp | null;
+  readonly deltaIncompleteSeqAtDispatch: number | null;
+  readonly streamInvalidationSeqAtDispatch: number | null;
 }
 
 /**
@@ -338,6 +671,14 @@ export function useEpicSyncChatRecords(
   // not projecting.
   const client = useEpicSessionHostClient();
   const handle = useMaybeOpenEpicHandle();
+  // The serving host, read from the SESSION's own client - the same value
+  // `useHostQuery` puts in this query's key, and never `useAddressableHostId()`,
+  // which would answer for a host this session is not projecting.
+  const hostId = useReactiveHostReadiness(client).hostId;
+  // Re-read when a host negotiates, since that can change the answer.
+  const coverage = useSyncExternalStore(subscribeNegotiatedManifests, () =>
+    firstListCoverage(hostId),
+  );
   // `hasDocReplica` decides whether the host serves the doc-resident
   // remainder - see `GUI_PROJECTS_EPIC_DOC_REPLICA`. Declared by us because
   // only we know it: the host would have to infer it from `epic.subscribe`'s
@@ -350,14 +691,23 @@ export function useEpicSyncChatRecords(
   // refetch from scratch forever and the gating it exists for would never
   // fire - and one frozen into the key at mount would be stale by the second
   // tick. `null` is also the truthful value for the one dispatch that really
-  // does hold nothing: the first one.
+  // does hold nothing: the first one. The unarchived read's own stamp rides
+  // in `select` the same way.
   const params = useMemo(
-    () => ({
-      epicId,
-      hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
-      knownRevision: null,
-    }),
-    [epicId],
+    () =>
+      coverage === "unarchived"
+        ? {
+            epicId,
+            hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+            knownRevision: null,
+            select: { kind: "unarchived" as const, knownRevision: null },
+          }
+        : {
+            epicId,
+            hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+            knownRevision: null,
+          },
+    [coverage, epicId],
   );
   // Viewer-scoped, exactly like the cloud-chat reads: the response is one
   // identity's own chats, so two users on one installation have different
@@ -387,10 +737,6 @@ export function useEpicSyncChatRecords(
   // construction, so for a given `store` it is a constant, and a number needs
   // no referential stability to key a query.
   const fenceIdentity = store?.getState().ingestFenceIdentity ?? null;
-  // The serving host, read from the SESSION's own client - the same value
-  // `useHostQuery` puts in this query's key, and never `useAddressableHostId()`,
-  // which would answer for a host this session is not projecting.
-  const hostId = useReactiveHostReadiness(client).hostId;
   // How the stamp learns that an apply was incomplete. A stable getter rather
   // than the number itself: it is read at DISPATCH, and a value read at render
   // would be the one from before the poll's own answer landed. `store` is the
@@ -459,9 +805,19 @@ export function useEpicSyncChatRecords(
       const now = listVersionKey(hostId);
       if (now === seen) return;
       seen = now;
+      // A version that changes the coverage changes the key, which asks on
+      // its own; a refetch here would still ask under the old one.
+      if (firstListCoverage(hostId) !== coverage) return;
       void refetchOnEdge.current?.();
     });
-  }, [hostId]);
+  }, [coverage, hostId]);
+  // Before the query dispatches under the key this render built: every tab
+  // of the task asks the store for the same coverage, so only a change moves
+  // its epoch. Without a host nothing is asked, so nothing changes.
+  useLayoutEffect(() => {
+    if (store === null || hostId === null) return;
+    store.getState().requestChatListCoverage(coverage, hostId);
+  }, [coverage, hostId, store]);
   const readSnapshotFacts = useCallback(
     (): string =>
       [
@@ -469,6 +825,7 @@ export function useEpicSyncChatRecords(
         reconnects?.count ?? 0,
         listVersionKey(hostId),
         store === null ? 0 : (malformedAnswersByStore.get(store)?.count ?? 0),
+        store?.getState().chatListCoverageEpoch ?? 0,
       ].join(":"),
     [hostId, reconnects, store],
   );
@@ -482,23 +839,19 @@ export function useEpicSyncChatRecords(
     readRowSetGeneration: readRefsViewerGeneration,
   });
   // The stamp a dispatch sends: the one held, under the facts it was answered
-  // under, else none.
+  // under, else none. The unarchived read's stamp is the store's, which drops
+  // it on a delta, a stream boundary and every other move of its own facts.
   const stampToSend = (): RecordListStamp | null =>
     heldSnapshotFacts.current === readSnapshotFacts() ? stamp.read() : null;
+  const unarchivedStampToSend = (): UnarchivedRecordListStamp | null =>
+    heldSnapshotFacts.current === readSnapshotFacts()
+      ? (store?.getState().scopedChatListStamp ?? null)
+      : null;
   const query = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "epic.listChatRecords",
     ChatRecordListAnswer,
-    {
-      readonly seq: number;
-      readonly snapshotIncompleteSeq: number;
-      readonly refsSeq: number;
-      readonly refsViewerGeneration: number;
-      readonly snapshotFacts: string;
-      readonly sentStamp: boolean;
-      readonly publicIdStated: boolean;
-      readonly viewerUserId: string;
-    } | null
+    ListRequestContext | null
   >({
     cacheKeyIdentity: [viewerUserId, fenceIdentity],
     client,
@@ -507,7 +860,16 @@ export function useEpicSyncChatRecords(
     // What this client holds, at the moment the request leaves. An older host
     // never sees it at all: the request is projected onto the negotiated
     // minor, and `@1.2`'s schema has no `knownRevision` to project it into.
-    buildRequest: (base) => ({ ...base, knownRevision: stampToSend() }),
+    buildRequest: (base) =>
+      base.select?.kind === "unarchived"
+        ? {
+            ...base,
+            select: {
+              kind: "unarchived",
+              knownRevision: unarchivedStampToSend(),
+            },
+          }
+        : { ...base, knownRevision: stampToSend() },
     options: {
       enabled: epicId.length > 0 && viewerUserId.length > 0,
       staleTime: 10_000,
@@ -520,6 +882,8 @@ export function useEpicSyncChatRecords(
       retry: (failureCount, error) =>
         error.code !== "E_HOST_UNSUPPORTED" && failureCount < 2,
     },
+    requiredHostMethodVersion: () =>
+      coverage === "unarchived" ? UNARCHIVED_READ_FLOOR : null,
     // Runs immediately before the RPC is dispatched - see
     // `ChatRecordListAnswer`. A push delta that lands while this request is
     // in flight advances the counter past this value, which is exactly how
@@ -535,18 +899,24 @@ export function useEpicSyncChatRecords(
         // compared against each other's consequences - see
         // `ChatRecordListAnswer.snapshotIncompleteSeqAtDispatch`.
         snapshotIncompleteSeq: state.chatSnapshotIncompleteSeq,
+        deltaIncompleteSeq: state.chatDeltaIncompleteSeq,
+        streamInvalidationSeq: state.chatRecordsStreamInvalidationSeq,
         refsSeq: state.chatRecordRefs.seq,
         refsViewerGeneration: state.chatRecordRefs.viewerGeneration,
         snapshotFacts,
         // `buildRequest` ran in this same dispatch, just before.
-        sentStamp: stampToSend() !== null,
+        sentStamp:
+          (coverage === "unarchived"
+            ? unarchivedStampToSend()
+            : stampToSend()) !== null,
         publicIdStated: listStatesPublicIds(hostId),
         viewerUserId,
+        coverageEpoch: state.chatListCoverageEpoch,
       };
     },
     mapResponse: ({ response, requestContext }) => {
-      // This read sends no `select`, so only the whole list's arms answer it,
-      // and `unchanged` only when it sent a stamp. Any other answer fails the
+      // Only the arms of the list this read asked for answer it, and
+      // `unchanged` only when it sent a stamp. Any other answer fails the
       // read as a malformed one does: none of its rows or its stamp is
       // applied, the list is not marked complete, and once the retries are
       // spent the list reads as failed. Rows applied from earlier answers
@@ -554,37 +924,21 @@ export function useEpicSyncChatRecords(
       // until its first answer, retire then, as on any failed read. The facts
       // move, so no tab sends a stamp again until a snapshot asked for after
       // the answer is applied.
-      assertWholeReadAnswer(
+      assertListReadAnswer(
         response,
         store,
+        coverage,
         requestContext?.sentStamp === true,
       );
       nextRecordAnswerSequence += 1;
-      const context = requestContext ?? null;
       return {
         publicationRedirectRevision: response.publicationRedirectRevision,
         publicationRedirectRevisionSupported:
           hostSupportsPublicationRedirectRevision(hostId) ?? false,
         answerSequence: nextRecordAnswerSequence,
-        // `unchanged` maps to `null`, never to `[]`. An empty array is not the
-        // neutral value here: the store merges omissions against the dispatch
-        // fence, so an empty answer RETRACTS every row that landed before it.
-        // "Nothing changed" and "you have no chats" must not share a
-        // representation.
-        chats: response.kind === "snapshot" ? response.chats : null,
-        // The `snapshot` arm carries no patches by construction: its rows are
-        // the recency.
-        touched: response.kind === "unchanged" ? response.touched : [],
-        listStamp: response.listStamp,
-        issuedAtSeq: context === null ? null : context.seq,
-        snapshotIncompleteSeqAtDispatch:
-          context === null ? null : context.snapshotIncompleteSeq,
-        refsIssuedAtSeq: context === null ? null : context.refsSeq,
-        refsViewerGenerationAtDispatch:
-          context === null ? null : context.refsViewerGeneration,
-        publicIdStated: context !== null && context.publicIdStated,
-        askedForViewer: context === null ? viewerUserId : context.viewerUserId,
-        snapshotFacts: context === null ? null : context.snapshotFacts,
+        ...listAnswerArmFields(response),
+        ...listAnswerDispatchFields(requestContext ?? null, viewerUserId),
+        coverage,
       };
     },
   });
@@ -675,6 +1029,9 @@ export function useEpicSyncChatRecords(
   ]);
   useEffect(() => {
     if (store === null || !recordListAuthoritative) return;
+    const refetchNow = (): void => {
+      void refetchOnEdge.current?.();
+    };
     // A stale RENDER: the store emptied the chat references for a viewer
     // change after this render, so its verdict (an unsupported error, or an
     // answer) may be another viewer's. It writes nothing; the render for the
@@ -692,93 +1049,164 @@ export function useEpicSyncChatRecords(
       if (recordListUnsupported) {
         store.getState().markChatRecordListAuthoritative();
       } else {
-        void refetchOnEdge.current?.();
+        refetchNow();
       }
       return;
     }
-    if (answer !== null) {
-      store
-        .getState()
-        .recordChatPublicationRedirectRevision(
-          answer.publicationRedirectRevision,
-          recordListUnsupported
-            ? false
-            : answer.publicationRedirectRevisionSupported,
-          answer.answerSequence,
-          answer.chats === null
-            ? null
-            : answer.chats
-                .filter((row) =>
-                  isChatVisibleToUser(
-                    row.origin,
-                    row.ownerUserId,
-                    viewerUserId,
-                    viewerUserId,
-                  ),
-                )
-                .map((row) => row.chatId),
-        );
-      if (answer.chats !== null) {
-        // The fence is used as captured. It was read from THIS store, because
-        // the generation is in the cache key - see `ChatRecordListAnswer`.
-        store.getState().applyChatRecords(answer.chats, answer.issuedAtSeq);
-        // `evicted` rides beside the record table, restated by every
-        // snapshot and kept across the `unchanged` arm below.
-        store.getState().applyChatRecordEvictions(answer.chats);
-        // The chat references too, each owner's row with its public id, so a
-        // value the host no longer states does not outlive the snapshot that
-        // dropped it, and a delta written since dispatch is not undone.
-        store
-          .getState()
-          .applyChatRecordRefs(
-            answer.chats,
-            answer.refsIssuedAtSeq,
-            answer.publicIdStated,
-            answer.askedForViewer,
-          );
-      } else if (answer.touched.length > 0) {
-        // The `unchanged` arm. No fence: this answer carried no rows, so it
-        // authorizes no omission and the snapshot watermark stays where the
-        // last rows answer left it.
-        //
-        // Guarded on emptiness because that is the STEADY STATE of a quiet
-        // epic - `unchanged` with nothing touched, every 20s - and the apply
-        // crosses the runtime worker's command bridge. The table would gate it
-        // to nothing at the far end; not sending it costs one comparison.
-        store.getState().applyChatRecordTouches(answer.touched);
-      }
-      // AFTER the apply, and only for an answer that reached a store. The
-      // stamp is the host's record of what this client holds, and holding one
-      // for an answer that was never applied would license an `unchanged`
-      // reply about rows this store never received.
-      //
-      // Reaching a store is not the same as being taken whole by it: the apply
-      // above is a fire-and-forget worker command, and the request-time fence
-      // can hold rows back at the far end. So the dispatch-time
-      // incomplete-apply counter rides along, and the stamp seam drops the
-      // stamp if that counter has moved by the next dispatch.
-      stamp.hold(
-        answer.listStamp,
-        answer.snapshotIncompleteSeqAtDispatch,
-        answer.refsViewerGenerationAtDispatch,
-      );
-      heldSnapshotFacts.current = answer.snapshotFacts;
-      // A reconnect or a version change while this request was out, before
-      // a first answer existed, joined the pending request instead of asking
-      // again (a query with no data refetches by joining). Ask once more now,
-      // under the facts as they stand, which sends no stamp.
-      if (
-        answer.snapshotFacts !== null &&
-        answer.snapshotFacts !== readSnapshotFacts()
-      ) {
-        void refetchOnEdge.current?.();
+    // An unsupported verdict with no answer before it: the doc-only fallback.
+    if (answer === null) {
+      store.getState().markChatRecordListAuthoritative();
+      return;
+    }
+    // The stamp an applied answer carried is sent back only under the facts
+    // it was asked under. A reconnect or a version change while the request
+    // was out, before a first answer existed, joined the pending request
+    // instead of asking again (a query with no data refetches by joining).
+    // Ask once more now, under the facts as they stand, which sends no stamp.
+    const settleFacts = (snapshotFacts: string | null): void => {
+      heldSnapshotFacts.current = snapshotFacts;
+      if (snapshotFacts !== null && snapshotFacts !== readSnapshotFacts()) {
+        refetchNow();
       } else {
         rearmMalformedAnswerCount(store);
       }
+    };
+    // An answer asked for another coverage, or before the coverage last
+    // changed, says nothing about the list asked for now: what it holds or
+    // omits is not that list's. It applies nothing, and the list asked for
+    // now is read at once.
+    const coverageEpoch = askedCoverageEpoch(answer, store.getState());
+    if (coverageEpoch === null) {
+      if (recordListUnsupported) {
+        store.getState().markChatRecordListAuthoritative();
+      } else {
+        refetchNow();
+      }
+      return;
     }
+    if (answer.coverage === "unarchived") {
+      applyUnarchivedAnswer(
+        store,
+        answer,
+        {
+          onApplied: () => {
+            settleFacts(answer.snapshotFacts);
+          },
+          // A snapshot the store refused while it is still the one asked
+          // for (a stream write moved its fence, say) is asked for again now,
+          // once per answer, rather than at the next poll.
+          onRefused: () => {
+            const now = store.getState();
+            if (
+              !now.writeSessionEnded &&
+              now.chatRecordRefs.viewerGeneration ===
+                answer.refsViewerGenerationAtDispatch &&
+              askedCoverageEpoch(answer, now) !== null &&
+              claimAnswerRepair(store, answer.answerSequence)
+            ) {
+              refetchNow();
+            }
+          },
+          refetch: refetchNow,
+        },
+        epicId,
+      );
+      return;
+    }
+    store
+      .getState()
+      .recordChatPublicationRedirectRevision(
+        answer.publicationRedirectRevision,
+        recordListUnsupported
+          ? false
+          : answer.publicationRedirectRevisionSupported,
+        answer.answerSequence,
+        answer.chats === null
+          ? null
+          : answer.chats
+              .filter((row) =>
+                isChatVisibleToUser(
+                  row.origin,
+                  row.ownerUserId,
+                  viewerUserId,
+                  viewerUserId,
+                ),
+              )
+              .map((row) => row.chatId),
+      );
+    if (answer.chats !== null) {
+      // The fence is used as captured. It was read from THIS store, because
+      // the generation is in the cache key - see `ChatRecordListAnswer`.
+      store.getState().applyChatRecords(answer.chats, answer.issuedAtSeq);
+      // `evicted` rides beside the record table, restated by every
+      // snapshot and kept across the `unchanged` arm below.
+      store.getState().applyChatRecordEvictions(answer.chats);
+      // The chat references too, each owner's row with its public id, so a
+      // value the host no longer states does not outlive the snapshot that
+      // dropped it, and a delta written since dispatch is not undone.
+      store
+        .getState()
+        .applyChatRecordRefs(
+          answer.chats,
+          answer.refsIssuedAtSeq,
+          answer.publicIdStated,
+          answer.askedForViewer,
+        );
+      // Only once this snapshot is in the projection, taken whole, does the
+      // store say the list is whole, while `whole` is still what it asks for.
+      // One held back (an answer read before it landed after its dispatch)
+      // is asked for again once, fenced after what held it back.
+      void store
+        .getState()
+        .confirmWholeChatListCoverage(
+          coverageEpoch,
+          answer.snapshotIncompleteSeqAtDispatch,
+        )
+        .then((whole) => {
+          const now = store.getState();
+          if (
+            !whole &&
+            !now.writeSessionEnded &&
+            now.chatRecordRefs.viewerGeneration ===
+              answer.refsViewerGenerationAtDispatch &&
+            askedCoverageEpoch(answer, now) !== null &&
+            reaskedWideningByStore.get(store) !== coverageEpoch
+          ) {
+            reaskedWideningByStore.set(store, coverageEpoch);
+            refetchNow();
+          }
+        });
+    } else if (answer.touched.length > 0) {
+      // The `unchanged` arm. No fence: this answer carried no rows, so it
+      // authorizes no omission and the snapshot watermark stays where the
+      // last rows answer left it.
+      //
+      // Guarded on emptiness because that is the STEADY STATE of a quiet
+      // epic - `unchanged` with nothing touched, every 20s - and the apply
+      // crosses the runtime worker's command bridge. The table would gate it
+      // to nothing at the far end; not sending it costs one comparison.
+      store.getState().applyChatRecordTouches(answer.touched);
+    }
+    // AFTER the apply, and only for an answer that reached a store. The
+    // stamp is the host's record of what this client holds, and holding one
+    // for an answer that was never applied would license an `unchanged`
+    // reply about rows this store never received.
+    //
+    // Reaching a store is not the same as being taken whole by it: the apply
+    // above is a fire-and-forget worker command, and the request-time fence
+    // can hold rows back at the far end. So the dispatch-time
+    // incomplete-apply counter rides along, and the stamp seam drops the
+    // stamp if that counter has moved by the next dispatch.
+    stamp.hold(
+      answer.listStamp,
+      answer.snapshotIncompleteSeqAtDispatch,
+      answer.refsViewerGenerationAtDispatch,
+    );
+    settleFacts(answer.snapshotFacts);
     store.getState().markChatRecordListAuthoritative();
   }, [
     answer,
+    epicId,
     readSnapshotFacts,
     recordListAuthoritative,
     readRefsViewerGeneration,
@@ -866,7 +1294,7 @@ export function invalidateEpicChatRecords(
   invalidationsByHost.set(key, (invalidationsByHost.get(key) ?? 0) + 1);
   void queryClient.invalidateQueries({
     queryKey: hostQueryKeys.methodScope(hostId, "epic.listChatRecords"),
-    predicate: ({ queryKey }) => isWholeChatRecordsRead(queryKey),
+    predicate: ({ queryKey }) => isPrimaryChatRecordsRead(queryKey),
   });
 }
 
@@ -880,7 +1308,7 @@ export function invalidateTaskChatRecords(
   invalidationsByHost.set(key, (invalidationsByHost.get(key) ?? 0) + 1);
   void queryClient.invalidateQueries({
     predicate: ({ queryKey }) =>
-      isWholeChatRecordsRead(queryKey) &&
+      isPrimaryChatRecordsRead(queryKey) &&
       queryKey.at(-1) === ingestFenceIdentity,
   });
 }

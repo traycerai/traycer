@@ -29,7 +29,7 @@ import {
   wasEpicCreatedRecentlyThisSession,
 } from "@/lib/epics/session-created-epics";
 import { liveEpicTitleFromHandle } from "@/lib/epic-selectors";
-import { isWholeChatRecordsRead } from "@/lib/query-keys/host-query-keys";
+import { isPrimaryChatRecordsRead } from "@/lib/query-keys/host-query-keys";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
 import { readPendingDeleteEpicIds } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import {
@@ -674,11 +674,12 @@ function holdsUnsyncedWork(state: OpenEpicState | null): boolean {
 const CHAT_RECORDS_METHOD = "epic.listChatRecords";
 
 /**
- * Whether `queryKey` is a whole `epic.listChatRecords` read of `epicId`, on
- * any host. A read with `select` neither fails nor recovers for the list.
+ * Whether `queryKey` is the task's own `epic.listChatRecords` read of
+ * `epicId`, on any host (`isPrimaryChatRecordsRead`). Any other `select`
+ * neither fails nor recovers for the list.
  */
 function isEpicChatRecordsKey(queryKey: unknown, epicId: string): boolean {
-  if (!Array.isArray(queryKey) || !isWholeChatRecordsRead(queryKey)) {
+  if (!Array.isArray(queryKey) || !isPrimaryChatRecordsRead(queryKey)) {
     return false;
   }
   const params: unknown = queryKey[queryKey[1] === CHAT_RECORDS_METHOD ? 2 : 3];

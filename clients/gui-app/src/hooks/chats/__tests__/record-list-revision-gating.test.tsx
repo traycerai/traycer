@@ -73,6 +73,7 @@ import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list
 import { recordStreamClientViewer } from "@/lib/host/stream-runtime-context";
 import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
@@ -4941,6 +4942,59 @@ describe("an answer no whole read can receive", () => {
         .map((call) => call.knownRevision),
     ).toEqual([null, null, null, null, nextStamp]);
 
+    view.unmount();
+  });
+});
+
+describe("the switch for the unarchived-first list is off", () => {
+  it("asks a host that negotiated @1.13 for the whole list, and never moves the coverage", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.listChatRecords": { major: 1, minor: 13 },
+    });
+    const coverageMoves: string[] = [];
+    const workerReads = { sent: 0 };
+    const releaseWorkerReads = fixture.handle.holdMainFramesFrom((message) => {
+      const matches =
+        isMainToWorkerFrame(message) &&
+        message.frame === "call" &&
+        message.call.kind === "chat-creations/read";
+      if (matches) workerReads.sent += 1;
+      return matches;
+    });
+    fixture.handle.store.subscribe((next, previous) => {
+      if (
+        next.chatListCoverageEpoch !== previous.chatListCoverageEpoch ||
+        next.requestedChatListCoverage !== previous.requestedChatListCoverage ||
+        next.chatListCoverage !== previous.chatListCoverage
+      ) {
+        coverageMoves.push("moved");
+      }
+    });
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: null,
+      chats: [chatRow({ chatId: "chat-a" })],
+    });
+
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+
+    await waitForRecordEvent(() => {
+      expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
+    });
+    const [first] = chatCalls(fixture.messenger);
+    expect(first.select).toBeUndefined();
+    expect(first.knownRevision).toBeNull();
+    const state = fixture.handle.store.getState();
+    expect(state.requestedChatListCoverage).toBe("whole");
+    expect(state.chatListCoverage).toBe("whole");
+    expect(state.chatListCoverageEpoch).toBe(0);
+    expect(coverageMoves).toEqual([]);
+    expect(workerReads.sent).toBe(0);
+
+    releaseWorkerReads();
     view.unmount();
   });
 });
