@@ -126,6 +126,7 @@ import {
   phoneDeleteStatus,
   phoneReplicaHidden,
   phoneReplacedSelection,
+  confirmPhoneReplacement,
   promotePhoneDraft,
   withPhoneComposerWrite,
 } from "@/lib/persist/phone-draft-journal";
@@ -2674,6 +2675,59 @@ function applyComposerHostDocumentsChecked(
       useComposerDraftStore.setState({ drafts }),
     );
   return takenBy;
+}
+
+// When the replacement store confirms the very same revision and text,
+// persistence can elide the write. Close its ordering exception before ACK.
+export function pendingComposerInstall(
+  key: string,
+  document: DraftDocument,
+  storeId: string | null,
+  stillCurrent: () => boolean,
+): Promise<boolean> | null {
+  const saving = pendingPhoneDraftWrite(document.draftId);
+  if (
+    !phoneStorage ||
+    !storeId ||
+    document.kind !== "chat-composer" ||
+    document.origin !== "own"
+  )
+    return saving;
+  const row = useComposerDraftStore.getState().drafts[key];
+  const owner = currentDraftOwner();
+  if (
+    !owner ||
+    !row ||
+    row.draftId !== document.draftId ||
+    row.ownerHostId !== document.ownerHostId ||
+    row.hostRevision !== document.revision ||
+    !sameDraftHostContent(row.content, document.portable.content) ||
+    !replacesSelectedRevision(row, key, { owner, storeId })
+  )
+    return saving;
+  const lifetime = captureDraftOwnerLifetime();
+  const current = () =>
+    stillCurrent() &&
+    lifetime?.owner === owner &&
+    draftOwnerLifetimeCurrent(lifetime) &&
+    useComposerDraftStore.getState().drafts[key] === row;
+  const confirm = () =>
+    requireAccountStorageLock((turn) =>
+      turn(
+        "delete",
+        () =>
+          current() &&
+          confirmPhoneReplacement(
+            owner,
+            stampDraftKey(owner, key),
+            storeId,
+            document.draftId,
+          ),
+      ),
+    );
+  return saving === null
+    ? confirm()
+    : saving.then((saved) => saved && confirm());
 }
 
 interface ComposerSource {

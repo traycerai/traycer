@@ -124,6 +124,7 @@ import {
   applyComposerHostDelete,
   settleComposerTombstone,
   applyComposerHostDocumentsForOwner,
+  pendingComposerInstall,
   collectComposerDirtyWrites,
   composerDraftIsDirty,
   composerDraftRememberSynced,
@@ -1184,7 +1185,12 @@ class ComposerListingInstalls {
           this.installedAt.set(draftId, key);
           row.settle(true);
         };
-        const saving = pendingPhoneDraftWrite(draftId);
+        const saving = pendingComposerInstall(
+          key,
+          row.document,
+          this.storeId,
+          row.stillCurrent,
+        );
         if (saving === null) return installed();
         void saving
           .then((saved) => {
@@ -1691,7 +1697,12 @@ async function installComposerHostDocument(
       storeId ?? null,
     );
     if (key === null) return false;
-    const saving = pendingPhoneDraftWrite(document.draftId);
+    const saving = pendingComposerInstall(
+      key,
+      document,
+      storeId ?? null,
+      stillCurrent,
+    );
     if (saving !== null && !(await saving)) return false;
     return (
       stillCurrent() &&

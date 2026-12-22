@@ -231,6 +231,30 @@ export function phoneReplacedSelection(
   );
 }
 
+// Called under the same account grant that owns a checked receipt.
+// A changed source or a newer selection cannot be acknowledged here.
+export function confirmPhoneReplacement(
+  owner: string,
+  key: string,
+  storeId: string,
+  id: string,
+): boolean {
+  const local = window.localStorage;
+  const source = listedSource({ owner, local, name: COMPOSER_DRAFTS_KEY }, key);
+  const row = entry(source, DRAFTS, key);
+  if (
+    row?.draftId !== id ||
+    row.origin !== "own" ||
+    row.generation !== row.syncedGeneration ||
+    !phoneReplacedSelection(owner, key, storeId, row)
+  )
+    return false;
+  local.removeItem(
+    phoneDraftRowKey(COMPOSER_DRAFTS_KEY, owner, DRAFTS, listedKey(owner, id)),
+  );
+  return true;
+}
+
 export function listedReceiptId(
   owner: string,
   key: string,
@@ -695,7 +719,10 @@ function undoProjection(
   return row.value;
 }
 
-function listedSource(options: JournalOptions, key: string) {
+function listedSource(
+  options: Pick<JournalOptions, "local" | "name" | "owner">,
+  key: string,
+) {
   const raw = storedRow(options, DRAFTS, key);
   if (raw === null) return null;
   return undoProjection(options.local, options.owner, key, raw) ?? raw;

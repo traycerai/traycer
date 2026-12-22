@@ -2479,13 +2479,14 @@ describe("a browser's checked Delete refuses without its exact witness", () => {
   );
 
   it.each([
-    { prior: 1, typing: false, interrupted: false },
-    { prior: 9, typing: false, interrupted: false },
-    { prior: 9, typing: true, interrupted: false },
-    { prior: 9, typing: false, interrupted: true },
+    { prior: 1, typing: false, interrupted: false, identical: false },
+    { prior: 9, typing: false, interrupted: false, identical: false },
+    { prior: 9, typing: true, interrupted: false, identical: false },
+    { prior: 9, typing: false, interrupted: true, identical: false },
+    { prior: 9, typing: false, interrupted: true, identical: true },
   ])(
-    "releases a checked selection after a verified store replacement from revision $prior to 1, typing $typing, interrupted $interrupted",
-    async ({ prior, typing, interrupted }) => {
+    "releases a checked selection after a verified store replacement from revision $prior to 1, typing $typing, interrupted $interrupted, identical $identical",
+    async ({ prior, typing, interrupted, identical }) => {
       const log = emptyLog();
       log.upsertRevision = prior;
       const session = mountSession(log);
@@ -2528,11 +2529,13 @@ describe("a browser's checked Delete refuses without its exact witness", () => {
           portable: { ...row.portable, content: typed("replacement store") },
         },
       ];
+      const stale = log.rows;
       log.storeId = crypto.randomUUID();
       if (interrupted) log.interruptListAfterRelease = draftId;
       await session.refresh();
       if (interrupted) {
         expect(log.interruptListAfterRelease).toBeNull();
+        if (identical) log.rows = [row];
         await useComposerDraftStore.persist.rehydrate();
         await session.refresh();
         expect(listedChatRow(ADDRESS, HOST_ID).id).toBe(draftId);
@@ -2541,23 +2544,23 @@ describe("a browser's checked Delete refuses without its exact witness", () => {
       expect(log.checked).toHaveLength(1);
       expect(log.deletes).toEqual([]);
       expect(composerSubmittedDraftDeleteIsPending(draftId)).toBe(false);
-      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
-        typed(typing ? "new typing" : "replacement store"),
-      );
+      const expected = identical
+        ? row.portable.content
+        : typed(typing ? "new typing" : "replacement store");
+      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(expected);
       await useComposerDraftStore.persist.rehydrate();
       if (!typing)
         expect(publishedDeleteWitness(HOST_ID, ADDRESS).expectedRevision).toBe(
-          1,
+          identical ? prior : 1,
         );
-      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
-        typed(typing ? "new typing" : "replacement store"),
-      );
+      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(expected);
       if (interrupted) {
         // The new store can later publish the old text with the same
         // revision. A stale snapshot must not reuse the previous exception.
-        const stale = log.rows;
-        log.rows = [row];
-        await session.refresh();
+        if (!identical) {
+          log.rows = [row];
+          await session.refresh();
+        }
         expect(publishedRow(ADDRESS, HOST_ID).hostRevision).toBe(prior);
         releaseDraftMirrorSession(HOST_ID);
         await useComposerDraftStore.persist.rehydrate();
