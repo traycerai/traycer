@@ -208,11 +208,6 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 vi.mock("@/providers/use-resolved-theme", () => ({
   useResolvedTheme: () => ({ resolvedTheme: "light", themePreset: "neutral" }),
 }));
-vi.mock("@/components/task-bots/factory-label", () => ({
-  FactoryLabelItem: () => null,
-  FactoryLabelSheetRow: () => null,
-}));
-
 vi.mock("@/lib/epic-selectors", async (load) => {
   const actual = await load<typeof import("@/lib/epic-selectors")>();
   return { ...actual, useRegisteredEpicLocalHome: () => false };

@@ -74,7 +74,7 @@ import "@/index.css";
 const GROUP =
   new URLSearchParams(window.location.search).get("group") === "environment"
     ? "environment"
-    : "none";
+    : "kind";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },

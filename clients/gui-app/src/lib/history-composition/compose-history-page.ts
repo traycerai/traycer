@@ -66,6 +66,15 @@ export interface ComposeHistoryPageInput {
   readonly sort: ListTasksSort | undefined;
   readonly query: string | undefined;
   readonly placement: HistoryLocalRowsPlacement;
+  /**
+   * Optional set of local-home epic IDs already displayed on the retained
+   * first page. When supplied on an unfiltered `cursor-page`, only IDs already
+   * shown on page 1 are deduplicated out of the cursor page so a task that
+   * became local-home after page 1 loaded is not dropped from both pages. On
+   * `unprovable-filter` (and when omitted) all `localHomeRows` IDs are
+   * suppressed.
+   */
+  readonly retainedFirstPageLocalHomeIds?: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -105,7 +114,12 @@ export function composeHistoryPage(
     const epicId = epicIdOf(task);
     return epicId === null || !tombstones.has(epicId);
   });
-  const removedPoolRows = poolRows.length !== page.tasks.length;
+  const localHomeIds = collectEpicIds(read.localHomeRows);
+  const suppressedLocalHomeIds = resolveSuppressedLocalHomeIds(
+    localHomeIds,
+    input.placement,
+    input.retainedFirstPageLocalHomeIds,
+  );
   const admitted = input.placement === "admit";
   const localHomeRows = admitted ? read.localHomeRows : [];
   const preservedRows = admitted ? read.preservedRows : [];
@@ -114,12 +128,10 @@ export function composeHistoryPage(
     const epicId = epicIdOf(task);
     if (epicId !== null) poolRowsById.set(epicId, task);
   }
-  const localHomeIds = new Set<string>();
   const composedLocalHomes = localHomeRows.map((row) => {
     const supplied = withHistoryRowPeer(row, contributingPeerId);
     const epicId = epicIdOf(supplied);
     if (epicId === null) return supplied;
-    localHomeIds.add(epicId);
     const poolRow = poolRowsById.get(epicId);
     return poolRow === undefined
       ? supplied
@@ -127,8 +139,11 @@ export function composeHistoryPage(
   });
   const poolWithoutLocalHomes = poolRows.filter((task) => {
     const epicId = epicIdOf(task);
-    return epicId === null || !localHomeIds.has(epicId);
+    return epicId === null || !suppressedLocalHomeIds.has(epicId);
   });
+  const removedPoolRows =
+    poolRows.length !== page.tasks.length ||
+    (!admitted && poolWithoutLocalHomes.length !== poolRows.length);
   const gapFillers = preservedRows
     .filter((row) => {
       const epicId = epicIdOf(row);
@@ -340,6 +355,33 @@ function activityAt(row: ListTaskLight): number {
     row.phase?.light?.updatedAt ??
     0
   );
+}
+
+function resolveSuppressedLocalHomeIds(
+  localHomeIds: ReadonlySet<string>,
+  placement: HistoryLocalRowsPlacement,
+  retainedFirstPageLocalHomeIds: ReadonlySet<string> | undefined,
+): ReadonlySet<string> {
+  if (
+    placement !== "cursor-page" ||
+    retainedFirstPageLocalHomeIds === undefined
+  ) {
+    return localHomeIds;
+  }
+  const result = new Set<string>();
+  for (const value of localHomeIds) {
+    if (retainedFirstPageLocalHomeIds.has(value)) result.add(value);
+  }
+  return result;
+}
+
+function collectEpicIds(rows: readonly ListTaskLight[]): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const row of rows) {
+    const epicId = epicIdOf(row);
+    if (epicId !== null) ids.add(epicId);
+  }
+  return ids;
 }
 
 function epicIdOf(task: ListTaskLight): string | null {
