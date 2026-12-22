@@ -157,6 +157,7 @@ import {
   readChatDraft,
   recordDraftPick,
   setChatDraftHost,
+  setChatDraftWorkspace,
   useChatDrafts,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
@@ -572,6 +573,8 @@ function useNewBotHostSelection(
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly poolUnavailable: boolean;
   readonly hostScope: HostWorkspaceControlsHostScope;
+  readonly hostSwitchCount: number;
+  readonly readHostSwitchSeq: () => number;
   readonly flushHostSwitch: () => Promise<void>;
 } {
   const isTopLevelBot = draft.thread === null;
@@ -579,6 +582,7 @@ function useNewBotHostSelection(
     readonly seq: number;
     readonly hostId: string;
   } | null>(null);
+  const [hostSwitchCount, setHostSwitchCount] = useState(0);
   const hostSwitchSeqRef = useRef(0);
   const hostWriteRef = useRef<Promise<void> | null>(null);
   const activeHostId =
@@ -614,6 +618,7 @@ function useNewBotHostSelection(
         return;
       const seq = hostSwitchSeqRef.current + 1;
       hostSwitchSeqRef.current = seq;
+      setHostSwitchCount(seq);
       setPendingHost({ seq, hostId: nextHostId });
       useSeededWorkspaceSnapshotStore
         .getState()
@@ -665,6 +670,10 @@ function useNewBotHostSelection(
       userId,
     ],
   );
+  const readHostSwitchSeq = useCallback(
+    (): number => hostSwitchSeqRef.current,
+    [],
+  );
   const flushHostSwitch = useCallback(
     (): Promise<void> =>
       hostWriteRef.current === null
@@ -689,8 +698,130 @@ function useNewBotHostSelection(
     hostClient,
     poolUnavailable,
     hostScope,
+    hostSwitchCount,
+    readHostSwitchSeq,
     flushHostSwitch,
   };
+}
+
+interface PendingDraftWorkspace {
+  readonly seq: number;
+  readonly hostId: string;
+  readonly hostSwitchCount: number;
+  readonly workspace: LandingDraftWorkspaceSnapshot;
+}
+
+function persistedDraftWorkspace(input: {
+  readonly draft: ChatDraft;
+  readonly activeHostId: string;
+  readonly hostSwitchCount: number;
+  readonly pendingWorkspace: PendingDraftWorkspace | null;
+}): LandingDraftWorkspaceSnapshot | null {
+  const { draft, activeHostId, hostSwitchCount, pendingWorkspace } = input;
+  if (
+    pendingWorkspace !== null &&
+    pendingWorkspace.hostId === activeHostId &&
+    pendingWorkspace.hostSwitchCount === hostSwitchCount
+  ) {
+    return pendingWorkspace.workspace;
+  }
+  if (activeHostId !== draft.hostId) return null;
+  return draft.workspace ?? null;
+}
+
+function useBotDraftWorkspacePersistence(input: {
+  readonly draft: ChatDraft;
+  readonly activeHostId: string;
+  readonly hostSwitchCount: number;
+  readonly readHostSwitchSeq: () => number;
+  readonly flushHostSwitch: () => Promise<void>;
+  readonly enabled: boolean;
+  readonly saveFailed: () => void;
+}) {
+  const {
+    draft,
+    activeHostId,
+    hostSwitchCount,
+    readHostSwitchSeq,
+    flushHostSwitch,
+    enabled,
+    saveFailed,
+  } = input;
+  const { id: draftId, userId, submission } = draft;
+  const [pendingWorkspace, setPendingWorkspace] =
+    useState<PendingDraftWorkspace | null>(null);
+  const workspaceEditSeqRef = useRef(0);
+  const workspaceWriteRef = useRef<Promise<void> | null>(null);
+  const persistedWorkspace = enabled
+    ? persistedDraftWorkspace({
+        draft,
+        activeHostId,
+        hostSwitchCount,
+        pendingWorkspace,
+      })
+    : null;
+  const handleWorkspaceEdit = useCallback(
+    (nextWorkspace: LandingDraftWorkspaceSnapshot): void => {
+      if (!enabled || submission !== null) return;
+      const seq = workspaceEditSeqRef.current + 1;
+      workspaceEditSeqRef.current = seq;
+      const editHostId = activeHostId;
+      const editHostSeq = readHostSwitchSeq();
+      const priorHostWrite = flushHostSwitch();
+      setPendingWorkspace({
+        seq,
+        hostId: editHostId,
+        hostSwitchCount,
+        workspace: nextWorkspace,
+      });
+      const previousWrite = workspaceWriteRef.current;
+      const nextWrite = (
+        previousWrite === null
+          ? Promise.resolve()
+          : previousWrite.catch(() => undefined)
+      )
+        .then(async () => {
+          await priorHostWrite;
+          if (readHostSwitchSeq() !== editHostSeq) return;
+          await setChatDraftWorkspace(
+            { userId, id: draftId },
+            editHostId,
+            nextWorkspace,
+          );
+          if (workspaceEditSeqRef.current !== seq) return;
+          setPendingWorkspace((current) =>
+            current?.seq === seq ? null : current,
+          );
+        })
+        .catch(() => {
+          if (workspaceEditSeqRef.current !== seq) return;
+          setPendingWorkspace((current) =>
+            current?.seq === seq ? null : current,
+          );
+          saveFailed();
+        });
+      workspaceWriteRef.current = nextWrite;
+    },
+    [
+      activeHostId,
+      draftId,
+      enabled,
+      flushHostSwitch,
+      hostSwitchCount,
+      readHostSwitchSeq,
+      saveFailed,
+      submission,
+      userId,
+    ],
+  );
+  const flushWorkspaceEdit = useCallback(
+    (): Promise<void> =>
+      workspaceWriteRef.current === null
+        ? Promise.resolve()
+        : workspaceWriteRef.current.catch(() => undefined),
+    [],
+  );
+  return { persistedWorkspace, handleWorkspaceEdit, flushWorkspaceEdit };
 }
 
 function botWorkspaceDisabledHint(
@@ -746,9 +877,17 @@ function useBotDraftWorkspace(input: {
   readonly activeHostId: string;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly stagingKey: WorktreeStagingKey;
+  readonly persistedWorkspace: LandingDraftWorkspaceSnapshot | null;
   readonly enabled: boolean;
 }) {
-  const { draft, activeHostId, hostClient, stagingKey, enabled } = input;
+  const {
+    draft,
+    activeHostId,
+    hostClient,
+    stagingKey,
+    persistedWorkspace,
+    enabled,
+  } = input;
   const stagingKeyId = worktreeStagingKeyString(stagingKey);
   const latestConversation = useLatestConversationWorkspaceSeed(
     enabled && draft.submission === null ? draft.epicId : null,
@@ -768,13 +907,14 @@ function useBotDraftWorkspace(input: {
     }),
   );
   const baseWorkspaceSeed = useMemo<LandingDraftWorkspaceSnapshot>(() => {
+    if (persistedWorkspace !== null) return persistedWorkspace;
     const seeded = latestConversation.seed?.workspace ?? globalWorkspace;
     return {
       folders: seeded.folders,
       folderInfoByPath: seeded.folderInfoByPath,
       primaryPath: seeded.primaryPath,
     };
-  }, [globalWorkspace, latestConversation.seed]);
+  }, [globalWorkspace, latestConversation.seed, persistedWorkspace]);
   const retainedWorkspace = useSeededWorkspaceSnapshotStore(
     (state) => state.snapshotByKey[stagingKeyId] ?? null,
   );
@@ -834,8 +974,21 @@ function useDraftWorkspace(input: {
   readonly activeHostId: string;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly hostScope: HostWorkspaceControlsHostScope;
+  readonly hostSwitchCount: number;
+  readonly readHostSwitchSeq: () => number;
+  readonly flushHostSwitch: () => Promise<void>;
+  readonly saveFailed: () => void;
 }) {
-  const { draft, activeHostId, hostClient, hostScope } = input;
+  const {
+    draft,
+    activeHostId,
+    hostClient,
+    hostScope,
+    hostSwitchCount,
+    readHostSwitchSeq,
+    flushHostSwitch,
+    saveFailed,
+  } = input;
   const isTopLevelBot = draft.thread === null;
   const stagingKey = useMemo<WorktreeStagingKey>(
     () => draftStagingKey(activeHostId, draft.epicId, draft.id),
@@ -847,6 +1000,16 @@ function useDraftWorkspace(input: {
     hostClient,
     enabled: !isTopLevelBot,
   });
+  const { persistedWorkspace, handleWorkspaceEdit, flushWorkspaceEdit } =
+    useBotDraftWorkspacePersistence({
+      draft,
+      activeHostId,
+      hostSwitchCount,
+      readHostSwitchSeq,
+      flushHostSwitch,
+      enabled: isTopLevelBot,
+      saveFailed,
+    });
   const {
     baseWorkspaceSeed,
     latestSeedIntent,
@@ -858,6 +1021,7 @@ function useDraftWorkspace(input: {
     activeHostId,
     hostClient,
     stagingKey,
+    persistedWorkspace,
     enabled: isTopLevelBot,
   });
   const mentionRoots = useWorkspaceMentionRoots(
@@ -873,6 +1037,7 @@ function useDraftWorkspace(input: {
       hostScope={hostScope}
       stagingKey={stagingKey}
       workspaceSeed={baseWorkspaceSeed}
+      onSeededWorkspaceEdit={handleWorkspaceEdit}
       seedIntent={latestSeedIntent}
       seedIntentOverride={null}
     />
@@ -886,6 +1051,7 @@ function useDraftWorkspace(input: {
     latestSeedIntent,
     workspaceCanStart,
     workspaceDisabledHint,
+    flushWorkspaceEdit,
     workspaceMode: threadWorkspace
       ? deriveWorkspaceMode(threadWorkspace.folderCount, null)
       : null,
@@ -1005,11 +1171,53 @@ function draftSeedSource(input: {
     : { kind: "none" };
 }
 
-function useCarriedBotSettingsSeed(
-  epicId: string,
-  activeHostId: string,
-  enabled: boolean,
-): ChatRunSettings | null {
+function useLatestConversationSettingsSeed(input: {
+  readonly epicId: string;
+  readonly activeHostId: string;
+  readonly enabled: boolean;
+  readonly allowRemoteRead: boolean;
+}): ChatRunSettings | null {
+  const { epicId, activeHostId, enabled, allowRemoteRead } = input;
+  const chats = useEpicStore((state) => state.chats);
+  const latestOwner = useMemo(() => {
+    if (!enabled) return null;
+    return (
+      latestCreatedConversationOwnerForHost({ chats }, activeHostId) ??
+      latestCreatedConversationOwner({ chats })
+    );
+  }, [activeHostId, chats, enabled]);
+  const projectedSettings =
+    latestOwner === null ? null : (chats.byId[latestOwner.id].settings ?? null);
+  const needsRemoteSettings =
+    enabled &&
+    allowRemoteRead &&
+    latestOwner !== null &&
+    projectedSettings === null;
+  const latestOwnerClient = useHostClientForHostId(
+    needsRemoteSettings ? (latestOwner.hostId ?? activeHostId) : null,
+  );
+  const fetchedLatest = useChatRunSettings({
+    client: latestOwnerClient,
+    epicId,
+    chatId: latestOwner?.id ?? "",
+    enabled: needsRemoteSettings,
+  });
+  const latestSettings =
+    projectedSettings ?? fetchedLatest.data?.settings ?? null;
+  return useMemo<ChatRunSettings | null>(
+    () =>
+      latestSettings === null ? null : { ...latestSettings, ultracode: false },
+    [latestSettings],
+  );
+}
+
+function useCarriedBotSettingsSeed(input: {
+  readonly epicId: string;
+  readonly activeHostId: string;
+  readonly enabled: boolean;
+  readonly allowRemoteRead: boolean;
+}): ChatRunSettings | null {
+  const { epicId, activeHostId, enabled, allowRemoteRead } = input;
   const runSettingsSeed = useComposerRunSettingsStore(
     useShallow((state) => ({
       epicRunSettings:
@@ -1018,44 +1226,34 @@ function useCarriedBotSettingsSeed(
       globalLastRunSettings: selectGlobalLastRunSettings(state, activeHostId),
     })),
   );
-  const chats = useEpicStore((state) => state.chats);
-  const latestSettingsSeed = useMemo<ChatRunSettings | null>(() => {
-    if (!enabled) return null;
-    const latest =
-      latestCreatedConversationOwnerForHost({ chats }, activeHostId) ??
-      latestCreatedConversationOwner({ chats });
-    if (latest === null) return null;
-    const settings = chats.byId[latest.id].settings ?? null;
-    return settings === null ? null : { ...settings, ultracode: false };
-  }, [activeHostId, chats, enabled]);
+  const storedRunSeed =
+    runSettingsSeed.epicRunSettings ?? runSettingsSeed.globalLastRunSettings;
+  const latestSettingsSeed = useLatestConversationSettingsSeed({
+    epicId,
+    activeHostId,
+    enabled: enabled && storedRunSeed === null,
+    allowRemoteRead: allowRemoteRead && storedRunSeed === null,
+  });
   if (!enabled) return null;
-  return (
-    runSettingsSeed.epicRunSettings ??
-    runSettingsSeed.globalLastRunSettings ??
-    latestSettingsSeed
-  );
+  return storedRunSeed ?? latestSettingsSeed;
 }
 
-function useDraftToolbar(input: {
+function useThreadPreviewSeed(input: {
   readonly initial: ChatDraft;
   readonly draft: ChatDraft;
-  readonly activeHostId: string;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
-  readonly active: boolean;
-  readonly saveFailed: () => void;
 }) {
-  const { initial, draft, activeHostId, hostClient, active, saveFailed } =
-    input;
+  const { initial, draft, hostClient } = input;
   const { epicId, thread, fork } = initial;
-  const isTopLevelBot = thread === null;
+  const isThreadDraft = thread !== null;
   const bot = useChatRunSettings({
     client: hostClient,
     epicId,
     chatId: fork?.forkSource.sourceChatId ?? thread?.botChatId ?? "",
-    enabled: !isTopLevelBot && draft.submission === null,
+    enabled: isThreadDraft && draft.submission === null,
   });
   const preview = bot.data?.settings;
-  const settingsPending = !isTopLevelBot && !preview;
+  const settingsPending = isThreadDraft && !preview;
   const [picked, setPicked] = useState<Partial<ChatRunSettings>>({});
   const previewKey = chatRunSettingsSeedKey(preview ?? null);
   const [seeded, setSeeded] = useState(() => ({
@@ -1073,15 +1271,57 @@ function useDraftToolbar(input: {
         : initial.settings,
     });
   }
-  const carriedBotSeed = useCarriedBotSettingsSeed(
+  return {
+    bot,
+    settingsPending,
+    threadSeed: seeded.settings,
+    setPicked,
+  };
+}
+
+function useDraftToolbar(input: {
+  readonly initial: ChatDraft;
+  readonly draft: ChatDraft;
+  readonly activeHostId: string;
+  readonly hostClient: HostClient<HostRpcRegistry> | null;
+  readonly active: boolean;
+  readonly saveFailed: () => void;
+}) {
+  const { initial, draft, activeHostId, hostClient, active, saveFailed } =
+    input;
+  const { epicId, thread } = initial;
+  const isTopLevelBot = thread === null;
+  const { bot, settingsPending, threadSeed, setPicked } = useThreadPreviewSeed({
+    initial,
+    draft,
+    hostClient,
+  });
+  const [pendingBotSettings, setPendingBotSettings] =
+    useState<ChatRunSettings | null>(null);
+  const [explicitBotPick, setExplicitBotPick] = useState<{
+    readonly seedAtPick: ChatRunSettings | null;
+  } | null>(null);
+  const explicitBotSettings = pendingBotSettings ?? draft.settings;
+  const carriedBotSeed = useCarriedBotSettingsSeed({
     epicId,
     activeHostId,
-    isTopLevelBot,
-  );
+    enabled: isTopLevelBot,
+    allowRemoteRead:
+      isTopLevelBot &&
+      draft.submission === null &&
+      explicitBotSettings === null &&
+      explicitBotPick === null,
+  });
+  const carriedBotSeedRef = useRef<ChatRunSettings | null>(carriedBotSeed);
+  useLayoutEffect(() => {
+    carriedBotSeedRef.current = carriedBotSeed;
+  }, [carriedBotSeed]);
+  const effectiveCarriedBotSeed =
+    explicitBotPick !== null ? explicitBotPick.seedAtPick : carriedBotSeed;
   const seedSource = draftSeedSource({
     isTopLevelBot,
-    threadSeed: seeded.settings,
-    botSeed: draft.settings ?? carriedBotSeed,
+    threadSeed,
+    botSeed: explicitBotSettings ?? effectiveCarriedBotSeed,
     hostClient,
   });
   const handleBotSettingsChange = useCallback(
@@ -1093,6 +1333,7 @@ function useDraftToolbar(input: {
       ) {
         return;
       }
+      setPendingBotSettings(settings);
       void recordDraftPick(initial, {}, settings).catch(saveFailed);
     },
     [initial, saveFailed],
@@ -1121,7 +1362,16 @@ function useDraftToolbar(input: {
     activeHostId,
   );
   useLayoutEffect(() => {
-    if (isTopLevelBot) return;
+    if (isTopLevelBot) {
+      toolbarStore.setState({
+        onExplicitPick: () => {
+          setExplicitBotPick(
+            (current) => current ?? { seedAtPick: carriedBotSeedRef.current },
+          );
+        },
+      });
+      return () => toolbarStore.setState({ onExplicitPick: undefined });
+    }
     toolbarStore.setState({
       onExplicitPick: (pick: Partial<ChatRunSettings>) => {
         setPicked((prev) => ({ ...prev, ...pick }));
@@ -1133,7 +1383,7 @@ function useDraftToolbar(input: {
       },
     });
     return () => toolbarStore.setState({ onExplicitPick: undefined });
-  }, [initial, isTopLevelBot, toolbarStore, saveFailed]);
+  }, [initial, isTopLevelBot, saveFailed, setPicked, toolbarStore]);
   return { toolbarStore, bot, settingsPending };
 }
 
@@ -1277,6 +1527,8 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     hostClient,
     poolUnavailable,
     hostScope,
+    hostSwitchCount,
+    readHostSwitchSeq,
     flushHostSwitch,
   } = useNewBotHostSelection(draft, saveFailed);
   const local = useLocalDocument(initial, saveFailed);
@@ -1289,8 +1541,18 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     latestSeedIntent,
     workspaceCanStart,
     workspaceDisabledHint,
+    flushWorkspaceEdit,
     workspaceMode,
-  } = useDraftWorkspace({ draft, activeHostId, hostClient, hostScope });
+  } = useDraftWorkspace({
+    draft,
+    activeHostId,
+    hostClient,
+    hostScope,
+    hostSwitchCount,
+    readHostSwitchSeq,
+    flushHostSwitch,
+    saveFailed,
+  });
   const { dictationControl, dictationPreparing } = useComposerDictation({
     editorRef,
     isActive: active,
@@ -1373,6 +1635,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     const submitDraft = async () => {
       await local.flush();
       await flushHostSwitch();
+      await flushWorkspaceEdit();
       const current = await readChatDraft(userId, draft.id);
       if (
         !current ||

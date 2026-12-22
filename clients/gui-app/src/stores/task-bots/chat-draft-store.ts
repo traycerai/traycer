@@ -16,6 +16,7 @@ import type { LocalDraftFile } from "@/lib/composer/file-attachment-upload";
 import type { AnnotationImageAtom } from "@/lib/composer/annotation-image-atoms";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
+import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-workspace-snapshot-store";
@@ -28,6 +29,7 @@ interface DraftBody {
   crops: AnnotationImageAtom[];
   files: LocalDraftFile[];
   settings: ChatRunSettings | null;
+  workspace: LandingDraftWorkspaceSnapshot | null;
   overrides: ChatRunSettingsOverrideValues;
   overrideMask: ChatSettingsOverrideMask;
 }
@@ -109,6 +111,7 @@ export async function createChatDraft(
     crops: [],
     files: [],
     settings: null,
+    workspace: null,
     overrides: {},
     overrideMask: {
       harnessId: false,
@@ -225,6 +228,29 @@ export async function setChatDraftHost(
     return {
       ...current,
       hostId,
+      workspace: null,
+      revision: current.revision + 1,
+    };
+  });
+}
+
+export async function setChatDraftWorkspace(
+  draft: Pick<ChatDraft, "userId" | "id">,
+  hostId: string,
+  workspace: LandingDraftWorkspaceSnapshot | null,
+): Promise<ChatDraft | undefined> {
+  return changeChatDraft(draft, (current) => {
+    if (
+      current.thread !== null ||
+      current.submission !== null ||
+      current.destination !== null ||
+      current.hostId !== hostId
+    ) {
+      return current;
+    }
+    return {
+      ...current,
+      workspace,
       revision: current.revision + 1,
     };
   });

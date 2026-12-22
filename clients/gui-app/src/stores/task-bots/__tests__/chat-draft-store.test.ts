@@ -3,6 +3,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { SETTINGS } from "@/lib/bots-in-tasks/__tests__/first-send-test-support";
+import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
 
 const USER = "user-1";
@@ -380,6 +381,103 @@ describe("a bot draft's computer and settings", () => {
       hostId: "host-2",
       settings: SETTINGS,
       revision: 2,
+    });
+  });
+});
+
+const PICKED: LandingDraftWorkspaceSnapshot = {
+  folders: ["/repo/app"],
+  folderInfoByPath: {
+    "/repo/app": {
+      path: "/repo/app",
+      name: "app",
+      repoIdentifier: null,
+      hostId: TARGET.hostId,
+    },
+  },
+  primaryPath: "/repo/app",
+};
+
+describe("a bot draft's task folders", () => {
+  it("are stored with the draft, an emptied pick included, and read back after a restart", async () => {
+    const first = await loadStore();
+    const draft = await first.createChatDraft(TARGET, null);
+    await first.setChatDraftWorkspace(draft, TARGET.hostId, PICKED);
+
+    const second = await loadStore();
+    expect((await second.readChatDraft(USER, draft.id))?.workspace).toEqual(
+      PICKED,
+    );
+
+    // An emptied pick is a choice of its own: `null` would seed folders again.
+    const emptied = { folders: [], folderInfoByPath: {}, primaryPath: null };
+    await second.setChatDraftWorkspace(draft, TARGET.hostId, emptied);
+
+    const third = await loadStore();
+    const stored = await third.readChatDraft(USER, draft.id);
+    expect(stored?.workspace).toEqual(emptied);
+    expect(stored?.revision).toBe(2);
+  });
+
+  it.each<{
+    readonly draftIs: string;
+    readonly arrange: (current: Draft) => Draft;
+    readonly editedOn: string;
+  }>([
+    {
+      draftIs: "on another computer than the edit",
+      arrange: (current) => current,
+      editedOn: "host-2",
+    },
+    {
+      draftIs: "a thread",
+      arrange: (current) => ({
+        ...current,
+        thread: { botChatId: "bot-1", anchorMessageId: "m-1", anchorAt: 5 },
+      }),
+      editedOn: TARGET.hostId,
+    },
+    {
+      draftIs: "frozen for sending",
+      arrange: (current) => ({
+        ...current,
+        submission: frozenSubmission(current),
+      }),
+      editedOn: TARGET.hostId,
+    },
+    {
+      draftIs: "already delivered",
+      arrange: (current) => ({ ...current, destination: current.chatId }),
+      editedOn: TARGET.hostId,
+    },
+  ])(
+    "are not written to a draft that is $draftIs",
+    async ({ arrange, editedOn }) => {
+      const store = await loadStore();
+      const draft = await store.createChatDraft(TARGET, null);
+      const arranged = await store.changeChatDraft(draft, arrange);
+
+      await store.setChatDraftWorkspace(draft, editedOn, PICKED);
+
+      expect(await store.readChatDraft(USER, draft.id)).toEqual(arranged);
+    },
+  );
+
+  it("are dropped when the draft moves to another computer", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(TARGET, null);
+    const picked = await store.setChatDraftWorkspace(
+      draft,
+      TARGET.hostId,
+      PICKED,
+    );
+    expect(picked?.workspace).toEqual(PICKED);
+
+    await store.setChatDraftHost(draft, "host-2");
+
+    expect(await store.readChatDraft(USER, draft.id)).toMatchObject({
+      hostId: "host-2",
+      workspace: null,
     });
   });
 });

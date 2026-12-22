@@ -158,6 +158,7 @@ export function doc(text: string): JsonContent {
 /** Answers that list Claude, signed in, with `models` on offer. */
 export function claudeCatalog(
   models: ReadonlyArray<string>,
+  reasoningEfforts: ReadonlyArray<string>,
 ): MockHandlerMap<HostRpcRegistry> {
   return {
     "agent.gui.listHarnesses": () => ({
@@ -188,7 +189,11 @@ export function claudeCatalog(
               contextWindow: null,
               maxOutputTokens: null,
               defaultReasoningEffort: null,
-              supportedReasoningEfforts: [],
+              supportedReasoningEfforts: reasoningEfforts.map((effort) => ({
+                id: effort,
+                label: effort,
+                description: null,
+              })),
               defaultServiceTier: null,
               supportedServiceTiers: [],
               metadata: {},
@@ -214,6 +219,8 @@ export interface MountedTileRig {
   readonly tabId: string;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly queryClient: QueryClient;
+  /** Remounts the tile as a page reload would: only what is stored survives. */
+  readonly reload: () => void;
   readonly dispose: () => void;
 }
 
@@ -349,27 +356,38 @@ export async function mountDraftTileRig(
   };
   canvas.openTileInTab(tabId, ref);
 
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RunnerHostContext.Provider value={runnerHost}>
-        <HostRuntimeContext.Provider value={binding}>
-          <EpicSessionContext value={handle}>
-            <CanvasDraftTile
-              epicId={EPIC}
-              tabId={tabId}
-              instanceId={ref.instanceId}
-            />
-          </EpicSessionContext>
-        </HostRuntimeContext.Provider>
-      </RunnerHostContext.Provider>
-    </QueryClientProvider>,
-  );
+  const mountTile = (): void => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostContext.Provider value={runnerHost}>
+          <HostRuntimeContext.Provider value={binding}>
+            <EpicSessionContext value={handle}>
+              <CanvasDraftTile
+                epicId={EPIC}
+                tabId={tabId}
+                instanceId={ref.instanceId}
+              />
+            </EpicSessionContext>
+          </HostRuntimeContext.Provider>
+        </RunnerHostContext.Provider>
+      </QueryClientProvider>,
+    );
+  };
+  mountTile();
 
   const rig: MountedTileRig = {
     draft,
     tabId,
     messenger,
     queryClient,
+    reload: () => {
+      cleanup();
+      queryClient.clear();
+      useSeededWorkspaceSnapshotStore.getState().resetForTests();
+      useChatDrafts.setState(new Map(), true);
+      seam.latestProps = null;
+      mountTile();
+    },
     dispose: () => {
       runtime.dispose();
       runtime.hostClient.dispose();

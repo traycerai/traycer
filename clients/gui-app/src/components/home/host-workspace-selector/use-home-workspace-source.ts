@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   captureRestoredFolderSeedLifetime,
@@ -77,6 +77,10 @@ export function useHomeWorkspaceSource(
   stagingKey: WorktreeStagingKey,
   workspaceSeed: LandingDraftWorkspaceSnapshot | null,
   hostId: string | null,
+  onSeededWorkspaceEdit:
+    | ((snapshot: LandingDraftWorkspaceSnapshot) => void)
+    | null
+    | undefined,
 ): HomeWorkspaceSource {
   const draftId = stagingKey.surface === "landing" ? stagingKey.draftId : null;
   const modalEpicId =
@@ -165,6 +169,16 @@ export function useHomeWorkspaceSource(
     seededWorkspaceState.seed === workspaceSeed
       ? seededWorkspaceState.workspace
       : workspaceSeed;
+  const seededWorkspaceRef = useRef<{
+    readonly seed: LandingDraftWorkspaceSnapshot | null;
+    readonly workspace: LandingDraftWorkspaceSnapshot | null;
+  }>({ seed: workspaceSeed, workspace: seededWorkspace });
+  useLayoutEffect(() => {
+    seededWorkspaceRef.current = {
+      seed: workspaceSeed,
+      workspace: seededWorkspace,
+    };
+  }, [seededWorkspace, workspaceSeed]);
   const source = modalWorkspace ?? draftWorkspace ?? seededWorkspace;
   const activeDraftId = draftWorkspace === null ? null : draftId;
   const modalSeedWorkspace = useMemo(
@@ -223,6 +237,20 @@ export function useHomeWorkspaceSource(
     // switch) belongs to the copy it was rendered for, not the new one.
     const mayStage = (): boolean =>
       useWorktreeIntentStagingStore.persist.getOptions().name === boundBucket;
+    const readLiveSeededWorkspace = (): LandingDraftWorkspaceSnapshot => {
+      const current =
+        seededWorkspaceRef.current.seed === workspaceSeed
+          ? seededWorkspaceRef.current.workspace
+          : workspaceSeed;
+      return current ?? emptyLandingDraftWorkspaceSnapshot();
+    };
+    const commitSeededWorkspace = (
+      next: LandingDraftWorkspaceSnapshot,
+    ): void => {
+      seededWorkspaceRef.current = { seed: workspaceSeed, workspace: next };
+      setSeededWorkspaceState({ seed: workspaceSeed, workspace: next });
+      onSeededWorkspaceEdit?.(next);
+    };
     return {
       source,
       capturedIntent,
@@ -258,9 +286,7 @@ export function useHomeWorkspaceSource(
           for (const path of evicted) unstageStoreEntry(stagingKey, path);
         }
         if (usingSeededWorkspace) {
-          const beforeWorkspace =
-            seededWorkspaceState.workspace ??
-            emptyLandingDraftWorkspaceSnapshot();
+          const beforeWorkspace = readLiveSeededWorkspace();
           const afterWorkspace = mergeLandingDraftWorkspaceFolders(
             beforeWorkspace,
             folders,
@@ -269,20 +295,23 @@ export function useHomeWorkspaceSource(
           const evicted = beforeWorkspace.folders.filter(
             (path) => !afterSet.has(path),
           );
-          setSeededWorkspaceState((current) => ({
-            seed: current.seed,
-            workspace: mergeLandingDraftWorkspaceFolders(
-              current.workspace ?? emptyLandingDraftWorkspaceSnapshot(),
-              folders,
-            ),
-          }));
+          commitSeededWorkspace(afterWorkspace);
           for (const path of evicted) unstageStoreEntry(stagingKey, path);
         }
       },
       removeFolder: (folderPath) => {
         if (!mayStage()) return { primaryChanged: false, newPrimaryName: null };
-        const beforeFolders = source?.folders ?? globalFolders;
-        const beforePrimary = resolvePrimaryPath(beforeFolders, primaryPath);
+        const liveSeeded = usingSeededWorkspace
+          ? readLiveSeededWorkspace()
+          : null;
+        const beforeFolders =
+          liveSeeded?.folders ?? source?.folders ?? globalFolders;
+        const beforePrimaryPath =
+          liveSeeded !== null ? liveSeeded.primaryPath : primaryPath;
+        const beforePrimary = resolvePrimaryPath(
+          beforeFolders,
+          beforePrimaryPath,
+        );
         unstageStoreEntry(stagingKey, folderPath);
         if (modalEpicId !== null) {
           removeModalFolder(modalEpicId, modalSeedWorkspace, folderPath);
@@ -293,23 +322,19 @@ export function useHomeWorkspaceSource(
           if (activeDraftId !== null) {
             removeDraftFolder(activeDraftId, folderPath);
           }
-          if (usingSeededWorkspace) {
-            setSeededWorkspaceState((current) => ({
-              seed: current.seed,
-              workspace:
-                current.workspace === null
-                  ? null
-                  : removeLandingDraftWorkspaceFolder(
-                      current.workspace,
-                      folderPath,
-                    ),
-            }));
+          if (liveSeeded !== null) {
+            commitSeededWorkspace(
+              removeLandingDraftWorkspaceFolder(liveSeeded, folderPath),
+            );
           }
         }
         const afterFolders = beforeFolders.filter(
           (path) => path !== folderPath,
         );
-        const afterPrimary = resolvePrimaryPath(afterFolders, primaryPath);
+        const afterPrimary = resolvePrimaryPath(
+          afterFolders,
+          beforePrimaryPath,
+        );
         const primaryChanged =
           beforePrimary === folderPath &&
           afterPrimary !== null &&
@@ -319,7 +344,7 @@ export function useHomeWorkspaceSource(
           newPrimaryName: primaryRemovalNewName(
             primaryChanged,
             afterPrimary,
-            sourceFolderInfoByPath,
+            liveSeeded?.folderInfoByPath ?? sourceFolderInfoByPath,
           ),
         };
       },
@@ -344,16 +369,12 @@ export function useHomeWorkspaceSource(
             setDraftWorkspacePrimary(activeDraftId, folderPath);
           }
           if (usingSeededWorkspace) {
-            setSeededWorkspaceState((current) => ({
-              seed: current.seed,
-              workspace:
-                current.workspace === null
-                  ? null
-                  : setLandingDraftWorkspacePrimary(
-                      current.workspace,
-                      folderPath,
-                    ),
-            }));
+            commitSeededWorkspace(
+              setLandingDraftWorkspacePrimary(
+                readLiveSeededWorkspace(),
+                folderPath,
+              ),
+            );
           }
         }
         // Restamp staged intent entries in place (never remove/unstage) so a
@@ -389,12 +410,12 @@ export function useHomeWorkspaceSource(
     hostId,
     modalEpicId,
     modalSeedWorkspace,
+    onSeededWorkspaceEdit,
     primaryPath,
     primaryWorkspacePath,
     removeDraftFolder,
     removeGlobalFolder,
     removeModalFolder,
-    seededWorkspaceState,
     seedLifetimes,
     setDraftWorkspacePrimary,
     setGlobalPrimaryFolder,
@@ -406,6 +427,7 @@ export function useHomeWorkspaceSource(
     stageStoreEntry,
     stagingKey,
     unstageStoreEntry,
+    workspaceSeed,
   ]);
 }
 

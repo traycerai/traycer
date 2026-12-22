@@ -68,7 +68,7 @@ async function mountRestoredLandingWorkspace() {
   const stagingKey = { surface: "landing", hostId: HOST_ID, draftId } as const;
 
   function RestoredWorkspace() {
-    const workspace = useHomeWorkspaceSource(stagingKey, null, HOST_ID);
+    const workspace = useHomeWorkspaceSource(stagingKey, null, HOST_ID, null);
     useEffect(() => {
       if (
         workspace.capturedIntent === null &&
