@@ -177,7 +177,7 @@ class Join {
    * replaced or removed the words the other typed in, or deleted next to what
    * the other replaced.
    */
-  private letters(base: Range, local: Range, saved: Range): boolean {
+  letters(base: Range, local: Range, saved: Range): boolean {
     const before = this.base.slice(base.from, base.to);
     const ours = this.local.slice(local.from, local.to);
     const mine = letterChanges(before, ours);
@@ -317,9 +317,8 @@ class Join {
     }
   }
 
-  /** Words both changed: each once with both changes, or saved then ours. */
-  both(base: Range, local: Range, saved: Range, ours: readonly Range[]): void {
-    if (this.letters(base, local, saved)) return;
+  /** Both versions of words letters cannot settle: as saved, then ours. */
+  bothVersions(local: Range, saved: Range, ours: readonly Range[]): void {
     const theirs = this.saved.slice(saved.from, saved.to);
     const same =
       theirs.join("") === this.local.slice(local.from, local.to).join("");
@@ -342,6 +341,52 @@ const overlap = (a: Hunk, b: Hunk): boolean =>
   (a.baseFrom === b.baseFrom &&
     a.baseTo === b.baseTo &&
     a.baseFrom === a.baseTo);
+
+/**
+ * Where the overlap of `ours[i]` and `theirs[j]` ends, which can span several
+ * changes on either side: the next change of each, and the base after it.
+ */
+function pastOverlap(
+  ours: readonly Hunk[],
+  theirs: readonly Hunk[],
+  i: number,
+  j: number,
+): { readonly ours: number; readonly theirs: number; readonly base: number } {
+  let base = Math.max(ours[i++].baseTo, theirs[j++].baseTo);
+  for (;;) {
+    if (i < ours.length && ours[i].baseFrom < base)
+      base = Math.max(base, ours[i++].baseTo);
+    else if (j < theirs.length && theirs[j].baseFrom < base)
+      base = Math.max(base, theirs[j++].baseTo);
+    else return { ours: i, theirs: j, base };
+  }
+}
+
+/**
+ * The whole text by its letters where both only added some. `null` where one
+ * deleted any, or where one that either typed would not be in the text.
+ */
+function joinAddedLetters(
+  base: readonly string[],
+  local: readonly string[],
+  saved: readonly string[],
+): JoinStep[] | null {
+  if (
+    textChanges(base, local).some(removes) ||
+    textChanges(base, saved).some(removes)
+  )
+    return null;
+  const join = new Join(base, local, saved);
+  const whole = (text: readonly string[]): Range => ({
+    from: 0,
+    to: text.length,
+  });
+  if (!join.letters(whole(base), whole(local), whole(saved))) return null;
+  const letters = join.steps.filter(({ kind }) => kind !== "space").length;
+  return letters === local.length + saved.length - base.length
+    ? join.steps
+    : null;
+}
 
 /** Whether the saved text's change comes before the writer's. */
 const comesFirst = (peer: Hunk, mine: Hunk): boolean =>
@@ -401,28 +446,39 @@ export function joinTypedText(
     const peer = theirs.at(j);
     if (mine !== undefined && peer !== undefined && overlap(mine, peer)) {
       const from = Math.min(mine.baseFrom, peer.baseFrom);
-      let to = Math.max(mine.baseTo, peer.baseTo);
-      const first = i++;
-      j++;
+      const first = i;
+      const past = pastOverlap(ours, theirs, i, j);
+      i = past.ours;
+      j = past.theirs;
+      const to = past.base;
       unchanged(from);
       const start = { local: localAt, saved: savedAt };
-      // An overlap can span several changes on either side.
-      for (;;) {
-        if (i < ours.length && ours[i].baseFrom < to)
-          to = Math.max(to, ours[i++].baseTo);
-        else if (j < theirs.length && theirs[j].baseFrom < to)
-          to = Math.max(to, theirs[j++].baseTo);
-        else break;
-      }
       const lastOurs = ours[i - 1];
       const lastTheirs = theirs[j - 1];
       localAt = lastOurs.to + to - lastOurs.baseTo;
       savedAt = lastTheirs.to + to - lastTheirs.baseTo;
       at = to;
-      join.both(
-        before.range(from, to),
-        current.range(start.local, localAt),
-        published.range(start.saved, savedAt),
+      const localRange = current.range(start.local, localAt);
+      const savedRange = published.range(start.saved, savedAt);
+      if (join.letters(before.range(from, to), localRange, savedRange))
+        continue;
+      // A word alone can align with a later copy of itself, which reads as a
+      // deletion nobody made. The whole text settles it, unless both changed
+      // another place too, where one change can be in both.
+      const changedElsewhere = ours.some(
+        (hunk, index) =>
+          (index < first || index >= i) &&
+          theirs.some(
+            (other) => hunk.baseFrom === other.baseFrom || overlap(hunk, other),
+          ),
+      );
+      const whole = changedElsewhere
+        ? null
+        : joinAddedLetters(base, local, saved);
+      if (whole !== null) return whole;
+      join.bothVersions(
+        localRange,
+        savedRange,
         ours.slice(first, i).map((hunk) => current.range(hunk.from, hunk.to)),
       );
     } else if (
