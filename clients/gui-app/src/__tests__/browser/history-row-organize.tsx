@@ -52,8 +52,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * and organization context, which that file cannot export without mounting
  * its own page). Only the host messenger is faked. On a phone the menu's
  * Labels opens the Labels sheet, through the organization dialog host the
- * provider would draw. The cloud task list never loads here, so the sheet's
- * Factory row is drawn disabled; the picture is of where it sits.
+ * provider would draw. The task's type, Task or Factory, sits in the menu itself.
  *
  * `?theme=dark` sets dark mode.
  */
