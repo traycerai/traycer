@@ -7,6 +7,7 @@ import { useRef, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   connectorMentionNameUpdateSchema,
+  type ConnectorMentionChoice,
   type ConnectorMentionNameResponse,
   type ConnectorMentionNameUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
@@ -146,27 +147,33 @@ export function useMentionNames(input: {
     name: ConnectorMentionNameResponse,
   ) {
     const queryKey = botConnectorQueryKeys.mentions(viewer, bot);
+    function recorded<
+      T extends Pick<ConnectorMentionChoice, "names"> & {
+        readonly provider: MentionProvider;
+      },
+    >(choice: T): T {
+      if (choice.provider !== provider || !choice.names) return choice;
+      return {
+        ...choice,
+        names: choice.names.map((entry) =>
+          entry.workspaceKey === name.workspaceKey
+            ? {
+                ...entry,
+                mentionName: name.mentionName,
+                workspaceLabel: name.workspaceLabel,
+                followsDisplayName: name.followsDisplayName,
+              }
+            : entry,
+        ),
+      };
+    }
     client.setQueryData<MentionListing>(
       queryKey,
       (listing) =>
         listing && {
           ...listing,
-          mentions: listing.mentions.map((choice) => {
-            if (choice.provider !== provider || !choice.names) return choice;
-            return {
-              ...choice,
-              names: choice.names.map((entry) =>
-                entry.workspaceKey === name.workspaceKey
-                  ? {
-                      ...entry,
-                      mentionName: name.mentionName,
-                      workspaceLabel: name.workspaceLabel,
-                      followsDisplayName: name.followsDisplayName,
-                    }
-                  : entry,
-              ),
-            };
-          }),
+          mentions: listing.mentions.map(recorded),
+          chatMentions: listing.chatMentions?.map(recorded) ?? null,
         },
     );
   }

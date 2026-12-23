@@ -26,11 +26,14 @@ import {
   type SlackAppState,
 } from "@traycer/protocol/environment/connector-slack-app";
 import type {
+  BotChannel,
   ConnectedBotChannel,
   ConnectorBindingDetails,
   SlackConnectedChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
+  ConnectorChatMention,
+  ConnectorGitlabConnected,
   ConnectorMentionChoice,
   ConnectorMentionNameResponse,
 } from "@traycer/protocol/environment/connector-mentions";
@@ -964,6 +967,85 @@ const SLACK_CONNECTED: SlackConnectedChannel = {
   groupId: "slack-team-1",
   refusal: null,
 };
+/** `settings-channels=every`: each kind of row the Channels list draws. */
+const EVERY_SERVICE = SETTINGS_CHANNELS === "every";
+const EVERY_CHANNEL: BotChannel[] = [
+  SLACK_CONNECTED,
+  {
+    provider: "discord",
+    state: "connected",
+    installKey: "discord-1",
+    enabled: false,
+  },
+  { provider: "telegram", state: "not_connected" },
+  {
+    provider: "teams",
+    state: "connected",
+    installKey: "teams-1",
+    enabled: false,
+  },
+];
+const EVERY_CHAT_MENTION: ConnectorChatMention[] = (
+  ["discord", "teams"] as const
+).map((provider) => ({
+  provider,
+  installKey: `${provider}-1`,
+  state: "everywhere",
+  names: [
+    {
+      installKey: `${provider}-1`,
+      scopeKey: null,
+      mentionName: "Release helper",
+      workspaceKey: (provider === "discord" ? "d" : "e").repeat(64),
+      workspaceLabel: "Traycer",
+      followsDisplayName: true,
+    },
+  ],
+}));
+const EVERY_GITLAB_PROJECT: ConnectorGitlabConnected[] = [
+  {
+    installKey: GITLAB_INSTALL_KEY,
+    scopeKey: "project:2",
+    label: "acme/website",
+    state: "setting-up",
+  },
+  {
+    installKey: GITLAB_INSTALL_KEY,
+    scopeKey: "project:3",
+    label: "acme/legacy",
+    state: "plan",
+  },
+];
+const EVERY_DESCRIPTOR: ConnectorTriggerDescriptor[] = [
+  {
+    ...LINEAR_DESCRIPTOR,
+    provider: "github",
+    bindingSchema: {
+      ...LINEAR_DESCRIPTOR.bindingSchema,
+      mentionScope: {
+        key: "all",
+        label: "All repositories",
+        narrowKind: "repo",
+      },
+    },
+  },
+  { ...LINEAR_DESCRIPTOR, installs: [] },
+  GITLAB_DESCRIPTOR,
+  { ...LINEAR_DESCRIPTOR, provider: "jira" },
+];
+const EVERY_MENTION: ConnectorMentionChoice[] = [
+  {
+    ...LINEAR_MENTION,
+    provider: "github",
+    state: "narrowed",
+    scopes: [
+      { installKey: LINEAR_INSTALL_KEY, scopeKey: "channel:C1" },
+      { installKey: LINEAR_INSTALL_KEY, scopeKey: "channel:C2" },
+    ],
+  },
+  GITLAB_MENTION,
+  { ...LINEAR_MENTION, provider: "jira", state: "removed", names: [] },
+];
 const TEAMS_DISABLED: ConnectedBotChannel = {
   provider: "teams",
   state: "connected",
@@ -1009,14 +1091,15 @@ function connectorMentionAnswer(
       let mentions: ConnectorMentionChoice[] = [];
       if (SETTINGS_MENTIONS === "gitlab") mentions = [GITLAB_MENTION];
       else if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
+      if (EVERY_SERVICE) mentions = EVERY_MENTION;
       return {
         kind: "ok",
         answer: {
           op: request.op,
           mentions,
           gitlabProjects: null,
-          chatMentions: null,
-          gitlabConnected: null,
+          chatMentions: EVERY_SERVICE ? EVERY_CHAT_MENTION : null,
+          gitlabConnected: EVERY_SERVICE ? EVERY_GITLAB_PROJECT : null,
         },
       };
     }
@@ -1065,6 +1148,14 @@ function connectorMentionAnswer(
 function connectorDescriptorAnswer(
   request: Extract<BotConnectorSettingsRequest, { op: "descriptors.list" }>,
 ): BotConnectorSettingsResult {
+  if (EVERY_SERVICE)
+    return {
+      kind: "ok",
+      answer: {
+        op: request.op,
+        descriptors: { providers: EVERY_DESCRIPTOR },
+      },
+    };
   if (SETTINGS_MENTIONS === null) return { kind: "not_found" };
   if (SETTINGS_MENTIONS === "gitlab") {
     return {
@@ -1081,6 +1172,13 @@ function connectorDescriptorAnswer(
   };
 }
 
+function connectorChannels(): BotChannel[] {
+  if (EVERY_SERVICE) return EVERY_CHANNEL;
+  return SETTINGS_CHANNELS === null
+    ? [{ provider: "slack", state: "not_connected" }]
+    : [SLACK_CONNECTED, TEAMS_DISABLED];
+}
+
 /**
  * The bot's connector settings as the server answers them for a bot whose
  * Slack is not connected yet, on a server without the trigger descriptors
@@ -1095,10 +1193,7 @@ function connectorAnswer(
         kind: "ok",
         answer: {
           op: request.op,
-          channels:
-            SETTINGS_CHANNELS === null
-              ? [{ provider: "slack", state: "not_connected" }]
-              : [SLACK_CONNECTED, TEAMS_DISABLED],
+          channels: connectorChannels(),
         },
       };
     case "bindings.list":

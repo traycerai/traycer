@@ -41,17 +41,21 @@ export function useRenamedBotMentionsQuery(
       refetchInterval: (query) =>
         query.state.data === true ? false : RENAMED_MENTIONS_POLL_MS,
       queryFn: async ({ signal }) => {
-        const { mentions, gitlabProjects } = await sendBotConnectorRead(
-          viewer,
-          { op: "mentions.list", bot },
-        );
+        const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
+          await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
         // A refresh drops this read, whose answer may predate a write.
         signal.throwIfAborted();
+        const listing = {
+          mentions,
+          gitlabProjects,
+          chatMentions,
+          gitlabConnected,
+        };
         client.setQueryData<MentionListing>(
           botConnectorQueryKeys.mentions(viewer, bot),
-          { mentions, gitlabProjects },
+          listing,
         );
-        return rename !== null && mentionNamesFollow(mentions, rename.title);
+        return rename !== null && mentionNamesFollow(listing, rename.title);
       },
     }),
   );

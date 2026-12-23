@@ -144,7 +144,7 @@ describe("a bot that answers in Slack with its handle", () => {
     expect(
       within(panel).getByRole("button", { name: "Edit handle" }).textContent,
     ).toBe("@triage-bot");
-    expect(screen.queryByRole("switch", { name: "Slack" })).toBeNull();
+    expect(isChecked(slackSwitch())).toBe(true);
   });
 });
 
@@ -329,9 +329,9 @@ describe("a Connect that needs Slack's own page first", () => {
 
     const panel = await screen.findByRole("dialog", { name: "Slack" });
     expect(
-      within(panel).getByRole("button", { name: "Add Slack" }),
+      within(panel).getByRole("button", { name: "Edit handle" }),
     ).not.toBeNull();
-    expect(screen.queryByRole("switch", { name: "Slack" })).toBeNull();
+    expect(isChecked(slackSwitch())).toBe(false);
   });
 
   it("does not open the page a second time when the server asks for it again", async () => {
@@ -815,16 +815,17 @@ describe("while the read of the Slack app is out", () => {
     return row;
   };
 
-  it.each<[string, BotChannel, string]>([
-    ["installed", TELEGRAM, "Direct messages"],
+  it.each<[string, BotChannel, string, string]>([
+    ["installed", TELEGRAM, "Telegram", "Direct messages"],
     [
       "not installed",
       { provider: "telegram", state: "not_connected" },
+      "Connect Telegram",
       "Create bot",
     ],
   ])(
     "draws the rest with Telegram %s, and only the Slack row loads",
-    async (name, telegram, control) => {
+    async (_name, telegram, press, control) => {
       const gate = Promise.withResolvers<void>();
       const server = createServer({
         channels: [DISABLED_SLACK, telegram],
@@ -833,17 +834,13 @@ describe("while the read of the Slack app is out", () => {
       });
       const user = userEvent.setup();
       mount(server, EDITABLE);
-      const add = await screen.findByRole("button", { name: "Add channel" });
+      const row = await screen.findByRole("button", { name: press });
       const region = screen.getByRole("region", { name: "Channels" });
       expect(reads(server)).toBe(1);
       expect(
         within(spinningRow(region)).getByText(SPINNER_FRAME),
       ).not.toBeNull();
       expect(screen.queryByRole("switch", { name: "Slack" })).toBeNull();
-      expect(buttonOf(add).disabled).toBe(false);
-
-      if (name === "not installed") await user.click(add);
-      const row = await screen.findByRole("button", { name: "Telegram" });
       expect(buttonOf(row).disabled).toBe(false);
       await user.click(row);
       expect(await screen.findByText(control)).not.toBeNull();

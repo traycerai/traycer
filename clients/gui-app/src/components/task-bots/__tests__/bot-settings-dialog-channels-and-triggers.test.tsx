@@ -47,6 +47,8 @@ import {
   opsOf,
   isChecked,
   type Server,
+  UNCONNECTED_GITHUB,
+  chatMention,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   closeBotSettings,
@@ -223,14 +225,9 @@ describe("the bot settings dialog's Channels section", () => {
       expect(screen.queryByTestId("connector-settings-visit")).toBeNull();
     });
     expect(
-      await screen.findByRole("button", { name: "Add Slack" }),
-    ).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Done" }));
-    await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "Add Slack" })).toBeNull();
-    });
-    act(() => originalOnReturn(true));
-    expect(screen.queryByRole("button", { name: "Add Slack" })).toBeNull();
+      isChecked(await screen.findByRole("switch", { name: "Slack" })),
+    ).toBe(false);
+    expect(screen.queryByRole("textbox", { name: "Handle" })).toBeNull();
     const returnedDialog = await screen.findByRole("dialog");
     expect(
       within(returnedDialog)
@@ -346,18 +343,12 @@ describe("the bot settings dialog's Channels section", () => {
       },
     },
   ] as const)(
-    "activates the selected Discord channel only once $pick is saved, after a $failure.kind answer",
+    "switches Discord on only once $pick is saved, after a $failure.kind answer",
     async ({ pick, failure, shown, stored }) => {
       const server = createServer({
-        channels: [
-          {
-            provider: "discord",
-            state: "connected",
-            installKey: "D1",
-            enabled: false,
-          },
-        ],
-        options: [{ key: "channel:D1", label: "announcements" }],
+        channels: [NOT_CONNECTED_SLACK],
+        descriptors: [UNCONNECTED_GITHUB],
+        chatMentions: [{ ...chatMention("discord"), state: "removed" }],
         audience: shown,
         audienceUpdateFailure: failure,
       });
@@ -365,11 +356,9 @@ describe("the bot settings dialog's Channels section", () => {
       openDialogAtTab(server, OWNER_ID, false, "channels");
       const dialog = await screen.findByRole("dialog");
 
-      await user.click(within(dialog).getByRole("button", { name: "Discord" }));
       await user.click(
-        await screen.findByRole("checkbox", { name: "announcements" }),
+        await within(dialog).findByRole("switch", { name: "Discord" }),
       );
-      await user.click(screen.getByRole("button", { name: "Close Discord" }));
       await user.click(
         await screen.findByRole("combobox", { name: "Who can message" }),
       );
@@ -383,23 +372,22 @@ describe("the bot settings dialog's Channels section", () => {
       await user.click(saveButton());
       await screen.findByText(/Couldn't save/);
       expect(opsOf(server, "audience.update")).toHaveLength(1);
-      expect(opsOf(server, "channels.update")).toEqual([]);
+      expect(opsOf(server, "mentions.update")).toEqual([]);
 
       server.state.audienceUpdateFailure = null;
       await user.click(saveButton());
       await waitFor(() =>
-        expect(opsOf(server, "channels.update")).toHaveLength(1),
+        expect(opsOf(server, "mentions.update")).toHaveLength(1),
       );
       expect(
         opsOf(server, "audience.update").map(({ write }) => write.updatedAt),
       ).toEqual([STAMP, stored.updatedAt]);
-      expect(opsOf(server, "channels.update")).toMatchObject([
+      expect(opsOf(server, "mentions.update")).toMatchObject([
         {
           write: {
             provider: "discord",
-            installKey: "D1",
-            enabled: true,
-            scopeKey: "channel:D1",
+            installKey: "discord-install",
+            scopeKeys: ["all"],
           },
         },
       ]);
@@ -427,8 +415,8 @@ describe("the bot settings dialog's Channels section", () => {
         previousReads,
       ),
     );
+    await user.click(within(dialog).getByRole("switch", { name: "Slack" }));
     await user.click(within(dialog).getByRole("button", { name: "Slack" }));
-    await user.click(await screen.findByRole("button", { name: "Add Slack" }));
     await screen.findByText("Couldn't load Channels.");
     await user.click(screen.getByRole("button", { name: "Close Slack" }));
     expect(saveButton().disabled).toBe(true);
@@ -458,21 +446,17 @@ describe("the bot settings dialog's Channels section", () => {
     [undefined, "People with access to this bot", "bot_access"],
     ["anyone", "Everyone in the environment", "environment"],
   ] as const)(
-    "re-sends the refreshed restriction and activates only Teams after Discord widens the audience (stored: %s, pick: %s)",
+    "re-sends the refreshed restriction and activates only Telegram after Slack widens the audience (stored: %s, pick: %s)",
     async (whoCanMessage, pick, sent) => {
       const server = createServer({
         channels: [
+          DISABLED_SLACK,
           {
-            provider: "discord",
+            provider: "telegram",
             state: "connected",
-            installKey: "D1",
+            installKey: "TG1",
             enabled: false,
-          },
-          {
-            provider: "teams",
-            state: "connected",
-            installKey: "M1",
-            enabled: false,
+            handle: "triage_bot",
           },
         ],
         audience: {
@@ -480,36 +464,21 @@ describe("the bot settings dialog's Channels section", () => {
           whoCanMessage,
           updatedAt: "2026-12-12T08:30:00.000Z",
         },
-        optionsByProvider: {
-          discord: { root: [{ key: "channel:D1", label: "announcements" }] },
-          teams: {
-            root: [{ key: "team:alpha", label: "Alpha" }],
-            "team:alpha": [{ key: "channel:M1", label: "general" }],
-          },
-        },
-        widenAudienceAfterProvider: "discord",
+        widenAudienceAfterProvider: "slack",
       });
       const user = userEvent.setup();
       openDialogAtTab(server, OWNER_ID, false, "channels");
       const dialog = await screen.findByRole("dialog");
-      await user.click(within(dialog).getByRole("button", { name: "Discord" }));
       await user.click(
-        await screen.findByRole("checkbox", { name: "announcements" }),
-      );
-      await user.click(screen.getByRole("button", { name: "Close Discord" }));
-      await user.click(
-        within(dialog).getByRole("button", { name: "Add channel" }),
+        await within(dialog).findByRole("switch", { name: "Slack" }),
       );
       await user.click(
-        within(screen.getByRole("dialog", { name: "Add channel" })).getByRole(
-          "button",
-          { name: "Teams" },
-        ),
+        within(dialog).getByRole("button", { name: "Telegram" }),
       );
       await user.click(
-        await screen.findByRole("checkbox", { name: "general" }),
+        await screen.findByRole("switch", { name: "Direct messages" }),
       );
-      await user.click(screen.getByRole("button", { name: "Close Teams" }));
+      await user.click(screen.getByRole("button", { name: "Close Telegram" }));
       await user.click(
         await screen.findByRole("combobox", { name: "Who can message" }),
       );
@@ -534,9 +503,7 @@ describe("the bot settings dialog's Channels section", () => {
         },
       ]);
       expect(opsOf(server, "channels.update")).toMatchObject([
-        {
-          write: { provider: "discord", enabled: true, scopeKey: "channel:D1" },
-        },
+        { write: { provider: "slack", enabled: true } },
       ]);
 
       await user.click(saveButton());
@@ -552,21 +519,9 @@ describe("the bot settings dialog's Channels section", () => {
         opsOf(server, "channels.update").map(
           (request) => request.write.provider,
         ),
-      ).toEqual(["discord", "teams"]);
-      expect(
-        new Set(
-          opsOf(server, "options.list")
-            .filter((request) => request.query.provider === "teams")
-            .map((request) => request.query.cursor ?? null),
-        ),
-      ).toEqual(new Set([null, "team:alpha"]));
+      ).toEqual(["slack", "telegram"]);
       expect(opsOf(server, "channels.update")[1]).toMatchObject({
-        write: {
-          provider: "teams",
-          enabled: true,
-          teamKey: "team:alpha",
-          scopeKey: "channel:M1",
-        },
+        write: { provider: "telegram", enabled: true },
       });
     },
   );
@@ -607,8 +562,8 @@ describe("the bot settings dialog's Channels section", () => {
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "channels");
     const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("switch", { name: "Slack" }));
     await user.click(within(dialog).getByRole("button", { name: "Slack" }));
-    await user.click(await screen.findByRole("button", { name: "Add Slack" }));
     await screen.findByText("Couldn't load Channels.");
     expect(opsOf(server, "bindings.update")).toEqual([]);
     expect(opsOf(server, "bindings.remove")).toEqual([]);
@@ -936,7 +891,7 @@ describe("the bot settings dialog's Channels section", () => {
       name: "Channels",
     });
     await user.click(
-      within(channels).getByRole("button", { name: "Telegram" }),
+      within(channels).getByRole("button", { name: "Connect Telegram" }),
     );
     const telegram = await screen.findByRole("dialog", { name: "Telegram" });
     await user.click(
@@ -964,7 +919,7 @@ describe("the bot settings dialog's Channels section", () => {
     expect(screen.getByRole("dialog")).not.toBeNull();
     expect(opsOf(server, "channels.list")).toHaveLength(readsBeforeClaimAnswer);
     const telegramButton = within(reopened).getByRole("button", {
-      name: "Telegram",
+      name: "Connect Telegram",
     });
     await user.click(telegramButton);
     const reopenedTelegram = await screen.findByRole("dialog", {
@@ -1839,6 +1794,8 @@ describe("the Connectors visit a bot's Slack switch opens", () => {
         { provider: "discord", state: "not_connected" },
       ],
       slackApp: { state: "sign_in" },
+      chatMentions: [],
+      descriptors: [UNCONNECTED_GITHUB],
     });
     openDialog(server, OWNER_ID, false);
     const dialog = await screen.findByRole("dialog");
@@ -1904,10 +1861,7 @@ describe("the Connectors visit a bot's Slack switch opens", () => {
     const { dialog } = await openVisit(user);
 
     await user.click(
-      within(dialog).getByRole("button", { name: "Add channel" }),
-    );
-    await user.click(
-      await screen.findByRole("button", { name: "Connect Discord" }),
+      within(dialog).getByRole("button", { name: "Connect Discord" }),
     );
 
     await waitFor(() => {

@@ -19,6 +19,8 @@ import {
   createServer,
   EDITABLE,
   ENABLED_SLACK,
+  GITLAB_DESCRIPTOR,
+  GITLAB_INSTALL,
   mount,
   NOT_CONNECTED_SLACK,
   opsOf,
@@ -101,7 +103,6 @@ const GITHUB_CHOICE: ConnectorMentionChoice = {
   scopes: [],
   names: [GITHUB_NAME_ZULU, GITHUB_NAME_ALPHA],
 };
-const GITLAB_INSTALL = "gitlab-install";
 const GITLAB_WORKSPACE = "d".repeat(64);
 const GITLAB_NAME = {
   installKey: GITLAB_INSTALL,
@@ -110,19 +111,6 @@ const GITLAB_NAME = {
   workspaceKey: GITLAB_WORKSPACE,
   workspaceLabel: "Acme Workspace",
   followsDisplayName: true,
-};
-const GITLAB_DESCRIPTOR: ConnectorTriggerDescriptor = {
-  provider: "gitlab",
-  bindingSchema: {
-    triggers: [],
-    scopeKinds: ["project"],
-    mentionScope: {
-      key: "all",
-      label: "All connected projects",
-      narrowKind: "project",
-    },
-  },
-  installs: [{ installKey: GITLAB_INSTALL, accountDisplayName: "Acme" }],
 };
 const GITLAB_CHOICE: ConnectorMentionChoice = {
   provider: "gitlab",
@@ -243,7 +231,11 @@ describe("bot mention settings", () => {
     expect(opsOf(server, "mention-name.get")).toHaveLength(0);
 
     const submenu = await openService("Linear");
-    expect(within(submenu).getByRole("button", { name: "Copy" })).toBeTruthy();
+    expect(
+      within(submenu).getByRole("button", {
+        name: "Copy @traycerai Triage Bot 2",
+      }),
+    ).toBeTruthy();
     expect(within(submenu).getByText("All teams")).toBeTruthy();
     await user.click(
       within(submenu).getByRole("button", { name: "Edit mention name" }),
@@ -262,7 +254,8 @@ describe("bot mention settings", () => {
     await waitFor(() =>
       expect(opsOf(server, "mention-name.check")).toHaveLength(1),
     );
-    expect(screen.getByText("@traycerai Triage Bot 3")).toBeTruthy();
+    // The row and its panel both show the checked name.
+    expect(screen.getAllByText("@traycerai Triage Bot 3")).toHaveLength(2);
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(opsOf(server, "mention-name.update")).toHaveLength(1),
@@ -279,16 +272,13 @@ describe("bot mention settings", () => {
     expect(opsOf(server, "channels.update")).toHaveLength(0);
   });
 
-  it("removes a mention through its own update and never writes a channel connection", async () => {
+  it("switches a mention off through its own update and never writes a channel connection", async () => {
     const server = serverFor(undefined);
     const user = userEvent.setup();
     mount(server, EDITABLE);
     await sectionLoaded();
 
-    const submenu = await openService("Linear");
-    await user.click(
-      within(submenu).getByRole("button", { name: "Remove Linear" }),
-    );
+    await user.click(await screen.findByRole("switch", { name: "Linear" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
@@ -311,13 +301,7 @@ describe("bot mention settings", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
     await sectionLoaded();
-    await screen.findByRole("button", { name: "GitHub" });
-
-    const submenu = await openService("GitHub");
-    expect(within(submenu).getByText("All repositories")).toBeTruthy();
-    await user.click(
-      within(submenu).getByRole("button", { name: "Remove GitHub" }),
-    );
+    await user.click(await screen.findByRole("switch", { name: "GitHub" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
@@ -407,7 +391,7 @@ describe("bot mention settings", () => {
     await user.click(zuluEdit);
     await within(submenu).findByText("Name unavailable");
     expect(
-      within(submenu).getAllByRole("button", { name: "Copy" }),
+      within(submenu).getAllByRole("button", { name: /^Copy / }),
     ).toHaveLength(1);
     const alphaEdit = within(submenu)
       .getAllByRole("button", { name: "Edit mention name" })
@@ -581,7 +565,7 @@ describe("bot mention settings", () => {
     expect(screen.queryByText("@traycerai Reviewer 2")).toBeNull();
     await user.keyboard("{Escape}");
     const reopened = await openService("Linear");
-    expect(within(reopened).getByText("@traycerai Reviewer 3, …")).toBeTruthy();
+    expect(within(reopened).getByText("@traycerai Reviewer 3")).toBeTruthy();
   });
 
   it("keeps a taken workspace name open on Escape and Save", async () => {
@@ -689,7 +673,7 @@ describe("bot mention settings", () => {
     await user.type(input, "Triage Bot 2");
     await user.keyboard("{Enter}");
     await waitFor(() =>
-      expect(screen.getByText("@traycerai Triage Bot 2")).toBeTruthy(),
+      expect(within(submenu).getByText("@traycerai Triage Bot 2")).toBeTruthy(),
     );
     await user.click(screen.getByRole("button", { name: "Save" }));
 
@@ -1039,7 +1023,7 @@ describe("Connect a project", () => {
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Save" }));
 
-    await screen.findByText("Code and issues:true");
+    await screen.findByText("Channels:true");
     expect(
       opsOf(server, "mentions.update").map(({ write }) => write.scopeKeys),
     ).toEqual([["all", "project:43"]]);
@@ -1051,7 +1035,7 @@ describe("Connect a project", () => {
     );
   });
 
-  it("says why mentions don't work as soon as the project is saved", async () => {
+  it("marks a project Traycer can't reply in as soon as it is saved", async () => {
     const server = gitlabServer([]);
     server.state.optionsByScopeKind = {
       "mention-project": [PROJECT_ONE],
@@ -1069,12 +1053,10 @@ describe("Connect a project", () => {
     ];
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Code and issues:true");
+    await screen.findByText("Channels:true");
 
     const reopened = await openService("GitLab");
-    await within(reopened).findByText(
-      "Mentions don't work here because Traycer can't post in this project.",
-    );
+    await within(reopened).findByText("Hears events, can't reply");
   });
 
   it("keeps the waiting project when All is narrowed", async () => {
@@ -1094,7 +1076,7 @@ describe("Connect a project", () => {
     );
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Code and issues:true");
+    await screen.findByText("Channels:true");
     expect(
       opsOf(server, "mentions.update").map(({ write }) =>
         [...write.scopeKeys].sort(),
@@ -1102,7 +1084,7 @@ describe("Connect a project", () => {
     ).toEqual([["project:42", "project:43"]]);
   });
 
-  it("says why mentions don't work in a connected project", async () => {
+  it("marks each connected project Traycer can't reply in", async () => {
     const server = gitlabServer([
       { installKey: GITLAB_INSTALL, scopeKey: "project:42", replies: "ready" },
       {
@@ -1116,16 +1098,15 @@ describe("Connect a project", () => {
     server.state.optionsByScopeKind = { "mention-project": [PROJECT_ONE] };
     const menu = await openGitlab(server);
 
-    const noteOf = async (name: string) =>
-      (await within(menu).findByRole("button", { name })).nextSibling
-        ?.textContent;
-    expect(await noteOf("acme/two")).toBe(
-      "Mentions don't work here because Traycer can't post in this project.",
-    );
-    expect(await noteOf("acme/three")).toBe(
-      "Mentions don't work here because this project's GitLab plan doesn't allow project access tokens.",
-    );
-    expect(within(menu).getAllByText(/^Mentions don't work here/)).toHaveLength(
+    for (const name of ["acme/two", "acme/three"]) {
+      const project = await within(menu).findByRole("button", {
+        name: new RegExp(`^${name}`),
+      });
+      expect(
+        within(project).getByText("Hears events, can't reply"),
+      ).toBeTruthy();
+    }
+    expect(within(menu).getAllByText("Hears events, can't reply")).toHaveLength(
       2,
     );
   });
@@ -1271,9 +1252,8 @@ describe("a failed channels read leaves the mention part drawn", () => {
     await screen.findByText("Couldn't load Channels.");
 
     const region = screen.getByRole("region", { name: "Channels" });
-    expect(within(region).getByText(/Code and issues:/)).toBeTruthy();
+    expect(within(region).getByText("@traycerai Alpha Reviewer")).toBeTruthy();
     expect(within(region).getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Add channel" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect Slack" })).toBeNull();
     const github = await openService("GitHub");
     expect(within(github).getByText("All repositories")).toBeTruthy();
@@ -1283,7 +1263,7 @@ describe("a failed channels read leaves the mention part drawn", () => {
     await user.click(within(region).getByRole("button", { name: "Retry" }));
     await sectionLoaded();
     expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
-    expect(screen.getByRole("button", { name: "Add channel" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connect Slack" })).toBeTruthy();
   });
 
   it("keeps the mention part and Discard changes when a refetch fails over cached channels", async () => {
@@ -1308,13 +1288,12 @@ describe("a failed channels read leaves the mention part drawn", () => {
 
     const region = screen.getByRole("region", { name: "Channels" });
     expect(within(region).getByRole("button", { name: "GitHub" })).toBeTruthy();
-    expect(within(region).getByText(/Code and issues:/)).toBeTruthy();
+    expect(within(region).getByText("@traycerai Alpha Reviewer")).toBeTruthy();
     expect(within(region).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(
       within(region).getByRole("button", { name: "Discard changes" }),
     ).toBeTruthy();
     expect(within(region).queryByRole("button", { name: "Slack" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add channel" })).toBeNull();
   });
 });
 
@@ -1370,7 +1349,7 @@ describe("mention names after a rename", () => {
 
     server.state.mentions = [names("Release Bot 2")];
     await advance(1_000);
-    expect(panel.getByText("@traycerai Release Bot 2, …")).toBeTruthy();
+    expect(panel.getByText("@traycerai Release Bot 2")).toBeTruthy();
     expect(panel.queryByText("Mention name unavailable")).toBeNull();
     const settled = reads(server);
     await advance(20_000);
@@ -1379,15 +1358,15 @@ describe("mention names after a rename", () => {
 
   it("hides only the retired name, and after 15 seconds shows what the server has", async () => {
     const { server, panel } = await openGithub(names("Triage Bot"));
-    expect(panel.getByText("@traycerai Triage Bot, …")).toBeTruthy();
+    expect(panel.getByText("@traycerai Triage Bot")).toBeTruthy();
     rename();
-    expect(panel.queryByText("@traycerai Triage Bot, …")).toBeNull();
+    expect(panel.queryByText("@traycerai Triage Bot")).toBeNull();
     await advance(14_000);
-    expect(panel.queryByText("@traycerai Triage Bot, …")).toBeNull();
-    expect(panel.getByText("@traycerai Reviewer, …")).toBeTruthy();
+    expect(panel.queryByText("@traycerai Triage Bot")).toBeNull();
+    expect(panel.getByText("@traycerai Reviewer")).toBeTruthy();
 
     await advance(1_100);
-    expect(panel.getByText("@traycerai Triage Bot, …")).toBeTruthy();
+    expect(panel.getByText("@traycerai Triage Bot")).toBeTruthy();
     const stopped = reads(server);
     await advance(20_000);
     expect(reads(server)).toBe(stopped);

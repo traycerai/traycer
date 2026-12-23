@@ -29,8 +29,7 @@ import {
 
 const FAST_WAIT = { interval: 5 };
 
-const LOCKED_BUTTON_NAME =
-  /^(?:Connect Slack|Add Slack|Disconnect Slack|Add channel|Remove)$/;
+const LOCKED_BUTTON_NAME = /^(?:Connect Slack|Add channel)$/;
 
 const REACTIONS = binding("b3", "channel:C1", [
   { kind: "thread_reply", parameters: {} },
@@ -61,6 +60,10 @@ function ruleTextbox(rule: HTMLElement, name: string): HTMLInputElement {
     throw new Error(`${name} is not an HTMLInputElement`);
   }
   return input;
+}
+
+function slackSwitch(): HTMLElement {
+  return screen.getByRole("switch", { name: "Slack" });
 }
 
 function handleTextbox(service: HTMLElement): HTMLInputElement {
@@ -443,13 +446,7 @@ describe("a draft belongs to its bot and viewer", () => {
     const view = mount(first, EDITABLE);
 
     const firstService = await openSlackService(user);
-    await within(firstService).findByRole(
-      "button",
-      {
-        name: "Add Slack",
-      },
-      FAST_WAIT,
-    );
+    expect(isChecked(slackSwitch())).toBe(false);
     await user.click(
       within(firstService).getByRole("button", { name: "Close Slack" }),
     );
@@ -458,20 +455,15 @@ describe("a draft belongs to its bot and viewer", () => {
     await openSlackRule(user, "general");
     const secondService = await openSlackService(user);
     expect(opsOf(second, "channels.list")).toHaveLength(1);
-    expect(
-      within(secondService).queryByRole("button", { name: "Add Slack" }),
-    ).toBeNull();
+    expect(isChecked(slackSwitch())).toBe(true);
     await user.click(
       within(secondService).getByRole("button", { name: "Close Slack" }),
     );
     view.rerender(EDITABLE, first);
-    await within(await openSlackService(user)).findByRole(
-      "button",
-      {
-        name: "Add Slack",
-      },
-      FAST_WAIT,
-    );
+    await openSlackService(user);
+    await waitFor(() => {
+      expect(isChecked(slackSwitch())).toBe(false);
+    }, FAST_WAIT);
     expect(
       screen.queryByRole("group", { name: "Starts on for #general" }),
     ).toBeNull();
@@ -504,7 +496,7 @@ describe("a taken handle", () => {
     expect(handle.value).toBe("taken-name2");
   });
 
-  it("replaces a stored refusal with validation on edit, then stages Add Slack for a valid handle", async () => {
+  it("replaces a stored refusal with validation on edit, then switches Slack on for a valid handle", async () => {
     const server = createServer({
       channels: [{ ...DISABLED_SLACK, refusal: "handle_taken" }],
     });
@@ -532,10 +524,7 @@ describe("a taken handle", () => {
     const hint = within(service).getByText(/^Start with a letter or number/);
     expect(handle.getAttribute("aria-describedby")).toBe(hint.id);
     expect(handle.getAttribute("aria-invalid")).toBe("true");
-    expect(
-      buttonOf(within(service).getByRole("button", { name: "Add Slack" }))
-        .disabled,
-    ).toBe(false);
+    expect(slackSwitch().hasAttribute("disabled")).toBe(false);
 
     handle = await openHandleEditor(user);
     await user.clear(handle);
@@ -544,12 +533,9 @@ describe("a taken handle", () => {
     expect(document.activeElement).toBe(handle);
     expect(handle.value).toBe("clean-handle");
     expect(handle.getAttribute("aria-invalid")).toBe("false");
-    const addSlack = buttonOf(
-      within(service).getByRole("button", { name: "Add Slack" }),
-    );
-    expect(addSlack.disabled).toBe(false);
+    expect(slackSwitch().hasAttribute("disabled")).toBe(false);
     expect(pendingFields()).toBe("");
-    await user.click(addSlack);
+    await user.click(slackSwitch());
     expect(pendingFields()).toBe("Channels");
     expect(opsOf(server, "channels.update")).toHaveLength(0);
   });
@@ -1320,13 +1306,7 @@ describe("an answer from a session that has moved on", () => {
     const view = mount(server, EDITABLE);
 
     await loadedSection();
-    const service = await openSlackService(user);
-    await user.click(
-      within(service).getByRole("button", { name: "Add Slack" }),
-    );
-    await user.click(
-      within(service).getByRole("button", { name: "Close Slack" }),
-    );
+    await user.click(slackSwitch());
     await user.click(buttonNamed("Save"));
     await waitFor(() => {
       expect(opsOf(server, "channels.update")).toHaveLength(1);
@@ -1345,7 +1325,8 @@ describe("an answer from a session that has moved on", () => {
     expect(server.state.channels).toMatchObject([
       { state: "connected", enabled: true },
     ]);
-    expect(screen.queryByText("Connected")).toBeNull();
+    expect(buttonNamed("Connect Slack")).not.toBeNull();
+    expect(screen.queryByRole("switch", { name: "Slack" })).toBeNull();
   });
 });
 
@@ -1355,6 +1336,9 @@ function expectNoControlOn(): void {
     name: LOCKED_BUTTON_NAME,
   })) {
     expect(button.hasAttribute("disabled")).toBe(true);
+  }
+  for (const toggle of screen.queryAllByRole("switch")) {
+    expect(toggle.hasAttribute("disabled")).toBe(true);
   }
   for (const box of screen.queryAllByRole("checkbox")) {
     expect(box.hasAttribute("disabled")).toBe(true);
@@ -1386,19 +1370,12 @@ describe("a client ahead of the signed-in account", () => {
     expect(server.requests.slice(sentBefore)).toEqual([]);
   });
 
-  it("keeps Connect off", async () => {
+  it("keeps the Slack switch off limits", async () => {
     const server = createServer({ channels: [DISABLED_SLACK] });
-    const user = setupUser();
     const view = mount(server, EDITABLE);
 
     await loadedSection();
-    expect(
-      buttonOf(
-        within(await openSlackService(user)).getByRole("button", {
-          name: "Add Slack",
-        }),
-      ).disabled,
-    ).toBe(false);
+    expect(slackSwitch().hasAttribute("disabled")).toBe(false);
     const sentBefore = server.requests.length;
     server.moveClientIdentity("user-2");
     view.rerender(EDITABLE, server);

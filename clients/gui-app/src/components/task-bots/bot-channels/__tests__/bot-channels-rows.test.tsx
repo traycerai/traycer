@@ -1,0 +1,521 @@
+import type { QueryClient } from "@tanstack/react-query";
+import { screen, waitFor, within } from "@testing-library/react";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorChatMention,
+  ConnectorGitlabConnected,
+  ConnectorMentionChoice,
+  ConnectorMentionProject,
+} from "@traycer/protocol/environment/connector-mentions";
+import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import {
+  BOT,
+  chatMention,
+  connectRequests,
+  createServer,
+  EDITABLE,
+  ENABLED_SLACK,
+  GITLAB_DESCRIPTOR,
+  GITLAB_INSTALL,
+  isChecked,
+  mount,
+  NOT_CONNECTED_SLACK,
+  opsOf,
+  pendingFields,
+  sectionLoaded,
+  UNCONNECTED_GITHUB,
+  type Server,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { setupBotChannelsHooks } from "./bot-channels-support";
+
+setupBotChannelsHooks();
+
+const GITHUB_INSTALL = "account-a";
+const GITHUB_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  ...UNCONNECTED_GITHUB,
+  installs: [{ installKey: GITHUB_INSTALL, accountDisplayName: "Alpha" }],
+};
+const GITHUB_CHOICE: ConnectorMentionChoice = {
+  provider: "github",
+  state: "everywhere",
+  scopes: [],
+};
+const TELEGRAM: BotChannel = {
+  provider: "telegram",
+  state: "connected",
+  installKey: "TG1",
+  enabled: true,
+  handle: "triage_bot",
+};
+
+/** The channels read's entry for a Discord or Teams connection. */
+function connectedChat(provider: ConnectorChatMention["provider"]): BotChannel {
+  return {
+    provider,
+    state: "connected",
+    installKey: `${provider}-install`,
+    enabled: true,
+  };
+}
+
+function switchNamed(name: string): HTMLElement {
+  return screen.getByRole("switch", { name });
+}
+
+function mentionWrites(server: Server) {
+  return opsOf(server, "mentions.update").map(({ write }) => write);
+}
+
+/** Saves, then reads again as the dialog does, so the rows show what is stored. */
+async function saveAndReread(
+  server: Server,
+  queryClient: QueryClient,
+  user: UserEvent,
+  writes: number,
+): Promise<void> {
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(mentionWrites(server)).toHaveLength(writes));
+  await queryClient.invalidateQueries();
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+}
+
+describe("the channel list", () => {
+  it("lists connected services first, each group in one order, with Connect on the rest", async () => {
+    const server = createServer({
+      channels: [
+        TELEGRAM,
+        connectedChat("teams"),
+        { provider: "discord", state: "not_connected" },
+        NOT_CONNECTED_SLACK,
+      ],
+      descriptors: [
+        { ...GITLAB_DESCRIPTOR, provider: "jira", installs: [] },
+        {
+          ...GITHUB_DESCRIPTOR,
+          provider: "linear",
+        },
+        GITLAB_DESCRIPTOR,
+        UNCONNECTED_GITHUB,
+      ],
+      mentions: [
+        { ...GITHUB_CHOICE, provider: "linear" },
+        { ...GITHUB_CHOICE, provider: "gitlab" },
+      ],
+      chatMentions: [chatMention("teams")],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const section = await sectionLoaded();
+    await screen.findByRole("button", { name: "Connect Discord" });
+
+    expect(
+      within(section)
+        .getAllByText(
+          /^(Slack|Discord|Teams|Telegram|GitHub|GitLab|Linear|Jira)$/,
+        )
+        .map((title) => title.textContent),
+    ).toEqual([
+      "Teams",
+      "Telegram",
+      "GitLab",
+      "Linear",
+      "Slack",
+      "Discord",
+      "GitHub",
+      "Jira",
+    ]);
+    for (const name of ["Slack", "Discord", "GitHub", "Jira"]) {
+      expect(
+        screen.getByRole("button", { name: `Connect ${name}` }).textContent,
+      ).toBe("Connect");
+    }
+    expect(screen.queryByRole("switch", { name: "Telegram" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Connect Discord" }));
+
+    expect(connectRequests).toEqual(["discord"]);
+  });
+
+  it.each([
+    {
+      answer: "draws neither on an older server",
+      chatMentions: null,
+      offered: false,
+    },
+    {
+      answer: "offers Connect for both when answered",
+      chatMentions: [],
+      offered: true,
+    },
+  ])("$answer", async ({ chatMentions, offered }) => {
+    const server = createServer({
+      channels: [
+        { provider: "discord", state: "not_connected" },
+        { provider: "teams", state: "not_connected" },
+      ],
+      descriptors: [UNCONNECTED_GITHUB],
+      chatMentions,
+    });
+    mount(server, EDITABLE);
+    await sectionLoaded();
+    await screen.findByRole("button", { name: "Connect GitHub" });
+
+    for (const name of ["Discord", "Teams"]) {
+      expect(screen.queryByText(name) !== null).toBe(offered);
+      expect(
+        screen.queryByRole("button", { name: `Connect ${name}` }) !== null,
+      ).toBe(offered);
+    }
+  });
+
+  it("keeps Slack and Telegram when the mentions read fails", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK, TELEGRAM],
+      descriptors: [UNCONNECTED_GITHUB],
+      mentionsFailure: { kind: "unavailable" },
+    });
+    mount(server, EDITABLE);
+    await sectionLoaded();
+    await screen.findByText("Couldn't load Channels.");
+
+    expect(switchNamed("Slack")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Telegram" })).toBeTruthy();
+    expect(screen.queryByText("GitHub")).toBeNull();
+  });
+
+  it("keeps Discord, Teams and GitHub when the channels read fails", async () => {
+    const server = createServer({
+      channelsFailure: { kind: "unavailable" },
+      descriptors: [GITHUB_DESCRIPTOR],
+      mentions: [GITHUB_CHOICE],
+      chatMentions: [chatMention("discord"), chatMention("teams")],
+    });
+    mount(server, EDITABLE);
+    await screen.findByText("channels failed");
+    await screen.findByRole("switch", { name: "Discord" });
+
+    expect(switchNamed("Teams")).toBeTruthy();
+    expect(switchNamed("GitHub")).toBeTruthy();
+    expect(screen.getByText("Couldn't load Channels.")).toBeTruthy();
+    expect(screen.queryByText("Slack")).toBeNull();
+  });
+});
+
+describe("Discord and Teams rows", () => {
+  it.each([
+    {
+      provider: "discord" as const,
+      label: "Discord",
+      text: "/traycer, then pick Triage Bot",
+      copy: "/traycer",
+    },
+    {
+      provider: "teams" as const,
+      label: "Teams",
+      text: "@Traycer Triage Bot",
+      copy: "@Traycer Triage Bot",
+    },
+  ])(
+    "shows what to type on $label, copies it, and saves it off and on",
+    async ({ provider, label, text, copy }) => {
+      const server = createServer({
+        channels: [connectedChat(provider)],
+        descriptors: [UNCONNECTED_GITHUB],
+        chatMentions: [chatMention(provider)],
+      });
+      const user = userEvent.setup();
+      const { queryClient } = mount(server, EDITABLE);
+      await sectionLoaded();
+      await screen.findByText(text);
+      expect(
+        screen.queryByRole("button", { name: `Connect ${label}` }),
+      ).toBeNull();
+      await user.click(screen.getByRole("button", { name: `Copy ${copy}` }));
+      expect(await navigator.clipboard.readText()).toBe(copy);
+
+      await user.click(switchNamed(label));
+      // A row that is off shows no text and opens nothing.
+      expect(screen.queryByText(text)).toBeNull();
+      expect(screen.queryByRole("button", { name: label })).toBeNull();
+      await saveAndReread(server, queryClient, user, 1);
+      expect(isChecked(switchNamed(label))).toBe(false);
+
+      await user.click(switchNamed(label));
+      await saveAndReread(server, queryClient, user, 2);
+      expect(isChecked(switchNamed(label))).toBe(true);
+      expect(screen.getByText(text)).toBeTruthy();
+      const write = { ...BOT, provider, installKey: `${provider}-install` };
+      expect(mentionWrites(server)).toEqual([
+        { ...write, scopeKeys: [] },
+        { ...write, scopeKeys: ["all"] },
+      ]);
+    },
+  );
+
+  it("renames the bot on Discord through a check, then shows the new name on the row", async () => {
+    const workspaceKey =
+      chatMention("discord").names.at(0)?.workspaceKey ?? null;
+    if (workspaceKey === null) throw new Error("no Discord workspace");
+    const version = "00000000-0000-4000-8000-000000000031";
+    const server = createServer({
+      channels: [],
+      descriptors: [UNCONNECTED_GITHUB],
+      chatMentions: [chatMention("discord")],
+      // Newer than the listing: the row follows what Edit reads.
+      mentionName: {
+        mentionName: "Night Triage",
+        version,
+        workspaceKey,
+        workspaceLabel: "Traycer",
+        followsDisplayName: false,
+      },
+    });
+    const user = userEvent.setup();
+    const { queryClient } = mount(server, {
+      ...EDITABLE,
+      botName: "Other profile",
+    });
+    await sectionLoaded();
+    await screen.findByText("/traycer, then pick Triage Bot");
+    await user.click(screen.getByRole("button", { name: "Discord" }));
+    const panel = screen.getByRole("dialog", { name: "Discord" });
+    expect(within(panel).queryByRole("group", { name: "Where" })).toBeNull();
+
+    await user.click(
+      within(panel).getByRole("button", { name: "Edit mention name" }),
+    );
+    const input = within(panel).getByRole("textbox", { name: "Mention name" });
+    await waitFor(() =>
+      expect(input.getAttribute("value")).toBe("Night Triage"),
+    );
+    expect(screen.getByText("/traycer, then pick Night Triage")).toBeTruthy();
+    await user.clear(input);
+    await user.type(input, "Helper{Enter}");
+
+    // The row and its panel both name the checked text before any write.
+    await waitFor(() =>
+      expect(screen.getAllByText("/traycer, then pick Helper")).toHaveLength(2),
+    );
+    expect(opsOf(server, "mention-name.update")).toHaveLength(0);
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Mention name:true");
+
+    const write = {
+      ...BOT,
+      provider: "discord",
+      installKey: "discord-install",
+      scopeKey: null,
+      version,
+      mentionName: "Helper",
+    };
+    expect(
+      opsOf(server, "mention-name.check").map((request) => request.write),
+    ).toEqual([write]);
+    expect(
+      opsOf(server, "mention-name.update").map((request) => request.write),
+    ).toEqual([write]);
+    await queryClient.invalidateQueries();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText("/traycer, then pick Helper")).toBeTruthy();
+  });
+});
+
+describe("an unsaved switch", () => {
+  it("writes nothing when a narrowed GitHub is switched off and on again", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [GITHUB_DESCRIPTOR],
+      mentions: [
+        {
+          ...GITHUB_CHOICE,
+          state: "narrowed",
+          scopes: [
+            { installKey: GITHUB_INSTALL, scopeKey: "repo:alpha/service" },
+          ],
+        },
+      ],
+      options: [{ key: "repo:alpha/service", label: "Alpha repo" }],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await sectionLoaded();
+    await screen.findByText("Alpha repo");
+
+    await user.click(switchNamed("GitHub"));
+    expect(pendingFields()).toBe("Channels");
+    await user.click(switchNamed("GitHub"));
+
+    expect(pendingFields()).toBe("");
+    expect(screen.getByText("Alpha repo")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(mentionWrites(server)).toEqual([]);
+  });
+
+  it("stays as the person left it when the mentions are read again", async () => {
+    const discord = chatMention("discord");
+    const teams = chatMention("teams");
+    const server = createServer({
+      channels: [],
+      descriptors: [UNCONNECTED_GITHUB],
+      chatMentions: [discord, teams],
+    });
+    const user = userEvent.setup();
+    const { queryClient } = mount(server, EDITABLE);
+    await sectionLoaded();
+    await screen.findByText("@Traycer Triage Bot");
+    await user.click(switchNamed("Discord"));
+
+    server.state.chatMentions = [
+      discord,
+      {
+        ...teams,
+        names: teams.names.map((name) => ({
+          ...name,
+          mentionName: "Night Triage",
+        })),
+      },
+    ];
+    await queryClient.invalidateQueries();
+    await screen.findByText("@Traycer Night Triage");
+
+    expect(isChecked(switchNamed("Discord"))).toBe(false);
+    expect(pendingFields()).toBe("Channels");
+  });
+});
+
+const PROJECT_ONE = { key: "project:42", label: "acme/one" };
+const PROJECT_TWO = { key: "project:43", label: "acme/two" };
+const PROJECT_THREE = { key: "project:44", label: "acme/three" };
+
+function project(
+  scopeKey: string,
+  state: ConnectorGitlabConnected["state"],
+): ConnectorGitlabConnected {
+  return { installKey: GITLAB_INSTALL, scopeKey, state };
+}
+
+/** Opens GitLab's panel, whose places list acme/one alone. */
+async function openProjects(
+  gitlabConnected: ConnectorGitlabConnected[],
+  gitlabProjects: ConnectorMentionProject[] | null,
+): Promise<{ server: Server; queryClient: QueryClient; panel: HTMLElement }> {
+  const server = createServer({
+    channels: [],
+    descriptors: [GITLAB_DESCRIPTOR],
+    mentions: [{ ...GITHUB_CHOICE, provider: "gitlab" }],
+    gitlabConnected,
+    gitlabProjects,
+    optionsByScopeKind: {
+      "mention-project": [PROJECT_ONE],
+      project: [PROJECT_ONE, PROJECT_TWO, PROJECT_THREE],
+    },
+  });
+  const user = userEvent.setup();
+  const { queryClient } = mount(server, EDITABLE);
+  await sectionLoaded();
+  await user.click(await screen.findByRole("button", { name: "GitLab" }));
+  const panel = screen.getByRole("dialog", { name: "GitLab" });
+  await within(panel).findByRole("button", { name: "acme/one" });
+  return { server, queryClient, panel };
+}
+
+function projectNameReads(server: Server): number {
+  return opsOf(server, "options.list").filter(
+    (request) => request.query.scopeKind === "project",
+  ).length;
+}
+
+describe("GitLab's connected projects", () => {
+  it.each([
+    { state: "setting-up" as const, note: "Setting up" },
+    { state: "unavailable" as const, note: "Hears events, can't reply" },
+    { state: "plan" as const, note: "Hears events, can't reply" },
+  ])("notes a $state project as $note", async ({ state, note }) => {
+    const { panel } = await openProjects([project("project:43", state)], []);
+
+    const row = await within(panel).findByRole("button", {
+      name: /^acme\/two/,
+    });
+    expect(within(row).getByText(note)).toBeTruthy();
+  });
+
+  it("lists a ready project the places already hold once, with no note", async () => {
+    const { panel } = await openProjects([project("project:42", "ready")], []);
+
+    expect(
+      within(panel).getAllByRole("button", { name: /^acme\/one/ }),
+    ).toHaveLength(1);
+    expect(within(panel).queryByText(/can't reply|Setting up/)).toBeNull();
+  });
+
+  it("shows the label an entry carries without looking it up", async () => {
+    const { server, queryClient, panel } = await openProjects(
+      [{ ...project("project:43", "unavailable"), label: "acme/labelled" }],
+      [],
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    expect(
+      within(panel).getByRole("button", { name: /^acme\/labelled/ }),
+    ).toBeTruthy();
+    expect(projectNameReads(server)).toBe(0);
+  });
+
+  it("looks up the name of an entry that carries no label", async () => {
+    const { server, panel } = await openProjects(
+      [project("project:44", "unavailable")],
+      [],
+    );
+
+    await within(panel).findByRole("button", { name: /^acme\/three/ });
+    expect(projectNameReads(server)).toBe(1);
+  });
+
+  it("lists them, with nothing to connect, when the bot cannot connect a project", async () => {
+    const { panel } = await openProjects(
+      [project("project:43", "unavailable")],
+      null,
+    );
+
+    await within(panel).findByRole("button", { name: /^acme\/two/ });
+    expect(
+      within(panel).queryByRole("button", { name: "Connect a project" }),
+    ).toBeNull();
+  });
+
+  it("leaves another account's project out of this one", async () => {
+    const { panel } = await openProjects(
+      [
+        project("project:43", "unavailable"),
+        { ...project("project:44", "unavailable"), installKey: "other-gitlab" },
+      ],
+      [],
+    );
+
+    await within(panel).findByRole("button", { name: /^acme\/two/ });
+    expect(
+      within(panel).queryByRole("button", { name: /^acme\/three/ }),
+    ).toBeNull();
+  });
+
+  it("takes the list from the connected projects when the server sends both", async () => {
+    const { panel } = await openProjects(
+      [project("project:43", "unavailable")],
+      [
+        {
+          installKey: GITLAB_INSTALL,
+          scopeKey: "project:44",
+          replies: "plan",
+        },
+      ],
+    );
+
+    await within(panel).findByRole("button", { name: /^acme\/two/ });
+    expect(
+      within(panel).queryByRole("button", { name: /^acme\/three/ }),
+    ).toBeNull();
+  });
+});

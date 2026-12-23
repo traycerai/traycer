@@ -26,6 +26,7 @@ const MARKS: Readonly<Record<string, readonly [light: string, dark: string]>> =
     gitlab: ["gitlab-light.svg", "gitlab-dark.svg"],
     linear: ["linear-light.svg", "linear-dark.svg"],
     atlassian: ["atlassian-light.svg", "atlassian-dark.svg"],
+    jira: ["jira.svg", "jira.svg"],
     notion: ["notion.png", "notion.png"],
     slack: ["slack.svg", "slack.svg"],
     sentry: ["sentry-light.svg", "sentry-dark.svg"],
