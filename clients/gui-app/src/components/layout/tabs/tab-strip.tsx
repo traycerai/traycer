@@ -199,7 +199,7 @@ function TabStripBody() {
             onActivate={controller.onHomeTab}
           />
         ) : null}
-        <div className="relative flex min-w-0 max-w-full flex-[0_1_auto] items-end">
+        <div className="relative flex min-w-0 max-w-full flex-1 items-end">
           {hasOverflow ? (
             <HiddenTabsMenu
               tabs={hiddenTabs.left}

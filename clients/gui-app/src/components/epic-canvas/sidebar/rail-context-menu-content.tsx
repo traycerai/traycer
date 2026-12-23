@@ -5,7 +5,16 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
 } from "@/components/ui/context-menu";
-import { CustomizeLayoutMenuItem } from "@/components/layout-editor/customize-layout-menu-item";
+import {
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
+import {
+  CustomizeLayoutDropdownMenuItem,
+  CustomizeLayoutMenuItem,
+} from "@/components/layout-editor/customize-layout-menu-item";
 import { explainedMenuItemProps } from "@/components/layout-editor/explained-menu-item";
 import { ExplainedMenuItemLabel } from "@/components/layout-editor/explained-menu-item-label";
 import {
@@ -66,7 +75,32 @@ export function RailContextMenuContent(props: {
   /** The panel the pointer was over, or `null` for empty rail space. */
   readonly contextPanelId: RailPanelId | null;
 }): ReactNode {
+  return <RailMenuContent {...props} dropdown={false} />;
+}
+
+export function RailDropdownMenuContent(props: {
+  readonly context: LeftPanelAvailabilityContext;
+}): ReactNode {
+  return <RailMenuContent {...props} contextPanelId={null} dropdown />;
+}
+
+function RailMenuContent(props: {
+  readonly context: LeftPanelAvailabilityContext;
+  readonly contextPanelId: RailPanelId | null;
+  readonly dropdown: boolean;
+}): ReactNode {
   const { context, contextPanelId } = props;
+  const Content = props.dropdown ? DropdownMenuContent : ContextMenuContent;
+  const Item = props.dropdown ? DropdownMenuItem : ContextMenuItem;
+  const CheckboxItem = props.dropdown
+    ? DropdownMenuCheckboxItem
+    : ContextMenuCheckboxItem;
+  const Separator = props.dropdown
+    ? DropdownMenuSeparator
+    : ContextMenuSeparator;
+  const CustomizeItem = props.dropdown
+    ? CustomizeLayoutDropdownMenuItem
+    : CustomizeLayoutMenuItem;
   const sidebarSide = useArrangementValue("sidebarSide");
   const rail = useLayoutRail();
   const snapshot = useLayoutSnapshot();
@@ -112,23 +146,20 @@ export function RailContextMenuContent(props: {
       : railStackOf(rail, railRegionForLeftPanelId(pointedEntry.definition.id));
 
   return (
-    <ContextMenuContent
-      className="min-w-56"
-      data-testid="epic-rail-context-menu"
-    >
+    <Content className="min-w-56" data-testid="epic-rail-context-menu">
       {pointedEntry !== null &&
       (!pointedEntry.locked || pointedStack !== null) ? (
         <>
           {/* A locked panel (Bots, the last one shown) offers no Hide. */}
           {pointedEntry.locked ? null : (
-            <ContextMenuItem
+            <Item
               onSelect={() =>
                 setRailVisibilityOverride(pointedEntry.definition.id, false)
               }
               data-testid="epic-rail-hide-pointed-panel"
             >
               {`Hide ${pointedEntry.definition.title}`}
-            </ContextMenuItem>
+            </Item>
           )}
           {/* Each member out of its stack (L-181), since the stack's one
               icon stands for all of them; out of a pair, the pair dissolves. */}
@@ -136,20 +167,20 @@ export function RailContextMenuContent(props: {
             const panelId = leftPanelIdForRailRegion(member);
             const title = getLeftPanelDefinition(panelId).title;
             return (
-              <ContextMenuItem
+              <Item
                 key={member}
                 onSelect={() => unstackRailMember(panelId)}
                 data-testid={`epic-rail-unstack-${panelId}`}
               >
                 {`Unstack ${title}`}
-              </ContextMenuItem>
+              </Item>
             );
           })}
-          <ContextMenuSeparator />
+          <Separator />
         </>
       ) : null}
       {entries.map((entry) => (
-        <ContextMenuCheckboxItem
+        <CheckboxItem
           key={entry.definition.id}
           checked={entry.visible}
           // Locked: neither Hidden nor back to Auto, since either would leave
@@ -181,13 +212,13 @@ export function RailContextMenuContent(props: {
               {entry.hint}
             </span>
           )}
-        </ContextMenuCheckboxItem>
+        </CheckboxItem>
       ))}
-      <ContextMenuSeparator />
+      <Separator />
       {/* The sidebar's own side, beside its visibility verbs. Writes
           through the same recordGesture-wrapped path as every item above it,
           so a move made while customizing is an Undo step. */}
-      <ContextMenuItem
+      <Item
         onSelect={() =>
           setSidebarSide(sidebarSide === "left" ? "right" : "left")
         }
@@ -196,22 +227,22 @@ export function RailContextMenuContent(props: {
         {sidebarSide === "left"
           ? "Move task panel to right"
           : "Move task panel to left"}
-      </ContextMenuItem>
-      <ContextMenuSeparator />
+      </Item>
+      <Separator />
       {/* The way in (L-19), on the panel the pointer was over so the editor
           opens on that region's own section. This menu already carries its
           own placement verbs - the hide item and checkbox list for show/hide,
           and the item above for the sidebar's side (which supersedes
           L-19 / L-72 for this surface) - so there is nothing left for a quick
           verb to add. */}
-      <CustomizeLayoutMenuItem
+      <CustomizeItem
         target={
           pointedEntry === null
             ? null
             : railRegionForLeftPanelId(pointedEntry.definition.id)
         }
       />
-    </ContextMenuContent>
+    </Content>
   );
 }
 

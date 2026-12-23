@@ -692,7 +692,7 @@ describe("<AppStatusBar /> right-click visibility menu", () => {
     ];
   }
 
-  it("opens on the bar's own surface without provider rows on desktop", () => {
+  it("opens on the bar's own surface with provider visibility controls", () => {
     windowedProviders = twoWindowedProviders();
     render(<AppStatusBar />);
 
@@ -700,11 +700,11 @@ describe("<AppStatusBar /> right-click visibility menu", () => {
 
     expect(screen.getByRole("menu")).toBeTruthy();
     expect(
-      screen.queryByRole("menuitemcheckbox", { name: "Codex" }),
-    ).toBeNull();
+      screen.getByRole("menuitemcheckbox", { name: "Codex" }),
+    ).not.toBeNull();
     expect(
-      screen.queryByRole("menuitemcheckbox", { name: "Claude Code" }),
-    ).toBeNull();
+      screen.getByRole("menuitemcheckbox", { name: "Claude Code" }),
+    ).not.toBeNull();
   });
 
   it("does not open from a right-click on the rate-limit trigger", () => {
@@ -717,26 +717,11 @@ describe("<AppStatusBar /> right-click visibility menu", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  /**
-   * The resource readout answers with its OWN menu (L-144).
-   *
-   * The bar's menu stands down over it - it is the resource popover's trigger,
-   * and the bar's menu is about the usage cluster beside it - so for as long
-   * as the segment had no menu of its own it was the one piece of the strip
-   * that answered no right-click at all. Both menus offer the way into the
-   * editor, so what tells them apart is the bar's provider checkboxes.
-   *
-   * Nested Radix triggers do not both fire: the inner one defaults the shared
-   * event prevented before the outer trigger's composed opener runs.
-   *
-   * LV2-05 / L-129: the menu is wanted in an editor session at least as much
-   * as at rest, and that is where it used to be firewalled.
-   */
   it.each([
     { label: "at rest", editing: false },
     { label: "while the layout editor is open", editing: true },
   ])(
-    "answers a right-click on the resource segment with the segment's own menu, $label",
+    "answers a right-click on the resource segment with the bar menu, $label",
     ({ editing }) => {
       windowedProviders = twoWindowedProviders();
       if (editing) {
@@ -753,15 +738,12 @@ describe("<AppStatusBar /> right-click visibility menu", () => {
 
       expect(screen.getByTestId("customize-layout-menu-item")).not.toBeNull();
       expect(
-        screen.queryByRole("menuitemcheckbox", { name: "Codex" }),
-      ).toBeNull();
+        screen.getByRole("menuitemcheckbox", { name: "Resource monitor" }),
+      ).not.toBeNull();
     },
   );
 
   it("leaves the left click on the resource segment to the panel", () => {
-    // The menu wraps the POPOVER, never the node the popover hands to
-    // `PopoverTrigger asChild` - a Radix root in that slot would swallow the
-    // trigger's props and the readout would open nothing.
     windowedProviders = twoWindowedProviders();
     render(<AppStatusBar />);
     expect(screen.queryByTestId("resource-monitor-panel")).toBeNull();

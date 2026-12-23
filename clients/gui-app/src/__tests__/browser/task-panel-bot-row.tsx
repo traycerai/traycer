@@ -106,6 +106,7 @@ export interface BotRowProbe {
   /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
   readonly renameSurfaceBot: (title: string) => void;
   readonly reset: () => void;
+  readonly setTheme: (mode: "light" | "dark") => void;
   /** The `?surface` bot's name, as its host settles a new one. */
   readonly retitleSurfaceBot: (title: string) => void;
 }
@@ -1264,6 +1265,10 @@ function openedBotIds(): ReadonlyArray<string> {
 function buildProbe(): BotRowProbe {
   return {
     ready: true,
+    setTheme: (mode) => {
+      useSettingsStore.getState().setThemePreset("traycer-green");
+      useSettingsStore.getState().setTheme(mode);
+    },
     openedBotIds,
     openedChatIds,
     settingsOpenFor: () =>

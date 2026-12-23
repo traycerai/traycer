@@ -10,6 +10,7 @@ import {
 } from "./side-strip-tokens";
 import { StripElapsedTime } from "./strip-elapsed-time";
 import { NEEDS_YOU_VERB } from "./strip-sections";
+import { useMobileStripForm } from "../mobile-strip-form-context";
 import type { StripAgent, StripAgentStatus } from "./strip-task-agents";
 
 /** Each status's name, the row's accessible name after its title. */
@@ -29,6 +30,7 @@ function labelOf(agent: StripAgent): string {
 
 function Trailing(props: { readonly agent: StripAgent }): ReactNode {
   const { agent } = props;
+  const phone = useMobileStripForm() !== null;
   if (agent.status === "turn") {
     // No start time known (`since` is 0): no time, rather than an epoch's worth.
     return agent.since > 0 ? (
@@ -56,7 +58,11 @@ function Trailing(props: { readonly agent: StripAgent }): ReactNode {
     <>
       <StripElapsedTime
         since={agent.since}
-        className={cn(STRIP_AGENT_TRAILING_CLASS, "text-warning-foreground/70")}
+        className={cn(
+          STRIP_AGENT_TRAILING_CLASS,
+          "text-warning-foreground/70",
+          !phone && "md:hidden",
+        )}
         testId={undefined}
       />
       {label}

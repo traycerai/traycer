@@ -1155,7 +1155,9 @@ function NotificationsFeedSections(
         transition={{ layout: { duration: 0.24, ease: "easeOut" } }}
         className="px-4 pt-3 pb-2"
       >
-        <SectionLabel>Recent activity</SectionLabel>
+        {props.isRecentFilteredEmpty ? null : (
+          <SectionLabel>Recent activity</SectionLabel>
+        )}
         <RecentSectionBody
           items={props.recentItems}
           drawRecentOther={props.drawRecentOther}
@@ -1231,16 +1233,6 @@ function NotificationsPopoverHeader({
           {title}
         </h2>
         <div className="flex shrink-0 items-center gap-0.5">
-          <NotificationFilterMenu
-            unreadOnly={unreadOnly}
-            severities={severities}
-            categories={categories}
-            onUnreadOnlyChange={onUnreadOnlyChange}
-            onToggleSeverity={onToggleSeverity}
-            onToggleCategory={onToggleCategory}
-            onOpenChange={onFilterMenuOpenChange}
-            onPointerDownOutside={onFilterPointerDownOutside}
-          />
           <TooltipWrapper
             label="Mark all read"
             side="bottom"
@@ -1316,6 +1308,16 @@ function NotificationsPopoverHeader({
               <Settings className="size-3.5" aria-hidden />
             </Button>
           </TooltipWrapper>
+          <NotificationFilterMenu
+            unreadOnly={unreadOnly}
+            severities={severities}
+            categories={categories}
+            onUnreadOnlyChange={onUnreadOnlyChange}
+            onToggleSeverity={onToggleSeverity}
+            onToggleCategory={onToggleCategory}
+            onOpenChange={onFilterMenuOpenChange}
+            onPointerDownOutside={onFilterPointerDownOutside}
+          />
         </div>
       </div>
       {subtitle === null ? null : (

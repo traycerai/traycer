@@ -311,8 +311,8 @@ function gitModuleSearchCopy(
     };
   }
   return {
-    placeholder: "Filter files…",
-    ariaLabel: "Filter files",
+    placeholder: "Search changed files…",
+    ariaLabel: "Search changed files",
   };
 }
 

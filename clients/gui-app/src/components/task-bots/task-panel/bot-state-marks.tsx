@@ -12,6 +12,7 @@ import { useMarksFit, useNameFloor } from "./marks-fit";
 import type { TaskBotState } from "./task-bots-model";
 import { needsYouAsk, type BotActivityParts } from "./task-thread-state";
 import { NeedsYouDot } from "@/components/needs-you-dot";
+import { MessageSquareQuestionMark } from "@/components/notifications/message-square-question-mark";
 
 /**
  * A bot's three marks, left to right: what it is doing ("Working" with the
@@ -153,7 +154,11 @@ function MarksMeasure({
   const needsYou = (glyph: boolean): ReactNode =>
     props.needsYou ? (
       <span className="flex items-center gap-1">
-        <NeedsYouDot />
+        {glyph ? (
+          <MessageSquareQuestionMark className="size-3.5" />
+        ) : (
+          <NeedsYouDot />
+        )}
         {glyph ? null : <span>Needs you</span>}
       </span>
     ) : null;

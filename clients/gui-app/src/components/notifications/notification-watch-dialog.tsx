@@ -37,8 +37,10 @@ const choices: Record<NotificationWatchMode, string> = {
 
 export function NotificationWatchDialog({
   epicId,
+  taskTitle,
 }: {
   readonly epicId: string;
+  readonly taskTitle: string;
 }) {
   const hostId = useEpicSessionHostId();
   const supported = useHostSupportsMethod(hostId, method);
@@ -57,7 +59,7 @@ export function NotificationWatchDialog({
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Notification settings</DialogTitle>
+          <DialogTitle>Notification settings · {taskTitle}</DialogTitle>
           <DialogDescription>
             You automatically watch tasks and factories you create and threads
             you join. A mention alerts you once.
@@ -80,12 +82,6 @@ function WatchScope({
   const [scope, setScope] = useState("task");
   const selected = scope === "task" ? undefined : chats.byId[scope];
   const target = selected?.hostId ?? hostId;
-  let description = "Watch for updates and new threads.";
-  if (selected?.chatKind === "bot") {
-    description = "Watch for replies across this bot’s threads.";
-  } else if (selected?.chatKind === "thread") {
-    description = "This setting takes priority over the bot and task settings.";
-  }
   return (
     <>
       <Select value={selected?.id ?? "task"} onValueChange={setScope}>
@@ -97,7 +93,7 @@ function WatchScope({
         >
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent side="top">
           <SelectItem value="task">This task or factory</SelectItem>
           {chats.allIds.map((id) => {
             const chat = chats.byId[id];
@@ -112,7 +108,11 @@ function WatchScope({
           })}
         </SelectContent>
       </Select>
-      <p className="text-sm text-muted-foreground">{description}</p>
+      {selected?.chatKind === "thread" ? (
+        <p className="text-sm text-muted-foreground">
+          This setting takes priority over the bot and task settings.
+        </p>
+      ) : null}
       <WatchMode
         key={JSON.stringify([target, epicId, scope])}
         hostId={target}
@@ -230,11 +230,11 @@ function WatchMode({
           ))}
         </SelectContent>
       </Select>
-      <p className="text-sm text-muted-foreground">
-        Mute silences mentions too. Choose Automatic to reset your preference.
-      </p>
+      {current.data.mode === "mute" ? (
+        <p className="text-sm text-muted-foreground">Mentions are muted too.</p>
+      ) : null}
       {save.isError ? (
-        <p role="alert">Couldn’t save your notification settings. Try again.</p>
+        <p role="alert">Couldn’t save your notification settings. Retry.</p>
       ) : null}
     </>
   );

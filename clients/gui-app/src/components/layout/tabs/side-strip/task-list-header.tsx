@@ -1,5 +1,5 @@
 import { useRef, type ReactNode } from "react";
-import { ListFilter, Plus } from "lucide-react";
+import { ListFilter, Plus, Search } from "lucide-react";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,6 +14,12 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { useShownChord } from "@/stores/settings/keybinding-store";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
+import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
+import { ShortcutHint } from "@/components/ui/shortcut-hint";
+import { useTaskListInDrawer } from "./task-list-in-drawer";
 import {
   SIDE_STRIP_INSET_CLASS,
   SIDE_STRIP_TOP_LABEL_DELAY_MS,
@@ -30,11 +36,15 @@ import {
  * does.
  */
 export function TaskListHeader(props: {
-  /** The rows the list holds, the draft not counted. */
+  /** The rows the list holds. */
   readonly count: number;
   readonly onNewTask: () => void;
 }): ReactNode {
   const placement = useColumnOverlayPlacement("top");
+  const inDrawer = useTaskListInDrawer();
+  const { openHistory } = useSystemTabModalActions();
+  const newTaskChord = useShownChord("epic.new");
+  const historyChord = useShownChord("app.history.open");
   return (
     // The pointer crosses this line on its way to the list, so its labels
     // wait as long as the top block's.
@@ -42,43 +52,94 @@ export function TaskListHeader(props: {
       delayDuration={SIDE_STRIP_TOP_LABEL_DELAY_MS}
       skipDelayDuration={0}
     >
-      <div
-        data-testid="task-list-header"
-        className={cn(SIDE_STRIP_INSET_CLASS, "flex h-8 shrink-0 items-center")}
-      >
-        {/* Inset as a row's title is, so the label lines up with the names. */}
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 ps-2">
-          <span className="truncate text-ui-sm font-semibold text-foreground/85">
-            Tasks
-          </span>
-          <span
-            data-testid="task-list-count"
-            className="shrink-0 text-ui-xs text-muted-foreground tabular-nums"
-          >
-            {props.count}
-          </span>
-        </div>
-        <div className="flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
-          <TaskListViewOptions />
-          <TooltipWrapper
-            label={NEW_TASK_LABEL}
-            side={placement?.side ?? "bottom"}
-            sideOffset={undefined}
-            align={placement?.align}
-          >
-            <Button
-              type="button"
-              variant="muted"
-              size="icon-xs"
-              aria-label={NEW_TASK_LABEL}
-              data-testid="task-list-new-task"
-              data-layout-passive
-              onClick={props.onNewTask}
+      <div className="shrink-0">
+        <div
+          data-testid="task-list-header"
+          className={cn(
+            SIDE_STRIP_INSET_CLASS,
+            "flex h-8 shrink-0 items-center",
+          )}
+        >
+          {/* Inset as a row's title is, so the label lines up with the names. */}
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 ps-2">
+            <span className="truncate text-ui-sm font-semibold text-foreground/85">
+              Tasks
+            </span>
+            <span
+              data-testid="task-list-count"
+              className="shrink-0 text-ui-xs text-muted-foreground tabular-nums"
             >
-              <Plus aria-hidden className="size-4" />
-            </Button>
-          </TooltipWrapper>
+              {props.count}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
+            {inDrawer ? null : (
+              <TooltipWrapper
+                label={
+                  historyChord === null || !shortcutHintsVisible()
+                    ? "Search tasks"
+                    : `Search tasks (${formatChordForDisplay(historyChord)})`
+                }
+                side={placement?.side ?? "bottom"}
+                sideOffset={undefined}
+                align={placement?.align}
+              >
+                <Button
+                  type="button"
+                  variant="muted"
+                  size="icon-xs"
+                  aria-label="Search tasks"
+                  onClick={openHistory}
+                >
+                  <Search aria-hidden className="size-4" />
+                </Button>
+              </TooltipWrapper>
+            )}
+            <TaskListViewOptions />
+            {inDrawer ? (
+              <TooltipWrapper
+                label={NEW_TASK_LABEL}
+                side={placement?.side ?? "bottom"}
+                sideOffset={undefined}
+                align={placement?.align}
+              >
+                <Button
+                  type="button"
+                  variant="muted"
+                  size="icon-xs"
+                  aria-label={NEW_TASK_LABEL}
+                  data-testid="task-list-new-task"
+                  data-layout-passive
+                  onClick={props.onNewTask}
+                >
+                  <Plus aria-hidden className="size-4" />
+                </Button>
+              </TooltipWrapper>
+            ) : null}
+          </div>
         </div>
+        {inDrawer ? null : (
+          <Button
+            type="button"
+            variant="muted"
+            size="sm"
+            className="mx-2 w-[calc(100%-1rem)] justify-start"
+            aria-label="New task"
+            data-testid="task-list-new-task"
+            data-layout-passive
+            onClick={props.onNewTask}
+          >
+            <Plus aria-hidden className="size-4" />
+            <span className="flex-1 text-left">New task</span>
+            {newTaskChord === null ? null : (
+              <ShortcutHint>
+                <span aria-hidden className="text-ui-xs text-muted-foreground">
+                  {formatChordForDisplay(newTaskChord)}
+                </span>
+              </ShortcutHint>
+            )}
+          </Button>
+        )}
       </div>
     </TooltipProvider>
   );

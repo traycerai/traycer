@@ -325,8 +325,8 @@ function IndicatorStyleControl(props: {
     <div
       role="radiogroup"
       aria-label="Gutter marks"
-      // muted-fill-ok: segmented track on bg-canvas (tile-canvas canvas-token-scope); --canvas never equals --muted
-      className="relative flex items-center rounded-md bg-muted p-0.5"
+      // muted-fill-ok: the light track sits on the tile canvas.
+      className="relative flex items-center rounded-md bg-muted p-0.5 dark:bg-raised-surface dark:ring-1 dark:ring-foreground/15"
     >
       <div
         aria-hidden="true"

@@ -1492,8 +1492,8 @@ describe("epic sidebar selection mode", () => {
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Select artifacts" }));
     expect(
-      screen.getByTestId("epic-sidebar-artifact-selection-count").className,
-    ).toContain("@max-[21rem]:hidden");
+      screen.getByTestId("epic-sidebar-artifact-selection-count").textContent,
+    ).toBe("0 selected");
     expect(
       section.querySelector('[data-panel-header-mode="selection"]'),
     ).not.toBeNull();

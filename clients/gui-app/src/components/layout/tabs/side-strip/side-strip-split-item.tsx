@@ -72,8 +72,8 @@ import { NO_LIVE_AGENTS } from "./side-tab-live-agents";
 
 /**
  * A split pair: one reorder frame (the split's drop slot, never a merge target)
- * around one row of the split icon and two halves, each a tab of its own. The
- * icon is the top bar's split actions button. In the Activity view the row
+ * around the split control and two tabs. The icon is the top bar's split
+ * actions button. In the Activity view the pair
  * draws its halves' Needs you or To review line, and each half's agents
  * follow it, the left half's first, under a caption naming that half when
  * both halves list agents.

@@ -33,6 +33,34 @@ test.use({
   deviceScaleFactor: 1,
 });
 
+test("the tab menu fits its longest label and shortcut on one line", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openChatStrip(page);
+  await page
+    .locator(`${STRIP} [role="tab"]`)
+    .first()
+    .click({ button: "right" });
+  const item = page.getByRole("menuitem", { name: /Close to the right/ });
+  await expect(item).toBeVisible();
+  const geometry = await item.evaluate((element) => {
+    const label = [...element.childNodes].find((node) =>
+      node.textContent?.includes("Close to the right"),
+    );
+    if (label === undefined) throw new Error("Missing close label");
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    return {
+      lines: range.getClientRects().length,
+      clipped: element.scrollWidth > element.clientWidth,
+    };
+  });
+  expect(geometry.lines).toBe(1);
+  expect(geometry.clipped).toBe(false);
+  await page.screenshot({ path: test.info().outputPath("tab-menu.png") });
+});
+
 interface InputTrace {
   readonly mounted: number;
   readonly unmounted: number;

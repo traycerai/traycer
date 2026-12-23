@@ -30,7 +30,7 @@ export function HiddenTabsMenu(props: HiddenTabsMenuProps) {
   return (
     <div
       data-hidden-tabs-control={props.side}
-      className="flex w-9 shrink-0 items-center justify-center self-center"
+      className="flex min-w-9 shrink-0 items-center justify-center self-center"
     >
       {props.tabs.length > 0 ? <HiddenTabsPopover {...props} /> : null}
     </div>
@@ -56,11 +56,15 @@ function HiddenTabsPopover(props: HiddenTabsMenuProps) {
             ref={triggerRef}
             type="button"
             variant="muted"
-            size="icon-sm"
+            size="xs"
             aria-label={label}
+            aria-description={`${props.tabs.length} hidden ${props.tabs.length === 1 ? "tab" : "tabs"}`}
             className="[-webkit-app-region:no-drag]"
           >
             <ChevronDown className="size-3.5" aria-hidden />
+            <span aria-hidden className="text-ui-xs tabular-nums">
+              {props.tabs.length}
+            </span>
           </Button>
         </TooltipWrapper>
       </PopoverTrigger>
@@ -90,7 +94,9 @@ function HiddenTabsPopover(props: HiddenTabsMenuProps) {
           />
           <CommandList>
             <CommandNoMatch things="tabs" empty={null} />
-            <CommandGroup heading={label}>
+            <CommandGroup
+              heading={`${props.tabs.length} hidden ${props.tabs.length === 1 ? "tab" : "tabs"}`}
+            >
               {props.tabs.map((tab) => (
                 <HiddenTabMenuItem
                   key={tabRefKey(tab)}
@@ -122,12 +128,14 @@ function HiddenTabMenuItem(props: {
       keywords={[displayName]}
       onSelect={props.onActivate}
     >
-      <span
-        aria-hidden
-        className="flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground/8"
-      >
-        {Icon === null ? null : <Icon className="size-4" />}
-      </span>
+      {Icon === null ? null : (
+        <span
+          aria-hidden
+          className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/8"
+        >
+          <Icon className="size-3.5" />
+        </span>
+      )}
       <TooltipWrapper
         label={displayName}
         side="right"

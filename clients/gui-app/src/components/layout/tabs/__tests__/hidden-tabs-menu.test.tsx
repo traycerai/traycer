@@ -51,7 +51,7 @@ describe("<HiddenTabsMenu />", () => {
     expect(slot?.querySelector("[tabindex],button,a,input")).toBeNull();
   });
 
-  it("labels the icon-only trigger per side, with no visible count", () => {
+  it("labels each side and shows its hidden tab count", () => {
     const { rerender } = render(
       <HiddenTabsMenu
         side="left"
@@ -63,7 +63,8 @@ describe("<HiddenTabsMenu />", () => {
     const left = screen.getByRole("button", {
       name: "Tabs hidden to the left",
     });
-    expect(left.textContent).toBe("");
+    expect(left.textContent).toBe("3");
+    expect(left.getAttribute("aria-description")).toBe("3 hidden tabs");
     rerender(
       <HiddenTabsMenu
         side="right"
@@ -75,7 +76,8 @@ describe("<HiddenTabsMenu />", () => {
     const right = screen.getByRole("button", {
       name: "Tabs hidden to the right",
     });
-    expect(right.textContent).toBe("");
+    expect(right.textContent).toBe("1");
+    expect(right.getAttribute("aria-description")).toBe("1 hidden tab");
     expect(
       screen.queryByRole("button", { name: "Tabs hidden to the left" }),
     ).toBeNull();

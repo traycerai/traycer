@@ -58,6 +58,8 @@ import {
 
 interface MockState {
   mobile: boolean;
+  focusedProvider: "codex" | null;
+  focusedHost: string;
   cluster: StatusBarRateLimitClusterModel;
   refresh: StatusBarRateLimitRefreshModel;
   retryTargets: ReadonlyArray<StatusBarScheduledTransientRead>;
@@ -82,6 +84,8 @@ const EPISODE = 1_700_000_000_000;
 
 const mocks = vi.hoisted<MockState>(() => ({
   mobile: true,
+  focusedProvider: null,
+  focusedHost: "host-a",
   cluster: { kind: "no-providers" },
   refresh: {
     ephemeralTargets: [],
@@ -98,6 +102,18 @@ const mocks = vi.hoisted<MockState>(() => ({
 
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => mocks.mobile,
+}));
+vi.mock("@/hooks/command-palette/use-focused-composer-entry", () => ({
+  useFocusedComposerEntry: () =>
+    mocks.focusedProvider === null
+      ? null
+      : {
+          hostClient: { getActiveHostId: () => mocks.focusedHost },
+          catalogSelection: {
+            harnessId: mocks.focusedProvider,
+            profileId: null,
+          },
+        },
 }));
 
 vi.mock(
@@ -252,6 +268,8 @@ function renderCluster(props: {
 
 beforeEach(() => {
   mocks.mobile = true;
+  mocks.focusedProvider = null;
+  mocks.focusedHost = "host-a";
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   // The retry bound's floor is the WINDOW's, and one vitest file is one
   // window, so a row that stamped a bound would otherwise hand it to the next
@@ -300,6 +318,32 @@ afterEach(() => {
 });
 
 describe("desktop usage", () => {
+  it("keeps the active provider's reading when another provider fails", () => {
+    mocks.mobile = false;
+    mocks.focusedProvider = "codex";
+    const window = {
+      ...windowFixture({ windowKey: "codex:primary", usedPercent: 23 }),
+      severity: "healthy" as const,
+    };
+    mocks.cluster = {
+      kind: "segments",
+      segments: [
+        segmentFixture("codex", window),
+        { ...segmentFixture("grok", null), state: "transient" },
+      ],
+    };
+    renderCluster({});
+    const trigger = screen.getByRole("button", {
+      name: "Usage · Codex · 23% used · Another provider couldn’t load",
+    });
+    expect(trigger.textContent).toContain("Usage · Codex · 23% used");
+    fireEvent.click(trigger);
+    expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
+      providerId: "codex",
+      profileId: null,
+    });
+  });
+
   it("opens usage from a single neutral item, and names a provider only when it needs attention", () => {
     mocks.mobile = false;
     mocks.cluster = {
@@ -332,7 +376,9 @@ describe("desktop usage", () => {
     };
     view.rerenderCluster();
     expect(
-      screen.getByRole("button", { name: "Usage · Codex · Couldn’t load" }),
+      screen.getByRole("button", {
+        name: "Usage · Another provider couldn’t load",
+      }),
     ).not.toBeNull();
   });
 });
@@ -499,7 +545,9 @@ describe("<StatusBarRateLimitCluster />", () => {
     };
     renderCluster({});
     fireEvent.click(
-      screen.getByRole("button", { name: "Usage · Claude Code · Near limit" }),
+      screen.getByRole("button", {
+        name: "Usage · Claude Code · Near limit · Another provider couldn’t load",
+      }),
     );
     expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
       providerId: "claude-code",

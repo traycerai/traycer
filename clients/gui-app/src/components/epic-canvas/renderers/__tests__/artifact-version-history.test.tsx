@@ -913,7 +913,7 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     const firstVersionName = [
       "Agent edit",
       firstMinute,
-      "re-normalized by editor update",
+      "Saved in a different format",
       "Body only — images missing",
       firstTimestamp,
     ].join(", ");

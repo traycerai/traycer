@@ -402,7 +402,10 @@ function PanelTaskHeaderRow(props: {
       }
       titleAction={
         <>
-          <NotificationWatchDialog epicId={props.epicId} />
+          <NotificationWatchDialog
+            epicId={props.epicId}
+            taskTitle={displayName}
+          />
           {rename.canEdit || handoff !== null ? (
             <Button
               type="button"

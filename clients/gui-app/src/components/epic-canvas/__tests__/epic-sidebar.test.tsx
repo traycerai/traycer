@@ -443,6 +443,7 @@ describe("<EpicLeftPanelRail />", () => {
       "epic-rail-stack",
       "epic-rail-sharing",
       "epic-rail-comments",
+      "epic-rail-sections-menu",
     ]);
     // The shipped rail (`DEFAULT_RAIL`) carries no divider entries - the
     // rail's own `gap-1` is the only spacing between icons, and no button
@@ -698,8 +699,8 @@ describe("<EpicLeftPanelRail />", () => {
     expect(screen.getByTestId("epic-rail-panel-drop-slot")).not.toBeNull();
     expect(
       screen
-        .getByTestId("epic-sidebar-rail")
-        .lastElementChild?.getAttribute("data-testid"),
+        .getByTestId("epic-rail-sections-menu")
+        .previousElementSibling?.getAttribute("data-testid"),
     ).toBe("epic-rail-panel-drop-slot");
   });
 
@@ -743,6 +744,7 @@ describe("<EpicLeftPanelRail />", () => {
       "epic-rail-pull-requests",
       "epic-rail-file-tree",
       "epic-rail-sharing",
+      "epic-rail-sections-menu",
     ]);
   });
 
@@ -1310,6 +1312,20 @@ describe("<EpicLeftPanelRail />", () => {
           .getByTestId("epic-rail-toggle-comments")
           .getAttribute("aria-checked"),
       ).toBe("false");
+    });
+
+    it("opens section visibility from the rail button", () => {
+      useLayoutStore.setState({ overrides: {} });
+      renderRail();
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "Show or hide sections" }),
+        {
+          button: 0,
+          ctrlKey: false,
+        },
+      );
+      fireEvent.click(screen.getByTestId("epic-rail-toggle-file-tree"));
+      expect(screen.getByTestId("epic-rail-file-tree")).not.toBeNull();
     });
 
     it("follows the rail when a panel is moved", () => {

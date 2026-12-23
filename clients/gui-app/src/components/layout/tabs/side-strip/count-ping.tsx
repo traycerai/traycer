@@ -21,8 +21,7 @@ function formatPingCount(count: number): string {
 }
 
 /**
- * A count on a task row: the app's Needs you dot with the number beside it
- * once it says more than the dot, or a red pill with the number that failed.
+ * A count on a task row, or a dot in the collapsed rail.
  * The mark is seen only; its `words` ("3 need you", "Failed") are its tooltip
  * and what a screen reader hears.
  */
@@ -49,14 +48,13 @@ function CountPing(props: {
           <span
             aria-hidden
             className={cn(
-              "flex h-4 min-w-4 shrink-0 items-center gap-0.5 text-overline leading-4 font-semibold text-warning-foreground tabular-nums",
-              props.dotOnly ? "justify-center" : "justify-end",
+              "flex h-4 min-w-4 shrink-0 items-center justify-center text-overline leading-4 font-semibold tabular-nums",
+              props.dotOnly
+                ? "text-warning-foreground"
+                : "rounded-full bg-warning px-1 text-black",
             )}
           >
-            <NeedsYouDot />
-            {props.count > 1 && !props.dotOnly
-              ? formatPingCount(props.count)
-              : null}
+            {props.dotOnly ? <NeedsYouDot /> : formatPingCount(props.count)}
           </span>
         ) : (
           <span

@@ -27,6 +27,7 @@ import { useProviderRateLimitFetchScope } from "@/hooks/rate-limits/use-provider
 import {
   useStatusBarRateLimitSegments,
   type StatusBarRateLimitCluster as StatusBarRateLimitClusterModel,
+  type StatusBarProviderSegmentModel,
   type StatusBarRateLimitHttpRefetch,
   type StatusBarRateLimitMountTarget,
   type StatusBarRateLimitRetryTarget,
@@ -38,7 +39,13 @@ import {
   useRateLimitPopoverStore,
   type RateLimitPopoverRevealTarget,
 } from "@/stores/rate-limits/rate-limit-popover-store";
-import { providerDisplayName } from "@/lib/provider-ordering";
+import {
+  guiHarnessIdToProviderId,
+  providerDisplayName,
+} from "@/lib/provider-ordering";
+import { useFocusedComposerEntry } from "@/hooks/command-palette/use-focused-composer-entry";
+import type { FocusedComposerEntry } from "@/lib/commands/composer-controls-registry";
+import { windowPercentText } from "@/lib/rate-limits/status-bar-window-text";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useRegionDensity } from "@/lib/layout-overrides";
 import { resolveReadingDensity } from "@/lib/layout/reading-density";
@@ -182,6 +189,7 @@ export function StatusBarRateLimitCluster(props: {
         testId="status-bar-rate-limit-scroller"
       >
         <StatusBarUsageTrigger
+          hostId={props.hostId}
           cluster={cluster}
           sampleLabel={sampleCold ? cluster.kind !== "hidden" : false}
           display={display}
@@ -254,6 +262,7 @@ export function StatusBarRateLimitCluster(props: {
  * It must sit inside a `Popover`: `PopoverTrigger` throws outside one.
  */
 export function StatusBarUsageTrigger(props: {
+  readonly hostId: string | null;
   readonly sampleLabel?: boolean;
   readonly cluster: StatusBarRateLimitClusterModel;
   readonly display: StatusBarUsageDisplay;
@@ -269,32 +278,17 @@ export function StatusBarUsageTrigger(props: {
 }): ReactNode {
   const { cluster, display } = props;
   const mobile = useIsMobileViewport();
-  const segments = statusBarClusterSegments(cluster);
-  const limited = segments.find(
-    (segment) =>
-      segment.state === "live" &&
-      segment.windows.some((window) => window.severity === "limited"),
-  );
-  const runningLow = segments.find(
-    (segment) =>
-      segment.state === "live" &&
-      segment.windows.some((window) => window.severity === "running_low"),
-  );
-  const failed = segments.find(
-    (segment) => segment.state === "transient" || segment.state === "degraded",
-  );
-  const warning = limited ?? runningLow ?? failed;
-  const warningProvider =
-    warning === undefined ? undefined : providerDisplayName(warning.providerId);
-  const desktopPrefix = props.sampleLabel ? "Sample usage" : "Usage";
-  let warningLabel = "Couldn’t load";
-  if (limited !== undefined) warningLabel = "Limit reached";
-  else if (runningLow !== undefined) warningLabel = "Near limit";
-  const desktopLabel =
-    warningProvider === undefined
-      ? desktopPrefix
-      : `${desktopPrefix} · ${warningProvider} · ${warningLabel}`;
-  let accessibleLabel = desktopLabel;
+  const composer = useFocusedComposerEntry();
+  const summary = desktopUsageSummary({
+    hostId: props.hostId,
+    composer,
+    segments: statusBarClusterSegments(cluster),
+    sample: props.sampleLabel === true,
+    percentMode: display.percentMode,
+  });
+  let accessibleLabel = summary.secondaryFailure
+    ? `${summary.label} · Another provider couldn’t load`
+    : summary.label;
   if (mobile) {
     accessibleLabel =
       props.sampleLabel && cluster.kind === "no-providers"
@@ -328,10 +322,11 @@ export function StatusBarUsageTrigger(props: {
         // pointer can instead identify the reading under it.
         onClick={(event) => {
           if (event.currentTarget.getAttribute("data-state") === "open") return;
-          if (!mobile && warning !== undefined) {
+          const desktopTarget = summary.target;
+          if (!mobile && desktopTarget !== undefined) {
             props.onRevealProfile({
-              providerId: warning.providerId,
-              profileId: warning.profileId,
+              providerId: desktopTarget.providerId,
+              profileId: desktopTarget.profileId,
             });
             return;
           }
@@ -371,17 +366,97 @@ export function StatusBarUsageTrigger(props: {
             <span
               className={cn(
                 "text-ui-xs",
-                limited !== undefined
+                summary.limited
                   ? "text-destructive"
-                  : warning !== undefined && "text-warning-foreground",
+                  : summary.warning && "text-warning-foreground",
               )}
             >
-              {desktopLabel}
+              {summary.label}
+              {summary.secondaryFailure ? (
+                <span
+                  aria-hidden
+                  className="ml-1 inline-block size-1.5 rounded-full bg-warning"
+                />
+              ) : null}
             </span>
           )}
         </span>
       </button>
     </PopoverTrigger>
+  );
+}
+
+/** Resolve one status-bar summary without attributing another host's failure to the active composer. */
+function desktopUsageSummary(input: {
+  readonly hostId: string | null;
+  readonly composer: FocusedComposerEntry | null;
+  readonly segments: readonly StatusBarProviderSegmentModel[];
+  readonly sample: boolean;
+  readonly percentMode: StatusBarUsageDisplay["percentMode"];
+}): {
+  readonly label: string;
+  readonly target: StatusBarProviderSegmentModel | undefined;
+  readonly limited: boolean;
+  readonly warning: boolean;
+  readonly secondaryFailure: boolean;
+} {
+  const active = activeUsageSegment(
+    input.hostId,
+    input.composer,
+    input.segments,
+  );
+  const limited = input.segments.find(
+    (segment) =>
+      segment.state === "live" &&
+      segment.windows.some((window) => window.severity === "limited"),
+  );
+  const runningLow = input.segments.find(
+    (segment) =>
+      segment.state === "live" &&
+      segment.windows.some((window) => window.severity === "running_low"),
+  );
+  const activeFailure =
+    active !== undefined && usageSegmentFailed(active) ? active : undefined;
+  const warning = limited ?? runningLow ?? activeFailure;
+  let status = activeFailure?.fetching ? "Retrying…" : "Couldn’t load";
+  if (limited !== undefined) status = "Limit reached";
+  else if (runningLow !== undefined) status = "Near limit";
+  const activeWindow = active?.state === "live" ? active.shown[0] : undefined;
+  let label = input.sample ? "Sample usage" : "Usage";
+  if (warning !== undefined) {
+    label += ` · ${providerDisplayName(warning.providerId)} · ${status}`;
+  } else if (active !== undefined && activeWindow !== undefined) {
+    label += ` · ${providerDisplayName(active.providerId)} · ${windowPercentText(activeWindow.usedPercent, input.percentMode)}`;
+  }
+  return {
+    label,
+    target: warning ?? active,
+    limited: limited !== undefined,
+    warning: warning !== undefined,
+    secondaryFailure: input.segments.some(
+      (segment) => segment !== warning && usageSegmentFailed(segment),
+    ),
+  };
+}
+
+function usageSegmentFailed(segment: StatusBarProviderSegmentModel): boolean {
+  return segment.state === "transient" || segment.state === "degraded";
+}
+
+function activeUsageSegment(
+  hostId: string | null,
+  composer: FocusedComposerEntry | null,
+  segments: readonly StatusBarProviderSegmentModel[],
+): StatusBarProviderSegmentModel | undefined {
+  if (hostId === null || composer?.hostClient?.getActiveHostId() !== hostId) {
+    return undefined;
+  }
+  const selection = composer.catalogSelection;
+  const providerId = guiHarnessIdToProviderId(selection.harnessId);
+  return segments.find(
+    (segment) =>
+      segment.providerId === providerId &&
+      segment.profileId === selection.profileId,
   );
 }
 

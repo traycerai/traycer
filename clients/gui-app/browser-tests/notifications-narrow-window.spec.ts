@@ -99,3 +99,30 @@ for (const surface of SURFACES) {
     });
   }
 }
+
+test("opens notification filters away from the feed and keeps the active mark", async ({
+  page,
+}) => {
+  const shell = await openSurface(page, 1440, SURFACES[0]);
+  const trigger = page.getByTestId("notifications-filter-trigger");
+  await trigger.click();
+  const menu = page.getByTestId("notifications-filter-menu");
+  await expect(menu).toBeVisible();
+  await expect(menu).toHaveAttribute("data-side", "right");
+  const shellBox = await shell.boundingBox();
+  const menuBox = await menu.boundingBox();
+  if (shellBox === null || menuBox === null)
+    throw new Error("Missing menu box");
+  expect(menuBox.x).toBeGreaterThanOrEqual(shellBox.x + shellBox.width - 20);
+  await page.screenshot({
+    path: test.info().outputPath("notification-filter-open.png"),
+  });
+  await menu.getByTestId("notifications-filter-unread-only").click();
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByTestId("notifications-filter-active-dot"),
+  ).toBeVisible();
+  await page.screenshot({
+    path: test.info().outputPath("notification-filter.png"),
+  });
+});

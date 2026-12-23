@@ -1372,7 +1372,7 @@ describe("<SharingPanel /> task move entry points", () => {
     useAuthStore.setState({ status: "signed-out" });
   });
 
-  it("offers Move here on an unshared team row to the owner when the server offers moves, and opens the overview for that team", () => {
+  it("offers Move task here on an unshared team row to the owner when the server offers moves, and opens the overview for that team", () => {
     offerMoveToPlatform();
     renderSharingPanel();
     fireEvent.click(screen.getByTestId("team-move-button"));
@@ -1384,7 +1384,7 @@ describe("<SharingPanel /> task move entry points", () => {
     });
   });
 
-  it("offers Move here, and no Share, on another team's row for a task a team owns", () => {
+  it("offers Move task here, and no Share, on another team's row for a task a team owns", () => {
     offerMoveToPlatform();
     testState.collaborators = {
       directUsers: [],

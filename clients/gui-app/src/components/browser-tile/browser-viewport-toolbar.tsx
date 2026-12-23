@@ -4,6 +4,7 @@ import {
   Ellipsis,
   Link2,
   RotateCw,
+  Smartphone,
   Unlink2,
   X,
 } from "lucide-react";
@@ -30,6 +31,15 @@ import {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { FocusKeepingButton } from "./focus-keeping-button";
 import type { BrowserViewportController } from "./use-browser-viewport";
+
+function RotateViewportIcon() {
+  return (
+    <span aria-hidden className="relative inline-flex size-4 shrink-0">
+      <Smartphone className="size-3.5" />
+      <RotateCw className="absolute -right-0.5 -bottom-0.5 size-2.5 bg-background" />
+    </span>
+  );
+}
 
 const PRESETS = [
   ["iPhone SE", 375, 667],
@@ -251,21 +261,21 @@ function ExpandedViewportToolbar({
             side="bottom"
             sideOffset={undefined}
             align={undefined}
-            label="Rotate viewport"
+            label="Rotate"
           >
             <FocusKeepingButton
               ref={undefined}
               variant="ghost"
               size="icon-sm"
               data-viewport-action
-              aria-label="Rotate viewport"
+              aria-label="Rotate"
               disabled={controller.disabled || size === null}
               onClick={() => {
                 if (size !== null)
                   action(() => selectSize(size.height, size.width));
               }}
             >
-              <RotateCw />
+              <RotateViewportIcon />
             </FocusKeepingButton>
           </TooltipWrapper>
         </span>
@@ -417,10 +427,11 @@ function ViewportPresetMenu({
               disabled={controller.disabled || size === null}
               onSelect={onRotate}
             >
-              <RotateCw /> Rotate viewport
+              <RotateViewportIcon /> Rotate
             </DropdownMenuItem>
-            <DropdownMenuSeparator />
           </div>
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel>Devices</DropdownMenuLabel>
           {PRESETS.map(([name, width, height]) => (
             <DropdownMenuRadioItem
               key={name}
@@ -495,7 +506,7 @@ function ViewportScaleOptions({
           controller.setPreviewScale(value === "fit" ? null : Number(value))
         }
       >
-        <DropdownMenuRadioItem value="fit">Fit to pane</DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value="fit">Fit</DropdownMenuRadioItem>
         {[0.5, 0.75, 0.9, 1, 1.25, 1.5, 2].map((scale) => (
           <DropdownMenuRadioItem key={scale} value={String(scale)}>
             {Math.round(scale * 100)}%

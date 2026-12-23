@@ -18,9 +18,11 @@ const inputGroupVariants = cva(
     variants: {
       variant: {
         default: "",
-        search: "rounded-lg border-control-border bg-input/25",
+        search:
+          "rounded-lg bg-input/25 md:border-transparent md:hover:border-control-border",
         // A filter box inside a panel HEADER: a fill that comes up on focus.
-        filter: "bg-muted/25 shadow-none focus-within:bg-muted/35",
+        filter:
+          "bg-muted/25 shadow-none focus-within:bg-muted/35 md:border-transparent md:hover:border-control-border",
       },
     },
     defaultVariants: { variant: "default" },

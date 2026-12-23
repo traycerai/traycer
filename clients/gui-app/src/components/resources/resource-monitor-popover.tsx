@@ -245,10 +245,11 @@ const STICKY_SECTION_HEADER =
  * cpu/memory columns share one right edge across headers, owner rows, and
  * process rows. Icon-button sized, so hardcoding the track width is correct.
  */
-const ROW_ACTION_SLOT = "flex w-10 shrink-0 items-center justify-center";
-/** Row actions stay out of the way until the row is hovered or focused. */
+const ROW_ACTION_SLOT =
+  "flex w-10 shrink-0 items-center justify-center md:w-14";
+/** Keep the action discoverable, then emphasize it on hover or focus. */
 const ROW_HOVER_REVEAL =
-  "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100";
+  "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 md:opacity-40";
 
 /**
  * How this popover is opened, as a discriminated union rather than an
@@ -3163,12 +3164,14 @@ function ProcessRowKillCell(props: {
     return <span className={ROW_ACTION_SLOT} />;
   }
   return (
-    <ConfirmableRowAction
-      target={target}
-      label={props.label}
-      onRun={actions.runOne}
-      isPending={actions.isPending}
-    />
+    <span className={ROW_ACTION_SLOT}>
+      <ConfirmableRowAction
+        target={target}
+        label={props.label}
+        onRun={actions.runOne}
+        isPending={actions.isPending}
+      />
+    </span>
   );
 }
 

@@ -203,15 +203,17 @@ describe("<SelectedRepoChanges /> module groups", () => {
     expect(screen.getByTestId("git-single-repo-changes")).toBeDefined();
     expect(screen.queryByTestId("git-module-group-root")).toBeNull();
     expect(screen.queryByTestId("git-module-header-root")).toBeNull();
-    expect(screen.getByRole("textbox", { name: "Filter files" })).toBeDefined();
+    expect(
+      screen.getByRole("textbox", { name: "Search changed files" }),
+    ).toBeDefined();
     expect(
       screen.queryByRole("textbox", { name: "Filter submodules and files" }),
     ).toBeNull();
     expect(
       screen
-        .getByRole("textbox", { name: "Filter files" })
+        .getByRole("textbox", { name: "Search changed files" })
         .getAttribute("placeholder"),
-    ).toBe("Filter files…");
+    ).toBe("Search changed files…");
     expect(screen.queryByTestId("git-module-count-root")).toBeNull();
     expect(screen.getByTestId("file-list-/repo")).toBeDefined();
     expect(screen.getByText("src/app.ts")).toBeDefined();
@@ -272,7 +274,9 @@ describe("<SelectedRepoChanges /> module groups", () => {
     expect(screen.getByText(/^Last updated/)).toBeDefined();
     expect(screen.queryByTestId("git-single-repo-changes")).toBeNull();
     expect(screen.queryByTestId("git-module-group-root")).toBeNull();
-    expect(screen.queryByRole("textbox", { name: "Filter files" })).toBeNull();
+    expect(
+      screen.queryByRole("textbox", { name: "Search changed files" }),
+    ).toBeNull();
     expect(screen.queryByTestId("git-module-no-changes-root")).toBeNull();
   });
 

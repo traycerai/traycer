@@ -30,7 +30,10 @@ export function UsageErrorCard(props: UsageErrorCardProps): ReactNode {
         <p className="font-medium text-destructive">
           {errorHeadline(props.error)}
         </p>
-        <p className="text-muted-foreground">{props.error.message}</p>
+        <details className="mt-1 text-muted-foreground">
+          <summary className="cursor-pointer">Show details</summary>
+          <p className="mt-1 wrap-anywhere">{props.error.message}</p>
+        </details>
       </div>
       <Button
         type="button"

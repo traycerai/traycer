@@ -4,8 +4,8 @@ import { z } from "zod";
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { readNameToneColor } from "./support/read-name-tone.ts";
 
-// A split pair in the vertical strip, in real Chrome: one row of the split icon
-// and two halves, the current pair's row joined to the sheet, the drop preview
+// A split pair in the vertical strip, in real Chrome: two readable desktop rows
+// beside the split icon, the current pair joined to the sheet, the drop preview
 // that turns a row into the pair it will become, forming and separating a pair
 // with nothing left overlapped, and the arrow keys through a pair and across a
 // section. The halves' states and statuses are in `side-tab-strip.test.tsx`.
@@ -90,30 +90,36 @@ async function expectSettled(page: Page): Promise<void> {
     .toBe(true);
 }
 
-test("draws a pair as one 34px row of the split icon and two equal halves", async ({
+test("stacks a desktop pair beside the split icon with room for both names", async ({
   page,
 }) => {
-  await open(page, "");
-  const pair = page.getByTestId("split-tab-group-split-other");
-  await expect(pair).toHaveAttribute(
-    "aria-label",
-    "Split view: Release checklist and Host watcher fix",
-  );
-  const row = await pair.boundingBox();
-  const left = await page.getByTestId("tab-epic-fixture-release").boundingBox();
-  const right = await page.getByTestId("tab-epic-fixture-host").boundingBox();
-  const icon = await page
-    .getByTestId("split-quick-actions-split-other")
-    .boundingBox();
-  if (row === null || left === null || right === null || icon === null) {
-    throw new Error("no layout");
+  for (const theme of ["light", "dark"]) {
+    await open(page, `&theme=${theme}`);
+    const pair = page.getByTestId("split-tab-group-split-other");
+    await expect(pair).toHaveAttribute(
+      "aria-label",
+      "Split view: Release checklist and Host watcher fix",
+    );
+    const row = await pair.boundingBox();
+    const left = await page
+      .getByTestId("tab-epic-fixture-release")
+      .boundingBox();
+    const right = await page.getByTestId("tab-epic-fixture-host").boundingBox();
+    const icon = await page
+      .getByTestId("split-quick-actions-split-other")
+      .boundingBox();
+    if (row === null || left === null || right === null || icon === null) {
+      throw new Error("no layout");
+    }
+    expect(row.height).toBeGreaterThanOrEqual(left.height + right.height);
+    expect(icon.x + icon.width).toBeLessThanOrEqual(left.x);
+    expect(right.y).toBeGreaterThanOrEqual(left.y + left.height);
+    expect(left.width).toBeCloseTo(right.width, 0);
+    expect(left.width).toBeGreaterThan(150);
+    await page.screenshot({
+      path: test.info().outputPath(`stacked-split-${theme}.png`),
+    });
   }
-  expect(row.height).toBeCloseTo(34, 0);
-  // Side by side on one line, the icon first, the halves equal and 4px apart.
-  expect(icon.x + icon.width).toBeLessThanOrEqual(left.x);
-  expect(left.y).toBeCloseTo(right.y, 0);
-  expect(left.width).toBeCloseTo(right.width, 0);
-  expect(right.x - (left.x + left.width)).toBeCloseTo(4, 0);
 });
 
 test("keeps inactive desktop split titles at the resting read-name tone", async ({

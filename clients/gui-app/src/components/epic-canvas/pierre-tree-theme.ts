@@ -82,9 +82,19 @@ export const PIERRE_FILE_TREE_REVEAL_HIGHLIGHT_CSS = `
 }
 `;
 
+export const PIERRE_FILE_TREE_DESKTOP_TYPOGRAPHY_CSS = `
+@media (min-width: 768px) {
+  :host {
+    --trees-font-family: var(--traycer-font-ui);
+    --trees-git-modified-color: var(--warning-foreground);
+  }
+}
+`;
+
 export const GIT_PANEL_PIERRE_FILE_TREE_UNSAFE_CSS = `
 ${PIERRE_FILE_TREE_TRUNCATION_TOLERANCE_CSS}
 ${PIERRE_FILE_TREE_REVEAL_HIGHLIGHT_CSS}
+${PIERRE_FILE_TREE_DESKTOP_TYPOGRAPHY_CSS}
 
 [data-item-type="file"] [data-item-section="icon"] {
   opacity: 0.9;

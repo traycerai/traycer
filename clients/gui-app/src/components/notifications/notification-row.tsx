@@ -484,6 +484,14 @@ function NotificationRowMain(props: {
     notificationBody(props.row, state.byHost),
   );
   const reviewQueue = props.row.reviewQueue ?? null;
+  const needsReview =
+    reviewQueue !== null ||
+    (props.row.resolvedAt === null &&
+      ((props.row.requestKind ?? null) !== null ||
+        (props.row.hostKind !== null &&
+          HOST_NOTIFICATION_PENDING_PROMPT_KINDS.includes(
+            props.row.hostKind,
+          ))));
   const body =
     reviewQueue === null ? (
       <NotificationRowBody
@@ -509,9 +517,9 @@ function NotificationRowMain(props: {
         className="min-w-0 flex-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {body}
-        {reviewQueue === null ? null : (
+        {needsReview ? (
           <span className="text-ui-xs text-muted-foreground">Review</span>
-        )}
+        ) : null}
       </button>
     );
   }

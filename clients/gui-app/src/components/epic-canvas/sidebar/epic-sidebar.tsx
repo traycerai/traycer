@@ -88,6 +88,8 @@ import { type EpicNodeRef } from "@/stores/epics/canvas/types";
 import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { EMPTY_CANVAS } from "@/stores/epics/canvas/canvas-state";
 import { LeftPanelSectionHeader } from "@/components/epic-canvas/sidebar/epic-sidebar-header";
+import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { BotsRailFilter } from "@/components/task-bots/task-panel/task-panel-bots-filter";
 import {
   ArtifactReadLifecycleBridge,
@@ -2414,6 +2416,8 @@ function ArtifactHeaderMoreMenu(props: {
   readonly onCollapseAll: () => void;
 }) {
   const selection = useSidebarBulkSelection();
+  const placement = useColumnOverlayPlacement("top");
+  const mobile = useIsMobileViewport();
   const menu = useHeaderMenu(props.tabId, "artifacts");
 
   return (
@@ -2423,7 +2427,8 @@ function ArtifactHeaderMoreMenu(props: {
         testId="epic-sidebar-more-artifacts"
       />
       <DropdownMenuContent
-        align="end"
+        side={mobile ? "bottom" : (placement?.side ?? "right")}
+        align={mobile ? "end" : (placement?.align ?? "start")}
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-52"
       >
         <DeletedArtifactsOpenMenuItem epicId={props.epicId} />
@@ -2616,7 +2621,7 @@ function SidebarBulkSelectionActions() {
   return (
     <div className="flex items-center gap-0.5">
       <span
-        className="mr-1 whitespace-nowrap text-ui-xs font-medium text-foreground @max-[21rem]:hidden"
+        className="mr-1 whitespace-nowrap text-ui-xs font-medium text-foreground max-md:@max-[21rem]:hidden"
         data-testid="epic-sidebar-artifact-selection-count"
         aria-live="polite"
       >
@@ -2635,25 +2640,6 @@ function SidebarBulkSelectionActions() {
       >
         {selection.allVisibleSelected ? "Deselect all" : "Select all"}
       </Button>
-      <TooltipWrapper
-        label="Cancel selection"
-        side="top"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        <span className="inline-flex">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Cancel selection"
-            disabled={selection.deletePending}
-            onClick={selection.cancelSelection}
-          >
-            <X className="size-3.5" />
-          </Button>
-        </span>
-      </TooltipWrapper>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -2701,6 +2687,25 @@ function SidebarBulkSelectionActions() {
         disabled={!canMutate || deleteUnavailable}
         readUnavailable={readUnavailable}
       />
+      <TooltipWrapper
+        label="Exit selection"
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <span className="inline-flex">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Exit selection"
+            disabled={selection.deletePending}
+            onClick={selection.cancelSelection}
+          >
+            <X className="size-3.5" />
+          </Button>
+        </span>
+      </TooltipWrapper>
     </div>
   );
 }

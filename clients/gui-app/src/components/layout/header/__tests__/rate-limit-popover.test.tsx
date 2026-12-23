@@ -1933,6 +1933,7 @@ describe("<RateLimitPopover /> rail", () => {
         <TooltipProvider>
           <Popover>
             <StatusBarUsageTrigger
+              hostId={null}
               cluster={{ kind: "segments", segments: [stale, live] }}
               display={{
                 percentMode: "used",
@@ -1958,7 +1959,7 @@ describe("<RateLimitPopover /> rail", () => {
       </QueryClientProvider>,
     );
     const trigger = screen.getByRole("button", {
-      name: "Usage · Claude Code · Near limit",
+      name: "Usage · Claude Code · Near limit · Another provider couldn’t load",
     });
     await user.click(trigger);
     expect(
@@ -3867,14 +3868,8 @@ describe("<RateLimitPopover /> per-provider states", () => {
     expect(
       screen.getByText("Couldn't load usage limits right now."),
     ).toBeTruthy();
-    // No separate "Retry" link - the header's own refresh icon already covers
-    // it (feedback: "we already have a reload button"). That icon is
-    // detail-tab-only (Overview relies on "Refresh all"), so switch there first.
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
-    fireEvent.click(screen.getByRole("button", { name: "Refresh Codex" }));
-    // Codex is ephemeralProcess -> the header's refresh routes through
-    // `fetchProviderRateLimits`, same as retrying used to.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    // The inline retry uses this provider's forced fetch.
     expect(mocks.fetchProviderRateLimits).toHaveBeenCalledWith(
       fetchScope,
       {

@@ -22,6 +22,8 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { NewTerminalPickerBody } from "@/components/epic-canvas/sidebar/new-terminal-picker-body";
 import { useTabSurfaceKey } from "@/hooks/host/use-surface-host-pin";
 import {
@@ -51,6 +53,13 @@ interface NewTerminalPickerProps {
 }
 
 export function NewTerminalPicker(props: NewTerminalPickerProps) {
+  const placement = useColumnOverlayPlacement("top");
+  const mobile = useIsMobileViewport();
+  const pickerPlacement = terminalPickerPlacement(
+    props.inline === true,
+    mobile,
+    placement,
+  );
   const opening = useTaskAwaitingFirstSession(props.epicId);
   const { epicId, onLaunched, tabId } = props;
   const surfaceKey = useTabSurfaceKey("new-terminal", tabId);
@@ -130,7 +139,8 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
       </PopoverTrigger>
       <PopoverContent
         layout="bare"
-        align={props.inline ? "start" : "end"}
+        side={pickerPlacement.side}
+        align={pickerPlacement.align}
         className="w-[min(90vw,28rem)]"
         data-testid="new-terminal-picker-popover"
         // The host picker's list is a nested Radix popover: it portals OUTSIDE
@@ -158,4 +168,23 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
       </PopoverContent>
     </Popover>
   );
+}
+
+function terminalPickerPlacement(
+  inline: boolean,
+  mobile: boolean,
+  placement: {
+    readonly side: "left" | "right";
+    readonly align: "start" | "end";
+  } | null,
+): {
+  readonly side: "bottom" | "left" | "right";
+  readonly align: "start" | "end";
+} {
+  if (inline) return { side: "bottom", align: "start" };
+  if (mobile) return { side: "bottom", align: "end" };
+  return {
+    side: placement?.side ?? "right",
+    align: placement?.align ?? "start",
+  };
 }

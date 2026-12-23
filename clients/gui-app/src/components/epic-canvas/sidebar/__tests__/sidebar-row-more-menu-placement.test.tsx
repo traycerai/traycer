@@ -1,6 +1,6 @@
 /**
- * A sidebar row's more menu opens under its trigger, end-aligned, in either
- * column, against REAL Radix: the trigger mounts its Radix root lazily on
+ * A desktop row's more menu opens toward the content; touch stays in the
+ * drawer. The trigger mounts its Radix root lazily on
  * first use (`use-sidebar-row-dropdown-mount.ts`).
  */
 import { afterEach, describe, expect, it } from "vitest";
@@ -75,8 +75,10 @@ describe("<SidebarRowMoreMenu /> placement", () => {
       openMoreMenu("mouse");
 
       const menu = screen.getByRole("menu");
-      expect(menu.getAttribute("data-side")).toBe("bottom");
-      expect(menu.getAttribute("data-align")).toBe("end");
+      expect(menu.getAttribute("data-side")).toBe(
+        placement.edge === "left" ? "right" : "left",
+      );
+      expect(menu.getAttribute("data-align")).toBe("start");
     });
 
     it(`opens an undrawn trigger ${placement.name} on touch`, () => {

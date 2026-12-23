@@ -219,7 +219,7 @@ describe("BrowserViewportToolbar", () => {
     );
     expect(dimensionInput("height").value).toBe("1688");
 
-    fireEvent.click(screen.getByRole("button", { name: "Rotate viewport" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rotate" }));
     await act(() => Promise.resolve());
     expect(resize).toHaveBeenCalledWith(844, 390, null);
   });
@@ -261,7 +261,7 @@ describe("BrowserViewportToolbar", () => {
         Promise.resolve(),
       );
       const typing = mountBesideTypingInput(makeController({ resize }));
-      const button = screen.getByRole("button", { name: "Rotate viewport" });
+      const button = screen.getByRole("button", { name: "Rotate" });
       const point = boxAround(button);
 
       expect(touchStartOn(button, point)).toBe(false);

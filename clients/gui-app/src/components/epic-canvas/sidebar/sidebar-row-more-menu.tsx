@@ -13,6 +13,8 @@ import { UndrawnRowMenuTrigger } from "@/components/epic-canvas/sidebar/undrawn-
 import { useSidebarRowDropdownMount } from "@/components/epic-canvas/sidebar/use-sidebar-row-dropdown-mount";
 import { useUndrawnRowMenuTrigger } from "@/components/epic-canvas/sidebar/use-undrawn-row-menu-trigger";
 import { useMenuAnchorHold } from "@/components/ui/overlay-anchor-hold";
+import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 /** Keep an untouched row's trigger accessible without mounting a Radix root. */
 export function SidebarRowMoreMenu(props: {
@@ -50,6 +52,8 @@ export function SidebarRowMoreMenu(props: {
     onKeyDown,
   });
   const onCloseAutoFocus = useMenuAnchorHold(open);
+  const placement = useColumnOverlayPlacement("row");
+  const mobile = useIsMobileViewport();
   const triggerProps = {
     ref: triggerRef,
     ...triggerIdProps,
@@ -104,7 +108,10 @@ export function SidebarRowMoreMenu(props: {
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent
-        align="end"
+        side={
+          mobile || drawn === null ? undefined : (placement?.side ?? "right")
+        }
+        align={mobile || drawn === null ? "end" : (placement?.align ?? "start")}
         className="w-max"
         onCloseAutoFocus={onCloseAutoFocus}
       >

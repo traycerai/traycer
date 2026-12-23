@@ -51,6 +51,7 @@ import {
   LIST_ROW_SELECTED_CLASS,
 } from "@/components/ui/list-row";
 import { NeedsYouDot } from "@/components/needs-you-dot";
+import { MessageSquareQuestionMark } from "@/components/notifications/message-square-question-mark";
 
 /**
  * One open tab in the task list, as paint only: one line, the same height
@@ -950,7 +951,11 @@ export function NeedsYouLabel({
       data-glyph={glyph ? true : undefined}
       className="flex shrink-0 items-center gap-1 whitespace-nowrap text-warning-foreground"
     >
-      <NeedsYouDot />
+      {glyph ? (
+        <MessageSquareQuestionMark className="size-3.5" />
+      ) : (
+        <NeedsYouDot />
+      )}
       <span className={glyph ? "sr-only" : undefined}>{words}</span>
       {ask === null ? null : <span className="sr-only">{`: ${ask}`}</span>}
     </span>

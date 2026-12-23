@@ -162,7 +162,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
   return (
     <ContextMenuContent
       inert={readOnly}
-      className="w-56"
+      className="w-max [&_[data-slot=context-menu-item]]:whitespace-nowrap"
       onCloseAutoFocus={(event) => event.preventDefault()}
     >
       {canRename ? (

@@ -1,4 +1,4 @@
-import { Trash2, UserPlus, Users } from "lucide-react";
+import { ArrowRightLeft, Trash2, UserPlus, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -466,6 +466,7 @@ function TeamAccessRow(props: {
           {isOwner && props.canShare ? (
             <Button
               type="button"
+              variant="outline"
               size="sm"
               onClick={props.onShare}
               disabled={isPending}
@@ -482,16 +483,26 @@ function TeamAccessRow(props: {
             </Button>
           ) : null}
           {props.canMove ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={props.onMove}
-              disabled={isPending}
-              data-testid="team-move-button"
+            <TooltipWrapper
+              label="Move task here…"
+              side="top"
+              sideOffset={undefined}
+              align={undefined}
             >
-              Move here
-            </Button>
+              <span className="inline-flex">
+                <Button
+                  type="button"
+                  variant="muted"
+                  size="icon-sm"
+                  aria-label="Move task here…"
+                  onClick={props.onMove}
+                  disabled={isPending}
+                  data-testid="team-move-button"
+                >
+                  <ArrowRightLeft aria-hidden className="size-4" />
+                </Button>
+              </span>
+            </TooltipWrapper>
           ) : null}
         </>
       )}

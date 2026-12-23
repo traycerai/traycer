@@ -2,6 +2,7 @@ import { useId, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { SlidersHorizontal } from "lucide-react";
 import { ContextMenuItem } from "@/components/ui/context-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { explainedMenuItemProps } from "@/components/layout-editor/explained-menu-item";
 import { ExplainedMenuItemLabel } from "@/components/layout-editor/explained-menu-item-label";
 import { LAYOUT_EDITOR_HELD_ELSEWHERE_REASON } from "@/lib/layout/editor-lease";
@@ -32,12 +33,26 @@ export function CustomizeLayoutMenuItem(props: {
    */
   readonly target: RegionId | null;
 }): ReactNode {
+  return <CustomizeLayoutItem target={props.target} dropdown={false} />;
+}
+
+export function CustomizeLayoutDropdownMenuItem(props: {
+  readonly target: RegionId | null;
+}): ReactNode {
+  return <CustomizeLayoutItem target={props.target} dropdown />;
+}
+
+function CustomizeLayoutItem(props: {
+  readonly target: RegionId | null;
+  readonly dropdown: boolean;
+}): ReactNode {
   const navigate = useNavigate();
   const door = useLayoutEditorDoor();
   const reasonId = useId();
   const heldElsewhere = door === "held-elsewhere";
+  const Item = props.dropdown ? DropdownMenuItem : ContextMenuItem;
   return (
-    <ContextMenuItem
+    <Item
       data-testid="customize-layout-menu-item"
       // While another window holds the editor the press would do nothing, so
       // the item is off and says why, in the palette's words (T6) - still
@@ -63,6 +78,6 @@ export function CustomizeLayoutMenuItem(props: {
         reason={heldElsewhere ? LAYOUT_EDITOR_HELD_ELSEWHERE_REASON : null}
         reasonId={reasonId}
       />
-    </ContextMenuItem>
+    </Item>
   );
 }

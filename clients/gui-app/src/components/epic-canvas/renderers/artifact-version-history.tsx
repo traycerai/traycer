@@ -699,7 +699,7 @@ function ArtifactVersionHistoryPanel(props: {
           <div
             data-testid="artifact-version-history-list"
             className={cn(
-              "min-h-0 overflow-y-auto",
+              "min-h-0 overflow-x-hidden overflow-y-auto",
               !phone && "border-r",
               !showList && "hidden",
             )}
@@ -997,12 +997,9 @@ function VersionObservationList(props: {
       text: string;
       variant: "info" | "destructive" | "success";
     }[] = [];
-    if (
+    const formatChanged =
       olderEntry !== undefined &&
-      entry.serializerVersion !== olderEntry.serializerVersion
-    ) {
-      badges.push({ text: "re-normalized by editor update", variant: "info" });
-    }
+      entry.serializerVersion !== olderEntry.serializerVersion;
     if (entry.degraded) {
       badges.push({
         text: "Body only — images missing",
@@ -1034,6 +1031,7 @@ function VersionObservationList(props: {
     const versionName = [
       PROVENANCE_LABELS[entry.provenance.kind],
       formatCapturedTime(entry.capturedAt),
+      ...(formatChanged ? ["Saved in a different format"] : []),
       ...badges.map((badge) => badge.text),
       capturedAt,
     ].join(", ");
@@ -1073,6 +1071,11 @@ function VersionObservationList(props: {
                 {formatCapturedTime(entry.capturedAt)}
               </span>
             </span>
+            {formatChanged ? (
+              <span className="mt-1 block truncate text-ui-xs text-muted-foreground">
+                Saved in a different format
+              </span>
+            ) : null}
             <span className="mt-1.5 flex flex-wrap gap-1 empty:hidden">
               {badges.map((badge) => (
                 <Badge key={badge.text} variant={badge.variant}>

@@ -53,7 +53,7 @@ describe("StatusGlyph", () => {
     },
   );
 
-  it("draws one amber dot for everything that waits on the person", () => {
+  it("distinguishes the kinds of request by shape", () => {
     const { container } = render(
       WAITING_TONES.map((tone) => (
         <StatusGlyph
@@ -65,10 +65,11 @@ describe("StatusGlyph", () => {
         />
       )),
     );
-    expect(container.querySelectorAll(".bg-warning")).toHaveLength(
+    const glyphs = Array.from(container.querySelectorAll("svg"));
+    expect(glyphs).toHaveLength(WAITING_TONES.length);
+    expect(new Set(glyphs.map((glyph) => glyph.innerHTML)).size).toBe(
       WAITING_TONES.length,
     );
-    expect(container.querySelector("svg")).toBeNull();
   });
 
   it.each(STATUS_CASES)(

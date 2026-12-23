@@ -329,13 +329,10 @@ export const SIDE_TAB_METER_MORE_CLASS = {
   row: "text-micro",
 } as const;
 /**
- * A split pair in the expanded strip: one row, the strip's 8px radius, its
- * line of the split icon and two halves 2px inside its edge, so the row is the
- * strip's 34px (52px with the Activity view's second line, 4px under the
- * halves). The current pair's row is what joins the sheet.
+ * A split pair in the expanded strip. The current pair's row joins the sheet.
  */
 export const SIDE_SPLIT_ROW_CLASS = "flex flex-col gap-1 rounded-lg p-0.5";
-/** The row's line: the split icon, then the two halves 4px apart. */
+/** The split control and its two tabs. */
 export const SIDE_SPLIT_ROW_LINE_CLASS =
   "flex h-7.5 min-w-0 items-center gap-1";
 /**

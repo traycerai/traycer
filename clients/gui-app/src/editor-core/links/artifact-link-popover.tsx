@@ -549,14 +549,12 @@ function createTargetFromSelection(editor: Editor): LinkTarget | null {
     anchor: rangeAnchor(
       editor,
       readEditorOverlayAnchor(editor, (view) => view.dom),
-      range.to,
-      anchorSide(range.to, range),
+      range.from,
+      anchorSide(range.from, range),
     ),
     mode: "create",
-    yBookmark: createYBookmark(editor, range, range.to),
-    // The card opens under its anchor, so the end keeps it clear of the words
-    // being linked.
-    anchorDocPosition: range.to,
+    yBookmark: createYBookmark(editor, range, range.from),
+    anchorDocPosition: range.from,
   };
 }
 

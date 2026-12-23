@@ -8,7 +8,7 @@ const toneClass: Record<StatusBadgeStyle["tone"], string> = {
   destructive: "bg-destructive/10 text-destructive",
   muted: "bg-muted text-muted-foreground",
   primary: "bg-primary/10 text-primary",
-  warning: "bg-warning/10 text-warning",
+  warning: "bg-warning/10 text-warning-foreground",
 };
 
 interface GitStatusBadgeBaseProps {

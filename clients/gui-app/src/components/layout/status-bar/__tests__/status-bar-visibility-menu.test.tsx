@@ -268,7 +268,7 @@ function expectNoStrayRule(shape: ReadonlyArray<string>): void {
 }
 
 describe("<StatusBarVisibilityMenu /> shape", () => {
-  it("offers the region switches without provider rows on desktop", () => {
+  it("offers provider switches under Usage on desktop", () => {
     renderMenu(PROVIDERS, BOTH_READINGS);
     openMenu();
 
@@ -276,6 +276,8 @@ describe("<StatusBarVisibilityMenu /> shape", () => {
 
     expect(shape).toEqual([
       "Usage limits",
+      "Codex",
+      "Claude Code",
       "Resource monitor",
       "Move to tab strip",
       "|",

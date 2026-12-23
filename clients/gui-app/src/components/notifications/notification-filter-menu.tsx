@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 import { ListFilter } from "lucide-react";
+import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/contracts";
 import { Button } from "@/components/ui/button";
 import {
@@ -73,6 +75,8 @@ interface NotificationFilterMenuProps {
 export function NotificationFilterMenu(
   props: NotificationFilterMenuProps,
 ): ReactNode {
+  const mobile = useIsMobileViewport();
+  const placement = useColumnOverlayPlacement("row");
   const isDefault =
     !props.unreadOnly &&
     props.severities.size === ALL_NOTIFICATION_SEVERITIES.size &&
@@ -80,7 +84,12 @@ export function NotificationFilterMenu(
 
   return (
     <DropdownMenu onOpenChange={props.onOpenChange}>
-      <TooltipWrapper label="Filter" side="bottom" sideOffset={6} align="end">
+      <TooltipWrapper
+        label="Filter notifications"
+        side="bottom"
+        sideOffset={6}
+        align="end"
+      >
         <DropdownMenuTrigger asChild>
           <Button
             type="button"
@@ -88,6 +97,7 @@ export function NotificationFilterMenu(
             size="icon-sm"
             data-testid="notifications-filter-trigger"
             aria-label="Filter notifications"
+            aria-description={isDefault ? undefined : "Filters active"}
             className="relative"
           >
             <ListFilter className="size-3.5" aria-hidden />
@@ -95,14 +105,15 @@ export function NotificationFilterMenu(
               <span
                 aria-hidden
                 data-testid="notifications-filter-active-dot"
-                className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-primary"
+                className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-primary ring-2 ring-background"
               />
             )}
           </Button>
         </DropdownMenuTrigger>
       </TooltipWrapper>
       <DropdownMenuContent
-        align="end"
+        side={mobile ? "bottom" : (placement?.side ?? "right")}
+        align={mobile ? "end" : "start"}
         data-testid="notifications-filter-menu"
         className="w-52"
         onPointerDownOutside={(event) => {

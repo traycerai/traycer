@@ -79,6 +79,7 @@ import {
 } from "@/hooks/host/use-host-queries";
 import { providerRateLimitQueryOptions } from "@/hooks/host/provider-rate-limit-query-options";
 import {
+  isTransientUnavailableReason,
   mapResponseToProviderRateLimitEnvelope,
   type ProviderRateLimitEnvelope,
 } from "@/lib/rate-limits/rate-limit-envelope";
@@ -1114,6 +1115,7 @@ function RateLimitPopoverScopedBody({
           onClose={onClose}
         />
         <div className="min-h-0 min-w-0 overflow-y-auto p-3">
+          <StatusBarUsageRefreshSlot />
           {resolvedTab === "overview" ? (
             <RateLimitOverview
               railTabs={railTabs}
@@ -1461,7 +1463,6 @@ function RateLimitRail({
           );
         })}
       </div>
-      <StatusBarUsageRefreshSlot />
       {refreshAll === null ? null : (
         <RefreshIconButton
           onRefresh={refreshAll}
@@ -2257,6 +2258,13 @@ function SingleProfileRateLimitProviderBlock({
         profileId={null}
         openOpenCodeModelProviders={openOpenCodeModelProviders}
         onSignIn={onSignIn}
+        onRetry={
+          fetchEligible
+            ? () => {
+                void refresh();
+              }
+            : null
+        }
       />
     </div>
   );
@@ -2590,6 +2598,7 @@ function ProfileInventoryUsage(props: {
   readonly profileId: string | null;
   readonly openOpenCodeModelProviders: () => void;
   readonly onSignIn: () => void;
+  readonly onRetry: (() => void) | null;
 }): ReactNode {
   const { profile } = props;
   const notice = profileInventoryNotice(profile);
@@ -2640,6 +2649,7 @@ function RateLimitProviderProfileUsageMessage({
   profileId,
   openOpenCodeModelProviders,
   onSignIn,
+  onRetry,
 }: {
   readonly profile: ProviderProfile | null;
   readonly isFetching: boolean;
@@ -2650,6 +2660,7 @@ function RateLimitProviderProfileUsageMessage({
   readonly profileId: string | null;
   readonly openOpenCodeModelProviders: () => void;
   readonly onSignIn: () => void;
+  readonly onRetry: (() => void) | null;
 }): ReactNode {
   const canSignIn = useProfileUsageSignInAvailability(profile, state);
   if (
@@ -2684,6 +2695,8 @@ function RateLimitProviderProfileUsageMessage({
       variant={variant}
       profileId={profileId}
       openModelProvidersAction={openOpenCodeModelProviders}
+      onRetry={onRetry}
+      retrying={isFetching}
     />
   );
 }
@@ -2901,9 +2914,11 @@ function RateLimitProviderProfileRow({
     readonly isFetching: boolean;
     readonly isError: boolean;
     readonly data: ProviderRateLimitEnvelope | undefined;
+    readonly refetch: () => Promise<unknown>;
   };
 }): ReactNode {
   const client = useHostClient();
+  const fetchScope = useProviderRateLimitFetchScope();
   const refreshProfileStatus =
     useProvidersRefreshProfileStatusForClient(client);
   const cardRef = useRevealedProfileCard(
@@ -2919,6 +2934,17 @@ function RateLimitProviderProfileRow({
     fetchEligible,
     refetch: null,
   });
+  const retryUsage = (): void => {
+    const read =
+      rateLimitFetchLane(providerId) === "ephemeralProcess"
+        ? fetchProviderRateLimits(
+            fetchScope,
+            { providerId, accountContext: DEFAULT_ACCOUNT_CONTEXT, profileId },
+            { force: true },
+          )
+        : query.refetch();
+    void refetchProvidersListAfterRefresh(fetchScope, [read]);
+  };
   const displayedUsage = newestFoldedAccountUsage(query.data, foldedLocalUsage);
   const queryState: ProviderRateLimitQueryState = {
     isPending: query.isPending,
@@ -2996,6 +3022,7 @@ function RateLimitProviderProfileRow({
         profileId={profileId}
         openOpenCodeModelProviders={openOpenCodeModelProviders}
         onSignIn={onSignIn}
+        onRetry={fetchEligible ? retryUsage : null}
       />
     </div>
   );
@@ -3253,11 +3280,15 @@ function RateLimitProviderBody({
   variant,
   profileId,
   openModelProvidersAction,
+  onRetry,
+  retrying,
 }: {
   readonly state: PopoverProviderRateLimitState;
   readonly variant: PopoverBlockVariant;
   readonly profileId: string | null;
   readonly openModelProvidersAction: () => void;
+  readonly onRetry: (() => void) | null;
+  readonly retrying: boolean;
 }): ReactNode {
   switch (state.kind) {
     case "cold":
@@ -3266,6 +3297,8 @@ function RateLimitProviderBody({
       return (
         <RateLimitErrorMessage
           message="Couldn't load usage limits right now."
+          onRetry={onRetry}
+          retrying={retrying}
           reportContext={createReportIssueContext({
             title: "Couldn't load usage limits",
             message: null,
@@ -3287,6 +3320,10 @@ function RateLimitProviderBody({
         <div className="flex flex-col items-start gap-1.5">
           <RateLimitErrorMessage
             message={`Usage limits unavailable - ${formatUnavailableReason(state.reason)}`}
+            onRetry={
+              isTransientUnavailableReason(state.reason) ? onRetry : null
+            }
+            retrying={retrying}
             reportContext={createReportIssueContext({
               title: "Usage limits unavailable",
               message: null,
@@ -3606,6 +3643,8 @@ function TraycerRateLimitBody({
       return (
         <RateLimitErrorMessage
           message="Couldn't load your Traycer subscription right now."
+          onRetry={null}
+          retrying={false}
           reportContext={createReportIssueContext({
             title: "Couldn't load your Traycer subscription",
             message: null,
@@ -3632,28 +3671,38 @@ function TraycerRateLimitBody({
   }
 }
 
-// No inline retry action here - the block's own header refresh icon (detail
-// tab) or the rail's "Refresh all" (Overview) already covers it, so a second
-// retry control right below the message would just be a redundant control
-// for the same action.
 function RateLimitErrorMessage({
   message,
   reportContext,
+  onRetry,
+  retrying,
 }: {
   readonly message: string;
   readonly reportContext: ReportIssueContext | null;
+  readonly onRetry: (() => void) | null;
+  readonly retrying: boolean;
 }): ReactNode {
-  if (reportContext === null) {
-    return <p className="text-ui-xs text-muted-foreground">{message}</p>;
-  }
   return (
-    <div className="flex items-center gap-2 text-ui-xs text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-2 text-ui-xs text-muted-foreground">
       <span>{message}</span>
-      <ReportIssueAction
-        context={reportContext}
-        presentation="link"
-        className={undefined}
-      />
+      {onRetry === null ? null : (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={onRetry}
+          disabled={retrying}
+        >
+          Retry
+        </Button>
+      )}
+      {reportContext === null ? null : (
+        <ReportIssueAction
+          context={reportContext}
+          presentation="link"
+          className={undefined}
+        />
+      )}
     </div>
   );
 }

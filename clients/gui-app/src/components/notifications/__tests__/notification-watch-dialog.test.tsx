@@ -81,7 +81,7 @@ it("saves task and thread overrides on their respective hosts", async () => {
     <HostRuntimeContext.Provider value={binding}>
       <QueryClientProvider client={queryClient}>
         <EpicSessionContext value={epic}>
-          <NotificationWatchDialog epicId="task-id" />
+          <NotificationWatchDialog epicId="task-id" taskTitle="Carrier Retry" />
         </EpicSessionContext>
       </QueryClientProvider>
     </HostRuntimeContext.Provider>,
@@ -89,6 +89,11 @@ it("saves task and thread overrides on their respective hosts", async () => {
   await user.click(
     screen.getByRole("button", { name: "Notification settings" }),
   );
+  expect(
+    screen.getByRole("heading", {
+      name: "Notification settings · Carrier Retry",
+    }),
+  ).not.toBeNull();
   await user.click(
     await screen.findByRole("combobox", { name: "Notification level" }),
   );

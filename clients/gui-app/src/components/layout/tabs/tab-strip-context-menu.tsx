@@ -27,6 +27,7 @@ import {
   ArrowLeftRight,
   CopyPlus,
   ExternalLink,
+  History,
   Maximize2,
   PanelLeftClose,
   PanelRightClose,
@@ -365,7 +366,6 @@ function EpicTabMenuItems(
           />
         ) : null}
       </ContextMenuItem>
-      <ContextMenuSeparator />
     </>
   );
 }
@@ -581,8 +581,18 @@ export function TabContextMenuContent(
       className="max-w-(--radix-popper-available-width)"
       onCloseAutoFocus={(event) => event.preventDefault()}
     >
-      <TabAppearanceMenu tab={tab} />
+      {showOpenInNewWindow ? (
+        <ContextMenuItem
+          disabled={!canOpenInNewWindow}
+          onSelect={() => onOpenInNewWindow(tab)}
+          data-testid={`tab-open-new-window-${tab.kind}-${tab.id}`}
+        >
+          <ExternalLink />
+          Open in new window
+        </ContextMenuItem>
+      ) : null}
       {epicMenu}
+      <TabAppearanceMenu tab={tab} />
       {showDuplicate ? (
         <ContextMenuItem
           onSelect={() => onDuplicateTab(tab)}
@@ -599,17 +609,7 @@ export function TabContextMenuContent(
           )}
         </ContextMenuItem>
       ) : null}
-      {showDuplicate ? <ContextMenuSeparator /> : null}
-      {showOpenInNewWindow ? (
-        <ContextMenuItem
-          disabled={!canOpenInNewWindow}
-          onSelect={() => onOpenInNewWindow(tab)}
-          data-testid={`tab-open-new-window-${tab.kind}-${tab.id}`}
-        >
-          <ExternalLink />
-          Open in new window
-        </ContextMenuItem>
-      ) : null}
+      <TabSplitMenuItems tab={tab} onSplitCommand={onSplitCommand} />
       <ContextMenuSeparator />
       {recovery.available ? (
         <ContextMenuItem
@@ -618,6 +618,7 @@ export function TabContextMenuContent(
             void recovery.reopen();
           }}
         >
+          <History />
           Reopen closed tab
           {reopenChord === null ? null : (
             <ShortcutHint>
@@ -628,8 +629,6 @@ export function TabContextMenuContent(
           )}
         </ContextMenuItem>
       ) : null}
-      <TabSplitMenuItems tab={tab} onSplitCommand={onSplitCommand} />
-      <ContextMenuSeparator />
       {/* The collapsed rail tile draws no hover ×, so for it this item is the
           only pointer close. Offered everywhere so the menu reads the same in
           every placement. */}

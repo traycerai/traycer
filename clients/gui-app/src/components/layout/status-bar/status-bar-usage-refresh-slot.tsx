@@ -59,10 +59,13 @@ export function StatusBarUsageRefreshSlot(): ReactNode {
   const mobile = useIsMobileViewport();
   if (current === null || mobile) return null;
   return (
-    <StatusBarRateLimitRefresh
-      refresh={current.refresh}
-      disabled={current.disabled}
-      label="Refresh status bar profiles"
-    />
+    <div className="mb-2 flex items-center justify-between gap-2 text-ui-xs text-muted-foreground">
+      <span>Status bar profiles</span>
+      <StatusBarRateLimitRefresh
+        refresh={current.refresh}
+        disabled={current.disabled}
+        label="Refresh status bar profiles"
+      />
+    </div>
   );
 }

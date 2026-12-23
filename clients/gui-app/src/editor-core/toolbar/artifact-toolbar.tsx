@@ -57,7 +57,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
-import { isMac } from "@/lib/keybindings/platform";
 import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 
 // Toolbar button labels double as their tooltip text, so the chord is part of
@@ -65,15 +64,13 @@ import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 // the plain action name is what remains.
 function linkToolbarLabel(): string {
   if (!shortcutHintsVisible()) return "Link";
-  return isMac() ? "Link (⌘K)" : "Link (Ctrl+K)";
+  return `Link (${formatChordForDisplay("mod+k")})`;
 }
 
 // The visible word stays "Comment"; only the hover text carries the chord.
 function commentToolbarTooltip(): string | null {
   if (!shortcutHintsVisible()) return null;
-  // Same platform branch as the link label: the chord is `Mod-Alt-m`, so it is
-  // Ctrl+Alt+M everywhere that is not a Mac.
-  return isMac() ? "Comment (⌘⌥M)" : "Comment (Ctrl+Alt+M)";
+  return `Comment (${formatChordForDisplay("mod+alt+m")})`;
 }
 
 export interface ArtifactCommentAction {
@@ -676,7 +673,7 @@ function FormattingControls(props: FormattingControlsProps) {
       <DropdownMenuContent
         align="start"
         container={portalContainer}
-        className="min-w-44"
+        className="w-max min-w-44"
       >
         {groups.map((group, index) => (
           <FormattingGroupItems
@@ -725,6 +722,7 @@ const FORMATTING_CHORDS: Readonly<Record<string, string | undefined>> = {
   bold: "mod+b",
   italic: "mod+i",
   code: "mod+e",
+  link: "mod+k",
 };
 
 function FormattingGroupItems(props: {
@@ -743,7 +741,9 @@ function FormattingGroupItems(props: {
             onSelect={command.onSelect}
           >
             {command.icon}
-            <span className="min-w-0 flex-1 truncate">{command.label}</span>
+            <span className="min-w-0 flex-1 truncate">
+              {command.id === "link" ? "Link" : command.label}
+            </span>
             {chord === undefined ? null : (
               <ShortcutHint>
                 <DropdownMenuShortcut>
