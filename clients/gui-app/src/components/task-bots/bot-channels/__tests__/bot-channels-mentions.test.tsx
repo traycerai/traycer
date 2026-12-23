@@ -10,6 +10,7 @@ import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
+  ConnectorGitlabConnected,
   ConnectorMentionChoice,
   ConnectorMentionProject,
 } from "@traycer/protocol/environment/connector-mentions";
@@ -952,6 +953,11 @@ describe("bot mention settings", () => {
 const PROJECT_ONE = { key: "project:42", label: "acme/one" };
 const PROJECT_TWO = { key: "project:43", label: "acme/two" };
 const PROJECT_THREE = { key: "project:44", label: "acme/three" };
+const PROJECT_FOUR = { key: "project:45", label: "acme/four" };
+
+function connected(scopeKey: string): ConnectorGitlabConnected {
+  return { installKey: GITLAB_INSTALL, scopeKey, state: "ready" };
+}
 
 function gitlabServer(gitlabProjects: ConnectorMentionProject[] | null) {
   return createServer({
@@ -1083,6 +1089,67 @@ describe("Connect a project", () => {
       ),
     ).toEqual([["project:42", "project:43"]]);
   });
+
+  it.each([
+    {
+      answers: "everywhere",
+      choice: GITLAB_CHOICE,
+      saved: ["all", "project:43"],
+    },
+    {
+      answers: "in one project",
+      choice: {
+        ...GITLAB_CHOICE,
+        state: "narrowed" as const,
+        scopes: [{ installKey: GITLAB_INSTALL, scopeKey: "project:42" }],
+      },
+      saved: ["project:42", "project:43"],
+    },
+  ])(
+    "offers and saves only a project that is not connected yet, for a bot that answers $answers",
+    async ({ choice, saved }) => {
+      const server = gitlabServer([]);
+      server.state.mentions = [choice];
+      server.state.gitlabConnected = [
+        { ...connected("project:42"), label: "acme/one" },
+        connected("project:44"),
+        { ...connected("project:45"), state: "setting-up" },
+      ];
+      // acme/three is connected, but on a page of places not loaded yet.
+      server.state.optionsByScopeKind = {
+        "mention-project": [PROJECT_ONE],
+        project: [PROJECT_ONE, PROJECT_TWO, PROJECT_THREE, PROJECT_FOUR],
+      };
+      const user = userEvent.setup();
+      const menu = await openGitlab(server);
+      await user.click(place(menu, "Connect a project"));
+
+      const second = await within(menu).findByRole("button", {
+        name: "acme/two",
+      });
+      expect(within(menu).queryByRole("button", { name: "acme/three" })).toBe(
+        null,
+      );
+      expect(
+        within(menu).getAllByRole("button", { name: /^acme\/four/ }),
+      ).toHaveLength(1);
+      await user.click(second);
+      await user.keyboard("{Escape}");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+
+      await screen.findByText("Channels:true");
+      expect(
+        opsOf(server, "mentions.update").map(({ write }) => write),
+      ).toEqual([
+        {
+          ...BOT,
+          provider: "gitlab",
+          installKey: GITLAB_INSTALL,
+          scopeKeys: saved,
+        },
+      ]);
+    },
+  );
 
   it("marks each connected project Traycer can't reply in", async () => {
     const server = gitlabServer([

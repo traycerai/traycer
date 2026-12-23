@@ -316,10 +316,17 @@ function ProjectPlaces(
         scope,
       );
   };
+  // The places can end before a connected project, so the list decides too.
+  const settled = service.projects.filter(
+    (project) =>
+      project.installKey === installKey &&
+      (project.state === "ready" || project.state === "setting-up"),
+  );
   const offered = all.options.filter(
     (option) =>
       option.key !== "all" &&
       !props.covered.some((item) => item.key === option.key) &&
+      !settled.some((project) => project.scopeKey === option.key) &&
       !scopes.some((item) =>
         sameScope(item, { installKey, scopeKey: option.key }),
       ),
