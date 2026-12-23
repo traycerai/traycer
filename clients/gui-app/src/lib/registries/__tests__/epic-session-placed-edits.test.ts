@@ -293,3 +293,60 @@ describe("a placing the server refuses", () => {
     30_000,
   );
 });
+
+/**
+ * A server can announce 1.8 before it does anything with `placed`: it reads the
+ * edit without it and never refuses. The document then ends as with 1.7.
+ */
+describe.each([7, 8])("servers of minor %i that never refuse", (minor) => {
+  const opens = () => {
+    serial += 1;
+    return openReleaseRig({
+      name: `ignored-${String(serial)}`,
+      paragraphs: [`${START} one two`],
+      minors: { pool: minor, computer: minor },
+      staysOnComputer: false,
+    });
+  };
+
+  it("take each edit and each deletion once, over two moves", async () => {
+    const rig = await opens();
+    rig.serversRecordWhatArrived("answered");
+    for (const edit of [...typing(" cat"), edits.remove(0, "one")])
+      await rig.type(edit);
+    await rig.poolLeaves();
+    await rig.computerSeeds({ paragraphs: [`${START} one two`], position: 71 });
+    await rig.drive();
+    expect(rig.computerSaved()).toEqual([`${START} two cat`]);
+
+    // Another person types the deleted word again.
+    await rig.computerEdits(edits.after(0, "start.", "one"), 72, "now");
+    rig.serversRecordWhatArrived("answered");
+    rig.computerStopsAnswering();
+    for (const edit of [...typing(" dog"), edits.remove(0, "two")])
+      await rig.type(edit);
+    rig.computerAway();
+    await rig.secondPoolSeeds([`${START} one two cat`], 73);
+    await rig.reaches({ text: [`${START} one cat dog`], order: "exact" });
+
+    const placings = rig.transportSpy.sessions.flatMap(({ bodyLanes }) =>
+      placingsOf(bodyLanes),
+    );
+    expect(placings.map(({ onPublishedSeq }) => onPublishedSeq)).toEqual([
+      71, 73,
+    ]);
+  }, 30_000);
+
+  it("take an edit twice that came in without their record naming it", async () => {
+    const rig = await opens();
+    rig.serversRecordWhatArrived("answered");
+    for (const edit of typing(" cat")) await rig.type(edit);
+    await rig.poolLeaves();
+    await rig.computerSeeds({
+      paragraphs: [`${START} one two cat`],
+      position: 71,
+    });
+    await rig.reaches({ text: [`${START} one two cat cat`], order: "exact" });
+    expect(placingsOf(rig.computerBodyLanes())).toHaveLength(1);
+  }, 30_000);
+});
