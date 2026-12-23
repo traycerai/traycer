@@ -64,6 +64,8 @@ import {
   isChecked,
   branchValue,
   controlDisabled,
+  showServices,
+  openService,
   scopeLoaded,
   deferred,
   startTriggersTest,
@@ -107,7 +109,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     const server = createServer({});
     const user = userEvent.setup();
     const { queryClient, rerender } = renderTriggers(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     openCombobox("Scope");
     chooseOption("Repo One");
     await user.click(screen.getByRole("checkbox", { name: "Push" }));
@@ -183,7 +185,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     const server = createServer({});
     const user = userEvent.setup();
     const { rerender } = renderTriggers(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     openCombobox("Scope");
     chooseOption("Repo One");
     await user.click(screen.getByRole("checkbox", { name: "Push" }));
@@ -198,7 +200,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     });
 
     rerender(BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     expect(saveButton().disabled).toBe(true);
     expect(
       screen.getByRole("combobox", { name: "Scope" }).textContent,
@@ -280,6 +282,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     });
     const user = userEvent.setup();
     const { queryClient } = renderTriggers(server, BASE);
+    await openService("Linear");
     await screen.findByTestId("bot-trigger-more-linear");
     fireEvent.change(branchInput(), { target: { value: "topic" } });
     await user.click(screen.getByTestId("bot-trigger-more-linear"));
@@ -377,7 +380,6 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     mount(server, {
       ...BASE,
       canEdit: false,
-      expandAddByHand: false,
     });
 
     const service = await screen.findByTestId("bot-trigger-service-linear");
@@ -403,7 +405,7 @@ describe("Triggers scope labels", () => {
       options: [{ key: "repo:2", label: "‮ \n\t" }],
     });
     mount(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
 
     openCombobox("Scope");
 
@@ -414,7 +416,7 @@ describe("Triggers scope labels", () => {
     const missing = { ...MAIN_ONLY, scopeKey: "repo:9" };
     const server = createServer({ bindings: [missing] });
     mount(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
 
     expect(screen.getByText("repo:9")).toBeTruthy();
     expect(branchInput().value).toBe("main");
@@ -423,10 +425,13 @@ describe("Triggers scope labels", () => {
   it("shows a stored scope whose label sanitizes to nothing by its key", async () => {
     const server = createServer({
       bindings: [{ ...MAIN_ONLY, scopeKey: "repo:2" }],
-      options: [{ key: "repo:2", label: "‮ \n\t" }],
+      options: [
+        { key: "repo:2", label: "‮ \n\t" },
+        { key: "repo:1", label: "Repo One" },
+      ],
     });
     mount(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
 
     expect(screen.getByText("repo:2")).toBeTruthy();
   });
@@ -444,6 +449,7 @@ describe("Triggers page, save, and conflict races", () => {
     });
     const user = userEvent.setup();
     const { queryClient } = renderTriggers(server, BASE);
+    await openService("Linear");
     await screen.findByTestId("bot-trigger-more-linear");
     await user.click(screen.getByTestId("bot-trigger-more-linear"));
     await waitFor(() => {
@@ -498,6 +504,7 @@ describe("Triggers page, save, and conflict races", () => {
     });
     const user = userEvent.setup();
     const { rerender } = renderTriggers(server, BASE);
+    await openService("Linear");
     await screen.findByTestId("bot-trigger-more-linear");
     await user.click(screen.getByTestId("bot-trigger-more-linear"));
     await waitFor(() => {
@@ -521,7 +528,7 @@ describe("Triggers page, save, and conflict races", () => {
     const held = deferred();
     const server = createServer({ bindings: [MAIN_ONLY] });
     const queryClient = mount(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     fireEvent.change(branchInput(), { target: { value: "release" } });
     expect(saveButton().disabled).toBe(false);
     fireEvent.click(screen.getByTestId("triggers-capture-write"));
@@ -563,7 +570,7 @@ describe("Triggers page, save, and conflict races", () => {
     await waitFor(() =>
       expect(only(server, "descriptors.list")).toHaveLength(1),
     );
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     await user.click(screen.getByTestId("bot-trigger-remove-b1"));
     openCombobox("Scope");
     chooseOption("Repo One");
@@ -713,7 +720,7 @@ describe("Triggers page, save, and conflict races", () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     const user = userEvent.setup();
     const queryClient = mount(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     fireEvent.change(branchInput(), { target: { value: "release" } });
     server.state.bindings = [];
     server.state.writeFailure = { kind: "stale" };
@@ -744,18 +751,18 @@ describe("Triggers page, save, and conflict races", () => {
       binding: MAIN_ONLY,
       connected: [LINEAR],
       remaining: [LINEAR_DISCONNECTED],
-      remainingLabel: "Linear",
+      remainingRow: "Connect Linear",
     },
     {
       name: "one GitHub account disconnects and the other remains connected",
       binding: GITHUB_ROW,
       connected: [GITHUB, GITHUB_G2],
       remaining: [GITHUB_G2],
-      remainingLabel: "octo-org",
+      remainingRow: "GitHub (octo-org)",
     },
   ])(
     "keeps the edit if $name during a conflict reload",
-    async ({ binding, connected, remaining, remainingLabel }) => {
+    async ({ binding, connected, remaining, remainingRow }) => {
       const held = deferred();
       const server = createServer({ bindings: [binding] });
       const user = userEvent.setup();
@@ -785,9 +792,12 @@ describe("Triggers page, save, and conflict races", () => {
           bindings: [],
           supportsPause: true,
         });
-        expect(screen.getByText(remainingLabel)).toBeTruthy();
         expect(screen.queryByTestId(branchId)).toBeNull();
       });
+      const list = await showServices();
+      expect(
+        within(list).getByRole("button", { name: remainingRow }),
+      ).toBeTruthy();
 
       server.state.bindings = [binding];
       server.state.writeFailure = null;
@@ -812,7 +822,7 @@ describe("Triggers page, save, and conflict races", () => {
     });
     const user = userEvent.setup();
     mount(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     fireEvent.change(branchInput(), { target: { value: "release" } });
     await user.click(saveButton());
     await waitFor(() => {
@@ -843,7 +853,7 @@ describe("Triggers page, save, and conflict races", () => {
     });
     const user = userEvent.setup();
     const { rerender } = renderTriggers(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     fireEvent.change(branchInput(), { target: { value: "old" } });
     await user.click(saveButton());
     await waitFor(() => {
@@ -893,7 +903,7 @@ describe("Triggers page, save, and conflict races", () => {
     });
     const user = userEvent.setup();
     const { queryClient, rerender } = renderTriggers(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     fireEvent.change(branchInput(), { target: { value: "old" } });
     await user.click(saveButton());
     await waitFor(() => {
@@ -952,7 +962,7 @@ describe("Triggers page, save, and conflict races", () => {
     });
     const user = userEvent.setup();
     const { queryClient } = renderTriggers(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     fireEvent.change(branchInput(), { target: { value: "old" } });
     await user.click(saveButton());
     await waitFor(() => {
@@ -1000,7 +1010,7 @@ describe("Triggers page, save, and conflict races", () => {
     });
     const user = userEvent.setup();
     const { queryClient, rerender } = renderTriggers(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     fireEvent.change(branchInput(), { target: { value: "old" } });
     await user.click(saveButton());
     await waitFor(() => {
@@ -1042,7 +1052,7 @@ describe("Triggers page, save, and conflict races", () => {
     });
     const user = userEvent.setup();
     const { queryClient } = renderTriggers(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     fireEvent.change(branchInput(), { target: { value: "old" } });
     await user.click(saveButton());
     await waitFor(() => {
@@ -1051,7 +1061,7 @@ describe("Triggers page, save, and conflict races", () => {
 
     render(triggerTree(queryClient, server, BASE));
     await waitFor(() => {
-      expect(screen.getAllByRole("combobox", { name: "Scope" })).toHaveLength(
+      expect(screen.getAllByRole("textbox", { name: "Branch" })).toHaveLength(
         2,
       );
     });
@@ -1090,23 +1100,23 @@ describe("Triggers page, save, and conflict races", () => {
       optionsHolds: [later.promise],
     });
     const user = userEvent.setup();
-    mount(server, {
-      ...BASE,
-      services: [
-        {
-          ...LINEAR,
-          descriptor: { ...PUSH_DESCRIPTOR, scopeKinds: ["repo", "org"] },
-        },
-      ],
-    });
+    const { rerender } = renderTriggers(server, BASE);
+    await openService("Linear");
     await screen.findByTestId("bot-trigger-more-linear");
     await user.click(screen.getByTestId("bot-trigger-more-linear"));
     await waitFor(() => {
       expect(only(server, "options.list")).toHaveLength(2);
     });
 
-    openCombobox("Scope kind");
-    chooseOption("org");
+    rerender({
+      ...BASE,
+      services: [
+        {
+          ...LINEAR,
+          descriptor: { ...PUSH_DESCRIPTOR, scopeKinds: ["org"] },
+        },
+      ],
+    });
     await waitFor(() => {
       expect(
         only(server, "options.list").some(
@@ -1114,13 +1124,7 @@ describe("Triggers page, save, and conflict races", () => {
         ),
       ).toBe(true);
     });
-    openCombobox("Scope kind");
-    chooseOption("repo");
-    await waitFor(() => {
-      expect(
-        screen.getByRole("combobox", { name: "Scope kind" }).textContent,
-      ).toContain("repo");
-    });
+    rerender(BASE);
 
     later.resolve();
     await act(async () => {

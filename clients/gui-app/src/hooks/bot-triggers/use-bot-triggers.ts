@@ -47,6 +47,7 @@ import {
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
 import {
+  ALL_SCOPE,
   advertisementsFromDescriptors,
   applyBindingTouch,
   bindingBelongsToCard,
@@ -74,10 +75,18 @@ import {
 export type NewTriggerDraft = {
   readonly provider: ConnectorProviderId;
   readonly installKey: string;
-  readonly scopeKind: string;
   readonly scopeKey: string | null;
   readonly triggers: readonly TriggerDraft[];
 };
+
+/** The service "Add by hand" opened. A null install matches whichever one Connect brings. */
+export type PickedTriggerService = {
+  readonly provider: ConnectorProviderId;
+  readonly installKey: string | null;
+};
+
+/** "Add by hand": closed, listing the services, or open on one of them. */
+export type AddingTrigger = null | "choose" | PickedTriggerService;
 
 export type BotTriggerSaveResult =
   | "saved"
@@ -101,8 +110,8 @@ export type BotTriggersController = {
   /** Whether the drawn sign-in may edit the current read. */
   readonly canEdit: boolean;
   readonly supportsPause: boolean;
-  readonly adding: boolean;
-  readonly setAdding: (adding: boolean) => void;
+  readonly adding: AddingTrigger;
+  readonly setAdding: (adding: AddingTrigger) => void;
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly bindings: readonly ConnectorBindingDetails[];
   readonly drafts: readonly ExistingBindingDraft[];
@@ -122,9 +131,7 @@ export type BotTriggersController = {
   readonly loadFetching: boolean;
   readonly retryLoad: () => void;
   readonly writes: readonly BotSettingsFieldWrite[];
-  readonly setScopeKind: (serviceKey: string, scopeKind: string) => void;
   readonly setNewScopeKey: (serviceKey: string, scopeKey: string) => void;
-  readonly clearNewDraft: (serviceKey: string) => void;
   readonly setNewTriggers: (
     serviceKey: string,
     triggers: readonly TriggerDraft[],
@@ -150,7 +157,7 @@ type HeldTouch = BindingTouch &
   Pick<ConnectorBindingDetails, "provider" | "installKey">;
 
 type Held = {
-  readonly adding: boolean;
+  readonly adding: AddingTrigger;
   readonly stamp: string;
   readonly client: BotConnectorSettingsClient;
   readonly touches: Readonly<Record<string, HeldTouch>>;
@@ -332,7 +339,7 @@ export function useBotTriggers(input: {
     canEdit:
       allowed && (read.phase === "ready" || discardUnavailableEdits !== null),
     supportsPause: bindingsQuery.data?.supportsPause === true,
-    adding: draft.adding,
+    adding: openedOn(draft.adding, read.visible),
     setAdding: (adding) =>
       setHeld((current) =>
         current.stamp === stamp && current.client === viewer.client
@@ -364,34 +371,31 @@ export function useBotTriggers(input: {
           },
         ]
       : [],
-    setScopeKind: (serviceKey, scopeKind) => {
-      update((current) => ({
-        ...current,
-        newDrafts: withScopeKind(
+    setNewScopeKey: (serviceKey, scopeKey) => {
+      update((current) => {
+        const newDrafts = withNewScopeKey(
           current.newDrafts,
           serviceKey,
-          scopeKind,
-          read.visible,
-        ),
-      }));
-    },
-    setNewScopeKey: (serviceKey, scopeKey) => {
-      update((current) => ({
-        ...current,
-        newDrafts: withNewScopeKey(current.newDrafts, serviceKey, scopeKey),
-      }));
-    },
-    clearNewDraft: (serviceKey) => {
-      update((current) => ({
-        ...current,
-        newDrafts: withoutId(current.newDrafts, serviceKey),
-      }));
+          scopeKey,
+        );
+        return newDrafts === current.newDrafts
+          ? current
+          : { ...current, newDrafts };
+      });
     },
     setNewTriggers: (serviceKey, triggers) => {
-      update((current) => ({
-        ...current,
-        newDrafts: withNewTriggers(current.newDrafts, serviceKey, triggers),
-      }));
+      update((current) => {
+        const service = draftAt(current.newDrafts, serviceKey);
+        return {
+          ...current,
+          newDrafts: withNewTriggers(current.newDrafts, serviceKey, triggers),
+          // Without an event or this, the form would close under the pointer.
+          adding:
+            service !== null && triggers.length === 0
+              ? { provider: service.provider, installKey: service.installKey }
+              : current.adding,
+        };
+      });
     },
     setExisting: (next) => {
       update((current) => withExistingTouch(current, read.owned, next));
@@ -543,7 +547,7 @@ function emptyHeld(stamp: string, client: BotConnectorSettingsClient): Held {
     pruned: {},
     staleConfirm: false,
     newDrafts: {},
-    adding: false,
+    adding: null,
   };
 }
 
@@ -693,14 +697,9 @@ function settleNewDrafts(
   let next: Record<string, NewTriggerDraft> | null = null;
   for (const key of Object.keys(filled)) {
     const draft = filled[key];
-    if (
-      !hasNewDraftEdit(draft) ||
-      newDraftService(services, draft) !== undefined
-    ) {
-      continue;
-    }
+    if (newDraftService(services, draft) !== undefined) continue;
     next = next ?? { ...filled };
-    next[key] = { ...draft, scopeKey: null, triggers: [] };
+    delete next[key];
   }
   return next ?? filled;
 }
@@ -885,27 +884,6 @@ function draftAt(
   return drafts[key];
 }
 
-function withScopeKind(
-  drafts: Readonly<Record<string, NewTriggerDraft>>,
-  serviceKey: string,
-  scopeKind: string,
-  services: readonly BotTriggerServiceAdvertisement[],
-): Readonly<Record<string, NewTriggerDraft>> {
-  const draft = draftAt(drafts, serviceKey);
-  if (draft === null || draft.scopeKind === scopeKind) return drafts;
-  const service = services.find(
-    (item) =>
-      item.installKey !== null &&
-      serviceDraftKey(item.provider, item.installKey) === serviceKey,
-  );
-  if (service === undefined) return drafts;
-  if (!service.descriptor.scopeKinds.includes(scopeKind)) return drafts;
-  return {
-    ...drafts,
-    [serviceKey]: { ...draft, scopeKind, scopeKey: null },
-  };
-}
-
 function withNewScopeKey(
   drafts: Readonly<Record<string, NewTriggerDraft>>,
   serviceKey: string,
@@ -971,8 +949,9 @@ function initialNewDrafts(
     drafts[serviceDraftKey(service.provider, service.installKey)] = {
       provider: service.provider,
       installKey: service.installKey,
-      scopeKind: service.descriptor.scopeKinds[0],
-      scopeKey: null,
+      scopeKey: service.descriptor.scopeKinds.includes(ALL_SCOPE)
+        ? ALL_SCOPE
+        : null,
       triggers: [],
     };
   }
@@ -1016,8 +995,22 @@ function rememberProviderClosed(
   return { ...current, [key]: true };
 }
 
+/** A place alone starts nothing, so only a ticked event is an edit. */
 export function hasNewDraftEdit(draft: NewTriggerDraft): boolean {
-  return draft.scopeKey !== null || draft.triggers.length > 0;
+  return draft.triggers.length > 0;
+}
+
+/** Connect can bring several accounts at once, and then the person picks one. */
+function openedOn(
+  adding: AddingTrigger,
+  services: readonly BotTriggerServiceAdvertisement[],
+): AddingTrigger {
+  if (adding === null || adding === "choose" || adding.installKey !== null)
+    return adding;
+  const accounts = services.filter(
+    (service) => service.connected && service.provider === adding.provider,
+  );
+  return accounts.length > 1 ? "choose" : adding;
 }
 
 /** Only an editable card can require the person to finish a draft. */
@@ -1671,13 +1664,7 @@ function retireNewDraft(
     }
     const draft = current.newDrafts[key];
     if (!sameNewDraft(draft, sent)) return current;
-    return {
-      ...current,
-      newDrafts: {
-        ...current.newDrafts,
-        [key]: { ...draft, scopeKey: null, triggers: [] },
-      },
-    };
+    return { ...current, newDrafts: withoutId(current.newDrafts, key) };
   };
 }
 
@@ -1685,7 +1672,6 @@ function sameNewDraft(left: NewTriggerDraft, right: NewTriggerDraft): boolean {
   return (
     left.provider === right.provider &&
     left.installKey === right.installKey &&
-    left.scopeKind === right.scopeKind &&
     left.scopeKey === right.scopeKey &&
     sameTriggers(left.triggers, right.triggers)
   );
