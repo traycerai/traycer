@@ -170,6 +170,70 @@ describe("the channel list", () => {
     }
   });
 
+  it("draws one Discord row while the channels read is behind the mentions read", async () => {
+    const server = createServer({
+      channels: [
+        NOT_CONNECTED_SLACK,
+        { provider: "discord", state: "not_connected" },
+      ],
+      descriptors: [UNCONNECTED_GITHUB],
+      chatMentions: [chatMention("discord")],
+    });
+    mount(server, EDITABLE);
+    const section = await sectionLoaded();
+
+    await screen.findByRole("switch", { name: "Discord" });
+    expect(within(section).getAllByText("Discord")).toHaveLength(1);
+    expect(
+      screen.queryByRole("button", { name: "Connect Discord" }),
+    ).toBeNull();
+  });
+
+  it("takes a Connect press and a switch press while a mention name is being checked", async () => {
+    const workspaceKey = chatMention("discord").names.at(0)?.workspaceKey;
+    if (workspaceKey === undefined) throw new Error("no Discord workspace");
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      nameCheckGate: gate.promise,
+      channels: [],
+      descriptors: [
+        { ...GITLAB_DESCRIPTOR, provider: "jira", installs: [] },
+        UNCONNECTED_GITHUB,
+      ],
+      chatMentions: [chatMention("discord")],
+      mentionName: {
+        mentionName: "Triage Bot",
+        version: "00000000-0000-4000-8000-000000000031",
+        workspaceKey,
+        workspaceLabel: "Traycer",
+        followsDisplayName: false,
+      },
+    });
+    const user = userEvent.setup();
+    mount(server, { ...EDITABLE, botName: "Other profile" });
+    await sectionLoaded();
+    await user.click(await screen.findByRole("button", { name: "Discord" }));
+    const panel = screen.getByRole("dialog", { name: "Discord" });
+    await user.click(
+      within(panel).getByRole("button", { name: "Edit mention name" }),
+    );
+    const input = await within(panel).findByRole("textbox", {
+      name: "Mention name",
+    });
+    await user.clear(input);
+    await user.type(input, "Helper{Enter}");
+    await waitFor(() => expect(input.hasAttribute("disabled")).toBe(true));
+
+    await user.click(screen.getByRole("button", { name: "Connect Jira" }));
+    expect(connectRequests).toEqual(["jira"]);
+    await user.click(switchNamed("Discord"));
+    expect(isChecked(switchNamed("Discord"))).toBe(true);
+    gate.resolve();
+
+    await waitFor(() => expect(isChecked(switchNamed("Discord"))).toBe(false));
+    expect(opsOf(server, "mention-name.check")).toHaveLength(1);
+  });
+
   it("keeps Slack and Telegram when the mentions read fails", async () => {
     const server = createServer({
       channels: [ENABLED_SLACK, TELEGRAM],

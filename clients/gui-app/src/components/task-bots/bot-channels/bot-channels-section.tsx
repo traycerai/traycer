@@ -617,11 +617,13 @@ function ChannelList(
   const { panel } = form;
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const { sandboxRemoved, removeLocked, locked } = channelLocks(props);
+  // A press here waits for a running name check, or leaves it to finish.
+  const mentionRowLocked = locked || mentions.pending;
   const mentionProps = {
     bot: form.bot,
     profile: props.profile ?? "",
     renamed: props.renamed === true,
-    locked: locked || mentions.pending || mentions.names.pending,
+    locked: mentionRowLocked || mentions.names.pending,
     form: mentions,
   };
   function setPanel(next: BotChannelProvider | null) {
@@ -667,6 +669,9 @@ function ChannelList(
   }
   function chatRow(entry: BotChannel): ServiceRow | null {
     const { provider } = entry;
+    // Until the two reads agree, the mentions' row is the only one.
+    if (mentions.services.some((service) => service.provider === provider))
+      return null;
     if (entry.state === "connected" && provider === "telegram")
       return {
         provider,
@@ -711,7 +716,7 @@ function ChannelList(
   function mentionRow(service: MentionService): ServiceRow | null {
     const { provider, choice } = service;
     if (choice === null)
-      return connectRow(provider, mentionProps.locked, () =>
+      return connectRow(provider, mentionRowLocked, () =>
         props.onConnect(provider, mentions.retry, undefined),
       );
     const on = choice.state !== "removed";
@@ -746,9 +751,7 @@ function ChannelList(
             provider={provider}
             checked={on}
             disabled={
-              (service.answers ? removeLocked : locked) ||
-              mentions.pending ||
-              mentions.names.pending
+              (service.answers ? removeLocked : locked) || mentions.pending
             }
             onChange={(next) =>
               mentions.leave(() => mentions.toggle(service, next))
@@ -893,8 +896,10 @@ function SlackRowControls(props: {
               ? { provider, installKey, enabled: true, handle }
               : { provider, installKey, enabled: false, handle: null },
           );
-          // Save waits for a handle Slack takes, and the menu holds the field.
-          if (next && !isValidHandle(handle)) props.openMenu();
+          // Save waits for a handle Slack takes, and the menu holds the field
+          // and the reason Slack refused it.
+          if (next && (!isValidHandle(handle) || form.slackRefusal !== null))
+            props.openMenu();
         }}
       />
     </>

@@ -540,6 +540,21 @@ describe("a taken handle", () => {
     expect(opsOf(server, "channels.update")).toHaveLength(0);
   });
 
+  it("shows why Slack refused the handle when Slack is switched on", async () => {
+    const server = createServer({
+      channels: [{ ...DISABLED_SLACK, refusal: "handle_taken" }],
+    });
+    const user = setupUser();
+    mount(server, EDITABLE);
+    await loadedSection();
+
+    await user.click(slackSwitch());
+
+    expect(
+      await screen.findByText("That handle is taken in Slack."),
+    ).toBeTruthy();
+  });
+
   it("keeps an invalid handle draft editable when its Slack submenu is reopened", async () => {
     const server = createServer({
       channels: [{ ...DISABLED_SLACK, refusal: "handle_taken" }],
