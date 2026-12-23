@@ -174,7 +174,11 @@ export function sideTabNameToneClass(
   return selected ? null : READ_NAME_AT_REST_CLASS;
 }
 export const SIDE_TAB_TRAILING_CLASS = "min-w-5 h-5";
-export const SIDE_TAB_ACTIVE_CLASS = "bg-foreground/8";
+/**
+ * The selected row. Twice the letter chip's own `bg-foreground/8`, so it reads
+ * where no sheet join fills it, which is always the case in the phone app.
+ */
+export const SIDE_TAB_ACTIVE_CLASS = "bg-foreground/16";
 export const SIDE_TAB_HOVER_CLASS = "hover:bg-foreground/5";
 /** A row whose hover card is open keeps its hover fill while the pointer is on the card. */
 export const SIDE_TAB_CARD_OPEN_CLASS = "bg-foreground/5";
@@ -235,7 +239,7 @@ export const SIDE_TAB_DROP_LINE_SEAT_CLASS: Readonly<
  */
 export const SIDE_TAB_TILE_CLASS = "h-11 w-10 rounded-xl flex-col gap-1";
 /** The collapsed tile's active and hover fills: the expanded row's own. */
-export const SIDE_TAB_TILE_ACTIVE_CLASS = "bg-foreground/8 text-foreground";
+export const SIDE_TAB_TILE_ACTIVE_CLASS = "bg-foreground/16 text-foreground";
 export const SIDE_TAB_TILE_HOVER_CLASS = "hover:bg-foreground/5";
 /** A state a meter pip, and a nested agent row's dot, can draw. */
 export type MeterPip = "turn" | "background" | "waiting" | "failed";
