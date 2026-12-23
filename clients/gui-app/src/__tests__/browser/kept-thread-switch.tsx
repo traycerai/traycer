@@ -45,6 +45,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { cn } from "@/lib/utils";
 import { foldBackgroundEventRows } from "@/stores/chats/background-event-fold";
+import { foldTraycerNoticeRows } from "@/stores/chats/traycer-notice-fold";
 import {
   chatActivityIndicator,
   composerTurnStatus,
@@ -731,7 +732,11 @@ function ThreadBody(props: {
     : null;
   const unfolded = useMemo(() => withholdUnpaintedRows(rendered), [rendered]);
   const painted = useMemo(
-    () => foldBackgroundEventRows(unfolded, transcriptWindow),
+    () =>
+      foldTraycerNoticeRows(
+        foldBackgroundEventRows(unfolded, transcriptWindow),
+        transcriptWindow,
+      ),
     [unfolded, transcriptWindow],
   );
   const derived = transcript.transcriptDerived;

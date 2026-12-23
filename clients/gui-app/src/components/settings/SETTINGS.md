@@ -1001,6 +1001,18 @@ window memory while Settings observes them and for up to 30 minutes after the
 last observer leaves, while the environment inventory remains in memory. After a restart or on a first visit without a report,
 an offline computer has no account row or signed-out verdict.
 
+**One profile dialog.** On Personal and teams, Manage opens **Edit profile**:
+name, color, the agents switch, **Open from terminal** and **Switch account**.
+**Sign in again** opens the same form, held, titled **Sign in to <profile>**,
+with the sign-in running inside it; it has no X and cannot be dismissed until
+the sign-in settles. **Switch account** closes the dialog and opens **Add a
+profile**: another account is another profile, never a rebind of this one.
+**Open from terminal** names a directory on one computer, so its host picker
+changes only which computer's command shows. It starts on this computer, or on
+another connected one when this profile is not here. Computers Traycer is not
+connected to are listed but cannot be picked, sandboxes are left out, and a
+single computer is named without a picker.
+
 ## Scope: the organising idea
 
 Settings is grouped by WHAT A SETTING BELONGS TO, and the grouping is
@@ -1580,6 +1592,9 @@ Settings keeps one host view selection per environment pick, in the window's
 non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
 host options through `useHostsRunningConfiguration` membership (or the one
 Local host), defaulting to the first member only when no selection exists.
+Personal counts this computer once its own status has answered. With no
+route to its host there is nothing to ask, so Personal's host list decides,
+as it does for every other computer that is away.
 An explicit selection that leaves membership stays vanished, with its picked
 name and a Forget control; loading or failed membership selects nothing. On a
 team it is never vanished and never replaced by another member while

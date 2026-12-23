@@ -17,6 +17,7 @@ import {
   checkStreamMethodCompatibility,
 } from "@traycer/protocol/framework/stream-compat";
 import { selectConnectionManifestForPeer } from "@traycer/protocol/framework/capability-manifest";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 import {
   NO_HOST_TOKEN_PROBE,
   readDoorReason,
@@ -95,7 +96,6 @@ import type {
 import { isRetryableSessionLifecycleFatal } from "./i-stream-session";
 import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-selection/transport-evidence";
 import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
-import { describeRetryableClose } from "./retryable-close-log";
 import { dialPriorityForMethod } from "./dial-priority";
 import type {
   IStreamWebSocketFactory,
@@ -2114,15 +2114,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   private slowClientReconnectStreak = 0;
   private lastCloseWasSlowClient = false;
   /**
-   * Fingerprint of the last retryable close this session logged, so a host
-   * that refuses the same subscribe on every reconnect (once per backoff,
-   * indefinitely) costs one warn line rather than a log flood. A different
-   * refusal is logged again; a change in the reason is worth a line of its
-   * own.
-   *
-   * A FINGERPRINT rather than the rendered line because both remote fields it
-   * is built from are unbounded on the wire - see `describeRetryableClose`,
-   * which bounds them - and this is retained for the life of the session.
+   * The last retryable-close line this session logged, so a host that refuses
+   * the same subscribe on every reconnect (once per backoff, indefinitely)
+   * costs one warn line rather than a log flood. A refusal with another code or
+   * a reason of another length is logged again.
    *
    * Cleared on the same proof of health the backoff uses, and at both of its
    * sites: a delivered server frame ({@link emitServerFrame}, "every server
@@ -2140,7 +2135,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    * `handleOpenAckFrame` declines to reset the loop counters there for the
    * same reason, and cites the incident it cost (int #4781, traycer#892).
    */
-  private lastRetryableCloseFingerprint: string | null = null;
+  private lastRetryableCloseLine: string | null = null;
   /**
    * Bounds the rare "valid-but-rejected" loop: AuthnV3 keeps accepting the
    * bearer (revalidation returns "rotated") yet the host keeps rejecting the
@@ -3995,17 +3990,16 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       // closed - so a consumer that counts failed attempts can name the host's
       // code. Before they did, a host that retries forever (a shipped 1.2.0
       // host refusing a chat store written by 1.3, once per reconnect) was
-      // silent everywhere: the tile spun, and no log named the host's reason.
+      // silent everywhere: the tile spun, and no log named the host's code.
       // This line is still what support has to go on where no tile is
-      // watching.
-      const retryableClose = describeRetryableClose({
-        method: this.config.method,
-        code: details.code,
-        reason: details.reason,
-      });
-      if (retryableClose.fingerprint !== this.lastRetryableCloseFingerprint) {
-        this.lastRetryableCloseFingerprint = retryableClose.fingerprint;
-        console.warn(retryableClose.line);
+      // watching. The reason is the host's text, so only its length is logged.
+      const line =
+        `[stream] host closed the stream as retryable; reconnecting ` +
+        `(method=${this.config.method}, code=${remoteCodeForLog(details.code)}, ` +
+        `reasonChars=${details.reason.length})`;
+      if (line !== this.lastRetryableCloseLine) {
+        this.lastRetryableCloseLine = line;
+        console.warn(line);
       }
       this.teardownSocket(1000, "host-retryable");
       this.dropAndReconnect(finalStop ? null : details);
@@ -4874,7 +4868,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // The retryable-close suppression rides the same proof, for the same
     // reason. This is the half that covers a QUIET stream, which has no frame
     // to prove itself with; `emitServerFrame` clears it for every other.
-    this.lastRetryableCloseFingerprint = null;
+    this.lastRetryableCloseLine = null;
   }
 
   /**
@@ -5133,7 +5127,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // auth-loop bound above - that one needs a `snapshot` because it is a
     // give-up BOUND that an `earlyMeta` loop could otherwise evade, where this
     // is only a log gate whose failure mode is one extra line.
-    this.lastRetryableCloseFingerprint = null;
+    this.lastRetryableCloseLine = null;
     const handler = this.serverFrameHandler;
     if (handler === null) {
       return;

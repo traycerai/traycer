@@ -20,6 +20,7 @@
  * one.
  */
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import { hostErrorSummary } from "@traycer-clients/shared/platform/host-error-report";
 import type { LaneUnaryOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { LaneUnaryRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -45,15 +46,18 @@ export async function dispatchEpicLaneUnary(
   try {
     return await send(options.epicId, requester, request);
   } catch (cause: unknown) {
-    // The MESSAGE, not the object. `E_HOST_UNSUPPORTED` from a host that
-    // predates these methods reads as one here, which is the whole degrade
-    // story: the caller logs it and the surface keeps whatever the legacy path
-    // already gave it.
-    return {
-      ok: false,
-      reason: cause instanceof Error ? cause.message : String(cause),
-    };
+    // A host's error crosses as its code, method, request id and length, never
+    // its text: the worker makes an ordinary `Error` of the reason, and a
+    // crash report could no longer tell the host's words from the app's.
+    // `E_HOST_UNSUPPORTED` from a host that predates these methods still reads
+    // as one.
+    return { ok: false, reason: reasonOf(cause) };
   }
+}
+
+function reasonOf(cause: unknown): string {
+  if (!(cause instanceof Error)) return String(cause);
+  return hostErrorSummary(cause) ?? cause.message;
 }
 
 /**

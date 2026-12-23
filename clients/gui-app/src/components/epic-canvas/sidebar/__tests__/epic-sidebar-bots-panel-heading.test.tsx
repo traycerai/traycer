@@ -35,7 +35,10 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { applyRail, currentLayoutArrangement } from "@/lib/layout/rail-view";
-import { stackRailPanels } from "@/lib/layout/layout-arrangement";
+import {
+  stackRailPanels,
+  unstackRailPanel,
+} from "@/lib/layout/layout-arrangement";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -166,39 +169,76 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function mountColumn(panelId: "bots"): void {
-  useLayoutStore.getState().setRegionValues("railArtifacts", {
-    shown: "hidden",
-  });
+type SectionPanelId = "artifacts" | "bots" | "sharing";
+
+function mountColumn(
+  panelId: SectionPanelId,
+  showArtifactsRegion: boolean,
+): void {
+  if (!showArtifactsRegion) {
+    useLayoutStore.getState().setRegionValues("railArtifacts", {
+      shown: "hidden",
+    });
+  }
   useLeftPanelStore.setState({
     activePanelIdByTabId: { [tabId]: panelId },
     mainCollapsedByTabId: { [tabId]: false },
   });
   render(
-    <SidebarProvider>
-      <TaskRailScope epicId={EPIC_ID} tabId={tabId}>
-        <EpicLeftPanelHost epicId={EPIC_ID} tabId={tabId} />
-      </TaskRailScope>
-    </SidebarProvider>,
+    <SnapshotLoadingProvider
+      value={{ snapshotLoaded: true, snapshotFetchError: null }}
+    >
+      <SidebarProvider>
+        <TaskRailScope epicId={EPIC_ID} tabId={tabId}>
+          <EpicLeftPanelHost epicId={EPIC_ID} tabId={tabId} />
+        </TaskRailScope>
+      </SidebarProvider>
+    </SnapshotLoadingProvider>,
     { wrapper: Providers },
   );
 }
 
 /** The desktop column's open panel, with the others of its stack off. */
-function renderColumnPanel(panelId: "bots"): HTMLElement {
-  mountColumn(panelId);
+function renderColumnPanel(panelId: SectionPanelId): HTMLElement {
+  mountColumn(panelId, false);
   return screen.getByTestId(`epic-left-panel-section-${panelId}`);
+}
+
+function renderArtifactsColumn(): HTMLElement {
+  act(() => {
+    applyRail(
+      unstackRailPanel(currentLayoutArrangement(), "railArtifacts").rail,
+    );
+  });
+  mountColumn("artifacts", true);
+  return screen.getByTestId("epic-left-panel-section-artifacts");
+}
+
+/** Join two sections in one stack using the real desktop rail arrangement. */
+function renderPanelStack(
+  sourcePanelId: SectionPanelId,
+  targetPanelId: SectionPanelId,
+  activePanelId: SectionPanelId,
+): void {
+  act(() => {
+    applyRail(
+      stackRailPanels(
+        currentLayoutArrangement(),
+        sourcePanelId,
+        targetPanelId,
+        "stack",
+      ).rail,
+    );
+  });
+  mountColumn(
+    activePanelId,
+    sourcePanelId === "artifacts" || targetPanelId === "artifacts",
+  );
 }
 
 /** Bots and Sharing as one stack, so the Bots section can fold. */
 function renderBotsSharingStack(): void {
-  act(() => {
-    applyRail(
-      stackRailPanels(currentLayoutArrangement(), "sharing", "bots", "stack")
-        .rail,
-    );
-  });
-  mountColumn("bots");
+  renderPanelStack("sharing", "bots", "bots");
 }
 
 /** The section's title with whatever the header draws right after it. */
@@ -347,6 +387,149 @@ describe("the task column's Bots panel", () => {
     });
 
     expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+  });
+});
+
+describe("which sections of the task column fold", () => {
+  it("folds and unfolds Bots when it is the only section", () => {
+    const section = renderColumnPanel("bots");
+
+    fireEvent.click(
+      within(section).getByRole("button", { name: "Collapse Bots" }),
+    );
+
+    expect(
+      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.bots,
+    ).toBe(true);
+    expect(within(section).queryByTestId("task-panel-bot-row")).toBeNull();
+    expect(
+      within(section).getByRole("button", { name: "Expand Bots" }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(section).getByRole("button", { name: "Expand Bots" }),
+    );
+
+    expect(
+      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.bots,
+    ).not.toBe(true);
+    expect(within(section).getByText("Release helper")).toBeTruthy();
+  });
+
+  it("opens Bots when its saved fold is mounted alone", () => {
+    useLeftPanelStore.setState({
+      panelSectionCollapsedByPanelId: { bots: true },
+    });
+    const section = renderColumnPanel("bots");
+
+    expect(
+      within(section).getByRole("button", { name: "Expand Bots" }),
+    ).toBeTruthy();
+    expect(within(section).queryByText("Release helper")).toBeNull();
+
+    fireEvent.click(
+      within(section).getByRole("button", { name: "Expand Bots" }),
+    );
+
+    expect(within(section).getByText("Release helper")).toBeTruthy();
+    expect(
+      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.bots,
+    ).not.toBe(true);
+  });
+
+  it("keeps both stacked headers and lets Bots and Artifacts fold and open independently", () => {
+    useLeftPanelStore.setState({
+      panelSectionCollapsedByPanelId: { artifacts: true },
+    });
+    renderPanelStack("artifacts", "bots", "bots");
+    const bots = screen.getByTestId("epic-left-panel-section-bots");
+    const artifacts = screen.getByTestId("epic-left-panel-section-artifacts");
+    expect(
+      within(bots).getByRole("button", { name: "Collapse Bots" }),
+    ).toBeTruthy();
+    expect(
+      within(artifacts).getByRole("button", { name: "Expand Artifacts" }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(bots).getByRole("button", { name: "Collapse Bots" }),
+    );
+    expect(
+      within(screen.getByTestId("epic-left-panel-section-bots")).getByRole(
+        "button",
+        { name: "Expand Bots" },
+      ),
+    ).toBeTruthy();
+    expect(
+      within(screen.getByTestId("epic-left-panel-section-artifacts")).getByRole(
+        "button",
+        { name: "Expand Artifacts" },
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Expand Artifacts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expand Bots" }));
+
+    expect(
+      within(screen.getByTestId("epic-left-panel-section-bots")).getByText(
+        "Release helper",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(screen.getByTestId("epic-left-panel-section-artifacts")).getByText(
+        "No artifacts yet.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("ignores a saved fold when Artifacts is alone", () => {
+    useLeftPanelStore.setState({
+      panelSectionCollapsedByPanelId: { artifacts: true },
+    });
+    const section = renderArtifactsColumn();
+
+    expect(
+      within(section).queryByRole("button", {
+        name: /^(Collapse|Expand) Artifacts$/,
+      }),
+    ).toBeNull();
+    expect(within(section).getByText("No artifacts yet.")).toBeTruthy();
+  });
+
+  it("removes Artifacts' chevron when folded Bots is the only other section", () => {
+    useLeftPanelStore.setState({
+      panelSectionCollapsedByPanelId: { bots: true },
+    });
+    renderPanelStack("artifacts", "bots", "bots");
+    const artifacts = screen.getByTestId("epic-left-panel-section-artifacts");
+    expect(within(artifacts).getByText("No artifacts yet.")).toBeTruthy();
+    expect(
+      within(artifacts).queryByRole("button", {
+        name: /^(Collapse|Expand) Artifacts$/,
+      }),
+    ).toBeNull();
+  });
+
+  it("opens the top section when every saved fold in a stack without Bots is set", () => {
+    useLeftPanelStore.setState({
+      panelSectionCollapsedByPanelId: { artifacts: true, sharing: true },
+    });
+    act(() => {
+      applyRail(
+        unstackRailPanel(currentLayoutArrangement(), "railArtifacts").rail,
+      );
+    });
+    renderPanelStack("sharing", "artifacts", "artifacts");
+    const sections = screen.getAllByTestId(/^epic-left-panel-section-/);
+    expect(sections).toHaveLength(2);
+    expect(
+      within(sections[0]).queryByRole("button", {
+        name: /^(Collapse|Expand) Artifacts$/,
+      }),
+    ).toBeNull();
+    expect(within(sections[0]).getByText("No artifacts yet.")).toBeTruthy();
+    expect(
+      within(sections[1]).getByRole("button", { name: "Expand Sharing" }),
+    ).toBeTruthy();
   });
 });
 

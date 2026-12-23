@@ -220,9 +220,8 @@ export const queryClient = createAppQueryClient();
  * The split is by error TYPE, because the two kinds have different AUTHORS:
  *
  * - `HostRpcError` is host-authored diagnostic text and the thing support
- *   reports actually need. Logged in full, plus the structured `code` /
- *   `method` / `requestId` the message does not carry and which were dropped
- *   entirely.
+ *   reports actually need. Logged in full, with the structured `code` /
+ *   `method` / `requestId` the message does not carry.
  * - Everything else reaching these callbacks is app-authored and can quote the
  *   USER. `use-epic-export-artifacts-mutation` throws
  *   `"<artifact.title>" is still loading.`, and SIX hooks feeding this cache
@@ -237,24 +236,18 @@ export const queryClient = createAppQueryClient();
  * request-derived text, so do not cite it as though it made arbitrary text
  * safe. What justifies the full message is the destination: it lands in a LOCAL
  * log file (`console.warn` -> the desktop shell's `console-message` handler ->
- * `traycer-desktop.log`) with no telemetry sink, and the support bundle that
- * log feeds already tails the HOST's own log verbatim (`diagnostics.logs.tail`),
- * which carries absolute paths by construction. A new sink for these logs
- * (telemetry, auto-upload) invalidates that, and this call site must be
- * revisited with it.
+ * `traycer-desktop.log`), and the support bundle that log feeds already tails
+ * the HOST's own log verbatim (`diagnostics.logs.tail`), which carries absolute
+ * paths by construction. Crash reports record the same console line, and each
+ * shell drops a host's message there before the line is kept
+ * (`clients/shared/platform/console-breadcrumb.ts`,
+ * `clients/mobile/src/report-egress.ts`). A new sink for these logs (telemetry,
+ * auto-upload) must drop it too.
  */
 function describeRequestError(error: unknown): AppLogFields {
-  if (!(error instanceof HostRpcError)) {
-    return describeLogErrorSummary(error);
-  }
-  // Structured attribution the message text does not carry, and which was
-  // previously dropped entirely.
-  return {
-    ...describeLogError(error),
-    code: error.code,
-    method: error.method,
-    requestId: error.requestId,
-  };
+  return error instanceof HostRpcError
+    ? describeLogError(error)
+    : describeLogErrorSummary(error);
 }
 
 function summarizeQueryKey(queryKey: QueryKey): AppLogValue {

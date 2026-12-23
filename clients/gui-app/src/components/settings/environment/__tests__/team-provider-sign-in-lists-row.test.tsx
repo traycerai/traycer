@@ -137,7 +137,9 @@ describe("a team sign-in whose row is not listed yet", () => {
           teamAwaitLoginOutcomeAnswer({ kind: "waiting-for-profile" }),
       });
       await userEvent.click(await screen.findByRole("button", { name: entry }));
-      const dialog = await screen.findByRole("dialog", { name: entry });
+      const dialog = await screen.findByRole("dialog", {
+        name: entry === "Add a profile" ? entry : /^Sign in to /,
+      });
       if (entry === "Add a profile")
         await userEvent.click(
           within(dialog).getByRole("button", { name: "Sign in" }),

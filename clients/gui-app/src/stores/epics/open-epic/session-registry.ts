@@ -1,5 +1,6 @@
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
 import { OwedBodyWork } from "./runtime/worker/owed-body-work";
+import { OwnBodyEdits } from "./runtime/worker/own-body-edits";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
@@ -915,6 +916,12 @@ export class OpenEpicSessionRegistry {
     string,
     Map<string, RegistryBodyProgress>
   >();
+  /**
+   * This window's edits by task, then user and artifact. They outlive the
+   * custody record: what was placed on the way to one server is stated on the
+   * way back from it.
+   */
+  private readonly ownBodyEdits = new Map<string, Map<string, OwnBodyEdits>>();
   private readonly bodyCutObservers = new Map<
     OpenEpicStoreHandle,
     { unsubscribe: (() => void) | null }
@@ -1296,6 +1303,20 @@ export class OpenEpicSessionRegistry {
     return port;
   }
 
+  private ownBodyEditsOf(
+    epicId: string,
+    artifactId: string,
+    userId: string,
+  ): OwnBodyEdits {
+    const key = JSON.stringify([userId, artifactId]);
+    const ofTask =
+      this.ownBodyEdits.get(epicId) ?? new Map<string, OwnBodyEdits>();
+    const own = ofTask.get(key) ?? new OwnBodyEdits();
+    ofTask.set(key, own);
+    this.ownBodyEdits.set(epicId, ofTask);
+    return own;
+  }
+
   private ensureBodyProgress(
     epicId: string,
     artifactId: string,
@@ -1358,7 +1379,9 @@ export class OpenEpicSessionRegistry {
       },
     });
     const created: RegistryBodyProgress = {
-      work: coveredWork ?? new OwedBodyWork(),
+      work:
+        coveredWork ??
+        OwedBodyWork.on(this.ownBodyEditsOf(epicId, artifactId, userId)),
       userId,
       driver,
       heldBody: null,
@@ -3178,6 +3201,7 @@ export class OpenEpicSessionRegistry {
     // memory (a retained session) keeps its records here, or a later open
     // would place those words twice.
     if (this.bodyProgress.has(epicId) || this.retained.has(epicId)) return;
+    this.ownBodyEdits.delete(epicId);
     for (const userId of accounts)
       this.heldBodyJournal?.closeTask(userId, epicId, false);
   }
@@ -3261,6 +3285,10 @@ export class OpenEpicSessionRegistry {
     for (const epicId of this.bodyProgress.keys()) {
       this.discardBodyProgress(epicId);
     }
+    // What was placed where holds document text too. The words still owed do
+    // not depend on it: the same account's next open reads them, and where
+    // they were placed, from the device, as after a restart.
+    this.ownBodyEdits.clear();
     this.retained.clear();
     this.retainedCount = 0;
     this.retainedSoftCapLogged = false;
