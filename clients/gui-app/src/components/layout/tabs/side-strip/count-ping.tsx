@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { NeedsYouDot } from "@/components/needs-you-dot";
 import { cn } from "@/lib/utils";
 import { failedWords, needsYouReadingWords, needsYouWords } from "./ping-words";
 import type { TaskFailures } from "./task-failures";
@@ -12,8 +11,13 @@ export interface TaskCounts {
   readonly failed: TaskFailures | null;
 }
 
-/** What a ping counts: what needs the person, or what failed. */
+/** A ping's tone: amber for what needs the person, red for what failed. */
 type PingTone = "needs-you" | "failed";
+
+const PING_TONE_CLASS: Record<PingTone, string> = {
+  "needs-you": "bg-warning text-black",
+  failed: "bg-destructive text-destructive-foreground",
+};
 
 /** Two digits at most, so the pill stays a ping: "9+" past that. */
 function formatPingCount(count: number): string {
@@ -21,16 +25,15 @@ function formatPingCount(count: number): string {
 }
 
 /**
- * A count on a task row: the app's Needs you dot with the number beside it
- * once it says more than the dot, or a red pill with the number that failed.
- * The mark is seen only; its `words` ("3 need you", "Failed") are its tooltip
- * and what a screen reader hears.
+ * A count on a task row drawn as a notification ping: a small rounded pill
+ * with the number, in the tone of what it counts. The number is seen only;
+ * its `words` ("3 need you", "Failed") are its tooltip and what a screen
+ * reader hears.
  */
 function CountPing(props: {
   readonly tone: PingTone;
   readonly count: number;
   readonly words: string;
-  readonly dotOnly: boolean;
   readonly testId: string;
 }): ReactNode {
   return (
@@ -45,27 +48,15 @@ function CountPing(props: {
         data-ping-count={props.count}
         className="flex shrink-0 items-center"
       >
-        {props.tone === "needs-you" ? (
-          <span
-            aria-hidden
-            className={cn(
-              "flex h-4 min-w-4 shrink-0 items-center gap-0.5 text-overline leading-4 font-semibold text-warning-foreground tabular-nums",
-              props.dotOnly ? "justify-center" : "justify-end",
-            )}
-          >
-            <NeedsYouDot />
-            {props.count > 1 && !props.dotOnly
-              ? formatPingCount(props.count)
-              : null}
-          </span>
-        ) : (
-          <span
-            aria-hidden
-            className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-destructive px-1 text-overline leading-4 font-semibold text-destructive-foreground tabular-nums"
-          >
-            {formatPingCount(props.count)}
-          </span>
-        )}
+        <span
+          aria-hidden
+          className={cn(
+            "flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-overline leading-4 font-semibold tabular-nums",
+            PING_TONE_CLASS[props.tone],
+          )}
+        >
+          {formatPingCount(props.count)}
+        </span>
         <span className="sr-only">{props.words}</span>
       </span>
     </TooltipWrapper>
@@ -106,7 +97,7 @@ export function TaskCountWords(props: {
 }
 
 /**
- * A task row's counts, as every task row draws them: the amber mark with how
+ * A task row's counts, as every task row draws them: the amber ping with how
  * many conversations wait on the person, then the red ping with how many
  * failed; each only while it counts something. `testIdPrefix` names the
  * surface ("task-row", "side-tab").
@@ -114,8 +105,6 @@ export function TaskCountWords(props: {
 export function TaskCountPings(props: {
   readonly needsYou: NeedsYouReading | null;
   readonly failed: TaskFailures | null;
-  /** A rail tile has no room for a number beside the Needs you dot. */
-  readonly dotOnly: boolean;
   readonly testIdPrefix: string;
 }): ReactNode {
   const { needsYou, failed } = props;
@@ -126,7 +115,6 @@ export function TaskCountPings(props: {
           tone="needs-you"
           count={needsYou.count}
           words={needsYouReadingWords(needsYou)}
-          dotOnly={props.dotOnly}
           testId={`${props.testIdPrefix}-needs-you-ping`}
         />
       )}
@@ -135,7 +123,6 @@ export function TaskCountPings(props: {
           tone="failed"
           count={failed.count}
           words={failedWords(failed)}
-          dotOnly={false}
           testId={`${props.testIdPrefix}-failed-ping`}
         />
       )}

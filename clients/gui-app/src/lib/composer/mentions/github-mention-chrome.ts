@@ -8,7 +8,11 @@ import type {
 } from "@traycer/protocol/host/pr-schemas";
 
 import type { GithubMentionFilter } from "./github-mention-rows";
-import type { MentionStepChrome, MentionStepChromeStatus } from "./step-chrome";
+import {
+  EMPTY_STEP_CHROME,
+  type MentionStepChrome,
+  type MentionStepChromeStatus,
+} from "./step-chrome";
 
 /**
  * What a PR/Issue section's top bar and body affordances SAY, given what the
@@ -102,6 +106,15 @@ export function githubMentionChromeFor(
   const ghUnavailable =
     input.sourceStatus === "gh-unavailable" ||
     input.searchSourceStatus === "gh-unavailable";
+  const banner: MentionStepChrome["banner"] = ghUnavailable
+    ? { kind: "gh-unavailable", section: input.section }
+    : null;
+  const appendedStatus = appendedStatusFor(input);
+  const emptyLabel = emptyLabelFor(input);
+  // With no repository there is nothing to fetch, date or filter.
+  if (emptyLabel !== null) {
+    return { ...EMPTY_STEP_CHROME, banner, appendedStatus, emptyLabel };
+  }
   return {
     refresh: {
       onRefresh: input.onRefresh,
@@ -124,11 +137,9 @@ export function githubMentionChromeFor(
       repositories: input.repositories,
       selected: input.selected,
     },
-    banner: ghUnavailable
-      ? { kind: "gh-unavailable", section: input.section }
-      : null,
-    appendedStatus: appendedStatusFor(input),
-    emptyLabel: emptyLabelFor(input),
+    banner,
+    appendedStatus,
+    emptyLabel,
   };
 }
 

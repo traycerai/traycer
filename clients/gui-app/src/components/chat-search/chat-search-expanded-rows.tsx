@@ -5,7 +5,6 @@ import { useChatSearchNavProps } from "@/components/chat-search/chat-search-keyb
 import {
   ChatSearchMessageRow,
   type ChatSearchExpansionTarget,
-  type ChatSearchRowLead,
 } from "@/components/chat-search/chat-search-results-view";
 import {
   useChatSearchMessageRows,
@@ -21,21 +20,17 @@ export function ChatSearchExpandedRows(
     readonly client: HostClient<HostRpcRegistry> | null;
     readonly base: ChatSearchBaseRequest;
     readonly onOpenMessage: (hit: ChatSearchMessageHit) => void;
-    readonly lead: ChatSearchRowLead;
   },
 ) {
   const {
     base,
     best,
     chatId,
-    chatTitle,
     client,
     epicId,
     expanded,
-    lead,
     matchCount,
     onOpenMessage,
-    variant,
   } = props;
   const navProps = useChatSearchNavProps();
   const childTabIndex = navProps.onKeyDown === undefined ? 0 : -1;
@@ -54,13 +49,8 @@ export function ChatSearchExpandedRows(
         <ChatSearchMessageRow
           key={JSON.stringify([representative.messageId, representative.tier])}
           hit={representative}
-          chatTitle={chatTitle}
-          epicId={epicId}
-          chatId={chatId}
           count={count}
           onOpenMessage={onOpenMessage}
-          variant={variant}
-          lead={lead}
           disabled={false}
         />
       ))}
@@ -99,13 +89,8 @@ export function ChatSearchExpandedRows(
               >
                 <ChatSearchMessageRow
                   hit={representative}
-                  chatTitle={chatTitle}
-                  epicId={epicId}
-                  chatId={chatId}
                   count={count}
                   onOpenMessage={onOpenMessage}
-                  variant={variant}
-                  lead={lead}
                   disabled={!expanded}
                 />
               </li>

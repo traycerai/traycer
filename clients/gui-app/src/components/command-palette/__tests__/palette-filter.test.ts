@@ -28,6 +28,23 @@ describe("paletteFilter", () => {
     expect(paletteFilter(value, "/Users/me/other/baz.ts", keywords)).toBe(0);
   });
 
+  it("matches a word in one of the row's texts, whole or shortened", () => {
+    const row = "epic:1 Report an issue";
+    expect(paletteFilter(row, "report", ["bug"])).toBeGreaterThan(0);
+    expect(paletteFilter(row, "issue report", ["bug"])).toBe(0);
+    expect(paletteFilter(row, "rpt iss", ["bug"])).toBeGreaterThan(0);
+    expect(paletteFilter(value, "cmpfoo", keywords)).toBeGreaterThan(0);
+  });
+
+  it("drops a row whose letters only line up across several of its texts", () => {
+    expect(
+      paletteFilter("app.tab.reopen Reopen closed tab", "report", [
+        "restore",
+        "tab",
+      ]),
+    ).toBe(0);
+  });
+
   it("does not rescue non-path queries", () => {
     expect(paletteFilter(value, "zzz", keywords)).toBe(0);
   });

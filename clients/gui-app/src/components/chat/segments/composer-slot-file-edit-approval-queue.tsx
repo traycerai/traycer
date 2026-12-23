@@ -61,7 +61,7 @@ export function ComposerSlotFileEditApprovalQueue(
           aria-hidden
         />
         <span className="select-none font-medium text-warning-foreground text-ui-xs">
-          {count === 1 ? "Allow this edit?" : "Allow these edits?"}
+          {fileEditQuestion(props.approvals)}
         </span>
         {showBulk ? (
           <>
@@ -84,36 +84,6 @@ export function ComposerSlotFileEditApprovalQueue(
                 </span>
               </>
             ) : null}
-            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="default"
-                disabled={!props.canAct || bulkApprovable.length === 0}
-                onClick={() => {
-                  for (const approval of bulkApprovable) {
-                    props.onDecision(approval.approvalId, true);
-                  }
-                }}
-              >
-                <Check className="size-3.5" aria-hidden />
-                Allow all
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={!props.canAct}
-                onClick={() => {
-                  for (const approval of props.approvals) {
-                    props.onDecision(approval.approvalId, false);
-                  }
-                }}
-              >
-                <X className="size-3.5" aria-hidden />
-                Deny all
-              </Button>
-            </div>
           </>
         ) : null}
       </div>
@@ -134,8 +104,50 @@ export function ComposerSlotFileEditApprovalQueue(
           />
         ))}
       </div>
+      {showBulk ? (
+        // After the rows it answers: the widest answer comes once they are read.
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/30 pt-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!props.canAct || bulkApprovable.length === 0}
+            onClick={() => {
+              for (const approval of bulkApprovable) {
+                props.onDecision(approval.approvalId, true);
+              }
+            }}
+          >
+            <Check className="size-3.5" aria-hidden />
+            Allow all {bulkApprovable.length}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!props.canAct}
+            onClick={() => {
+              for (const approval of props.approvals) {
+                props.onDecision(approval.approvalId, false);
+              }
+            }}
+          >
+            <X className="size-3.5" aria-hidden />
+            Deny all {count}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
+}
+
+/** Asks about as many files as the card lists. */
+function fileEditQuestion(
+  approvals: ReadonlyArray<ChatFileEditApprovalState>,
+): string {
+  const files = new Set(approvals.flatMap((approval) => approval.paths)).size;
+  if (files > 1) return `Allow edits to ${files} files?`;
+  return approvals.length > 1 ? "Allow these edits?" : "Allow this edit?";
 }
 
 interface FileEditApprovalRowProps {

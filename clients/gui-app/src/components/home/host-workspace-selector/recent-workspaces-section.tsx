@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { ChevronRight, Folder, Search, Trash2 } from "lucide-react";
+import { ChevronRight, CircleMinus, Folder, Search } from "lucide-react";
 import type { WorkspaceRecentEntry } from "@traycer/protocol/host/workspace/unary-schemas";
 import {
   Collapsible,
@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/collapsible";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import type { RecentWorkspacesController } from "./use-recent-workspaces";
@@ -149,9 +150,10 @@ function RecentWorkspaceRow(props: {
           sideOffset={undefined}
           align={undefined}
         >
-          <span className="block truncate text-ui-xs text-muted-foreground">
+          {/* Its end tells two folders of one name apart. */}
+          <StartTruncatedText className="block text-ui-xs text-muted-foreground">
             {props.entry.path}
-          </span>
+          </StartTruncatedText>
         </TooltipWrapper>
         {props.failed ? (
           <span className="text-ui-xs text-destructive" role="status">
@@ -220,7 +222,7 @@ function ForgetButton(props: {
   const name = workspaceFolderName(props.entry.path);
   return (
     <TooltipWrapper
-      label="Forget folder"
+      label="Remove from recent"
       side="top"
       sideOffset={undefined}
       align={undefined}
@@ -228,11 +230,11 @@ function ForgetButton(props: {
       <Button
         type="button"
         size="icon-sm"
-        variant="muted-destructive"
-        aria-label={`Forget ${name}`}
+        variant="muted"
+        aria-label={`Remove ${name} from recent`}
         onClick={() => void props.onForget()}
       >
-        <Trash2 className="size-3.5" />
+        <CircleMinus className="size-3.5" />
       </Button>
     </TooltipWrapper>
   );

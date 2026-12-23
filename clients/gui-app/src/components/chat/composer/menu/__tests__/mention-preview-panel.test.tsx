@@ -23,6 +23,8 @@ function makeListRef(activeRow: HTMLElement | null): {
   current: HTMLDivElement | null;
 } {
   const list = document.createElement("div");
+  // Holds the row below: a row outside the list's view shows no panel.
+  list.getBoundingClientRect = () => new DOMRect(40, 60, 200, 300);
   document.body.appendChild(list);
   if (activeRow !== null) list.appendChild(activeRow);
   return { current: list };
@@ -94,6 +96,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={null}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -117,6 +120,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -140,6 +144,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason="This command is only allowed at the start of the message"
       />,
     );
@@ -177,6 +182,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -201,6 +207,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -225,6 +232,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -248,6 +256,7 @@ describe("MentionPreviewPanel", () => {
         listRef={titleListRef}
         activeIndex={0}
         preview={titlePreview}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -275,6 +284,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -300,6 +310,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -330,6 +341,7 @@ describe("MentionPreviewPanel", () => {
           secondary: null,
           mono: false,
         }}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -347,6 +359,7 @@ describe("MentionPreviewPanel", () => {
           secondary: "second row detail",
           mono: false,
         }}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -370,6 +383,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -408,6 +422,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -443,6 +458,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -478,6 +494,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -505,6 +522,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -531,6 +549,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -560,6 +579,7 @@ describe("MentionPreviewPanel", () => {
         listRef={listRef}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason={null}
       />,
     );
@@ -597,6 +617,7 @@ describe("MentionPreviewPanel and the software keyboard", () => {
         listRef={makeListRef(row)}
         activeIndex={0}
         preview={preview}
+        title={null}
         disabledReason={null}
       />,
     );

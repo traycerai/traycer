@@ -235,7 +235,10 @@ export function LandingDraftSurface() {
 
         <section
           className={cn(
-            "relative mx-auto flex w-full max-w-3xl justify-center px-6 max-md:px-4",
+            "relative mx-auto flex w-full max-w-3xl justify-center px-6 transition-opacity duration-150 max-md:px-4 motion-reduce:transition-none",
+            // A picker that opens up from the message box covers part of the
+            // greeting; the rest would stick out beside it.
+            "[.landing-appearance-surface:has([data-composer-shell]_[aria-haspopup=dialog][data-state=open],[data-composer-utility-rail]_[data-state=open])_&]:opacity-0",
             layout.hero,
           )}
         >

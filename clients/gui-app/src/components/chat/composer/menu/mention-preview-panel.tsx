@@ -46,6 +46,8 @@ export interface MentionPreviewPanelProps {
   readonly panelRef: RefObject<HTMLDivElement | null>;
   readonly listRef: RefObject<HTMLDivElement | null>;
   readonly activeIndex: number;
+  /** What the preview describes, where its own text does not say. */
+  readonly title: string | null;
   readonly preview: MentionPreview | null;
   /**
    * Why the highlighted row cannot be committed, or null when it can be.
@@ -67,7 +69,8 @@ export interface MentionPreviewPanelProps {
  * never occupies the strip the software keyboard covers either.
  */
 export function MentionPreviewPanel(props: MentionPreviewPanelProps) {
-  const { panelRef, listRef, activeIndex, preview, disabledReason } = props;
+  const { panelRef, listRef, activeIndex, title, preview, disabledReason } =
+    props;
   const [fits, setFits] = useState(false);
 
   useLayoutEffect(() => {
@@ -89,15 +92,15 @@ export function MentionPreviewPanel(props: MentionPreviewPanelProps) {
       ?.querySelector<HTMLElement>('[data-active="true"]')
       ?.scrollIntoView({ block: "nearest" });
 
-    const activeRowRect = (): DOMRect => {
-      const list = listRef.current;
-      const active =
-        list?.querySelector<HTMLElement>('[data-active="true"]') ?? null;
-      return active?.getBoundingClientRect() ?? ZERO_DOM_RECT;
-    };
+    const activeRow = (): HTMLElement | null =>
+      listRef.current?.querySelector<HTMLElement>('[data-active="true"]') ??
+      null;
+    const activeRowRect = (): DOMRect =>
+      activeRow()?.getBoundingClientRect() ?? ZERO_DOM_RECT;
     const virtualReference = {
       getBoundingClientRect: activeRowRect,
-      contextElement: listRef.current ?? undefined,
+      // Inside the list, so the panel follows the list's own scroll too.
+      contextElement: listRef.current?.firstElementChild ?? undefined,
     };
 
     const reposition = (): void => {
@@ -108,7 +111,11 @@ export function MentionPreviewPanel(props: MentionPreviewPanelProps) {
       // the panel paints over whatever occupies the corner. No anchor, no
       // panel.
       const anchorRect = activeRowRect();
-      if (anchorRect.width === 0 && anchorRect.height === 0) {
+      if (
+        (anchorRect.width === 0 && anchorRect.height === 0) ||
+        isScrolledOut(anchorRect, listRef.current) ||
+        (disabledReason === null && repeatsRow(preview, activeRow()))
+      ) {
         setFits(false);
         return;
       }
@@ -148,7 +155,7 @@ export function MentionPreviewPanel(props: MentionPreviewPanelProps) {
       stopAutoUpdate();
       unsubscribeKeyboard();
     };
-  }, [panelRef, listRef, activeIndex, preview]);
+  }, [panelRef, listRef, activeIndex, preview, disabledReason]);
 
   if (preview === null) return null;
   if (typeof document === "undefined") return null;
@@ -187,10 +194,37 @@ export function MentionPreviewPanel(props: MentionPreviewPanelProps) {
             </span>
           </div>
         )}
+        {title === null ? null : (
+          <div className="mb-1 font-mono text-code font-medium wrap-anywhere text-foreground">
+            {title}
+          </div>
+        )}
         <PreviewBody preview={preview} />
       </div>
     </div>,
     document.body,
+  );
+}
+
+/** Whether the row has left the list's view, where nothing is beside it. */
+function isScrolledOut(row: DOMRect, list: HTMLElement | null): boolean {
+  if (list === null) return false;
+  const middle = row.top + row.height / 2;
+  const view = list.getBoundingClientRect();
+  return middle < view.top || middle > view.bottom;
+}
+
+/** Whether the preview holds only the name its row already shows whole. */
+function repeatsRow(
+  preview: MentionPreview | null,
+  row: HTMLElement | null,
+): boolean {
+  if (preview?.kind !== "text" || preview.secondary !== null) return false;
+  const label = row?.querySelector<HTMLElement>("[data-mention-label]") ?? null;
+  return (
+    label !== null &&
+    label.textContent === preview.primary &&
+    label.scrollWidth <= label.clientWidth
   );
 }
 

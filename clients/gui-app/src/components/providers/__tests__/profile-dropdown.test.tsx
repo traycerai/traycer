@@ -543,8 +543,11 @@ describe("<ProfileDropdown />", () => {
     );
     const profileName = within(profileRows[0]).getByText("Personal");
     const disabledLabel = within(profileRows[0]).getByText("Disabled");
-    expect(disabledLabel.parentElement).toBe(profileName.parentElement);
-    expect(profileName.className).toContain("flex-1");
+    // The name's own column grows, so "Disabled" never squeezes it out.
+    expect(disabledLabel.parentElement).toBe(
+      profileName.parentElement?.parentElement,
+    );
+    expect(profileName.parentElement?.className).toContain("flex-1");
     expect(profileName.className).toContain("truncate");
   });
 

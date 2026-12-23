@@ -485,7 +485,7 @@ describe("<HomeFocusView /> section headings", () => {
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
     expect(headingOf("needs-you")).toBe("Needs you · 1");
-    expect(headingOf("running")).toBe("Running · 2");
+    expect(headingOf("running")).toBe("Active tasks · 2");
   });
 
   it("keeps every caption out of the heading and on its own line", () => {
@@ -494,7 +494,7 @@ describe("<HomeFocusView /> section headings", () => {
     });
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
-    expect(headingOf("running")).toBe("Running · 1");
+    expect(headingOf("running")).toBe("Active tasks · 1");
     expect(
       screen
         .getAllByTestId("home-focus-section-running-caption")
@@ -557,18 +557,15 @@ describe("<HomeFocusView /> summary line", () => {
       screen
         .getAllByTestId("home-focus-summary-segment")
         .map((element) => element.textContent),
-    ).toEqual(["1 need you", "2 running"]);
+    ).toEqual(["1 need you", "2 active"]);
   });
 
-  it("omits a segment whose count is zero", () => {
+  it("leaves one section's count to its heading", () => {
     modelMock.value = model({ tasks: [taskRow({ epicId: "epic-a" })] });
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
-    expect(
-      screen
-        .getAllByTestId("home-focus-summary-segment")
-        .map((element) => element.getAttribute("data-segment")),
-    ).toEqual(["running"]);
+    expect(headingOf("running")).toBe("Active tasks · 1");
+    expect(screen.queryByTestId("home-focus-summary")).toBeNull();
   });
 
   it("points each segment at a section that is actually mounted", () => {
@@ -589,7 +586,10 @@ describe("<HomeFocusView /> summary line", () => {
 
   it("counts an unplaced prompt in the Needs you segment", () => {
     modelMock.value = model({
-      tasks: [taskRow({ epicId: "epic-a", needsYou: true })],
+      tasks: [
+        taskRow({ epicId: "epic-a", needsYou: true }),
+        taskRow({ epicId: "epic-b" }),
+      ],
       prompts: [promptRow({ epicId: null, taskTitle: null })],
     });
     render(<HomeFocusView />, { wrapper: HostRuntime });
@@ -598,7 +598,7 @@ describe("<HomeFocusView /> summary line", () => {
       screen
         .getAllByTestId("home-focus-summary-segment")
         .map((element) => element.textContent),
-    ).toEqual(["2 need you"]);
+    ).toEqual(["2 need you", "1 active"]);
     expect(headingOf("needs-you")).toBe("Needs you · 2");
   });
 });
@@ -2482,12 +2482,13 @@ describe("<HomeFocusView /> host grouping", () => {
           epicId: "epic-there",
           agents: [agentRow({ agentId: "b", hostId: "host-remote" })],
         }),
+        taskRow({ epicId: "epic-asking", needsYou: true }),
       ],
     });
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
-    const segment = screen.getByTestId("home-focus-summary-segment");
-    expect(segment.textContent).toBe("2 running");
+    const segment = screen.getAllByTestId("home-focus-summary-segment")[1];
+    expect(segment.textContent).toBe("2 active");
     expect(segment.getAttribute("data-hosts")).toBe("Laptop 1 · Remote Box 1");
   });
 });

@@ -1016,10 +1016,10 @@ describe("WorkspaceFolderRows", () => {
 
     const grid = screen.getByTestId("workspace-folder-grid");
     expect(grid.className).toContain(
-      "grid-cols-[1.5rem_minmax(0,1.35fr)_minmax(0,0.85fr)_minmax(0,1.1fr)_auto]",
+      "grid-cols-[1.5rem_minmax(0,1fr)_minmax(0,auto)_auto]",
     );
     expect(grid.className).toContain(
-      "@max-[28rem]:grid-cols-[1.5rem_minmax(0,1fr)_auto]",
+      "@max-[24rem]:grid-cols-[1.5rem_minmax(0,1fr)_auto]",
     );
     expect(grid.className).not.toContain("max-content");
 

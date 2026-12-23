@@ -45,6 +45,7 @@ import {
 import { promotePickerRow } from "./promote-picker-row";
 import { createWorktreeRetryIdentity } from "@/lib/worktree/worktree-retry-identity";
 
+import { MiddleTruncatedText } from "@/components/ui/middle-truncated-text";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 type RepoIdentifier = WorktreeFolderIntent["repoIdentifier"];
 
@@ -197,8 +198,21 @@ export function NewWorktreeForm(props: NewWorktreeFormProps) {
       }}
     >
       <div className="flex flex-col gap-1">
-        <span className="pl-1 text-ui-xs font-medium text-muted-foreground">
-          Source
+        <span
+          className="flex min-w-0 items-baseline gap-1 pl-1 text-ui-xs text-muted-foreground"
+          data-testid="new-worktree-current-source"
+        >
+          <span className="shrink-0 font-medium">Source</span>
+          {/* The search below can filter the chosen branch out of the list. */}
+          {selectedSource === null ? null : (
+            <span className="min-w-0 flex-1 text-foreground">
+              <MiddleTruncatedText
+                text={selectedSource.label}
+                className={undefined}
+                data-testid={undefined}
+              />
+            </span>
+          )}
         </span>
         <SourceBranchList
           rows={sourceRows}

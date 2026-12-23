@@ -870,7 +870,6 @@ function TaskRowMarks(props: {
           needsYouCount > 0 ? { count: needsYouCount, counted: true } : null
         }
         failed={failed}
-        dotOnly={false}
         testIdPrefix="task-row"
       />
     </span>

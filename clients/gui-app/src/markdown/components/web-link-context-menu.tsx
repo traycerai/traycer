@@ -110,13 +110,13 @@ function WebLinkContextMenuItems(props: { readonly url: string }) {
       {canOpenInApp || opensOnlyInApp(props.url) ? (
         <ContextMenuItem onSelect={() => openIn("in-app")}>
           <Globe2 className="size-3.5" aria-hidden />
-          <span>Open in browser</span>
+          <span>Open in Traycer</span>
         </ContextMenuItem>
       ) : null}
       {opensOnlyInApp(props.url) ? null : (
         <ContextMenuItem onSelect={() => openIn("external")}>
           <ExternalLink className="size-3.5" aria-hidden />
-          <span>Open in external browser</span>
+          <span>Open in default browser</span>
         </ContextMenuItem>
       )}
       <ContextMenuSeparator />

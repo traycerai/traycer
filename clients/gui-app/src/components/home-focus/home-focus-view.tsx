@@ -142,7 +142,7 @@ function summaryHostBreakdown(
  *
  * It names the two sections the page draws and counts exactly what they list at
  * their top level, so a segment can never promise a number the section under it
- * does not show. A zero segment is omitted rather than greyed - "0 running" is
+ * does not show. A zero segment is omitted rather than greyed - "0 active" is
  * a fact nobody came here for, and always-present segments would make the ones
  * that matter harder to find.
  *
@@ -171,11 +171,12 @@ function HomeSummaryLine(props: {
     {
       id: SECTION_IDS.running,
       count: sectionCount(sections.running),
-      label: "running",
+      label: "active",
       perHost: sliceHosts(sections.running.slices),
     },
   ].filter((segment) => segment.count > 0);
-  if (segments.length === 0) return null;
+  // One section states its own count in its heading, just below.
+  if (segments.length < 2) return null;
   return (
     <div
       aria-label="Summary"
@@ -479,7 +480,7 @@ function HomeFocusSections(props: {
         disclosure={disclosure}
       />
       <HomeTaskSection
-        title="Running"
+        title="Active tasks"
         id={SECTION_IDS.running}
         testId="home-focus-section-running"
         section={sections.running}

@@ -46,7 +46,7 @@ async function expectPaintedTilePing(
 ): Promise<void> {
   const ping = task.getByTestId(`side-tab-tile-${kind}-ping`);
   await expect(ping).toBeVisible();
-  const pill = ping.locator(".rounded-full");
+  const pill = ping.locator("[aria-hidden]");
   await expect(pill).toBeVisible();
   const painted = await pill.evaluate((element) => {
     const rect = element.getBoundingClientRect();
@@ -63,10 +63,8 @@ async function expectPaintedTilePing(
           : Number(getComputedStyle(pingLayer).zIndex),
     };
   });
-  // The Needs you dot, or the red pill with its count.
-  const size = kind === "needs-you" ? 6 : 16;
-  expect(painted.width).toBeGreaterThanOrEqual(size);
-  expect(painted.height).toBeGreaterThanOrEqual(size);
+  expect(painted.width).toBeGreaterThanOrEqual(16);
+  expect(painted.height).toBeGreaterThanOrEqual(16);
   const tokenClass = kind === "needs-you" ? "bg-warning" : "bg-destructive";
   const tokenColor = await page.evaluate((className) => {
     const sample = document.createElement("span");
@@ -90,9 +88,7 @@ async function expectPaintedTilePing(
 
   const hitChecks = await pill.evaluate((element) => {
     const rect = element.getBoundingClientRect();
-    // One pixel inside the circle, whatever its size.
-    const edge = rect.height / 2 - 1;
-    const diagonal = (edge - 1) / Math.sqrt(2);
+    const diagonal = 6 / Math.sqrt(2);
     const previousPointerEvents = element.style.pointerEvents;
     const bridge = document.querySelector<HTMLElement>(
       "[data-sheet-join-bridge][data-join-active]",
@@ -107,15 +103,15 @@ async function expectPaintedTilePing(
       [-diagonal, diagonal],
       [diagonal, diagonal],
     ];
-    const edgeDiagonal = edge / Math.sqrt(2);
+    const edgeDiagonal = 7 / Math.sqrt(2);
     points.push(
-      [0, -edge],
+      [0, -7],
       [edgeDiagonal, -edgeDiagonal],
-      [edge, 0],
+      [7, 0],
       [edgeDiagonal, edgeDiagonal],
-      [0, edge],
+      [0, 7],
       [-edgeDiagonal, edgeDiagonal],
-      [-edge, 0],
+      [-7, 0],
       [-edgeDiagonal, -edgeDiagonal],
     );
     try {
@@ -533,25 +529,4 @@ test("splits a dragged tile with the tile of another section it is dropped on", 
       ),
     )
     .toContain("epic:fixture-staging+epic:fixture-react");
-});
-
-test("the Needs you mark keeps a colour of its own in forced colours", async ({
-  page,
-}) => {
-  await page.emulateMedia({ forcedColors: "active" });
-  await openRail(page, marksRail("left", "light"));
-  const dot = page
-    .getByTestId("side-tab-tile-needs-you-ping")
-    .first()
-    .locator(".rounded-full");
-  await expect(dot).toBeVisible();
-  const painted = await dot.evaluate((element) => {
-    const system = document.createElement("span");
-    system.style.backgroundColor = "CanvasText";
-    document.body.append(system);
-    const own = getComputedStyle(system).backgroundColor;
-    system.remove();
-    return { dot: getComputedStyle(element).backgroundColor, own };
-  });
-  expect(painted.dot).toBe(painted.own);
 });

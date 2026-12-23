@@ -83,6 +83,7 @@ export function LandingTerminalTabStrip(
   props: LandingTerminalTabStripProps,
 ): ReactNode {
   const { onAdd } = props;
+  const rows = landingStripRows(props.tabs, props.placeholder);
   const handleStripDoubleClick = (event: MouseEvent<HTMLDivElement>): void => {
     // Only the empty strip background opens a new tab. A double-click that
     // lands on a tab (or on the "+"/close buttons, whose own click handler
@@ -103,7 +104,7 @@ export function LandingTerminalTabStrip(
     >
       <div className="flex min-w-0 max-w-full flex-[0_1_auto] items-stretch">
         <div className="no-scrollbar flex min-w-0 max-w-full flex-[0_1_auto] items-stretch overflow-x-auto overscroll-x-contain">
-          {landingStripRows(props.tabs, props.placeholder).map((row) =>
+          {rows.map((row) =>
             row.kind === "placeholder" ? (
               <LandingPlaceholderTab
                 key={row.placeholder.instanceId}
@@ -125,7 +126,7 @@ export function LandingTerminalTabStrip(
                 active={row.tab.instanceId === props.activeInstanceId}
                 onActivate={props.onActivate}
                 onClose={props.onClose}
-                onCloseAll={props.onCloseAll}
+                onCloseAll={rows.length > 1 ? props.onCloseAll : null}
                 onRename={props.onRename}
                 canRename={props.canRename(row.tab)}
                 row={landingPanelRowFor({
@@ -345,7 +346,8 @@ function LandingPanelTab(props: {
   readonly active: boolean;
   readonly onActivate: (instanceId: string) => void;
   readonly onClose: (tab: LandingPanelTabRef) => void;
-  readonly onCloseAll: () => void;
+  /** `null` for the only tab, which Close already closes. */
+  readonly onCloseAll: (() => void) | null;
   readonly onRename: (instanceId: string, name: string) => void;
   readonly canRename: boolean;
   readonly row: LandingPanelRowModel;
@@ -457,7 +459,11 @@ function LandingPanelTab(props: {
         <ContextMenuItem onSelect={() => props.onClose(tab)}>
           Close
         </ContextMenuItem>
-        <ContextMenuItem onSelect={props.onCloseAll}>Close all</ContextMenuItem>
+        {props.onCloseAll === null ? null : (
+          <ContextMenuItem onSelect={props.onCloseAll}>
+            Close all
+          </ContextMenuItem>
+        )}
       </ContextMenuContent>
     </ContextMenu>
   );

@@ -1,11 +1,27 @@
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { useHostMentionEntries } from "@/hooks/composer/use-host-mention-entries";
+import {
+  useHostMentionEntries,
+  type MentionHost,
+} from "@/hooks/composer/use-host-mention-entries";
 import type { MentionFlowStep } from "@/lib/composer/mentions";
 
+function mentionHost(
+  hostId: string,
+  label: string,
+  state: "local" | "connected" | "offline",
+): MentionHost {
+  return {
+    hostId,
+    label,
+    isLocal: state === "local",
+    connected: state !== "offline",
+  };
+}
+
 const hosts = [
-  { hostId: "offline-42", label: "Studio Laptop" },
-  { hostId: "other-1", label: "Office" },
+  mentionHost("offline-42", "Studio Laptop", "connected"),
+  mentionHost("other-1", "Office", "connected"),
 ];
 const empty = { entries: [], matchedCount: 0, candidates: [] };
 const root: MentionFlowStep = { kind: "root" };
@@ -64,7 +80,7 @@ describe("host mention entries", () => {
       const name = "atlas.research.example.org";
       const { result } = renderHook(() =>
         useHostMentionEntries(step, "research", empty, {
-          hosts: [...hosts, { hostId: "atlas-1", label: name }],
+          hosts: [...hosts, mentionHost("atlas-1", name, "connected")],
           answered: true,
         }),
       );
@@ -76,10 +92,34 @@ describe("host mention entries", () => {
     },
   );
 
+  it("tells same-named computers apart and lists the offline ones last", () => {
+    const { result } = renderHook(() =>
+      useHostMentionEntries(submenu, "", empty, {
+        hosts: [
+          mentionHost("0000-aaaa", "atlas.lab.example.org", "offline"),
+          mentionHost("0000-bbbb", "atlas.lab.example.org", "connected"),
+          mentionHost("0000-cccc", "zeus.lab.example.org", "connected"),
+          mentionHost("0000-dddd", "zeus.home.example.org", "connected"),
+          mentionHost("0000-eeee", "Laptop", "local"),
+        ],
+        answered: true,
+      }),
+    );
+    expect(
+      result.current.entries.map((entry) => [entry.label, entry.detail]),
+    ).toEqual([
+      ["atlas · bbbb", "Connected"],
+      ["zeus.lab.example.org", "Connected"],
+      ["zeus.home.example.org", "Connected"],
+      ["Laptop", "This computer"],
+      ["atlas · aaaa", "Offline"],
+    ]);
+  });
+
   it("ranks submenu matches by host name and durable id", () => {
     const rankedHosts = [
-      { hostId: "machine-long-42", label: "Development Laptop" },
-      { hostId: "machine-42", label: "Laptop" },
+      mentionHost("machine-long-42", "Development Laptop", "connected"),
+      mentionHost("machine-42", "Laptop", "connected"),
     ];
     const { result, rerender } = renderHook(
       ({ query }) =>

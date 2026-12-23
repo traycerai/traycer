@@ -3,7 +3,7 @@ import {
   usePoolComputerUnavailable,
 } from "@/hooks/host/use-pool-computer-unavailable";
 /**
- * Opener "Terminals" sub-page: pinned "Create new terminal" (which drills into
+ * Opener "Terminals" sub-page: pinned "New terminal" (which drills into
  * workspace selection without leaving cmdk), then existing terminals from
  * `useTerminalList`.
  *
@@ -589,7 +589,7 @@ export function useTerminalsOpenerItems(
     );
     const newTerminal = openerSubpageLeaf({
       id: "open:terminals:new",
-      label: "Create new terminal",
+      label: "New terminal",
       keywords: ["new", "terminal", "shell"],
       subpage: NEW_TERMINAL_WORKSPACE_SUBPAGE,
     });

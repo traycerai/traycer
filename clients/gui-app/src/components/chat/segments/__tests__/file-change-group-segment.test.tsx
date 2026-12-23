@@ -333,7 +333,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
     expect(await tooltipText()).toBe("Wait for the turn to finish, then undo");
   });
 
-  it("disables Undo when nothing is undoable", async () => {
+  it("offers no Undo when nothing is undoable", () => {
     renderGroup({
       ...baseInput(vi.fn(() => "action-1")),
       manifest: {
@@ -347,8 +347,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
       },
     });
 
-    expectUndoUnavailable();
-    expect(await tooltipText()).toBe("Nothing to undo");
+    expect(screen.queryByRole("button", { name: "Undo changes" })).toBeNull();
   });
 
   it("renders mixed undoability counts and dispatches restore", () => {

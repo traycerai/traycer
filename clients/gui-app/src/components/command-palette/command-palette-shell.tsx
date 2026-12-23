@@ -55,6 +55,7 @@ import {
   buildCmdkValue,
   handlePalettePageNavigation,
   paletteFilter,
+  subpageSearchHint,
   usePaletteController,
   usePaletteScrollReset,
 } from "@/components/command-palette/palette-cmdk-controller";
@@ -242,9 +243,10 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
               ref={inputRef}
               value={query}
               onValueChange={handleQueryChange}
-              // The page's heading names it; the field does not say it again.
               placeholder={
-                activeSubpage !== null ? "Search…" : PLACEHOLDER_HINT
+                activeSubpage === null
+                  ? PLACEHOLDER_HINT
+                  : subpageSearchHint(activeSubpage.title)
               }
               leading={
                 activeSubpage === null ? undefined : (

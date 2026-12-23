@@ -11,23 +11,19 @@ import {
   type RootSearchCandidate,
 } from "@/lib/composer/mentions/root-search-ranking";
 import { hostCategoryIcon } from "@/lib/composer/mentions/mention-entry-display";
-import { shortMachineName } from "@/lib/host/short-machine-name";
+import { distinctMachineNames } from "@/lib/host/distinct-machine-names";
 
-/** The short name, or the full one while another computer shares the short. */
-function distinctMachineName(
-  name: string,
-  hosts: ReadonlyArray<MentionHost>,
-): string {
-  const short = shortMachineName(name);
-  const shared = hosts.filter(
-    (host) => shortMachineName(host.label) === short,
-  ).length;
-  return shared > 1 ? name : short;
+function hostStateLabel(host: MentionHost): string {
+  if (host.isLocal) return "This computer";
+  return host.connected ? "Connected" : "Offline";
 }
 
 export interface MentionHost {
   readonly hostId: string;
   readonly label: string;
+  /** The computer the app itself runs on. */
+  readonly isLocal: boolean;
+  readonly connected: boolean;
 }
 
 /** Hosts remain mentionable when unavailable. */
@@ -48,6 +44,7 @@ export function useHostMentionEntries(
     // among the others: the registry builds that row from the host count.
     const normalizedQuery = query.trim().toLowerCase();
     if (!inHosts && normalizedQuery.length === 0) return existing;
+    const names = distinctMachineNames(hosts);
     const hostEntries: MentionMenuEntry[] = hosts
       .flatMap((host) => {
         const score = scoreLabelAndId(host.label, host.hostId, normalizedQuery);
@@ -55,8 +52,8 @@ export function useHostMentionEntries(
         const entry: MentionMenuEntry = {
           id: `host:${host.hostId}`,
           labelPrefix: null,
-          label: distinctMachineName(host.label, hosts),
-          detail: "Host",
+          label: names.get(host.hostId) ?? host.label,
+          detail: hostStateLabel(host),
           description: host.hostId,
           searchText: host.hostId,
           disabledReason: null,
@@ -81,9 +78,11 @@ export function useHostMentionEntries(
           dormant: false,
           preview: null,
         };
-        return [{ entry, score }];
+        return [{ entry, score, away: host.connected ? 0 : 1 }];
       })
-      .toSorted((left, right) => left.score - right.score)
+      .toSorted(
+        (left, right) => left.score - right.score || left.away - right.away,
+      )
       .map(({ entry }) => entry);
     if (inHosts) {
       return {

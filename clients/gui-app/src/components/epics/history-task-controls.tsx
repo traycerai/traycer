@@ -196,7 +196,8 @@ function ActiveSelectionControls(props: {
       </Button>
       <Button
         type="button"
-        variant="destructive-ghost"
+        // Red once there is something to delete; faded red is hard to read.
+        variant={selectedCount === 0 ? "ghost" : "destructive-ghost"}
         size="sm"
         aria-haspopup="dialog"
         data-testid="epics-list-delete-selected"

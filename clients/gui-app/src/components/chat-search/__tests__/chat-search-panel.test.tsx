@@ -604,7 +604,7 @@ describe("ChatSearchPanel: an expanded message hit", () => {
     ).toBeNull();
   });
 
-  it("leads each expanded line with its chat's title, not who wrote it", async () => {
+  it("leads each expanded line with who wrote it, not its chat's title again", async () => {
     const hits = [hit("m0", "first snippet"), hit("m1", "second snippet")];
     showMessageMatches([match("c1", 2, hits[0])]);
     servePages([hits]);
@@ -616,8 +616,8 @@ describe("ChatSearchPanel: an expanded message hit", () => {
     const row = screen.getByRole("button", {
       name: "Agent reply, Sep 8: second snippet",
     });
-    expect(row.textContent).toContain("title-c1");
-    expect(row.textContent).not.toMatch(/^Agent/);
+    expect(row.textContent).toMatch(/^Agent/);
+    expect(row.textContent).not.toContain("title-c1");
   });
 
   it("collapses 13 identical snippets to one row marked x13, opening the best message", async () => {

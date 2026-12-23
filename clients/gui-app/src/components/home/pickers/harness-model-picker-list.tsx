@@ -127,7 +127,9 @@ export function HarnessModelPickerList(
       id={listboxId}
       role="listbox"
       aria-label={modelListboxLabel(hasQuery)}
-      className="h-full overscroll-contain"
+      className="overscroll-contain"
+      // Whole rows: each is 2.25rem, so the last one is never cut at rest.
+      style={{ height: "round(down, 100%, 2.25rem)" }}
       computeItemKey={(index) => rows.at(index)?.id ?? index}
       defaultItemHeight={44}
       increaseViewportBy={120}

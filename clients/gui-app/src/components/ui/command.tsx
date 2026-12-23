@@ -79,8 +79,8 @@ function CommandInput({
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.Input> & {
   /**
-   * Optional leading affordance rendered in place of the search icon - e.g. a
-   * back button when the surface has drilled into a sub-page.
+   * Optional leading affordance before the search icon - e.g. a back button
+   * when the surface has drilled into a sub-page.
    */
   leading?: React.ReactNode;
 }) {
@@ -110,9 +110,8 @@ function CommandInput({
           {...props}
         />
         <InputGroupAddon>
-          {leading ?? (
-            <SearchIcon className="size-4 shrink-0 opacity-50 group-data-[variant=opener]/command:opacity-100" />
-          )}
+          {leading}
+          <SearchIcon className="size-4 shrink-0 opacity-50 group-data-[variant=opener]/command:opacity-100" />
         </InputGroupAddon>
       </InputGroup>
     </div>

@@ -35,6 +35,8 @@ export function HistoryGroupHeader(props: {
       className={cn(
         "sticky top-0 z-10 flex min-h-12 items-center gap-2 bg-[var(--history-surface,var(--canvas))] px-2 py-1.5 max-md:[@media(max-height:240px)]:hidden",
         messages && "z-20 border-t border-border",
+        // The rows' checkboxes hang in the margin, so the header covers it too.
+        !messages && "md:-ms-6.5 md:ps-8.5",
         props.pinBottom && "bottom-0",
       )}
     >

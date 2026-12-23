@@ -1871,7 +1871,7 @@ describe("MobileNavDrawer", () => {
         expect(ping.querySelector(".sr-only")?.textContent).toBe(words);
       };
 
-      expectPing("Pinned task", "needs-you", "", "1 needs you");
+      expectPing("Pinned task", "needs-you", "1", "1 needs you");
       expect(
         within(row("Pinned task")).getByTestId("mobile-nav-task-pin"),
       ).toBeTruthy();
@@ -1974,7 +1974,7 @@ describe("MobileNavDrawer", () => {
 
       const row = await screen.findByTestId("mobile-nav-task-row");
       const ping = within(row).getByTestId("mobile-nav-task-needs-you-ping");
-      expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("");
+      expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
       expect(ping.querySelector(".sr-only")?.textContent).toBe("Needs you");
     });
 
@@ -2158,7 +2158,7 @@ describe("MobileNavDrawer", () => {
       renderDrawer();
       const row = await screen.findByTestId("mobile-nav-task-row");
       const needs = within(row).getByTestId("mobile-nav-task-needs-you-ping");
-      expect(needs.querySelector("[aria-hidden]")?.textContent).toBe("");
+      expect(needs.querySelector("[aria-hidden]")?.textContent).toBe("1");
       expect(needs.querySelector(".sr-only")?.textContent).toBe("Needs you");
     });
 
@@ -2258,7 +2258,7 @@ describe("MobileNavDrawer", () => {
         const row = await screen.findByTestId("mobile-nav-task-row");
         const ping = within(row).getByTestId("mobile-nav-task-needs-you-ping");
         expect(ping.getAttribute("data-ping-count")).toBe("1");
-        expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("");
+        expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
         expect(ping.querySelector(".sr-only")?.textContent).toBe("1 needs you");
       } finally {
         cleanup();
@@ -2296,7 +2296,7 @@ describe("MobileNavDrawer", () => {
         const row = await screen.findByTestId("mobile-nav-task-row");
         const ping = within(row).getByTestId("mobile-nav-task-needs-you-ping");
         expect(ping.getAttribute("data-ping-count")).toBe("1");
-        expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("");
+        expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
         expect(ping.querySelector(".sr-only")?.textContent).toBe("Needs you");
       } finally {
         cleanup();
@@ -2353,7 +2353,7 @@ describe("MobileNavDrawer", () => {
         const row = await screen.findByTestId("mobile-nav-task-row");
         const ping = within(row).getByTestId("mobile-nav-task-needs-you-ping");
         expect(ping.getAttribute("data-ping-count")).toBe("1");
-        expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("");
+        expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
         expect(ping.querySelector(".sr-only")?.textContent).toBe("1 needs you");
       } finally {
         cleanup();
@@ -2391,7 +2391,7 @@ describe("MobileNavDrawer", () => {
         const row = await screen.findByTestId("mobile-nav-task-row");
         const ping = within(row).getByTestId("mobile-nav-task-needs-you-ping");
         expect(ping.getAttribute("data-ping-count")).toBe("1");
-        expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("");
+        expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
         expect(ping.querySelector(".sr-only")?.textContent).toBe("Needs you");
       } finally {
         cleanup();

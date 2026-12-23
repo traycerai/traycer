@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { ChevronDown, ChevronUp, Reply } from "lucide-react";
 import { useStore } from "zustand";
@@ -64,6 +65,8 @@ import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { cn } from "@/lib/utils";
+import { nearestScrollContainer } from "@/lib/dom/nearest-scroll-container";
+import { moveChatTimelineScroller } from "@/components/chat/chat-timeline-follow-latch";
 import { useResolvedTheme } from "@/providers/use-resolved-theme";
 import {
   chatDockKey,
@@ -188,6 +191,7 @@ export function OpenRequestsList(props: {
     if (row !== null) revealInList(list, row);
   }, [currentId, expandedId]);
   useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
+  useOpenRequestStaysInView(listRef);
   const current = entries.findIndex((entry) => entry.request.id === currentId);
   const land = (entry: OpenRequestEntry): void => {
     setCurrentId(entry.request.id);
@@ -282,6 +286,55 @@ export function OpenRequestsList(props: {
       />
     </div>
   );
+}
+
+/** Space left between a request's card and the list that opened under it. */
+const CARD_LIST_GAP_PX = 16;
+
+/**
+ * Opening the list covers the end of the conversation. When that hides the
+ * bottom of a request being read, where its buttons are, the conversation
+ * moves up by what was covered, and never so far that the card's top leaves
+ * the view. A request that was out of view stays there.
+ */
+function useOpenRequestStaysInView(
+  listRef: RefObject<HTMLElement | null>,
+): void {
+  useEffect(() => {
+    // Two frames: the conversation takes its new end inset in the first.
+    let frame = window.requestAnimationFrame(() => {
+      frame = window.requestAnimationFrame(() => {
+        const stack = listRef.current?.closest<HTMLElement>(
+          "[data-chat-lower-surfaces-overlay]",
+        );
+        if (stack === null || stack === undefined) return;
+        const covered = stack.getBoundingClientRect().top - CARD_LIST_GAP_PX;
+        const card = Array.from(
+          stack
+            .closest("[data-chat-pane]")
+            ?.querySelectorAll<HTMLElement>(
+              "[data-request-card]:not([data-settled])",
+            ) ?? [],
+        ).find((element) => {
+          if (stack.contains(element)) return false;
+          const box = element.getBoundingClientRect();
+          return box.bottom > covered && box.top < covered;
+        });
+        const scroller =
+          card === undefined ? null : nearestScrollContainer(card);
+        if (card === undefined || scroller === null) return;
+        const box = card.getBoundingClientRect();
+        const top = scroller.getBoundingClientRect().top;
+        const by = Math.min(box.bottom - covered, box.top - top);
+        if (by <= 0) return;
+        const target = scroller.scrollTop + by;
+        moveChatTimelineScroller(scroller, target, () => {
+          scroller.scrollTop = target;
+        });
+      });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [listRef]);
 }
 
 /**

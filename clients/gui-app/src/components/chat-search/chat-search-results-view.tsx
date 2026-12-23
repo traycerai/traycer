@@ -25,9 +25,7 @@ import type {
 } from "@traycer/protocol/host/chat-search/schemas";
 import { NoMatchState } from "@/components/ui/empty-state";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   chatSearchGroupKey,
   chatSearchRoleLabels,
@@ -57,13 +55,11 @@ export interface ChatSearchOpenTarget {
 }
 
 export interface ChatSearchExpansionTarget {
-  readonly chatTitle: string;
   readonly epicId: string;
   readonly chatId: string;
   readonly best: ChatSearchMessageHit | null;
   readonly matchCount: number;
   readonly expanded: boolean;
-  readonly variant: ChatSearchRowVariant;
 }
 
 export interface ChatSearchResultsViewProps {
@@ -195,7 +191,7 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
             aria-label="Matches in messages"
             className="flex items-center gap-2.5 px-3 pt-3 pb-1 text-ui-xs text-muted-foreground before:flex-1 before:border-t before:border-border after:flex-1 after:border-t after:border-border"
           >
-            matches in messages
+            Matches in messages
           </div>
           <ul className="flex flex-col">
             {messageMatches.map((match) => {
@@ -325,13 +321,11 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
       <div id={expansionId}>
         <LazyExpansion
           target={{
-            chatTitle: match.title,
             epicId: match.epicId,
             chatId: match.chatId,
             best: null,
             matchCount: match.messageMatchCount,
             expanded,
-            variant: "full",
           }}
           renderExpansion={renderExpansion}
         />
@@ -446,27 +440,20 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
       >
         <LazyExpansion
           target={{
-            chatTitle: match.title,
             epicId: match.epicId,
             chatId: match.chatId,
             best: match.best,
             matchCount: match.matchCount,
             expanded,
-            variant,
           }}
           renderExpansion={renderExpansion}
         >
           <ChatSearchMessageRow
             hit={match.best}
-            chatTitle={match.title}
-            epicId={match.epicId}
-            chatId={match.chatId}
             count={1}
             onOpenMessage={({ messageId }) =>
               onOpen({ epicId: match.epicId, chatId: match.chatId, messageId })
             }
-            variant={variant}
-            lead="chat"
             disabled={false}
           />
         </LazyExpansion>
@@ -509,32 +496,18 @@ const ROW_BUTTON_CLASS =
   "relative flex w-full min-w-0 flex-col items-start gap-1 rounded-md px-2.5 py-1.5 text-left text-ui-sm outline-none transition-colors duration-120 hover:bg-foreground/5 active:press-scrim focus-visible:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
 /**
- * What a hit line leads with: the chat it is in (a list of many chats), or who
- * wrote it (a list where the row above already names the chat).
+ * One real message, shared by the collapsed best hit and fetched snippets. It
+ * leads with who wrote it: the row above names the chat.
  */
-export type ChatSearchRowLead = "chat" | "role";
-
-/** One real message, shared by the collapsed best hit and fetched snippets. */
 export function ChatSearchMessageRow(props: {
-  readonly chatTitle: string;
-  /** The match's task and chat, which an untitled chat is named by. */
-  readonly epicId: string;
-  readonly chatId: string;
   readonly hit: ChatSearchMessageHit;
   readonly count: number;
   readonly onOpenMessage: (hit: ChatSearchMessageHit) => void;
-  readonly variant: ChatSearchRowVariant;
-  readonly lead: ChatSearchRowLead;
   readonly disabled: boolean;
 }) {
-  const { hit, count, onOpenMessage, variant, lead, disabled } = props;
+  const { hit, count, onOpenMessage, disabled } = props;
   const navProps = useChatSearchNavProps();
   const role = chatSearchRoleLabels(hit);
-  const chatTitle = displayChatTitle(
-    props.chatTitle,
-    props.epicId,
-    props.chatId,
-  );
   const date = new Date(hit.createdAt).toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",
@@ -552,24 +525,7 @@ export function ChatSearchMessageRow(props: {
       onClick={() => onOpenMessage(hit)}
       className="relative flex w-full min-w-0 items-baseline gap-2 rounded-sm px-2 py-1.5 text-left text-ui-xs outline-none transition-colors duration-120 hover:bg-foreground/6 active:press-scrim focus-visible:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
-      {lead === "role" ? (
-        <span className="shrink-0 text-muted-foreground">{role.short}</span>
-      ) : (
-        <TooltipWrapper
-          label={`In ${chatTitle} · ${role.full}`}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <Badge
-            variant="secondary"
-            size="xs"
-            className={variant === "compact" ? "max-w-1/3" : "max-w-2/5"}
-          >
-            <span className="truncate">{chatTitle}</span>
-          </Badge>
-        </TooltipWrapper>
-      )}
+      <span className="shrink-0 text-muted-foreground">{role.short}</span>
       <ChatSearchCenteredSnippet hit={hit} />
       {count > 1 ? (
         <span

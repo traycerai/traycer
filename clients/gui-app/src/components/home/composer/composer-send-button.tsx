@@ -1,6 +1,7 @@
-import { ArrowUp, Square } from "lucide-react";
+import { ArrowUp, Check, Square } from "lucide-react";
 import {
   memo,
+  use,
   useRef,
   useSyncExternalStore,
   type MouseEvent,
@@ -9,6 +10,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
+import { ComposerQueueEditContext } from "@/components/home/composer/composer-queue-edit-context";
 import { useComposerTileId } from "@/components/home/composer/composer-tile-hooks";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
@@ -210,7 +212,8 @@ function SendButton(props: SendButtonProps) {
   // `title` is suppressed on a disabled <button>). Other disabled states keep
   // the real `disabled` attribute and the native title.
   const hintActive = disabledHint !== null;
-  const label = queueing ? "Queue" : "Send";
+  const savesQueueEdit = use(ComposerQueueEditContext);
+  const label = sendButtonLabel(savesQueueEdit, queueing);
   const press = usePressGuard(hintActive ? false : canSubmit, onPress);
 
   const button = (
@@ -238,7 +241,7 @@ function SendButton(props: SendButtonProps) {
           aria-keyshortcuts="Meta+Enter Control+Enter"
           className={cn(BUTTON_CLASS_NAME, touchSlop && TOUCH_SLOP_CLASS_NAME)}
         >
-          {sendButtonIcon(attachmentPending)}
+          {sendButtonIcon(attachmentPending, savesQueueEdit)}
         </Button>
       </span>
     </TooltipWrapper>
@@ -306,7 +309,15 @@ function StopButton(props: StopButtonProps) {
   );
 }
 
-function sendButtonIcon(attachmentPending: boolean): ReactNode {
+function sendButtonLabel(savesQueueEdit: boolean, queueing: boolean): string {
+  if (savesQueueEdit) return "Save to queue";
+  return queueing ? "Queue" : "Send";
+}
+
+function sendButtonIcon(
+  attachmentPending: boolean,
+  savesQueueEdit: boolean,
+): ReactNode {
   if (attachmentPending) {
     return (
       <AgentSpinningDots
@@ -316,5 +327,9 @@ function sendButtonIcon(attachmentPending: boolean): ReactNode {
       />
     );
   }
-  return <ArrowUp className="size-4" />;
+  return savesQueueEdit ? (
+    <Check className="size-4" />
+  ) : (
+    <ArrowUp className="size-4" />
+  );
 }

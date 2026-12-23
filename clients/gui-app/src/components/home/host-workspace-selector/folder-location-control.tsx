@@ -242,7 +242,14 @@ function FolderLocationMenu(props: {
             <Check className="size-4" aria-hidden />
           ) : null}
         </DropdownMenuItem>
-        {importRows.length === 0 ? null : (
+        {importRows.length === 0 ? (
+          <p
+            className="m-0 px-2 py-1.5 text-ui-xs text-muted-foreground"
+            data-testid="folder-location-no-existing"
+          >
+            No other worktrees in this repository
+          </p>
+        ) : (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger
               data-testid="folder-location-existing"

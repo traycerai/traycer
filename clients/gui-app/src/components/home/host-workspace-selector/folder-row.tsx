@@ -20,10 +20,11 @@ import {
 } from "./workspace-run-item";
 
 /**
- * One compact single-line folder row using the parent grid's shared columns:
- * primary pin / folder / location / branch / actions. A filled pin marks the
- * primary folder; every other row keeps the same outline-pin slot. Actions are
- * always visible in a muted tone, brightening on hover/focus.
+ * One folder over two lines, in the parent grid's shared columns: primary pin /
+ * folder / location / actions, then the whole branch and its source under the
+ * folder. A filled pin marks the primary folder; every other row keeps the same
+ * outline-pin slot. Actions are always visible in a muted tone, brightening on
+ * hover/focus.
  */
 export function FolderRow(props: {
   readonly item: WorkspaceRunItem;
@@ -42,7 +43,7 @@ export function FolderRow(props: {
 
   return (
     <div
-      className="group col-span-full grid min-w-0 grid-cols-subgrid items-center @max-[28rem]:gap-y-0.5 @max-[28rem]:pb-1"
+      className="group col-span-full grid min-w-0 grid-cols-subgrid items-center gap-y-0.5 pb-1"
       data-testid="folder-row"
       data-path={item.displayPath}
     >
@@ -139,8 +140,8 @@ export function FolderRow(props: {
 }
 
 /**
- * Columns after folder identity. Edge states span the location and branch
- * tracks while preserving the final action column.
+ * What follows the folder's name. Edge states take the branch's line while
+ * preserving the final action column.
  */
 function FolderRowBody(props: {
   readonly item: WorkspaceRunItem;
@@ -161,7 +162,7 @@ function FolderRowBody(props: {
   if (item.unresolved) {
     return (
       <>
-        <div className="col-[3/5] flex min-w-0 items-center gap-2 @max-[28rem]:col-[2/3] @max-[28rem]:row-start-2">
+        <div className="col-[2/4] row-start-2 flex min-w-0 items-center gap-2 @max-[24rem]:col-[2/3]">
           <span
             className="min-w-0 truncate text-ui-sm text-muted-foreground"
             data-testid="folder-row-not-available"
@@ -193,7 +194,7 @@ function FolderRowBody(props: {
 
   return (
     <>
-      <div className="min-w-0 @max-[28rem]:col-[2/3] @max-[28rem]:row-start-2">
+      <div className="min-w-0 @max-[24rem]:col-[2/3] @max-[24rem]:row-start-2">
         <FolderLocationControl
           item={item}
           uncommittedByPath={props.uncommittedByPath}
@@ -201,7 +202,7 @@ function FolderRowBody(props: {
           readOnly={props.readOnly}
         />
       </div>
-      <div className="min-w-0 @max-[28rem]:col-[2/3] @max-[28rem]:row-start-3">
+      <div className="col-[2/4] row-start-2 min-w-0 @max-[24rem]:col-[2/3] @max-[24rem]:row-start-3">
         <FolderBranchControl
           item={item}
           boundaryEl={props.boundaryEl}
@@ -232,7 +233,7 @@ function FolderRowActions(props: {
   const showEnvironment = !item.unresolved && !item.metadataPending;
   return (
     <span
-      className="col-start-5 grid shrink-0 grid-cols-2 items-center justify-self-end gap-0.5 @max-[28rem]:col-start-3 @max-[28rem]:row-start-1"
+      className="col-start-4 row-start-1 grid shrink-0 grid-cols-2 items-center justify-self-end gap-0.5 @max-[24rem]:col-start-3"
       data-testid="folder-row-actions"
     >
       <span className="inline-flex size-6 items-center justify-center">

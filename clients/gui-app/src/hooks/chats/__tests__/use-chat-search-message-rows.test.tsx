@@ -187,12 +187,9 @@ describe("ChatSearchExpandedRows: an empty page that still has a cursor", () => 
         base={BASE}
         epicId={EPIC_ID}
         chatId={CHAT_ID}
-        chatTitle="title"
         best={null}
         matchCount={2}
         expanded
-        variant="full"
-        lead="chat"
         onOpenMessage={() => {}}
       />,
       { wrapper: Wrapper },
@@ -223,12 +220,9 @@ describe("ChatSearchExpandedRows: an open row under another query", () => {
         base={{ ...BASE, query }}
         epicId={EPIC_ID}
         chatId={CHAT_ID}
-        chatTitle="title"
         best={null}
         matchCount={2}
         expanded
-        variant="full"
-        lead="chat"
         onOpenMessage={() => {}}
       />
     );

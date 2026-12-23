@@ -922,14 +922,11 @@ function ResultMessages(props: {
         <ChatSearchExpandedRows
           client={props.client}
           base={expansionBase}
-          chatTitle={props.title}
           epicId={props.epicId}
           chatId={match.chatId}
           best={match.best}
           matchCount={match.matchCount}
           expanded
-          variant="compact"
-          lead="role"
           onOpenMessage={onOpenMessage}
         />
       ) : (

@@ -163,6 +163,8 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
 import { resolveScrollToEndPillState } from "@/components/chat/chat-scroll-to-end-pill-state";
 import { ScrollToEndPill } from "@/components/chat/scroll-to-end-pill";
+import { endsOnUnsentReply } from "@/components/courier/courier-unsent-reply";
+import { CourierUnsentReplyNote } from "@/components/courier/courier-unsent-reply-note";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import { useAnimationFrameThrottle } from "@/hooks/use-animation-frame-throttle";
 import {
@@ -3367,6 +3369,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         )
       : shown;
   }, [courierSkin, messages, requestAnswers, transcriptWindow, viewMessages]);
+  const unsentReply = useMemo(() => {
+    if (!courierSkin) return false;
+    const newest = messages.at(-1);
+    if (newest === undefined) return false;
+    // Only the chat's own end says so: a window short of it ends mid-chat.
+    if (transcriptWindow !== null) {
+      const ordinal = skeletonOrdinalByRowId(transcriptWindow.skeleton).get(
+        newest.id,
+      );
+      if (ordinal !== transcriptWindow.rowCount - 1) return false;
+    }
+    return endsOnUnsentReply(messages, renderedMessages);
+  }, [courierSkin, messages, renderedMessages, transcriptWindow]);
   const [savedForView, setSavedForView] = useState(
     () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
   );
@@ -9041,6 +9056,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                         onRailDrawsChange={setRailDrawsTurns}
                       />
                     </div>
+                  ) : null}
+                  {unsentReply ? (
+                    <CourierUnsentReplyNote
+                      chatId={taskId}
+                      bottomOffsetPx={endInset + 4}
+                    />
                   ) : null}
                   {hasContent ? (
                     <ScrollToEndPill

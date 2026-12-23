@@ -49,10 +49,16 @@ export function detailForSuggestion(entry: MentionSuggestionEntry): string {
   // Two shells started in the same Task routinely share a title; the working
   // directory is what tells them apart.
   if (entry.kind === "epic-terminal") return entry.cwd;
-  if (entry.kind === "epic-artifact") return entry.epicTitle;
+  if (entry.kind === "epic-artifact") return taskTitle(entry.epicTitle);
   // The row's trailing subtitle for a browser tab is its url, per the design.
   if (entry.kind === "browser-tab") return entry.url;
   return "";
+}
+
+/** The host names a task whose title it cannot read "Epic <id>". */
+function taskTitle(epicTitle: string): string {
+  const id = /^Epic ([0-9a-f]{8})-[0-9a-f-]{27}$/i.exec(epicTitle)?.[1];
+  return id === undefined ? epicTitle : `Task ${id}`;
 }
 
 export function descriptionForSuggestion(
@@ -109,7 +115,7 @@ export function previewForSuggestion(
       return {
         kind: "text",
         primary: entry.label,
-        secondary: entry.epicTitle,
+        secondary: taskTitle(entry.epicTitle),
         mono: false,
       };
     case "epic-chat":

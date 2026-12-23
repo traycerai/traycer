@@ -135,6 +135,8 @@ interface QueuedMessageRowChromeInput {
   readonly readOnly: boolean;
   readonly canAct: boolean;
   readonly isLocked: boolean;
+  /** Its text is open in the message box. */
+  readonly editing: boolean;
   /** This row has a mutation of its own the host has not answered. */
   readonly mutationInFlight: boolean;
 }
@@ -643,7 +645,7 @@ const QueuedMessageRow = memo(function QueuedMessageRow(props: {
     onToggleExpanded(item.queueItemId);
   }, [onToggleExpanded, item.queueItemId]);
   const editActionCopy = queuedMessageEditActionCopy(item);
-  const statusLabel = queuedMessageStatusLabel(item);
+  const statusLabel = queuedMessageStatusLabel(item, editing);
   const localMark = queuedMessageLocalMark(item, {
     inFlight,
     deliveryUnconfirmed,
@@ -671,6 +673,7 @@ const QueuedMessageRow = memo(function QueuedMessageRow(props: {
     readOnly,
     canAct,
     isLocked: actionState.isLocked,
+    editing,
     mutationInFlight: inFlight !== null,
   });
 
@@ -1463,7 +1466,9 @@ function shouldShowDropIndicatorAfter(input: {
 function queuedMessageRowChrome(
   input: QueuedMessageRowChromeInput,
 ): QueuedMessageRowChrome {
-  const { promptItem, readOnly, canAct, isLocked } = input;
+  const { promptItem, readOnly, canAct } = input;
+  // Its text is in the message box: Save and Cancel there are its actions.
+  const isLocked = input.isLocked || input.editing;
   const userOwned = promptItem !== null && !input.receivedAgentResponse;
   const canCancelOnly = !readOnly && canAct && !isLocked;
   return {
@@ -1557,15 +1562,19 @@ function queuedMessageRowActionState(
 export const QUEUED_MESSAGE_STEER_LABEL = "Steer";
 export const QUEUED_MESSAGE_QUEUED_LABEL = "Queued";
 export const QUEUED_MESSAGE_PAUSED_LABEL = "Paused";
+export const QUEUED_MESSAGE_EDITING_LABEL = "Editing";
 
 type QueuedMessageStatusLabel =
   | typeof QUEUED_MESSAGE_STEER_LABEL
   | typeof QUEUED_MESSAGE_QUEUED_LABEL
-  | typeof QUEUED_MESSAGE_PAUSED_LABEL;
+  | typeof QUEUED_MESSAGE_PAUSED_LABEL
+  | typeof QUEUED_MESSAGE_EDITING_LABEL;
 
 function queuedMessageStatusLabel(
   item: OpenChatQueuedItem,
+  editing: boolean,
 ): QueuedMessageStatusLabel {
+  if (editing) return QUEUED_MESSAGE_EDITING_LABEL;
   if (isDrainingQueueItem(item)) return QUEUED_MESSAGE_QUEUED_LABEL;
   if (item.status === "paused") return QUEUED_MESSAGE_PAUSED_LABEL;
   if (

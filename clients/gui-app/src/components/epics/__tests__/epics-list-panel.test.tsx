@@ -1514,7 +1514,7 @@ describe("<EpicsListPanel />", () => {
       });
       fireEvent.change(input, { target: { value: "picked" } });
 
-      fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+      fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
 
       expect((input as HTMLInputElement).value).toBe("");
       expect(useHistorySearchStore.getState().search.query).toBe("ambient");
@@ -6076,7 +6076,7 @@ describe("<EpicsListPanel />", () => {
     });
     expect(await within(filterButton).findByText("2")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => {
       expect(useHistorySearchStore.getState().search).toMatchObject({
         taskKinds: [],

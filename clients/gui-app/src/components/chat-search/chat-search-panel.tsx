@@ -198,7 +198,6 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
           client={client}
           base={base}
           {...target}
-          lead="chat"
           onOpenMessage={({ messageId }) =>
             openTarget({
               epicId: target.epicId,

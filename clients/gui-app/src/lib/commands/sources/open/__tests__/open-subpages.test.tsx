@@ -989,12 +989,12 @@ describe("rendered Open palette on a cold pool", () => {
     expect(threads.querySelector(".lucide-thread-spool")).not.toBeNull();
   });
 
-  it("ignores click and Enter on Create new terminal with no ready or wakeable owner", () => {
+  it("ignores click and Enter on New terminal with no ready or wakeable owner", () => {
     extraHostsMock.options = [];
     setColdPool();
     renderOpenPalette("Terminals");
 
-    pressDisabledPaletteOption("Create new terminal", "Create new terminal");
+    pressDisabledPaletteOption("New terminal", "New terminal");
     expect(
       screen.queryByPlaceholderText("Create terminal in folder"),
     ).toBeNull();
@@ -1005,9 +1005,7 @@ describe("rendered Open palette on a cold pool", () => {
     terminalBindingsMock.active.isError = true;
     const authority = mountDefaultComputer();
     renderOpenPalette("Terminals");
-    fireEvent.click(
-      screen.getByRole("option", { name: "Create new terminal" }),
-    );
+    fireEvent.click(screen.getByRole("option", { name: "New terminal" }));
     act(() => {
       authority.goCold(DEFAULT_COMPUTER.hostId);
     });
@@ -2482,7 +2480,7 @@ describe("Terminals opener sub-page", () => {
     const items = renderItems(useTerminalsOpenerItems);
     const newTerminal = items[0];
     expect(newTerminal.id).toBe("open:terminals:new");
-    expect(newTerminal.label).toBe("Create new terminal");
+    expect(newTerminal.label).toBe("New terminal");
     expect(newTerminal.subpage?.title).toBe("Create terminal in folder");
     if (newTerminal.subpage === null) {
       throw new Error("expected terminal workspace subpage");

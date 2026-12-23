@@ -665,7 +665,7 @@ describe("MarkdownAnchor right-click menu", () => {
 
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Open in browser", "Open in external browser", "Copy link"]);
+    ).toEqual(["Open in Traycer", "Open in default browser", "Copy link"]);
   });
 
   // It would open in the app on that computer anyway: this machine's browser
@@ -680,7 +680,7 @@ describe("MarkdownAnchor right-click menu", () => {
 
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Open in browser", "Copy link"]);
+    ).toEqual(["Open in Traycer", "Copy link"]);
   });
 
   it("keeps Open in External Browser on a loopback link from this computer", () => {
@@ -694,7 +694,7 @@ describe("MarkdownAnchor right-click menu", () => {
 
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Open in browser", "Open in external browser", "Copy link"]);
+    ).toEqual(["Open in Traycer", "Open in default browser", "Copy link"]);
   });
 
   // The mobile app has no in-app tab for other links, but a fine pointer
@@ -710,8 +710,8 @@ describe("MarkdownAnchor right-click menu", () => {
 
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Open in browser", "Copy link"]);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Open in browser" }));
+    ).toEqual(["Open in Traycer", "Copy link"]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open in Traycer" }));
 
     await waitFor(() => {
       expect(openTab).toHaveBeenCalledWith(null, "http://localhost:8428/");
@@ -724,10 +724,10 @@ describe("MarkdownAnchor right-click menu", () => {
     openLinkMenu("Docs");
 
     expect(
-      screen.queryByRole("menuitem", { name: "Open in browser" }),
+      screen.queryByRole("menuitem", { name: "Open in Traycer" }),
     ).toBeNull();
     expect(
-      screen.getByRole("menuitem", { name: "Open in external browser" }),
+      screen.getByRole("menuitem", { name: "Open in default browser" }),
     ).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Copy link" })).toBeTruthy();
   });
@@ -738,7 +738,7 @@ describe("MarkdownAnchor right-click menu", () => {
     openLinkMenu("Docs");
 
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Open in external browser" }),
+      screen.getByRole("menuitem", { name: "Open in default browser" }),
     );
 
     await waitFor(() => {
@@ -761,7 +761,7 @@ describe("MarkdownAnchor right-click menu", () => {
     renderMarkdownWithBrowserRouting(`[Docs](${DOCS_HREF})`, host);
     openLinkMenu("Docs");
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "Open in browser" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open in Traycer" }));
 
     await waitFor(() => {
       expect(openTab).toHaveBeenCalledWith(null, DOCS_HREF);
@@ -783,7 +783,7 @@ describe("MarkdownAnchor right-click menu", () => {
     return supersedePendingFileLink;
   }
 
-  it.each(["Open in browser", "Open in external browser"])(
+  it.each(["Open in Traycer", "Open in default browser"])(
     "%s supersedes a pending file link",
     (itemName) => {
       const supersedePendingFileLink = renderLinkMenuWithSupersedeSpy();

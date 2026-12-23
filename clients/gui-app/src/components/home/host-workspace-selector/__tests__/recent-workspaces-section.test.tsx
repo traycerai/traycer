@@ -103,7 +103,9 @@ describe("RecentWorkspacesSection", () => {
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(screen.getByRole("button", { name: "Locate alpha" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Forget alpha" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Remove alpha from recent" }),
+    ).toBeTruthy();
   });
 
   it("moves focus to the next Add after a successful row action", async () => {

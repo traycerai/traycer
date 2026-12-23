@@ -258,13 +258,11 @@ describe("ChatSearchResultsView: expansion", () => {
     await user.click(toggle);
 
     expect(renderExpansion).toHaveBeenCalledWith({
-      chatTitle: "title-c1",
       epicId: "epic-1",
       chatId: "c1",
       best: null,
       matchCount: 6,
       expanded: true,
-      variant: "full",
     });
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
   });
@@ -381,13 +379,11 @@ describe("ChatSearchResultsView: a message-hit row", () => {
     await user.click(screen.getByRole("button", { name: "25 matches" }));
 
     expect(renderExpansion).toHaveBeenCalledWith({
-      chatTitle: "title-c1",
       epicId: "epic-1",
       chatId: "c1",
       best,
       matchCount: 25,
       expanded: true,
-      variant: "full",
     });
   });
 
@@ -818,8 +814,8 @@ describe("MessageMatchRow: group separation", () => {
   });
 });
 
-describe("ChatSearchMessageRow: chat-title chip", () => {
-  it("shows the chat title, not the role, for an inter-agent match", () => {
+describe("ChatSearchMessageRow", () => {
+  it("leads with who wrote the message", () => {
     render(
       <ChatSearchMessageRow
         hit={{
@@ -827,43 +823,18 @@ describe("ChatSearchMessageRow: chat-title chip", () => {
           tier: "user",
           interAgent: true,
         }}
-        chatTitle="Design Sync"
-        epicId="epic-1"
-        chatId="c1"
         count={1}
         onOpenMessage={vi.fn<(hit: ChatSearchMessageHit) => void>()}
-        lead="chat"
-        variant="full"
         disabled={false}
       />,
     );
 
-    expect(screen.getByText("Design Sync")).toBeTruthy();
-    expect(screen.queryByText("Other agent")).toBeNull();
-    // The accessible name still carries the role, unaffected by the chip.
+    expect(screen.getByText("Other agent")).toBeTruthy();
     expect(
       screen.getByRole("button", {
         name: /^From another agent, .*: handoff notes$/,
       }),
     ).toBeTruthy();
-  });
-
-  it("falls back to 'Untitled chat' for an empty chat title", () => {
-    render(
-      <ChatSearchMessageRow
-        hit={messageHit({ messageId: "m1", text: "snippet text" })}
-        chatTitle=""
-        epicId="epic-1"
-        chatId="c1"
-        count={1}
-        onOpenMessage={vi.fn<(hit: ChatSearchMessageHit) => void>()}
-        lead="chat"
-        variant="full"
-        disabled={false}
-      />,
-    );
-
-    expect(screen.getByText("Untitled agent")).toBeTruthy();
   });
 });
 
@@ -897,19 +868,19 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
     });
   }
 
-  function renderMessageRow(epicId: string): void {
+  function renderMatch(epicId: string, title: string): void {
     render(
-      <ChatSearchMessageRow
-        hit={messageHit({ messageId: "m1" })}
-        chatTitle=""
-        epicId={epicId}
-        chatId="c1"
-        count={1}
-        onOpenMessage={vi.fn<(hit: ChatSearchMessageHit) => void>()}
-        lead="chat"
-        variant="full"
-        disabled={false}
-      />,
+      <ul>
+        <MessageMatchRow
+          match={{ ...messageMatch({ chatId: "c1", title }), epicId }}
+          expanded={false}
+          onOpen={vi.fn<(target: ChatSearchOpenTarget) => void>()}
+          onToggleExpanded={vi.fn<() => void>()}
+          renderExpansion={() => null}
+          taskTitle={null}
+          variant="full"
+        />
+      </ul>,
     );
   }
 
@@ -919,32 +890,20 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
     ["a worker", { parentId: "root" }, "Untitled worker"],
   ])("reads an untitled %s as %s", (_label, overrides, expected) => {
     openTask("epic-1", [heldChat({ id: "root" }), heldChat(overrides)]);
-    renderMessageRow("epic-1");
+    renderMatch("epic-1", "");
     expect(screen.getByText(expected)).toBeTruthy();
   });
 
   it("reads an untitled match in a task that is not open as Untitled agent", () => {
     openTask("epic-1", [heldChat({})]);
-    renderMessageRow("epic-elsewhere");
+    renderMatch("epic-elsewhere", "");
     expect(screen.getByText("Untitled agent")).toBeTruthy();
     expect(screen.queryByText("New bot")).toBeNull();
   });
 
   it("keeps a match's own title", () => {
     openTask("epic-1", [heldChat({})]);
-    render(
-      <ChatSearchMessageRow
-        hit={messageHit({ messageId: "m1" })}
-        chatTitle="Design Sync"
-        epicId="epic-1"
-        chatId="c1"
-        count={1}
-        onOpenMessage={vi.fn<(hit: ChatSearchMessageHit) => void>()}
-        lead="chat"
-        variant="full"
-        disabled={false}
-      />,
-    );
+    renderMatch("epic-1", "Design Sync");
     expect(screen.getByText("Design Sync")).toBeTruthy();
   });
 

@@ -485,8 +485,7 @@ const MOVES: ReadonlyMap<string, TaskMove> = new Map(
 
 const MOVING_COMPOSER =
   "This task is moving to Acme Platform. You can message its bots when it is done.";
-const OPEN_COMPOSER =
-  "Ask anything, @tag files/folder, or use / to show available commands";
+const OPEN_COMPOSER = "Ask anything. @ for context, / for commands";
 
 function SampleTask(props: {
   readonly top: ReactElement | null;

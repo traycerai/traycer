@@ -283,13 +283,13 @@ function buildNewChatReplaceItem(args: {
 
 const PROVIDER_SUBPAGE: CommandSubpage = {
   id: "composer:provider",
-  title: "Pick provider",
+  title: "Change provider",
   useItems: () => useProviderSubpageItems(),
 };
 
 const MODEL_SUBPAGE: CommandSubpage = {
   id: "composer:model",
-  title: "Pick model",
+  title: "Change model",
   useItems: () => useModelSubpageItems(),
 };
 

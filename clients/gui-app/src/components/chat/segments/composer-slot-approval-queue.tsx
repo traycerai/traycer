@@ -189,36 +189,6 @@ export function ComposerSlotApprovalQueue(
                   </span>
                 </>
               ) : null}
-              <div className="ml-auto flex items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="default"
-                  disabled={!canAct || bulkApprovable.length === 0}
-                  onClick={() => {
-                    for (const approval of bulkApprovable) {
-                      onDecision(approval.approvalId, true);
-                    }
-                  }}
-                >
-                  <Check className="size-3.5" aria-hidden />
-                  Allow all
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={!canAct}
-                  onClick={() => {
-                    for (const approval of actionable) {
-                      onDecision(approval.approvalId, false);
-                    }
-                  }}
-                >
-                  <X className="size-3.5" aria-hidden />
-                  Deny all
-                </Button>
-              </div>
             </>
           ) : null}
         </div>
@@ -245,6 +215,39 @@ export function ComposerSlotApprovalQueue(
           />
         ))}
       </div>
+      {showBulk ? (
+        // After the rows it answers: the widest answer comes once they are read.
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/30 pt-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!canAct || bulkApprovable.length === 0}
+            onClick={() => {
+              for (const approval of bulkApprovable) {
+                onDecision(approval.approvalId, true);
+              }
+            }}
+          >
+            <Check className="size-3.5" aria-hidden />
+            Allow all {bulkApprovable.length}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!canAct}
+            onClick={() => {
+              for (const approval of actionable) {
+                onDecision(approval.approvalId, false);
+              }
+            }}
+          >
+            <X className="size-3.5" aria-hidden />
+            Deny all {actionable.length}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -382,8 +385,8 @@ function ApprovalRow(props: ApprovalRowProps) {
 }
 
 /**
- * The call an approval asks about: its name and one-line input, the
- * description under it, and the whole input behind a disclosure. `toolName`
+ * The call an approval asks about: what it is for, its name and one-line input
+ * under that, and the whole input behind a disclosure. `toolName`
  * is `null` where the card already shows the name as its title.
  */
 export function ApprovalCallDetails(props: {
@@ -394,33 +397,27 @@ export function ApprovalCallDetails(props: {
   const { inputSummary, headline, inputDetail } = props.text;
   return (
     <>
-      {toolName === null && inputSummary === null ? null : (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-code text-foreground/80">
-          {/* An ACP harness names the call by its title, which can carry the
-              whole command, so the name wraps like the summary beside it. */}
-          {toolName === null ? null : (
-            <span className="min-w-0 break-words">
-              {bareToolName(toolName)}
-            </span>
-          )}
-          {toolName !== null && inputSummary !== null ? (
-            <span aria-hidden className="shrink-0 text-muted-foreground/40">
-              ·
-            </span>
-          ) : null}
-          {inputSummary !== null ? (
-            // A permission card puts a whole multi-line command here.
-            <span className="min-w-0 whitespace-pre-wrap break-words text-muted-foreground">
-              {inputSummary}
-            </span>
-          ) : null}
-        </div>
-      )}
       {headline === null ? null : (
         // The headline can be the whole command in place of the cut summary,
         // so it wraps a long unbroken token and keeps the command's lines.
         <p className="m-0 min-w-0 whitespace-pre-wrap break-words text-foreground/85">
           {headline}
+        </p>
+      )}
+      {toolName === null && inputSummary === null ? null : (
+        // An ACP harness names the call by its title, which can carry the
+        // whole command, and a permission card puts a whole multi-line command
+        // in the summary: the two wrap as one text.
+        <p className="m-0 min-w-0 font-mono text-code whitespace-pre-wrap break-words text-muted-foreground">
+          {toolName === null ? null : (
+            <span className="text-foreground/80">{bareToolName(toolName)}</span>
+          )}
+          {toolName !== null && inputSummary !== null ? (
+            <span aria-hidden className="text-muted-foreground/40">
+              {" · "}
+            </span>
+          ) : null}
+          {inputSummary === null ? null : <span>{inputSummary}</span>}
         </p>
       )}
       {inputDetail === null ? null : <ApprovalInput detail={inputDetail} />}

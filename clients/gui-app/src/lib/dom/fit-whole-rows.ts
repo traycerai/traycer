@@ -14,11 +14,18 @@ export function fitWholeRows(
     const { scrollTop } = list;
     list.style.maxHeight = "";
     const available = list.clientHeight;
+    // A list with room for everything needs no cap, and one would only take
+    // its padding away and leave it scrolling by that much.
+    if (list.scrollHeight <= available) return;
+    const paddingTop = Number.parseFloat(getComputedStyle(list).paddingTop);
     // The list may be measured mid-way through a dialog's zoom.
     const scale = list.getBoundingClientRect().height / list.offsetHeight;
     const top = content.getBoundingClientRect().top;
-    const ends = [content, ...content.querySelectorAll(rowSelector)]
-      .map((row) => (row.getBoundingClientRect().bottom - top) / scale)
+    const ends = [...content.querySelectorAll(rowSelector)]
+      .map(
+        (row) =>
+          paddingTop + (row.getBoundingClientRect().bottom - top) / scale,
+      )
       // `clientHeight` is rounded.
       .filter((end) => end <= available + 1);
     list.style.maxHeight =

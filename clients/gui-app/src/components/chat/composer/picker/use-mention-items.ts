@@ -592,7 +592,12 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     () =>
       (mentionHostDirectory.data ?? [])
         .filter((host) => host.kind !== "pool")
-        .map((host) => ({ hostId: host.hostId, label: host.label })),
+        .map((host) => ({
+          hostId: host.hostId,
+          label: host.label,
+          isLocal: host.kind === "local",
+          connected: host.transportDialability === "dialable",
+        })),
     [mentionHostDirectory.data],
   );
 

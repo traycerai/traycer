@@ -26,6 +26,12 @@ import {
   type AnalyticsCommand,
 } from "@/lib/analytics";
 
+/** What a page's search field says: its title without the verb it opens with. */
+export function subpageSearchHint(title: string): string {
+  const things = title.replace(/^(open|pick|change|create) /i, "");
+  return `Search ${things.charAt(0).toLowerCase()}${things.slice(1)}…`;
+}
+
 export function buildCmdkValue(item: CommandItemShape): string {
   return `${item.id} ${item.label}`;
 }
@@ -140,7 +146,9 @@ export function paletteFilter(
   // item's haystack. Empty query already returns 1 from `defaultFilter`.
   const parsed = parseScopePrefix(search);
   const query = parsed?.restQuery ?? search;
-  const score = defaultFilter(value, query, keywords);
+  const score = matchesOneField(query, [value, ...(keywords ?? [])])
+    ? defaultFilter(value, query, keywords)
+    : 0;
   if (score > 0 && PRIMARY_ITEM_IDS.some((id) => value.startsWith(`${id} `)))
     return 1 + score;
   if (score > 0 || keywords === undefined || !isPathLikeQuery(query)) {
@@ -152,6 +160,61 @@ export function paletteFilter(
   // rows - whose keyword is the workspace-relative path - would vanish. Treat a
   // trailing-sub-path match as a top hit so the pasted file sorts to the top.
   return keywords.some((keyword) => matchesPathQuery(query, keyword)) ? 1 : 0;
+}
+
+/**
+ * Whether each word of `query` is found in one of the row's own texts. The
+ * scorer finds letters in order across all of them joined, so a row with many
+ * keywords matches almost any word and shows nothing that says why.
+ */
+function matchesOneField(
+  query: string,
+  fields: ReadonlyArray<string>,
+): boolean {
+  const lowered = fields.map((field) => field.toLowerCase());
+  const words = fields.map(wordsOf);
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .every(
+      (term) =>
+        lowered.some((field) => field.includes(term)) ||
+        words.some((field) =>
+          wordsOf(term).every((part) => abbreviates(part, field, 0)),
+        ),
+    );
+}
+
+/** The words of a label or a path, `camelCase` ones apart. */
+function wordsOf(text: string): ReadonlyArray<string> {
+  return text
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word.length > 0);
+}
+
+/**
+ * Whether `term` shortens some of `words`, from `from` on and in order: each
+ * word it takes from starts it, so "cmpmenu" is "composer menu".
+ */
+function abbreviates(
+  term: string,
+  words: ReadonlyArray<string>,
+  from: number,
+): boolean {
+  if (term.length === 0) return true;
+  for (let at = from; at < words.length; at += 1) {
+    const word = words[at];
+    if (word[0] !== term[0]) continue;
+    let taken = 0;
+    for (const letter of word) {
+      if (letter !== term[taken]) continue;
+      taken += 1;
+      if (abbreviates(term.slice(taken), words, at + 1)) return true;
+    }
+  }
+  return false;
 }
 
 /** The text a row is matched on: what cmdk scores as its value + keywords. */
