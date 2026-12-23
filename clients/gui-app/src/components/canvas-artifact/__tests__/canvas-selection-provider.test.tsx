@@ -99,6 +99,7 @@ vi.mock("@/components/comments/anchored-draft-popover", () => ({
 }));
 
 const BOARD = "boards/home.html";
+const OTHER_BOARD = "boards/other.html";
 const SHA = "sha-1";
 
 function scope(artifactId: string) {
@@ -175,6 +176,8 @@ interface MountedProvider {
   readonly host: SandboxBridgeHost;
   readonly events: () => CanvasFrameEvents;
   readonly pick: () => Deferred;
+  /** A pick on a board the test has mounted besides the first. */
+  readonly pickOn: (path: string) => Deferred;
   readonly setOverlayShown: (shown: boolean) => void;
   /** The shield that takes pointer and key input over the board. */
   readonly shield: () => HTMLElement;
@@ -263,18 +266,20 @@ function mountProviderInPane(
     events().onBridge(BOARD, host);
     events().onServedSource?.(BOARD, SHA);
   });
+  const pickOn = (path: string): Deferred => {
+    const before = pending.length;
+    act(() => {
+      events().onEditPointer(path, { x: 5, y: 5 });
+    });
+    const next = pending.at(before);
+    if (next === undefined) throw new Error("the pick never asked the page");
+    return next;
+  };
   return {
     host,
     events,
-    pick: () => {
-      const before = pending.length;
-      act(() => {
-        events().onEditPointer(BOARD, { x: 5, y: 5 });
-      });
-      const next = pending.at(before);
-      if (next === undefined) throw new Error("the pick never asked the page");
-      return next;
-    },
+    pick: () => pickOn(BOARD),
+    pickOn,
     setOverlayShown: (shown) => act(() => showOverlay(shown)),
     shield: () => {
       const found = view.container.querySelector(
@@ -481,16 +486,39 @@ describe("CanvasSelectionProvider board picks", () => {
 });
 
 describe("CanvasSelectionProvider board selection", () => {
-  it("cancels a pick still waiting on the page, even with nothing selected yet", async () => {
+  it.each([null, "boards/third.html"])(
+    "cancels a pick still waiting on the page when the selected board becomes %s",
+    async (path) => {
+      const provider = mountProvider("artifact-a");
+      const request = provider.pick();
+      expect(selectedSelector()).toBeNull();
+
+      act(() => provider.events().onBoardSelect?.(path));
+      await answer(request, element("div.late"));
+
+      expect(selectedSelector()).toBeNull();
+      expect(provider.boardSelects).toEqual([path]);
+    },
+  );
+
+  // A click picks on the pointer's release and selects the board after it.
+  it("keeps a pick waiting on the board being selected, with an element of another board selected", async () => {
     const provider = mountProvider("artifact-a");
-    const request = provider.pick();
-    expect(selectedSelector()).toBeNull();
+    act(() => {
+      provider.events().onBridge(OTHER_BOARD, provider.host);
+      provider.events().onServedSource?.(OTHER_BOARD, SHA);
+    });
+    await answer(provider.pick(), element("div.a"));
 
-    act(() => provider.events().onBoardSelect?.(null));
-    await answer(request, element("div.late"));
-
+    const request = provider.pickOn(OTHER_BOARD);
+    act(() => provider.events().onBoardSelect?.(OTHER_BOARD));
     expect(selectedSelector()).toBeNull();
-    expect(provider.boardSelects).toEqual([null]);
+    await answer(request, element("div.b"));
+
+    expect(useCanvasSelectionStore.getState().selection).toMatchObject({
+      boardPath: OTHER_BOARD,
+      element: { selector: "div.b" },
+    });
   });
 
   it("clears the element that was selected", async () => {

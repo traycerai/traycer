@@ -590,12 +590,19 @@ export function CanvasSelectionProvider(
       onBoardSelect: (path) => {
         const state = useCanvasSelectionStore.getState();
         const selection = state.selection;
-        if (
+        const picking =
+          state.pendingPick?.owner === selectionOwner
+            ? state.pendingPick
+            : null;
+        if (picking !== null && picking.boardPath === path) {
+          // The click that picks an element also selects its board, so the
+          // pick goes on; only another board's element is let go.
+          if (selection !== null && selection.boardPath !== path)
+            state.retire(selectionOwner, selection.boardPath);
+        } else if (
           path === null ||
-          (selection?.artifactId === artifactId &&
-            selection.boardPath !== path) ||
-          (state.pendingPick?.owner === selectionOwner &&
-            state.pendingPick.boardPath !== path)
+          picking !== null ||
+          (selection?.artifactId === artifactId && selection.boardPath !== path)
         ) {
           requestSequence.current += 1;
           state.retire(selectionOwner, null);
