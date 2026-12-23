@@ -15,6 +15,7 @@ import { BotEditorOverlay } from "../bot-editor-overlay";
 import { TypedText } from "./channel-row";
 import { ChannelSubmenu } from "./channel-submenu";
 import {
+  PROJECT_OFF_NOTE,
   mentionAccount,
   mentionCopy,
   mentionText,
@@ -303,7 +304,10 @@ function ProjectPlaces(
         (scope) =>
           !connected.some((project) => project.scopeKey === scope.scopeKey),
       )
-      .map(({ scopeKey, label }) => ({ scopeKey, label, note: undefined })),
+      .map((scope) => ({
+        ...scope,
+        note: service.listsProjects ? PROJECT_OFF_NOTE : undefined,
+      })),
   ].filter((project) => !listed.has(project.scopeKey));
   const all = useBotTriggerScopeOptions({
     bot,

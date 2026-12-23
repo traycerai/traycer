@@ -9,6 +9,7 @@ import type {
   ConnectorBotKey,
   ConnectorBindingDetails,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import { PROJECT_OFF_NOTE } from "@/components/task-bots/bot-channels/mention-model";
 import { BotWebhookEndpoint } from "@/components/task-bots/bot-triggers/bot-webhook-endpoint";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -124,6 +125,7 @@ export function BotTriggerService(props: {
   readonly controller: BotTriggersController;
   /** Only removing still works once the bot's sandbox is gone. */
   readonly sandboxRemoved: boolean;
+  readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly listKey: string;
   readonly newTriggerRef: Ref<HTMLDivElement>;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
@@ -204,6 +206,7 @@ export function BotTriggerService(props: {
                 : false
             }
             draft={draft}
+            projectOff={props.projectOff(binding)}
             descriptor={service.descriptor}
             options={places}
             disabled={editDisabled}
@@ -257,6 +260,7 @@ function ExistingTrigger(props: {
   readonly binding: ConnectorBindingDetails;
   readonly allowPause: boolean;
   readonly draft: ExistingBindingDraft;
+  readonly projectOff: boolean;
   readonly descriptor: ConnectorBindingSchema;
   readonly options: BotTriggerScopeOptions["options"];
   readonly disabled: boolean;
@@ -278,6 +282,11 @@ function ExistingTrigger(props: {
           descriptor={descriptor}
           label={label}
         />
+        {props.projectOff ? (
+          <span className="text-ui-xs text-muted-foreground">
+            {PROJECT_OFF_NOTE}
+          </span>
+        ) : null}
         {draft.paused ? (
           <span className="text-ui-xs text-muted-foreground">Paused</span>
         ) : null}

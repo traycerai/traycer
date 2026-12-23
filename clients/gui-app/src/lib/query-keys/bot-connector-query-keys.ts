@@ -182,6 +182,16 @@ export function isBotConnectorRead(
   );
 }
 
+/** The reads that show which GitLab projects reach a bot, for every bot. */
+export function isGitlabProjectRead(queryKey: readonly unknown[]): boolean {
+  const [area, kind] = queryKey;
+  return (
+    area === "bot-connector-settings" &&
+    (kind === "mentions" ||
+      (kind === "options" && queryKey.at(-3) === "gitlab"))
+  );
+}
+
 // Mutation keys use TanStack's structural comparison. Match the same client
 // instance and session as the address read without walking the live client.
 function webhookWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {

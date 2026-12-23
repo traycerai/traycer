@@ -31,6 +31,7 @@ import {
   botConnectorReadsOf,
   isBotConnectorOutage,
   refreshBotConnectorReads,
+  refreshGitlabProjectReads,
   sendBotConnectorCall,
   useBotConnectorViewer,
   type BotConnectorViewer,
@@ -1225,7 +1226,7 @@ async function settleWritten(
     else if (outcome !== "idle") input.setSaveFailed(true);
   }
   if ((landed && mine()) || target.cacheBehind.current) {
-    await refreshBindings(target);
+    await refreshWritten(input, target);
   }
 }
 
@@ -1240,7 +1241,7 @@ async function settleStopped(
     if (mine()) target.setHeld(markStaleConfirm);
     await refreshBotReads(target);
   } else if (target.cacheBehind.current) {
-    await refreshBindings(target);
+    await refreshWritten(input, target);
   }
   if (mine()) input.setSaveFailed(true);
 }
@@ -1268,6 +1269,18 @@ function refreshBindings(io: WriteIO): Promise<void> {
     // Pausing, editing or removing a rule can change a chat receipt too.
     queryKey: botConnectorQueryKeys.bindings(io.scope, io.bot),
   });
+}
+
+/** A GitLab rule's save can connect its project, and a removal release it. */
+async function refreshWritten(input: SaveRun, io: WriteIO): Promise<void> {
+  const gitlab = [
+    ...input.owned.filter(({ id }) => id in input.touches),
+    ...Object.values(input.newDrafts),
+  ].some(({ provider }) => provider === "gitlab");
+  await Promise.all([
+    refreshBindings(io),
+    ...(gitlab ? [refreshGitlabProjectReads(io.queryClient)] : []),
+  ]);
 }
 
 /** A stale or refused write rereads every connector query for this session. */

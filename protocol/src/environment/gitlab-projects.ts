@@ -75,15 +75,21 @@ const gitlabProjectSelectionSchema = lazySchema(() =>
 );
 
 /**
- * Saves the ticks of the list `handle` names. `agreed` holds the unticked
- * projects a person agreed to take from the bots that use them, none at first.
- * A client that leaves it out can't ask, so a project in use stays on.
+ * Saves the ticks of the list `handle` names. `agreed` is what the person saw
+ * when they agreed to take unticked projects from the bots that use them: the
+ * projects and the number of bots, none and 0 at first. A client that leaves
+ * it out can't ask, so a project in use stays on.
  */
 export const gitlabProjectsSaveBodySchema = lazySchema(() =>
   z.strictObject({
     handle,
     projects: gitlabProjectSelectionSchema,
-    agreed: z.array(projectId).max(GITLAB_PROJECT_CHOICES_LIMIT).optional(),
+    agreed: z
+      .strictObject({
+        projectIds: z.array(projectId).max(GITLAB_PROJECT_CHOICES_LIMIT),
+        bots: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
 );
 export type GitlabProjectsSaveBody = z.infer<
@@ -99,8 +105,8 @@ const gitlabProjectsInUseSchema = lazySchema(() =>
 );
 export type GitlabProjectsInUse = z.infer<typeof gitlabProjectsInUseSchema>;
 
-/** With `inUse` nothing was saved: a project the save takes off is in use, and
- * `agreed` doesn't name it. */
+/** With `inUse` nothing was saved: bots use a project the save takes off, and
+ * `agreed` leaves out that project or some of the bots. */
 export const gitlabProjectsSaveResponseSchema = lazySchema(() =>
   z.union([
     gitlabProjectsResponseSchema,

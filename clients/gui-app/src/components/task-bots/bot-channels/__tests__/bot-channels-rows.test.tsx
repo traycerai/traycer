@@ -609,12 +609,12 @@ describe("a GitLab project the bot names that is not connected", () => {
     })),
   });
 
-  it("is listed ticked without a note, read as Project 99 when it has no name, and can be unticked", async () => {
+  it("is listed ticked as Not connected, read as Project 99 when it has no name, and can be unticked", async () => {
     const server = createServer({
       channels: [],
       descriptors: [GITLAB_DESCRIPTOR],
-      mentions: [narrowedTo([43, 99])],
-      gitlabConnected: [],
+      mentions: [narrowedTo([42, 43, 99])],
+      gitlabConnected: [project(PLACE_ONE.key, "ready")],
       optionsByScopeKind: {
         "mention-project": [PLACE_ONE],
         project: [PLACE_ONE, { key: "project:43", label: "acme/two" }],
@@ -627,7 +627,10 @@ describe("a GitLab project the bot names that is not connected", () => {
     const panel = screen.getByRole("dialog", { name: "GitLab" });
 
     for (const name of ["acme/two", "Project 99"]) {
-      const row = await within(panel).findByRole("button", { name });
+      const row = await within(panel).findByRole("button", {
+        name: new RegExp(`^${name}`),
+      });
+      expect(within(row).getByText("Not connected")).toBeTruthy();
       expect(row.getAttribute("aria-pressed")).toBe("true");
       expect(row).toHaveProperty("disabled", false);
       // The badge under the bot's name reads the same.
@@ -644,15 +647,40 @@ describe("a GitLab project the bot names that is not connected", () => {
       within(panel).queryByRole("button", { name: "Connect a project" }),
     ).toBeNull();
 
-    await user.click(within(panel).getByRole("button", { name: "Project 99" }));
+    expect(
+      within(
+        within(panel).getByRole("button", { name: /^acme\/one/ }),
+      ).queryByText("Not connected"),
+    ).toBeNull();
+
+    await user.click(
+      within(panel).getByRole("button", { name: /^Project 99/ }),
+    );
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
       expect(
         opsOf(server, "mentions.update").map(({ write }) => write.scopeKeys),
-      ).toEqual([["project:43"]]),
+      ).toEqual([["project:42", "project:43"]]),
     );
+  });
+
+  it("has no note when the server cannot list the connected projects", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_DESCRIPTOR],
+      mentions: [narrowedTo([99])],
+      gitlabConnected: null,
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await sectionLoaded();
+    await user.click(await screen.findByRole("button", { name: "GitLab" }));
+    const panel = screen.getByRole("dialog", { name: "GitLab" });
+
+    await within(panel).findByRole("button", { name: "Project 99" });
+    expect(within(panel).queryByText("Not connected")).toBeNull();
   });
 
   it("heads each mention name by its project number when GitLab names no workspace", async () => {

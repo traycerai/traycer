@@ -120,10 +120,16 @@ describe("the GitLab projects save", () => {
     { title: "one project", body: picked(["42"]) },
     { title: "an id of 20 digits", body: picked(["1".repeat(20)]) },
     { title: "the most projects", body: picked(ids(GITLAB_PROJECT_LIMIT)) },
-    { title: "nothing agreed to", body: { ...picked(["42"]), agreed: [] } },
+    {
+      title: "nothing seen yet",
+      body: { ...picked(["42"]), agreed: { projectIds: [], bots: 0 } },
+    },
     {
       title: "the most projects agreed to",
-      body: { ...picked(["42"]), agreed: ids(GITLAB_PROJECT_CHOICES_LIMIT) },
+      body: {
+        ...picked(["42"]),
+        agreed: { projectIds: ids(GITLAB_PROJECT_CHOICES_LIMIT), bots: 3 },
+      },
     },
   ])("accepts $title", ({ body }) => {
     expect(gitlabProjectsSaveBodySchema.parse(body)).toEqual(body);
@@ -156,15 +162,30 @@ describe("the GitLab projects save", () => {
       body: { ...picked(["42"]), handle: HANDLE.replace("_", "/") },
     },
     {
+      title: "agreed as a plain list of ids",
+      body: { ...picked(["42"]), agreed: ["42"] },
+    },
+    {
       title: "an agreed id that is not a project's",
-      body: { ...picked(["42"]), agreed: ["042"] },
+      body: { ...picked(["42"]), agreed: { projectIds: ["042"], bots: 1 } },
     },
     {
       title: "more agreed to than a list holds",
       body: {
         ...picked(["42"]),
-        agreed: ids(GITLAB_PROJECT_CHOICES_LIMIT + 1),
+        agreed: {
+          projectIds: ids(GITLAB_PROJECT_CHOICES_LIMIT + 1),
+          bots: 1,
+        },
       },
+    },
+    {
+      title: "fewer than no bots",
+      body: { ...picked(["42"]), agreed: { projectIds: [], bots: -1 } },
+    },
+    {
+      title: "part of a bot",
+      body: { ...picked(["42"]), agreed: { projectIds: [], bots: 1.5 } },
     },
   ])("refuses $title", ({ body }) => {
     expect(gitlabProjectsSaveBodySchema.safeParse(body).success).toBe(false);

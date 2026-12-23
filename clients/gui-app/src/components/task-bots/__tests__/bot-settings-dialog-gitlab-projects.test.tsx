@@ -1,5 +1,6 @@
 import {
   deferred,
+  host,
   OWNER_ID,
   KEY,
   dialogState,
@@ -21,6 +22,7 @@ import {
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import type { ConnectorGitlabConnected } from "@traycer/protocol/environment/connector-mentions";
 import {
   createServer,
   ENABLED_SLACK,
@@ -607,6 +609,150 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       expect(opsOf(server, "bindings.create")).toHaveLength(0);
       expect(opsOf(server, "bindings.update")).toHaveLength(0);
       expect(opsOf(server, "bindings.remove")).toHaveLength(0);
+    },
+  );
+});
+
+/** GitLab as a mention service too, so the dialog reads its connected projects. */
+const LISTED_GITLAB: ConnectorTriggerDescriptor = {
+  ...GITLAB_DESCRIPTOR,
+  bindingSchema: {
+    ...GITLAB_DESCRIPTOR.bindingSchema,
+    triggers: [
+      ...GITLAB_DESCRIPTOR.bindingSchema.triggers,
+      {
+        kind: "issue.closed",
+        label: "Issue closed",
+        sender: "human",
+        parameters: [],
+        addressesBot: false,
+        requiresExistingConversation: false,
+      },
+    ],
+    mentionScope: {
+      key: "all",
+      label: "All connected projects",
+      narrowKind: "project",
+    },
+  },
+};
+
+function connected(id: number): ConnectorGitlabConnected {
+  return { installKey: "GL1", scopeKey: `project:${id}`, state: "ready" };
+}
+
+function gitlabTrigger(id: string, scopeKey: string) {
+  return {
+    ...stored({
+      id,
+      provider: "gitlab",
+      installKey: "GL1",
+      scopeKey,
+      triggers: [{ kind: "issue.opened", parameters: {} }],
+    }),
+    ...KEY,
+  };
+}
+
+async function triggersTab(user: UserEvent): Promise<HTMLElement> {
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
+  return dialog;
+}
+
+describe("a stored trigger on a GitLab project that is off the list", () => {
+  it.each([
+    { listed: "lists", gitlabConnected: [connected(43)], notes: 1 },
+    { listed: "cannot list", gitlabConnected: null, notes: 0 },
+  ])(
+    "has $notes note when the server $listed the connected projects",
+    async ({ gitlabConnected, notes }) => {
+      const server = createServer({
+        channels: [],
+        descriptors: [LISTED_GITLAB, SENTRY_DESCRIPTOR],
+        mentions: [{ provider: "gitlab", state: "everywhere", scopes: [] }],
+        gitlabConnected,
+        bindings: [
+          gitlabTrigger("b1", "project:42"),
+          gitlabTrigger("b2", "project:43"),
+          gitlabTrigger("b3", "all"),
+          {
+            ...stored({
+              id: "b4",
+              provider: "sentry",
+              installKey: "S1",
+              scopeKey: "project:7",
+              triggers: [{ kind: "issue.resolved", parameters: {} }],
+            }),
+            ...KEY,
+          },
+        ],
+        options: [],
+      });
+      const user = userEvent.setup();
+      openDialog(server, OWNER_ID, false);
+      const dialog = await triggersTab(user);
+      await within(dialog).findByRole("group", { name: "GitLab" });
+      await within(dialog).findByRole("group", { name: "Sentry" });
+      await waitFor(() => expect(dialogState.queryClient.isFetching()).toBe(0));
+
+      const shown = within(dialog).queryAllByText("Not connected");
+      expect(shown).toHaveLength(notes);
+      for (const note of shown)
+        expect(note.parentElement?.textContent).toContain("Project 42");
+    },
+  );
+
+  it.each([
+    { after: "lists it", gitlabConnected: [connected(42)], notes: 0 },
+    { after: "still leaves it out", gitlabConnected: [], notes: 1 },
+  ])(
+    "has $notes note after its save, when the server then $after",
+    async ({ gitlabConnected, notes }) => {
+      // The host refuses the new look, which keeps the dialog open after the
+      // trigger's save without reading any connector setting again.
+      host.methods.add("epic.setChatAppearance");
+      host.appearanceUpdated = false;
+      const server = createServer({
+        channels: [],
+        descriptors: [LISTED_GITLAB],
+        mentions: [{ provider: "gitlab", state: "everywhere", scopes: [] }],
+        gitlabConnected: [],
+        bindings: [gitlabTrigger("b1", "project:42")],
+        options: [],
+      });
+      const user = userEvent.setup();
+      openDialogAtTab(server, OWNER_ID, false, "profile");
+
+      const dialog = await screen.findByRole("dialog");
+      const mascots = await within(dialog).findAllByRole("button", {
+        name: /^Mascot: /,
+      });
+      const other = mascots.find(
+        (mascot) => mascot.getAttribute("aria-pressed") === "false",
+      );
+      if (other === undefined) throw new Error("no other mascot colour");
+      await user.click(other);
+      await triggersTab(user);
+      await within(dialog).findByText("Not connected");
+      await user.click(within(dialog).getByRole("button", { name: "Edit" }));
+      await user.click(
+        within(dialog).getByRole("checkbox", { name: "Issue closed" }),
+      );
+
+      server.state.gitlabConnected = gitlabConnected;
+      await user.click(saveButton());
+      await waitFor(() => {
+        expect(opsOf(server, "bindings.update")).toHaveLength(1);
+        expect(host.appearanceWrites).toBe(1);
+        expect(dialogState.queryClient.isMutating()).toBe(0);
+        expect(dialogState.queryClient.isFetching()).toBe(0);
+      });
+
+      expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
+      expect(within(dialog).queryAllByText("Not connected")).toHaveLength(
+        notes,
+      );
     },
   );
 });

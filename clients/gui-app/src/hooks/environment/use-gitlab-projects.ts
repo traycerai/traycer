@@ -18,6 +18,7 @@ import type {
   GitlabProjectsSaveBody,
   GitlabProjectsSaveResponse,
 } from "@traycer/protocol/environment/gitlab-projects";
+import { refreshGitlabProjectReads } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
 import {
@@ -172,6 +173,10 @@ export function useGitlabProjectsSave(
           ? connectorServicesScopeKey(save.environmentId, viewerId)
           : gitlabProjectsKey(save.environmentId, viewerId),
       });
+    },
+    onSettled: (answer) => {
+      if (answer === undefined || !("inUse" in answer))
+        void refreshGitlabProjectReads(queries);
     },
   });
 }

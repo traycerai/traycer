@@ -57,6 +57,8 @@ export interface MentionService {
   readonly workspaces: readonly MentionWorkspace[];
   /** The connected GitLab projects. */
   readonly projects: readonly ConnectorGitlabConnected[];
+  /** Whether `projects` is all of them, so that a missing one is off. */
+  readonly listsProjects: boolean;
 }
 export interface MentionDraft {
   readonly identity: string;
@@ -124,6 +126,21 @@ function connectedProjects(
   );
 }
 
+/** Beside a project that the bot's settings name and the Connectors list lacks. */
+export const PROJECT_OFF_NOTE = "Not connected";
+
+/** Whether a GitLab project is off the Connectors list. */
+export function isProjectOff(
+  { projects, listsProjects }: MentionService,
+  scope: MentionScope,
+): boolean {
+  return (
+    listsProjects &&
+    scope.scopeKey !== "all" &&
+    !projects.some((project) => sameScope(project, scope))
+  );
+}
+
 function isOn(choice: MentionChoice | null): boolean {
   return choice !== null && choice.state !== "removed";
 }
@@ -168,6 +185,7 @@ export function mentionServices(
       workspaces,
       where: { allLabel: scope.label, optionsKind },
       projects: provider === "gitlab" ? connectedProjects(listing) : [],
+      listsProjects: provider === "gitlab" && listing.gitlabConnected !== null,
     });
     byProvider.delete(provider);
   }
@@ -193,6 +211,7 @@ function withChats(
       workspaces,
       where: null,
       projects: [],
+      listsProjects: false,
     });
   }
   return rows;

@@ -17,6 +17,7 @@ import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance
 import { CHAT_DESCRIPTION_MAX_LENGTH } from "@traycer/protocol/host/epic/chat-description";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { BotPrivacyField } from "@/components/task-bots/bot-privacy";
+import { isProjectOff } from "./bot-channels/mention-model";
 import {
   useBotMentions,
   type BotMentionsForm,
@@ -625,6 +626,13 @@ function ConnectorSections(props: {
           bot={channels.bot}
           sandboxRemoved={sandboxRemoved}
           saveMode="none"
+          projectOff={(binding) =>
+            props.connectors.mentions.services.some(
+              (service) =>
+                service.provider === binding.provider &&
+                isProjectOff(service, binding),
+            )
+          }
           onConnectors={(provider) =>
             connect(
               provider,

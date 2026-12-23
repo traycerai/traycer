@@ -118,6 +118,9 @@ function ConnectedGitlabProjects(props: {
 
 type SaveIssue = "failed" | "changed" | "connect";
 
+/** What a save agrees to before the person was asked anything. */
+const NONE_IN_USE: GitlabProjectsInUse = { projectIds: [], bots: 0 };
+
 /** A save that waits for the person's answer. */
 interface RemovalQuestion {
   readonly projects: GitlabProjectsSaveBody["projects"];
@@ -147,7 +150,7 @@ function GitlabProjectsDialog(props: {
   const saving = slot.holder !== null;
   const submit = (
     projects: GitlabProjectsSaveBody["projects"],
-    agreed: readonly string[],
+    agreed: GitlabProjectsInUse,
     opener: HTMLButtonElement,
   ): void => {
     const handle = choices.data?.handle;
@@ -158,7 +161,7 @@ function GitlabProjectsDialog(props: {
     void save
       .mutateAsync({
         environmentId,
-        body: { handle, projects, agreed: [...agreed] },
+        body: { handle, projects, agreed },
       })
       .then((answer) => {
         if (!mayEdit()) return;
@@ -216,7 +219,7 @@ function GitlabProjectsDialog(props: {
         saving={saving}
         issue={issue}
         onCancel={onClose}
-        onSave={(projects, opener) => submit(projects, [], opener)}
+        onSave={(projects, opener) => submit(projects, NONE_IN_USE, opener)}
       />
     );
   return (
@@ -256,11 +259,7 @@ function GitlabProjectsDialog(props: {
             blockedReason={null}
             onConfirm={() => {
               ask(null);
-              submit(
-                question.projects,
-                question.inUse.projectIds,
-                question.opener,
-              );
+              submit(question.projects, question.inUse, question.opener);
             }}
           />
         )}
