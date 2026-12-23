@@ -947,6 +947,12 @@ export interface EpicCanvasStore {
     publishedInstanceId: string,
     liveRef: EpicCanvasTileRef,
   ) => void;
+  /** Retarget an open top-level chat-draft tile's host in place without remounting. */
+  updateChatDraftTileHost: (
+    epicId: string,
+    draftId: string,
+    hostId: string,
+  ) => void;
   prepareCloseCanvasTabFocusTarget: (
     tabId: string,
     paneId: string,
@@ -3692,6 +3698,49 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               ...updated,
               closedTilePayloadsByTabId: state.closedTilePayloadsByTabId,
             };
+          });
+        },
+
+        updateChatDraftTileHost: (epicId, draftId, hostId) => {
+          set((state) => {
+            let nextCanvasByTabId: Record<
+              string,
+              EpicCanvasState | undefined
+            > | null = null;
+            for (const [tabId, canvas] of Object.entries(state.canvasByTabId)) {
+              if (
+                canvas === undefined ||
+                state.tabsById[tabId]?.epicId !== epicId
+              ) {
+                continue;
+              }
+              let changed = false;
+              const nextTiles: Record<string, EpicCanvasTileRef> = {};
+              for (const [instanceId, tile] of Object.entries(
+                canvas.tilesByInstanceId,
+              )) {
+                if (tile === undefined) continue;
+                if (
+                  tile.type === "chat-draft" &&
+                  tile.id === draftId &&
+                  tile.hostId !== hostId
+                ) {
+                  nextTiles[instanceId] = { ...tile, hostId };
+                  changed = true;
+                } else {
+                  nextTiles[instanceId] = tile;
+                }
+              }
+              if (!changed) continue;
+              nextCanvasByTabId ??= { ...state.canvasByTabId };
+              nextCanvasByTabId[tabId] = {
+                ...canvas,
+                tilesByInstanceId: nextTiles,
+              };
+            }
+            return nextCanvasByTabId === null
+              ? state
+              : { canvasByTabId: nextCanvasByTabId };
           });
         },
 

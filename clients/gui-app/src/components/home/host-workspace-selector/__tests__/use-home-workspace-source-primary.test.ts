@@ -50,7 +50,7 @@ describe("useHomeWorkspaceSource primaryWorkspacePath - the pinned folder wins",
       draftId: null,
     };
     const { result } = renderHook(() =>
-      useHomeWorkspaceSource(stagingKey, null, TEST_HOST_ID),
+      useHomeWorkspaceSource(stagingKey, null, TEST_HOST_ID, null),
     );
 
     act(() => {
@@ -73,7 +73,7 @@ describe("useHomeWorkspaceSource primaryWorkspacePath - the pinned folder wins",
       draftId,
     };
     const { result } = renderHook(() =>
-      useHomeWorkspaceSource(stagingKey, null, TEST_HOST_ID),
+      useHomeWorkspaceSource(stagingKey, null, TEST_HOST_ID, null),
     );
 
     act(() => {
@@ -94,7 +94,7 @@ describe("useHomeWorkspaceSource primaryWorkspacePath - the pinned folder wins",
       draftId: null,
     };
     const { result } = renderHook(() =>
-      useHomeWorkspaceSource(stagingKey, null, TEST_HOST_ID),
+      useHomeWorkspaceSource(stagingKey, null, TEST_HOST_ID, null),
     );
 
     act(() => {

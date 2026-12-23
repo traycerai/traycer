@@ -24,15 +24,6 @@ import type { CreateChatRequestV18 } from "@traycer/protocol/host/epic/unary-sch
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-const tabClient = vi.hoisted(
-  (): { value: HostClient<HostRpcRegistry> | null } => ({
-    value: null,
-  }),
-);
-vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => tabClient.value,
-}));
-
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
     message: vi.fn(),
@@ -151,10 +142,12 @@ afterEach(() => {
 describe("useEpicSendChatDraft", () => {
   function mount(minor: number, userId: string) {
     const fixture = fixtureAt(minor);
-    tabClient.value = fixture.client;
-    const hook = renderHook(() => useEpicSendChatDraft(userId), {
-      wrapper: fixture.Wrapper,
-    });
+    const hook = renderHook(
+      () => useEpicSendChatDraft(fixture.client, userId),
+      {
+        wrapper: fixture.Wrapper,
+      },
+    );
     return { fixture, hook };
   }
 
