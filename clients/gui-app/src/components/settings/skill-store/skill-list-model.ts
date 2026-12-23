@@ -13,16 +13,8 @@ import {
   type TraycerSkill,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import {
-  sourceUpdateName,
-  type TaskOrBotPlace,
-} from "@/lib/skill-store/skill-store-words";
-import {
-  environmentPick,
-  type SkillsPick,
-  type SkillsPickEnvironment,
-} from "@/lib/skill-store/skills-pick";
-import type { SkillTicks } from "./skill-list-view";
+import { sourceUpdateName } from "@/lib/skill-store/skill-store-words";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import type { OpenOverList } from "./skill-open-selection";
 
 export type SkillListsStatus = "reading" | "ready" | "failed";
@@ -247,24 +239,14 @@ export function placeKey(place: SkillPlace): string {
     case "factory":
       return taskKey(place.taskId, place.name);
     case "bot":
-      return `bot:${taskKey(place.taskId, place.taskName)}:${place.name === null ? "" : place.chatId}`;
+      return place.name === null
+        ? `bot:${taskKey(place.taskId, place.taskName)}:`
+        : `bot:${place.taskId ?? ""}:${place.chatId}`;
   }
 }
 
 function taskKey(taskId: string | null, name: string | null): string {
   return `task:${name === null || taskId === null ? "" : taskId}`;
-}
-
-/** The ticks let the row through: any ticked value of a filter, in both filters. */
-export function rowTicked(
-  environment: SkillsPickEnvironment,
-  row: ListRow,
-  { who, source }: SkillTicks,
-): boolean {
-  return (
-    (who.size === 0 || whoKeys(row).some((key) => who.has(key))) &&
-    (source.size === 0 || source.has(sourceKey(environment, row)))
-  );
 }
 
 function environmentOwner(environment: SkillsPickEnvironment): SkillOwner {
@@ -277,326 +259,12 @@ function environmentOwner(environment: SkillsPickEnvironment): SkillOwner {
       };
 }
 
-/** Rows under one sub-heading: a task or bot inside the pick, or where rows from outside it come from. */
-export interface SubGroup {
-  readonly key: string;
-  readonly heading: string;
-  /** What pressing the heading picks; null for Traycer's skills and a task or bot this person cannot open. */
-  readonly picks: SkillsPick | null;
-  readonly rows: readonly ListRow[];
-}
-
-/**
- * What a pick lists, in three groups: the skills set on it; those set on the
- * tasks and bots inside it (an environment's tasks then bots, a task's bots;
- * a bot has none); and those that reach it from outside (a bot's task, the
- * environment, in Personal each team's Everywhere skills, and Traycer's
- * skills, last). A skill set on several of them is listed under each.
- */
-export interface PickList {
-  readonly own: readonly ListRow[];
-  readonly inside: readonly SubGroup[];
-  readonly outside: readonly SubGroup[];
-}
-
-type Slot =
-  | { readonly group: "own" }
-  | { readonly group: "inside"; readonly place: TaskOrBotPlace }
-  | { readonly group: "outside"; readonly from: Source };
-
-type Source =
-  | { readonly kind: "task"; readonly place: FactoryPlace }
-  | { readonly kind: "environment"; readonly owner: SkillOwner }
-  | { readonly kind: "traycer" };
-
-type FactoryPlace = Extract<TaskOrBotPlace, { kind: "factory" }>;
-
-/** The key of the sub-group of Traycer's skills. */
-export const FROM_TRAYCER = "from-traycer";
-
-const TRAYCER = {
-  group: "outside",
-  from: { kind: "traycer" },
-} as const satisfies Slot;
-
-export function pickList(pick: SkillsPick, rows: readonly ListRow[]): PickList {
-  const own: ListRow[] = [];
-  const groups = new Map<string, Placed & { readonly rows: ListRow[] }>();
-  const slotted = (slot: Exclude<Slot, { group: "own" }>) => {
-    const placed = subGroupOf(pick, slot);
-    const known = groups.get(placed.key);
-    if (known !== undefined) return known.rows;
-    const fresh: Placed & { readonly rows: ListRow[] } = {
-      ...placed,
-      rows: [],
-    };
-    groups.set(placed.key, fresh);
-    return fresh.rows;
-  };
-  for (const row of rows)
-    for (const slot of row.skill === null
-      ? [TRAYCER]
-      : slotsOf(pick, row.places, row.owner))
-      (slot.group === "own" ? own : slotted(slot)).push(row);
-  const sorted = [...groups.values()].sort(
-    (a, b) => a.rank - b.rank || a.sortName.localeCompare(b.sortName),
-  );
-  const inside = sorted.filter((group) => group.rank < INSIDE_RANKS);
-  const outside = sorted.filter((group) => group.rank >= INSIDE_RANKS);
-  const forAgent = markedForAgent(pick, [
-    ...own,
-    ...outside.flatMap((group) => group.rows),
-  ]);
-  const subGroup =
-    (mark: (row: ListRow) => ListRow) =>
-    ({ key, heading, picks, rows: listed }: (typeof sorted)[number]) => ({
-      key,
-      heading,
-      picks,
-      rows: byName(listed.map(mark)),
-    });
-  return {
-    own: byName(own.map(forAgent)),
-    inside: inside.map(subGroup((row) => row)),
-    outside: outside.map(subGroup(forAgent)),
-  };
-}
-
-/** How narrowly a skill reaches an agent, narrowest first, as `skill-precedence.ts` ranks them. */
-const AGENT_LEVELS = {
-  bot: 0,
-  factory: 1,
-  environment: 2,
-  all_environments: 3,
-  all_users: 4,
-} as const;
-
-/**
- * On a task or a bot, a skill listed from further out loses its name to a
- * same-name one nearer the pick, as the pick's agents are given them: a bot's
- * own, then its task's, the environment's, then every user's. Skills at one
- * level keep the service's mark, which settles those.
- * An environment's agents differ in what reaches them, so its view keeps the
- * service's marks alone.
- */
-function markedForAgent(
-  pick: SkillsPick,
-  listed: readonly ListRow[],
-): (row: ListRow) => ListRow {
-  if (pick.kind === "environment") return (row) => row;
-  const nearest = new Map<string, { level: number; row: ListRow }>();
-  for (const row of listed) {
-    const level = levelForAgent(pick, row);
-    const held = nearest.get(row.name);
-    // At one level the service's mark settles the tie, so the row it leaves
-    // in use is the one named as used instead.
-    const settlesTie =
-      held !== undefined &&
-      level === held.level &&
-      held.row.notInUse !== null &&
-      row.notInUse === null;
-    if (held === undefined || level < held.level || settlesTie)
-      nearest.set(row.name, { level, row });
-  }
-  return (row) => {
-    const winner = nearest.get(row.name);
-    if (
-      row.notInUse !== null ||
-      winner === undefined ||
-      levelForAgent(pick, row) <= winner.level
-    )
-      return row;
-    return { ...row, notInUse: { usedInstead: winner.row.skill } };
-  };
-}
-
-function levelForAgent(
-  pick: Exclude<SkillsPick, { kind: "environment" }>,
-  row: ListRow,
-): number {
-  return Math.min(
-    ...row.places.map((place) => {
-      switch (place.kind) {
-        // A chat id is unique only within its task, as `slotsOf` places it.
-        case "bot":
-          return pick.kind === "bot" &&
-            place.chatId === pick.chatId &&
-            place.taskId === pick.taskId
-            ? AGENT_LEVELS.bot
-            : Number.POSITIVE_INFINITY;
-        case "factory":
-          return place.taskId === pick.taskId
-            ? AGENT_LEVELS.factory
-            : Number.POSITIVE_INFINITY;
-        default:
-          return AGENT_LEVELS[place.kind];
-      }
-    }),
-  );
-}
-
-function byName(rows: readonly ListRow[]): readonly ListRow[] {
-  return [...rows].sort((a, b) => a.name.localeCompare(b.name));
-}
-
-/** Where a skill with these places is listed for the pick; nowhere when it reaches no agent of it. */
-function slotsOf(
-  pick: SkillsPick,
-  places: readonly SkillPlace[],
-  owner: SkillOwner,
-): readonly Slot[] {
-  const tasksAndBots = places.filter(
-    (place): place is TaskOrBotPlace =>
-      place.kind === "factory" || place.kind === "bot",
-  );
-  if (tasksAndBots.length < places.length) {
-    if (pick.kind === "environment" && ownedHere(pick.environment, owner))
-      return [{ group: "own" }];
-    return [{ group: "outside", from: { kind: "environment", owner } }];
-  }
-  return tasksAndBots.flatMap((place): Slot[] => {
-    switch (pick.kind) {
-      case "environment":
-        return [{ group: "inside", place }];
-      case "task":
-        if (place.taskId !== pick.taskId) return [];
-        return place.kind === "factory"
-          ? [{ group: "own" }]
-          : [{ group: "inside", place }];
-      case "bot":
-        if (place.kind === "bot")
-          return place.chatId === pick.chatId && place.taskId === pick.taskId
-            ? [{ group: "own" }]
-            : [];
-        return place.taskId === pick.taskId
-          ? [{ group: "outside", from: { kind: "task", place } }]
-          : [];
-    }
-  });
-}
-
 /** In Personal, a team's skill arrives from outside; a team's environment lists only its own. */
-function ownedHere(
+export function ownedHere(
   environment: SkillsPickEnvironment,
   owner: SkillOwner,
 ): boolean {
   return !environment.personal || owner.kind === "user";
-}
-
-/** A sub-heading before its rows, with where it sorts. */
-interface Placed {
-  readonly key: string;
-  readonly heading: string;
-  readonly picks: SkillsPick | null;
-  /** Tasks, then bots, inside; then a bot's task, the environment, teams, Traycer. */
-  readonly rank: number;
-  readonly sortName: string;
-}
-
-/** Ranks below this are inside the pick. */
-const INSIDE_RANKS = 2;
-
-function subGroupOf(
-  pick: SkillsPick,
-  slot: Exclude<Slot, { group: "own" }>,
-): Placed {
-  return slot.group === "inside"
-    ? insideGroupOf(pick, slot.place)
-    : outsideGroupOf(pick, slot.from);
-}
-
-function insideGroupOf(pick: SkillsPick, place: TaskOrBotPlace): Placed {
-  if (place.kind === "factory")
-    return {
-      key: `task:${place.taskId}`,
-      heading: `Task · ${place.name ?? "A task"}`,
-      picks:
-        place.name === null ? null : taskPick(pick, place.taskId, place.name),
-      rank: 0,
-      sortName: place.name ?? "",
-    };
-  return {
-    // A chat id is unique only within its task.
-    key: `bot:${place.taskId ?? ""}:${place.chatId}`,
-    heading: `Bot · ${place.name ?? "A bot"}`,
-    picks:
-      place.name === null || place.taskId === null
-        ? null
-        : {
-            kind: "bot",
-            taskId: place.taskId,
-            chatId: place.chatId,
-            name: place.name,
-            appearance: place.appearance,
-            // Only a task's own list knows the name of the task its bots are in.
-            taskName: pick.kind === "task" ? pick.name : null,
-            environment: pick.environment,
-          },
-    rank: 1,
-    sortName: place.name ?? "",
-  };
-}
-
-function outsideGroupOf(pick: SkillsPick, from: Source): Placed {
-  switch (from.kind) {
-    case "task":
-      return {
-        key: `from-task:${from.place.taskId}`,
-        heading: `From its task · ${from.place.name ?? "A task"}`,
-        picks:
-          from.place.name === null
-            ? null
-            : taskPick(pick, from.place.taskId, from.place.name),
-        rank: 2,
-        sortName: "",
-      };
-    case "environment":
-      return environmentGroupOf(pick, from.owner);
-    case "traycer":
-      return {
-        key: FROM_TRAYCER,
-        heading: "From Traycer · built-in",
-        picks: null,
-        rank: 5,
-        sortName: "",
-      };
-  }
-}
-
-/** Where skills of a whole environment come from: the pick's own, or in Personal, a team's. */
-function environmentGroupOf(pick: SkillsPick, owner: SkillOwner): Placed {
-  if (ownedHere(pick.environment, owner))
-    return {
-      key: "from-environment",
-      heading: `From ${pick.environment.name}`,
-      picks: environmentPick(pick.environment),
-      rank: 3,
-      sortName: "",
-    };
-  const name = owner.name ?? "A team";
-  const { environmentId } = owner;
-  return {
-    key: `from-team:${environmentId ?? name}`,
-    heading: `From ${name}`,
-    picks:
-      environmentId === null
-        ? null
-        : environmentPick({ environmentId, name, personal: false }),
-    rank: 4,
-    sortName: name,
-  };
-}
-
-function taskPick(pick: SkillsPick, taskId: string, name: string): SkillsPick {
-  return { kind: "task", taskId, name, environment: pick.environment };
-}
-
-/** Each row once per place it is listed; what the Skills tab counts. */
-export function listedRows(list: PickList): readonly ListRow[] {
-  return [
-    ...list.own,
-    ...[...list.inside, ...list.outside].flatMap((group) => group.rows),
-  ];
 }
 
 /** A row the search leaves: its name or its description holds what was typed, in any case. */
@@ -623,8 +291,8 @@ export function orderedWaitingChanges(
 }
 
 /**
- * One row of Needs approval: one per skill with waiting changes in the current
- * pick, matching backend reconciliation where one decision settles the skill.
+ * One row of Needs approval: one per skill with waiting changes, matching
+ * backend reconciliation where one decision settles the skill.
  */
 export interface WaitingRow {
   readonly skill: ListedSkill;

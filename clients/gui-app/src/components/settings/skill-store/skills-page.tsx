@@ -12,6 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   useConfirmedSkillList,
   useDeletedSkillsQuery,
+  useRereadSkillStoreEachRound,
   useRereadSkillStoreOnFocus,
   useSkillListQuery,
   type SkillListAnswer,
@@ -31,13 +32,15 @@ import {
 } from "@/stores/tabs/settings-open-intent-store";
 import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-reveal";
 import { ActivityTab, ActivityTabDot } from "./activity-tab";
-import { AddSkill } from "./add-skill";
+import { AddSkillButton } from "./add-skill-button";
+import { AddSkillDialog } from "./add-skill-dialog";
 import { ReviewHistoryEntry } from "./review-history-entry";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
 import { NeedsApproval } from "./needs-approval";
 import { SkillListRead } from "./skill-list-read";
 import { SkillListTab } from "./skill-list-tab";
 import {
+  ALL_OPEN,
   NO_TICKS,
   OPENING_VIEW,
   type SkillListView,
@@ -58,6 +61,7 @@ import {
   type ReviewSteps,
   type ShownOverList,
 } from "./skill-open-selection";
+import { viewForBot } from "./skill-table-model";
 import { RemovedSkillDialog, SkillDialog } from "./skill-dialog";
 import { SkillsPageShell } from "./skills-page-shell";
 import { SkillsSettingsTab } from "./skills-settings-tab";
@@ -66,16 +70,11 @@ import { useAskedPage } from "./use-asked-page";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
-import {
-  skillsPickKey,
-  type SkillsPick,
-  type SkillsPickEnvironment,
-} from "@/lib/skill-store/skills-pick";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import type {
   DeletedSkill,
-  NewSkillsMode,
-  SkillList,
   SkillDerivation,
+  SkillList,
   SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
 import {
@@ -99,12 +98,11 @@ type SkillsPageTab = (typeof TABS)[number];
 
 /**
  * The Skills page of one environment: the header, its tabs, and the dialogs
- * opened over them. `pick` narrows only what the Skills tab lists. `canAdd` is
- * false until the person is known to have the environment.
+ * opened over them. `canAdd` is false until the person is known to have the
+ * environment.
  */
 export function SkillsPage(props: {
   readonly environment: SkillsPickEnvironment;
-  readonly pick: SkillsPick;
   readonly canAdd: boolean;
 }): ReactNode {
   const { environment } = props;
@@ -115,14 +113,6 @@ export function SkillsPage(props: {
   const failed = lists.status === "failed";
   const [tab, setTab] = useState<SkillsPageTab>("skills");
   const [view, setView] = useState<SkillListView>(OPENING_VIEW);
-  // A new pick starts on Skills with nothing searched.
-  const pickKey = skillsPickKey(props.pick);
-  const [shownPick, setShownPick] = useState(pickKey);
-  if (shownPick !== pickKey) {
-    setShownPick(pickKey);
-    setView(OPENING_VIEW);
-    setTab("skills");
-  }
   const selection = usePageSelection({
     environmentId,
     listState: lists.listState,
@@ -139,23 +129,43 @@ export function SkillsPage(props: {
     setTab(shownTab);
     selection.clear();
   };
-  /** Opens the list from elsewhere on the page, with these ticks and nothing searched. */
-  const showList = (ticks: SkillTicks) => {
-    setView((current) => ({ ...current, search: "", ticks }));
+  const addSkill = useAddSkillOpen(props.canAdd);
+  const pageOpen = useAskedPage(environmentId, ({ opens }) => {
+    if (typeof opens === "string") {
+      showTab(opens === "activity" ? "activity" : "needs-approval");
+      return;
+    }
+    setView(viewForBot(opens.skillsOf));
     showTab("skills");
-  };
-  const pageOpen = useAskedPage(environmentId, (asked) =>
-    showTab(asked.opens === "activity" ? "activity" : "needs-approval"),
-  );
+  });
   const page = useNeedsApprovalFromTop(pageOpen);
+  /**
+   * Shows a tab from inside another one. The pressed control goes with its own
+   * tab, so the keyboard goes on from the button of the one shown.
+   */
+  const moveToTab = (shownTab: SkillsPageTab) => {
+    showTab(shownTab);
+    page.current
+      ?.querySelectorAll<HTMLElement>('[role="tab"]')
+      .item(TABS.indexOf(shownTab))
+      .focus();
+  };
+  /** Opens the list from elsewhere on the page, with these ticks, nothing searched and no heading folded. */
+  const showList = (ticks: SkillTicks) => {
+    setView((current) => ({
+      ...current,
+      search: "",
+      ticks,
+      folding: ALL_OPEN,
+    }));
+    moveToTab("skills");
+  };
   return (
     <SkillsPageShell
       description={reachLine}
       actions={
-        <AddSkill
-          environment={environment}
-          canAdd={props.canAdd}
-          onAdded={() => showList(NO_TICKS)}
+        <AddSkillButton
+          onAdd={props.canAdd ? () => addSkill.openAddSkill(null) : null}
         />
       }
     >
@@ -186,13 +196,18 @@ export function SkillsPage(props: {
         </TabsList>
         <TabsContent value="skills">
           <SkillListTab
-            pick={props.pick}
+            environment={environment}
             rows={read?.rows}
             failed={failed}
             onRetry={lists.reread}
             view={view}
-            onSearch={(search) => setView({ ...view, search })}
-            onOpen={openManually}
+            onView={setView}
+            onOpen={(opened) => {
+              // What it opens on is the newest there is, not what the last
+              // round left in the list.
+              lists.reread();
+              openManually(opened);
+            }}
           />
         </TabsContent>
         <TabsContent value="needs-approval">
@@ -205,9 +220,9 @@ export function SkillsPage(props: {
               <NeedsApproval
                 environment={environment}
                 rows={read.waiting}
-                newSkillsMode={read.newSkillsMode}
-                newSkillsIn={read.newSkillsIn}
-                onChangeNewSkills={() => showTab("settings")}
+                newSkillsMode={read.list.newSkillsMode}
+                newSkillsIn={read.list.newSkillsIn}
+                onChangeNewSkills={() => moveToTab("settings")}
                 onOpenReview={(row) =>
                   openManually({
                     kind: "review",
@@ -253,14 +268,43 @@ export function SkillsPage(props: {
           selection={selection}
         />
       )}
+      {addSkill.open === null ? null : (
+        <AddSkillDialog
+          environment={environment}
+          repository={addSkill.open.repository}
+          onAdded={(shownOn) =>
+            shownOn === "skills" ? showList(NO_TICKS) : moveToTab(shownOn)
+          }
+          onClose={addSkill.closeAddSkill}
+        />
+      )}
     </SkillsPageShell>
   );
 }
 
-/** The list as last read. */
+/**
+ * What Add skill is open on: null while it is closed, and `repository` null
+ * where nothing is chosen yet. It closes when the person may no longer add.
+ */
+function useAddSkillOpen(canAdd: boolean): {
+  readonly open: { readonly repository: string | null } | null;
+  readonly openAddSkill: (repository: string | null) => void;
+  readonly closeAddSkill: () => void;
+} {
+  const [open, setOpen] = useState<{
+    readonly repository: string | null;
+  } | null>(null);
+  if (open !== null && !canAdd) setOpen(null);
+  return {
+    open,
+    openAddSkill: (repository) => setOpen({ repository }),
+    closeAddSkill: () => setOpen(null),
+  };
+}
+
+/** The list as last read, with what the tabs draw from it. */
 interface ReadList {
-  readonly newSkillsMode: NewSkillsMode;
-  readonly newSkillsIn: SkillList["newSkillsIn"];
+  readonly list: SkillList;
   readonly rows: readonly ListRow[];
   /** What Needs approval lists. */
   readonly waiting: readonly WaitingRow[];
@@ -285,14 +329,14 @@ function useSkillLists(environment: SkillsPickEnvironment) {
     queryClient.getQueryState<readonly DeletedSkill[] | null>(deletedKey),
   );
   useRereadSkillStoreOnFocus(environmentId);
+  useRereadSkillStoreEachRound(environmentId);
   const answer = list.data ?? null;
   // Null until the list has answered, and when it was refused.
   const read: ReadList | null =
     answer === null
       ? null
       : {
-          newSkillsMode: answer.newSkillsMode,
-          newSkillsIn: answer.newSkillsIn,
+          list: answer,
           rows: listRows(environment, answer),
           waiting: waitingRows(environment, answer.skills),
         };
@@ -364,7 +408,7 @@ function OpenedOverTabs(props: {
             environmentId={environmentId}
             skill={shown.skill}
             change={shown.change}
-            newSkillsMode={read.newSkillsMode}
+            newSkillsMode={read.list.newSkillsMode}
             steps={steps}
             onStep={openManually}
             onDecided={() => onDecided(shown)}

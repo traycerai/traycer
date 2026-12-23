@@ -4,7 +4,7 @@ import {
   taskOrBotName,
   type TaskOrBotPlace,
 } from "./skill-store-words";
-import type { SkillsPick } from "./skills-pick";
+import type { BotPick, SkillsPick } from "./skills-pick";
 
 /**
  * Where a person sets a skill to apply, in an opened skill's "Applies to" and
@@ -107,23 +107,40 @@ export function placesOf(appliesTo: AppliesTo): SkillInUse["places"] {
   }
 }
 
-/** A row of the places search as a task or bot; null for an environment's row. */
+/**
+ * A row of the places search as a task or bot; null for an environment's row.
+ * The search does not say which tasks are factories, so each is drawn as a task.
+ */
 export function taskOrBotOf(pick: SkillsPick): TaskOrBotPlace | null {
   switch (pick.kind) {
     case "environment":
       return null;
     case "task":
-      return { kind: "factory", taskId: pick.taskId, name: pick.name };
-    case "bot":
       return {
-        kind: "bot",
-        chatId: pick.chatId,
+        kind: "factory",
         taskId: pick.taskId,
-        taskName: pick.taskName,
         name: pick.name,
-        appearance: pick.appearance,
+        taskKind: "task",
+        appearance: null,
       };
+    case "bot":
+      return botPlaceOf(pick);
   }
+}
+
+export function botPlaceOf(
+  pick: BotPick,
+): Extract<TaskOrBotPlace, { kind: "bot" }> {
+  return {
+    kind: "bot",
+    chatId: pick.chatId,
+    taskId: pick.taskId,
+    taskName: pick.taskName,
+    taskKind: "task",
+    taskAppearance: null,
+    name: pick.name,
+    appearance: pick.appearance,
+  };
 }
 
 export function isTicked(
