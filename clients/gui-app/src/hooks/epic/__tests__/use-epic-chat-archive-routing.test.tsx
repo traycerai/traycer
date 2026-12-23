@@ -163,6 +163,17 @@ vi.mock(
   }),
 );
 
+// The host binding these tests stand in has no auth service to reach it with.
+vi.mock(
+  "@/hooks/bot-connectors/bot-connector-settings-client",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/bot-connectors/bot-connector-settings-client")
+    >()),
+    useBotConnectorSettingsClient: () => null,
+  }),
+);
+
 vi.mock("@/components/task-bots/task-panel/task-panel-tree-tabs", () => ({
   TaskPanelArtifactsTreeTab: () => null,
 }));

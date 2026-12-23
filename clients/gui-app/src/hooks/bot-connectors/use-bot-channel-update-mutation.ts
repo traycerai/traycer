@@ -52,10 +52,9 @@ interface PressedChannelUpdate {
   readonly queryClient: QueryClient;
   readonly client: BotConnectorSettingsClient;
   readonly drawn: BotConnectorSignIn;
-  readonly origin: BotConnectorSignIn;
   readonly bot: ConnectorBotKey;
   /** What a Slack Connect runs before Slack holds the handle; null for none. */
-  readonly picture: (() => Promise<boolean>) | null;
+  readonly picture: (() => Promise<void>) | null;
 }
 
 /**
@@ -64,13 +63,13 @@ interface PressedChannelUpdate {
  * the channel as it was. A press
  * runs wholly under the client, sign-in and bot it was pressed for: its call
  * and its answer's place in the read come from that press, whatever the
- * section shows by the time it answers. A Slack Connect first settles the
- * bot's picture, and fails, enabling nothing, if that does not land.
+ * section shows by the time it answers. A Slack Connect first sends the bot's
+ * picture, and goes on whether or not that lands.
  */
 export function useBotChannelUpdateMutation(
   bot: ConnectorBotKey,
-  /** What a Slack Connect runs before Slack holds the handle; null for none. */
-  connectPicture: (() => Promise<boolean>) | null,
+  /** What a Slack Connect runs before Slack holds the handle. */
+  connectPicture: () => Promise<void>,
 ): UseMutationResult<ConnectedBotChannel, Error, BotChannelUpdate> {
   const viewer = useBotConnectorViewer();
   const queryClient = useQueryClient();
@@ -82,15 +81,13 @@ export function useBotChannelUpdateMutation(
   >(
     (update) => {
       const drawn = viewer.signIn;
-      const origin = liveSignIn(viewer.client, drawn);
-      if (drawn === null || origin === null) {
+      if (drawn === null || liveSignIn(viewer.client, drawn) === null) {
         throw new BotConnectorSettingsError({ kind: "unauthorized" });
       }
       return {
         queryClient,
         client: viewer.client,
         drawn,
-        origin,
         bot,
         picture:
           update.enabled && update.provider === "slack" ? connectPicture : null,
@@ -115,15 +112,17 @@ async function sendChannelUpdate(
   // and so may a call that did not answer.
   const refreshEveryRead = (): Promise<void> =>
     refreshBotConnectorReads(queryClient, botConnectorReadsOf(scope, bot));
-  const { picture } = pressed;
-  if (picture !== null && !(await picture())) {
-    throw new BotConnectorSettingsError({ kind: "unavailable" });
+  await pressed.picture?.();
+  // The same sign-in's token may have been replaced while the picture was sent.
+  const origin = liveSignIn(client, pressed.drawn);
+  if (origin === null) {
+    throw new BotConnectorSettingsError({ kind: "unauthorized" });
   }
   try {
     const { channel } = await sendBotConnectorCall(
       client,
       { op: "channels.update", write: channelWriteOf(bot, update) },
-      pressed.origin,
+      origin,
     );
     queryClient.setQueryData<ReadonlyArray<BotChannel>>(key, (current) =>
       withChannel(current, channel),
