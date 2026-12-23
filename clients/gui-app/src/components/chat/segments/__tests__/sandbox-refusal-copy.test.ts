@@ -140,6 +140,19 @@ describe("sandboxRefusalCopyFor", () => {
       ).toBe("guest setup stopped at step 3");
     });
 
+    it("names a full disk in place of the setup when the host does", () => {
+      const message =
+        "SANDBOX_GUEST_NOT_CONFIGURED: the sandbox's network and credentials are not configured yet (disk-full); retry shortly, or run Repair on the sandbox card";
+      for (const code of ["SANDBOX_GUEST_NOT_CONFIGURED", null]) {
+        expect(sandboxRefusalCopyFor(code, message)).toEqual({
+          code: "SANDBOX_GUEST_NOT_CONFIGURED",
+          headline: "This sandbox's disk is full",
+          description: "Free up some space, then send again.",
+          hostDetail: null,
+        });
+      }
+    });
+
     it("has no detail when the host sent nothing past the code", () => {
       for (const message of [
         "SANDBOX_GUEST_NOT_CONFIGURED:",

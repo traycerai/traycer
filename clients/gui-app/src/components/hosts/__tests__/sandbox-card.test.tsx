@@ -893,6 +893,10 @@ describe("per state", () => {
     ["canary", "The sandbox couldn't connect to Traycer."],
     ["guest-runtime-unavailable", "Sandbox setup isn't available right now."],
     [
+      "disk-full",
+      "This sandbox's disk is full. Agents can't start here until you free up space.",
+    ],
+    [
       "<b>broker</b> unreachable",
       "Settings did not apply. Agents can't start here until they do.",
     ],
@@ -2461,6 +2465,10 @@ describe("secrets section", () => {
       ["guest-config", "Sandbox settings couldn't be applied."],
       ["canary", "The sandbox couldn't connect to Traycer."],
       ["guest-runtime-unavailable", "Sandbox setup isn't available right now."],
+      [
+        "disk-full",
+        "This sandbox's disk is full. Agents can't start here until you free up space.",
+      ],
       [null, "Settings did not apply. Agents can't start here until they do."],
       [
         "unknown-step",
