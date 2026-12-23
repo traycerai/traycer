@@ -2203,3 +2203,67 @@ describe("ArtifactServer.serve — tree-path nesting", () => {
     expect(resolveOutsideReference).not.toHaveBeenCalled();
   });
 });
+
+describe("ArtifactServer.serve — files the page did not get", () => {
+  const picture = entry({ mediaType: "image/png" });
+
+  async function reported(
+    path: string,
+    readSpan: (
+      sha256: string,
+      offset: number,
+      length: number,
+    ) => Promise<ArtifactReadSpanResult>,
+  ) {
+    const onFileUnavailable = vi.fn();
+    const server = new ArtifactServer({
+      treePath: "canvas",
+      manifest: manifestWith("assets/plan.png", picture),
+      readSpan,
+      document: DOCUMENT_OPTIONS,
+      resolveOutsideReference: (outside) =>
+        outside === "canvas/assets/gone.png" ? null : picture,
+      onFileUnavailable,
+    });
+    await server
+      .serve({ path, offset: 0, length: 10, signal: signal() })
+      .catch(() => undefined);
+    return onFileUnavailable.mock.calls;
+  }
+  const missing = () => Promise.resolve({ unavailable: "missing" });
+
+  it("reports a file of the artifact that could not be read", async () => {
+    const calls = [["assets/plan.png", picture]];
+    expect(await reported("canvas/assets/plan.png", missing)).toEqual(calls);
+    expect(
+      await reported("canvas/assets/plan.png", () =>
+        Promise.reject(new Error("the computer could not be reached")),
+      ),
+    ).toEqual(calls);
+  });
+
+  it("reports a file the artifact does not have", async () => {
+    expect(await reported("canvas/assets/gone.png", missing)).toEqual([
+      ["assets/gone.png", null],
+    ]);
+  });
+
+  it("reports nothing for a file that was read", async () => {
+    expect(
+      await reported(
+        "canvas/assets/plan.png",
+        spanOf(new Uint8Array(10), "image/png"),
+      ),
+    ).toEqual([]);
+  });
+
+  it.each([
+    "other/assets/plan.png",
+    "canvas-2/assets/plan.png",
+    "canvas/../other/plan.png",
+    "canvas/%2e%2e/other/plan.png",
+    "https://example.com/canvas/assets/plan.png",
+  ])("reports nothing for %s, outside the artifact", async (path) => {
+    expect(await reported(path, missing)).toEqual([]);
+  });
+});

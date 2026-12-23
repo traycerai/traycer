@@ -549,6 +549,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       if (!Number.isSafeInteger(marker) || marker <= params.at) continue;
       element.setAttribute("data-traycer-pos", String(marker + params.delta));
     }
+    drawImageWordsSoon();
     return { shifted: true };
   };
   const stampTid = (params: Record<string, unknown>) => {
@@ -590,6 +591,244 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     return {};
   };
 
+  // Pictures that failed. Their words are rules in a style sheet of our own:
+  // the board's elements stay as they are, so nothing is copied or saved.
+  const failedImages = new Set<HTMLImageElement>();
+  const imageWords = new Map<string, string>();
+  const wordsSheet =
+    page || !("adoptedStyleSheets" in document) ? null : new CSSStyleSheet();
+  if (wordsSheet !== null)
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, wordsSheet];
+  /** Without query and hash, as the file server names a file. */
+  const addressOf = (url: string, base: string): string => {
+    try {
+      const { href } = new URL(url, base);
+      return decodeURIComponent(href.replace(/[?#].*$/, ""));
+    } catch {
+      return url;
+    }
+  };
+  const imageAddress = (image: HTMLImageElement): string =>
+    addressOf(image.currentSrc || image.src, document.baseURI);
+  const wordsRule = (
+    image: HTMLImageElement,
+    display: string,
+    [width, height]: readonly [number, number],
+    words: string,
+  ): string => {
+    const text = words.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="display:flex;height:100%;align-items:center;justify-content:center;text-align:center;font:13px/18px system-ui,sans-serif;color:${getComputedStyle(image).color}">${text}</div></foreignObject></svg>`;
+    return `${selectorOf(image)}[src="${CSS.escape(image.getAttribute("src") ?? "")}"]{${display}content:url("data:image/svg+xml,${encodeURIComponent(svg)}")!important}`;
+  };
+  const drawImageWords = (): void => {
+    if (wordsSheet === null) return;
+    wordsSheet.replaceSync("");
+    const shown = Array.from(failedImages).flatMap((image) => {
+      const words = imageWords.get(imageAddress(image));
+      if (
+        words === undefined ||
+        !image.isConnected ||
+        !image.hasAttribute("src")
+      )
+        return [];
+      // A failed picture in a line of text drops the size it declares.
+      const display =
+        getComputedStyle(image).display === "inline"
+          ? "display:inline-block!important;"
+          : "";
+      const { offsetWidth, offsetHeight } = image;
+      return [{ image, words, display, offsetWidth, offsetHeight }];
+    });
+    wordsSheet.replaceSync(
+      shown
+        .map(({ image, display }) => wordsRule(image, display, [0, 0], ""))
+        .join(""),
+    );
+    const rules = shown.map((item) => {
+      const { image, words, display } = item;
+      const style = getComputedStyle(image);
+      const width = Math.floor(parseFloat(style.width));
+      const height = Math.floor(parseFloat(style.height));
+      // Without a size of its own the place stays as the browser left it.
+      if (!(width > 0 && height > 0))
+        return wordsRule(image, "", [item.offsetWidth, item.offsetHeight], "");
+      const lines = Math.ceil((words.length * 7) / width);
+      const fits = width >= 100 && lines * 18 <= height;
+      return wordsRule(image, display, [width, height], fits ? words : "");
+    });
+    wordsSheet.replaceSync(rules.join(""));
+  };
+  /** Once per frame, however many pictures fail in it. */
+  let isDrawingDue = false;
+  const drawImageWordsSoon = (): void => {
+    if (isDrawingDue) return;
+    isDrawingDue = true;
+    requestAnimationFrame(() => {
+      isDrawingDue = false;
+      drawImageWords();
+    });
+  };
+  // A style asks again for a file it did not get only when it is set anew. Set
+  // to what it was, it leaves no trace: the page's HTML stays the same.
+  const arrived = new Set<string>();
+  let restyled = Promise.resolve();
+  const holds = (text: string, base: string, files: Set<string>): boolean =>
+    Array.from(text.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/g)).some((match) =>
+      files.has(addressOf(match[2], base)),
+    );
+  /** Null for a file of another origin, which every linked one is here. */
+  const rulesOf = (sheet: CSSStyleSheet): CSSRule[] | null => {
+    try {
+      return Array.from(sheet.cssRules);
+    } catch {
+      return null;
+    }
+  };
+  const setRulesAgain = (sheet: CSSStyleSheet, files: Set<string>) => {
+    const seen = { file: false, unreadable: false };
+    const inRules = (rules: readonly CSSRule[], base: string): void => {
+      for (const rule of rules) {
+        if (rule instanceof CSSImportRule && rule.styleSheet !== null)
+          inSheet(rule.styleSheet);
+        if ("style" in rule && rule.style instanceof CSSStyleDeclaration) {
+          const text = rule.style.cssText;
+          if (holds(text, base, files)) {
+            seen.file = true;
+            // Only this rule: the whole text would drop what a script added.
+            rule.style.cssText = "";
+            rule.style.cssText = text;
+          }
+        }
+        if ("cssRules" in rule && rule.cssRules instanceof CSSRuleList)
+          inRules(Array.from(rule.cssRules), base);
+      }
+    };
+    const inSheet = (current: CSSStyleSheet): void => {
+      const rules = rulesOf(current);
+      if (rules === null) seen.unreadable = true;
+      else inRules(rules, current.href ?? document.baseURI);
+    };
+    inSheet(sheet);
+    return seen;
+  };
+  const loaded = (node: Element): Promise<boolean> =>
+    new Promise((resolve) => {
+      node.addEventListener("load", () => resolve(true), { once: true });
+      node.addEventListener("error", () => resolve(false), { once: true });
+    });
+  /** No script changed the rules. It cannot change those it may not read. */
+  const isAsWritten = (sheet: CSSStyleSheet, written: CSSStyleSheet) => {
+    const [now, first] = [sheet, written].map((one) =>
+      rulesOf(one)
+        ?.filter((rule) => !(rule instanceof CSSImportRule))
+        .map((rule) => rule.cssText)
+        .join(),
+    );
+    return now === undefined || now === first;
+  };
+  const mayLoadAgain = async (
+    sheet: CSSStyleSheet,
+    files: Set<string>,
+  ): Promise<boolean> => {
+    const node = sheet.ownerNode;
+    if (node instanceof HTMLStyleElement) {
+      const written = new CSSStyleSheet();
+      written.replaceSync(node.textContent);
+      return isAsWritten(sheet, written);
+    }
+    if (!(node instanceof HTMLLinkElement)) return false;
+    // Asked for this way, the page may read the file, though not its imports.
+    const probe = document.createElement("link");
+    probe.rel = "stylesheet";
+    probe.crossOrigin = "anonymous";
+    probe.media = "not all";
+    probe.href = node.href;
+    const isLoaded = loaded(probe);
+    document.head.append(probe);
+    const written = (await isLoaded) ? probe.sheet : null;
+    let may = false;
+    if (written !== null) {
+      const seen = setRulesAgain(written, files);
+      may = (seen.file || seen.unreadable) && isAsWritten(sheet, written);
+    }
+    probe.remove();
+    return may;
+  };
+  /** Taken out alone, it would show the page unstyled: a copy stands in. */
+  const loadAgain = async (node: Element): Promise<void> => {
+    const copy = document.importNode(node, true);
+    const isCopyLoaded = loaded(copy);
+    node.after(copy);
+    if (!(await isCopyLoaded)) {
+      copy.remove();
+      return;
+    }
+    const isLoaded = loaded(node);
+    node.remove();
+    copy.before(node);
+    ((await isLoaded) ? copy : node).remove();
+  };
+  const setStylesAgain = async (): Promise<void> => {
+    const files = new Set(arrived);
+    arrived.clear();
+    if (files.size === 0 || wordsSheet === null) return;
+    for (const element of document.querySelectorAll("[style]")) {
+      const text = element.getAttribute("style") ?? "";
+      if (!holds(text, document.baseURI, files)) continue;
+      element.removeAttribute("style");
+      element.setAttribute("style", text);
+    }
+    const sheets = [...document.styleSheets, ...document.adoptedStyleSheets];
+    for (const sheet of sheets) {
+      const { unreadable } = setRulesAgain(sheet, files);
+      const node = sheet.ownerNode;
+      if (!unreadable || !(node instanceof Element)) continue;
+      if (await mayLoadAgain(sheet, files)) await loadAgain(node);
+    }
+  };
+  const showImages = (params: Record<string, unknown>) => {
+    if (!Array.isArray(params.images)) return null;
+    for (const image of params.images) {
+      if (!record(image) || typeof image.src !== "string") continue;
+      const src = addressOf(image.src, document.baseURI);
+      if (typeof image.words === "string") {
+        imageWords.set(src, image.words);
+        continue;
+      }
+      // The same address again: the browser asks for it once more.
+      for (const failed of failedImages)
+        for (const name of ["src", "srcset"]) {
+          const value = failed.getAttribute(name);
+          if (value !== null && imageAddress(failed) === src)
+            failed.setAttribute(name, value);
+        }
+      arrived.add(src);
+    }
+    drawImageWordsSoon();
+    restyled = restyled.then(setStylesAgain, setStylesAgain);
+    return {};
+  };
+  if (!page) {
+    document.addEventListener(
+      "error",
+      ({ target }) => {
+        if (!(target instanceof HTMLImageElement)) return;
+        failedImages.add(target);
+        drawImageWordsSoon();
+      },
+      true,
+    );
+    document.addEventListener(
+      "load",
+      ({ target }) => {
+        if (target instanceof HTMLImageElement && failedImages.delete(target))
+          drawImageWordsSoon();
+      },
+      true,
+    );
+    window.addEventListener("resize", drawImageWordsSoon);
+  }
+
   const handlers: Record<
     string,
     (params: Record<string, unknown>) => Record<string, unknown> | null
@@ -616,6 +855,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/stamp-tid": stampTid,
     "traycer/canvas/shift-markers": shiftMarkers,
+    "traycer/canvas/show-images": showImages,
     "traycer/canvas/navigate": navigate,
     "traycer/canvas/set-mode": (params) => {
       if (params.mode !== "edit" && params.mode !== "play") return null;

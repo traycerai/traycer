@@ -1,106 +1,48 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { EPIC_READ_ARTIFACT_OBJECT_RANGE_MAX_BYTES } from "@traycer/protocol/host/epic/artifact-objects";
-import {
-  HostRpcError,
-  isTransientHostRpcFailure,
-} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
-import { useImageWaitsForComputer } from "@/hooks/agent/use-image-waits-for-computer";
-import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
 import {
   resolveManifestPath,
   type ArtifactManifestEntry,
 } from "@/lib/sandbox/artifact-serving/artifact-manifest";
-import { waitUnlessAborted } from "@/lib/wait-unless-aborted";
+import {
+  IMAGE_UNAVAILABLE,
+  readImageSpan,
+  readImageUntilThere,
+  useImageWaitingText,
+  type ImageMiss,
+} from "./canvas-image-reads";
 
 const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
-const FIRST_RETRY_MS = 250;
-const MAX_RETRY_MS = 15_000;
-/** A picture that was only just added can be missing for a moment. */
-const REFUSALS_BEFORE_UNAVAILABLE = 4;
-/**
- * The answer can still change for a file that the saved canvas lists: access
- * is given back, or a fault on the computer passes.
- */
-const UNAVAILABLE_RETRY_MS = 60_000;
-
-/**
- * `refused` is an answer: the picture is not there. `unanswered` is not: the
- * computer could not be reached, or it does not hold the bytes yet.
- */
-type ReadOutcome = Blob | "refused" | "unanswered";
-
-function isUnanswered(error: unknown): boolean {
-  if (error instanceof HostRpcError) return isTransientHostRpcFailure(error);
-  return error instanceof DOMException && error.name === "AbortError";
-}
 
 async function readImage(
   picture: ArtifactManifestEntry | null,
   readSpan: ArtifactReadSpan,
   signal: AbortSignal,
-): Promise<ReadOutcome> {
+): Promise<Blob | ImageMiss> {
   if (picture === null) return "refused";
   const { sha256, byteLength, mediaType } = picture;
   const parts: ArrayBuffer[] = [];
-  try {
-    for (let offset = 0; offset < byteLength;) {
-      const span = await readSpan(
-        sha256,
-        offset,
-        Math.min(
-          EPIC_READ_ARTIFACT_OBJECT_RANGE_MAX_BYTES,
-          byteLength - offset,
+  for (let offset = 0; offset < byteLength;) {
+    const bytes = await readImageSpan(
+      () =>
+        readSpan(
+          sha256,
+          offset,
+          Math.min(
+            EPIC_READ_ARTIFACT_OBJECT_RANGE_MAX_BYTES,
+            byteLength - offset,
+          ),
+          signal,
         ),
-        signal,
-      );
-      if ("unavailable" in span)
-        return span.unavailable === "missing" ? "refused" : "unanswered";
-      if (span.bytes.length === 0) return "refused";
-      parts.push(Uint8Array.from(span.bytes).buffer);
-      offset += span.bytes.length;
-    }
-  } catch (error) {
-    signal.throwIfAborted();
-    return isUnanswered(error) ? "unanswered" : "refused";
+      signal,
+    );
+    if (typeof bytes === "string") return bytes;
+    parts.push(Uint8Array.from(bytes).buffer);
+    offset += bytes.length;
   }
   return new Blob(parts, { type: mediaType });
-}
-
-/**
- * Reads until there is a picture. `onUnavailable` hears that the answer stays
- * that there is none. A file that the saved canvas lists is asked for on.
- */
-async function loadImage(
-  picture: ArtifactManifestEntry | null,
-  readSpan: ArtifactReadSpan,
-  signal: AbortSignal,
-  onUnavailable: () => void,
-): Promise<Blob | null> {
-  let last: ReadOutcome | null = null;
-  let times = 0;
-  for (;;) {
-    const outcome = await readImage(picture, readSpan, signal);
-    signal.throwIfAborted();
-    if (outcome instanceof Blob) return outcome;
-    times = outcome === last ? times + 1 : 1;
-    last = outcome;
-    let delay = Math.min(FIRST_RETRY_MS * 2 ** (times - 1), MAX_RETRY_MS);
-    if (outcome === "refused" && times >= REFUSALS_BEFORE_UNAVAILABLE) {
-      onUnavailable();
-      if (picture === null) return null;
-      delay = UNAVAILABLE_RETRY_MS;
-    }
-    // The shift keeps a canvas full of pictures from asking for all of them at
-    // the same moment once the computer is back.
-    await waitUnlessAborted(
-      delay * (1 - Math.random() / 4),
-      signal,
-      "Image read aborted",
-    );
-  }
 }
 
 function ImageMessage({ children }: { readonly children: ReactNode }) {
@@ -138,8 +80,11 @@ function LoadedCanvasImage({
   useEffect(() => {
     if (isLoaded) return;
     const abort = new AbortController();
-    void loadImage(picture, readSpan, abort.signal, () =>
-      setRefusedBy(() => readSpan),
+    void readImageUntilThere(
+      () => readImage(picture, readSpan, abort.signal),
+      picture !== null,
+      abort.signal,
+      () => setRefusedBy(() => readSpan),
     ).then(
       (blob) => {
         if (blob === null || abort.signal.aborted) return;
@@ -160,7 +105,7 @@ function LoadedCanvasImage({
   );
 
   if (isBroken || (!isLoaded && refusedBy === readSpan))
-    return <ImageMessage>Image unavailable</ImageMessage>;
+    return <ImageMessage>{IMAGE_UNAVAILABLE}</ImageMessage>;
   if (!isLoaded) return <ImageMessage>{waitingText}</ImageMessage>;
   return (
     <img
@@ -191,12 +136,9 @@ export function CanvasImage({
   readonly source: SandboxSource | null;
   readonly label: string;
 }) {
-  const hostId = useEpicSessionHostId();
-  const waitingText =
-    useImageWaitsForComputer(hostId ?? UNKNOWN_HOST_PLACEHOLDER) ??
-    "Loading image…";
+  const waitingText = useImageWaitingText();
   if (!hasPicture || source?.kind === "html")
-    return <ImageMessage>Image unavailable</ImageMessage>;
+    return <ImageMessage>{IMAGE_UNAVAILABLE}</ImageMessage>;
   if (source === null) return <ImageMessage>{waitingText}</ImageMessage>;
   const entry = resolveManifestPath(source.manifest, source.entryPath);
   if (
@@ -204,7 +146,7 @@ export function CanvasImage({
     (!entry.mediaType.startsWith("image/") ||
       entry.byteLength > MAX_IMAGE_BYTES)
   )
-    return <ImageMessage>Image unavailable</ImageMessage>;
+    return <ImageMessage>{IMAGE_UNAVAILABLE}</ImageMessage>;
   return (
     <LoadedCanvasImage
       key={

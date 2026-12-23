@@ -19,6 +19,7 @@ import {
   type CanvasBox,
   type CanvasElement,
   type CanvasElementLocator,
+  type CanvasImageState,
   type CanvasMode,
   type CanvasPageActivity,
   type CanvasPageError,
@@ -728,6 +729,10 @@ export class SandboxBridgeHost {
     return this.canvasRequest("set-covered", { covered }).then(
       (result) => result !== null,
     );
+  }
+
+  showImages(images: readonly CanvasImageState[]): void {
+    void this.canvasRequest("show-images", { images });
   }
 
   /** A board is the canvas's own document: one page, never navigated. */

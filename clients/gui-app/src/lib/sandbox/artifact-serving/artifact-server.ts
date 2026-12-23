@@ -45,6 +45,14 @@ export interface ArtifactServerOptions {
   readonly readSpan: ArtifactReadSpan;
   readonly document: ArtifactDocumentOptions;
   readonly resolveOutsideReference?: ArtifactOutsideReferenceResolver;
+  /**
+   * A file of the artifact's own folder that the page asked for and did not
+   * get, by its path there. The entry is null when the manifest has none.
+   */
+  readonly onFileUnavailable?: (
+    path: string,
+    entry: ArtifactManifestEntry | null,
+  ) => void;
 }
 
 export interface ArtifactServeRequest {
@@ -233,7 +241,10 @@ export class ArtifactServer {
     if (resolved === null) {
       // A page link that misses still gets a document with the prelude, so
       // the frame can show that the page is missing. Other files stay 404.
-      if (!/\.html?$/i.test(path)) return unavailable("missing", 404);
+      if (!/\.html?$/i.test(path)) {
+        this.reportUnavailable(path, null);
+        return unavailable("missing", 404);
+      }
       return this.missingPage(offset, request.length);
     }
     const { entry } = resolved;
@@ -277,7 +288,10 @@ export class ArtifactServer {
     if (offset > entry.byteLength) return unavailable("invalid-range", 404);
     const bytes = await this.rangeBytes(entry, offset, length, signal);
     signal.throwIfAborted();
-    if (!(bytes instanceof Uint8Array)) return bytes;
+    if (!(bytes instanceof Uint8Array)) {
+      this.reportUnavailable(path, entry);
+      return bytes;
+    }
     return {
       kind: "bytes",
       bytes,
@@ -332,6 +346,17 @@ export class ArtifactServer {
       totalBytes: bytes.length,
       mediaType: "text/html; charset=utf-8",
     };
+  }
+
+  private reportUnavailable(
+    path: string,
+    entry: ArtifactManifestEntry | null,
+  ): void {
+    if (!path.startsWith(this.treePrefix)) return;
+    const own = path.slice(this.treePrefix.length);
+    // Not a file that only the outside resolver knows.
+    if (entry === null || Object.hasOwn(this.manifest.files, own))
+      this.options.onFileUnavailable?.(own, entry);
   }
 
   private resolve(path: string): ResolvedFile | null {

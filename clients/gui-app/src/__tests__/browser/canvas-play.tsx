@@ -14,6 +14,7 @@ import type {
   ListCommentThreadsRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { insertTid } from "@traycer/html-source";
+import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type {
@@ -80,6 +81,34 @@ const BOARD_B_PATH = "boards/b.html";
 const BOARD_B_TITLE = "B";
 const BOARD_B_SHA = "b".repeat(64);
 
+// `?pictures` gives board A pictures of every kind from one file, a solid
+// green 40 x 20 PNG that the spec takes away and brings back.
+const WITH_PICTURES = new URLSearchParams(location.search).has("pictures");
+const PICTURE_PATH = "assets/plan.png";
+const PICTURE_SHA = "e".repeat(64);
+const PICTURE_BYTES = Uint8Array.from(
+  atob(
+    "iVBORw0KGgoAAAANSUhEUgAAACgAAAAUCAIAAABwJOjsAAAAI0lEQVR42mNgWBAwMGjU4lGLRy0etXjU4lGLRy0etXjkWAwAyxzuHx5OL9AAAAAASUVORK5CYII=",
+  ),
+  (char) => char.charCodeAt(0),
+);
+const PICTURE_STYLES = Object.entries({
+  pictures: ".linked{background-image:url(plan.png);letter-spacing:3px}",
+  plain: ".plain{color:red}",
+  imported: ".imported{background-image:url(plan.png)}",
+  scripted: ".scripted{background-image:url(plan.png)}",
+}).map(([name, text], index) => ({
+  path: `assets/${name}.css`,
+  sha256: String(index + 1).repeat(64),
+  bytes: new TextEncoder().encode(text),
+}));
+const PICTURE_HEAD = `<link rel="stylesheet" href="../assets/pictures.css"><link rel="stylesheet" href="../assets/plain.css"><style id="plain-styles">.unused{color:red}</style><style>@import url(../assets/imported.css);</style><style id="scripted-styles">@import url(../assets/scripted.css);</style><style>.media{display:none}@media (min-width:1px){.media{display:inline-block;background-image:url(../assets/plan.png)}}.border{box-sizing:border-box;border:5px solid transparent;border-image:url(../assets/plan.png) 5 fill stretch}.mask{background:rgb(0,160,80);mask-image:url(../assets/plan.png)}.variable{--picture:url(../assets/plan.png);background-image:var(--picture)}.list{margin:0;padding:0;overflow:hidden;font-size:20px;line-height:20px;list-style:inside url(../assets/plan.png)}.bg,.before::before,.after::after{display:inline-block;width:20px;height:20px}.before::before,.after::after{content:"";background-image:url(../assets/plan.png)}.sheet{background-image:url(../assets/plan.png)}.several{background-image:linear-gradient(transparent,transparent),url(../assets/plan.png)}</style>`;
+const PICTURE_BODY = `<div id="pictures" style="position:absolute;top:40px;left:16px;width:200px;font-size:16px;line-height:24px"><div><img id="large" data-tid="large" src="../assets/plan.png" width="200" height="60" alt=""></div><div style="width:200px"><img id="cover" src="../assets/plan.png" alt="" style="display:block;width:100%;height:40px;object-fit:cover"></div><div id="line">Icon <img id="icon" src="../assets/plan.png?icon" width="24" height="24" alt=""> in a line</div><div id="backgrounds"><i class="bg" id="inline" style="background-image:url(../assets/plan.png)"></i> <i class="bg sheet" id="sheet"></i> <i class="bg linked" id="linked"></i> <i class="bg several" id="several"></i> <i class="before" id="before"></i> <i class="after" id="after"></i> <i class="bg media" id="media"></i> <i class="bg border" id="border"></i> <i class="bg mask" id="mask"></i> <i class="bg variable" id="variable"></i> <ul class="bg list" id="list"><li></li></ul> <i class="bg imported" id="imported"></i> <i class="bg scripted" id="scripted"></i></div><div><img id="free" src="../assets/plan.png" alt=""></div></div>`;
+// Elements that are not in the board's file, and a rule that is in no HTML.
+const PICTURE_SCRIPT = `(function(){var made=document.createElement('i');made.id='made';made.className='bg sheet';document.getElementById('backgrounds').append(' ',made);var picture=new Image(120,40);picture.id='madeimage';picture.alt='';picture.style.display='block';picture.src='../assets/plan.png';document.getElementById('pictures').lastElementChild.before(picture);document.styleSheets[document.styleSheets.length-1].insertRule('.off{background-image:none!important}',0);document.getElementById('scripted-styles').sheet.insertRule('.scripted{letter-spacing:5px}',1);})();`;
+type PictureState = "away" | "missing" | "there";
+let pictureState: PictureState = "away";
+
 function boardHtml(
   name: string,
   link: { readonly href: string; readonly label: string } | null,
@@ -99,7 +128,8 @@ function boardHtml(
     : "";
   const mockControls = withControls ? MOCK_CONTROLS : "";
   const mockScript = withControls ? MOCK_SCRIPT : "";
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{font:20px sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:100vh}.popup{display:none}.popup.open{display:block}</style></head><body>${controls}${mockControls}<div><div data-tid="name">${name}</div><div data-tid="token"></div>${anchor}</div><script>document.querySelector('[data-tid="token"]').textContent = String(Math.random());${mockScript}</script></body></html>`;
+  const isPictured = WITH_PICTURES && withControls;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{font:20px sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:100vh}.popup{display:none}.popup.open{display:block}</style>${isPictured ? PICTURE_HEAD : ""}</head><body>${isPictured ? PICTURE_BODY : ""}${controls}${mockControls}<div><div data-tid="name">${name}</div><div data-tid="token"></div>${anchor}</div><script>document.querySelector('[data-tid="token"]').textContent = String(Math.random());${mockScript}${isPictured ? PICTURE_SCRIPT : ""}</script></body></html>`;
 }
 // What a mock does with Escape, each started by a click and never on at load,
 // so a board left alone still gives Escape to the app. The buttons sit along
@@ -160,6 +190,13 @@ interface PlayProbe {
   readonly isBoardReloadReadComplete: () => boolean;
   /** Publishes the stamped board A file into the artifact head, as the host does later. */
   readonly publishStampedBoardA: () => boolean;
+  /** Whether board A's picture can be had (`?pictures` only). */
+  readonly setPicture: (state: PictureState) => void;
+  /** Board A's file as it was served first, and as the last edit saved it. */
+  readonly boardASources: () => {
+    readonly first: string;
+    readonly now: string;
+  };
 }
 interface ProbeWindow extends Window {
   __playProbe?: PlayProbe;
@@ -183,6 +220,7 @@ const bytesBySha = new Map<string, Uint8Array>([
   [BOARD_A_SHA, boardABytes],
   [BOARD_B_SHA, boardBBytes],
   [BOARD_A_REWRITTEN_SHA, boardARewrittenBytes],
+  ...PICTURE_STYLES.map(({ sha256, bytes }) => [sha256, bytes] as const),
 ]);
 let stampCount = 0;
 let createdCount = 0;
@@ -209,6 +247,27 @@ const files: Record<string, ArtifactObjectRef> = {
     mediaType: "text/html",
     status: "local-only",
   },
+  ...(WITH_PICTURES
+    ? {
+        [PICTURE_PATH]: {
+          sha256: PICTURE_SHA,
+          byteLength: PICTURE_BYTES.length,
+          mediaType: "image/png",
+          status: "local-only",
+        },
+        ...Object.fromEntries(
+          PICTURE_STYLES.map(({ path, sha256, bytes }) => [
+            path,
+            {
+              sha256,
+              byteLength: bytes.length,
+              mediaType: "text/css",
+              status: "local-only" as const,
+            },
+          ]),
+        ),
+      }
+    : {}),
 };
 const artifact: ArtifactProjection = {
   id: ARTIFACT_ID,
@@ -613,6 +672,14 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
 
 probeWindow.__playProbe = {
   ready: true,
+  setPicture: (state) => {
+    pictureState = state;
+  },
+  boardASources: () => {
+    const head = epicHandle.store.getState().artifacts.byId[ARTIFACT_ID]?.head;
+    const saved = bytesBySha.get(head?.files[BOARD_A_PATH]?.sha256 ?? "");
+    return { first: BOARD_A_HTML, now: new TextDecoder().decode(saved) };
+  },
   serve: (url) => artifactBridge.serve(url),
   addPointThread: () =>
     epicHandle.store.setState((state) => ({
@@ -762,6 +829,23 @@ probeWindow.__playProbe = {
   },
 };
 
+function readPicture(offset: number, length: number) {
+  if (pictureState === "away")
+    throw new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "the computer could not be reached",
+      requestId: "picture",
+      method: "epic.readArtifactObject",
+      fatalDetails: null,
+    });
+  if (pictureState === "missing") return { unavailable: "missing" as const };
+  return {
+    bytes: PICTURE_BYTES.slice(offset, offset + length),
+    totalBytes: PICTURE_BYTES.length,
+    mediaType: "image/png",
+  };
+}
+
 /** Holds the canvas back until the host client has its request context. */
 function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   const binding = useHostBinding();
@@ -861,6 +945,8 @@ createRoot(container).render(
                       resolveOutsideReference: () => null,
                       readSpan: async (hash, offset, length, signal) => {
                         signal.throwIfAborted();
+                        if (hash === PICTURE_SHA)
+                          return readPicture(offset, length);
                         const gate = heldReadPromise;
                         if (
                           holdBoardReloadRead &&

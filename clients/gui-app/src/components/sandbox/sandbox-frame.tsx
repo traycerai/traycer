@@ -79,6 +79,7 @@ import {
   ArtifactServer,
   buildArtifactAddress,
   type ArtifactManifest,
+  type ArtifactManifestEntry,
   type ArtifactReadSpan,
   type ArtifactOutsideReferenceResolver,
 } from "@/lib/sandbox/artifact-serving";
@@ -222,6 +223,11 @@ export interface SandboxFrameProps {
   readonly onTextSelection?: (selection: CanvasTextSelection | null) => void;
   readonly onPageError?: (error: CanvasPageError) => void;
   readonly onRelativeLink?: (href: string) => void;
+  /** A served file the page asked for and did not get, by its address there. */
+  readonly onFileUnavailable?: (
+    src: string,
+    entry: ArtifactManifestEntry | null,
+  ) => void;
   /** A served html page's link out of its artifact. */
   readonly onArtifactLink?: (link: SandboxArtifactLink) => void;
   readonly source: SandboxSource;
@@ -627,6 +633,10 @@ export function SandboxFrame(props: SandboxFrameProps) {
   const onHtmlScroll = useEffectEvent((scroll: SandboxHtmlScroll) =>
     props.onHtmlScroll?.(scroll),
   );
+  const onFileUnavailable = useEffectEvent(
+    (src: string, entry: ArtifactManifestEntry | null) =>
+      props.onFileUnavailable?.(src, entry),
+  );
   const initialInputs = useEffectEvent(() => ({
     source,
     kind,
@@ -682,6 +692,8 @@ export function SandboxFrame(props: SandboxFrameProps) {
         nonce,
         shortcuts: inputs.forwardedShortcuts,
       },
+      onFileUnavailable: (path, entry) =>
+        onFileUnavailable(pageUrl(path), entry),
     });
     const mount = mountArtifact(inputs.runnerHost, server);
     mountedServer.current = server;
