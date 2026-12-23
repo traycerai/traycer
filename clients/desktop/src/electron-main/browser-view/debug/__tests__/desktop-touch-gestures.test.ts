@@ -89,7 +89,12 @@ class FakeNode {
   isContentEditable = false;
   nodeValue: string | null = null;
   attributes: Record<string, string> = {};
-  style = { userSelect: "text", whiteSpace: "pre-wrap" };
+  style = {
+    userSelect: "text",
+    whiteSpace: "pre-wrap",
+    paddingLeft: "0px",
+    paddingRight: "0px",
+  };
   rect: FakeRect = { left: 0, top: 0, width: 390, height: 844 };
   href = "";
   src = "";
@@ -718,9 +723,9 @@ class TouchGesturesVmHarness {
         fontWeight: "400",
         fontSize: "16px",
         fontFamily: "sans-serif",
-        paddingLeft: "0px",
+        paddingLeft: el.style.paddingLeft,
         paddingTop: "0px",
-        paddingRight: "0px",
+        paddingRight: el.style.paddingRight,
         paddingBottom: "0px",
         lineHeight: "20px",
         whiteSpace: el.style.whiteSpace,
@@ -755,9 +760,14 @@ class TouchGesturesVmHarness {
           if (self.drawnText !== null) {
             const { offsetNode, element, rows } = self.drawnText;
             const { rect, scrollLeft, scrollTop } = element;
+            // The text starts inside the border and the padding.
+            const textLeft =
+              rect.left +
+              element.clientLeft +
+              parseFloat(element.style.paddingLeft);
             const offset = offsetInRows(
               rows,
-              x - rect.left + scrollLeft,
+              x - textLeft + scrollLeft,
               y - rect.top + scrollTop,
             );
             return { offsetNode, offset };
@@ -2665,6 +2675,45 @@ describe("DesktopTouchGestures", () => {
       expect(selections(harness).at(-1)).toEqual(handles(20, 100, 92, 100));
       release();
     });
+
+    it.each([
+      {
+        what: "padding",
+        drawn: (box: FakeNode): void => {
+          box.style.paddingRight = "8px";
+        },
+        moved: (box: FakeNode): void => {
+          box.style.paddingLeft = "8px";
+          box.style.paddingRight = "0px";
+        },
+      },
+      {
+        what: "border",
+        drawn: (): void => undefined,
+        moved: (box: FakeNode): void => {
+          box.clientLeft = 8;
+        },
+      },
+    ])(
+      "moves them with the text when $what goes from the right side to the left",
+      async ({ drawn, moved }) => {
+        vi.useFakeTimers();
+        const harness = new TouchGesturesVmHarness();
+        drawTextarea(harness, WRAPPED);
+        drawn(harness.input);
+        const release = await pressSelection(harness, [12, 21], {
+          x: 36,
+          y: 130,
+        });
+        expect(selections(harness).at(-1)).toEqual(handles(20, 120, 92, 120));
+
+        moved(harness.input);
+        await readAgain(harness);
+
+        expect(selections(harness).at(-1)).toEqual(handles(28, 120, 100, 120));
+        release();
+      },
+    );
   });
 
   // Selected from "charlie", ending the upper row, to "delta", starting the lower.

@@ -377,9 +377,13 @@ function desktopTouchGestureSource(): string {
   let controlSelection = null;
   const readControlSelection = (control, start, end) => {
     const style = getComputedStyle(control), bounds = control.getBoundingClientRect();
+    // All that controlCaret and measure read, besides the text.
     const key = [
-      start, end, control.scrollLeft, control.scrollTop, control.clientWidth, control.clientHeight, control.scrollHeight,
-      bounds.left, bounds.top, bounds.width, bounds.height, innerHeight, control.type, style.font, style.lineHeight, style.whiteSpace,
+      start, end, control.type, innerHeight, bounds.left, bounds.top, bounds.width, bounds.height,
+      control.offsetHeight, control.clientLeft, control.clientTop, control.clientWidth, control.clientHeight,
+      control.scrollLeft, control.scrollTop, control.scrollHeight,
+      style.paddingLeft, style.paddingTop, style.paddingRight, style.paddingBottom,
+      style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily, style.lineHeight, style.whiteSpace,
     ].join("|");
     if (!controlSelection || controlSelection.control !== control || controlSelection.key !== key || controlSelection.value !== control.value) {
       controlSelection = { control, key, value: control.value, first: controlCaret(control, start, true), last: controlCaret(control, end, false) };
