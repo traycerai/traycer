@@ -21,6 +21,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { LIST_ROW_HOVER_CLASS } from "@/components/ui/list-row";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useAuthSignInMutation } from "@/hooks/auth/use-auth-sign-in-mutation";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
@@ -39,7 +40,6 @@ import {
   SIDE_STRIP_FOOT_CLASS,
   SIDE_STRIP_HOST_DOT_CLASS,
   SIDE_STRIP_NAV_TILE_CLASS,
-  SIDE_TAB_HOVER_CLASS,
   SIDE_TAB_LEADING_CLASS,
 } from "./side-strip-tokens";
 
@@ -278,7 +278,7 @@ function AccountRowButton(
       aria-label={accountLabel}
       className={cn(
         "flex min-w-0 shrink-0 items-center text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-foreground/8",
-        SIDE_TAB_HOVER_CLASS,
+        LIST_ROW_HOVER_CLASS,
         collapsed
           ? cn(SIDE_STRIP_NAV_TILE_CLASS, "justify-center")
           : cn(SIDE_STRIP_ACCOUNT_ROW_CLASS, "w-full"),

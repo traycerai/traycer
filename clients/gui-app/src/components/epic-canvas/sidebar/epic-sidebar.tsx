@@ -259,7 +259,7 @@ import {
   useSidebarBulkSelection,
   type SidebarBulkSelectionValue,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
-import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
+import { EmptyState } from "@/components/ui/empty-state";
 import { useUnreadArtifactReadTargets } from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
 import { FileTreeWorkspacesUnavailable } from "@/components/epic-canvas/sidebar/file-tree-workspaces-unavailable";
 import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -1421,7 +1421,7 @@ function GenericPanelSkeleton(): ReactNode {
 
 function EmptyTaskComments() {
   return (
-    <SidebarPanelEmptyState
+    <EmptyState
       icon={MessageSquareText}
       title="No artifact open"
       description="Open an artifact to see and add comments on it."
@@ -1574,7 +1574,7 @@ function fileTreePanelBody(input: {
   }
   if (selection.selectedWorkspacePath === null) {
     return (
-      <SidebarPanelEmptyState
+      <EmptyState
         icon={FolderOpen}
         title="No folder linked."
         description={null}

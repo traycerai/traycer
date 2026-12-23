@@ -215,7 +215,7 @@ afterEach(() => {
  */
 describe("the rows a Compact reading ignores are disabled, never removed", () => {
   const DETAILED_REASON = "Set Density to Detailed to use this.";
-  const STATUS_BAR_REASON = "Set Location to the status bar to use this.";
+  const STATUS_BAR_REASON = "Applies on narrower windows, in the status bar.";
   const DESKTOP_REASON =
     "The desktop status bar shows Usage. Open it to see readings.";
 

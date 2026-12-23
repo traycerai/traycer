@@ -627,9 +627,9 @@ describe("the bell's skill requests", () => {
       screen.getByRole("listitem", { name: "Draft w-old env-team" }),
     ).toBeTruthy();
     expect(screen.queryByText("Quiet")).toBeNull();
-    // Each row's one button is named by its title: no Review button beside it.
+    // Each row is one button, named by its action and title.
     expect(
-      screen.getAllByRole("button", { name: /^(Notes|Draft)$/ }),
+      screen.getAllByRole("button", { name: /^Review (Notes|Draft)$/ }),
     ).toHaveLength(3);
     expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
   });

@@ -1081,7 +1081,9 @@ describe("HostCliSegment regressions", () => {
     );
     await waitFor(() => expect(providerMenu.textContent).toContain("Codex"));
     await user.click(providerMenu);
-    await user.click(await screen.findByRole("menuitem", { name: "Grok" }));
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Grok" }),
+    );
     await waitFor(() => expect(providerMenu.textContent).toContain("Grok"));
     expect(useHostsPageStore.getState().providerId).toBe("grok");
 

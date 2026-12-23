@@ -17,6 +17,7 @@ import {
   EpicsListReducedCoverage,
   EpicsListShowMore,
 } from "@/components/epics/epics-list-shared";
+import type { HistorySearchPatch } from "@/lib/history-search";
 import type { UnsupportedHistoryFilterReason } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { MobileHistoryRow } from "@/components/epics/mobile/mobile-history-row";
 import {
@@ -41,6 +42,8 @@ export interface MobileHistoryListProps {
   readonly hostRequiresCloudToList: boolean;
   readonly isFetching: boolean;
   readonly hasActiveFilters: boolean;
+  readonly query: string;
+  readonly onSearchChange: (patch: HistorySearchPatch) => void;
   readonly chatHostFilterUnsupported: boolean;
   readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
   readonly items: ReadonlyArray<HistoryItem>;
@@ -88,6 +91,8 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
     hostRequiresCloudToList,
     isFetching,
     hasActiveFilters,
+    query,
+    onSearchChange,
     chatHostFilterUnsupported,
     filterUnsupported,
     items,
@@ -171,6 +176,8 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
           hostRequiresCloudToList={hostRequiresCloudToList}
           isFetching={isFetching}
           hasActiveFilters={hasActiveFilters}
+          query={query}
+          onSearchChange={onSearchChange}
           chatHostFilterUnsupported={chatHostFilterUnsupported}
           filterUnsupported={filterUnsupported}
           items={items}
@@ -249,6 +256,8 @@ interface MobileHistoryListBodyProps {
   readonly hostRequiresCloudToList: boolean;
   readonly isFetching: boolean;
   readonly hasActiveFilters: boolean;
+  readonly query: string;
+  readonly onSearchChange: (patch: HistorySearchPatch) => void;
   readonly chatHostFilterUnsupported: boolean;
   readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
   readonly items: ReadonlyArray<HistoryItem>;
@@ -303,6 +312,8 @@ function MobileHistoryListBody(props: MobileHistoryListBodyProps): ReactNode {
         isFetchingNextPage={props.isFetchingNextPage}
         isBulkSelectionPending={props.isBulkSelectionPending}
         onLoadMore={props.onLoadMore}
+        query={props.query}
+        onSearchChange={props.onSearchChange}
       />
     );
   }

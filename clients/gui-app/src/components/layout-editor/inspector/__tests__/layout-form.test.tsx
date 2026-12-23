@@ -237,7 +237,7 @@ describe("Find (item 2, item 6)", () => {
     fireEvent.change(filterInput(), { target: { value: "zzznomatch" } });
 
     expect(
-      screen.queryByText('No layout settings match "zzznomatch".'),
+      screen.queryByText("No layout settings match “zzznomatch”"),
     ).not.toBeNull();
     expect(
       screen.queryByRole("list", { name: "Matching settings" }),

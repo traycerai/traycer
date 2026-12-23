@@ -21,6 +21,11 @@ export interface RootSearchCandidate {
    */
   readonly path: string | null;
   /**
+   * The name the ranking judges where the row shows only part of it (a
+   * computer's, cut at its first dot); `null` where the label is all of it.
+   */
+  readonly fullName: string | null;
+  /**
    * When the user last picked this row from the menu this session, or `null`
    * when never (or evicted from the pick memory's cap). A mild nudge, not a
    * tier: see `RECENT_PICK_SCORE_BOOST`.
@@ -100,7 +105,7 @@ function documentFor(candidate: RootSearchCandidate): RootSearchDocument {
   return {
     candidate,
     namePrefix: entry.labelPrefix ?? "",
-    name: entry.label,
+    name: candidate.fullName ?? entry.label,
     // A path row's context is its whole path - the same two keys the host
     // ranked it on - and nothing else, so the dirname is never counted twice.
     context: path ?? entry.detail,
@@ -139,7 +144,8 @@ export interface RankedRootSearch {
  * fall from the prefix tier to the substring one.
  */
 function tierTextFor(candidate: RootSearchCandidate, query: string): string {
-  const { labelPrefix, label, description } = candidate.entry;
+  const { labelPrefix, description } = candidate.entry;
+  const label = candidate.fullName ?? candidate.entry.label;
   if (labelPrefix === null) return label;
   // `description` is the row's canonical reference (`acme/widgets#123`), and it
   // is the ONLY field carrying the repository-qualified form: `labelPrefix` is

@@ -228,7 +228,7 @@ describe("The MCP servers page", () => {
           ),
         ).toBe(true);
       });
-      expect(screen.queryByText("No matches", { exact: true })).toBeNull();
+      expect(screen.queryByText(/^No connectors match/)).toBeNull();
 
       expect(
         screen.queryByRole("searchbox", { name: "Search connectors" }),
@@ -238,9 +238,7 @@ describe("The MCP servers page", () => {
         name: "Search connectors",
       });
       await userEvent.type(search, "no-such-connector");
-      expect(
-        await screen.findByText("No matches", { exact: true }),
-      ).toBeTruthy();
+      expect(await screen.findByText(/^No connectors match/)).toBeTruthy();
     } finally {
       releaseServices();
     }

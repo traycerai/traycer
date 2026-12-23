@@ -19,15 +19,16 @@ import { APPEARANCE } from "@/components/settings/panels/appearance-settings.def
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
   Command,
-  CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
+  CommandNoMatch,
 } from "@/components/ui/command";
 import {
   Popover,
@@ -375,7 +376,7 @@ function ThemePicker({
             spellCheck={false}
           />
           <CommandList className="max-h-[min(45svh,var(--container-xs))]">
-            <CommandEmpty>No matching themes.</CommandEmpty>
+            <CommandNoMatch things="themes" empty={null} />
             {saved.length > 0 ? (
               <CommandGroup heading="Your themes">
                 {saved.map((theme) => (
@@ -518,11 +519,19 @@ function ThemeManager({
               onDelete={() => searchInput.current?.focus()}
             />
           ))}
-          {!themes.some(matches) ? (
+          {themes.length > 0 && !themes.some(matches) ? (
+            <NoMatchState
+              things="themes"
+              query={query}
+              note={null}
+              onClear={() => setQuery("")}
+              size="inline"
+              testId={undefined}
+            />
+          ) : null}
+          {themes.length === 0 ? (
             <p className="py-6 text-center text-ui-sm text-muted-foreground">
-              {themes.length
-                ? "No matching themes."
-                : "Create or import a theme to add it here."}
+              Create or import a theme to add it here.
             </p>
           ) : null}
         </div>
@@ -642,14 +651,18 @@ function ThemeActions({
           }}
         >
           <DropdownMenuItem
-            disabled={draft !== null}
+            disabledReason={
+              draft === null ? null : "Close the theme editor first"
+            }
             onSelect={() => onEdit(theme)}
           >
             <Pencil />
             Edit theme
           </DropdownMenuItem>
           <DropdownMenuItem
-            disabled={draft !== null}
+            disabledReason={
+              draft === null ? null : "Close the theme editor first"
+            }
             onSelect={() =>
               onEdit({
                 ...theme,

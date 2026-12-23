@@ -18,6 +18,7 @@ import {
   layoutFindResults,
   type LayoutFindResult,
 } from "@/components/layout-editor/regions/region-filter-match";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { HighlightedText } from "@/components/epic-canvas/git-diff/highlighted-text";
 import { layoutRegionRowSelector } from "@/components/layout-editor/layout-search.definitions";
 import {
@@ -119,12 +120,14 @@ export function LayoutAllSettings(): ReactNode {
         />
       </div>
       {finding && results.length === 0 ? (
-        <p
-          aria-live="polite"
-          className="px-3.5 pt-1 pb-2 text-ui-sm text-muted-foreground"
-        >
-          No layout settings match "{filter.trim()}".
-        </p>
+        <NoMatchState
+          things="layout settings"
+          query={filter}
+          note={null}
+          onClear={() => useLayoutEditorStore.getState().setFilter("")}
+          size="inline"
+          testId={undefined}
+        />
       ) : (
         <>
           <h3

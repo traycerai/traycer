@@ -936,7 +936,7 @@ describe("<SessionImportWizard />", () => {
       target: { value: "no matching session" },
     });
     expect(
-      screen.getByText("No matching sessions. Try another search."),
+      screen.getByText("No sessions match “no matching session”"),
     ).toBeTruthy();
     expect(
       screen.getByTestId("session-import-selection-count").textContent,
@@ -1830,7 +1830,7 @@ describe("<SessionImportWizard /> on a phone", () => {
       target: { value: "no matching session" },
     });
     expect(
-      screen.getByText("No matching sessions. Try another search."),
+      screen.getByText("No sessions match “no matching session”"),
     ).toBeTruthy();
     expect(
       screen.getByTestId("session-import-selection-count").textContent,

@@ -44,7 +44,7 @@ import {
   isLeftPanelVisible,
   type LeftPanelAvailabilityContext,
 } from "@/components/epic-canvas/sidebar/left-panel-registry";
-import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
+import { EmptyState } from "@/components/ui/empty-state";
 import { SidebarReparentRowDropWrapper } from "@/components/epic-canvas/sidebar/sidebar-reparent-row-drop-wrapper";
 import { useRailDividersEditing } from "@/components/epic-canvas/sidebar/use-rail-dividers-editing";
 import { MonogramChip } from "@/components/layout/tabs/monogram-chip";
@@ -543,7 +543,7 @@ function sampleEmptyBody(panelId: RailPanelId): () => ReactNode {
   const definition = getLeftPanelDefinition(panelId);
   return function SamplePanelEmptyBody(): ReactNode {
     return (
-      <SidebarPanelEmptyState
+      <EmptyState
         icon={definition.icon}
         title={definition.title}
         description={`The sample task has no ${definition.title.toLowerCase()}.`}

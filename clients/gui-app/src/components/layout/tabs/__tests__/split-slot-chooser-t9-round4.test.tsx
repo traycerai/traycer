@@ -276,7 +276,6 @@ describe("SplitSlotChooserContent grouped destinations", () => {
     ).getAllByRole("button", { name: "New task" });
     expect(startPageButtons).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Open task" })).toBeDefined();
-    expect(screen.getByRole("button", { name: "New task" })).toBeDefined();
 
     fireEvent.click(startPageButtons[0]);
     expect(useTabsStore.getState().items).toEqual(
@@ -300,7 +299,11 @@ describe("SplitSlotChooserContent grouped destinations", () => {
       historyAvailable: true,
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    fireEvent.click(
+      within(screen.getByTestId("split-create-actions")).getByRole("button", {
+        name: "New task",
+      }),
+    );
 
     expect(useTabsStore.getState().items[0]).toMatchObject({
       kind: "tab",

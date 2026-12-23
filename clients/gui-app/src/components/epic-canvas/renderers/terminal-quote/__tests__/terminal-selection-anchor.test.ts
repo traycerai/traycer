@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { terminalSelectionAnchor } from "../terminal-selection-anchor";
 
 // A 24x100 grid of 20x10px cells, inset 8px from the pane's top and left by
-// tile chrome, in a pane 1016px wide (the grid plus both insets).
+// tile chrome, in a pane 1016px by 496px (the grid plus both insets).
 const GRID = {
   rows: 24,
   cols: 100,
@@ -12,6 +12,8 @@ const GRID = {
   screenLeft: 8,
   screenWidth: 1000,
   paneWidth: 1016,
+  paneHeight: 496,
+  controlHeight: 28,
 } as const;
 
 // Column 20 in that grid, and the room left beside it. Most cases below are
@@ -77,7 +79,20 @@ describe("terminalSelectionAnchor", () => {
       viewportY: 0,
     });
     expect(anchor.placement).toBe("below");
-    expect(anchor.top).toBe(8 + 480 - 28 - 4);
+    expect(anchor.top).toBe(496 - 28 - 4);
+  });
+
+  it("holds a taller control inside the pane too, at a larger text size", () => {
+    const controlHeight = 35;
+    const { top } = terminalSelectionAnchor({
+      ...GRID,
+      controlHeight,
+      selectionStartRow: 0,
+      selectionEndRow: 23,
+      selectionStartColumn: 20,
+      viewportY: 0,
+    });
+    expect(top + controlHeight).toBeLessThanOrEqual(GRID.paneHeight);
   });
 
   it("measures against the scrolled viewport, not the buffer", () => {
@@ -221,11 +236,13 @@ describe("terminalSelectionAnchor", () => {
         screenLeft: 0,
         screenWidth: 0,
         paneWidth: 0,
+        paneHeight: 0,
+        controlHeight: 28,
         selectionStartRow: 0,
         selectionEndRow: 0,
         selectionStartColumn: 0,
         viewportY: 0,
       }),
-    ).toEqual({ top: 4, left: 8, maxWidth: 0, placement: "below" });
+    ).toEqual({ top: 0, left: 8, maxWidth: 0, placement: "below" });
   });
 });

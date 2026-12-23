@@ -3,7 +3,7 @@ import { createContext } from "react";
 const NO_TERMS: readonly string[] = [];
 
 /**
- * The PR panel's active search terms (`prSearchTerms`), read by each row's
+ * The PR panel's active search terms (`textSearchTerms`), read by each row's
  * title to highlight what matched. A context rather than a `PrRow` prop
  * because only the title band reads it, and every other surface that draws a
  * row has no search. Its own module because a component file that also

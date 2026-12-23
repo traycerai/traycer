@@ -244,7 +244,7 @@ describe("searching in the picker", () => {
     expect(filter(panel, "Tasks").getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("says No matches for a search with no result, and Clear search and filters empties the field and returns to All", async () => {
+  it("says No tasks or bots match for a search with no result, and Clear search and filters empties the field and returns to All", async () => {
     const shell = new SkillStoreShell();
     mountOnAcme(shell);
     const user = typingUser();
@@ -252,7 +252,9 @@ describe("searching in the picker", () => {
     await user.click(filter(panel, "Bots"));
     await typeAndPause(user, panel, "zzz");
 
-    expect(await within(panel).findByText("No matches")).toBeTruthy();
+    expect(
+      await within(panel).findByText("No tasks or bots match"),
+    ).toBeTruthy();
 
     await user.click(
       within(panel).getByRole("button", { name: "Clear search and filters" }),
@@ -622,7 +624,7 @@ describe("a kind with nothing in it", () => {
       await user.click(filter(panel, chosen));
 
       expect(await within(panel).findByText(says)).toBeTruthy();
-      expect(within(panel).queryByText("No matches")).toBeNull();
+      expect(within(panel).queryByText("No tasks or bots match")).toBeNull();
       expect(
         within(panel).queryByRole("button", {
           name: "Clear search and filters",
@@ -631,19 +633,21 @@ describe("a kind with nothing in it", () => {
     },
   );
 
-  it("keeps saying No matches until the pause after the search is cleared, then says No bots yet.", async () => {
+  it("keeps saying No tasks or bots match until the pause after the search is cleared, then says No bots yet.", async () => {
     mountOnAcmeWithout(new SkillStoreShell(), "bot");
     const user = typingUser();
     const panel = await openPicker(user, "Acme");
     await user.click(filter(panel, "Bots"));
     await typeAndPause(user, panel, "zzz");
-    expect(await within(panel).findByText("No matches")).toBeTruthy();
+    expect(
+      await within(panel).findByText("No tasks or bots match"),
+    ).toBeTruthy();
 
     await user.clear(searchField(panel));
 
     // The list still holds the answer to "zzz", so a field that is already
     // empty must not turn it into "No bots yet.".
-    expect(within(panel).getByText("No matches")).toBeTruthy();
+    expect(within(panel).getByText("No tasks or bots match")).toBeTruthy();
     expect(within(panel).queryByText("No bots yet.")).toBeNull();
 
     await vi.advanceTimersByTimeAsync(TYPING_PAUSE_MS);

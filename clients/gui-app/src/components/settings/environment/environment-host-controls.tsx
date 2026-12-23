@@ -12,6 +12,7 @@ import {
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
 import { hostMatchesSearch } from "@/components/settings/environments/environments-page-model";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -267,15 +268,22 @@ function HostPickerSearchedRows(props: {
   readonly osFilter: HostOs | null;
   readonly selectedHostId: string | null;
   readonly fieldSummariesByHostId: ReadonlyMap<string, string>;
+  readonly query: string;
+  readonly onClearQuery: () => void;
   readonly onPick: (hostId: string) => void;
 }): ReactNode {
   const { filteredHosts, osFilter, fieldSummariesByHostId, onPick } = props;
   const { selectedHostId } = props;
   if (filteredHosts.length === 0) {
     return (
-      <p className="px-2.5 py-2 text-ui-xs text-muted-foreground">
-        No host matches
-      </p>
+      <NoMatchState
+        things="hosts"
+        query={props.query}
+        note={null}
+        onClear={props.onClearQuery}
+        size="inline"
+        testId={undefined}
+      />
     );
   }
   return (
@@ -513,8 +521,9 @@ export function HostOverrideDropdown(props: {
                   const first = event.currentTarget
                     .closest('[role="menu"]')
                     ?.querySelector<HTMLElement>('[role="menuitem"]');
-                  if (event.key === "Enter") first?.click();
-                  else first?.focus();
+                  if (event.key === "ArrowDown") first?.focus();
+                  else if (first?.dataset.clearNoMatch === undefined)
+                    first?.click();
                 }}
                 placeholder="Find a host"
                 aria-label="Find a host"
@@ -532,6 +541,8 @@ export function HostOverrideDropdown(props: {
             osFilter={osFilter}
             selectedHostId={props.selectedHostId}
             fieldSummariesByHostId={fieldSummariesByHostId}
+            query={query}
+            onClearQuery={() => setQuery("")}
             onPick={(id) => choose(id, null)}
           />
         ) : (

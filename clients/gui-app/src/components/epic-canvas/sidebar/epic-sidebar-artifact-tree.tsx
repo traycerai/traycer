@@ -187,7 +187,7 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 import { SidebarReparentRowDropWrapper } from "@/components/epic-canvas/sidebar/sidebar-reparent-row-drop-wrapper";
-import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
+import { EmptyState, NoMatchState } from "@/components/ui/empty-state";
 import type {
   ArtifactsSlice,
   EpicTreeNodeType,
@@ -985,7 +985,7 @@ function arrangeArtifactTree(rows: ReadonlyArray<PanelMountedRow>): ReactNode {
 
 export function EmptyArtifacts(props: { readonly action: ReactNode }) {
   return (
-    <SidebarPanelEmptyState
+    <EmptyState
       icon={FileText}
       title="No artifacts yet"
       description={null}
@@ -1374,20 +1374,12 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   } else if (filteredTreeEmpty) {
     panelContent = (
       <div className="flex h-full flex-col">
-        <SidebarPanelEmptyState
-          icon={FileText}
-          title="No artifacts match"
-          description={null}
-          action={
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => clearArtifactFilter(epicId)}
-            >
-              Clear filters
-            </Button>
-          }
+        <NoMatchState
+          things="artifacts"
+          query={null}
+          note={null}
+          onClear={() => clearArtifactFilter(epicId)}
+          size="panel"
           testId="epic-artifact-sidebar-filter-empty"
         />
       </div>

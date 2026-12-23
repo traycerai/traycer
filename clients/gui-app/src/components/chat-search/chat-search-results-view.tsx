@@ -138,13 +138,19 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
 
   return (
     <div className="flex flex-col pb-2">
-      {exhausted ? (
+      {exhausted && indexing ? (
+        <p
+          role="status"
+          className="px-3 py-4 text-center text-ui-sm text-muted-foreground"
+        >
+          No matches yet. Some messages are still being added to search.
+        </p>
+      ) : null}
+      {exhausted && !indexing ? (
         <NoMatchState
-          things="agents or messages"
+          things={messagesSearched ? "agents or messages" : "agents"}
           query={null}
-          note={
-            indexing ? "Some messages are still being added to search." : null
-          }
+          note={null}
           onClear={null}
           size="inline"
           testId={undefined}

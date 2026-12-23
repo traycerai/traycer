@@ -519,7 +519,7 @@ describe("ProviderModelProvidersTab method filter", () => {
       capabilities: FULL_CAPS,
     });
     selectFilter("Browser sign-in");
-    expect(screen.getByText("No matching providers")).toBeTruthy();
+    expect(screen.getByText("No providers match")).toBeTruthy();
     expect(
       screen.getByText(
         "No providers on this host advertise a browser sign-in.",

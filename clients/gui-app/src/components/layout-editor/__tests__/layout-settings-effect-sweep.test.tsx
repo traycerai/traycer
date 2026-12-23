@@ -615,6 +615,10 @@ const NOT_SWEPT_REGION_CONTROLS: ReadonlyArray<{
     identity: "display:railBots",
     why: "Bots always stays shown, so its Hidden is disabled and no write reaches it; its other options are what it already is",
   },
+  {
+    identity: "style:usageLimits:readingStyle",
+    why: "only the phone layout's footer draws the readings it styles, and this page is the desktop layout",
+  },
 ];
 
 /** Controls on the real page the plan has no entry for, each with the reason. */

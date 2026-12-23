@@ -133,6 +133,62 @@ describe("<CommandPalette />", () => {
     expect(document.activeElement).toBe(pageSearch);
   });
 
+  describe("leaving a page", () => {
+    async function openThemePage(): Promise<HTMLElement> {
+      render(wrap(<div>app</div>));
+      act(() => {
+        useCommandPaletteStore.getState().setOpen(true);
+      });
+      fireEvent.click(await screen.findByText(/^Change theme/));
+      await screen.findByRole("button", { name: "Back" });
+      return getCommandSearchInput();
+    }
+
+    function onPage(): boolean {
+      return screen.queryByRole("button", { name: "Back" }) !== null;
+    }
+
+    it.each(["Backspace", "ArrowLeft"])(
+      "goes back on %s only from an empty field no input method is using",
+      async (key) => {
+        const search = await openThemePage();
+
+        fireEvent.keyDown(search, { key, isComposing: true });
+        fireEvent.keyDown(search, { key, repeat: true });
+        expect(onPage()).toBe(true);
+        fireEvent.change(search, { target: { value: "gr" } });
+        fireEvent.keyDown(search, { key });
+        expect(onPage()).toBe(true);
+
+        fireEvent.change(search, { target: { value: "" } });
+        fireEvent.keyDown(search, { key });
+        expect(onPage()).toBe(false);
+      },
+    );
+
+    it("puts the Back button's focus in the search field", async () => {
+      const search = await openThemePage();
+      const back = screen.getByRole("button", { name: "Back" });
+      back.focus();
+
+      fireEvent.click(back);
+
+      expect(onPage()).toBe(false);
+      expect(document.activeElement).toBe(search);
+    });
+
+    it("answers Escape at once while Back has the focus", async () => {
+      await openThemePage();
+      const back = screen.getByRole("button", { name: "Back" });
+      act(() => back.focus());
+
+      fireEvent.keyDown(back, { key: "Escape" });
+
+      expect(onPage()).toBe(false);
+      expect(screen.getByTestId("command-palette-list")).not.toBeNull();
+    });
+  });
+
   it("shows a selected row for hover and arrow-key navigation", async () => {
     render(wrap(<div>app</div>));
     act(() => {

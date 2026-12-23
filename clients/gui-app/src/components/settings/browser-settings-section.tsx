@@ -10,6 +10,7 @@ import {
 } from "react";
 import { ArrowRightIcon, SearchIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -722,27 +723,14 @@ function SavedWebsiteSessionsManager(props: {
               </div>
             ) : null}
             {matches.length === 0 && props.sites.length > 0 ? (
-              <div className="grid min-h-full place-items-center px-6 py-8 text-center">
-                <div className="max-w-[46ch]">
-                  <h3 className="font-medium text-foreground">
-                    No matching sites
-                  </h3>
-                  <p className="mt-1 text-ui-sm text-muted-foreground">
-                    No sites match your search.
-                  </p>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="mt-4"
-                    onClick={() => {
-                      setQuery("");
-                      searchInputRef.current?.focus();
-                    }}
-                  >
-                    Clear search
-                  </Button>
-                </div>
-              </div>
+              <NoMatchState
+                things="sites"
+                query={query}
+                note={null}
+                onClear={() => setQuery("")}
+                size="panel"
+                testId={undefined}
+              />
             ) : null}
           </div>
         </div>

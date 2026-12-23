@@ -1170,7 +1170,9 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
     fireEvent.change(search, { target: { value: "Productivity" } });
     await waitFor(() => {
       expect(screen.queryAllByRole("listitem")).toEqual([]);
-      expect(screen.getByText("No matches", { exact: true })).toBeTruthy();
+      expect(
+        screen.getByText("No connectors match “Productivity”"),
+      ).toBeTruthy();
     });
   });
 });

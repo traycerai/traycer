@@ -2,6 +2,7 @@ import { useId, useRef, type ReactNode } from "react";
 import { Plus, Search, X } from "lucide-react";
 import { settingsRailRowClassName } from "@/components/settings/settings-rail-row";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
 import {
   InputGroup,
   InputGroupAddon,
@@ -192,8 +193,15 @@ export function RoutingTierRail(props: {
             />
           ))}
           {entries.length === 0 && needle !== "" ? (
-            <li className="px-2.5 py-2 text-ui-xs text-muted-foreground">
-              No tiers match.
+            <li>
+              <NoMatchState
+                things="tiers"
+                query={query}
+                note={null}
+                onClear={() => onQueryChange("")}
+                size="inline"
+                testId={undefined}
+              />
             </li>
           ) : null}
         </ul>

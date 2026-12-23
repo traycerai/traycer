@@ -1,3 +1,4 @@
+import { isPickerBackKey } from "@/lib/keybindings/picker-back-key";
 import type { Editor } from "@tiptap/core";
 import type { PluginKey } from "@tiptap/pm/state";
 import type { SuggestionProps } from "@tiptap/suggestion";
@@ -62,17 +63,6 @@ function focusMentionStepChrome(): boolean {
 }
 
 /**
- * With nothing typed after the trigger, neither key has a character of the
- * query to act on, so in a category both mean "back to the categories".
- */
-function isBackKey(event: KeyboardEvent): boolean {
-  if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
-    return false;
-  }
-  return event.key === "Backspace" || event.key === "ArrowLeft";
-}
-
-/**
  * The open picker's keys, for an editor that hands it every keydown: moving
  * the highlight, committing the highlighted row, reaching the step's chrome,
  * and closing `sessionId`'s menu. `true` when the key was the picker's, and
@@ -123,7 +113,7 @@ export function composerPickerKeyDown(
     if (activePickerItemDisabledReason(state) !== null) return true;
     return state.commitActiveItem();
   }
-  if (state.query === "" && isBackKey(event)) return state.goBack();
+  if (state.query === "" && isPickerBackKey(event)) return state.goBack();
   if (event.key === "Escape") {
     // Tiptap itself dispatches the plugin exit for Escape, synchronously
     // in its handleKeyDown - only the store needs closing here. Any other

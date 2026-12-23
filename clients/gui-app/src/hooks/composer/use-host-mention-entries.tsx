@@ -125,6 +125,8 @@ export function useHostMentionEntries(
       entry,
       providerId: "hosts",
       path: null,
+      fullName:
+        entry.action.kind === "complete" ? entry.action.mention.label : null,
       pickedAt: null,
     }));
     const ranked = rankRootSearchEntries(

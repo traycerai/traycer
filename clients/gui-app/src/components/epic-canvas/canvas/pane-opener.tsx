@@ -50,6 +50,7 @@ import { getOpenerItems } from "@/lib/commands/registry";
 import { orderOpenerRootItems } from "@/lib/commands/sources/open.source";
 import { deletedArtifactsOpenerItem } from "@/lib/commands/sources/open/deleted-artifacts-leaf";
 import { PaletteQueryProvider } from "@/lib/commands/palette-query-context";
+import { isPickerBackKey } from "@/lib/keybindings/picker-back-key";
 import { SearchRunView } from "@/components/epic-canvas/canvas/search-run-view";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -823,8 +824,7 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (
       activeSubpage !== null &&
-      (event.key === "Escape" ||
-        (event.key === "Backspace" && query === "" && !event.repeat))
+      (event.key === "Escape" || isPickerBackKey(event.nativeEvent))
     ) {
       event.preventDefault();
       event.stopPropagation();

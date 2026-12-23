@@ -6523,6 +6523,8 @@ describe("<HarnessModelPicker />", () => {
       fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
       fireEvent.change(search, { target: { value: "Sonnet" } });
       expect(screen.getByText(/^No Claude models match/)).toBeDefined();
+      expect(screen.queryAllByRole("option")).toEqual([]);
+      fireEvent.keyDown(search, { key: "Enter" });
       expect(harness.store.getState().values.selection).toEqual(
         claudeSelection(claudeDefault.slug),
       );

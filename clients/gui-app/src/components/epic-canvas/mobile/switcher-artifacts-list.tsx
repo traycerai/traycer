@@ -30,14 +30,10 @@ import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { useArtifactFilterMatchIds } from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
 import {
-  ARTIFACT_FILTER_EMPTY_DESCRIPTION,
-  useArtifactFilterMatchIds,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
-import {
-  useArtifactFilter,
   useArtifactSort,
-  type ArtifactFilter,
+  useEpicLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import {
   useEpicArtifactRecords,
@@ -51,7 +47,7 @@ import {
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
 import { FileText, Search, SearchX } from "lucide-react";
-import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
+import { EmptyState, NoMatchState } from "@/components/ui/empty-state";
 import {
   INDENT_PX,
   STATUS_DOT_CLASSES,
@@ -97,7 +93,6 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
     () => records.filter((record) => record.type !== "chat"),
     [records],
   );
-  const artifactFilter = useArtifactFilter(epicId);
   const artifacts = useNarrowedSwitcherRecords(
     filtered,
     useArtifactFilterMatchIds(epicId),
@@ -163,6 +158,8 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
       {search.searchActive ? (
         <SwitcherArtifactSearchResults
           search={search}
+          query={debouncedQuery}
+          onClearSearch={() => setSearchQuery("")}
           hitRecords={hitRecords}
           epicId={epicId}
           tabId={tabId}
@@ -173,7 +170,6 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
         <SwitcherArtifactBrowseList
           artifacts={artifacts}
           hasAnyArtifacts={filtered.length > 0}
-          filter={artifactFilter}
           epicId={epicId}
           tabId={tabId}
           pressOpensMenu={pressOpensMenu}
@@ -222,7 +218,6 @@ const ARTIFACT_ROW_OVERSCAN = 12;
 function SwitcherArtifactBrowseList(props: {
   readonly artifacts: ReadonlyArray<EpicTreeRecord>;
   readonly hasAnyArtifacts: boolean;
-  readonly filter: ArtifactFilter;
   readonly epicId: string;
   readonly tabId: string;
   readonly pressOpensMenu: boolean;
@@ -237,7 +232,7 @@ function SwitcherArtifactBrowseList(props: {
     return (
       <SwitcherArtifactsEmpty
         hasAnyArtifacts={props.hasAnyArtifacts}
-        filter={props.filter}
+        epicId={props.epicId}
       />
     );
   }
@@ -358,6 +353,8 @@ function SwitcherArtifactTreeItem(props: {
  */
 function SwitcherArtifactSearchResults(props: {
   readonly search: ArtifactSearchResults;
+  readonly query: string;
+  readonly onClearSearch: () => void;
   readonly hitRecords: ReadonlyArray<EpicTreeRecord>;
   readonly epicId: string;
   readonly tabId: string;
@@ -386,6 +383,8 @@ function SwitcherArtifactSearchResults(props: {
 
 function SwitcherArtifactSearchBody(props: {
   readonly search: ArtifactSearchResults;
+  readonly query: string;
+  readonly onClearSearch: () => void;
   readonly hitRecords: ReadonlyArray<EpicTreeRecord>;
   readonly epicId: string;
   readonly tabId: string;
@@ -400,7 +399,7 @@ function SwitcherArtifactSearchBody(props: {
   }
   if (search.isUnsupported) {
     return (
-      <SidebarPanelEmptyState
+      <EmptyState
         icon={SearchX}
         title="Search isn't available on this host."
         description="Update this device's Traycer host to search artifacts."
@@ -449,7 +448,7 @@ function SwitcherArtifactSearchBody(props: {
   }
   if (search.response.outcome === "mirror-unavailable") {
     return (
-      <SidebarPanelEmptyState
+      <EmptyState
         icon={Search}
         title="Artifact search isn't ready yet."
         description="This task's artifacts are still syncing to this device."
@@ -460,15 +459,16 @@ function SwitcherArtifactSearchBody(props: {
   }
   if (hitRecords.length === 0) {
     return (
-      <SidebarPanelEmptyState
-        icon={FileText}
-        title="No artifacts match"
-        description={
+      <NoMatchState
+        things="artifacts"
+        query={props.query}
+        note={
           search.response.truncated
-            ? "More results exist beyond the search limit - refine your query."
+            ? "More results may exist. Try a longer search."
             : null
         }
-        action={null}
+        onClear={props.onClearSearch}
+        size="panel"
         testId="epic-artifact-search-empty"
       />
     );
@@ -499,11 +499,14 @@ function SwitcherArtifactSearchBody(props: {
  */
 function SwitcherArtifactsEmpty(props: {
   readonly hasAnyArtifacts: boolean;
-  readonly filter: ArtifactFilter;
+  readonly epicId: string;
 }) {
+  const clearArtifactFilter = useEpicLeftPanelStore(
+    (state) => state.clearArtifactFilter,
+  );
   if (!props.hasAnyArtifacts) {
     return (
-      <SidebarPanelEmptyState
+      <EmptyState
         icon={FileText}
         title="No artifacts yet"
         description={null}
@@ -513,11 +516,12 @@ function SwitcherArtifactsEmpty(props: {
     );
   }
   return (
-    <SidebarPanelEmptyState
-      icon={FileText}
-      title="No artifacts match"
-      description={ARTIFACT_FILTER_EMPTY_DESCRIPTION}
-      action={null}
+    <NoMatchState
+      things="artifacts"
+      query={null}
+      note={null}
+      onClear={() => clearArtifactFilter(props.epicId)}
+      size="panel"
       testId="epic-artifact-sidebar-filter-empty"
     />
   );

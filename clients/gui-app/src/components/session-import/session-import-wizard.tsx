@@ -20,6 +20,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { SessionImportImportedSupport } from "@traycer-clients/shared/host-transport/session-import-scan-client";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import { Input } from "@/components/ui/input";
 import {
@@ -378,6 +379,7 @@ export function SessionImportWizard(props: {
           onShowImported={() =>
             dispatch({ kind: "showImportedChanged", showImported: true })
           }
+          onClearQuery={() => dispatch({ kind: "queryChanged", query: "" })}
         />
       </div>
 
@@ -419,10 +421,12 @@ function SessionImportEmptyState(props: {
   readonly view: SessionImportWizardView;
   readonly tone: SessionImportTone;
   readonly onShowImported: () => void;
+  readonly onClearQuery: () => void;
 }) {
   const { state, view, tone, onShowImported } = props;
   const onboarding = tone.surface === "onboarding";
   if (state.phase === "scanning" || view.groups.length > 0) return null;
+  const message = emptyMessage(state, view);
   return (
     <div
       data-testid="session-import-empty"
@@ -442,7 +446,18 @@ function SessionImportEmptyState(props: {
           <FolderSearch aria-hidden className="size-5" />
         </span>
       ) : null}
-      <p>{emptyMessage(state, view)}</p>
+      {message === null ? (
+        <NoMatchState
+          things="sessions"
+          query={state.query}
+          note={null}
+          onClear={props.onClearQuery}
+          size="inline"
+          testId={undefined}
+        />
+      ) : (
+        <p>{message}</p>
+      )}
       {view.hiddenImportedCount > 0 && state.importedSupport === "supported" ? (
         <Button
           variant="link"
@@ -1158,10 +1173,11 @@ function submittedGroupCount(
   ).length;
 }
 
+/** Why no session is listed; `null` when the search hid them all. */
 function emptyMessage(
   state: SessionImportWizardState,
   view: SessionImportWizardView,
-): string {
+): string | null {
   if (state.phase === "failed") return "Couldn’t read session folders.";
   if (view.hiddenImportedCount > 0 && state.importedSupport === "supported")
     return "All matching sessions are already imported.";
@@ -1172,8 +1188,7 @@ function emptyMessage(
       ? "No sessions found on this device."
       : `No sessions in the ${sessionImportScanWindowLabel(state.scanWindow).toLowerCase()}. Choose a longer time range.`;
   }
-  if (state.query.trim().length > 0)
-    return "No matching sessions. Try another search.";
+  if (state.query.trim().length > 0) return null;
   return "No sessions from the selected providers. Choose another provider.";
 }
 

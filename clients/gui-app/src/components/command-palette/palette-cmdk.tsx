@@ -132,17 +132,25 @@ function SubpageItemLabel({ label }: { label: string }) {
   if (slash === -1 || label.includes("://")) {
     return (
       <span className="truncate">
-        <MatchedText text={label} query={query} />
+        <MatchedText text={label} query={query} part={null} />
       </span>
     );
   }
   return (
     <span className="flex min-w-0 items-baseline">
       <span className="truncate text-muted-foreground">
-        <MatchedText text={label.slice(0, slash + 1)} query={query} />
+        <MatchedText
+          text={label}
+          query={query}
+          part={{ from: 0, to: slash + 1 }}
+        />
       </span>
       <span className="shrink-0">
-        <MatchedText text={label.slice(slash + 1)} query={query} />
+        <MatchedText
+          text={label}
+          query={query}
+          part={{ from: slash + 1, to: label.length }}
+        />
       </span>
     </span>
   );

@@ -66,6 +66,8 @@ export interface TabStripContextMenuProps {
   readonly canRename: boolean;
   /** Switches the tab title into the inline editable input. */
   readonly onEditTitle: (() => void) | null;
+  /** Why it cannot, where that does not settle on its own. */
+  readonly renameOffReason: string | null;
   /**
    * The chat cost line - opens the chat's usage/drill-down dialog.
    * `null` for every non-chat tab and for a chat whose host has not
@@ -82,6 +84,22 @@ export interface TabStripContextMenuProps {
     readonly chatId: string;
     readonly hostId: string;
   } | null;
+}
+
+function RenameItem(props: {
+  readonly onEditTitle: (() => void) | null;
+  readonly offReason: string | null;
+}): ReactNode {
+  return (
+    <ContextMenuItem
+      disabled={props.onEditTitle === null && props.offReason === null}
+      disabledReason={props.offReason}
+      onSelect={props.onEditTitle ?? undefined}
+    >
+      <Pencil className="size-4" />
+      Rename
+    </ContextMenuItem>
+  );
 }
 
 function RevealInSidebarItem(props: {
@@ -131,6 +149,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
     onCopyFilePath,
     canRename,
     onEditTitle,
+    renameOffReason,
     onOpenUsage,
     chatRouting,
   } = props;
@@ -147,13 +166,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
       onCloseAutoFocus={(event) => event.preventDefault()}
     >
       {canRename ? (
-        <ContextMenuItem
-          disabled={onEditTitle === null}
-          onSelect={onEditTitle ?? undefined}
-        >
-          <Pencil className="size-4" />
-          Rename
-        </ContextMenuItem>
+        <RenameItem onEditTitle={onEditTitle} offReason={renameOffReason} />
       ) : null}
       <ContextMenuItem
         onSelect={() => onSplit(groupId, tabId, "vertical", true)}

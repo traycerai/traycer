@@ -185,7 +185,7 @@ import { useSettingsSearchStore } from "@/stores/settings/settings-search-store"
 import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
-import { shortMachineName } from "@/lib/host/short-machine-name";
+import { MachineName } from "@/components/machine-name";
 
 /**
  * A rail/Overview entry, in draw order: either a host-RPC provider or the
@@ -1269,7 +1269,7 @@ function RateLimitHostUnavailableNotice({
         data-testid="rate-limit-host-connecting"
       >
         <MutedAgentSpinner />
-        Finding {shortMachineName(scope.hostLabel)}…
+        Finding <MachineName name={scope.hostLabel} className={undefined} />…
       </span>
     );
   }
@@ -1280,9 +1280,9 @@ function RateLimitHostUnavailableNotice({
       data-testid="rate-limit-host-unavailable"
     >
       <p className="text-ui-sm font-medium text-foreground">
-        {scope.status === "vanished"
-          ? `${shortMachineName(scope.hostLabel)} is no longer connected`
-          : `Can't reach ${shortMachineName(scope.hostLabel)}`}
+        {scope.status === "vanished" ? null : "Can't reach "}
+        <MachineName name={scope.hostLabel} className={undefined} />
+        {scope.status === "vanished" ? " is no longer connected" : null}
       </p>
       <p className="text-ui-sm text-muted-foreground">
         {scope.status === "vanished"

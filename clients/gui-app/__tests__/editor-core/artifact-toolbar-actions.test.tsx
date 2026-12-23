@@ -337,9 +337,10 @@ describe("ArtifactToolbar actions", () => {
     );
     const menu = await screen.findByRole("menu", { hidden: true });
     const items = within(menu)
-      .getAllByRole("menuitem", { hidden: true })
+      .getAllByRole("menuitemcheckbox", { hidden: true })
       .map((item) => item.textContent);
-    expect(items).toContain("Bold");
+    // Each with its shortcut after it, where it has one.
+    expect(items).toContainEqual(expect.stringMatching(/^Bold/));
     expect(items).toContain("Code block");
 
     editor.destroy();

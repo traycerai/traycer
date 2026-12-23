@@ -6,7 +6,6 @@ import {
 import { cn } from "@/lib/utils";
 import type { TaskCounts } from "./count-ping";
 import type { SideTabRowVariant } from "./side-tab-row";
-import { LIST_ROW_HOVER_CLASS } from "@/components/ui/list-row";
 
 /**
  * The vertical tab strip's visual constants, and their only home.
@@ -177,7 +176,6 @@ export function sideTabNameToneClass(
   return selected ? null : READ_NAME_AT_REST_CLASS;
 }
 export const SIDE_TAB_TRAILING_CLASS = "min-w-5 h-5";
-export const SIDE_TAB_HOVER_CLASS = LIST_ROW_HOVER_CLASS;
 /** A row whose hover card is open keeps its hover fill while the pointer is on the card. */
 export const SIDE_TAB_CARD_OPEN_CLASS = "bg-foreground/5";
 export const SIDE_TAB_SESSION_ACTIVE_CLASS = "bg-warning-foreground";

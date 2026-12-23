@@ -222,7 +222,8 @@ function SystemLabelFilterGroup(props: {
           <FilterOption
             key={key}
             label={name}
-            truncateLabelFromStart={false}
+            truncateLabel="end"
+            fullLabel={undefined}
             count={undefined}
             leadingIcon={undefined}
             trailing={<SystemLabelTag />}
@@ -249,7 +250,8 @@ function CustomLabelFilterGroup(props: {
           <FilterOption
             key={key}
             label={name}
-            truncateLabelFromStart={false}
+            truncateLabel="end"
+            fullLabel={undefined}
             count={undefined}
             leadingIcon={undefined}
             trailing={undefined}

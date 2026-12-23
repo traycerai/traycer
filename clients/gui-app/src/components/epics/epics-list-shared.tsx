@@ -18,6 +18,7 @@ import { Layers } from "lucide-react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { Skeleton } from "@/components/ui/skeleton";
 import { NotificationIndicatorIcon } from "@/components/notifications/notification-indicator-icon";
@@ -44,6 +45,10 @@ import {
   unsupportedHistoryFilterMessage,
   type UnsupportedHistoryFilterReason,
 } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
+import {
+  NO_HISTORY_FILTERS,
+  type HistorySearchPatch,
+} from "@/lib/history-search";
 import { useOptionalHostClient } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
@@ -458,6 +463,8 @@ export function EpicsListNoRows(props: {
   readonly isFetchingNextPage: boolean;
   readonly isBulkSelectionPending: boolean;
   readonly onLoadMore: () => void;
+  readonly query: string;
+  readonly onSearchChange: (patch: HistorySearchPatch) => void;
 }): ReactNode {
   if (props.cloudPagePending) return <EpicsListLoading />;
   if (!props.hasActiveFilters) {
@@ -471,9 +478,19 @@ export function EpicsListNoRows(props: {
   if (props.cloudPageUnavailable) {
     return <EpicsListUnavailable onRetry={props.onRetry} />;
   }
+  const searched = props.query.trim().length > 0;
   return (
     <>
-      <EpicsListFilteredEmpty />
+      <NoMatchState
+        things="tasks"
+        query={searched ? props.query : null}
+        note={null}
+        onClear={() =>
+          props.onSearchChange(searched ? { query: "" } : NO_HISTORY_FILTERS)
+        }
+        size="panel"
+        testId="epics-list-filtered-empty"
+      />
       <EpicsListShowMore
         hasNextPage={props.hasNextPage}
         isFetchingNextPage={props.isFetchingNextPage}
@@ -481,17 +498,6 @@ export function EpicsListNoRows(props: {
         onLoadMore={props.onLoadMore}
       />
     </>
-  );
-}
-
-export function EpicsListFilteredEmpty(): ReactNode {
-  return (
-    <div
-      className="flex flex-col items-center justify-center gap-2 py-16 text-center text-ui-sm text-muted-foreground"
-      data-testid="epics-list-filtered-empty"
-    >
-      <p className="font-medium text-foreground">No tasks match</p>
-    </div>
   );
 }
 

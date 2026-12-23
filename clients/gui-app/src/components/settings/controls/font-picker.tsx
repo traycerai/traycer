@@ -34,7 +34,6 @@ function FontPickerStatus(props: {
   readonly status: FontPickerProps["status"];
   readonly filteredCount: number;
   readonly showCustom: boolean;
-  readonly query: string;
   readonly onRetry: () => void;
 }) {
   if (props.status === "loading") {
@@ -65,7 +64,7 @@ function FontPickerStatus(props: {
   if (props.filteredCount > 0 || props.showCustom) return null;
   return (
     <p className="px-2 py-3 text-ui-xs text-muted-foreground">
-      {props.query ? "No matching fonts." : "No fonts found."}
+      No fonts found.
     </p>
   );
 }
@@ -217,7 +216,6 @@ export function FontPicker(props: FontPickerProps) {
                 status={props.status}
                 filteredCount={filtered.length}
                 showCustom={showCustom}
-                query={trimmedQuery}
                 onRetry={props.onRetry}
               />
               {props.status === "ready" && filtered.length > 0 ? (

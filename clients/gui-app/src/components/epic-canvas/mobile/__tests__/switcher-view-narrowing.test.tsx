@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -207,7 +207,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("switcher Artifacts narrowing", () => {
-  it("narrows by status and by kind, and names the cause when empty", () => {
+  it("narrows by status and by kind, and offers the way back when empty", () => {
     holder.records = [
       artifactRecord("t-1", "Open ticket", "ticket", 0),
       artifactRecord("t-2", "Done ticket", "ticket", 2),
@@ -235,9 +235,10 @@ describe("switcher Artifacts narrowing", () => {
     view.rerender(<SwitcherArtifactsList {...PROPS} />);
     expect(renderedArtifactNames()).toEqual([]);
     expect(screen.getByText("No artifacts match")).toBeDefined();
-    expect(
-      screen.getByText("Status, Type, or Read state may be hiding artifacts."),
-    ).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    view.rerender(<SwitcherArtifactsList {...PROPS} />);
+    expect(renderedArtifactNames()).toHaveLength(3);
   });
 
   it("keeps the plain empty state when no filter is on", () => {

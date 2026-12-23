@@ -13,11 +13,11 @@ import {
 import type { LocalPickerRow } from "@/components/settings/environment/environment-picker-model";
 import {
   Command,
-  CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
+  CommandNoMatch,
 } from "@/components/ui/command";
 import {
   Popover,
@@ -483,7 +483,7 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
     >
       <CommandInput placeholder="Find an environment" />
       <CommandList className="max-h-[min(50vh,24rem)]">
-        <CommandEmpty>No matching environments</CommandEmpty>
+        <CommandNoMatch things="environments" empty={null} />
         <CommandGroup>
           {item({ kind: "personal" }, "Personal", null, false)}
         </CommandGroup>

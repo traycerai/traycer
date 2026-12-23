@@ -3,10 +3,10 @@ import { useRef, useState } from "react";
 import { ChevronsUpDown } from "lucide-react";
 import {
   Command,
-  CommandEmpty,
   CommandInput,
   CommandItem,
   CommandList,
+  CommandNoMatch,
 } from "@/components/ui/command";
 import {
   Popover,
@@ -115,7 +115,7 @@ export function ThemePresetPicker(props: ThemePresetPickerProps) {
             spellCheck={false}
           />
           <CommandList className="max-h-[min(50vh,18rem)] p-1">
-            <CommandEmpty>No matching presets.</CommandEmpty>
+            <CommandNoMatch things="presets" empty={null} />
             {THEME_PRESETS.map((preset) => (
               <CommandItem
                 key={preset.id}

@@ -1,6 +1,7 @@
 import { shortMachineName } from "@/lib/host/short-machine-name";
 import { ChevronRight } from "lucide-react";
 import { useId, type ReactNode } from "react";
+import { LIST_ROW_HOVER_CLASS } from "@/components/ui/list-row";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import type { BrowserDeviceGroupModel } from "./use-browser-list-model";
@@ -31,7 +32,8 @@ export function BrowserDeviceGroup(props: {
           aria-expanded={group.expanded}
           aria-controls={contentId}
           className={cn(
-            "flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-ui-xs text-muted-foreground outline-none hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring",
+            "flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-ui-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            LIST_ROW_HOVER_CLASS,
             props.mobile ? "min-h-11" : "h-7",
           )}
           onClick={() => props.onExpandedChange(group.hostId, !group.expanded)}

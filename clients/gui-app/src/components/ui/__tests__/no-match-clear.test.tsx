@@ -1,0 +1,94 @@
+import { useState } from "react";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  Command,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandNoMatch,
+} from "@/components/ui/command";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { NoMatchState } from "@/components/ui/empty-state";
+
+afterEach(cleanup);
+
+function SearchedMenu() {
+  const [query, setQuery] = useState("zzz");
+  return (
+    <DropdownMenu open>
+      <DropdownMenuTrigger>Profiles</DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <input
+          aria-label="Search profiles"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        {query === "" ? (
+          <DropdownMenuItem>Work</DropdownMenuItem>
+        ) : (
+          <NoMatchState
+            things="profiles"
+            query={query}
+            note={null}
+            onClear={() => setQuery("")}
+            size="inline"
+            testId={undefined}
+          />
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+describe("Clear search from the keyboard", () => {
+  it.each(["{Enter}", " "])(
+    "empties a command list's field with %j and goes back to it",
+    async (key) => {
+      const user = userEvent.setup();
+      render(
+        <Command>
+          <CommandInput aria-label="Search tabs" />
+          <CommandList>
+            <CommandNoMatch things="tabs" empty={null} />
+            <CommandItem value="Release notes">Release notes</CommandItem>
+          </CommandList>
+        </Command>,
+      );
+      const field = screen.getByRole("combobox");
+      await user.type(field, "zzz");
+      expect(screen.queryByText("Release notes")).toBeNull();
+
+      await user.tab();
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Clear search" }),
+      );
+      await user.keyboard(key);
+
+      expect(screen.getByText("Release notes")).toBeTruthy();
+      expect(document.activeElement).toBe(field);
+      await user.keyboard("rel");
+      expect(field).toHaveProperty("value", "rel");
+    },
+  );
+
+  it("is a menu's own item, and leaves the menu open", async () => {
+    const user = userEvent.setup();
+    render(<SearchedMenu />);
+    const clear = screen.getByRole("menuitem", { name: "Clear search" });
+
+    clear.focus();
+    await user.keyboard("{Enter}");
+
+    expect(screen.getByRole("menuitem", { name: "Work" })).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("textbox", { name: "Search profiles" }),
+    );
+  });
+});

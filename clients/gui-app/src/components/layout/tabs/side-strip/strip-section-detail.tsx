@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Check, X } from "lucide-react";
+import { NeedsYouDot } from "@/components/needs-you-dot";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import { StripElapsedTime } from "./strip-elapsed-time";
@@ -34,7 +35,7 @@ export function NeedsYouDetail(props: {
       data-testid="side-tab-section-detail"
       className={cn(DETAIL_CLASS, "text-warning-foreground")}
     >
-      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
+      <NeedsYouDot />
       <span className={DETAIL_TEXT_CLASS}>{text}</span>
       {row.count > 1 ? (
         <span className="shrink-0 tabular-nums">+{row.count - 1}</span>
@@ -71,7 +72,7 @@ export function PairNeedsYouDetail(props: {
       data-testid="side-tab-section-detail"
       className={cn(DETAIL_CLASS, "text-warning-foreground", props.className)}
     >
-      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
+      <NeedsYouDot />
       <span className={DETAIL_TEXT_CLASS}>{words.join(" · ")}</span>
       {props.halves.length > 1 ? (
         <span className="shrink-0">· +1 more</span>

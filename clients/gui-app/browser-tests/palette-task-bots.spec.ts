@@ -73,3 +73,52 @@ test("a pin that finds every slot taken keeps the palette open and offers the pi
     pinned.getByRole("option", { name: /Docs writer/ }),
   ).toBeVisible();
 });
+
+test("the keys' row is never under the heading that stays while a group scrolls", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 420 });
+  await page.goto(fixture("palette-task-bots"));
+  await expect(page.getByRole("combobox")).toBeVisible();
+  const list = page.getByTestId("command-palette-list");
+  for (let step = 0; step < 12; step += 1) {
+    await page.keyboard.press("ArrowDown");
+  }
+  expect(await list.evaluate((element) => element.scrollTop)).toBeGreaterThan(
+    0,
+  );
+
+  for (let step = 0; step < 12; step += 1) {
+    await page.keyboard.press("ArrowUp");
+    const covered = await list.evaluate((element) => {
+      const row = element.querySelector('[cmdk-item][data-selected="true"]');
+      const heading = row
+        ?.closest("[cmdk-group]")
+        ?.querySelector("[cmdk-group-heading]");
+      if (row === null || heading === null || heading === undefined)
+        throw new Error("no selected row under a heading");
+      return (
+        heading.getBoundingClientRect().bottom - row.getBoundingClientRect().top
+      );
+    });
+    expect(covered).toBeLessThanOrEqual(0.5);
+  }
+});
+
+test("Clear search answers Enter and gives the field back", async ({
+  page,
+}) => {
+  await page.goto(fixture("palette-task-bots"));
+  const input = page.getByRole("combobox");
+  await input.fill("nothing is called this");
+  const clear = page.getByRole("button", { name: "Clear search" });
+  await expect(clear).toBeVisible();
+
+  await page.keyboard.press("Tab");
+  await expect(clear).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("");
+  await expect(page.getByRole("option").first()).toBeVisible();
+});

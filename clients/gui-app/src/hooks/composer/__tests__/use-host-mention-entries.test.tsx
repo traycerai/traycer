@@ -55,6 +55,27 @@ describe("host mention entries", () => {
       mention: { contextType: "host", hostId: "offline-42" },
     });
   });
+  it.each([
+    ["at the root", root],
+    ["in Hosts", submenu],
+  ])(
+    "finds a computer by the part of its name it does not show, %s",
+    (_where, step) => {
+      const name = "atlas.research.example.org";
+      const { result } = renderHook(() =>
+        useHostMentionEntries(step, "research", empty, {
+          hosts: [...hosts, { hostId: "atlas-1", label: name }],
+          answered: true,
+        }),
+      );
+      expect(result.current.entries).toHaveLength(1);
+      expect(result.current.entries[0]).toMatchObject({
+        label: "atlas",
+        action: { mention: { hostId: "atlas-1", label: name } },
+      });
+    },
+  );
+
   it("ranks submenu matches by host name and durable id", () => {
     const rankedHosts = [
       { hostId: "machine-long-42", label: "Development Laptop" },

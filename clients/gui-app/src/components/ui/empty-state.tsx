@@ -1,6 +1,9 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import { SearchX, type LucideIcon } from "lucide-react";
+import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import { Button } from "@/components/ui/button";
+import { InsideMenuContext } from "@/components/ui/inside-menu-context";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 
 /**
  * A list with nothing in it: "No bots yet", and the one next action. The app's
@@ -59,14 +62,11 @@ export function NoMatchState(props: {
   const quoted = props.query === null ? null : `“${props.query.trim()}”`;
   const clear =
     props.onClear === null ? null : (
-      <Button
-        type="button"
-        variant="outline"
+      <ClearAction
+        clears={props.query === null ? "filters" : "search"}
         size={props.size === "panel" ? "sm" : "xs"}
-        onClick={props.onClear}
-      >
-        {props.query === null ? "Clear filters" : "Clear search"}
-      </Button>
+        onClear={props.onClear}
+      />
     );
   if (props.size === "panel") {
     return (
@@ -95,4 +95,68 @@ export function NoMatchState(props: {
       {clear}
     </div>
   );
+}
+
+/** The way back. In a menu it is an item, the one thing a menu's keys reach. */
+function ClearAction(props: {
+  readonly clears: "search" | "filters";
+  readonly size: "sm" | "xs";
+  readonly onClear: () => void;
+}): ReactNode {
+  const inMenu = use(InsideMenuContext);
+  const clear = (control: HTMLElement): void => {
+    const field = props.clears === "search" ? fieldBeside(control) : null;
+    // First: this control leaves with the state it is in, and the focus with
+    // it. Not on a touch screen, where the field would raise its keyboard.
+    if (field !== null && !isCoarsePointer())
+      field.focus({ preventScroll: true });
+    props.onClear();
+  };
+  const button = (
+    <Button
+      type="button"
+      variant="outline"
+      size={props.size}
+      data-clear-no-match=""
+      {...(inMenu
+        ? undefined
+        : {
+            onClick: (event) => clear(event.currentTarget),
+            // A command list around it takes these for the row it has chosen.
+            onKeyDown: (event) => {
+              if (event.key === "Enter" || event.key === " ")
+                event.stopPropagation();
+            },
+          })}
+    >
+      {props.clears === "search" ? "Clear search" : "Clear filters"}
+    </Button>
+  );
+  if (!inMenu) return button;
+  return (
+    <DropdownMenuPrimitive.Item
+      asChild
+      onSelect={(event) => {
+        // The menu stays open on the rows that come back.
+        event.preventDefault();
+        if (event.currentTarget instanceof HTMLElement)
+          clear(event.currentTarget);
+      }}
+    >
+      {button}
+    </DropdownMenuPrimitive.Item>
+  );
+}
+
+/** The nearest text field around `control`: the one whose search it answers. */
+function fieldBeside(control: HTMLElement): HTMLInputElement | null {
+  let around = control.parentElement;
+  while (around !== null) {
+    const field = around.querySelector<HTMLInputElement>(
+      'input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not(:disabled)',
+    );
+    if (field !== null) return field;
+    around = around.parentElement;
+  }
+  return null;
 }

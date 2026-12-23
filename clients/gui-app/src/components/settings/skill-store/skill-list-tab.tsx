@@ -16,6 +16,7 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
 import {
   InputGroup,
   InputGroupAddon,
@@ -145,6 +146,7 @@ export function SkillListTab(props: {
               <SearchedRows
                 list={listing.list.groups}
                 search={props.search}
+                onClearSearch={() => props.onSearch("")}
                 rowOverrides={rowOverrides}
                 onOpen={props.onOpen}
               />
@@ -373,6 +375,7 @@ function ShippedState(props: {
 function SearchedRows(props: {
   readonly list: PickList;
   readonly search: string;
+  readonly onClearSearch: () => void;
   readonly rowOverrides: SkillRowOverrides | null;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
@@ -384,9 +387,14 @@ function SearchedRows(props: {
   });
   if (rows.length === 0)
     return (
-      <p className="px-3 py-4 text-ui-sm text-muted-foreground">
-        No skills match.
-      </p>
+      <NoMatchState
+        things="skills"
+        query={props.search}
+        note={null}
+        onClear={props.onClearSearch}
+        size="inline"
+        testId={undefined}
+      />
     );
   return (
     <Rows rows={rows} rowOverrides={props.rowOverrides} onOpen={props.onOpen} />

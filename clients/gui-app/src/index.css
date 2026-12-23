@@ -1025,6 +1025,10 @@
   .reasoning-effort-max-sparkles {
     display: none;
   }
+  /* Its fill is all it is, and every fill but a system one is taken here. */
+  [data-needs-you-dot] {
+    background-color: CanvasText;
+  }
 }
 
 /* A label-only tooltip must never win hit-testing from what it covers.
@@ -1610,13 +1614,13 @@ html[data-chips-as-twins]
   --row-highlight: color-mix(in srgb, var(--foreground) 8%, transparent);
   /* The edge that shows where a field is. `--input` is a fill token, about
      1.2:1 on its surface; this holds 3:1 in every palette
-     (`unchecked-control-border-contrast.test.ts`). */
+     (`control-and-match-contrast.test.ts`). */
   --control-border: color-mix(
     in srgb,
-    var(--muted-foreground) 80%,
+    var(--muted-foreground) 85%,
     transparent
   );
-  /* Text that matches the query (`ui/search-match.tsx`). Its own text colour,
+  /* Text that matches the query (`ui/search-match.ts`). Its own text colour,
      because plain foreground on the tint falls under 4.5:1 in the low-contrast
      palettes. */
   --search-match: color-mix(in srgb, var(--primary) 18%, transparent);
@@ -1630,11 +1634,11 @@ html[data-chips-as-twins]
   --row-highlight: color-mix(in srgb, var(--foreground) 12%, transparent);
   --control-border: color-mix(
     in srgb,
-    var(--muted-foreground) 70%,
+    var(--muted-foreground) 82%,
     transparent
   );
-  --search-match: color-mix(in srgb, var(--primary) 20%, transparent);
-  --search-match-foreground: color-mix(in srgb, var(--foreground) 80%, white);
+  --search-match: color-mix(in srgb, var(--primary) 16%, transparent);
+  --search-match-foreground: color-mix(in srgb, var(--foreground) 60%, white);
 }
 
 .theme-base-dark {

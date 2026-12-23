@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   InputGroup,
@@ -217,6 +218,7 @@ function AppliesToPanel(props: {
       <TaskAndBotBoxes
         environmentId={environment.environmentId}
         query={query}
+        onClearSearch={() => setSearch("")}
         selection={selection}
         onTick={onTick}
       />
@@ -287,6 +289,7 @@ function WideBox(props: {
 function TaskAndBotBoxes(props: {
   readonly environmentId: string;
   readonly query: string;
+  readonly onClearSearch: () => void;
   readonly selection: AppliesTo | null;
   readonly onTick: (box: AppliesToBox, ticked: boolean) => void;
 }): ReactNode {
@@ -310,9 +313,14 @@ function TaskAndBotBoxes(props: {
     });
   if (boxes.length === 0)
     return props.query === "" ? null : (
-      <p role="status" className="px-2 text-muted-foreground">
-        No matches
-      </p>
+      <NoMatchState
+        things="tasks or bots"
+        query={props.query}
+        note={null}
+        onClear={props.onClearSearch}
+        size="inline"
+        testId={undefined}
+      />
     );
   return (
     <div

@@ -42,6 +42,10 @@ export interface TerminalSelectionAnchorInput {
   readonly screenWidth: number;
   /** Width of the pane box the control is positioned within, in px. */
   readonly paneWidth: number;
+  /** Height of that box, in px. */
+  readonly paneHeight: number;
+  /** The control's own height at the interface's text size, in px. */
+  readonly controlHeight: number;
 }
 
 export interface TerminalSelectionAnchor {
@@ -74,13 +78,6 @@ export const QUOTE_CONTROL_SLOT = "terminal-quote-control";
 const ANCHOR_GAP_PX = 4;
 
 /**
- * Smallest room above the line worth placing the control in. Compared against
- * px rather than a row count because a terminal row is 12px at one font size
- * and 30px at another, while the control's own height barely moves.
- */
-const MIN_ROOM_ABOVE_PX = 28;
-
-/**
  * How close the control may come to either pane edge - the same rail it used
  * to be pinned to, now a bound rather than a position.
  */
@@ -96,8 +93,16 @@ const PANE_INSET_PX = 8;
  */
 const MIN_CONTROL_WIDTH_PX = 200;
 
-/** The control's own height (`Button size="sm"`), to keep it in the pane. */
-const CONTROL_HEIGHT_PX = 28;
+/** The control's height (`Button size="sm"`, `h-7`), in rem. */
+const CONTROL_HEIGHT_REM = 1.75;
+
+/** The control's height now: it grows with the interface's text size. */
+export function quoteControlHeight(): number {
+  return (
+    CONTROL_HEIGHT_REM *
+    Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
+  );
+}
 
 export function terminalSelectionAnchor(
   input: TerminalSelectionAnchorInput,
@@ -131,7 +136,7 @@ export function terminalSelectionAnchor(
   );
   const maxWidth = Math.max(0, input.paneWidth - PANE_INSET_PX - left);
 
-  if (lineTop - ANCHOR_GAP_PX >= MIN_ROOM_ABOVE_PX) {
+  if (lineTop - ANCHOR_GAP_PX >= input.controlHeight) {
     return { top: lineTop - ANCHOR_GAP_PX, left, maxWidth, placement: "above" };
   }
   // No room above: under the LAST selected line, so the control never covers
@@ -141,15 +146,14 @@ export function terminalSelectionAnchor(
     viewportRow,
     Math.max(input.rows - 1, 0),
   );
+  // With no room below either, over the selection's last lines: the pane's edge
+  // would cut the control off, and its first lines say what is being sent.
   return {
     top: Math.max(
-      lineTop + cellHeight + ANCHOR_GAP_PX,
+      0,
       Math.min(
         input.screenTop + (lastRow + 1) * cellHeight + ANCHOR_GAP_PX,
-        input.screenTop +
-          input.screenHeight -
-          CONTROL_HEIGHT_PX -
-          ANCHOR_GAP_PX,
+        input.paneHeight - input.controlHeight - ANCHOR_GAP_PX,
       ),
     ),
     left,

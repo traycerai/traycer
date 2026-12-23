@@ -89,6 +89,11 @@ function searchField(page: Page): Locator {
     .getByRole("combobox", { name: "Open into pane" });
 }
 
+/** The page the opener is on, named once at the top of its list. */
+function pageHeading(page: Page, name: string): Locator {
+  return page.getByTestId("pane-opener").getByText(name, { exact: true });
+}
+
 async function openPage(page: Page, url: string): Promise<void> {
   await page.goto(url);
   await expect(option(page, "Bots")).toBeVisible();
@@ -281,7 +286,7 @@ test.describe("wide pane", () => {
     await openPage(page, openerUrl("lone", "dark"));
 
     await option(page, "Bots").click();
-    await expect(searchField(page)).toHaveAttribute("placeholder", "Search…");
+    await expect(pageHeading(page, "Bots")).toBeVisible();
     await expect(searchField(page)).toBeFocused();
     await page.keyboard.type("docs");
 
@@ -397,7 +402,7 @@ test.describe("wide pane", () => {
       await openPage(page, openerUrl("lone", "dark"));
       if (pageName === "Bots") await page.keyboard.press("Enter");
       else await option(page, pageName).click();
-      await expect(searchField(page)).toHaveAttribute("placeholder", "Search…");
+      await expect(pageHeading(page, pageName)).toBeVisible();
 
       await searchField(page).fill(query);
 
@@ -470,7 +475,7 @@ test.describe("wide pane", () => {
   }) => {
     await openPage(page, openerUrl("lone", "dark"));
     await option(page, "Threads").click();
-    await expect(searchField(page)).toHaveAttribute("placeholder", "Search…");
+    await expect(pageHeading(page, "Threads")).toBeVisible();
 
     await searchField(page).fill("closedx");
     await expect(page.getByText(/^No .+ match/)).toBeVisible();
@@ -517,7 +522,7 @@ test.describe("wide pane", () => {
   }) => {
     await openPage(page, `${openerUrl("lone", "dark")}&delayedfork=1`);
     await option(page, "Threads").click();
-    await expect(searchField(page)).toHaveAttribute("placeholder", "Search…");
+    await expect(pageHeading(page, "Threads")).toBeVisible();
 
     await searchField(page).fill("Incumbent");
     await expect(option(page, /^Incumbent/)).toBeVisible();
@@ -553,7 +558,7 @@ test.describe("wide pane", () => {
   }) => {
     await openPage(page, `${openerUrl("lone", "dark")}&delayedfork=1`);
     await option(page, "Threads").click();
-    await expect(searchField(page)).toHaveAttribute("placeholder", "Search…");
+    await expect(pageHeading(page, "Threads")).toBeVisible();
 
     await searchField(page).fill("st");
     await expect(option(page, /^Incumbent/)).toBeVisible();
@@ -596,7 +601,7 @@ test.describe("wide pane", () => {
       ),
     );
     await option(page, "Threads").click();
-    await expect(searchField(page)).toHaveAttribute("placeholder", "Search…");
+    await expect(pageHeading(page, "Threads")).toBeVisible();
 
     await searchField(page).fill("ticket");
     await expect(option(page, /^Ticket 000/)).toBeVisible();
@@ -655,7 +660,7 @@ test.describe("wide pane", () => {
       ),
     );
     await option(page, "Threads").click();
-    await expect(searchField(page)).toHaveAttribute("placeholder", "Search…");
+    await expect(pageHeading(page, "Threads")).toBeVisible();
     await expect(option(page, /^Ticket 000/)).toBeVisible();
 
     await page.keyboard.press("End");
@@ -717,7 +722,9 @@ test.describe("wide pane", () => {
     });
 
     await secondPane.getByRole("option", { name: "Threads" }).click();
-    await expect(secondInput).toHaveAttribute("placeholder", "Search…");
+    await expect(
+      secondPane.getByText("Threads", { exact: true }),
+    ).toBeVisible();
     await secondInput.fill("thread");
     const stagingRow = secondPane.getByRole("option", {
       name: /^Staging rollout/,
@@ -776,7 +783,9 @@ test.describe("wide pane", () => {
     });
 
     await secondPane.getByRole("option", { name: "Threads" }).click();
-    await expect(secondInput).toHaveAttribute("placeholder", "Search…");
+    await expect(
+      secondPane.getByText("Threads", { exact: true }),
+    ).toBeVisible();
     await secondInput.fill("Release helper");
     await expect(
       secondPane.getByRole("option", { name: /^Release helper handoff/ }),

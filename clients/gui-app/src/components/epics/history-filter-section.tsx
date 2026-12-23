@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Check } from "lucide-react";
-import { StartTruncatedText } from "@/components/ui/start-truncated-text";
+import { LIST_ROW_HOVER_CLASS } from "@/components/ui/list-row";
+import { MiddleTruncatedText } from "@/components/ui/middle-truncated-text";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 
@@ -24,7 +25,10 @@ export function FilterSection(props: {
 
 export function FilterOption(props: {
   readonly label: string;
-  readonly truncateLabelFromStart: boolean;
+  /** A path gives up its middle first: its ends tell it apart. */
+  readonly truncateLabel: "end" | "middle";
+  /** What the label leaves out, on hover; `undefined` when it says it all. */
+  readonly fullLabel: string | undefined;
   readonly count: number | undefined;
   readonly leadingIcon: ReactNode | undefined;
   readonly trailing: ReactNode | undefined;
@@ -40,8 +44,8 @@ export function FilterOption(props: {
       aria-checked={props.checked}
       disabled={disabled}
       className={cn(
-        "flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-ui-sm outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
-        props.checked && "bg-accent/60",
+        "flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-ui-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+        LIST_ROW_HOVER_CLASS,
         disabled && "cursor-not-allowed opacity-50 hover:bg-transparent",
       )}
       onClick={props.onToggle}
@@ -49,27 +53,31 @@ export function FilterOption(props: {
       <span
         aria-hidden="true"
         className={cn(
-          "flex size-4 shrink-0 items-center justify-center rounded-sm border border-input text-primary-foreground",
+          "flex size-4 shrink-0 items-center justify-center rounded-sm border border-control-border text-primary-foreground",
           props.checked && "border-primary bg-primary",
         )}
       >
         {props.checked ? <Check className="size-3" /> : null}
       </span>
       {props.leadingIcon ?? null}
-      {props.truncateLabelFromStart ? (
-        <TooltipWrapper
-          label={props.label}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <StartTruncatedText className="min-w-0 flex-1">
-            {props.label}
-          </StartTruncatedText>
-        </TooltipWrapper>
-      ) : (
-        <span className="min-w-0 flex-1 truncate">{props.label}</span>
-      )}
+      <TooltipWrapper
+        label={props.fullLabel}
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <span className="min-w-0 flex-1">
+          {props.truncateLabel === "middle" ? (
+            <MiddleTruncatedText
+              text={props.label}
+              className={undefined}
+              data-testid={undefined}
+            />
+          ) : (
+            <span className="block truncate">{props.label}</span>
+          )}
+        </span>
+      </TooltipWrapper>
       {props.trailing ?? null}
       {props.count === undefined ? null : (
         <span className="shrink-0 text-ui-xs text-muted-foreground">

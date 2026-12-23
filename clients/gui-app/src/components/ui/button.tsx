@@ -5,9 +5,10 @@ import { Slot } from "radix-ui";
 import { CONTROL_TRANSITION } from "@/components/ui/control-transition";
 import {
   DisabledReasonText,
-  DisabledReasonTooltip,
+  disabledReasonProps,
 } from "@/components/ui/disabled-reason";
 import { IconButtonTooltip } from "@/components/ui/icon-button-tooltip";
+import { QuietHint } from "@/components/ui/quiet-hint";
 import { cn } from "@/lib/utils";
 
 /**
@@ -317,8 +318,7 @@ function Button({
   size = "default",
   asChild = false,
   retainEnabledAppearance = false,
-  disabledReason = null,
-  onClick,
+  disabledReason,
   children,
   ...props
 }: React.ComponentProps<"button"> &
@@ -326,13 +326,16 @@ function Button({
     asChild?: boolean;
     /** Keep a known action's normal tone while its first session is opening. */
     retainEnabledAppearance?: boolean;
-    /** Turns the button off and says why (see `ui/disabled-reason.tsx`). */
+    /**
+     * Turns the button off and says why (see `ui/disabled-reason.tsx`). A
+     * button that can be off passes it always, `null` while it is on, and so
+     * keeps its focus as it turns off.
+     */
     disabledReason?: string | null;
   }) {
   const Comp = asChild ? Slot.Root : "button";
   const reasonId = React.useId();
-  const [reasonShown, setReasonShown] = React.useState(false);
-  const off = disabledReason !== null;
+  const off = disabledReason !== null && disabledReason !== undefined;
 
   const button = (
     <Comp
@@ -348,36 +351,46 @@ function Button({
       )}
       {...props}
       {...(off
-        ? {
-            "aria-disabled": true,
-            "aria-describedby": reasonShown ? undefined : reasonId,
-          }
+        ? disabledReasonProps(reasonId, props["aria-describedby"])
         : undefined)}
-      // Prevented as well as dropped, so a submit button that is off does not
-      // submit its form.
-      onClick={off ? (event) => event.preventDefault() : onClick}
     >
-      {off ? (
+      {asChild ? (
+        // Alone, because a slot takes exactly one child.
+        children
+      ) : (
         <>
           {children}
-          <DisabledReasonText id={reasonId} reason={disabledReason} />
+          {off ? (
+            <DisabledReasonText
+              id={reasonId}
+              reason={disabledReason}
+              inRow={false}
+            />
+          ) : null}
         </>
-      ) : (
-        children
       )}
     </Comp>
   );
-  return off ? (
-    <DisabledReasonTooltip
-      reason={disabledReason}
-      onShownChange={setReasonShown}
-    >
-      {button}
-    </DisabledReasonTooltip>
-  ) : (
-    <IconButtonTooltip size={size} label={props["aria-label"]}>
-      {button}
-    </IconButtonTooltip>
+  return (
+    <>
+      <IconButtonTooltip size={size} label={props["aria-label"]}>
+        {disabledReason === undefined ? (
+          button
+        ) : (
+          // Under the button, clear of an icon button's name above it.
+          <QuietHint text={disabledReason} side="bottom" shownOn="hover">
+            {button}
+          </QuietHint>
+        )}
+      </IconButtonTooltip>
+      {off && asChild ? (
+        <DisabledReasonText
+          id={reasonId}
+          reason={disabledReason}
+          inRow={false}
+        />
+      ) : null}
+    </>
   );
 }
 

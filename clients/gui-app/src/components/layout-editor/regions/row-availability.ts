@@ -212,6 +212,10 @@ export function strictest(
 /** What a row only the desktop layout draws says in a narrow browser tab. */
 export const WIDER_WINDOWS_NOTE = "Applies on wider windows.";
 
+/** What a row only the phone layout draws says in a wide window. */
+export const NARROWER_WINDOWS_REASON =
+  "Applies on narrower windows, in the status bar.";
+
 /**
  * A row only the desktop layout draws (the tab strip, the sidebar, the reading
  * column, where a reading sits): absent in the installed app, which is the

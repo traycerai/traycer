@@ -1,6 +1,6 @@
 import { FilterSection, FilterOption } from "./history-filter-section";
 import { OrganizationHistoryFilters } from "@/components/organization/organization-history-controls";
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Layers, User, Users } from "lucide-react";
 import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
@@ -26,7 +26,9 @@ import { EpicsFilterTrigger } from "@/components/epics/epics-filter-trigger";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { useTaskListEnvironmentsRead } from "@/components/layout/tabs/side-strip/use-task-list-environments";
 import type { HistoryFacets } from "@/hooks/home/use-history-query";
+import { fitWholeRows } from "@/lib/dom/fit-whole-rows";
 import { useOptionalHostClient } from "@/lib/host";
+import { shortMachineName } from "@/lib/host/short-machine-name";
 import {
   MAX_HISTORY_ENVIRONMENT_IDS,
   negotiatedOrganizationHistorySupportsV14,
@@ -46,9 +48,15 @@ interface EpicsFilterPopoverProps {
   readonly facets: HistoryFacets | undefined;
 }
 
+interface HostLabel {
+  readonly short: string;
+  /** The whole name, where `short` leaves some of it out. */
+  readonly full: string | undefined;
+}
+
 interface ChatHostOption {
   readonly hostId: string;
-  readonly label: string;
+  readonly label: HostLabel;
 }
 
 interface EnvironmentFilterOption {
@@ -120,6 +128,11 @@ export function EpicsFilterPopover(props: EpicsFilterPopoverProps): ReactNode {
     props.search.workspaces,
   );
   const workspacePathCounts = countWorkspacePaths(workspaceOptions);
+  const hostDirectory = useHostDirectoryList();
+  const workspaceHostLabels = hostLabels(
+    workspaceOptions.map((workspace) => workspace.hostId),
+    hostDirectory.data,
+  );
   const activeCount = historyFilterActiveCount(props.search);
 
   return (
@@ -128,151 +141,178 @@ export function EpicsFilterPopover(props: EpicsFilterPopoverProps): ReactNode {
         <EpicsFilterTrigger selectedCount={activeCount} />
       </PopoverTrigger>
       <PopoverContent
+        layout="bare"
         align="end"
-        className="max-h-[min(var(--radix-popover-content-available-height,70vh),32rem)] w-[min(90vw,24rem)] overflow-y-auto"
+        className="w-[min(90vw,24rem)]"
         data-testid="epics-filter-popover"
       >
-        <FilterSection
-          label="Repositories"
-          trailing={
-            props.search.repos.length > 1 ? (
-              <MatchModeToggle
-                value={props.search.repoMode}
-                selectedLabel="repositories"
-                onChange={(repoMode) => {
-                  props.onSearchChange({ repoMode });
-                }}
-              />
-            ) : null
-          }
-        >
-          {repoOptions.length === 0 ? (
-            <p className="px-1 py-1.5 text-ui-xs text-muted-foreground">
-              No repositories yet
-            </p>
-          ) : (
-            repoOptions.map((repo) => (
-              <FilterOption
-                key={repo}
-                label={repo}
-                truncateLabelFromStart={false}
-                count={repoCounts.get(repo)}
-                leadingIcon={undefined}
-                trailing={undefined}
-                checked={props.search.repos.includes(repo)}
-                disabled={undefined}
-                onToggle={() => {
-                  props.onSearchChange({
-                    repos: withToggledValue(props.search.repos, repo),
-                  });
-                }}
-              />
-            ))
-          )}
-        </FilterSection>
-        <FilterSection
-          label="Folders"
-          trailing={
-            props.search.workspaces.length > 1 ? (
-              <MatchModeToggle
-                value={props.search.workspaceMode}
-                selectedLabel="folders"
-                onChange={(workspaceMode) => {
-                  props.onSearchChange({ workspaceMode });
-                }}
-              />
-            ) : null
-          }
-        >
-          {workspaceOptions.length === 0 ? (
-            <p className="px-1 py-1.5 text-ui-xs text-muted-foreground">
-              No folders yet
-            </p>
-          ) : (
-            workspaceOptions.map((workspace) => {
-              const key = workspaceKey(workspace);
-              const label = workspaceOptionLabel(
-                workspace,
-                workspacePathCounts,
-              );
-              return (
+        <FilterList>
+          <FilterSection
+            label="Repositories"
+            trailing={
+              props.search.repos.length > 1 ? (
+                <MatchModeToggle
+                  value={props.search.repoMode}
+                  selectedLabel="repositories"
+                  onChange={(repoMode) => {
+                    props.onSearchChange({ repoMode });
+                  }}
+                />
+              ) : null
+            }
+          >
+            {repoOptions.length === 0 ? (
+              <p className="px-1 py-1.5 text-ui-xs text-muted-foreground">
+                No repositories yet
+              </p>
+            ) : (
+              repoOptions.map((repo) => (
                 <FilterOption
-                  key={key}
-                  label={label}
-                  truncateLabelFromStart
-                  count={workspaceCounts.get(key)}
+                  key={repo}
+                  label={repo}
+                  truncateLabel="end"
+                  fullLabel={undefined}
+                  count={repoCounts.get(repo)}
                   leadingIcon={undefined}
                   trailing={undefined}
-                  checked={props.search.workspaces.some(
-                    (selected) => workspaceKey(selected) === key,
-                  )}
+                  checked={props.search.repos.includes(repo)}
                   disabled={undefined}
                   onToggle={() => {
                     props.onSearchChange({
-                      workspaces: withToggledWorkspace(
-                        props.search.workspaces,
-                        workspace,
-                      ),
+                      repos: withToggledValue(props.search.repos, repo),
                     });
                   }}
                 />
-              );
-            })
-          )}
-        </FilterSection>
-        <OrganizationHistoryFilters
-          search={props.search}
-          onSearchChange={props.onSearchChange}
-        />
-        <TaskKindFilterSection
-          search={props.search}
-          onSearchChange={props.onSearchChange}
-        />
-        <EnvironmentFilterSection
-          search={props.search}
-          onSearchChange={props.onSearchChange}
-        />
-        <ChatHostFilterSection
-          facets={props.facets}
-          selected={props.search.chatHosts}
-          matchMode={props.search.chatHostMode}
-          onSearchChange={props.onSearchChange}
-        />
-        <FilterSection label="Ownership" trailing={null}>
-          {OWNERSHIP_OPTIONS.map((option) => (
-            <FilterOption
-              key={option.value}
-              label={option.label}
-              truncateLabelFromStart={false}
-              count={ownershipCounts.get(option.value)}
-              leadingIcon={undefined}
-              trailing={undefined}
-              checked={props.search.ownershipScopes.includes(option.value)}
-              disabled={undefined}
-              onToggle={() => {
-                props.onSearchChange({
-                  ownershipScopes: withToggledValue(
-                    props.search.ownershipScopes,
-                    option.value,
-                  ),
-                });
-              }}
-            />
-          ))}
-        </FilterSection>
-        {activeCount === 0 ? null : (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="w-full"
-            onClick={() => props.onSearchChange(NO_HISTORY_FILTERS)}
+              ))
+            )}
+          </FilterSection>
+          <FilterSection
+            label="Folders"
+            trailing={
+              props.search.workspaces.length > 1 ? (
+                <MatchModeToggle
+                  value={props.search.workspaceMode}
+                  selectedLabel="folders"
+                  onChange={(workspaceMode) => {
+                    props.onSearchChange({ workspaceMode });
+                  }}
+                />
+              ) : null
+            }
           >
-            Clear filters
-          </Button>
-        )}
+            {workspaceOptions.length === 0 ? (
+              <p className="px-1 py-1.5 text-ui-xs text-muted-foreground">
+                No folders yet
+              </p>
+            ) : (
+              workspaceOptions.map((workspace) => {
+                const key = workspaceKey(workspace);
+                const label = workspaceOptionLabel(
+                  workspace,
+                  workspacePathCounts,
+                  workspaceHostLabels,
+                );
+                return (
+                  <FilterOption
+                    key={key}
+                    label={label}
+                    truncateLabel="middle"
+                    fullLabel={label}
+                    count={workspaceCounts.get(key)}
+                    leadingIcon={undefined}
+                    trailing={undefined}
+                    checked={props.search.workspaces.some(
+                      (selected) => workspaceKey(selected) === key,
+                    )}
+                    disabled={undefined}
+                    onToggle={() => {
+                      props.onSearchChange({
+                        workspaces: withToggledWorkspace(
+                          props.search.workspaces,
+                          workspace,
+                        ),
+                      });
+                    }}
+                  />
+                );
+              })
+            )}
+          </FilterSection>
+          <OrganizationHistoryFilters
+            search={props.search}
+            onSearchChange={props.onSearchChange}
+          />
+          <TaskKindFilterSection
+            search={props.search}
+            onSearchChange={props.onSearchChange}
+          />
+          <EnvironmentFilterSection
+            search={props.search}
+            onSearchChange={props.onSearchChange}
+          />
+          <ChatHostFilterSection
+            facets={props.facets}
+            selected={props.search.chatHosts}
+            matchMode={props.search.chatHostMode}
+            onSearchChange={props.onSearchChange}
+          />
+          <FilterSection label="Ownership" trailing={null}>
+            {OWNERSHIP_OPTIONS.map((option) => (
+              <FilterOption
+                key={option.value}
+                label={option.label}
+                truncateLabel="end"
+                fullLabel={undefined}
+                count={ownershipCounts.get(option.value)}
+                leadingIcon={undefined}
+                trailing={undefined}
+                checked={props.search.ownershipScopes.includes(option.value)}
+                disabled={undefined}
+                onToggle={() => {
+                  props.onSearchChange({
+                    ownershipScopes: withToggledValue(
+                      props.search.ownershipScopes,
+                      option.value,
+                    ),
+                  });
+                }}
+              />
+            ))}
+          </FilterSection>
+          {activeCount === 0 ? null : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="w-full"
+              onClick={() => props.onSearchChange(NO_HISTORY_FILTERS)}
+            >
+              Clear filters
+            </Button>
+          )}
+        </FilterList>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** The popover's scroller, which never cuts a row in half at rest. */
+function FilterList(props: { readonly children: ReactNode }): ReactNode {
+  const listRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(
+    () =>
+      listRef.current === null
+        ? undefined
+        : fitWholeRows(listRef.current, '[role="checkbox"]'),
+    [],
+  );
+  return (
+    <div
+      ref={listRef}
+      className="max-h-[min(var(--radix-popover-content-available-height,70vh),32rem)] overflow-y-auto"
+    >
+      <div className="flex flex-col gap-2.5 p-2.5">{props.children}</div>
+    </div>
   );
 }
 
@@ -311,7 +351,8 @@ function TaskKindFilterSection(props: {
           <FilterOption
             key={option.value}
             label={option.label}
-            truncateLabelFromStart={false}
+            truncateLabel="end"
+            fullLabel={undefined}
             count={undefined}
             leadingIcon={
               option.value === "factory" ? (
@@ -372,7 +413,11 @@ function EnvironmentFilterSection(props: {
   const knownIds = new Set(directoryOptions.map((option) => option.id));
   const unknownSelected: EnvironmentFilterOption[] = selected
     .filter((id) => !knownIds.has(id))
-    .map((id) => ({ id, label: id, kind: "unknown" }));
+    .map((id, _index, unknown) => ({
+      id,
+      label: unlistedLabel("Unknown environment", id, unknown.length),
+      kind: "unknown",
+    }));
   const options = [...directoryOptions, ...unknownSelected];
   const atLimit = selected.length >= MAX_HISTORY_ENVIRONMENT_IDS;
   const disableAdding = !supportsV14 || atLimit;
@@ -396,7 +441,8 @@ function EnvironmentFilterSection(props: {
             <FilterOption
               key={option.id}
               label={option.label}
-              truncateLabelFromStart={false}
+              truncateLabel="end"
+              fullLabel={undefined}
               count={undefined}
               leadingIcon={environmentIconFor(option.kind)}
               trailing={undefined}
@@ -465,8 +511,9 @@ function ChatHostFilterOptions(props: {
     return props.options.map((option) => (
       <FilterOption
         key={option.hostId}
-        label={option.label}
-        truncateLabelFromStart={false}
+        label={option.label.short}
+        truncateLabel="end"
+        fullLabel={option.label.full}
         count={props.counts.get(option.hostId)}
         leadingIcon={undefined}
         trailing={undefined}
@@ -511,8 +558,8 @@ function withToggledWorkspace(
  * own chats in the caller's tasks - and the directory supplies the name. The
  * two sets deliberately do not have to agree: a host the directory no longer
  * knows (deregistered, or another machine of the user's that this one has
- * never seen) still owns chats in past tasks, so it stays selectable under its
- * raw id rather than vanishing from a filter that would still match rows.
+ * never seen) still owns chats in past tasks, so it stays selectable as an
+ * unknown host rather than vanishing from a filter that would still match rows.
  *
  * Selected ids are unioned in for the same reason a repo/workspace selection
  * is: a filter narrow enough to zero out its own facet must still render its
@@ -523,20 +570,46 @@ function buildChatHostOptions(
   selectedHostIds: ReadonlyArray<string>,
   directory: ReadonlyArray<HostDirectoryEntry>,
 ): ReadonlyArray<ChatHostOption> {
-  const labelsByHostId = new Map(
-    directory.map((entry) => [entry.hostId, entry.label]),
+  return Array.from(
+    hostLabels([...facetHostIds, ...selectedHostIds], directory),
+    ([hostId, label]) => ({ hostId, label }),
+  ).sort(
+    (left, right) =>
+      left.label.short.localeCompare(right.label.short) ||
+      left.hostId.localeCompare(right.hostId),
   );
-  const hostIds = new Set([...facetHostIds, ...selectedHostIds]);
-  return Array.from(hostIds)
-    .map((hostId) => ({
-      hostId,
-      label: labelsByHostId.get(hostId) ?? hostId,
-    }))
-    .sort(
-      (left, right) =>
-        left.label.localeCompare(right.label) ||
-        left.hostId.localeCompare(right.hostId),
-    );
+}
+
+/** Short names, except where two hosts would then read alike. */
+function hostLabels(
+  hostIds: ReadonlyArray<string>,
+  /** `undefined` until it is read. */
+  directory: ReadonlyArray<HostDirectoryEntry> | undefined,
+): ReadonlyMap<string, HostLabel> {
+  const names = new Map(directory?.map((entry) => [entry.hostId, entry.label]));
+  const unique = Array.from(new Set(hostIds));
+  const unlisted = unique.filter((hostId) => !names.has(hostId)).length;
+  const shorts = unique.map((hostId) =>
+    shortMachineName(names.get(hostId) ?? ""),
+  );
+  return new Map(
+    unique.map((hostId, index): [string, HostLabel] => {
+      const name = names.get(hostId);
+      if (name === undefined) {
+        const short = unlistedLabel("Unknown host", hostId, unlisted);
+        return [hostId, { short, full: undefined }];
+      }
+      const short = shorts[index] ?? name;
+      if (short === name || shorts.indexOf(short) !== shorts.lastIndexOf(short))
+        return [hostId, { short: name, full: undefined }];
+      return [hostId, { short, full: name }];
+    }),
+  );
+}
+
+/** A choice no list names any more; its id only where several need telling apart. */
+function unlistedLabel(label: string, id: string, unlisted: number): string {
+  return unlisted > 1 ? `${label} (${id})` : label;
 }
 
 function countWorkspacePaths(
@@ -555,6 +628,7 @@ function countWorkspacePaths(
 function workspaceOptionLabel(
   workspace: HistoryWorkspaceRef,
   workspacePathCounts: ReadonlyMap<string, number>,
+  hosts: ReadonlyMap<string, HostLabel>,
 ): string {
   if ((workspacePathCounts.get(workspace.workspacePath) ?? 0) <= 1) {
     return workspace.workspacePath;
@@ -562,5 +636,6 @@ function workspaceOptionLabel(
 
   // Workspace filter identity is host-scoped; matching paths on different
   // hosts must remain separate filters while rendering distinct labels.
-  return `${workspace.workspacePath} (${workspace.hostId})`;
+  const host = hosts.get(workspace.hostId)?.short ?? workspace.hostId;
+  return `${workspace.workspacePath} (${host})`;
 }

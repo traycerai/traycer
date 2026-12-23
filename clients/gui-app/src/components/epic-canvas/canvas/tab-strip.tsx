@@ -919,6 +919,11 @@ function useTabRenameAvailability(tab: EpicCanvasTileRef) {
   const hostCannotTake = useHostCannotTakeWrite(tabHostId(tab));
   return {
     renameBlocked: titleBusy || (tab.type === "chat" && hostCannotTake),
+    // A title that is being written settles on its own: nothing to say.
+    renameOffReason:
+      tab.type === "chat" && hostCannotTake
+        ? "Needs a connected computer"
+        : null,
     isBusyNow: () => readWriteFieldBusy(handle, "rename", artifactId),
   };
 }
@@ -980,7 +985,8 @@ function useTabRenameControl(args: {
       ? terminalControl.displayTitle
       : liveTitle);
   const canRename = canRenameCanvasTab(tab, canRenameTabs, terminalControl);
-  const { renameBlocked, isBusyNow } = useTabRenameAvailability(tab);
+  const { renameBlocked, renameOffReason, isBusyNow } =
+    useTabRenameAvailability(tab);
   const renameTerminal = useTerminalRenameFor(terminalHostClient);
   const { mutate: renameTerminalMutate } = renameTerminal;
   const handleRename = (next: string) => {
@@ -1009,6 +1015,7 @@ function useTabRenameControl(args: {
     canRename,
     rename,
     onEditTitle: renameBlocked ? null : rename.startEditing,
+    renameOffReason,
   };
 }
 
@@ -1161,16 +1168,22 @@ function TabItemBody(
     disabled: dropDisabled,
   });
   const { onRename } = menuHandlers;
-  const { displayTitle, browserPresentation, canRename, rename, onEditTitle } =
-    useTabRenameControl({
-      tab,
-      epicId,
-      viewTabId: tabId,
-      canRenameTabs,
-      terminalControl: props.terminalControl,
-      browserPresentation: props.browserPresentation,
-      onRename,
-    });
+  const {
+    displayTitle,
+    browserPresentation,
+    canRename,
+    rename,
+    onEditTitle,
+    renameOffReason,
+  } = useTabRenameControl({
+    tab,
+    epicId,
+    viewTabId: tabId,
+    canRenameTabs,
+    terminalControl: props.terminalControl,
+    browserPresentation: props.browserPresentation,
+    onRename,
+  });
   const isArchived = useRegisteredEpicNodeArchived(epicId, tab.id);
   const titleGenerationPending = useEpicLiveArtifactTitleGenerating(
     tab.type === "chat" ? tab.id : null,
@@ -1361,6 +1374,7 @@ function TabItemBody(
         revealRow={revealedPanelRowOf(tab)}
         onCopyFilePath={absoluteFilePath === null ? null : handleCopyFilePath}
         onEditTitle={onEditTitle}
+        renameOffReason={renameOffReason}
         onOpenUsage={onOpenUsage}
         chatRouting={
           tab.type === "chat"

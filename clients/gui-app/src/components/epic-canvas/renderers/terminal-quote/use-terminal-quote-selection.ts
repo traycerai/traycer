@@ -9,6 +9,7 @@ import type { IDisposable } from "@xterm/xterm";
 
 import {
   QUOTE_CONTROL_SLOT,
+  quoteControlHeight,
   terminalSelectionAnchor,
   type TerminalSelectionAnchor,
 } from "./terminal-selection-anchor";
@@ -123,6 +124,8 @@ export function useTerminalQuoteSelection(
           screenLeft: screenRect.left - paneRect.left,
           screenWidth: screenRect.width,
           paneWidth: paneRect.width,
+          paneHeight: paneRect.height,
+          controlHeight: quoteControlHeight(),
         }),
       };
     };

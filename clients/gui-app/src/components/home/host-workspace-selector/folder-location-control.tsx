@@ -244,7 +244,10 @@ function FolderLocationMenu(props: {
         </DropdownMenuItem>
         {importRows.length === 0 ? null : (
           <DropdownMenuSub>
-            <DropdownMenuSubTrigger data-testid="folder-location-existing">
+            <DropdownMenuSubTrigger
+              data-testid="folder-location-existing"
+              aria-current={value === "import" ? "true" : undefined}
+            >
               <Split className="size-4 rotate-90" aria-hidden />
               <span className="flex-1">Existing worktree</span>
               {value === "import" ? (

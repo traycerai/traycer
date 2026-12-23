@@ -1,3 +1,4 @@
+import { textSearchTerms } from "@/lib/text-match-segments";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import {
@@ -25,7 +26,7 @@ import { PrPanelSearch } from "@/components/epic-canvas/pr/pr-panel-search";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import type { LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-panel-registry";
-import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
+import { EmptyState } from "@/components/ui/empty-state";
 import { PrRow, type PrRowEntry } from "@/components/epic-canvas/pr/pr-row";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -53,7 +54,6 @@ import {
   groupPrItemsByRepo,
   prListRowKey,
   prMatchesSearch,
-  prSearchTerms,
   type PrRepoBlock,
   type PrRepoGroup,
 } from "@/lib/pr/pr-list-projection";
@@ -78,7 +78,7 @@ import { revealSidebarNode } from "@/components/epic-canvas/sidebar/epic-sidebar
 
 function EmptyTaskPullRequests() {
   return (
-    <SidebarPanelEmptyState
+    <EmptyState
       icon={GitPullRequest}
       title="No pull requests yet"
       description="PRs are discovered from the branches agents worked on."
@@ -196,7 +196,10 @@ export function PrPanelBodyContent(props: {
   const stateFilter = usePrPanelStore((state) => state.stateFilter);
   const setStateFilter = usePrPanelStore((state) => state.setStateFilter);
   const searchQuery = usePrPanelSearchQuery(props.tabId);
-  const searchTerms = useMemo(() => prSearchTerms(searchQuery), [searchQuery]);
+  const searchTerms = useMemo(
+    () => textSearchTerms(searchQuery),
+    [searchQuery],
+  );
   const searching = searchTerms.length > 0;
   // Grouped on the complete list, then filtered: stack membership is decided
   // with every row present, so hiding a merged dependent cannot turn its
@@ -365,7 +368,7 @@ export function PrPanelBodyContent(props: {
         />
       ) : null}
       {filteredEmpty === "state" ? (
-        <SidebarPanelEmptyState
+        <EmptyState
           icon={GitPullRequest}
           title={`No ${stateFilter} pull requests`}
           description={null}
@@ -649,7 +652,7 @@ function PrSearchEmptyState(props: {
         ).length;
   const { tabId } = props;
   return (
-    <SidebarPanelEmptyState
+    <EmptyState
       icon={Search}
       title={formatNoSearchMatches(props.stateFilter, props.query.trim())}
       description={

@@ -216,8 +216,8 @@ function anchorSide(position: number, range: Range): number {
  * several: a link (or a create-mode selection) that wraps across lines, or
  * sits inside a table cell, exposes multiple client rects. Unioning
  * `coordsAtPos(range.from)`/`coordsAtPos(range.to)` - an earlier approach -
- * builds a box enclosing every fragment, so `placement: "top-start"` lands
- * the card above the topmost line at the leftmost edge, which can be far from
+ * builds a box enclosing every fragment, so `placement: "bottom-start"` lands
+ * the card below the lowest line at the leftmost edge, which can be far from
  * the line the pointer is actually over. Because `coordsAtPos` is invoked
  * FRESH every time floating-ui's `autoUpdate` calls this (scroll, resize,
  * mutation), the anchor also can't go stale the way a frozen viewport pixel
@@ -549,12 +549,14 @@ function createTargetFromSelection(editor: Editor): LinkTarget | null {
     anchor: rangeAnchor(
       editor,
       readEditorOverlayAnchor(editor, (view) => view.dom),
-      range.from,
-      anchorSide(range.from, range),
+      range.to,
+      anchorSide(range.to, range),
     ),
     mode: "create",
-    yBookmark: createYBookmark(editor, range, range.from),
-    anchorDocPosition: range.from,
+    yBookmark: createYBookmark(editor, range, range.to),
+    // The card opens under its anchor, so the end keeps it clear of the words
+    // being linked.
+    anchorDocPosition: range.to,
   };
 }
 
@@ -1304,7 +1306,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
         return;
       void computePosition(target.anchor, card, {
         strategy: "fixed",
-        placement: "top-start",
+        placement: "bottom-start",
         middleware,
       })
         .then(({ x, y, middlewareData }) => {

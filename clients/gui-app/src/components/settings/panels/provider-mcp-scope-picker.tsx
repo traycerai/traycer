@@ -18,6 +18,7 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
+  CommandNoMatch,
 } from "@/components/ui/command";
 import {
   Popover,
@@ -171,9 +172,11 @@ export function McpScopePicker(props: {
         <Command>
           <CommandInput placeholder="Search folders…" />
           <CommandList>
-            <CommandEmpty>
-              {loading ? "Resolving folders…" : "No folders found."}
-            </CommandEmpty>
+            {loading ? (
+              <CommandEmpty>Resolving folders…</CommandEmpty>
+            ) : (
+              <CommandNoMatch things="folders" empty={null} />
+            )}
             {multiScope ? (
               <CommandGroup heading="Everywhere">
                 <CommandItem

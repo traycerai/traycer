@@ -1015,7 +1015,7 @@ function ModelProvidersBody(props: ModelProvidersBodyProps): ReactNode {
         refreshing={props.refreshing}
       >
         <EmptyState
-          title="No matching providers"
+          title="No providers match"
           description={props.filterEmptyDescription}
           actionLabel={null}
           onAction={null}

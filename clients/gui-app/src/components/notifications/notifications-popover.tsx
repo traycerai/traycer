@@ -15,10 +15,11 @@ import {
   m,
   useReducedMotion,
 } from "motion/react";
-import { BellOff, CheckCheck, Settings, Trash2 } from "lucide-react";
+import { BellOff, CheckCheck, SearchX, Settings, Trash2 } from "lucide-react";
 import type { Mutation } from "@tanstack/react-query";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -1934,23 +1935,22 @@ function FilteredEmptyState(props: {
   readonly onReset: () => void;
 }): ReactNode {
   return (
-    <div
-      className="flex flex-col items-center gap-2 py-6 text-center"
-      data-testid="notifications-filter-empty"
-    >
-      <p className="text-ui-xs text-muted-foreground">
-        No activity matches this filter.
-      </p>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        onClick={props.onReset}
-        data-testid="notifications-filter-reset"
-        className="h-7"
-      >
-        Reset filters
-      </Button>
-    </div>
+    <EmptyState
+      icon={SearchX}
+      title="No notifications match"
+      description={null}
+      action={
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={props.onReset}
+          data-testid="notifications-filter-reset"
+        >
+          Clear filters
+        </Button>
+      }
+      testId="notifications-filter-empty"
+    />
   );
 }

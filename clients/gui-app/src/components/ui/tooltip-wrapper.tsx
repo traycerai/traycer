@@ -161,11 +161,16 @@ function TooltipWithAnchorHold(props: {
   );
 }
 
-/** Whether `trigger` holds the focus without showing it, as after a tap. */
+/**
+ * Whether `trigger` holds the focus without showing it, as after a tap, and
+ * no mouse is on it. A finger leaves `:hover` behind it, so only where there
+ * is a pointer that hovers does that count.
+ */
 function focusedUnseen(trigger: HTMLElement | null): boolean {
   return (
     trigger !== null &&
     trigger === document.activeElement &&
-    !trigger.matches(":focus-visible")
+    !trigger.matches(":focus-visible") &&
+    !(window.matchMedia("(hover: hover)").matches && trigger.matches(":hover"))
   );
 }

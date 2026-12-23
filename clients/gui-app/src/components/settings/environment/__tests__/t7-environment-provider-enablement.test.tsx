@@ -718,7 +718,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     });
     await userEvent.click(screen.getByTestId("host-provider-menu-trigger"));
     expect(
-      within(document.body).getByRole("menuitem", { name: /^OpenCode/ }),
+      within(document.body).getByRole("menuitemradio", { name: /^OpenCode/ }),
     ).toBeTruthy();
   });
 

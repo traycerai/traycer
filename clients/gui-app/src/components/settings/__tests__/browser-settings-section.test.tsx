@@ -289,7 +289,7 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     fireEvent.change(search, { target: { value: "missing" } });
 
     expect(within(manager).getByText("0 of 2 sites")).not.toBeNull();
-    expect(within(manager).getByText("No matching sites")).not.toBeNull();
+    expect(within(manager).getByText("No sites match")).not.toBeNull();
     expect(
       within(manager).queryByRole("button", { name: "Choose source…" }),
     ).toBeNull();

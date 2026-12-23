@@ -1100,7 +1100,7 @@ describe("tiers", () => {
     await user.clear(name);
     await user.type(name, "night{Enter}");
     await user.click(screen.getByRole("button", { name: "Tiers" }));
-    expect(screen.getByText("No tiers match.")).toBeTruthy();
+    expect(screen.getByText(/^No tiers match/)).toBeTruthy();
     expect(document.activeElement).toBe(
       screen.getByRole("textbox", { name: "Search tiers" }),
     );

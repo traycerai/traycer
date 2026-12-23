@@ -242,10 +242,15 @@ describe("ActivityTab", () => {
 
       expect(
         screen.getByTestId("auto-judge-activity-filter-empty").textContent,
-      ).toBe("No decisions match this filter.");
+      ).toContain("No decisions match");
       expect(screen.queryByRole("table")).toBeNull();
       expect(screen.queryAllByTestId(/^auto-judge-activity-row-/)).toHaveLength(
         0,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+      expect(screen.queryAllByTestId(/^auto-judge-activity-row-/)).toHaveLength(
+        1,
       );
     });
 

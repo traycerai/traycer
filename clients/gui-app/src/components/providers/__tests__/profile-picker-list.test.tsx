@@ -103,6 +103,24 @@ function section(menu: HTMLElement, name: string): HTMLElement {
 describe("the model picker's profile list", () => {
   afterEach(cleanup);
 
+  it("reaches Clear search with the arrow keys and goes back to the field", async () => {
+    const { user, menu, search } = await openPicker({
+      checkedProfileId: "main",
+      onSignInProfile: null,
+    });
+    await user.type(search, "zzz");
+    expect(rowNames(menu)).toEqual([]);
+
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(
+      within(menu).getByRole("menuitem", { name: "Clear search" }),
+    );
+    await user.keyboard("{Enter}");
+
+    expect(rowNames(menu)).toContain("Main");
+    expect(document.activeElement).toBe(search);
+  });
+
   it("lists every profile on open, the checked one first, and puts each unusable one under its section", async () => {
     const { user, menu, select, manage } = await openPicker({
       checkedProfileId: "main",

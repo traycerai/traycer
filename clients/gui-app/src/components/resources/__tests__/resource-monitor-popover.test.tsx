@@ -1246,7 +1246,7 @@ describe("ResourceMonitorPopover", () => {
 
     fireEvent.change(search, { target: { value: "not-a-resource" } });
     expect(
-      screen.getByText("No resources match “not-a-resource”."),
+      screen.getByText("No resources match “not-a-resource”"),
     ).not.toBeNull();
     expect(screen.queryByText("Resource Task")).toBeNull();
   });
@@ -1332,7 +1332,7 @@ describe("ResourceMonitorPopover", () => {
     );
 
     expect(
-      screen.getByText("No resources match “dev-server make”."),
+      screen.getByText("No resources match “dev-server make”"),
     ).not.toBeNull();
     expect(screen.queryByText("Terminal Alpha")).toBeNull();
   });

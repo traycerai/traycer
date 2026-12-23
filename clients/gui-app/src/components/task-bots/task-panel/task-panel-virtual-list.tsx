@@ -38,7 +38,7 @@ import {
   clearSidebarNodeRevealRequest,
   useSidebarNodeRevealRequest,
 } from "@/stores/epics/sidebar-node-reveal-store";
-import { LabelledOnHoverContext } from "@/components/ui/labelled-on-hover-context";
+import { QuietHintsContext } from "@/components/ui/quiet-hint";
 
 export interface PanelVirtualRow {
   readonly key: string;
@@ -70,6 +70,17 @@ function measureRow(
     ? size
     : (instance.measurementsCache.at(instance.indexFromElement(element))
         ?.size ?? size);
+}
+
+/** Scrolls `row` out from under the panel's sticky search field. */
+function uncoverRow(scroller: HTMLElement, row: HTMLElement): void {
+  const search = scroller.querySelector<HTMLElement>(
+    '[data-testid="task-panel-bots-search-bar"]',
+  );
+  if (search === null) return;
+  const covered =
+    search.getBoundingClientRect().bottom - row.getBoundingClientRect().top;
+  if (covered > 0) scroller.scrollTop -= covered;
 }
 
 function regionMargin(region: HTMLElement, scroller: HTMLElement): number {
@@ -294,9 +305,12 @@ export function TaskPanelVirtualList(props: {
   const [restoredWindow, setRestoredWindow] = useState<WidthWindow | null>(
     null,
   );
+  /** The row last revealed, until the person scrolls or its flash is over. */
+  const revealed = useRef<HTMLElement | null>(null);
   const supersedeWidthAnchor = useCallback((): void => {
     widthIntent.current += 1;
     widthAnchor.current = null;
+    revealed.current = null;
     setPlannedWindow(null);
   }, []);
   const [pins] = useState(() =>
@@ -676,21 +690,12 @@ export function TaskPanelVirtualList(props: {
     )
       return;
     if (revealSidebarNode(region, request.nodeId, request.nonce)) {
-      if (scroller !== null) {
-        const search = scroller.querySelector<HTMLElement>(
-          '[data-testid="task-panel-bots-search-bar"]',
-        );
-        const row = region.querySelector<HTMLElement>(
-          `[data-sidebar-reveal-nonce="${String(request.nonce)}"]`,
-        );
-        if (search !== null && row !== null) {
-          const covered =
-            search.getBoundingClientRect().bottom -
-            row.getBoundingClientRect().top;
-          if (covered > 0) scroller.scrollTop -= covered;
-        }
-      }
+      const row = region.querySelector<HTMLElement>(
+        `[data-sidebar-reveal-nonce="${String(request.nonce)}"]`,
+      );
+      if (scroller !== null && row !== null) uncoverRow(scroller, row);
       supersedeWidthAnchor();
+      revealed.current = row;
       clearSidebarNodeRevealRequest(tabId, request.nonce);
       return;
     }
@@ -710,6 +715,18 @@ export function TaskPanelVirtualList(props: {
     revealIndex,
     supersedeWidthAnchor,
   ]);
+  // Rows mount at an estimated height, so a revealed row moves as the ones
+  // around it are measured; it is brought back into view after each change.
+  useLayoutEffect(() => {
+    const row = revealed.current;
+    if (row === null || scroller === null) return;
+    if (!row.isConnected || row.dataset.sidebarRevealNonce === undefined) {
+      revealed.current = null;
+      return;
+    }
+    row.scrollIntoView({ block: "nearest", inline: "nearest" });
+    uncoverRow(scroller, row);
+  }, [margin, range, scroller, totalSize]);
   useLayoutEffect(() => {
     if (
       restoredWindow === null ||
@@ -910,9 +927,9 @@ function VirtualPanelItem(props: {
       }}
     >
       <OverlayAnchorHoldContext.Provider value={hold}>
-        {/* A row mounts no overlay until it is used, so its icon buttons do
-            not carry the hint every other icon button does. */}
-        <LabelledOnHoverContext value>{row.content}</LabelledOnHoverContext>
+        {/* A row mounts no overlay until it is used, its icon buttons' names
+            included. */}
+        <QuietHintsContext value>{row.content}</QuietHintsContext>
       </OverlayAnchorHoldContext.Provider>
     </div>
   );

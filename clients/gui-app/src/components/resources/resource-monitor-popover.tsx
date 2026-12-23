@@ -57,6 +57,7 @@ import {
 } from "@/lib/epic-selectors";
 import { terminalSessionTitle } from "@/lib/terminals/terminal-title";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
 import {
   InputGroup,
   InputGroupAddon,
@@ -219,6 +220,7 @@ import {
   type ResourceSortOption,
 } from "@/stores/resources/resource-monitor-store";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { MachineName } from "@/components/machine-name";
 import { shortMachineName } from "@/lib/host/short-machine-name";
 
 type NavigateFn = UseNavigateResult<string>;
@@ -1069,7 +1071,7 @@ function ResourceMonitorHostUnavailableNotice(props: {
         data-testid="resource-monitor-host-connecting"
       >
         <MutedAgentSpinner />
-        Finding {shortMachineName(scope.hostLabel)}…
+        Finding <MachineName name={scope.hostLabel} className={undefined} />…
       </div>
     );
   }
@@ -1080,9 +1082,9 @@ function ResourceMonitorHostUnavailableNotice(props: {
       data-testid="resource-monitor-host-unavailable"
     >
       <p className="max-w-[40ch] text-ui-sm font-medium text-foreground">
-        {scope.status === "vanished"
-          ? `${shortMachineName(scope.hostLabel)} is no longer connected`
-          : `Can't reach ${shortMachineName(scope.hostLabel)}`}
+        {scope.status === "vanished" ? null : "Can't reach "}
+        <MachineName name={scope.hostLabel} className={undefined} />
+        {scope.status === "vanished" ? " is no longer connected" : null}
       </p>
       <p className="max-w-[40ch] text-ui-sm text-muted-foreground">
         {scope.status === "vanished"
@@ -1131,7 +1133,8 @@ function ResourceMonitorHostIncompatibleNotice(props: {
       data-testid="resource-monitor-host-incompatible"
     >
       <p className="max-w-[40ch] text-ui-sm font-medium text-foreground">
-        {shortMachineName(scope.hostLabel)} can&apos;t report its processes
+        <MachineName name={scope.hostLabel} className={undefined} /> can&apos;t
+        report its processes
       </p>
       <p className="max-w-[40ch] text-ui-sm text-muted-foreground">
         It&apos;s running an older Traycer host, which doesn&apos;t stream
@@ -1688,9 +1691,14 @@ function ResourceMonitorPanel(props: {
                 />
               )}
               {search.noResults ? (
-                <div className="px-3.5 py-6 text-center text-ui-xs text-muted-foreground">
-                  No resources match “{searchQuery.trim()}”.
-                </div>
+                <NoMatchState
+                  things="resources"
+                  query={searchQuery}
+                  note={null}
+                  onClear={() => updateSearchQuery("")}
+                  size="inline"
+                  testId={undefined}
+                />
               ) : null}
             </div>
           )}

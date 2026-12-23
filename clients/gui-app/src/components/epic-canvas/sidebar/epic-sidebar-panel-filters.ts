@@ -30,14 +30,6 @@ import {
 } from "@/stores/epics/left-panel-store";
 
 /**
- * What may be hiding artifacts. Named rather than derived because three facets
- * combine freely - a status and a kind constraint routinely narrow together, so
- * singling one out would be a guess.
- */
-export const ARTIFACT_FILTER_EMPTY_DESCRIPTION =
-  "Status, Type, or Read state may be hiding artifacts.";
-
-/**
  * Artifacts the active status / kind / read filter MATCHES. Status and read are
  * evaluated only against artifacts that carry them; specs and reviews (status
  * `null`, never assignable) drop out whenever a status constraint is set.

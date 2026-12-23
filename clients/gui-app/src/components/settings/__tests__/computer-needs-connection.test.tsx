@@ -555,7 +555,7 @@ const ROWS: readonly Row[] = [
     computer: { stopPreview: PREVIEW_REFUSED },
     preview: {
       testId: "stop-sharing-preview-failed",
-      text: "Couldn't load what Personal manages here.",
+      text: "Couldn't load settings from Personal.Retry",
       absentTestId: "stop-sharing-preview-needs-connection",
     },
     presses: [],

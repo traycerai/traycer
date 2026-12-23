@@ -1,3 +1,4 @@
+import { textSearchTerms } from "@/lib/text-match-segments";
 import { describe, it, expect } from "vitest";
 import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import {
@@ -9,7 +10,6 @@ import {
   prMatchesSearch,
   prRowTitleText,
   prSearchSegments,
-  prSearchTerms,
   prStackRailEntries,
   type PrRepoBlock,
 } from "@/lib/pr/pr-list-projection";
@@ -672,11 +672,11 @@ describe("groupPrItemsByRepo stack blocks", () => {
 
 describe("prMatchesSearch", () => {
   function matches(query: string, overrides: Partial<PrLightItem>): boolean {
-    return prMatchesSearch(item(overrides), prSearchTerms(query));
+    return prMatchesSearch(item(overrides), textSearchTerms(query));
   }
 
   it("matches every row for a blank query", () => {
-    expect(prSearchTerms("   ")).toEqual([]);
+    expect(textSearchTerms("   ")).toEqual([]);
     expect(matches("   ", { title: null, headRefName: null })).toBe(true);
   });
 
@@ -714,7 +714,7 @@ describe("prMatchesSearch", () => {
 
   it("folds the title the way it folds the query, so a match has a highlight", () => {
     const title = "ΟΣ İstanbul";
-    const terms = prSearchTerms("οσ");
+    const terms = textSearchTerms("οσ");
     expect(prMatchesSearch(item({ title }), terms)).toBe(true);
     expect(prSearchSegments(title, terms)[0]).toEqual({
       start: 0,
@@ -732,13 +732,13 @@ describe("prMatchesSearch", () => {
 
 describe("prSearchSegments", () => {
   it("returns the whole text unmarked when no word term applies", () => {
-    expect(prSearchSegments("Fix #12", prSearchTerms("#12"))).toEqual([
+    expect(prSearchSegments("Fix #12", textSearchTerms("#12"))).toEqual([
       { start: 0, text: "Fix #12", match: false },
     ]);
   });
 
   it("highlights a bare number in the title", () => {
-    expect(prSearchSegments("Fix issue 77", prSearchTerms("77"))).toEqual([
+    expect(prSearchSegments("Fix issue 77", textSearchTerms("77"))).toEqual([
       { start: 0, text: "Fix issue ", match: false },
       { start: 10, text: "77", match: true },
     ]);
@@ -746,7 +746,7 @@ describe("prSearchSegments", () => {
 
   it("marks every case-insensitive hit and merges overlaps", () => {
     expect(
-      prSearchSegments("Remote host remote", prSearchTerms("rem mote")),
+      prSearchSegments("Remote host remote", textSearchTerms("rem mote")),
     ).toEqual([
       { start: 0, text: "Remote", match: true },
       { start: 6, text: " host ", match: false },

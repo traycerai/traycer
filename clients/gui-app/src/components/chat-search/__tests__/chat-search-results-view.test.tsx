@@ -195,8 +195,12 @@ describe("ChatSearchResultsView: nothing found yet", () => {
     renderView({ indexing: true });
 
     expect(
-      screen.getByText("Some messages are still being added to search."),
+      screen.getByText(
+        "No matches yet. Some messages are still being added to search.",
+      ),
     ).toBeTruthy();
+    // Nothing is settled until every message has been read.
+    expect(screen.queryByText(/^No agents/)).toBeNull();
   });
 
   it("adds words to the dots of a show-more page that takes long", () => {

@@ -766,7 +766,10 @@ function FileTreeBodyForResolvedHost(
             <FileTree model={model} style={PIERRE_FILE_TREE_THEME_STYLE} />
           </div>
           {noMatches ? (
-            <output aria-label="No matching files" className="absolute inset-0">
+            <output
+              aria-label="No matching files"
+              className="absolute inset-0 overflow-y-auto"
+            >
               <NoMatchState
                 things="files"
                 query={searchQuery}

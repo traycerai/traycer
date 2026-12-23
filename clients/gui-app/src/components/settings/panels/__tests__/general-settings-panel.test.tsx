@@ -492,7 +492,7 @@ describe("GeneralSettingsPanel", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        `While a turn is running on a supported harness, ${chord} sends the composer text as a same-turn steering message that jumps the queue. Plain Enter keeps queueing, except in a bot's or a thread's chat outside Detailed view, where Enter steers too.`,
+        `Press ${chord} to steer a running turn at its next safe point when supported. In bot and thread chats outside Detailed view, Enter also tries to steer.`,
       ),
     ).toBeTruthy();
   });

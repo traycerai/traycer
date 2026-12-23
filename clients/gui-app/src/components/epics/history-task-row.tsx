@@ -178,7 +178,11 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
           {props.renameEditor ?? (
             <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
               <span className="truncate font-medium text-foreground">
-                <MatchedText text={displayTitle} query={searchQuery} />
+                <MatchedText
+                  text={displayTitle}
+                  query={searchQuery}
+                  part={null}
+                />
               </span>
               <HistoryRowStatusSlot
                 id={importedDescriptionId}

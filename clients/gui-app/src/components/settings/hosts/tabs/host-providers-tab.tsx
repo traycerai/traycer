@@ -48,10 +48,12 @@ import { sourceBadgeLabel } from "@/components/settings/panels/model-provider-co
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -491,38 +493,48 @@ function HostProviderPickerMenu(props: {
           </div>
         ) : null}
         {visibleMenuProviders.length === 0 ? (
-          <p className="px-2.5 py-2 text-ui-xs text-muted-foreground">
-            No enabled providers match.
-          </p>
+          <NoMatchState
+            things="enabled providers"
+            query={menuQuery}
+            note={null}
+            onClear={() => setMenuQuery("")}
+            size="inline"
+            testId={undefined}
+          />
         ) : (
-          visibleMenuProviders.map((pid) => {
-            const count = countsByProvider.get(pid) ?? 0;
-            return (
-              <DropdownMenuItem
-                key={pid}
-                aria-current={pid === activeProvider ? "true" : undefined}
-                onSelect={() => {
-                  transferFocusOnClose.current = true;
-                  const nextSegs = segmentsForProvider(pid);
-                  const nextSeg = resolveActiveSegment(activeSegment, nextSegs);
-                  onSelect(pid, nextSeg);
-                  setMenuOpen(false);
-                  setMenuQuery("");
-                }}
-                className="flex items-center justify-between gap-2"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <HarnessIcon harnessId={providerIdToGuiHarnessId(pid)} />
-                  <span className="truncate">
-                    {PROVIDER_DISPLAY_NAMES[pid]}
+          <DropdownMenuRadioGroup value={activeProvider ?? ""}>
+            {visibleMenuProviders.map((pid) => {
+              const count = countsByProvider.get(pid) ?? 0;
+              return (
+                <DropdownMenuRadioItem
+                  key={pid}
+                  value={pid}
+                  onSelect={() => {
+                    transferFocusOnClose.current = true;
+                    const nextSegs = segmentsForProvider(pid);
+                    const nextSeg = resolveActiveSegment(
+                      activeSegment,
+                      nextSegs,
+                    );
+                    onSelect(pid, nextSeg);
+                    setMenuOpen(false);
+                    setMenuQuery("");
+                  }}
+                  className="justify-between gap-2"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <HarnessIcon harnessId={providerIdToGuiHarnessId(pid)} />
+                    <span className="truncate">
+                      {PROVIDER_DISPLAY_NAMES[pid]}
+                    </span>
                   </span>
-                </span>
-                {count > 0 ? (
-                  <span data-host-override-count-badge="">{count}</span>
-                ) : null}
-              </DropdownMenuItem>
-            );
-          })
+                  {count > 0 ? (
+                    <span data-host-override-count-badge="">{count}</span>
+                  ) : null}
+                </DropdownMenuRadioItem>
+              );
+            })}
+          </DropdownMenuRadioGroup>
         )}
       </DropdownMenuContent>
     </DropdownMenu>

@@ -89,7 +89,9 @@ function BrowserListEmptyState(props: BrowserListFeedbackProps) {
   return (
     <EmptyState
       icon={Globe}
-      title="No browsers yet"
+      title={
+        model.filteredEmpty ? "No browsers on online hosts" : "No browsers yet"
+      }
       description={
         model.filteredEmpty ? "Browsers on offline hosts are hidden." : null
       }

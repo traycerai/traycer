@@ -30,6 +30,7 @@ import { TeamReadFailed } from "@/components/settings/environment/team-read-fail
 import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
 import { buildCloudDetailMetaLine } from "@/components/settings/environments/environments-page-model";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
 import {
   DialogDescription,
   DialogFooter,
@@ -355,9 +356,14 @@ export function MoveDestinationPicker(props: {
             </div>
           ) : null}
           {!envList.isPending && visible.length === 0 ? (
-            <p className="py-4 text-center text-ui-sm text-muted-foreground">
-              No matching destinations.
-            </p>
+            <NoMatchState
+              things="destinations"
+              query={query}
+              note={null}
+              onClear={() => setQuery("")}
+              size="inline"
+              testId={undefined}
+            />
           ) : null}
         </div>
       </div>

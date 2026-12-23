@@ -7,6 +7,10 @@ import type { ReactNode } from "react";
  */
 export function NeedsYouDot(): ReactNode {
   return (
-    <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
+    <span
+      aria-hidden
+      data-needs-you-dot=""
+      className="size-1.5 shrink-0 rounded-full bg-warning"
+    />
   );
 }

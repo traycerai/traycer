@@ -1438,7 +1438,8 @@ function AssistantElapsedFooter({
           completedAt={completedAt}
         />
       }
-      side="top"
+      // Under the line: above it is the answer the card is about.
+      side="bottom"
       align="start"
       sideOffset={6}
     >

@@ -341,6 +341,9 @@ describe("a depiction draws the app's own leaf", () => {
   });
 
   it.each(LEAF_CASES)("$label paints something of its own", (leafCase) => {
+    // Narrow, because Usage's readings are the phone layout's alone: a wide
+    // window's status bar draws them as one word.
+    window.innerWidth = 500;
     const { container } = render(leafCase.depiction);
     const frame = frameOf(container);
     expect(frame.querySelectorAll("*").length).toBeGreaterThan(
@@ -391,13 +394,14 @@ describe("the depiction layer's imports", () => {
    * A look-alike has to live somewhere, and the one place a reviewer would not
    * look is beside the depictions. Nothing under `layout-editor/` may be drawn
    * INTO a picture except the host frame, which is the picture's own chrome
-   * rather than a region's control.
+   * rather than a region's control, and the switch between Usage's two forms.
    */
-  it("draws nothing of the editor's own, except the host frame", () => {
+  it("draws nothing of the editor's own, except the host frame and Usage's switch", () => {
     const editorImports = [
       ...source.matchAll(/from "(@\/components\/layout-editor\/[^"]+)"/g),
     ].map((match) => match[1]);
     expect(editorImports).toEqual([
+      "@/components/layout-editor/usage-limits-depiction",
       "@/components/layout-editor/region-depiction-frame",
     ]);
   });

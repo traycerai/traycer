@@ -14,6 +14,7 @@ import {
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import {
@@ -51,7 +52,14 @@ export function ConnectorCatalogueList(props: {
       {!props.loading &&
       props.rows.length === 0 &&
       props.search.trim() !== "" ? (
-        <p className="text-ui-sm text-muted-foreground">No matches</p>
+        <NoMatchState
+          things="connectors"
+          query={props.search}
+          note={null}
+          onClear={() => props.onSearch("")}
+          size="inline"
+          testId={undefined}
+        />
       ) : null}
       <ul className="flex min-w-0 flex-col gap-2">
         {groups.flatMap(({ label, rows }) => {

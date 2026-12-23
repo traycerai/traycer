@@ -150,7 +150,7 @@ function CommandList({
         // DOM nodes on every keystroke, and the browser's scroll-anchoring would
         // otherwise fight cmdk's own scroll-into-view and leave the active item
         // scrolled out of view.
-        "no-scrollbar max-h-72 scroll-py-1 overflow-x-hidden overflow-y-auto outline-none [overflow-anchor:none]",
+        "no-scrollbar max-h-72 scroll-pt-9 scroll-pb-1 overflow-x-hidden overflow-y-auto outline-none [overflow-anchor:none] group-data-[variant=opener]/command:scroll-pt-1",
         className,
       )}
       {...props}
@@ -189,25 +189,16 @@ function CommandNoMatch({
 }) {
   const { clearRef } = React.use(CommandSearchContext);
   const search = useCommandState((state) => state.search);
-  const ref = React.useRef<HTMLDivElement>(null);
   if (search.trim().length === 0) {
     return <CommandEmpty>{empty ?? `No ${things} yet`}</CommandEmpty>;
   }
   return (
-    <CommandPrimitive.Empty ref={ref} data-slot="command-empty">
+    <CommandPrimitive.Empty data-slot="command-empty">
       <NoMatchState
         things={things}
         query={search}
         note={null}
-        onClear={() => {
-          // The button goes with the state it is in, so the focus goes back to
-          // the field.
-          ref.current
-            ?.closest("[cmdk-root]")
-            ?.querySelector<HTMLElement>("[cmdk-input]")
-            ?.focus();
-          clearRef.current?.();
-        }}
+        onClear={() => clearRef.current?.()}
         size="inline"
         testId={undefined}
       />
@@ -224,9 +215,11 @@ function CommandGroup({
       data-slot="command-group"
       className={cn(
         "overflow-clip p-1 text-foreground group-data-[variant=opener]/command:p-0 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:py-1.5 **:[[cmdk-group-heading]]:text-ui-sm **:[[cmdk-group-heading]]:font-semibold **:[[cmdk-group-heading]]:text-foreground/85",
-        // The heading stays while its rows scroll, on the plate the list is
-        // on. The opener's list is on its pane, whose ground is not known here.
-        "**:[[cmdk-group-heading]]:sticky **:[[cmdk-group-heading]]:top-0 **:[[cmdk-group-heading]]:z-10 **:[[cmdk-group-heading]]:bg-[var(--command-surface-background,var(--popover))] group-data-[variant=opener]/command:**:[[cmdk-group-heading]]:static group-data-[variant=opener]/command:**:[[cmdk-group-heading]]:bg-transparent",
+        // The heading stays while its rows scroll, on the opaque plate every
+        // such list is on; the list's `scroll-pt` keeps the keyboard's row out
+        // from under it. The opener's list is on its pane, whose ground is not
+        // known here.
+        "**:[[cmdk-group-heading]]:sticky **:[[cmdk-group-heading]]:top-0 **:[[cmdk-group-heading]]:z-10 **:[[cmdk-group-heading]]:bg-popover group-data-[variant=opener]/command:**:[[cmdk-group-heading]]:static group-data-[variant=opener]/command:**:[[cmdk-group-heading]]:bg-transparent",
         className,
       )}
       {...props}

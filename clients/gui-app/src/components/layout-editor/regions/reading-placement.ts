@@ -1,6 +1,7 @@
 import {
   disabledBy,
   LIVE,
+  NARROWER_WINDOWS_REASON,
   liveOutsideGate,
   liveWithNote,
   strictest,
@@ -137,10 +138,14 @@ export const USAGE_DENSITY: RowDependency = {
       : LIVE,
 };
 
-/** Reading style: only the status bar's Detailed form has calm profiles to style. */
+/**
+ * Reading style: only the phone layout's Detailed footer has calm profiles to
+ * style. The desktop status bar draws Usage as one word, and a tab strip has a
+ * form of its own.
+ */
 const readingStyleRule: RowRule = (context) => {
   if (readingFormPlacement(context, "usageLimits") !== "status-bar") {
-    return disabledBy("Set Location to the status bar to use this.", null);
+    return disabledBy(NARROWER_WINDOWS_REASON, null);
   }
   return detailedOnly("usageLimits")(context);
 };

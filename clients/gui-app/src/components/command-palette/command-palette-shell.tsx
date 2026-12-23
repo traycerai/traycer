@@ -25,6 +25,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentType,
   type KeyboardEvent,
@@ -74,6 +75,8 @@ import type {
   CommandScope,
 } from "@/lib/commands/types";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
+import { isPickerBackKey } from "@/lib/keybindings/picker-back-key";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import {
   COMMAND_PALETTE_LIMITS,
   COMMAND_PALETTE_PERSIST_KEY,
@@ -170,20 +173,26 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
   const { activeSubpage, runItem, popSubpage, resetStack } =
     usePaletteController({ ctx, resetQuery, recordUse, close });
 
+  const inputRef = useRef<HTMLInputElement>(null);
+  const handleBack = useCallback(() => {
+    popSubpage();
+    if (!isCoarsePointer()) inputRef.current?.focus({ preventScroll: true });
+  }, [popSubpage]);
+
   // Typing re-filters the list; `handleQueryChange` snaps back to the top so the
   // auto-selected first match stays in view instead of cmdk's scroll landing
   // off-target.
   const { listRef, handleQueryChange } = usePaletteScrollReset(setQuery);
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
-      // Not a held key, which is clearing the query rather than leaving.
-      if (event.key === "Backspace" && query === "" && !event.repeat) {
-        popSubpage();
+      if (activeSubpage !== null && isPickerBackKey(event.nativeEvent)) {
+        event.preventDefault();
+        handleBack();
         return;
       }
       handlePalettePageNavigation(event, listRef);
     },
-    [listRef, query, popSubpage],
+    [activeSubpage, handleBack, listRef],
   );
 
   const handleOpenChange = useCallback(
@@ -213,7 +222,7 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
         onEscapeKeyDown={(event) => {
           if (activeSubpage !== null) {
             event.preventDefault();
-            popSubpage();
+            handleBack();
           }
         }}
       >
@@ -230,6 +239,7 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
         >
           <PaletteQueryProvider value={query}>
             <CommandInput
+              ref={inputRef}
               value={query}
               onValueChange={handleQueryChange}
               // The page's heading names it; the field does not say it again.
@@ -238,7 +248,7 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
               }
               leading={
                 activeSubpage === null ? undefined : (
-                  <PaletteBackButton onBack={popSubpage} />
+                  <PaletteBackButton onBack={handleBack} />
                 )
               }
               aria-label="Search commands"
@@ -472,7 +482,7 @@ function GroupBlock(props: GroupBlockProps) {
               <Layers className="size-4 text-muted-foreground" aria-hidden />
             ) : null}
             <span className="truncate">
-              <MatchedText text={item.label} query={query} />
+              <MatchedText text={item.label} query={query} part={null} />
             </span>
             <PinToggle
               itemId={item.id}

@@ -534,3 +534,24 @@ test("splits a dragged tile with the tile of another section it is dropped on", 
     )
     .toContain("epic:fixture-staging+epic:fixture-react");
 });
+
+test("the Needs you mark keeps a colour of its own in forced colours", async ({
+  page,
+}) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await openRail(page, marksRail("left", "light"));
+  const dot = page
+    .getByTestId("side-tab-tile-needs-you-ping")
+    .first()
+    .locator(".rounded-full");
+  await expect(dot).toBeVisible();
+  const painted = await dot.evaluate((element) => {
+    const system = document.createElement("span");
+    system.style.backgroundColor = "CanvasText";
+    document.body.append(system);
+    const own = getComputedStyle(system).backgroundColor;
+    system.remove();
+    return { dot: getComputedStyle(element).backgroundColor, own };
+  });
+  expect(painted.dot).toBe(painted.own);
+});

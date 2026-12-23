@@ -166,7 +166,7 @@ function openDialog(): HTMLElement {
 
 function confirm(dialog: HTMLElement): void {
   fireEvent.click(
-    within(dialog).getByRole("button", { name: PROVIDER_SETTINGS_RESET_LABEL }),
+    within(dialog).getByRole("button", { name: "Reset all providers" }),
   );
 }
 

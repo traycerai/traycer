@@ -11,7 +11,12 @@ import { TextQuote } from "lucide-react";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { chatBottomOverlayClampedRect } from "@/components/chat/chat-scroll-region-geometry";
 import { cn } from "@/lib/utils";
-import { firstLineRect, firstVisibleLineRect } from "./quote-anchor-rect";
+import {
+  QUOTE_BUBBLE_GAP_PX,
+  firstLineRect,
+  firstVisibleLineRect,
+  quotePlacement,
+} from "./quote-anchor-rect";
 import type { QuoteSelectionSnapshot } from "./use-quote-selection";
 
 interface QuoteSelectionPopoverProps {
@@ -32,7 +37,7 @@ interface QuoteSelectionPopoverProps {
 }
 
 /**
- * The floating quote affordance above a validated selection. Deliberately a
+ * The floating quote affordance beside a validated selection. Deliberately a
  * MINIMAL non-modal portal: no `<dialog>`, no autofocus, no focus trap, no
  * focus restoration. Only the positioning idiom of `FloatingDraftPopover` is
  * reused (Floating UI `computePosition` + `autoUpdate`).
@@ -113,9 +118,14 @@ export function QuoteSelectionPopover(props: QuoteSelectionPopoverProps) {
               height: clampedContainerRect.height,
             };
       void computePosition(virtualReference, floating, {
-        placement: "top-start",
+        placement: quotePlacement({
+          range,
+          anchor,
+          bubbleWidth: floating.offsetWidth,
+          paneRight: clampedContainerRect?.right ?? window.innerWidth,
+        }),
         middleware: [
-          offset(6),
+          offset(QUOTE_BUBBLE_GAP_PX),
           flip({ boundary, padding: 8 }),
           // Clamp within the transcript viewport on BOTH axes so the button
           // never renders over app chrome when the start scrolls above.
@@ -162,7 +172,7 @@ export function QuoteSelectionPopover(props: QuoteSelectionPopoverProps) {
         className={cn(
           "inline-flex items-center gap-1.5 rounded-sm px-2 py-1",
           "text-xs font-medium text-popover-foreground transition-colors",
-          "hover:bg-accent hover:text-accent-foreground",
+          "hover:bg-foreground/8",
           "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
         )}
       >

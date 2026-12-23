@@ -580,12 +580,14 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     });
     await user.click(screen.getByTestId("host-provider-menu-trigger"));
     expect(
-      within(document.body).getByRole("menuitem", { name: /^OpenCode/ }),
+      within(document.body).getByRole("menuitemradio", { name: /^OpenCode/ }),
     ).toBeTruthy();
     expect(rpcCalls).toBe(0);
     await user.keyboard("{Escape}");
     await waitFor(() => {
-      expect(screen.queryByRole("menuitem", { name: /^OpenCode/ })).toBeNull();
+      expect(
+        screen.queryByRole("menuitemradio", { name: /^OpenCode/ }),
+      ).toBeNull();
     });
 
     // Adding a custom CLI path offline shows "Version check runs when online" without calling providers.detectVersion.
@@ -691,8 +693,8 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       await screen.findByLabelText("Search enabled providers"),
       "OpenCode",
     );
-    expect(screen.getAllByRole("menuitem")).toEqual([
-      screen.getByRole("menuitem", { name: /^OpenCode/ }),
+    expect(screen.getAllByRole("menuitemradio")).toEqual([
+      screen.getByRole("menuitemradio", { name: /^OpenCode/ }),
     ]);
 
     items = items.filter((item) => item.key !== "opencode");
@@ -708,7 +710,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     });
     await waitFor(() => {
       expect(screen.queryByLabelText("Search enabled providers")).toBeNull();
-      expect(screen.getAllByRole("menuitem")).toHaveLength(8);
+      expect(screen.getAllByRole("menuitemradio")).toHaveLength(8);
     });
   });
 
@@ -1030,7 +1032,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     );
     await user.type(searchProviders, "Antigravity");
     await user.click(
-      within(document.body).getByRole("menuitem", { name: /^Antigravity/ }),
+      within(document.body).getByRole("menuitemradio", {
+        name: /^Antigravity/,
+      }),
     );
 
     // Antigravity retains AntigravityAccountScopeBar on connectors/skills/plugins.
@@ -1053,7 +1057,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       "OpenCode",
     );
     await user.click(
-      within(document.body).getByRole("menuitem", { name: /^OpenCode/ }),
+      within(document.body).getByRole("menuitemradio", { name: /^OpenCode/ }),
     );
     await user.click(
       screen.getByTestId("host-provider-segment-model-providers"),
@@ -1125,7 +1129,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       "Claude Code",
     );
     await user.click(
-      within(document.body).getByRole("menuitem", { name: /^Claude Code/ }),
+      within(document.body).getByRole("menuitemradio", {
+        name: /^Claude Code/,
+      }),
     );
     await user.click(screen.getByTestId("host-provider-segment-skills"));
 
@@ -2327,7 +2333,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     const menuTrigger = await screen.findByTestId("host-provider-menu-trigger");
     await user.click(menuTrigger);
     await selectAndClose(
-      await within(document.body).findByRole("menuitem", { name: /^Codex/ }),
+      await within(document.body).findByRole("menuitemradio", {
+        name: /^Codex/,
+      }),
     );
     expect(document.activeElement).toBe(
       screen.getByTestId("host-provider-segment-cli"),
@@ -2583,7 +2591,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
 
     await user.click(screen.getByTestId("host-provider-menu-trigger"));
     await user.click(
-      await within(document.body).findByRole("menuitem", {
+      await within(document.body).findByRole("menuitemradio", {
         name: /^Claude Code/,
       }),
     );
@@ -2599,7 +2607,9 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     // Hold a Codex connector write in flight, switch to Claude Code and start a new Claude draft, then release Codex.
     await user.click(screen.getByTestId("host-provider-menu-trigger"));
     await user.click(
-      await within(document.body).findByRole("menuitem", { name: /^Codex/ }),
+      await within(document.body).findByRole("menuitemradio", {
+        name: /^Codex/,
+      }),
     );
     holdConnectorPut = true;
     heldConnectorPut = createDeferredAnswer<HostOverrideRow>();
@@ -2612,7 +2622,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
 
     await user.click(screen.getByTestId("host-provider-menu-trigger"));
     await user.click(
-      await within(document.body).findByRole("menuitem", {
+      await within(document.body).findByRole("menuitemradio", {
         name: /^Claude Code/,
       }),
     );
@@ -2638,7 +2648,9 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     // Repeat on Skills: open draft crossover + late A write while B draft is open.
     await user.click(screen.getByTestId("host-provider-menu-trigger"));
     await user.click(
-      await within(document.body).findByRole("menuitem", { name: /^Codex/ }),
+      await within(document.body).findByRole("menuitemradio", {
+        name: /^Codex/,
+      }),
     );
     await user.click(screen.getByTestId("host-provider-segment-skills"));
     holdSkillPut = true;
@@ -2652,7 +2664,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
 
     await user.click(screen.getByTestId("host-provider-menu-trigger"));
     await user.click(
-      await within(document.body).findByRole("menuitem", {
+      await within(document.body).findByRole("menuitemradio", {
         name: /^Claude Code/,
       }),
     );

@@ -177,7 +177,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Arrow, Home, End, Page, Enter, Escape and Space name the same key on every
   // layout; Ctrl+N/J/P/K move the opener's list on the letters' labels, as
   // cmdk's own list keys do. A convention, not a registered chord.
-  "gui-app/src/components/epic-canvas/canvas/pane-opener.tsx": 3,
+  "gui-app/src/components/epic-canvas/canvas/pane-opener.tsx": 2,
   "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 2,
   "gui-app/src/components/epic-canvas/comm-graph/office/comm-graph-office-canvas.tsx": 1,
   "gui-app/src/components/epic-canvas/document-preview/document-search-bar.tsx": 2,
@@ -249,10 +249,14 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Save and next on the Hosts page is Alt+ArrowDown: a named non-printable
   // key, not registered shortcut identity.
   "gui-app/src/components/settings/hosts/save-and-next.tsx": 1,
+  // Enter saves the typed path and Escape leaves the field; the same two in
+  // `provider-cli-candidates-section.tsx`.
+  "gui-app/src/components/settings/hosts/tabs/providers/host-cli-segment.tsx": 2,
   // Alt with an arrow moves a tier or model in its list, and Enter saves a
   // tier's name: named non-printable keys, not registered shortcut identity.
   "gui-app/src/components/settings/model-routing/routing-sort-row.ts": 3,
   "gui-app/src/components/settings/model-routing/routing-tier-detail.tsx": 1,
+  "gui-app/src/components/settings/panels/provider-cli-candidates-section.tsx": 2,
   // Enter repeats are ignored in the open form and Escape dismisses it;
   // both are named non-printable keys, not registered shortcut identity.
   "gui-app/src/components/settings/secrets/use-secret-value-draft.ts": 2,
@@ -300,6 +304,10 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // convention, so they follow the letter the layout produces, the same way
   // the system text bindings they stand in for do.
   "gui-app/src/lib/keybindings/list-navigation-key.ts": 3,
+  // Backspace and Left leave a picker's page from an empty search field, and
+  // Enter acts there: named keys, not registered chords.
+  "gui-app/src/lib/keybindings/picker-back-key.ts": 2,
+  "gui-app/src/lib/keybindings/plain-enter.ts": 1,
   "gui-app/src/lib/notifications/notification-feed-keyboard-navigation.ts": 1,
   // The sandboxed pages forward a press to the app. Both MATCH on `code` and
   // only copy `key` into the forwarded payload beside it.

@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { Dices } from "lucide-react";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import {
@@ -54,14 +54,23 @@ export function MascotEditor(props: {
 }): ReactNode {
   const { chatId, mascot, onChange } = props;
   const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [toDialogEdge, setToDialogEdge] = useState(0);
   const look = chatMascot(chatId, mascot);
   const color = chatMascotColor(chatId, mascot);
   // A field locked while open (Save running) closes its editor with it.
   const shown: boolean = open && !props.disabled;
   return (
-    <PickerPopover open={shown} onOpenChange={setOpen}>
+    <PickerPopover
+      open={shown}
+      onOpenChange={(next) => {
+        if (next) setToDialogEdge(gapToDialogEdge(triggerRef.current));
+        setOpen(next);
+      }}
+    >
       <PickerPopoverTrigger asChild>
         <Button
+          ref={triggerRef}
           type="button"
           variant="outline"
           size="sm"
@@ -72,7 +81,11 @@ export function MascotEditor(props: {
       </PickerPopoverTrigger>
       <PickerPopoverContent
         sheetTitle="Customize mascot"
-        align="end"
+        // Beside the dialog, where there is room, so that what it edits stays
+        // in sight.
+        side="right"
+        align="center"
+        sideOffset={toDialogEdge + 8}
         aria-label="Customize mascot"
       >
         <div className="flex items-center gap-3">
@@ -149,6 +162,15 @@ export function MascotEditor(props: {
         </div>
       </PickerPopoverContent>
     </PickerPopover>
+  );
+}
+
+/** How far `trigger` ends before the dialog it is in does. */
+function gapToDialogEdge(trigger: HTMLElement | null): number {
+  const dialog = trigger?.closest('[data-slot="dialog-content"]') ?? null;
+  if (trigger === null || dialog === null) return 0;
+  return (
+    dialog.getBoundingClientRect().right - trigger.getBoundingClientRect().right
   );
 }
 

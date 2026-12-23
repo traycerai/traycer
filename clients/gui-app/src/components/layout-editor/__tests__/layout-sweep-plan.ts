@@ -38,6 +38,7 @@ import {
   type SegmentOption,
 } from "@/components/layout-editor/regions/region-grammar";
 import {
+  NARROWER_WINDOWS_REASON,
   outlivesGate,
   type LayoutFormContext,
   type RowDependency,
@@ -476,6 +477,14 @@ const TAB_PLACEMENT_TOP: SweepStep = arrangementFieldStep(
   "top",
 );
 
+/** The form of Usage that lists its profiles, wherever a tab strip draws it. */
+const USAGE_DETAILED: SweepStep = controlStep(
+  "usageLimits",
+  "density",
+  "detailed",
+  "Usage limits density: Detailed",
+);
+
 const UNLOCKS: ReadonlyArray<Unlock> = [
   {
     step: controlStep(
@@ -493,12 +502,7 @@ const UNLOCKS: ReadonlyArray<Unlock> = [
     }),
   },
   {
-    step: controlStep(
-      "usageLimits",
-      "density",
-      "detailed",
-      "Usage limits density: Detailed",
-    ),
+    step: USAGE_DETAILED,
     applied: (context) => ({
       ...context,
       values: {
@@ -596,6 +600,8 @@ function givenFor(
   });
   if (unlocked !== undefined) return unlocked.map((unlock) => unlock.step);
   if (start.kind === "live") return NO_GIVEN;
+  // Only the phone layout draws what it changes, whatever is written here.
+  if (start.reason === NARROWER_WINDOWS_REASON) return null;
   throw new Error(
     `${id} stays disabled ("${start.reason}") after every write the sweep plan knows`,
   );
@@ -880,8 +886,9 @@ function switchRowEntries(
 
 /**
  * Compact only differs from Auto where Auto is Detailed, so a Compact pick is
- * made from the status bar; Detailed differs from Auto wherever it starts, in
- * a tab strip.
+ * made from the status bar, or for Usage, which the desktop status bar draws
+ * one way whatever its density, from Detailed. Detailed differs from Auto
+ * wherever it starts, in a tab strip.
  */
 function densityGiven(
   context: FineTuneContext,
@@ -892,6 +899,7 @@ function densityGiven(
   if (bar === null || row.id !== "density" || picked !== "compact") {
     return context.given;
   }
+  if (bar === "usageLimits") return [...context.given, USAGE_DETAILED];
   if (readingPlacement(arrangement, bar) === "status-bar") return context.given;
   return [
     ...context.given,
@@ -1196,17 +1204,11 @@ function orderedLists(input: SweepPlanInput): ReadonlyArray<OrderedList> {
   return [
     ...lists.map((list): OrderedList => ({
       ...list,
-      // Provider order is visible where the reading lists its profiles: the
-      // status bar, not the tab strip's glyph.
+      // Provider order is visible where the reading lists its profiles: in a
+      // side strip, Detailed.
       given:
         list.group === "usageProviders"
-          ? [
-              arrangementStep(
-                "Usage limits location: Status bar left",
-                (current) =>
-                  withReadingSpot(current, "usageLimits", "status-bar-left"),
-              ),
-            ]
+          ? [TAB_PLACEMENT_LEFT, USAGE_DETAILED]
           : NO_GIVEN,
       covers: [`order:${list.group}`, `arrangement:${list.group}`],
       mirrors: "OrderGroupRows onMove",

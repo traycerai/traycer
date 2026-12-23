@@ -59,7 +59,6 @@ import {
   STATUS_DOT_CLASSES,
   STATUS_LABELS,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
-import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
 import {
   isTypeToFilterEditableTarget,
   isTypeToFilterKey,
@@ -78,7 +77,7 @@ import {
   usePanelHeaderSearchStore,
 } from "@/stores/epics/panel-header-search-store";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
-import { NoMatchState } from "@/components/ui/empty-state";
+import { EmptyState, NoMatchState } from "@/components/ui/empty-state";
 import { SidebarContent } from "@/components/ui/sidebar";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -486,7 +485,7 @@ function ArtifactSearchResultsRegion(props: ArtifactSearchResultsRegionProps) {
   }
   if (props.isUnsupported) {
     return (
-      <SidebarPanelEmptyState
+      <EmptyState
         icon={SearchX}
         title="Search isn't available on this host."
         description="Update this device's Traycer host to search artifacts."
@@ -540,7 +539,7 @@ function ArtifactSearchResultsRegion(props: ArtifactSearchResultsRegionProps) {
     props.response.outcome === "mirror-unavailable"
   ) {
     return (
-      <SidebarPanelEmptyState
+      <EmptyState
         icon={Search}
         title="Artifact search isn't ready yet."
         description="This task's artifacts are still syncing to this device."

@@ -38,22 +38,50 @@ function mixes(token: string): Readonly<Record<ResolvedThemeMode, number>> {
 const SURFACES = ["--background", "--canvas", "--card", "--popover"] as const;
 const MODES = ["light", "dark"] as const;
 
+/** `--input` over `under`; the default dark theme's is itself see-through. */
+function inputFill(
+  tokens: ReadonlyMap<string, string>,
+  share: number,
+  under: string,
+): string {
+  const veil = /^oklch\(1 0 0 \/ (\d+)%\)$/.exec(tokens.get("--input") ?? "");
+  return veil === null
+    ? compositeOverBackground(themeToken(tokens, "--input"), share, under)
+    : compositeOverBackground(
+        "#ffffff",
+        (Number(veil[1]) / 100) * share,
+        under,
+      );
+}
+
 describe("colours index.css mixes from every built-in theme", () => {
   it.each(MODES)("a control's border clears 3:1, mode=%s", (mode) => {
     const alpha = mixes("control-border")[mode];
     for (const preset of themePresets()) {
       const tokens = resolveThemeTokens(preset, mode);
       for (const surface of SURFACES) {
-        const under = themeToken(tokens, surface);
-        const border = compositeOverBackground(
-          themeToken(tokens, "--muted-foreground"),
-          alpha,
-          under,
-        );
-        expect(
-          contrastRatio(border, under),
-          `${preset} ${surface}`,
-        ).toBeGreaterThanOrEqual(3);
+        const plain = themeToken(tokens, surface);
+        const grounds = {
+          plain,
+          // An outline button's or a search field's own fill, and a chosen row.
+          field: inputFill(tokens, 0.3, plain),
+          chosen: compositeOverBackground(
+            themeToken(tokens, "--foreground"),
+            0.08,
+            plain,
+          ),
+        };
+        for (const [ground, under] of Object.entries(grounds)) {
+          const border = compositeOverBackground(
+            themeToken(tokens, "--muted-foreground"),
+            alpha,
+            under,
+          );
+          expect(
+            contrastRatio(border, under),
+            `${preset} ${surface} ${ground}`,
+          ).toBeGreaterThanOrEqual(3);
+        }
       }
     }
   });
@@ -69,15 +97,32 @@ describe("colours index.css mixes from every built-in theme", () => {
         mode === "light" ? "#000000" : "#ffffff",
       );
       for (const surface of SURFACES) {
-        const mark = compositeOverBackground(
-          themeToken(tokens, "--primary"),
-          tint,
-          themeToken(tokens, surface),
-        );
-        expect(
-          contrastRatio(text, mark),
-          `${preset} ${surface}`,
-        ).toBeGreaterThanOrEqual(4.5);
+        const plain = themeToken(tokens, surface);
+        const rows = {
+          plain,
+          // The row a palette's keys are on (`ROW_CLASSNAME`), and a menu's.
+          palette: compositeOverBackground(
+            themeToken(tokens, "--primary"),
+            0.14,
+            themeToken(tokens, "--popover"),
+          ),
+          highlighted: compositeOverBackground(
+            themeToken(tokens, "--foreground"),
+            mixes("row-highlight")[mode],
+            plain,
+          ),
+        };
+        for (const [row, under] of Object.entries(rows)) {
+          const mark = compositeOverBackground(
+            themeToken(tokens, "--primary"),
+            tint,
+            under,
+          );
+          expect(
+            contrastRatio(text, mark),
+            `${preset} ${surface} ${row}`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
       }
     }
   });

@@ -61,7 +61,7 @@ const KIND_FILTERS: readonly SettingsSegmentedOption<SkillPlacesKind>[] = [
 /**
  * A kind with nothing in it, before anything is typed: "Clear search and
  * filters" could only undo the kind just chosen, so the list says there are
- * none yet instead of "No matches".
+ * none yet instead of "No tasks or bots match".
  */
 const NOTHING_OF_KIND_YET: Readonly<Partial<Record<SkillPlacesKind, string>>> =
   {
@@ -258,7 +258,7 @@ function PlaceList(props: {
     return (
       <div className="flex flex-col items-center gap-2.5 py-4">
         <p role="status" className="text-muted-foreground">
-          No matches
+          No tasks or bots match
         </p>
         <Button
           type="button"

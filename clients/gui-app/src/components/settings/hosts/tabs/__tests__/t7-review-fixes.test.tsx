@@ -588,7 +588,7 @@ describe("T7 review fixes", () => {
       );
     });
     await user.click(screen.getByTestId("host-shell-picker"));
-    expect(screen.queryByRole("menuitem", { name: "None" })).toBeNull();
+    expect(screen.queryByRole("menuitemradio", { name: "None" })).toBeNull();
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Use default" }));
     expect(screen.getByText("On Alpha now")).toBeTruthy();
@@ -635,7 +635,7 @@ describe("T7 review fixes", () => {
     const picker = screen.getByTestId("host-shell-picker");
     await waitFor(() => expect(picker).toHaveProperty("disabled", false));
     await user.click(picker);
-    const none = screen.getByRole("menuitem", { name: "None" });
+    const none = screen.getByRole("menuitemradio", { name: "None" });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       fireEvent.click(none);

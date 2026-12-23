@@ -97,4 +97,69 @@ describe("<Button /> hints", () => {
     expect(item.getAttribute("aria-disabled")).toBe("true");
     expect(hoverHints(item)).toEqual(["Already first"]);
   });
+
+  it("keeps the focus on a menu item as its reason comes and goes", () => {
+    const menu = (reason: string | null) => (
+      <DropdownMenu open>
+        <DropdownMenuTrigger>Zoom</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem disabledReason={reason}>Zoom in</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+    const view = render(menu(null));
+    const item = screen.getByRole("menuitem", { name: "Zoom in" });
+    act(() => item.focus());
+
+    view.rerender(menu("At the largest size"));
+    expect(document.activeElement).toBe(item);
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+
+    view.rerender(menu(null));
+    expect(document.activeElement).toBe(item);
+    expect(item.hasAttribute("aria-disabled")).toBe(false);
+  });
+
+  it("keeps the focus on a button as its reason comes and goes", () => {
+    const control = (reason: string | null) => (
+      <Button size="icon-sm" aria-label="Zoom in" disabledReason={reason} />
+    );
+    const view = render(control(null));
+    const button = screen.getByRole("button", { name: "Zoom in" });
+    act(() => button.focus());
+
+    view.rerender(control("At the largest size"));
+
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("stops the click of a slotted link and of a caller's own handler", () => {
+    const onClick = vi.fn();
+    render(
+      <DropdownMenu open>
+        <DropdownMenuTrigger>Menu</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem disabledReason="Offline" onClick={onClick}>
+            Restart
+          </DropdownMenuItem>
+          <DropdownMenuItem disabledReason="Signed out" asChild>
+            <a href="#account" onClick={onClick}>
+              Account
+            </a>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+    const link = screen.getByRole("menuitem", {
+      name: "Account",
+      description: "Signed out",
+    });
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Restart" }));
+    const followed = fireEvent.click(link);
+
+    expect(onClick).not.toHaveBeenCalled();
+    expect(followed).toBe(false);
+    expect(link.tagName).toBe("A");
+  });
 });

@@ -160,7 +160,7 @@ describe("the Undo all dialog names the chat by its kind", () => {
     fireEvent.click(undoAll());
 
     expect(screen.getByTestId("undo-all-dialog").textContent).toContain(
-      `before this ${noun} first edited it.`,
+      `before this ${noun} first edited them.`,
     );
   });
 
@@ -169,7 +169,7 @@ describe("the Undo all dialog names the chat by its kind", () => {
     fireEvent.click(undoAll());
 
     const text = screen.getByTestId("undo-all-dialog").textContent;
-    expect(text).toContain("before this agent first edited it.");
+    expect(text).toContain("before this agent first edited them.");
     expect(text).not.toMatch(/before this (bot|thread)/);
   });
 });

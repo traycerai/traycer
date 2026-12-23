@@ -6,6 +6,7 @@ import { useState, type ReactNode } from "react";
 import type { AutoJudgeRecentEntry } from "@traycer/protocol/host/auto-mode/contracts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { useAutoJudgeRecentQuery } from "@/hooks/auto-mode/use-auto-judge-recent-query";
 import {
   useVisibleChats,
@@ -232,12 +233,14 @@ function ActivityList(props: {
             ))}
           </div>
           {shown.length === 0 ? (
-            <p
-              className="px-1 text-ui-sm text-muted-foreground"
-              data-testid="auto-judge-activity-filter-empty"
-            >
-              No decisions match this filter.
-            </p>
+            <NoMatchState
+              things="decisions"
+              query={null}
+              note={null}
+              onClear={() => setFilter("all")}
+              size="inline"
+              testId="auto-judge-activity-filter-empty"
+            />
           ) : (
             <div
               role="table"

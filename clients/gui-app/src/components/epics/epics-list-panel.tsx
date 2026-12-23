@@ -1344,6 +1344,8 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
                 isPending={isPending}
                 isFetching={isFetching}
                 hasActiveFilters={hasActiveFilters}
+                query={search.query}
+                onSearchChange={updateSearch}
                 chatHostFilterUnsupported={chatHostFilterUnsupported}
                 filterUnsupported={filterUnsupported}
                 hostRequiresCloudToList={hostRequiresCloudToList}
@@ -1743,6 +1745,8 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
           isPending={props.isPending}
           isFetching={props.isFetching}
           hasActiveFilters={props.hasActiveFilters}
+          query={props.query}
+          onSearchChange={props.onSearchChange}
           chatHostFilterUnsupported={props.chatHostFilterUnsupported}
           filterUnsupported={props.filterUnsupported}
           hostRequiresCloudToList={props.hostRequiresCloudToList}
@@ -1778,6 +1782,8 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
       isPending={props.isPending}
       isFetching={props.isFetching}
       hasActiveFilters={props.hasActiveFilters}
+      query={props.query}
+      onSearchChange={props.onSearchChange}
       chatHostFilterUnsupported={props.chatHostFilterUnsupported}
       filterUnsupported={props.filterUnsupported}
       hostRequiresCloudToList={props.hostRequiresCloudToList}
@@ -1860,6 +1866,8 @@ interface EpicsListBodyProps {
   readonly isPending: boolean;
   readonly isFetching: boolean;
   readonly hasActiveFilters: boolean;
+  readonly query: string;
+  readonly onSearchChange: (patch: HistorySearchPatch) => void;
   readonly chatHostFilterUnsupported: boolean;
   readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
   /**
@@ -1911,6 +1919,8 @@ function EpicsListBody(props: EpicsListBodyProps): ReactNode {
     isPending,
     isFetching,
     hasActiveFilters,
+    query,
+    onSearchChange,
     chatHostFilterUnsupported,
     filterUnsupported,
     hostRequiresCloudToList,
@@ -1989,6 +1999,8 @@ function EpicsListBody(props: EpicsListBodyProps): ReactNode {
         isFetchingNextPage={isFetchingNextPage}
         isBulkSelectionPending={isBulkSelectionPending}
         onLoadMore={onLoadMore}
+        query={query}
+        onSearchChange={onSearchChange}
       />
     );
   }

@@ -37,6 +37,36 @@ export function firstVisibleLineRect(
   );
 }
 
+/** Between the bubble and the words it stands beside or above. */
+export const QUOTE_BUBBLE_GAP_PX = 6;
+
+/**
+ * The bubble stands above the words, except in a table with room beside them:
+ * the line above a cell's is another row, which the bubble would cover.
+ */
+export function quotePlacement(args: {
+  readonly range: Range;
+  readonly anchor: DOMRect;
+  readonly bubbleWidth: number;
+  /** Where the pane ends: the room beside the words of a row's last cell. */
+  readonly paneRight: number;
+}): "right" | "top-start" {
+  const { startContainer } = args.range;
+  const element =
+    startContainer instanceof Element
+      ? startContainer
+      : startContainer.parentElement;
+  const cell = element?.closest("td, th") ?? null;
+  if (cell === null) return "top-start";
+  const roomEnd =
+    cell.nextElementSibling === null
+      ? args.paneRight
+      : cell.getBoundingClientRect().right;
+  return roomEnd - args.anchor.right >= args.bubbleWidth + QUOTE_BUBBLE_GAP_PX
+    ? "right"
+    : "top-start";
+}
+
 function rectsIntersect(a: DOMRect, b: QuoteViewportEdges): boolean {
   return (
     a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top

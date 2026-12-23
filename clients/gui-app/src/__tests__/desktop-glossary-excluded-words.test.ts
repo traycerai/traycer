@@ -105,12 +105,6 @@ const ALLOWED: readonly Allowed[] = [
   },
   {
     file: "gui-app/src/components/settings/environments/environments-page.tsx",
-    text: "No environment or host matches",
-    closedBy:
-      "the owner approved the unified search empty state on Settings ▸ Environments from the Round 3 prototype (T5)",
-  },
-  {
-    file: "gui-app/src/components/settings/environments/environments-page.tsx",
     text: "Environments",
     closedBy:
       "the owner approved the Settings ▸ Environments landmark and phone drill-down back button (T5)",
@@ -174,12 +168,6 @@ const ALLOWED: readonly Allowed[] = [
     text: "Find an environment",
     closedBy:
       "the owner approved the sidebar environment dropdown's search from the Settings prototype (2026-12-20, PR #6931)",
-  },
-  {
-    file: "gui-app/src/components/settings/environment/environment-sidebar-switcher.tsx",
-    text: "No matching environments",
-    closedBy:
-      "the owner approved the sidebar environment dropdown's empty search from the Settings prototype (2026-12-20, PR #6931)",
   },
 ];
 

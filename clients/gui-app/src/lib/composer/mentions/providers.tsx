@@ -1500,6 +1500,7 @@ class MentionProviderRegistry {
             entry: row.entry,
             providerId: provider.id,
             path: row.path,
+            fullName: null,
             pickedAt: context.recentPicks.get(row.entry.id) ?? null,
           })),
         ),

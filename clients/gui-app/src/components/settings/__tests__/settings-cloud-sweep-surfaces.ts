@@ -28,7 +28,7 @@ function computerNeededButtons(testId: string): readonly string[] {
 }
 
 const UNREACHABLE_LAPTOP = [
-  "host-scope-unreachable: Can't reach Laptop from here / This host is in your account, but this app has no connection to it right now. Its status above is from your account, not a live link. [Start a sandbox | Connect a computer]",
+  "host-scope-unreachable: Can't reach Laptop from here / This host is in your account, but this app has no connection to it right now. Its status above is from your account, not a live link. / Sizes and regions couldn't be loaded. [Start a sandbox | Connect a computer]",
   ...computerNeededButtons("host-scope-unreachable"),
 ];
 const HOST_PAGE_OFFLINE = [
@@ -36,7 +36,7 @@ const HOST_PAGE_OFFLINE = [
   ...computerNeededButtons("host-overview-notices"),
 ];
 const NO_HOSTS = [
-  "host-scope-empty:  [Start a sandbox | Connect a computer]",
+  "host-scope-empty: Sizes and regions couldn't be loaded. [Start a sandbox | Connect a computer]",
   ...computerNeededButtons("host-scope-empty"),
 ];
 

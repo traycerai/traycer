@@ -450,7 +450,7 @@ test.describe('a bot row\'s "…" and right-click menus in dark', () => {
   test('lists the same entries from the "…" button and a right-click on the idle bot', async ({
     page,
   }, testInfo) => {
-    const expectedEntries = ["Edit bot", "New thread", "Archive", "Delete"];
+    const expectedEntries = ["New thread", "Edit bot", "Archive", "Delete"];
     const expectMenuEntries = async (menu: Locator): Promise<void> => {
       const items = menu.getByRole("menuitem");
       await expect(items).toHaveCount(expectedEntries.length);

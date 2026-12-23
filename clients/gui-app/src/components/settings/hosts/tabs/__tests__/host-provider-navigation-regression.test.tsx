@@ -192,7 +192,7 @@ describe("HostProvidersTab navigation regressions", () => {
     expect(panel.getAttribute("aria-labelledby")).toBe(envTab.id);
 
     await user.click(screen.getByTestId("host-provider-menu-trigger"));
-    await user.click(screen.getByRole("menuitem", { name: /OpenCode/ }));
+    await user.click(screen.getByRole("menuitemradio", { name: /OpenCode/ }));
     await waitFor(() => expect(document.activeElement).toBe(envTab));
     await user.keyboard("{ArrowRight}");
     expect(document.activeElement).toBe(

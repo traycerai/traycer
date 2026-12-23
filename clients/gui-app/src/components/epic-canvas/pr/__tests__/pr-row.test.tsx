@@ -5,7 +5,7 @@ import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PrRow, type PrRowEntry } from "@/components/epic-canvas/pr/pr-row";
 import { PrSearchTermsContext } from "@/components/epic-canvas/pr/pr-search-context";
-import { prSearchTerms } from "@/lib/pr/pr-list-projection";
+import { textSearchTerms } from "@/lib/text-match-segments";
 import { makePrDetailTile, prDetailTileId } from "@/lib/pr/pr-detail-tile";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -208,7 +208,7 @@ describe("PrRow band 2-4: title, branches, owners", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <TooltipProvider>
-          <PrSearchTermsContext value={prSearchTerms("REMOTE support")}>
+          <PrSearchTermsContext value={textSearchTerms("REMOTE support")}>
             <PrRow
               hostId="host1"
               entry={entry({}, () => {})}

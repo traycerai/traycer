@@ -7,10 +7,11 @@ import { DialogOverlayBoundaryContext } from "@/providers/dialog-overlay-boundar
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import {
-  DisabledItemReason,
   DisabledReasonText,
+  disabledReasonProps,
 } from "@/components/ui/disabled-reason";
 import { MenuOpenMarker } from "@/components/ui/open-menus";
+import { QuietHint } from "@/components/ui/quiet-hint";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
 
 function ContextMenu({
@@ -112,7 +113,6 @@ function ContextMenuItem({
   variant = "default",
   disabledReason = null,
   onPointerLeave,
-  onSelect,
   children,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Item> & {
@@ -123,6 +123,7 @@ function ContextMenuItem({
 }) {
   const reasonId = React.useId();
   const off = disabledReason !== null;
+  const asChild = props.asChild === true;
   const item = (
     <ContextMenuPrimitive.Item
       data-slot="context-menu-item"
@@ -138,31 +139,38 @@ function ContextMenuItem({
       )}
       {...props}
       {...(off
-        ? { "aria-disabled": true, "aria-describedby": reasonId }
+        ? disabledReasonProps(reasonId, props["aria-describedby"])
         : undefined)}
-      onSelect={off ? preventSelect : onSelect}
     >
-      {off ? (
-        <>
-          {children}
-          <DisabledReasonText id={reasonId} reason={disabledReason} />
-        </>
-      ) : (
+      {asChild ? (
         // Alone, because `asChild` takes exactly one child.
         children
+      ) : (
+        <>
+          {children}
+          {off ? (
+            <DisabledReasonText id={reasonId} reason={disabledReason} inRow />
+          ) : null}
+        </>
       )}
     </ContextMenuPrimitive.Item>
   );
-  return off ? (
-    <DisabledItemReason reason={disabledReason}>{item}</DisabledItemReason>
-  ) : (
-    item
+  return (
+    <>
+      {/* Around the item whether or not it is off, so that it keeps its focus
+          as its reason comes and goes while the menu is open. */}
+      <QuietHint text={disabledReason} side="right" shownOn="focus">
+        {item}
+      </QuietHint>
+      {off && asChild ? (
+        <DisabledReasonText
+          id={reasonId}
+          reason={disabledReason}
+          inRow={false}
+        />
+      ) : null}
+    </>
   );
-}
-
-/** An item that is off keeps its menu open, as a `disabled` one does. */
-function preventSelect(event: Event): void {
-  event.preventDefault();
 }
 
 function ContextMenuSeparator({

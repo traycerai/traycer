@@ -267,7 +267,7 @@ describe("the search", () => {
     await user.clear(search);
     await user.type(search, "no such skill");
 
-    expect(screen.getByText("No skills match.")).toBeTruthy();
+    expect(screen.getByText(/^No skills match/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^triage/ })).toBeNull();
 
     await user.clear(search);
@@ -349,7 +349,7 @@ describe("the search", () => {
     await user.type(search, "traycer");
 
     const panel = screen.getByRole("tabpanel", { name: /^Skills/ });
-    expect(within(panel).getByText("No skills match.")).toBeTruthy();
+    expect(within(panel).getByText(/^No skills match/)).toBeTruthy();
     expect(panel.querySelector('[aria-hidden="true"]')).not.toBeNull();
 
     reading.resolve({
@@ -367,7 +367,7 @@ describe("the search", () => {
     expect(
       await within(panel).findByRole("button", { name: /^traycer-review/ }),
     ).toBeTruthy();
-    expect(within(panel).queryByText("No skills match.")).toBeNull();
+    expect(within(panel).queryByText(/^No skills match/)).toBeNull();
   });
 
   it("reads the built-ins as loading while the environment's computers are still being read, then says when they show once none answers", async () => {
@@ -401,10 +401,8 @@ describe("the search", () => {
     await user.type(search, "traycer");
 
     const panel = screen.getByRole("tabpanel", { name: /^Skills/ });
-    expect(within(panel).getByText("No skills match.")).toBeTruthy();
-    expect(within(panel).getByRole("status").textContent).toBe(
-      BUILT_INS_SHOW_WHEN_ONLINE,
-    );
+    expect(within(panel).getByText(/^No skills match/)).toBeTruthy();
+    expect(within(panel).getByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeTruthy();
   });
 
   it("says only when built-ins show where the environment's one listed computer cannot be reached, with no retry or sandbox, and keeps its own skills listed", async () => {
@@ -518,7 +516,7 @@ describe("the search", () => {
     await user.type(search, "traycer");
 
     const panel = screen.getByRole("tabpanel", { name: /^Skills/ });
-    expect(within(panel).getByText("No skills match.")).toBeTruthy();
+    expect(within(panel).getByText(/^No skills match/)).toBeTruthy();
     expect(
       within(panel).getByText("Couldn't read traycerai's skills."),
     ).toBeTruthy();

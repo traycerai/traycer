@@ -13,10 +13,12 @@ import { useSurfaceOverlayContainerEl } from "@/providers/surface-overlay-contai
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import {
-  DisabledItemReason,
   DisabledReasonText,
+  disabledReasonProps,
 } from "@/components/ui/disabled-reason";
+import { InsideMenuContext } from "@/components/ui/inside-menu-context";
 import { MenuOpenMarker } from "@/components/ui/open-menus";
+import { QuietHint } from "@/components/ui/quiet-hint";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
 
 function DropdownMenu({
@@ -125,7 +127,7 @@ function DropdownMenuContent({
           <DialogOverlayBoundaryContext.Provider
             value={nestedOverlayBoundary(portalContainer)}
           >
-            {children}
+            <InsideMenuContext value>{children}</InsideMenuContext>
           </DialogOverlayBoundaryContext.Provider>
         </DropdownMenuPrimitive.Content>
       </DropdownMenuPrimitive.Portal>
@@ -168,7 +170,6 @@ function DropdownMenuItem({
   inset,
   variant = "default",
   disabledReason = null,
-  onSelect,
   children,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Item> & {
@@ -179,6 +180,7 @@ function DropdownMenuItem({
 }) {
   const reasonId = React.useId();
   const off = disabledReason !== null;
+  const asChild = props.asChild === true;
   const item = (
     <DropdownMenuPrimitive.Item
       data-slot="dropdown-menu-item"
@@ -190,31 +192,38 @@ function DropdownMenuItem({
       )}
       {...props}
       {...(off
-        ? { "aria-disabled": true, "aria-describedby": reasonId }
+        ? disabledReasonProps(reasonId, props["aria-describedby"])
         : undefined)}
-      onSelect={off ? preventSelect : onSelect}
     >
-      {off ? (
-        <>
-          {children}
-          <DisabledReasonText id={reasonId} reason={disabledReason} />
-        </>
-      ) : (
+      {asChild ? (
         // Alone, because `asChild` takes exactly one child.
         children
+      ) : (
+        <>
+          {children}
+          {off ? (
+            <DisabledReasonText id={reasonId} reason={disabledReason} inRow />
+          ) : null}
+        </>
       )}
     </DropdownMenuPrimitive.Item>
   );
-  return off ? (
-    <DisabledItemReason reason={disabledReason}>{item}</DisabledItemReason>
-  ) : (
-    item
+  return (
+    <>
+      {/* Around the item whether or not it is off, so that it keeps its focus
+          as its reason comes and goes while the menu is open. */}
+      <QuietHint text={disabledReason} side="right" shownOn="focus">
+        {item}
+      </QuietHint>
+      {off && asChild ? (
+        <DisabledReasonText
+          id={reasonId}
+          reason={disabledReason}
+          inRow={false}
+        />
+      ) : null}
+    </>
   );
-}
-
-/** An item that is off keeps its menu open, as a `disabled` one does. */
-function preventSelect(event: Event): void {
-  event.preventDefault();
 }
 
 function DropdownMenuCheckboxItem({

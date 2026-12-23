@@ -2877,7 +2877,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       expect(
         within(
           await screen.findByTestId("notifications-filter-empty"),
-        ).getByText("No activity matches this filter."),
+        ).getByText("No notifications match"),
       ).toBeTruthy();
       expect(screen.queryByTestId("skill-change-line")).toBeNull();
 

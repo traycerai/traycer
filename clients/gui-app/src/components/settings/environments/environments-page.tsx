@@ -48,6 +48,7 @@ import {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentInvitationsQuery } from "@/hooks/environment/use-environment-invitations";
@@ -916,7 +917,7 @@ function EnvironmentsListPane(props: {
       className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
       <div className="shrink-0 p-2.5 pb-1.5">
-        <label className="flex min-w-0 items-center gap-2 rounded-md border border-border/70 bg-foreground/5 px-2.5 py-1.5 text-ui-sm focus-within:ring-2 focus-within:ring-ring">
+        <label className="flex min-w-0 items-center gap-2 rounded-md border border-control-border bg-foreground/5 px-2.5 py-1.5 text-ui-sm focus-within:ring-2 focus-within:ring-ring">
           <Search
             className="size-3.5 shrink-0 text-muted-foreground"
             aria-hidden
@@ -1006,6 +1007,8 @@ function EnvironmentsListPane(props: {
             pending={props.searchPending}
             retrySearch={props.retrySearch}
             anyMatch={props.anySearchMatch}
+            query={props.searchQuery}
+            onClearQuery={() => props.onSearchQueryChange("")}
           />
         ) : null}
       </div>
@@ -1017,6 +1020,8 @@ function HostSearchStatus(props: {
   readonly failed: boolean;
   readonly pending: boolean;
   readonly anyMatch: boolean;
+  readonly query: string;
+  readonly onClearQuery: () => void;
   readonly retrySearch: () => void;
 }): ReactNode {
   if (props.failed)
@@ -1041,12 +1046,14 @@ function HostSearchStatus(props: {
     );
   if (props.anyMatch) return null;
   return (
-    <p
-      data-testid="environments-no-matches"
-      className="px-2.5 py-3 text-ui-xs text-muted-foreground"
-    >
-      No environment or host matches
-    </p>
+    <NoMatchState
+      things="environments or hosts"
+      query={props.query}
+      note={null}
+      onClear={props.onClearQuery}
+      size="inline"
+      testId="environments-no-matches"
+    />
   );
 }
 

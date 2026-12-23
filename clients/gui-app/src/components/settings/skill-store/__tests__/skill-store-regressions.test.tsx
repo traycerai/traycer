@@ -429,7 +429,7 @@ describe("the search", () => {
       screen.getByRole("searchbox", { name: "Search skills" }),
       "no such skill",
     );
-    expect(screen.getByText("No skills match.")).toBeTruthy();
+    expect(screen.getByText(/^No skills match/)).toBeTruthy();
 
     act(() => {
       useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });

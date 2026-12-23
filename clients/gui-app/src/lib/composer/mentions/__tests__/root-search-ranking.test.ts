@@ -44,6 +44,7 @@ function candidate(
     entry: entry(fields),
     providerId,
     path: fields.path ?? null,
+    fullName: null,
     pickedAt: fields.pickedAt ?? null,
   };
 }
@@ -69,6 +70,7 @@ function githubCandidate(fields: {
     },
     providerId: "pull-requests",
     path: null,
+    fullName: null,
     pickedAt: null,
   };
 }
