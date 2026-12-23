@@ -639,15 +639,15 @@ describe("<ProfileEditDialog /> Switch account on Antigravity", () => {
     fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
 
     await waitFor(() =>
-      expect(messenger.calls).toEqual([
-        expect.objectContaining({
+      expect(messenger.calls).toMatchObject([
+        {
           method: "providers.startLogin",
-          params: expect.objectContaining({
+          params: {
             providerId: "antigravity",
             profileId: state.profiles[0].profileId,
             createProfile: null,
-          }),
-        }),
+          },
+        },
       ]),
     );
     expect(useProviderProfileAddFlowStore.getState().harnessId).toBeNull();

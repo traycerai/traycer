@@ -488,17 +488,20 @@ function ProfileApiKeyForm(props: {
 }
 
 /**
- * The computer's own Antigravity account, signed in. Its CLI takes no second
- * sign-in, so another account is signed in as a profile of its own.
+ * Whether "Switch account" signs the other account in as a profile of its own.
+ * The computer's own Antigravity account does so on every host while it is
+ * signed in, because its CLI takes no second sign-in.
  */
-function ownAntigravitySignIn(
+function switchAccountAddsProfile(
   providerId: ProviderId,
   profile: ProviderProfile,
+  offersSignIns: boolean,
 ): boolean {
   return (
-    providerId === "antigravity" &&
-    profile.kind === "ambient" &&
-    profile.auth.status === "authenticated"
+    offersSignIns ||
+    (providerId === "antigravity" &&
+      profile.kind === "ambient" &&
+      profile.auth.status === "authenticated")
   );
 }
 
@@ -903,8 +906,11 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
   const openSwitchFlow = useProviderProfileAddFlowStore(
     (state) => state.openForSwitch,
   );
-  const switchAddsProfile =
-    signInOutcomes !== null || ownAntigravitySignIn(providerId, props.profile);
+  const switchAddsProfile = switchAccountAddsProfile(
+    providerId,
+    props.profile,
+    signInOutcomes !== null,
+  );
   const startSwitch = (): void => {
     if (!switchAddsProfile) {
       setSwitchingAccount(true);
