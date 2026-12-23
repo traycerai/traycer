@@ -14,9 +14,33 @@ import {
  * the document the edits were made in. Only this shows that a held edit
  * arrived. An edit it does not name is placed again, whatever the text says.
  */
-export type SessionRecords = ReadonlyMap<string, readonly Y.Snapshot[]>;
+export interface SessionRecords extends ReadonlyMap<
+  string,
+  readonly Y.Snapshot[]
+> {
+  /** Set by `outdatedRecords`: an edit not named here may have arrived. */
+  readonly outdated?: true;
+}
 
 export const NO_SESSION_RECORDS: SessionRecords = new Map();
+
+/**
+ * How long held edits wait for the server to say which of them arrived. The
+ * person goes on typing meanwhile, and without the answer words they typed can
+ * stand twice.
+ */
+export const SESSION_RECORDS_WAIT_MS = 60_000;
+
+/**
+ * `records` for a document that changed after the server gave them. The edits
+ * they name are in it. The others cannot be taken as missing: the change may
+ * have been another server's version that holds them, which looks here just
+ * like someone typing. Repeating their deletions could then take what someone
+ * else wrote.
+ */
+export function outdatedRecords(records: SessionRecords): SessionRecords {
+  return Object.assign(new Map(records), { outdated: true as const });
+}
 
 /** Null for anything but the exact encoding of one snapshot. */
 function decodeSnapshot(base64: string): Y.Snapshot | null {
@@ -135,6 +159,14 @@ export class ArrivedEdits {
     return this.records.has(docGuid) || this.served?.docGuid === docGuid;
   }
 
+  /** Whether an edit of `docGuid` would be shown if it had arrived. */
+  showsAll(docGuid: string): boolean {
+    return (
+      this.served?.docGuid === docGuid ||
+      (this.records.has(docGuid) && this.records.outdated !== true)
+    );
+  }
+
   /**
    * Every held edit is told before the first question. That a `restored` one
    * did not arrive as it was typed does not say that it did not arrive where
@@ -237,7 +269,7 @@ export class ArrivedEdits {
 
   /** Whether an edit of `docGuid` that is not shown to have arrived did not. */
   private answers(docGuid: string): boolean {
-    return this.knows(docGuid) && !this.restored.has(docGuid);
+    return this.showsAll(docGuid) && !this.restored.has(docGuid);
   }
 
   private heldEdits(docGuid: string): BodyBatchProof[] {

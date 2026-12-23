@@ -321,6 +321,11 @@ interface Options {
      * those of the worker's `sources` included. None when it holds no edit.
      */
     readonly heldSessions: (sources: readonly OwedSource[]) => string[];
+    /**
+     * How many changes to the document have come in since this call. They are
+     * installed with what it resolves to.
+     */
+    readonly changes: () => number;
   }) => Promise<Materialize>;
   readonly endGrant: (
     key: string,
@@ -1371,6 +1376,8 @@ export function createNamedBodyObligations(options: Options) {
         sourceGuid: installed?.docGuid ?? null,
         completionIds: attempt.completionIds,
         heldSessions: (sources) => heldSessions(room, sources),
+        changes: () =>
+          attempt.frames.filter(({ kind }) => kind === "update").length,
       });
     };
     const reportFailure = (error: unknown) => {
