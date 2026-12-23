@@ -32,6 +32,51 @@ interface FakeRect {
   readonly height: number;
 }
 
+/** A row is as high as the computed `lineHeight`. */
+const ROW_HEIGHT = 20;
+
+/**
+ * The offset a page finds at a point of text it drew in `rows`, 8 px a
+ * character, the point counted from the text's corner. At a row's left edge it
+ * is that row's first offset, which at a break is where the row above ends.
+ */
+function offsetInRows(rows: readonly string[], x: number, y: number): number {
+  const row = Math.max(
+    0,
+    Math.min(rows.length - 1, Math.floor(y / ROW_HEIGHT)),
+  );
+  const rowStart = rows.slice(0, row).join("").length;
+  const column = Math.max(0, Math.min(rows[row].length, Math.round(x / 8)));
+  return rowStart + column;
+}
+
+/** The box around `[start, end]` of text drawn in `rows` from `corner`. */
+function boxAroundRows(
+  rows: readonly string[],
+  corner: FakeRect,
+  start: number,
+  end: number,
+) {
+  const parts = rows.flatMap((row, index) => {
+    const rowStart = rows.slice(0, index).join("").length;
+    const from = Math.max(start - rowStart, 0);
+    const to = Math.min(end - rowStart, row.length);
+    return from < to ? [{ from, to, index }] : [];
+  });
+  const left = corner.left + 8 * Math.min(...parts.map(({ from }) => from));
+  const right = corner.left + 8 * Math.max(...parts.map(({ to }) => to));
+  const top = corner.top + ROW_HEIGHT * parts[0].index;
+  const bottom = corner.top + ROW_HEIGHT * (parts[parts.length - 1].index + 1);
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    width: right - left,
+    height: bottom - top,
+  };
+}
+
 class FakeNode {
   nodeType: 1 | 3 = 1;
   localName = "div";
@@ -44,7 +89,7 @@ class FakeNode {
   isContentEditable = false;
   nodeValue: string | null = null;
   attributes: Record<string, string> = {};
-  style = { userSelect: "text" };
+  style = { userSelect: "text", whiteSpace: "pre-wrap" };
   rect: FakeRect = { left: 0, top: 0, width: 390, height: 844 };
   href = "";
   src = "";
@@ -64,6 +109,7 @@ class FakeNode {
   clientWidth = 200;
   clientHeight = 32;
   offsetHeight = 32;
+  scrollHeight = 32;
   scrollLeft = 0;
   scrollTop = 0;
   firstChild: FakeNode | null = null;
@@ -173,6 +219,14 @@ class TouchGesturesVmHarness {
     | { readonly offsetNode: FakeNode; readonly offset: number }
     | null
     | undefined = undefined;
+  /** Text the page drew in rows of its own, which then place the carets. */
+  drawnText: {
+    readonly offsetNode: FakeNode;
+    readonly element: FakeNode;
+    readonly rows: readonly string[];
+  } | null = null;
+  /** How often the page was asked for the caret under a point. */
+  caretAsks = 0;
   private heldAnswer: {
     readonly matches: (command: RecordedCommand) => boolean;
     readonly reached: () => void;
@@ -501,12 +555,22 @@ class TouchGesturesVmHarness {
             height: 18,
           },
         ],
-        getBoundingClientRect: (): FakeRect => ({
-          left: 20 + startOffset * 8,
-          top: 44,
-          width: Math.max(1, (endOffset - startOffset) * 8),
-          height: 18,
-        }),
+        getBoundingClientRect: (): FakeRect =>
+          self.drawnText?.offsetNode === startNode
+            ? boxAroundRows(
+                self.drawnText.rows,
+                self.drawnText.element.rect,
+                startOffset,
+                endOffset,
+              )
+            : {
+                left: 20 + startOffset * 8,
+                top: 44,
+                width: Math.max(1, (endOffset - startOffset) * 8),
+                height: 18,
+              },
+        isPointInRange: (node: FakeNode, offset: number) =>
+          node === startNode && offset >= startOffset && offset <= endOffset,
       };
     };
     return {
@@ -659,6 +723,7 @@ class TouchGesturesVmHarness {
         paddingRight: "0px",
         paddingBottom: "0px",
         lineHeight: "20px",
+        whiteSpace: el.style.whiteSpace,
       }),
       addEventListener: (
         type: string,
@@ -685,7 +750,18 @@ class TouchGesturesVmHarness {
         },
         elementFromPoint: (x: number, y: number) => self.hitResolver(x, y),
         caretPositionFromPoint: (x: number, y: number) => {
+          self.caretAsks += 1;
           if (self.caretUnderPoint !== undefined) return self.caretUnderPoint;
+          if (self.drawnText !== null) {
+            const { offsetNode, element, rows } = self.drawnText;
+            const { rect, scrollLeft, scrollTop } = element;
+            const offset = offsetInRows(
+              rows,
+              x - rect.left + scrollLeft,
+              y - rect.top + scrollTop,
+            );
+            return { offsetNode, offset };
+          }
           const hit = self.hitResolver(x, y);
           if (hit === self.input) {
             const offset = Math.max(
@@ -2380,4 +2456,261 @@ describe("DesktopTouchGestures", () => {
       [1, 1],
     ]);
   });
+
+  describe("selection handles in a textarea, by the rows it drew", () => {
+    interface Textarea {
+      readonly rows: readonly string[];
+      readonly width: number;
+      readonly height: number;
+    }
+
+    const WRAPPED: Textarea = {
+      rows: ["hello there ", "wonderful world"],
+      width: 120,
+      height: 40,
+    };
+
+    /** The harness's text box as a textarea with `rows` drawn in it. */
+    function drawTextarea(
+      harness: TouchGesturesVmHarness,
+      { rows, width, height }: Textarea,
+    ): void {
+      const box = harness.input;
+      box.localName = "textarea";
+      box.value = rows.join("");
+      box.rect = { left: 20, top: 100, width, height };
+      box.clientWidth = width;
+      box.clientHeight = height;
+      box.offsetHeight = height;
+      box.scrollHeight = Math.max(height, rows.length * ROW_HEIGHT);
+      harness.drawnText = { offsetNode: box, element: box, rows };
+    }
+
+    /** Selects in the textarea and long presses inside the selection. */
+    async function pressSelection(
+      harness: TouchGesturesVmHarness,
+      [start, end]: readonly [number, number],
+      press: { readonly x: number; readonly y: number },
+    ): Promise<() => void> {
+      const release = await harness.ready();
+      harness.input.focus();
+      harness.input.setSelectionRange(start, end, "forward");
+      await dispatchTouch(harness.session, "touchStart", [{ id: 1, ...press }]);
+      await vi.advanceTimersByTimeAsync(501);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      expect([
+        harness.input.selectionStart,
+        harness.input.selectionEnd,
+      ]).toEqual([start, end]);
+      return release;
+    }
+
+    async function readAgain(harness: TouchGesturesVmHarness): Promise<void> {
+      await harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpRefreshTouchSelection",
+      });
+      // One sent right after another waits for its frame.
+      await vi.advanceTimersByTimeAsync(100);
+    }
+
+    function selections(harness: TouchGesturesVmHarness) {
+      return harness.gestureEvents.flatMap((report) =>
+        report.kind === "touchSelection" ? [report.selection] : [],
+      );
+    }
+
+    /** The two handles the phone gets, by their corners. */
+    function handles(
+      startX: number,
+      startY: number,
+      endX: number,
+      endY: number,
+    ) {
+      const size = { width: 0, height: ROW_HEIGHT };
+      return {
+        start: { x: startX, y: startY, ...size },
+        end: { x: endX, y: endY, ...size },
+        editable: true,
+      };
+    }
+
+    it.each([
+      {
+        name: "on the row of the word, for the first word of a wrapped row",
+        textarea: WRAPPED,
+        selected: [12, 21],
+        press: { x: 36, y: 130 },
+        expected: handles(20, 120, 92, 120),
+      },
+      {
+        name: "on the first and last rows of a long word broken over three",
+        textarea: {
+          rows: ["see ", "abcdefghij", "klmnopqrst", "uvwxyz"],
+          width: 80,
+          height: 80,
+        },
+        selected: [4, 30],
+        press: { x: 28, y: 130 },
+        expected: handles(20, 120, 68, 160),
+      },
+      {
+        name: "at the end of the upper row, for a selection ending at a break",
+        textarea: {
+          rows: ["abcdefghij", "klmnopqrst", "uvwxyz"],
+          width: 80,
+          height: 60,
+        },
+        selected: [0, 20],
+        press: { x: 36, y: 110 },
+        expected: handles(20, 100, 100, 120),
+      },
+      {
+        name: "on the row of Japanese text broken between two characters",
+        textarea: {
+          rows: ["今日は良い", "天気ですね", "。"],
+          width: 40,
+          height: 60,
+        },
+        selected: [5, 7],
+        press: { x: 28, y: 130 },
+        expected: handles(20, 120, 36, 120),
+      },
+      {
+        name: "where they were computed, for text on one row",
+        textarea: { rows: ["alpha beta"], width: 200, height: 32 },
+        selected: [6, 10],
+        press: { x: 84, y: 110 },
+        expected: handles(68, 100, 100, 100),
+      },
+    ] as const)(
+      "puts them $name",
+      async ({ textarea, selected, press, expected }) => {
+        vi.useFakeTimers();
+        const harness = new TouchGesturesVmHarness();
+        drawTextarea(harness, textarea);
+
+        const release = await pressSelection(harness, selected, press);
+
+        expect(selections(harness).at(-1)).toEqual(expected);
+        release();
+      },
+    );
+
+    it("keeps a line longer than an unwrapping textarea on one row", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["the quick brown fox jumps"],
+        width: 80,
+        height: 32,
+      });
+      harness.input.style.whiteSpace = "pre";
+      harness.input.scrollLeft = 96;
+
+      const release = await pressSelection(harness, [16, 19], {
+        x: 60,
+        y: 110,
+      });
+
+      expect(selections(harness).at(-1)).toEqual(handles(52, 100, 76, 100));
+      release();
+    });
+
+    it("puts them where they are computed while the textarea is covered, and on its rows once it is not", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, WRAPPED);
+      harness.caretUnderPoint = {
+        offsetNode: harness.paragraphText,
+        offset: 0,
+      };
+
+      const release = await pressSelection(harness, [12, 21], {
+        x: 128,
+        y: 130,
+      });
+      expect(selections(harness).at(-1)).toEqual(handles(116, 100, 92, 120));
+
+      harness.caretUnderPoint = undefined;
+      await readAgain(harness);
+
+      expect(selections(harness).at(-1)).toEqual(handles(20, 120, 92, 120));
+      release();
+    });
+
+    it("asks for no caret again until the textarea scrolls", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["hello there ", "wonderful world ", "and more"],
+        width: 120,
+        height: 40,
+      });
+      const release = await pressSelection(harness, [12, 21], {
+        x: 36,
+        y: 130,
+      });
+      const asked = harness.caretAsks;
+      const sent = selections(harness).length;
+
+      await readAgain(harness);
+      expect(selections(harness).slice(sent)).toEqual([
+        handles(20, 120, 92, 120),
+      ]);
+      expect(harness.caretAsks).toBe(asked);
+
+      harness.input.scrollTop = ROW_HEIGHT;
+      await readAgain(harness);
+      expect(harness.caretAsks).toBeGreaterThan(asked);
+      expect(selections(harness).at(-1)).toEqual(handles(20, 100, 92, 100));
+      release();
+    });
+  });
+
+  // Selected from "charlie", ending the upper row, to "delta", starting the lower.
+  it.each([
+    {
+      name: "selects an unselected word of the upper row",
+      press: { x: 36, y: 50 },
+      expected: [0, 5],
+    },
+    {
+      name: "selects an unselected word of the lower row",
+      press: { x: 124, y: 70 },
+      expected: [31, 35],
+    },
+    {
+      name: "keeps the selection at a selected word of the upper row",
+      press: { x: 140, y: 50 },
+      expected: [12, 25],
+    },
+    {
+      name: "keeps the selection at a selected word of the lower row",
+      press: { x: 36, y: 70 },
+      expected: [12, 25],
+    },
+  ])(
+    "a long press on text selected over two rows $name",
+    async ({ press, expected }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const rows = ["alpha bravo charlie ", "delta echo golf"];
+      harness.paragraphText.nodeValue = rows.join("");
+      harness.drawnText = {
+        offsetNode: harness.paragraphText,
+        element: harness.paragraph,
+        rows,
+      };
+      const release = await harness.ready();
+      harness.setRangeSelection(12, 25);
+
+      await dispatchTouch(harness.session, "touchStart", [{ id: 1, ...press }]);
+      await vi.advanceTimersByTimeAsync(501);
+      await dispatchTouch(harness.session, "touchEnd", []);
+
+      const { anchorOffset, focusOffset } = harness.selectionEnds();
+      expect([anchorOffset, focusOffset]).toEqual(expected);
+      release();
+    },
+  );
 });

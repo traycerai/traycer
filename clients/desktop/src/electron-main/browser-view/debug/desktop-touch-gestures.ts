@@ -264,7 +264,54 @@ function desktopTouchGestureSource(): string {
     context.font = [style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily].join(" ");
     return context.measureText(text).width;
   };
-  const controlCaret = (element, offset) => {
+  // The row of a wrapped textarea that has the caret, as the page drew it, from
+  // the first offset of each: Chromium alone knows where the text broke. Null
+  // when something covers the rows. A caret at a break is on the lower row for
+  // the start of a selection and on the upper one for its end.
+  const drawnRow = (element, bounds, scale, box, offset, atStart) => {
+    const shadowRoots = openShadowRootsAt(bounds.left, bounds.top, element);
+    const caretAt = (x, y) => {
+      const left = bounds.left + x * scale, top = bounds.top + y * scale;
+      const position = shadowRoots.length > 0
+        ? document.caretPositionFromPoint(left, top, { shadowRoots })
+        : document.caretPositionFromPoint(left, top);
+      if (!position || position.offsetNode !== element) throw new Error("The row is covered.");
+      return position.offset;
+    };
+    const base = Math.max(box.top, -bounds.top / scale);
+    const visible = Math.min(box.bottom, (innerHeight - bounds.top) / scale);
+    const rowStart = (step) => caretAt(box.left + 0.5, base + step);
+    const reaches = (step) => (atStart ? rowStart(step) <= offset : rowStart(step) < offset);
+    const last = Math.ceil(visible - base) - 1;
+    if (last < 0) return null;
+    try {
+      if (!reaches(0)) return { hidden: "above" };
+      let from = 0, to = last;
+      while (from < to) {
+        const step = Math.ceil((from + to) / 2);
+        if (reaches(step)) from = step;
+        else to = step - 1;
+      }
+      const bottom = from, first = rowStart(bottom);
+      if (bottom === last && visible < box.contentBottom - 1) {
+        const end = caretAt(box.right - 0.5, base + bottom);
+        const rest = element.value.slice(end, offset);
+        if (atStart ? end < offset || (end === offset && element.value[offset] !== "\n") : rest.trim() !== "") return { hidden: "below" };
+      }
+      from = 0;
+      to = bottom;
+      while (from < to) {
+        const step = Math.floor((from + to) / 2);
+        if (rowStart(step) < first) from = step + 1;
+        else to = step;
+      }
+      const cut = from === 0 && base > box.contentTop && bottom < last;
+      return { first, top: cut ? base + bottom + 1 - box.line : base + from };
+    } catch {
+      return null;
+    }
+  };
+  const controlCaret = (element, offset, atStart) => {
     if (element.type === "password") return null;
     const style = getComputedStyle(element);
     const bounds = element.getBoundingClientRect();
@@ -274,25 +321,49 @@ function desktopTouchGestureSource(): string {
     const padRight = parseFloat(style.paddingRight) || 0, padBottom = parseFloat(style.paddingBottom) || 0;
     const line = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 16) * 1.2;
     const before = element.value.slice(0, offset);
-    let x, top;
+    let x, top, covered = false;
     if (element.localName === "input") {
       x = element.clientLeft + padLeft + measure(style, before) - element.scrollLeft;
       top = element.clientTop + padTop + Math.max(0, (element.clientHeight - padTop - padBottom - line) / 2);
     } else {
       const width = element.clientWidth - padLeft - padRight;
       if (!(width > 0)) return null;
+      const wraps = !/^(pre|nowrap)$/.test(style.whiteSpace);
+      const left = element.clientLeft + padLeft - element.scrollLeft;
+      const contentTop = element.clientTop + padTop - element.scrollTop;
+      const row = wraps
+        ? drawnRow(element, bounds, scale, {
+            left,
+            right: left + width,
+            top: Math.max(contentTop, element.clientTop),
+            bottom: element.clientTop + element.clientHeight,
+            contentTop,
+            contentBottom: element.clientTop + element.scrollHeight - element.scrollTop,
+            line,
+          }, offset, atStart)
+        : null;
+      covered = wraps && !row;
       let lines = 0, used = 0;
-      before.split("\n").forEach((paragraph, index) => {
+      if (row && !row.hidden) used = measure(style, element.value.slice(row.first, offset));
+      else before.split("\n").forEach((paragraph, index) => {
         if (index > 0) { lines += 1; used = 0; }
         for (const word of paragraph.split(/(?<=\s)/)) {
-          if (used > 0 && used + measure(style, word.trimEnd()) > width) { lines += 1; used = 0; }
+          if (wraps && used > 0 && used + measure(style, word.trimEnd()) > width) { lines += 1; used = 0; }
           used += measure(style, word);
         }
       });
-      x = element.clientLeft + padLeft + used - element.scrollLeft;
-      top = element.clientTop + padTop + lines * line - element.scrollTop;
+      x = left + used;
+      top = contentTop + lines * line;
+      if (row && !row.hidden) {
+        // The rows are found to the pixel: the computed place is finer.
+        const computed = contentTop + Math.round((row.top - contentTop) / line) * line;
+        top = Math.abs(computed - row.top) <= 1 ? computed : row.top;
+      } else if (row) {
+        // The count above can be off, and must not bring it back into view.
+        top = row.hidden === "above" ? Math.min(top, -line) : Math.max(top, element.offsetHeight);
+      }
     }
-    return { left: bounds.left + x * scale, top: bounds.top + top * scale, width: 0, height: line * scale };
+    return { left: bounds.left + x * scale, top: bounds.top + top * scale, width: 0, height: line * scale, covered };
   };
   const caretBox = (range, atStart) => {
     const point = range.cloneRange();
@@ -303,12 +374,27 @@ function desktopTouchGestureSource(): string {
     const edge = atStart ? rects[0] : rects[rects.length - 1];
     return edge ? { left: atStart ? edge.left : edge.right, top: edge.top, width: 0, height: edge.height } : null;
   };
+  let controlSelection = null;
+  const readControlSelection = (control, start, end) => {
+    const style = getComputedStyle(control), bounds = control.getBoundingClientRect();
+    const key = [
+      start, end, control.scrollLeft, control.scrollTop, control.clientWidth, control.clientHeight, control.scrollHeight,
+      bounds.left, bounds.top, bounds.width, bounds.height, innerHeight, control.type, style.font, style.lineHeight, style.whiteSpace,
+    ].join("|");
+    if (!controlSelection || controlSelection.control !== control || controlSelection.key !== key || controlSelection.value !== control.value) {
+      controlSelection = { control, key, value: control.value, first: controlCaret(control, start, true), last: controlCaret(control, end, false) };
+    }
+    const answer = controlSelection;
+    // What covers the rows can go without any of that changing.
+    if ((answer.first && answer.first.covered) || (answer.last && answer.last.covered)) controlSelection = null;
+    return answer;
+  };
   const readSelection = () => {
     const active = deepActive();
     if (textControl(active)) {
       const start = active.selectionStart, end = active.selectionEnd;
       if (start === null || end === null || start === end) return null;
-      const first = controlCaret(active, start), last = controlCaret(active, end);
+      const { first, last } = readControlSelection(active, start, end);
       return first && last ? { start: toTile(first), end: toTile(last), editable: writableControl(active) } : null;
     }
     const selection = getSelection();
@@ -573,18 +659,19 @@ function desktopTouchGestureSource(): string {
       const userSelect = (getComputedStyle(hit).userSelect || "auto").toLowerCase();
       if (userSelect !== "none" || editable) {
         const sel = getSelection();
+        const shadowRoots = openShadowRootsAt(pt.x, pt.y, hit);
+        const pos = shadowRoots.length > 0
+          ? document.caretPositionFromPoint(pt.x, pt.y, { shadowRoots })
+          : document.caretPositionFromPoint(pt.x, pt.y);
         let alreadyCovers = false;
-        if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
-          const rect = sel.getRangeAt(0).getBoundingClientRect();
-          if (pt.x >= rect.left - 8 && pt.x <= rect.right + 8 && pt.y >= rect.top - 8 && pt.y <= rect.bottom + 8) {
-            alreadyCovers = true;
-          }
+        if (sel && pos && sel.rangeCount > 0 && !sel.isCollapsed) {
+          const range = sel.getRangeAt(0), rect = range.getBoundingClientRect();
+          // The box around a selection of more rows than one has other text too.
+          alreadyCovers =
+            pt.x >= rect.left - 8 && pt.x <= rect.right + 8 && pt.y >= rect.top - 8 && pt.y <= rect.bottom + 8 &&
+            range.isPointInRange(pos.offsetNode, pos.offset);
         }
         if (!alreadyCovers && sel) {
-          const shadowRoots = openShadowRootsAt(pt.x, pt.y, hit);
-          const pos = shadowRoots.length > 0
-            ? document.caretPositionFromPoint(pt.x, pt.y, { shadowRoots })
-            : document.caretPositionFromPoint(pt.x, pt.y);
           if (pos) {
             sel.setBaseAndExtent(pos.offsetNode, pos.offset, pos.offsetNode, pos.offset);
             if (pos.offsetNode.nodeType === 3 && (pos.offsetNode.nodeValue || "").trim().length > 0) {
