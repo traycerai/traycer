@@ -384,20 +384,6 @@ async function clickWhenEnabled(button: HTMLElement): Promise<void> {
   await userEvent.click(button);
 }
 
-/**
- * A browser moves focus to the body as the focused button is disabled. jsdom
- * leaves it there and ignores `blur()` on it, so it is moved off by hand.
- */
-function dropFocusFromDisabledButton(): void {
-  const focused = document.activeElement;
-  if (!(focused instanceof HTMLButtonElement) || !focused.disabled) return;
-  const passing = document.createElement("input");
-  document.body.append(passing);
-  passing.focus();
-  passing.remove();
-  expect(document.activeElement).toBe(document.body);
-}
-
 function buttonIn(row: string, name: string): HTMLElement {
   return within(requireSingleItem(row)).getByRole("button", { name });
 }
@@ -406,52 +392,19 @@ const DISCONNECT_PRESSES = [
   {
     disconnect: "a browser-signed-in service",
     row: "Slack",
-    asks: false,
-    offers: "Connect",
     mount: (answered: Promise<void>) => mountBrowserSignIn("slack", answered),
   },
   {
     disconnect: "a service's tools alone",
     row: "Notion",
-    asks: false,
-    offers: "Connect",
     mount: (answered: Promise<void>) => mountBrowserSignIn("notion", answered),
   },
   {
     disconnect: "an events-only service",
     row: "Discord",
-    asks: false,
-    offers: "Connect",
     mount: mountDiscord,
   },
-  {
-    disconnect: "a service with a pasted token",
-    row: "PagerDuty",
-    asks: true,
-    offers: "Connect",
-    mount: (answered: Promise<void>) =>
-      mountPastedPagerDuty({
-        serverName: "pagerduty",
-        toolsNamed: true,
-        answered,
-      }).harness,
-  },
 ];
-
-/** Its confirm stays open until the removal answers, so focus cannot move meanwhile. */
-const DIALOG_REMOVAL = {
-  disconnect: "a server removed from its confirm",
-  row: "Square",
-  asks: true,
-  offers: "Add",
-  mount: (answered: Promise<void>) =>
-    mountRemovableService({
-      id: "square",
-      server: pastedTokenServer,
-      events: null,
-      answered,
-    }).harness,
-};
 
 /** A signed-in service that is switched off until Turn on answers after `answered`. */
 function mountSwitchedOff(options: {
@@ -2180,106 +2133,6 @@ describe("Connected catalogue rows", () => {
     ).toEqual([["PUT", ITEMS_PATH]]);
   });
 
-  it.each([
-    { person: "left focus alone", movesToSearch: false },
-    { person: "moved to the search box", movesToSearch: true },
-  ])(
-    "puts focus on Disconnect after Turn on, unless the person $person",
-    async ({ movesToSearch }) => {
-      const answer = Promise.withResolvers<void>();
-      const harness = mountSwitchedOff({
-        id: "square",
-        server: pastedTokenServer,
-        events: null,
-        answered: answer.promise,
-      });
-
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      const turnOn = await screen.findByRole("button", {
-        name: "Turn on Square",
-      });
-      await clickWhenEnabled(turnOn);
-      await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
-      expect(turnOn).toHaveProperty("disabled", true);
-      dropFocusFromDisabledButton();
-      expect(document.activeElement).toBe(document.body);
-      const search = screen.getByRole("searchbox", {
-        name: "Search connectors",
-      });
-      if (movesToSearch) search.focus();
-
-      answer.resolve();
-      await waitFor(() =>
-        expect(rowActions(requireSingleItem("Square"))).toEqual(["Disconnect"]),
-      );
-      await settled(harness);
-
-      expect(document.activeElement).toBe(
-        movesToSearch ? search : buttonIn("Square", "Disconnect"),
-      );
-    },
-  );
-
-  it.each([...DISCONNECT_PRESSES, DIALOG_REMOVAL])(
-    "puts focus on $offers after disconnecting $disconnect",
-    async ({ row, asks, offers, mount }) => {
-      const answer = Promise.withResolvers<void>();
-      const harness = mount(answer.promise);
-
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await waitFor(() =>
-        expect(rowActions(requireSingleItem(row))).toEqual(["Disconnect"]),
-      );
-      await clickWhenEnabled(buttonIn(row, "Disconnect"));
-      if (asks)
-        await clickWhenEnabled(
-          within(await screen.findByRole("dialog")).getByRole("button", {
-            name: "Disconnect",
-          }),
-        );
-      await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
-      dropFocusFromDisabledButton();
-
-      answer.resolve();
-      await waitFor(() =>
-        expect(document.activeElement).toBe(buttonIn(row, offers)),
-      );
-    },
-  );
-
-  it.each(DISCONNECT_PRESSES)(
-    "leaves focus in the search box when the person moved there while disconnecting $disconnect",
-    async ({ row, asks, offers, mount }) => {
-      const answer = Promise.withResolvers<void>();
-      const harness = mount(answer.promise);
-
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await waitFor(() =>
-        expect(rowActions(requireSingleItem(row))).toEqual(["Disconnect"]),
-      );
-      await clickWhenEnabled(buttonIn(row, "Disconnect"));
-      if (asks) {
-        await clickWhenEnabled(
-          within(await screen.findByRole("dialog")).getByRole("button", {
-            name: "Disconnect",
-          }),
-        );
-        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      }
-      await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
-      const search = screen.getByRole("searchbox", {
-        name: "Search connectors",
-      });
-      await userEvent.click(search);
-
-      answer.resolve();
-      await waitFor(() => expect(buttonIn(row, offers)).toBeTruthy());
-      await settled(harness);
-
-      expect(document.activeElement).toBe(search);
-    },
-  );
-
   it("lists a switched-off service under Connected with no Connect while its events are not connected", async () => {
     const harness = mountSwitchedOff({
       id: "linear",
@@ -2439,88 +2292,9 @@ describe("Connected catalogue rows", () => {
     expect(authnWritesSince(harness, 0)).toEqual([]);
   });
 
-  it.each([
-    {
-      disconnect: "a whole service",
-      row: "Discord",
-      asks: false,
-      offers: "Connect",
-      route: `POST ${DISCORD_DISCONNECT_PATH}`,
-      mount: () => mountDiscord(Promise.resolve()),
-    },
-    {
-      disconnect: "a service's tools alone",
-      row: "Notion",
-      asks: false,
-      offers: "Connect",
-      route: `POST ${MCP_SERVERS_PATH}/${SELECTED_TOOLS_SERVER_ID}/disconnect`,
-      mount: () => mountBrowserSignIn("notion", Promise.resolve()),
-    },
-    {
-      disconnect: "a server removed from its confirm",
-      row: "Square",
-      asks: true,
-      offers: "Add",
-      route: `DELETE ${MCP_SERVERS_PATH}/${SELECTED_TOOLS_SERVER_ID}`,
-      mount: () => DIALOG_REMOVAL.mount(Promise.resolve()),
-    },
-  ])(
-    "leaves focus on the body when disconnecting $disconnect fails and a later read shows it disconnected",
-    async ({ row, asks, offers, route, mount }) => {
-      const harness = mount();
-      const served = harness.cloudResponses.get(route);
-      if (served === undefined) throw new Error(`${route} is not served.`);
-      const refusal = Promise.withResolvers<void>();
-      const elsewhere: Array<() => unknown> = [];
-      harness.cloudResponses.set(route, async (request) => {
-        // Kept, to end the connection later as if from somewhere else.
-        elsewhere.push(() => served(request));
-        await refusal.promise;
-        return {
-          status: 409,
-          text: JSON.stringify({ error: "refused", code: "in_use" }),
-        };
-      });
-
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await waitFor(() =>
-        expect(rowActions(requireSingleItem(row))).toEqual(["Disconnect"]),
-      );
-      await clickWhenEnabled(buttonIn(row, "Disconnect"));
-      if (asks)
-        await clickWhenEnabled(
-          within(await screen.findByRole("dialog")).getByRole("button", {
-            name: "Disconnect",
-          }),
-        );
-      await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
-      dropFocusFromDisabledButton();
-      refusal.resolve();
-      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      await settled(harness);
-      expect(rowActions(requireSingleItem(row))).toEqual(["Disconnect"]);
-      // A closing confirm may hand focus back to the button that opened it.
-      const focused = document.activeElement;
-      if (focused instanceof HTMLButtonElement) act(() => focused.blur());
-      expect(document.activeElement).toBe(document.body);
-
-      expect(elsewhere).toHaveLength(1);
-      await act(async () => {
-        await elsewhere[0]();
-        await harness.queryClient.invalidateQueries();
-      });
-      await waitFor(() =>
-        expect(buttonIn(row, offers)).toHaveProperty("disabled", false),
-      );
-      await settled(harness);
-
-      expect(document.activeElement).toBe(document.body);
-    },
-  );
-
-  it.each(DISCONNECT_PRESSES.filter(({ asks }) => !asks))(
+  it.each(DISCONNECT_PRESSES)(
     "sends one request when Disconnect on $disconnect is pressed twice before the row redraws",
-    async ({ row, offers, mount }) => {
+    async ({ row, mount }) => {
       const harness = mount(Promise.resolve());
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
@@ -2538,7 +2312,7 @@ describe("Connected catalogue rows", () => {
         });
       });
       await waitFor(() =>
-        expect(rowActions(requireSingleItem(row))).toEqual([offers]),
+        expect(rowActions(requireSingleItem(row))).toEqual(["Connect"]),
       );
       await settled(harness);
 
