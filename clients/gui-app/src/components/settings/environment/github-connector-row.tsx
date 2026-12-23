@@ -284,9 +284,11 @@ export function GithubConnectorRow({
   connection,
   canEdit,
   focused,
+  usage,
   children,
 }: {
   readonly children?: ReactNode;
+  readonly usage: ReactNode;
   readonly connection: GithubConnection;
   readonly canEdit: boolean;
   readonly focused: boolean;
@@ -319,8 +321,9 @@ export function GithubConnectorRow({
     <div className="flex min-w-0 items-start gap-3 rounded-lg border border-border/60 p-3">
       <ConnectorMark name="GitHub" catalogueId="github" />
       <div className="flex min-w-0 grow flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <span className="grow text-ui-sm font-medium">GitHub</span>
+          {usage}
           {github === undefined ? (
             <GithubAccountsStatus fetching={connection.isFetching} />
           ) : (

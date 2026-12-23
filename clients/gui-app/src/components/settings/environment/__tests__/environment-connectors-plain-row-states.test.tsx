@@ -11,7 +11,11 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import { holdingNotifications } from "@/components/settings/secrets/__tests__/secret-row-test-support";
+import { SPINNER } from "./environment-connectors-github-test-support";
 import {
   BotConnectorSettingsClientContext,
   type BotConnectorSettingsClient,
@@ -143,6 +147,421 @@ function connectedToolsService(catalogueId: string, serverId: string) {
       tools: { serverId, updatedAt: "2026-12-12T08:30:00.000Z" },
       install: null,
     },
+  };
+}
+
+const PAGERDUTY_DISCONNECT_PATH = `${CONNECTOR_SERVICES_PATH}/pagerduty/disconnect`;
+const DISCORD_DISCONNECT_PATH = `${CONNECTOR_SERVICES_PATH}/discord/disconnect`;
+const EVENTS_INSTALL_KEY = "55555555-5555-4555-8555-555555555555";
+
+/** A service with events connected through one install of its own. */
+function connectedEvents(
+  provider: "pagerduty" | "discord" | "teams",
+): Pick<EnvironmentConnectorSummary, "events" | "actionSnapshot"> {
+  return {
+    events: {
+      status: "connected",
+      installs: [
+        {
+          id: EVENTS_INSTALL_KEY,
+          environmentId: "env-a",
+          provider,
+          vendorAccountId: "vendor-1",
+          vendorAccountLabel: null,
+          botAddress: null,
+          status: "connected",
+          statusReason: null,
+        },
+      ],
+    },
+    actionSnapshot: {
+      tools: null,
+      install: {
+        installKey: EVENTS_INSTALL_KEY,
+        ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
+        credentialRevision: 1,
+      },
+    },
+  };
+}
+
+/** A catalogue service with nothing connected and no server. */
+function disconnectedService(catalogueId: string): EnvironmentConnectorSummary {
+  return {
+    catalogueId,
+    tools: { status: "disconnected", serverId: null },
+    events: null,
+    actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+  };
+}
+
+/** A service holding one saved server, until removing that server answers. */
+function mountRemovableService(options: {
+  readonly id: string;
+  readonly server: (declaration: EnvironmentMcpServerDeclaration) => unknown;
+  readonly events: unknown;
+  readonly answered: Promise<void>;
+}) {
+  const entry = catalogueEntryById(options.id);
+  const declaration = serverDeclaration(
+    SELECTED_TOOLS_SERVER_ID,
+    options.id,
+    entry.url,
+    { key: options.id, revision: 1, toolToggles: {}, offFor: [] },
+  );
+  const service = {
+    ...connectedToolsService(options.id, SELECTED_TOOLS_SERVER_ID),
+    events: options.events,
+  };
+  let removed = false;
+  const harness = mountEnvPage({
+    servers: () => (removed ? [] : [declaration]),
+    hostServers: [],
+    revision: () => "1",
+    mcpServers: () => ({
+      servers: removed ? [] : [options.server(declaration)],
+    }),
+    services: () => ({
+      connectors: [removed ? disconnectedService(options.id) : service],
+    }),
+  });
+  const serverPath = `${MCP_SERVERS_PATH}/${SELECTED_TOOLS_SERVER_ID}`;
+  harness.cloudResponses.set(`DELETE ${serverPath}`, async () => {
+    await options.answered;
+    removed = true;
+    return { status: 200, text: JSON.stringify({ deleted: true }) };
+  });
+  return { harness, service, serverPath };
+}
+
+/** PagerDuty with connected events and a pasted token, until the whole service is disconnected. */
+function mountPastedPagerDuty(options: {
+  readonly serverName: string;
+  /** Whether the row names the tools server, or only its action stamp does. */
+  readonly toolsNamed: boolean;
+  readonly answered: Promise<void>;
+}) {
+  const entry = catalogueEntryById("pagerduty");
+  const declaration = serverDeclaration(
+    SELECTED_TOOLS_SERVER_ID,
+    options.serverName,
+    entry.url,
+    { key: options.serverName, revision: 1, toolToggles: {}, offFor: [] },
+  );
+  const stamped = connectedToolsService("pagerduty", SELECTED_TOOLS_SERVER_ID);
+  const { events, actionSnapshot } = connectedEvents("pagerduty");
+  const service = {
+    catalogueId: "pagerduty",
+    tools: options.toolsNamed ? stamped.tools : null,
+    events,
+    actionSnapshot: {
+      tools: stamped.actionSnapshot.tools,
+      install: actionSnapshot.install,
+    },
+  };
+  let disconnected = false;
+  const harness = mountEnvPage({
+    servers: () => (disconnected ? [] : [declaration]),
+    hostServers: [],
+    revision: () => "1",
+    mcpServers: () => ({
+      servers: disconnected ? [] : [pastedTokenServer(declaration)],
+    }),
+    services: () => ({
+      connectors: [disconnected ? disconnectedService("pagerduty") : service],
+    }),
+  });
+  harness.cloudResponses.set(`POST ${PAGERDUTY_DISCONNECT_PATH}`, async () => {
+    await options.answered;
+    disconnected = true;
+    return { status: 200, text: JSON.stringify({ status: "disconnected" }) };
+  });
+  return { harness, service };
+}
+
+/** Slack's tools and events, or Notion's tools alone, signed in through the browser. */
+function mountBrowserSignIn(id: "slack" | "notion", answered: Promise<void>) {
+  const entry = catalogueEntryById(id);
+  const declaration = serverDeclaration(
+    SELECTED_TOOLS_SERVER_ID,
+    id,
+    entry.url,
+    { key: id, revision: 1, toolToggles: {}, offFor: [] },
+  );
+  const connectedService =
+    id === "slack"
+      ? {
+          ...slackServiceRow(SELECTED_TOOLS_SERVER_ID, true),
+          tools: { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID },
+        }
+      : connectedToolsService(id, SELECTED_TOOLS_SERVER_ID);
+  let disconnected = false;
+  const harness = mountEnvPage({
+    servers: () => [declaration],
+    hostServers: [],
+    revision: () => "1",
+    mcpServers: () => ({
+      servers: [
+        disconnected
+          ? startedOAuthAuthnServer(declaration)
+          : connectedOAuthAuthnServer(declaration),
+      ],
+    }),
+    services: () => ({
+      connectors: [
+        disconnected
+          ? {
+              ...connectedService,
+              tools: {
+                status: "disconnected",
+                serverId: SELECTED_TOOLS_SERVER_ID,
+              },
+              events:
+                id === "slack"
+                  ? { status: "disconnected", installs: [] }
+                  : null,
+              actionSnapshot: TOOLS_ACTION_SNAPSHOT,
+            }
+          : connectedService,
+      ],
+    }),
+  });
+  const route =
+    id === "slack"
+      ? SLACK_DISCONNECT_PATH
+      : `${MCP_SERVERS_PATH}/${SELECTED_TOOLS_SERVER_ID}/disconnect`;
+  harness.cloudResponses.set(`POST ${route}`, async () => {
+    await answered;
+    disconnected = true;
+    return {
+      status: 200,
+      text: JSON.stringify(
+        id === "slack"
+          ? { status: "disconnected" }
+          : { server: startedOAuthAuthnServer(declaration) },
+      ),
+    };
+  });
+  return harness;
+}
+
+/** Discord, which has events and no tools server. */
+function mountDiscord(answered: Promise<void>) {
+  let disconnected = false;
+  const harness = mountEnvPage({
+    servers: () => [],
+    hostServers: [],
+    revision: () => "1",
+    mcpServers: () => ({ servers: [] }),
+    services: () => ({
+      connectors: [
+        {
+          catalogueId: "discord",
+          tools: null,
+          ...(disconnected
+            ? {
+                events: { status: "disconnected", installs: [] },
+                actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+              }
+            : connectedEvents("discord")),
+        },
+      ],
+    }),
+  });
+  harness.cloudResponses.set(`POST ${DISCORD_DISCONNECT_PATH}`, async () => {
+    await answered;
+    disconnected = true;
+    return { status: 200, text: JSON.stringify({ status: "disconnected" }) };
+  });
+  return harness;
+}
+
+/** Presses as a person does, which leaves focus on the button. */
+async function clickWhenEnabled(button: HTMLElement): Promise<void> {
+  await waitFor(() => expect(button).toHaveProperty("disabled", false));
+  await userEvent.click(button);
+}
+
+/**
+ * A browser moves focus to the body as the focused button is disabled. jsdom
+ * leaves it there and ignores `blur()` on it, so it is moved off by hand.
+ */
+function dropFocusFromDisabledButton(): void {
+  const focused = document.activeElement;
+  if (!(focused instanceof HTMLButtonElement) || !focused.disabled) return;
+  const passing = document.createElement("input");
+  document.body.append(passing);
+  passing.focus();
+  passing.remove();
+  expect(document.activeElement).toBe(document.body);
+}
+
+function buttonIn(row: string, name: string): HTMLElement {
+  return within(requireSingleItem(row)).getByRole("button", { name });
+}
+
+const DISCONNECT_PRESSES = [
+  {
+    disconnect: "a browser-signed-in service",
+    row: "Slack",
+    asks: false,
+    offers: "Connect",
+    mount: (answered: Promise<void>) => mountBrowserSignIn("slack", answered),
+  },
+  {
+    disconnect: "a service's tools alone",
+    row: "Notion",
+    asks: false,
+    offers: "Connect",
+    mount: (answered: Promise<void>) => mountBrowserSignIn("notion", answered),
+  },
+  {
+    disconnect: "an events-only service",
+    row: "Discord",
+    asks: false,
+    offers: "Connect",
+    mount: mountDiscord,
+  },
+  {
+    disconnect: "a service with a pasted token",
+    row: "PagerDuty",
+    asks: true,
+    offers: "Connect",
+    mount: (answered: Promise<void>) =>
+      mountPastedPagerDuty({
+        serverName: "pagerduty",
+        toolsNamed: true,
+        answered,
+      }).harness,
+  },
+];
+
+/** Its confirm stays open until the removal answers, so focus cannot move meanwhile. */
+const DIALOG_REMOVAL = {
+  disconnect: "a server removed from its confirm",
+  row: "Square",
+  asks: true,
+  offers: "Add",
+  mount: (answered: Promise<void>) =>
+    mountRemovableService({
+      id: "square",
+      server: pastedTokenServer,
+      events: null,
+      answered,
+    }).harness,
+};
+
+/** A signed-in service that is switched off until Turn on answers after `answered`. */
+function mountSwitchedOff(options: {
+  readonly id: string;
+  readonly server: (declaration: EnvironmentMcpServerDeclaration) => unknown;
+  readonly events: unknown;
+  readonly answered: Promise<void>;
+}) {
+  const { id } = options;
+  const entry = catalogueEntryById(id);
+  let declaration = serverDeclaration(
+    SELECTED_TOOLS_SERVER_ID,
+    id,
+    entry.url,
+    null,
+  );
+  const harness = mountEnvPage({
+    servers: () => [declaration],
+    hostServers: [],
+    revision: () => "1",
+    mcpServers: () => ({ servers: [options.server(declaration)] }),
+    services: () => ({
+      connectors: [
+        {
+          ...connectedToolsService(id, SELECTED_TOOLS_SERVER_ID),
+          events: options.events,
+        },
+      ],
+    }),
+  });
+  harness.cloudResponses.set(`PUT ${ITEMS_PATH}`, async () => {
+    await options.answered;
+    declaration = serverDeclaration(SELECTED_TOOLS_SERVER_ID, id, entry.url, {
+      key: id,
+      revision: 1,
+      toolToggles: {},
+      offFor: [],
+    });
+    return {
+      status: 200,
+      text: JSON.stringify({ item: null, replayed: false, revision: 1 }),
+    };
+  });
+  return harness;
+}
+
+const FOUR_SERVICES = ["Slack", "Notion", "Discord", "Teams"];
+
+/** Slack and Notion signed in through the browser, Discord and Teams on events alone. */
+function mountFourServices(answered: Promise<void>) {
+  const notionId = "11111111-1111-4111-8111-111111111111";
+  const item = (key: string) => ({
+    key,
+    revision: 1,
+    toolToggles: {},
+    offFor: [],
+  });
+  const slack = serverDeclaration(
+    SELECTED_TOOLS_SERVER_ID,
+    "slack",
+    catalogueEntryById("slack").url,
+    item("slack"),
+  );
+  const notion = serverDeclaration(
+    notionId,
+    "notion",
+    catalogueEntryById("notion").url,
+    item("notion"),
+  );
+  const harness = mountEnvPage({
+    servers: () => [slack, notion],
+    hostServers: [],
+    revision: () => "1",
+    mcpServers: () => ({
+      servers: [
+        connectedOAuthAuthnServer(slack),
+        connectedOAuthAuthnServer(notion),
+      ],
+    }),
+    services: () => ({
+      connectors: [
+        {
+          ...slackServiceRow(SELECTED_TOOLS_SERVER_ID, true),
+          tools: { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID },
+        },
+        connectedToolsService("notion", notionId),
+        { catalogueId: "discord", tools: null, ...connectedEvents("discord") },
+        { catalogueId: "teams", tools: null, ...connectedEvents("teams") },
+      ],
+    }),
+  });
+  for (const [route, body] of [
+    [SLACK_DISCONNECT_PATH, { status: "disconnected" }],
+    [DISCORD_DISCONNECT_PATH, { status: "disconnected" }],
+    [
+      `${MCP_SERVERS_PATH}/${notionId}/disconnect`,
+      { server: connectedOAuthAuthnServer(notion) },
+    ],
+  ] as const)
+    harness.cloudResponses.set(`POST ${route}`, async () => {
+      await answered;
+      return { status: 200, text: JSON.stringify(body) };
+    });
+  return harness;
+}
+
+/** A button's label, whether it takes a press, and whether it shows progress. */
+function progressOf(button: HTMLElement) {
+  return {
+    label: button.textContent,
+    disabled: button.hasAttribute("disabled"),
+    spinner: button.querySelector(SPINNER) !== null,
   };
 }
 
@@ -1307,7 +1726,10 @@ describe("Connected catalogue rows", () => {
       await waitFor(() => {
         const row = requireSingleItem(entry.name);
         expect(headingOver(row).startsWith("Connected")).toBe(true);
-        expect(rowActions(row)).toEqual(["Turn on", "Disconnect"]);
+        expect(rowActions(row)).toEqual([
+          `Turn on ${entry.name}`,
+          "Disconnect",
+        ]);
       });
       expect(
         within(requireSingleItem(entry.name)).queryByRole("switch"),
@@ -1315,7 +1737,7 @@ describe("Connected catalogue rows", () => {
       await settled(harness);
       expect(authnWritesSince(harness, 0)).toEqual([]);
 
-      await press(entry.name, "Turn on");
+      await press(entry.name, `Turn on ${entry.name}`);
       await waitFor(() =>
         expect(rowActions(requireSingleItem(entry.name))).toEqual([
           "Disconnect",
@@ -1369,40 +1791,11 @@ describe("Connected catalogue rows", () => {
     "asks before disconnecting $id holding $holding, then removes the server with the row's fence",
     async ({ id, server, events, actions }) => {
       const entry = catalogueEntryById(id);
-      const declaration = serverDeclaration(
-        SELECTED_TOOLS_SERVER_ID,
+      const { harness, service, serverPath } = mountRemovableService({
         id,
-        entry.url,
-        { key: id, revision: 1, toolToggles: {}, offFor: [] },
-      );
-      const service = {
-        ...connectedToolsService(id, SELECTED_TOOLS_SERVER_ID),
+        server,
         events,
-      };
-      let removed = false;
-      const harness = mountEnvPage({
-        servers: () => (removed ? [] : [declaration]),
-        hostServers: [],
-        revision: () => "1",
-        mcpServers: () => ({
-          servers: removed ? [] : [server(declaration)],
-        }),
-        services: () => ({
-          connectors: [
-            removed
-              ? {
-                  ...service,
-                  tools: { status: "disconnected", serverId: null },
-                  actionSnapshot: EMPTY_ACTION_SNAPSHOT,
-                }
-              : service,
-          ],
-        }),
-      });
-      const serverPath = `${MCP_SERVERS_PATH}/${SELECTED_TOOLS_SERVER_ID}`;
-      harness.cloudResponses.set(`DELETE ${serverPath}`, () => {
-        removed = true;
-        return { status: 200, text: JSON.stringify({ deleted: true }) };
+        answered: Promise.resolve(),
       });
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
@@ -1439,6 +1832,67 @@ describe("Connected catalogue rows", () => {
     },
   );
 
+  it.each([
+    {
+      failure: "is refused",
+      answer: () => ({
+        status: 409,
+        text: JSON.stringify({ error: "refused", code: "in_use" }),
+      }),
+    },
+    {
+      failure: "gets no answer",
+      answer: () => {
+        throw new Error("offline");
+      },
+    },
+  ])(
+    "says it couldn't disconnect and keeps Square's row when removing its server $failure",
+    async ({ answer }) => {
+      const entry = catalogueEntryById("square");
+      const declaration = serverDeclaration(
+        SELECTED_TOOLS_SERVER_ID,
+        "square",
+        entry.url,
+        { key: "square", revision: 1, toolToggles: {}, offFor: [] },
+      );
+      const harness = mountEnvPage({
+        servers: () => [declaration],
+        hostServers: [],
+        revision: () => "1",
+        mcpServers: () => ({ servers: [pastedTokenServer(declaration)] }),
+        services: () => ({
+          connectors: [
+            connectedToolsService("square", SELECTED_TOOLS_SERVER_ID),
+          ],
+        }),
+      });
+      const serverPath = `${MCP_SERVERS_PATH}/${SELECTED_TOOLS_SERVER_ID}`;
+      harness.cloudResponses.set(`DELETE ${serverPath}`, answer);
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await waitFor(() =>
+        expect(rowActions(requireSingleItem(entry.name))).toEqual([
+          "Disconnect",
+        ]),
+      );
+      await press(entry.name, "Disconnect");
+      const confirm = within(await screen.findByRole("dialog")).getByRole(
+        "button",
+        { name: "Disconnect" },
+      );
+      await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
+      fireEvent.click(confirm);
+
+      expect(
+        await screen.findByText("Couldn't disconnect. Try again."),
+      ).toBeTruthy();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await settled(harness);
+      expect(rowActions(requireSingleItem(entry.name))).toEqual(["Disconnect"]);
+    },
+  );
+
   it("offers Connect and Disconnect where Slack's events are connected with no tools server, and Disconnect ends the service", async () => {
     const service = slackServiceRow(null, true);
     const harness = mountEnvPage({
@@ -1448,10 +1902,14 @@ describe("Connected catalogue rows", () => {
       mcpServers: () => ({ servers: [] }),
       services: () => ({ connectors: [service] }),
     });
-    harness.cloudResponses.set(`POST ${SLACK_DISCONNECT_PATH}`, () => ({
-      status: 200,
-      text: JSON.stringify({ status: "disconnected" }),
-    }));
+    const answer = Promise.withResolvers<void>();
+    harness.cloudResponses.set(`POST ${SLACK_DISCONNECT_PATH}`, async () => {
+      await answer.promise;
+      return {
+        status: 200,
+        text: JSON.stringify({ status: "disconnected" }),
+      };
+    });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     await waitFor(() =>
@@ -1461,6 +1919,15 @@ describe("Connected catalogue rows", () => {
       ]),
     );
     await press("Slack", "Disconnect");
+    await waitFor(() =>
+      expect(progressOf(buttonIn("Slack", "Disconnect"))).toEqual({
+        label: "Disconnect",
+        disabled: true,
+        spinner: true,
+      }),
+    );
+    expect(progressOf(buttonIn("Slack", "Connect")).spinner).toBe(false);
+    answer.resolve();
     await settled(harness);
 
     expect(authnWritesSince(harness, 0)).toEqual([
@@ -1537,7 +2004,7 @@ describe("Connected catalogue rows", () => {
     await waitFor(() =>
       expect(offered()).toEqual([
         ["Disconnect"],
-        ["Turn on", "Disconnect"],
+        ["Turn on Square", "Disconnect"],
         ["Connect", "Disconnect"],
         ["Connect", "Disconnect"],
       ]),
@@ -1550,5 +2017,356 @@ describe("Connected catalogue rows", () => {
       within(requireSingleItem("Square")).getByText("Disabled"),
     ]);
     expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it.each([
+    {
+      shape: "a server with the service's name",
+      serverName: "pagerduty",
+      toolsNamed: true,
+      row: "PagerDuty",
+    },
+    {
+      shape: "its own renamed server",
+      serverName: "team-pager",
+      toolsNamed: true,
+      row: "team-pager",
+    },
+    {
+      shape: "a server only its stamp names",
+      serverName: "team-pager",
+      toolsNamed: false,
+      row: "PagerDuty",
+    },
+  ])(
+    "asks before disconnecting a service with connected events and a pasted token on $shape",
+    async ({ serverName, toolsNamed, row }) => {
+      const { harness, service } = mountPastedPagerDuty({
+        serverName,
+        toolsNamed,
+        answered: Promise.resolve(),
+      });
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await press(row, "Disconnect");
+      const first = within(await screen.findByRole("dialog"));
+      expect(first.getByText("Disconnect PagerDuty?")).toBeTruthy();
+      fireEvent.click(first.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await settled(harness);
+      expect(authnWritesSince(harness, 0)).toEqual([]);
+
+      await press(row, "Disconnect");
+      const confirm = within(await screen.findByRole("dialog")).getByRole(
+        "button",
+        { name: "Disconnect" },
+      );
+      await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
+      fireEvent.click(confirm);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await settled(harness);
+      expect(authnWritesSince(harness, 0)).toEqual([
+        {
+          method: "POST",
+          path: PAGERDUTY_DISCONNECT_PATH,
+          body: { actionSnapshot: service.actionSnapshot },
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    {
+      signIn: "a browser sign-in",
+      id: "notion",
+      server: connectedOAuthAuthnServer,
+    },
+    { signIn: "a pasted token", id: "linear", server: pastedTokenServer },
+  ])(
+    "says Connected in the row of $id, holding $signIn, only once it is switched on",
+    async ({ id, server }) => {
+      const { name } = catalogueEntryById(id);
+      const harness = mountSwitchedOff({
+        id,
+        server,
+        events: null,
+        answered: Promise.resolve(),
+      });
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await waitFor(() =>
+        expect(rowActions(requireSingleItem(name))).toEqual([
+          `Turn on ${name}`,
+          "Disconnect",
+        ]),
+      );
+      await settled(harness);
+      expect(
+        within(requireSingleItem(name)).queryByText("Connected"),
+      ).toBeNull();
+
+      await press(name, `Turn on ${name}`);
+
+      await waitFor(() =>
+        expect(
+          within(requireSingleItem(name)).getByText("Connected"),
+        ).toBeTruthy(),
+      );
+    },
+  );
+
+  it("sends one write when Turn on is pressed twice before the row redraws", async () => {
+    const harness = mountSwitchedOff({
+      id: "square",
+      server: pastedTokenServer,
+      events: null,
+      answered: Promise.resolve(),
+    });
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await waitFor(() =>
+      expect(buttonIn("Square", "Turn on Square")).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    await settled(harness);
+    const turnOn = buttonIn("Square", "Turn on Square");
+
+    await holdingNotifications(async () => {
+      await act(async () => {
+        fireEvent.click(turnOn);
+        fireEvent.click(turnOn);
+        await Promise.resolve();
+      });
+    });
+    await waitFor(() =>
+      expect(rowActions(requireSingleItem("Square"))).toEqual(["Disconnect"]),
+    );
+    await settled(harness);
+
+    expect(
+      authnWritesSince(harness, 0).map(({ method, path }) => [method, path]),
+    ).toEqual([["PUT", ITEMS_PATH]]);
+  });
+
+  it.each([
+    { person: "left focus alone", movesToSearch: false },
+    { person: "moved to the search box", movesToSearch: true },
+  ])(
+    "puts focus on Disconnect after Turn on, unless the person $person",
+    async ({ movesToSearch }) => {
+      const answer = Promise.withResolvers<void>();
+      const harness = mountSwitchedOff({
+        id: "square",
+        server: pastedTokenServer,
+        events: null,
+        answered: answer.promise,
+      });
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      const turnOn = await screen.findByRole("button", {
+        name: "Turn on Square",
+      });
+      await clickWhenEnabled(turnOn);
+      await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
+      expect(turnOn).toHaveProperty("disabled", true);
+      dropFocusFromDisabledButton();
+      expect(document.activeElement).toBe(document.body);
+      const search = screen.getByRole("searchbox", {
+        name: "Search connectors",
+      });
+      if (movesToSearch) search.focus();
+
+      answer.resolve();
+      await waitFor(() =>
+        expect(rowActions(requireSingleItem("Square"))).toEqual(["Disconnect"]),
+      );
+      await settled(harness);
+
+      expect(document.activeElement).toBe(
+        movesToSearch ? search : buttonIn("Square", "Disconnect"),
+      );
+    },
+  );
+
+  it.each([...DISCONNECT_PRESSES, DIALOG_REMOVAL])(
+    "puts focus on $offers after disconnecting $disconnect",
+    async ({ row, asks, offers, mount }) => {
+      const answer = Promise.withResolvers<void>();
+      const harness = mount(answer.promise);
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await waitFor(() =>
+        expect(rowActions(requireSingleItem(row))).toEqual(["Disconnect"]),
+      );
+      await clickWhenEnabled(buttonIn(row, "Disconnect"));
+      if (asks)
+        await clickWhenEnabled(
+          within(await screen.findByRole("dialog")).getByRole("button", {
+            name: "Disconnect",
+          }),
+        );
+      await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
+      dropFocusFromDisabledButton();
+
+      answer.resolve();
+      await waitFor(() =>
+        expect(document.activeElement).toBe(buttonIn(row, offers)),
+      );
+    },
+  );
+
+  it.each(DISCONNECT_PRESSES)(
+    "leaves focus in the search box when the person moved there while disconnecting $disconnect",
+    async ({ row, asks, offers, mount }) => {
+      const answer = Promise.withResolvers<void>();
+      const harness = mount(answer.promise);
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await waitFor(() =>
+        expect(rowActions(requireSingleItem(row))).toEqual(["Disconnect"]),
+      );
+      await clickWhenEnabled(buttonIn(row, "Disconnect"));
+      if (asks) {
+        await clickWhenEnabled(
+          within(await screen.findByRole("dialog")).getByRole("button", {
+            name: "Disconnect",
+          }),
+        );
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      }
+      await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
+      const search = screen.getByRole("searchbox", {
+        name: "Search connectors",
+      });
+      await userEvent.click(search);
+
+      answer.resolve();
+      await waitFor(() => expect(buttonIn(row, offers)).toBeTruthy());
+      await settled(harness);
+
+      expect(document.activeElement).toBe(search);
+    },
+  );
+
+  it("lists a switched-off service under Connected with no Connect while its events are not connected", async () => {
+    const harness = mountSwitchedOff({
+      id: "linear",
+      server: pastedTokenServer,
+      events: { status: "disconnected", installs: [] },
+      answered: Promise.resolve(),
+    });
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+
+    await waitFor(() => {
+      const row = requireSingleItem("Linear");
+      expect(headingOver(row).startsWith("Connected")).toBe(true);
+      expect(rowActions(row)).toEqual(["Turn on Linear", "Disconnect"]);
+    });
+    await settled(harness);
+    expect(headingOver(requireSingleItem("Linear"))).toMatch(/^Connected/u);
+    expect(rowActions(requireSingleItem("Linear"))).toEqual([
+      "Turn on Linear",
+      "Disconnect",
+    ]);
+  });
+
+  it("shows progress in Turn on, not in Disconnect, until it answers", async () => {
+    const answer = Promise.withResolvers<void>();
+    const harness = mountSwitchedOff({
+      id: "square",
+      server: pastedTokenServer,
+      events: null,
+      answered: answer.promise,
+    });
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await press("Square", "Turn on Square");
+    await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
+
+    await waitFor(() =>
+      expect(progressOf(buttonIn("Square", "Turn on Square"))).toEqual({
+        label: "Turn on",
+        disabled: true,
+        spinner: true,
+      }),
+    );
+    expect(progressOf(buttonIn("Square", "Disconnect"))).toEqual({
+      label: "Disconnect",
+      disabled: true,
+      spinner: false,
+    });
+    answer.resolve();
+    await settled(harness);
+  });
+
+  it.each(["Slack", "Notion", "Discord"])(
+    "shows progress in %s's Disconnect alone while the other services' are disabled",
+    async (pressed) => {
+      const answer = Promise.withResolvers<void>();
+      const harness = mountFourServices(answer.promise);
+      const disconnects = () =>
+        FOUR_SERVICES.map((name) => [
+          name,
+          progressOf(buttonIn(name, "Disconnect")),
+        ]);
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await waitFor(() =>
+        expect(
+          FOUR_SERVICES.map((name) => rowActions(requireSingleItem(name))),
+        ).toEqual(FOUR_SERVICES.map(() => ["Disconnect"])),
+      );
+      await press(pressed, "Disconnect");
+      await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
+
+      await waitFor(() =>
+        expect(disconnects()).toEqual(
+          FOUR_SERVICES.map((name) => [
+            name,
+            { label: "Disconnect", disabled: true, spinner: name === pressed },
+          ]),
+        ),
+      );
+      answer.resolve();
+      await settled(harness);
+      expect(document.querySelector(SPINNER)).toBeNull();
+    },
+  );
+
+  it("shows progress in Disconnect while the confirmed removal is in flight", async () => {
+    const answer = Promise.withResolvers<void>();
+    const { harness } = mountRemovableService({
+      id: "square",
+      server: pastedTokenServer,
+      events: null,
+      answered: answer.promise,
+    });
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await waitFor(() =>
+      expect(rowActions(requireSingleItem("Square"))).toEqual(["Disconnect"]),
+    );
+    // Held by reference: the open confirm hides the row from role queries.
+    const disconnect = buttonIn("Square", "Disconnect");
+    await clickWhenEnabled(disconnect);
+    await clickWhenEnabled(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Disconnect",
+      }),
+    );
+    await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
+
+    await waitFor(() =>
+      expect(progressOf(disconnect)).toEqual({
+        label: "Disconnect",
+        disabled: true,
+        spinner: true,
+      }),
+    );
+    answer.resolve();
+    await settled(harness);
   });
 });

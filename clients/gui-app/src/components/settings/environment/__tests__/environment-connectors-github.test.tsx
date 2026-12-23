@@ -582,7 +582,9 @@ describe("GitHub beside the tools read", () => {
 
   async function turnLegacyOn(): Promise<void> {
     await userEvent.click(
-      within(await legacyCard()).getByRole("button", { name: "Turn on" }),
+      within(await legacyCard()).getByRole("button", {
+        name: "Turn on Legacy GitHub",
+      }),
     );
     await waitFor(async () =>
       expect(rowActions(await legacyCard())).toEqual([
@@ -616,7 +618,7 @@ describe("GitHub beside the tools read", () => {
     const card = await legacyCard();
     expect(rowActions(card)).toEqual([
       "Legacy GitHub",
-      "Turn on",
+      "Turn on Legacy GitHub",
       "Disconnect",
     ]);
     expect(within(card).queryByRole("switch")).toBeNull();
@@ -710,7 +712,7 @@ describe("GitHub beside the tools read", () => {
       );
       expect(
         within(await legacyCard()).queryByRole("button", {
-          name: "Turn on",
+          name: "Turn on Legacy GitHub",
         }) !== null,
       ).toBe(turnOn);
     },

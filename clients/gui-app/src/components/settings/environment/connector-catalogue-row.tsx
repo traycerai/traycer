@@ -108,7 +108,7 @@ export function ConnectorCatalogueRow(
       ? null
       : attempt;
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-border/60 p-3">
+    <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 rounded-lg border border-border/60 p-3">
       <span className="flex min-w-0 grow items-center gap-3">
         <ConnectorMark name={props.name} catalogueId={props.catalogueId} />
         <span className="flex min-w-0 flex-col">

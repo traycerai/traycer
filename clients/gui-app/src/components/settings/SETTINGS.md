@@ -1180,7 +1180,8 @@ service shows its mark, name, account, bots and **Disconnect**. One switched
 off stays under Connected and adds **Turn on** (`mcpServers.setEnabled`); a
 viewer sees Disabled.
 Disconnect ends the sign-in; for a pasted credential, or a server that needs
-none, it removes the server and asks first. A connector added by hand shows
+none, it asks first and then removes the server, or disconnects the whole
+service where its events are connected. A connector added by hand shows
 its transport and an Enabled switch, and Remove is a trash button that
 confirms. There is no Edit button and no Tools button. Opening a card stages
 one switch per tool until **Save changes**. Providers are named in the

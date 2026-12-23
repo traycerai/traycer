@@ -243,6 +243,7 @@ function GithubVisit({
           connection={connection}
           canEdit={canEdit ? ready || connection.busy : false}
           focused
+          usage={null}
         />
       ) : (
         <GithubAccountsStatus fetching={services.isFetching} />
@@ -585,11 +586,8 @@ function listedConnectorConnected(
 ): boolean {
   if (model.uncertain) return false;
   const connection = catalogueConnection(server, model);
-  if (connection === "off") {
-    // Off counts as connected only where turning it on leaves nothing to connect.
-    const events = model.owned?.events ?? null;
-    return events === null || events.status === "connected";
-  }
+  // Off keeps its sign-in, whatever its events still need.
+  if (connection === "off") return true;
   if (model.owned !== undefined) return model.connected;
   return connection === "on" || connectorConfigured(server);
 }
@@ -612,7 +610,11 @@ function catalogueServerControls(
   server: ConfigurationConnectorServer,
   model: ListedConnectorModel,
   held: boolean,
-  onDisconnect: (service: EnvironmentConnectorSummary) => void,
+  page: {
+    readonly disconnectingId: string | null;
+    readonly onDisconnect: (service: EnvironmentConnectorSummary) => void;
+    readonly onRemoving: (catalogueId: string) => void;
+  },
 ): CatalogueServerControls | null {
   const { service } = model;
   const connection = catalogueConnection(server, model);
@@ -620,10 +622,61 @@ function catalogueServerControls(
   return {
     off: connection === "off",
     held,
+    disconnecting: page.disconnectingId === service.catalogueId,
     onDisconnect: disconnectRemovesServer(server, service)
       ? null
-      : () => onDisconnect(service),
+      : () => page.onDisconnect(service),
+    onRemoving: () => page.onRemoving(service.catalogueId),
   };
+}
+
+/**
+ * The listed server a whole-service disconnect would take a credential of its
+ * own from: a token someone pasted, which no sign-in brings back.
+ */
+function pastedServiceServer(
+  service: EnvironmentConnectorSummary,
+  listed: readonly ConfigurationConnectorServer[],
+): ConfigurationConnectorServer | undefined {
+  const serverId = service.actionSnapshot.tools?.serverId;
+  return listed.find(
+    (server) =>
+      server.serverId === serverId &&
+      (server.authType !== "OAUTH" || server.ownCredential),
+  );
+}
+
+/**
+ * Focus after Disconnect. The button pressed goes away with the connection,
+ * so focus it dropped moves to the service's Connect or Add once that shows.
+ */
+function useConnectFocusAfterDisconnect() {
+  const section = useRef<HTMLElement>(null);
+  const disconnected = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (disconnected.current === null) return;
+    const connect = section.current?.querySelector<HTMLElement>(
+      `[data-connects="${disconnected.current}"]:not(:disabled)`,
+    );
+    if (!connect) return;
+    disconnected.current = null;
+    if (document.activeElement?.contains(connect)) connect.focus();
+  });
+  const disconnecting = useCallback((catalogueId: string): void => {
+    disconnected.current = catalogueId;
+  }, []);
+  return { section, disconnecting };
+}
+
+/** Marks a service's Connect or Add while no part of it is connected. */
+function connectsMark(
+  catalogueId: string,
+  service: EnvironmentConnectorSummary | undefined,
+  connected: boolean,
+): string | undefined {
+  return connected || (service !== undefined && hasLiveEvents(service))
+    ? undefined
+    : catalogueId;
 }
 
 /** A connected catalogue service still offers Connect for its missing part. */
@@ -633,6 +686,24 @@ function offersConnect(
 ): boolean {
   if (catalogue === null) return true;
   return !catalogue.off && model.owned !== undefined && !model.connected;
+}
+
+/** The catalogue service whose own disconnect is running. */
+function disconnectingCatalogueId(
+  action: {
+    readonly isPending: boolean;
+    readonly variables:
+      | { readonly kind: string; readonly fence: GuardedConnectorFence | null }
+      | undefined;
+  },
+  direct: {
+    readonly isPending: boolean;
+    readonly variables: { readonly catalogueId: string } | undefined;
+  },
+): string | null {
+  if (direct.isPending) return direct.variables?.catalogueId ?? null;
+  if (!action.isPending || action.variables?.kind !== "disconnect") return null;
+  return action.variables.fence?.stamp.catalogueId ?? null;
 }
 
 function connectorActionState(
@@ -647,11 +718,12 @@ function connectorActionState(
 function ListedConnectorStatus(props: {
   readonly uncertain: boolean;
   readonly connected: boolean;
-  readonly catalogue: boolean;
+  readonly catalogue: CatalogueServerControls | null;
 }): ReactNode {
-  if (props.uncertain || !props.connected) return null;
+  const { catalogue } = props;
+  if (props.uncertain || !props.connected || catalogue?.off) return null;
   return (
-    <span role="status" className={props.catalogue ? "sr-only" : undefined}>
+    <span role="status" className={catalogue === null ? undefined : "sr-only"}>
       Connected
     </span>
   );
@@ -738,7 +810,10 @@ function ListedConnectorRow(props: {
     model: ListedConnectorModel,
   ) => void;
   readonly onClearCredential: (server: ConfigurationConnectorServer) => void;
+  /** The service whose disconnect is running. */
+  readonly disconnectingId: string | null;
   readonly onDisconnect: (service: EnvironmentConnectorSummary) => void;
+  readonly onRemoving: (catalogueId: string) => void;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly overrideHosts: ReadonlyMap<string, EnvironmentOverrideHost>;
   readonly difference: ConnectorDifference | undefined;
@@ -769,13 +844,13 @@ function ListedConnectorRow(props: {
     props.server,
     model,
     row.held,
-    props.onDisconnect,
+    props,
   );
   const status = (
     <ListedConnectorStatus
       uncertain={model.uncertain}
       connected={row.connected}
-      catalogue={catalogue !== null}
+      catalogue={catalogue}
     />
   );
   const fence: GuardedConnectorFence | null =
@@ -878,7 +953,16 @@ function inlineConnectFeedback(
   return connectRefusalFeedback(refusal);
 }
 
+/** A whole-service disconnect waiting on its confirm. */
+interface ServiceDisconnect {
+  readonly server: ConfigurationConnectorServer;
+  readonly catalogueId: string;
+  readonly send: () => void;
+}
+
 function ConnectorWriteDialogs(props: {
+  readonly disconnect: ServiceDisconnect | null;
+  readonly onCloseDisconnect: () => void;
   readonly adding: boolean;
   readonly onCloseAdding: () => void;
   readonly fallback: NewTokenConnector | null;
@@ -889,7 +973,7 @@ function ConnectorWriteDialogs(props: {
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly onCloseEditing: () => void;
 }): ReactNode {
-  const editing = props.editingToken;
+  const { disconnect, editingToken: editing } = props;
   const failed = editing?.failed ?? props.fallback?.failed;
   // A temporarily hidden editor hasn't taken over the row's notice yet.
   useLayoutEffect(() => {
@@ -945,6 +1029,22 @@ function ConnectorWriteDialogs(props: {
             );
           }}
           onClose={props.onCloseEditing}
+        />
+      ) : null}
+      {disconnect !== null ? (
+        <RemoveServerDialog
+          server={disconnect.server}
+          displayName={
+            connectorCatalogueName(disconnect.catalogueId) ??
+            connectorDisplayName(disconnect.server)
+          }
+          disconnects
+          pending={false}
+          onOpenChange={props.onCloseDisconnect}
+          onConfirm={() => {
+            props.onCloseDisconnect();
+            disconnect.send();
+          }}
         />
       ) : null}
     </>
@@ -1198,6 +1298,8 @@ function EnvironmentMcpServers({
   const [fallback, setFallback] = useState<NewTokenConnector | null>(null);
   const [editingToken, setEditingToken] =
     useState<ExistingTokenConnector | null>(null);
+  const [disconnect, setDisconnect] = useState<ServiceDisconnect | null>(null);
+  const { section, disconnecting } = useConnectFocusAfterDisconnect();
   const [search, setSearch] = useState("");
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const [connectRefusal, setConnectRefusal] =
@@ -1221,6 +1323,7 @@ function EnvironmentMcpServers({
     direct.isPending,
     findingCreatedServer,
   );
+  const disconnectingId = disconnectingCatalogueId(action, direct);
   const mutateDirect = direct.mutate;
   const environmentId = source.kind === "pool" ? source.environmentId : null;
   const confirmedViewerOf = confirmedTeamViewerOf(source);
@@ -1476,23 +1579,31 @@ function EnvironmentMcpServers({
       service.events !== null
     ) {
       startPress();
-      mutateDirect(
-        {
-          environmentId,
-          catalogueId,
-          actionSnapshot: service.actionSnapshot,
-          read: renderedRead,
-          viewCurrent: pageCurrent,
-        },
-        {
-          onSuccess: () => setIssue(null),
-          onError: () => setIssue({ kind: "refused", line: DISCONNECT_FAILED }),
-        },
-      );
+      const send = (): void => {
+        disconnecting(catalogueId);
+        mutateDirect(
+          {
+            environmentId,
+            catalogueId,
+            actionSnapshot: service.actionSnapshot,
+            read: renderedRead,
+            viewCurrent: pageCurrent,
+          },
+          {
+            onSuccess: () => setIssue(null),
+            onError: () =>
+              setIssue({ kind: "refused", line: DISCONNECT_FAILED }),
+          },
+        );
+      };
+      const server = pastedServiceServer(service, query.data);
+      if (server === undefined) send();
+      else setDisconnect({ server, catalogueId, send });
       return;
     }
     const toolsServerId = service.tools?.serverId ?? null;
     if (toolsServerId === null) return;
+    disconnecting(service.catalogueId);
     run({
       kind: "disconnect",
       environmentId,
@@ -1619,6 +1730,8 @@ function EnvironmentMcpServers({
   };
   const writeDialogs = (
     <ConnectorWriteDialogs
+      disconnect={canEdit ? disconnect : null}
+      onCloseDisconnect={() => setDisconnect(null)}
       adding={adding}
       onCloseAdding={() => setAdding(false)}
       fallback={dialogs.fallback}
@@ -1671,7 +1784,11 @@ function EnvironmentMcpServers({
   }
   return (
     <McpPage>
-      <section className="flex flex-col gap-3" aria-label="Connectors">
+      <section
+        ref={section}
+        className="flex flex-col gap-3"
+        aria-label="Connectors"
+      >
         {connectFeedback}
         <ConfigurationWriteFeedback issue={issue} />
         {servicesNotice}
@@ -1719,6 +1836,8 @@ function EnvironmentMcpServers({
                       if (environmentId !== null)
                         disconnectService(service, environmentId);
                     }}
+                    disconnectingId={disconnectingId}
+                    onRemoving={disconnecting}
                     onIssue={setIssue}
                     overrideHosts={members}
                     difference={differences.get(server.serverId)}
@@ -1768,6 +1887,11 @@ function EnvironmentMcpServers({
                           <Button
                             type="button"
                             size="sm"
+                            data-connects={connectsMark(
+                              entry.id,
+                              ownedService,
+                              connected,
+                            )}
                             variant={connected ? "outline" : "default"}
                             disabled={
                               actionsHeld ||
@@ -1801,10 +1925,15 @@ function EnvironmentMcpServers({
                               }
                             }}
                           >
-                            {availableActionLabel(entry, connected)}
+                            <ServiceActionLabel
+                              connected={connected}
+                              disconnecting={disconnectingId === entry.id}
+                              connectLabel={connectLabel(entry)}
+                            />
                           </Button>
                           <DisconnectEventsButton
                             service={ownedService}
+                            pending={disconnectingId === entry.id}
                             disabled={actionsHeld}
                             onPress={disconnectService}
                             environmentId={environmentId}
@@ -1855,6 +1984,11 @@ function EnvironmentMcpServers({
                             <Button
                               type="button"
                               size="sm"
+                              data-connects={connectsMark(
+                                entry.id,
+                                service,
+                                connected,
+                              )}
                               variant={connected ? "outline" : "default"}
                               disabled={
                                 actionsHeld ||
@@ -1863,10 +1997,15 @@ function EnvironmentMcpServers({
                               }
                               onClick={() => runService(service, undefined)}
                             >
-                              {connected ? "Disconnect" : "Connect"}
+                              <ServiceActionLabel
+                                connected={connected}
+                                disconnecting={disconnectingId === entry.id}
+                                connectLabel="Connect"
+                              />
                             </Button>
                             <DisconnectEventsButton
                               service={service}
+                              pending={disconnectingId === entry.id}
                               disabled={actionsHeld}
                               onPress={disconnectService}
                               environmentId={environmentId}
@@ -1891,6 +2030,7 @@ function EnvironmentMcpServers({
 function DisconnectEventsButton(props: {
   readonly service: EnvironmentConnectorSummary | undefined;
   readonly environmentId: string | null;
+  readonly pending: boolean;
   readonly disabled: boolean;
   readonly onPress: (
     service: EnvironmentConnectorSummary,
@@ -1913,6 +2053,7 @@ function DisconnectEventsButton(props: {
       disabled={props.disabled}
       onClick={() => props.onPress(service, environmentId)}
     >
+      {props.pending ? <MutedAgentSpinner /> : null}
       Disconnect
     </Button>
   );
@@ -1994,12 +2135,22 @@ function serviceActionLabel(
   return connected ? "Disconnect" : "Connect";
 }
 
-function availableActionLabel(
-  entry: ConnectorCatalogueEntry,
-  connected: boolean,
-): string {
-  if (connected) return "Disconnect";
+function connectLabel(entry: ConnectorCatalogueEntry): string {
   return entry.signIn === "none" || entry.id === "square" ? "Add" : "Connect";
+}
+
+function ServiceActionLabel(props: {
+  readonly connected: boolean;
+  readonly disconnecting: boolean;
+  readonly connectLabel: string;
+}): ReactNode {
+  if (!props.connected) return props.connectLabel;
+  return (
+    <>
+      {props.disconnecting ? <MutedAgentSpinner /> : null}
+      Disconnect
+    </>
+  );
 }
 
 function ConnectedServersHeading(props: {
@@ -2125,8 +2276,51 @@ function switchIssue(
 interface CatalogueServerControls {
   readonly off: boolean;
   readonly held: boolean;
+  /** Its own service disconnect is running. */
+  readonly disconnecting: boolean;
   /** Null where disconnecting removes the server, which asks first. */
   readonly onDisconnect: (() => void) | null;
+  /** The confirmed removal is on its way. */
+  readonly onRemoving: () => void;
+}
+
+/** A server's switch: one write at a time, from the press to its answer. */
+function useServerSwitch(row: {
+  readonly server: EnvironmentMcpServer;
+  readonly displayName: string;
+  readonly fence: GuardedConnectorFence | null;
+  readonly onIssue: (issue: ConfigurationWriteIssue) => void;
+}) {
+  const source = useConfigurationSource();
+  const name = useConfigurationName();
+  const { setEnabled } = useConfigurationMcpServerMutations();
+  const fencedSetEnabled = useFencedMcpServerSetEnabled();
+  const slot = useWriteSlot<"switch">();
+  const setServerEnabled = (next: boolean): void => {
+    if (source.kind !== "pool") return;
+    const release = slot.take("switch");
+    if (release === null) return;
+    const write = {
+      environmentId: source.environmentId,
+      serverId: row.server.serverId,
+      enabled: next,
+    };
+    void (
+      row.fence === null
+        ? setEnabled.mutateAsync(write)
+        : fencedSetEnabled.mutateAsync({ ...write, fence: row.fence })
+    )
+      // A switch answers a configuration write, not an item write: it has no
+      // conflict to show.
+      .then((result) =>
+        row.onIssue(switchIssue(result, name, row.displayName, next)),
+      )
+      .catch((error: HostRpcError) =>
+        toastFromHostError(error, serverSwitchFailed(row.displayName, next)),
+      )
+      .finally(release);
+  };
+  return { switching: slot.holder !== null, setServerEnabled };
 }
 
 function McpServerRow(props: {
@@ -2148,58 +2342,24 @@ function McpServerRow(props: {
   const catalogueId =
     props.fence?.stamp.catalogueId ?? catalogueEntry(server.url)?.id ?? null;
   const source = useConfigurationSource();
-  const name = useConfigurationName();
-  const { remove, setEnabled } = useConfigurationMcpServerMutations();
+  const { remove } = useConfigurationMcpServerMutations();
   const fencedRemove = useFencedMcpServerRemove();
-  const fencedSetEnabled = useFencedMcpServerSetEnabled();
+  const { switching, setServerEnabled } = useServerSwitch(props);
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const using = providersUsing(server, props.providers);
   const enabled = server.item !== null;
-  const pending = [setEnabled, fencedSetEnabled, remove, fencedRemove].some(
-    (write) => write.isPending,
-  );
+  const removing = [remove, fencedRemove].some((write) => write.isPending);
   const removeOpen = props.canEdit && confirming;
   const collapsed =
     catalogue === null
       ? collapsedServerStatus(server, using, props.providers.length)
       : catalogueServerStatus(catalogue, props.canEdit);
   const status = open && detail !== null ? detail : collapsed;
-  const setServerEnabled = (next: boolean): void => {
-    if (source.kind !== "pool") return;
-    const settled = {
-      // A switch answers a configuration write, not an item
-      // write: it has no conflict to show.
-      onSuccess: (result: EnvironmentConfigurationWriteResponse) =>
-        props.onIssue(switchIssue(result, name, props.displayName, next)),
-      onError: (error: HostRpcError) =>
-        toastFromHostError(error, serverSwitchFailed(props.displayName, next)),
-    };
-    if (props.fence === null) {
-      setEnabled.mutate(
-        {
-          environmentId: source.environmentId,
-          serverId: server.serverId,
-          enabled: next,
-        },
-        settled,
-      );
-      return;
-    }
-    fencedSetEnabled.mutate(
-      {
-        environmentId: source.environmentId,
-        serverId: server.serverId,
-        enabled: next,
-        fence: props.fence,
-      },
-      settled,
-    );
-  };
   return (
     <div className="rounded-lg border border-border/60">
-      <div className="flex min-w-0 flex-wrap items-center gap-2 p-3">
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 p-3">
         <button
           type="button"
           className="flex min-w-0 grow items-center gap-3 text-left"
@@ -2246,7 +2406,8 @@ function McpServerRow(props: {
             displayName={props.displayName}
             catalogue={catalogue}
             enabled={enabled}
-            pending={pending}
+            switching={switching}
+            removing={removing}
             canToggle={props.canToggle}
             onEnabled={setServerEnabled}
             onRemove={() => setConfirming(true)}
@@ -2258,20 +2419,18 @@ function McpServerRow(props: {
           server={server}
           displayName={props.displayName}
           disconnects={catalogue !== null}
-          pending={pending}
+          pending={removing}
           onOpenChange={setConfirming}
           onConfirm={() => {
             if (source.kind !== "pool" || !props.canEdit) return;
+            catalogue?.onRemoving();
+            const failedLine =
+              catalogue === null
+                ? "Couldn't remove this server."
+                : DISCONNECT_FAILED;
             const settled = {
               onSuccess: (result: EnvironmentConfigurationWriteResponse) =>
-                props.onIssue(
-                  typedWriteIssue(
-                    result,
-                    catalogue === null
-                      ? "Couldn't remove this server."
-                      : DISCONNECT_FAILED,
-                  ),
-                ),
+                props.onIssue(typedWriteIssue(result, failedLine)),
               onSettled: () => setConfirming(false),
             };
             if (props.fence === null) {
@@ -2290,7 +2449,11 @@ function McpServerRow(props: {
                 serverId: server.serverId,
                 fence: props.fence,
               },
-              settled,
+              {
+                ...settled,
+                onError: () =>
+                  props.onIssue({ kind: "refused", line: failedLine }),
+              },
             );
           }}
         />
@@ -2314,12 +2477,26 @@ function ServerControls(props: {
   readonly displayName: string;
   readonly catalogue: CatalogueServerControls | null;
   readonly enabled: boolean;
-  readonly pending: boolean;
+  readonly switching: boolean;
+  readonly removing: boolean;
   readonly canToggle: boolean;
   readonly onEnabled: (next: boolean) => void;
   readonly onRemove: () => void;
 }): ReactNode {
-  const { catalogue, pending } = props;
+  const { catalogue, switching, removing } = props;
+  const pending = switching || removing;
+  const busy = pending || catalogue?.held === true;
+  const turnedOn = useRef<HTMLButtonElement | null>(null);
+  const disconnect = useRef<HTMLButtonElement>(null);
+  // Turn on goes away once the service is on. Focus it dropped moves to the
+  // button left beside it.
+  useLayoutEffect(() => {
+    if (busy || turnedOn.current === null || turnedOn.current.isConnected)
+      return;
+    turnedOn.current = null;
+    if (document.activeElement?.contains(disconnect.current))
+      disconnect.current?.focus();
+  });
   if (catalogue === null)
     return (
       <div className="flex shrink-0 items-center gap-2">
@@ -2347,19 +2524,26 @@ function ServerControls(props: {
         <Button
           type="button"
           size="sm"
-          disabled={pending || catalogue.held || !props.canToggle}
-          onClick={() => props.onEnabled(true)}
+          aria-label={`Turn on ${props.displayName}`}
+          disabled={busy || !props.canToggle}
+          onClick={(event) => {
+            turnedOn.current = event.currentTarget;
+            props.onEnabled(true);
+          }}
         >
+          {switching ? <MutedAgentSpinner /> : null}
           Turn on
         </Button>
       ) : null}
       <Button
+        ref={disconnect}
         type="button"
         size="sm"
         variant="outline"
-        disabled={pending || catalogue.held}
+        disabled={busy}
         onClick={catalogue.onDisconnect ?? props.onRemove}
       >
+        {removing || catalogue.disconnecting ? <MutedAgentSpinner /> : null}
         Disconnect
       </Button>
     </div>
@@ -3581,8 +3765,8 @@ function githubSettingsRow(
       connection={github}
       canEdit={props.canEdit}
       focused={false}
+      usage={<ConnectorUsage service={github.row} usage={props.usage} />}
     >
-      <ConnectorUsage service={github.row} usage={props.usage} />
       {props.legacy.map((server) => (
         <McpServerRow
           key={server.serverId}
@@ -3600,7 +3784,9 @@ function githubSettingsRow(
           catalogue={{
             off: connectorSwitchedOff(server),
             held: false,
+            disconnecting: false,
             onDisconnect: null,
+            onRemoving: () => undefined,
           }}
           actions={null}
           fence={null}
