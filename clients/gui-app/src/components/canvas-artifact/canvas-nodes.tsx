@@ -149,8 +149,11 @@ function CanvasBoardButtons({
 }) {
   return (
     <div className="touch-auto flex items-center gap-0.5">
+      {/* Keyed so React removes the Play button rather than reusing it as Stop:
+          a playing board takes the keyboard only when no control holds it. */}
       {actions.playingBoard === path ? (
         <TooltipWrapper
+          key="stop"
           label="Stop · Esc"
           side="bottom"
           sideOffset={undefined}
@@ -168,6 +171,7 @@ function CanvasBoardButtons({
         </TooltipWrapper>
       ) : (
         <TooltipWrapper
+          key="play"
           label="Play"
           side="bottom"
           sideOffset={undefined}
