@@ -232,7 +232,7 @@ function foldedEventsOf(
  * follows the last ordinal and the other unplaced rows. A row whose placement
  * is unproven, or an invalidated window, proves nothing.
  */
-function isNextRow(
+export function isNextRow(
   previous: ChatMessageModel,
   next: ChatMessageModel,
   window: TranscriptWindow | null,
