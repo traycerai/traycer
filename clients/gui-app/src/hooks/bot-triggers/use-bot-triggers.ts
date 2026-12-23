@@ -31,7 +31,6 @@ import {
   botConnectorReadsOf,
   isBotConnectorOutage,
   refreshBotConnectorReads,
-  refreshGitlabProjectReads,
   sendBotConnectorCall,
   useBotConnectorViewer,
   type BotConnectorViewer,
@@ -45,6 +44,8 @@ import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
+  isGitlabProjectCount,
+  isGitlabProjectRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
 import {
@@ -102,6 +103,8 @@ export type BotTriggerSaveResult =
 export type BotSettingsFieldWrite = {
   readonly field: string;
   readonly write: () => Promise<boolean>;
+  /** Called after the Save's last write. */
+  readonly reread: () => Promise<void>;
 };
 
 const TRIGGERS_FIELD = "Triggers";
@@ -372,6 +375,7 @@ export function useBotTriggers(input: {
           {
             field: TRIGGERS_FIELD,
             write: async () => (await save()) === "saved",
+            reread: () => rereadGitlabProjects(queryClient, draft),
           },
         ]
       : [],
@@ -1226,7 +1230,7 @@ async function settleWritten(
     else if (outcome !== "idle") input.setSaveFailed(true);
   }
   if ((landed && mine()) || target.cacheBehind.current) {
-    await refreshWritten(input, target);
+    await refreshBindings(target);
   }
 }
 
@@ -1241,7 +1245,7 @@ async function settleStopped(
     if (mine()) target.setHeld(markStaleConfirm);
     await refreshBotReads(target);
   } else if (target.cacheBehind.current) {
-    await refreshWritten(input, target);
+    await refreshBindings(target);
   }
   if (mine()) input.setSaveFailed(true);
 }
@@ -1271,16 +1275,20 @@ function refreshBindings(io: WriteIO): Promise<void> {
   });
 }
 
-/** A GitLab rule's save can connect its project, and a removal release it. */
-async function refreshWritten(input: SaveRun, io: WriteIO): Promise<void> {
-  const gitlab = [
-    ...input.owned.filter(({ id }) => id in input.touches),
-    ...Object.values(input.newDrafts),
-  ].some(({ provider }) => provider === "gitlab");
-  await Promise.all([
-    refreshBindings(io),
-    ...(gitlab ? [refreshGitlabProjectReads(io.queryClient)] : []),
-  ]);
+/** A GitLab trigger's save can connect its project. */
+async function rereadGitlabProjects(
+  queryClient: QueryClient,
+  { touches, newDrafts }: Held,
+): Promise<void> {
+  const changed = [
+    ...Object.values(touches),
+    ...Object.values(newDrafts).filter(hasNewDraftEdit),
+  ];
+  if (!changed.some(({ provider }) => provider === "gitlab")) return;
+  await refreshBotConnectorReads(queryClient, {
+    predicate: ({ queryKey }) =>
+      isGitlabProjectRead(queryKey) || isGitlabProjectCount(queryKey),
+  });
 }
 
 /** A stale or refused write rereads every connector query for this session. */

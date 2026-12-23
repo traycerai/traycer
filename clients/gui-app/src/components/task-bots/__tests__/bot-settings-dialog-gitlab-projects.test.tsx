@@ -20,9 +20,15 @@ import {
   openService,
   stored,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
-import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type {
+  BotConnectorSettingsFailure,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
-import type { ConnectorGitlabConnected } from "@traycer/protocol/environment/connector-mentions";
+import type {
+  ConnectorGitlabConnected,
+  ConnectorMentionChoice,
+} from "@traycer/protocol/environment/connector-mentions";
 import {
   createServer,
   ENABLED_SLACK,
@@ -752,6 +758,204 @@ describe("a stored trigger on a GitLab project that is off the list", () => {
       expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
       expect(within(dialog).queryAllByText("Not connected")).toHaveLength(
         notes,
+      );
+    },
+  );
+});
+
+describe("one Save that changes a GitLab trigger", () => {
+  const GITLAB_NAMED: ConnectorMentionChoice = {
+    provider: "gitlab",
+    state: "everywhere",
+    scopes: [],
+    names: [
+      {
+        installKey: "GL1",
+        scopeKey: "project:42",
+        mentionName: "Night Triage",
+        workspaceKey: "d".repeat(64),
+        workspaceLabel: "Acme",
+        followsDisplayName: false,
+      },
+    ],
+  };
+
+  it.each([
+    {
+      reread: "fail",
+      answer: (
+        _released: Promise<void>,
+        _send: () => Promise<BotConnectorSettingsResult>,
+      ): Promise<BotConnectorSettingsResult> =>
+        Promise.resolve({ kind: "unavailable" }),
+    },
+    {
+      reread: "are slow",
+      answer: (
+        released: Promise<void>,
+        send: () => Promise<BotConnectorSettingsResult>,
+      ): Promise<BotConnectorSettingsResult> => released.then(send),
+    },
+  ])(
+    "also saves the mention name and the mentions when the reads of them $reread",
+    async ({ answer }) => {
+      const released = deferred();
+      const server = createServer({
+        channels: [],
+        descriptors: [LISTED_GITLAB],
+        mentions: [GITLAB_NAMED],
+        mentionName: {
+          mentionName: "Night Triage",
+          version: "00000000-0000-4000-8000-000000000001",
+          workspaceLabel: "Acme",
+          workspaceKey: "d".repeat(64),
+          followsDisplayName: false,
+        },
+        gitlabConnected: [connected(42)],
+        bindings: [gitlabTrigger("b1", "project:42")],
+        optionsByScopeKind: {
+          "mention-project": [{ key: "project:42", label: "acme/one" }],
+          project: [{ key: "project:42", label: "acme/one" }],
+        },
+      });
+      const send = server.client.send.bind(server.client);
+      let triggerSent = false;
+      vi.spyOn(server.client, "send").mockImplementation((request, origin) => {
+        if (request.op === "bindings.update") triggerSent = true;
+        if (triggerSent && request.op === "mentions.list")
+          return answer(released.promise, () => send(request, origin));
+        return send(request, origin);
+      });
+      const user = userEvent.setup();
+      openDialog(server, OWNER_ID, false);
+      const dialog = await screen.findByRole("dialog");
+      await user.click(
+        await within(dialog).findByRole("button", { name: "GitLab" }),
+      );
+      const menu = await screen.findByRole("dialog", { name: "GitLab" });
+      await user.click(
+        await within(menu).findByRole("button", { name: "acme/one" }),
+      );
+      await user.click(
+        within(menu).getByRole("button", { name: "Edit mention name" }),
+      );
+      const input = await within(menu).findByRole("textbox", {
+        name: "Mention name",
+      });
+      await waitFor(() =>
+        expect(input.getAttribute("value")).toBe("Night Triage"),
+      );
+      await user.clear(input);
+      await user.type(input, "Helper{Enter}");
+      await waitFor(() =>
+        expect(opsOf(server, "mention-name.check")).toHaveLength(1),
+      );
+      await user.keyboard("{Escape}");
+      await triggersTab(user);
+      await user.click(
+        await within(dialog).findByRole("button", { name: "Edit" }),
+      );
+      await user.click(
+        within(dialog).getByRole("checkbox", { name: "Issue closed" }),
+      );
+      await user.click(saveButton());
+
+      await waitFor(() => {
+        expect(opsOf(server, "bindings.update")).toHaveLength(1);
+        expect(opsOf(server, "mention-name.update")).toHaveLength(1);
+        expect(opsOf(server, "mentions.update")).toHaveLength(1);
+      });
+      released.resolve();
+
+      await waitFor(() =>
+        expect(useBotSettingsDialogStore.getState().target).toBeNull(),
+      );
+      expect(screen.queryByText(/Couldn't save/)).toBeNull();
+    },
+  );
+
+  const TWO_EVENT_SENTRY: ConnectorTriggerDescriptor = {
+    ...SENTRY_DESCRIPTOR,
+    bindingSchema: {
+      ...SENTRY_DESCRIPTOR.bindingSchema,
+      triggers: [
+        ...SENTRY_DESCRIPTOR.bindingSchema.triggers,
+        {
+          kind: "issue.created",
+          label: "Issue created",
+          sender: "system",
+          parameters: [],
+          addressesBot: false,
+          requiresExistingConversation: false,
+        },
+      ],
+    },
+  };
+
+  it.each([
+    {
+      service: "GitLab",
+      event: "Issue closed",
+      counted: "asks",
+      invalidated: true,
+    },
+    {
+      service: "Sentry",
+      event: "Issue created",
+      counted: "does not ask",
+      invalidated: false,
+    },
+  ])(
+    "$counted for the GitLab project count again after a $service trigger changes",
+    async ({ service, event, invalidated }) => {
+      const server = createServer({
+        channels: [],
+        descriptors: [LISTED_GITLAB, TWO_EVENT_SENTRY],
+        bindings: [
+          service === "GitLab"
+            ? gitlabTrigger("b1", "project:42")
+            : {
+                ...stored({
+                  id: "b1",
+                  provider: "sentry",
+                  installKey: "S1",
+                  scopeKey: "project:7",
+                  triggers: [{ kind: "issue.resolved", parameters: {} }],
+                }),
+                ...KEY,
+              },
+        ],
+        options: [],
+      });
+      const count = [
+        "environment",
+        "connector-services",
+        "env-a",
+        "user-1",
+        "gitlab-projects",
+      ];
+      dialogState.queryClient.setQueryData(count, { all: false, count: 3 });
+      const user = userEvent.setup();
+      openDialog(server, OWNER_ID, false);
+      const dialog = await triggersTab(user);
+      const card = within(
+        await within(dialog).findByRole("group", { name: service }),
+      );
+      await user.click(card.getByRole("button", { name: "Edit" }));
+      await user.click(card.getByRole("checkbox", { name: event }));
+      expect(dialogState.queryClient.getQueryState(count)?.isInvalidated).toBe(
+        false,
+      );
+      await user.click(saveButton());
+
+      await waitFor(() => {
+        expect(useBotSettingsDialogStore.getState().target).toBeNull();
+        expect(opsOf(server, "bindings.update")).toHaveLength(1);
+        expect(dialogState.queryClient.isMutating()).toBe(0);
+        expect(dialogState.queryClient.isFetching()).toBe(0);
+      });
+      expect(dialogState.queryClient.getQueryState(count)?.isInvalidated).toBe(
+        invalidated,
       );
     },
   );

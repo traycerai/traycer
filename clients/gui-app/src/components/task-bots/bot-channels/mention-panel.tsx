@@ -20,6 +20,7 @@ import {
   mentionCopy,
   mentionText,
   sameScope,
+  takesMentions,
   type MentionService,
   type MentionWorkspace,
   type MentionScope,
@@ -208,7 +209,10 @@ function InstallPlaces(props: PlacesProps & { readonly installKey: string }) {
     enabled: true,
   });
   const scopes = choice?.scopes ?? [];
-  const options = places.options.filter((option) => option.key !== "all");
+  const options = places.options.filter(
+    ({ key }) =>
+      key !== "all" && takesMentions(service, { installKey, scopeKey: key }),
+  );
   const toggle = (scope: MentionScope, checked: boolean) =>
     form.choose(
       service,
@@ -234,7 +238,12 @@ function InstallPlaces(props: PlacesProps & { readonly installKey: string }) {
       })}
       <PlacesStatus places={places} />
       {provider === "gitlab" && places.status !== "loading" ? (
-        <ProjectPlaces {...props} covered={options} toggle={toggle} />
+        <ProjectPlaces
+          {...props}
+          covered={options}
+          named={places.options}
+          toggle={toggle}
+        />
       ) : null}
     </>
   );
@@ -281,6 +290,7 @@ function ProjectPlaces(
   props: ServiceProps & {
     readonly installKey: string;
     readonly covered: BotTriggerScopeOptions["options"];
+    readonly named: BotTriggerScopeOptions["options"];
     readonly toggle: (scope: MentionScope, checked: boolean) => void;
   },
 ) {
@@ -319,7 +329,8 @@ function ProjectPlaces(
   return projects.map(({ scopeKey, note, ...project }) => {
     const label =
       project.label ??
-      all.options.find((item) => item.key === scopeKey)?.label ??
+      [...props.named, ...all.options].find((item) => item.key === scopeKey)
+        ?.label ??
       unnamedPlace(provider, scopeKey);
     const scope = { installKey, scopeKey, label };
     const checked = scopes.some((item) => item.scopeKey === scopeKey);

@@ -29,6 +29,7 @@ export {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
   isBotConnectorRead,
+  isGitlabProjectCount,
   isGitlabProjectRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys/bot-connector-query-keys";

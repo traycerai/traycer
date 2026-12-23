@@ -919,6 +919,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           )
         )
           await connectors?.mentions.refreshNames();
+        for (const item of writes) void item.reread?.();
         if (failed.includes("Mention name")) {
           connectors?.channels.setPanel(null);
           setTab("channels");

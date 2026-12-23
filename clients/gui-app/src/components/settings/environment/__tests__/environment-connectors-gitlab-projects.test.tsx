@@ -14,7 +14,7 @@ import {
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { QueryObserver } from "@tanstack/react-query";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
+import { botConnectorQueryKeys, isGitlabProjectCount } from "@/lib/query-keys";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import type {
   GitlabProjectChoicesResponse,
@@ -237,6 +237,23 @@ describe("how many projects GitLab's row says are on", () => {
 
     answerWith(harness, COUNT_READ, json(200, { all: false, count: 4 }));
     await rereadServices(harness);
+
+    expect(
+      await screen.findByRole("button", { name: "4 projects" }),
+    ).toBeTruthy();
+  });
+
+  it("reads the count again when the GitLab project counts are asked for", async () => {
+    const harness = mountGitlab(EVENTS_ONLY, { all: false, count: 3 });
+    openPage(harness, "editor");
+    await screen.findByRole("button", { name: "3 projects" });
+
+    answerWith(harness, COUNT_READ, json(200, { all: false, count: 4 }));
+    await act(() =>
+      harness.queryClient.invalidateQueries({
+        predicate: ({ queryKey }) => isGitlabProjectCount(queryKey),
+      }),
+    );
 
     expect(
       await screen.findByRole("button", { name: "4 projects" }),

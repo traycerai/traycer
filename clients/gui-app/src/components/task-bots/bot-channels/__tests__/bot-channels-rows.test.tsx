@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
   ConnectorChatMention,
@@ -487,7 +487,7 @@ function project(
   return { installKey: GITLAB_INSTALL, scopeKey, state };
 }
 
-/** Opens GitLab's panel, whose places list acme/one alone. */
+/** Opens GitLab's panel, whose places list acme/one alone, a connected project. */
 async function openProjects(
   gitlabConnected: ConnectorGitlabConnected[],
   gitlabProjects: ConnectorMentionProject[] | null,
@@ -496,7 +496,7 @@ async function openProjects(
     channels: [],
     descriptors: [GITLAB_DESCRIPTOR],
     mentions: [{ ...GITHUB_CHOICE, provider: "gitlab" }],
-    gitlabConnected,
+    gitlabConnected: [project(PROJECT_ONE.key, "ready"), ...gitlabConnected],
     gitlabProjects,
     optionsByScopeKind: {
       "mention-project": [PROJECT_ONE],
@@ -533,7 +533,7 @@ describe("GitLab's connected projects", () => {
   });
 
   it("lists a ready project the places already hold once, with no note", async () => {
-    const { panel } = await openProjects([project("project:42", "ready")], []);
+    const { panel } = await openProjects([], []);
 
     expect(
       within(panel).getAllByRole("button", { name: /^acme\/one/ }),
@@ -664,6 +664,114 @@ describe("a GitLab project the bot names that is not connected", () => {
         opsOf(server, "mentions.update").map(({ write }) => write.scopeKeys),
       ).toEqual([["project:42", "project:43"]]),
     );
+  });
+
+  it.each([
+    { reread: "cannot be read again", placesFail: true },
+    { reread: "still list it", placesFail: false },
+  ])(
+    "keeps its name and can only be unticked once it is disconnected and the places $reread",
+    async ({ placesFail }) => {
+      const places = [PLACE_ONE, { key: "project:43", label: "acme/two" }];
+      const server = createServer({
+        channels: [],
+        descriptors: [GITLAB_DESCRIPTOR],
+        mentions: [narrowedTo([42, 43])],
+        gitlabConnected: [
+          project("project:42", "ready"),
+          project("project:43", "ready"),
+        ],
+        optionsByScopeKind: {
+          "mention-project": places,
+          // Only a failed re-read of the places leaves the name to look up.
+          project: placesFail ? places : [PLACE_ONE],
+        },
+      });
+      const user = userEvent.setup();
+      const { queryClient } = mount(server, EDITABLE);
+      await sectionLoaded();
+      await user.click(await screen.findByRole("button", { name: "GitLab" }));
+      const panel = screen.getByRole("dialog", { name: "GitLab" });
+      await within(panel).findByRole("button", { name: "acme/two" });
+
+      server.state.gitlabConnected = [project("project:42", "ready")];
+      const send = server.client.send.bind(server.client);
+      vi.spyOn(server.client, "send").mockImplementation((request, origin) =>
+        placesFail &&
+        request.op === "options.list" &&
+        request.query.scopeKind === "mention-project"
+          ? Promise.resolve({ kind: "unavailable" })
+          : send(request, origin),
+      );
+      await queryClient.invalidateQueries();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      const row = await within(panel).findByRole("button", {
+        name: /^acme\/two.*Not connected/,
+      });
+      expect(row.getAttribute("aria-pressed")).toBe("true");
+      expect(row).toHaveProperty("disabled", false);
+      expect(
+        within(panel).queryByRole("button", { name: "Retry" }) !== null,
+      ).toBe(placesFail);
+      expect(within(panel).getAllByText("Not connected")).toHaveLength(1);
+
+      await user.click(row);
+
+      expect(
+        within(panel).queryByRole("button", { name: /^acme\/two/ }),
+      ).toBeNull();
+    },
+  );
+
+  it("has no row when the places still list it and the bot does not name it", async () => {
+    const places = [PLACE_ONE, { key: "project:43", label: "acme/two" }];
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_DESCRIPTOR],
+      mentions: [narrowedTo([42])],
+      gitlabConnected: [project("project:42", "ready")],
+      optionsByScopeKind: { "mention-project": places, project: places },
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await sectionLoaded();
+    await user.click(await screen.findByRole("button", { name: "GitLab" }));
+    const panel = screen.getByRole("dialog", { name: "GitLab" });
+
+    await within(panel).findByRole("button", { name: "acme/one" });
+    expect(
+      within(panel).queryByRole("button", { name: /^acme\/two/ }),
+    ).toBeNull();
+  });
+
+  it("leaves every place tickable when the server cannot list the connected projects", async () => {
+    const places = [PLACE_ONE, { key: "project:43", label: "acme/two" }];
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_DESCRIPTOR],
+      mentions: [narrowedTo([42])],
+      gitlabConnected: null,
+      gitlabProjects: null,
+      optionsByScopeKind: { "mention-project": places, project: places },
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await sectionLoaded();
+    await user.click(await screen.findByRole("button", { name: "GitLab" }));
+    const panel = screen.getByRole("dialog", { name: "GitLab" });
+    const other = await within(panel).findByRole("button", {
+      name: "acme/two",
+    });
+
+    for (const row of [
+      within(panel).getByRole("button", { name: "acme/one" }),
+      other,
+    ])
+      expect(row).toHaveProperty("disabled", false);
+    await user.click(other);
+
+    expect(other.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("has no note when the server cannot list the connected projects", async () => {

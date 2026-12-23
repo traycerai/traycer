@@ -141,6 +141,16 @@ export function isProjectOff(
   );
 }
 
+/** Whether a place takes mentions. For a GitLab project the connected ones say
+ * so, because the list of places can be older than they are. */
+export function takesMentions(
+  { projects, listsProjects }: MentionService,
+  scope: MentionScope,
+): boolean {
+  const project = projects.find((item) => sameScope(item, scope));
+  return project ? project.state === "ready" : !listsProjects;
+}
+
 function isOn(choice: MentionChoice | null): boolean {
   return choice !== null && choice.state !== "removed";
 }

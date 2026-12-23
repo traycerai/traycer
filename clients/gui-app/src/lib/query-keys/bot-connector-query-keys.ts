@@ -192,6 +192,16 @@ export function isGitlabProjectRead(queryKey: readonly unknown[]): boolean {
   );
 }
 
+/** How many GitLab projects are on, in any environment. */
+export function isGitlabProjectCount(queryKey: readonly unknown[]): boolean {
+  const [area, kind] = queryKey;
+  return (
+    area === "environment" &&
+    kind === "connector-services" &&
+    queryKey.at(-1) === "gitlab-projects"
+  );
+}
+
 // Mutation keys use TanStack's structural comparison. Match the same client
 // instance and session as the address read without walking the live client.
 function webhookWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {
