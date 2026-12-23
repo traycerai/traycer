@@ -72,7 +72,10 @@ import type {
   RuntimeWorkerCallRequest,
   RuntimeWorkerCallResponse,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import { artifactSubscribeServerFrameSchemaV10 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  artifactSubscribeServerFrameSchemaV10,
+  artifactSubscribeServerFrameSchemaV13,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV12 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
@@ -81,6 +84,7 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { laneArtifactRecord } from "../test-support/lane-session-fixture";
@@ -186,14 +190,21 @@ interface RecoveryRig {
   /** Re-serve a compatible seed from the same Yjs lineage. */
   reseed(donor: Y.Doc, docGuid: string, authorityEpoch: string): Promise<void>;
   reseedFresh(donor: Y.Doc): Promise<void>;
+  /** The task was refused: the computer's own copy, read only, as a new document. */
+  serveKeptCopy(donor: Y.Doc): Promise<void>;
   /** Captured client body writes, including their document generation. */
   writes(): readonly BodyWrite[];
   captureBodyAcknowledger(): (authority: Y.Doc) => Promise<void>;
-  changePermission(role: "editor" | null, securityEpoch: number): Promise<void>;
+  changePermission(
+    role: "owner" | "editor" | null,
+    securityEpoch: number,
+  ): Promise<void>;
   restatePermission(
     role: "editor" | null,
     securityEpoch: number,
   ): Promise<void>;
+  /** Both lanes are back, and the status names this role. */
+  reconnectAs(role: "owner" | "editor", securityEpoch: number): Promise<void>;
   /** The authority applies one captured write and acknowledges its coverage. */
   applyAndAcknowledgeWrite(
     writeIndex: number,
@@ -892,6 +903,21 @@ function createRecoveryRig(input: {
       sendBodySeed(donor, docGuid, authorityEpoch, docGuid === DOC_GUID);
       await settle();
     },
+    async serveKeptCopy(donor) {
+      const parsed = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "doc",
+        hasBinaryPayload: true,
+        readOnly: true,
+        authorityEpoch: EPOCH,
+        artifactId: ARTIFACT,
+        docGuid: "guid-kept",
+        stateVectorBase64: encodeDocStateVectorBase64(donor),
+      });
+      if (parsed.kind !== "doc")
+        throw new Error(`expected a doc frame, got ${parsed.kind}`);
+      liveBody().onDoc(parsed, Y.encodeStateAsUpdate(donor));
+      await settle();
+    },
     async reseedFresh(donor) {
       sendBodySeed(donor, DOC_GUID, EPOCH, false);
       await settle();
@@ -929,6 +955,18 @@ function createRecoveryRig(input: {
         liveState().onSnapshot(
           stateSnapshot(EPOCH, "cold", input.artifactRecords),
         );
+      await settle();
+    },
+    async reconnectAs(role, securityEpoch) {
+      liveStatus().onConnectionStatus("open", null, null, null);
+      liveState().onConnectionStatus("open", null, null, null);
+      liveStatus().onSnapshot(
+        { ...statusSnapshot(EPOCH), permissionRole: role, securityEpoch },
+        true,
+      );
+      liveState().onSnapshot(
+        stateSnapshot(EPOCH, "cold", input.artifactRecords),
+      );
       await settle();
     },
     bodyUpdateRequests: () => bodyUpdateRequests,
@@ -1020,7 +1058,18 @@ function applyFirstWriteWithoutAcknowledging(
 describe("a body whose room leaves ready while a lease is still held", () => {
   const opened: OpenedStoreForTest[] = [];
 
+  function signIn(): void {
+    useAuthStore.setState({
+      profile: {
+        userId: "synthetic-user",
+        userName: "synthetic-user",
+        email: "synthetic-user",
+      },
+    });
+  }
+
   afterEach(() => {
+    useAuthStore.setState({ profile: null });
     const registry = __getOpenEpicRegistryForTests();
     for (const handle of opened.splice(0)) {
       registry.release(handle.epicId, "discard", null);
@@ -1173,7 +1222,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
   });
 
   it.each(["unsent", "applied without acknowledgment"] as const)(
-    "rejoins records and body after an owner-to-editor security reset with a %s edit",
+    "saves a %s edit in the same editor after its owner becomes an editor",
     async (delivery) => {
       const rig = createRecoveryRig({
         role: "owner",
@@ -1198,43 +1247,32 @@ describe("a body whose room leaves ready while a lease is still held", () => {
         expect(handle.store.getState().permissionRole).toBe("owner");
         const oldAck = rig.captureBodyAcknowledger();
         if (delivery === "unsent") await rig.holdBodyTransport();
-        await editBody(rig, " before reset");
+        await editBody(rig, " before");
+        const shown = residentFragment(rig);
         const oldWriteCount = delivery === "unsent" ? 0 : 1;
         expect(rig.writes()).toHaveLength(oldWriteCount);
         if (delivery !== "unsent") {
           applyFirstWriteWithoutAcknowledging(rig, authority);
-          expect(bodyText(authority)).toContain("before reset");
+          expect(bodyText(authority)).toContain("before");
         }
         expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
 
         await rig.changePermission("editor", 2);
-        expect(handle.store.getState().permissionRole).toBeNull();
-        await oldAck(authority);
-        expect(rig.writes()).toHaveLength(oldWriteCount);
-        await rig.deliverRecords("cold");
-        await rig.recoverBodyTransport();
-        await rig.reseedFresh(authority);
+        const changed = handle.store.getState();
+        expect(changed.permissionRole).toBe("editor");
+        expect(changed.accessLost).toBe(false);
+        expect(changed.displayedWriterByArtifactId[ARTIFACT]).toBe("writable");
+        expect(changed.getArtifactBodyAvailability(ARTIFACT)).toBe("ready");
+        expect(residentFragment(rig)).toBe(shown);
+        expect(rig.subscriptionCount()).toBe(1);
 
-        const rejoined = handle.store.getState();
-        expect(rejoined.permissionRole).toBe("editor");
-        expect(rejoined.accessLost).toBe(false);
-        expect(rejoined.displayedWriterByArtifactId[ARTIFACT]).toBe("writable");
-        expect(rejoined.getArtifactBodyAvailability(ARTIFACT)).toBe("ready");
-        expect(rejoined.getArtifactFragment(ARTIFACT)?.toJSON()).toContain(
-          "saved before reset",
-        );
-        if (delivery === "unsent") {
-          expect(bodyText(authority)).not.toContain("before reset");
-          expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
-        }
-
-        await editBody(rig, " after rejoin");
-        await oldAck(authority);
-        expect(handle.store.getState().isDirty).toBe(true);
-        expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
-        expect(
-          handle.store.getState().getArtifactFragment(ARTIFACT)?.toJSON(),
-        ).toContain("after rejoin");
+        if (delivery === "unsent") await rig.continueBodyTransport();
+        else await oldAck(authority);
+        await editBody(rig, " after");
+        for (const index of rig.writes().keys())
+          await rig.applyAndAcknowledgeWrite(index, DOC_GUID, authority, EPOCH);
+        expect(bodyText(authority)).toContain("saved before after");
+        expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(false);
       } finally {
         unobserve?.();
         tile.release();
@@ -1461,6 +1499,101 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       authority.destroy();
     }
   });
+
+  describe.each([
+    ["editor", "owner"],
+    ["owner", "editor"],
+  ] as const)("a person who goes from %s to %s", (from, to) => {
+    async function openAs(role: "owner" | "editor") {
+      signIn();
+      const rig = createRecoveryRig({ role, artifactRecords: [] });
+      opened.push(rig.handle);
+      await rig.announceEpoch();
+      const tile = await rig.mountTile();
+      const authority = await rig.seed("hello");
+      return { rig, tile, authority, shown: residentFragment(rig) };
+    }
+
+    async function expectAllSaved(
+      rig: RecoveryRig,
+      authority: Y.Doc,
+      text: string,
+    ): Promise<void> {
+      for (const index of rig.writes().keys())
+        await rig.applyAndAcknowledgeWrite(index, DOC_GUID, authority, EPOCH);
+      expect(
+        authority.getXmlFragment(artifactBodyFragmentName(ARTIFACT)).toJSON(),
+      ).toBe(`<paragraph>${text}</paragraph>`);
+      expect(rig.handle.store.getState().isDirty).toBe(false);
+    }
+
+    it("goes on typing in the same document, and no letter is lost", async () => {
+      const { rig, tile, authority, shown } = await openAs(from);
+      await editBody(rig, " one");
+      const letterOnItsWay = rig.holdNextBodyUpdate();
+      await editBody(rig, " two");
+      const letter = await letterOnItsWay;
+
+      await rig.changePermission(to, 2);
+      expectAdmission(await letter.deliver(), "worker-owned");
+      await editBody(rig, " three");
+
+      expect(rig.handle.store.getState().permissionRole).toBe(to);
+      expect(residentFragment(rig)).toBe(shown);
+      expect(rig.subscriptionCount()).toBe(1);
+      expect(rig.subscriptionIsOpen()).toBe(true);
+      await expectAllSaved(rig, authority, "hello one two three");
+      tile.release();
+      authority.destroy();
+    });
+
+    it("keeps what was typed while the connection was away during the change", async () => {
+      const { rig, tile, authority, shown } = await openAs(from);
+      await rig.disconnect();
+      await editBody(rig, " offline");
+
+      await rig.reconnectAs(to, 2);
+      await rig.recoverBodyTransport();
+      await rig.reseed(authority, DOC_GUID, EPOCH);
+
+      expect(rig.handle.store.getState().permissionRole).toBe(to);
+      expect(residentFragment(rig)).toBe(shown);
+      expect(rig.subscriptionCount()).toBe(1);
+      await expectAllSaved(rig, authority, "hello offline");
+      tile.release();
+      authority.destroy();
+    });
+  });
+
+  it.each([true, false])(
+    "goes on showing a refused task's document, read only, without opening the task again (last edit acknowledged: %s)",
+    async (acknowledged) => {
+      signIn();
+      const rig = rigUnderTest();
+      await rig.announceEpoch();
+      const tile = await rig.mountTile();
+      const authority = await rig.seed("hello");
+      await editBody(rig, " unsent");
+      if (acknowledged)
+        await rig.applyAndAcknowledgeWrite(0, DOC_GUID, authority, EPOCH);
+
+      const kept = bodyDocument("hello unsent");
+      await rig.serveKeptCopy(kept);
+
+      const state = rig.handle.store.getState();
+      expect(state.poolTaskStatus).not.toBe("replace");
+      expect(state.accessLost).toBe(false);
+      expect(state.getArtifactBodyAvailability(ARTIFACT)).toBe("ready");
+      expect(state.displayedWriterByArtifactId[ARTIFACT]).not.toBe("writable");
+      expect(residentFragment(rig).toJSON()).toBe(
+        "<paragraph>hello unsent</paragraph>",
+      );
+      expect(rig.writes()).toHaveLength(1);
+      tile.release();
+      authority.destroy();
+      kept.destroy();
+    },
+  );
 
   it.each([1, 2])(
     "keeps the abandoned lane closed until a writable regrant at security epoch %s",

@@ -205,6 +205,8 @@ export function createEpicStatusLaneAdapter(
    * restatement would double-report one event.
    */
   let observedSecurityEpoch: number | null = null;
+  /** Whether the frame that carried it named a role. */
+  let observedAccess = false;
 
   function closeStreamClient(): void {
     if (client === null) return;
@@ -221,7 +223,12 @@ export function createEpicStatusLaneAdapter(
 
   /**
    * Fold a `securityEpoch` observation, asking for a rebuild only on a genuine
-   * INCREASE within one authority epoch.
+   * INCREASE within one authority epoch that takes access away or gives it
+   * back.
+   *
+   * The epoch also counts a move between owner and editor. Both read and write
+   * everything in the task, so what this client holds stays right, and a
+   * rebuild would drop the open document and the letters still on their way.
    *
    * The first observation establishes the value and asks for nothing - that is
    * the client learning where it stands, not authorization moving underneath
@@ -229,10 +236,16 @@ export function createEpicStatusLaneAdapter(
    * both the most ordinary path and the one where a fabricated recovery request
    * is hardest to notice.
    */
-  function foldSecurityEpoch(securityEpoch: number): void {
+  function foldSecurityEpoch(
+    frame: Pick<EpicStatusSnapshotFrame, "securityEpoch" | "permissionRole">,
+  ): void {
     const previous = observedSecurityEpoch;
+    const hadAccess = observedAccess;
+    const { securityEpoch } = frame;
     observedSecurityEpoch = securityEpoch;
+    observedAccess = grantedRole(frame.permissionRole) !== null;
     if (previous === null || securityEpoch <= previous) return;
+    if (hadAccess && observedAccess) return;
     host?.requestReplacement(
       "security-epoch-changed",
       securityEpochTransition(securityEpoch),
@@ -296,7 +309,7 @@ export function createEpicStatusLaneAdapter(
         // `observedSecurityEpoch` on an authority change, so running it first
         // is what makes the new epoch's first security value an ESTABLISHING
         // observation rather than a comparison against the old epoch's.
-        foldSecurityEpoch(frame.securityEpoch);
+        foldSecurityEpoch(frame);
         // The BOUNDARY first, because it is what makes this cycle's answer
         // authoritative and the facts below are that answer's contents.
         //
@@ -382,7 +395,7 @@ export function createEpicStatusLaneAdapter(
             // just adopted it. The socket stays open and owes nothing further,
             // so `currentRole` and the control-freshness latch stay cleared and
             // every write is refused for the life of the session.
-            foldSecurityEpoch(frame.securityEpoch);
+            foldSecurityEpoch(frame);
             emit({
               kind: "permission-changed",
               role: grantedRole(frame.permissionRole),

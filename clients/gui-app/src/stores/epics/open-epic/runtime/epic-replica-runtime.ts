@@ -1283,7 +1283,9 @@ export function createEpicReplicaRuntime(
       }
       if (
         event.kind === "room-snapshot" &&
-        (onPool || getCurrentUserId() !== null) &&
+        // A computer serves a document read only once the cloud has refused the
+        // task. It is shown in place: a new session would only be refused.
+        (onPool || (event.readOnly !== true && getCurrentUserId() !== null)) &&
         tier.replacesHeldBody(event.artifactRoomId, event.docGuid)
       ) {
         fenceTask("replace");
