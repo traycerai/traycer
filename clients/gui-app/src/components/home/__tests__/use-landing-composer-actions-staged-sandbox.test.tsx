@@ -2313,6 +2313,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
   it.each([
     ["a task still being set up", attachBusy()],
     ["a plain failure", attachRefusal("RPC_ERROR")],
+    ["the team's plan", teamPlanRequiredRefusal()],
   ] as const)(
     "says only that the message was not sent when nothing was returned (%s)",
     async (_label, error) => {

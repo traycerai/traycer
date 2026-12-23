@@ -251,7 +251,7 @@ describe("a desktop Send its team refuses", () => {
     );
   });
 
-  it("still says why when main can't give the message back yet", async ({
+  it("says only that the message wasn't sent while main can't give it back yet", async ({
     signal,
   }) => {
     const { refuse } = await sendToTeamSandbox(signal, desktopHandoff(null));
@@ -259,7 +259,7 @@ describe("a desktop Send its team refuses", () => {
     await refuse();
 
     expect(vi.mocked(toast.error).mock.calls.map(([line]) => line)).toEqual([
-      STAGED_ATTACH_FAILED_COPY,
+      "Couldn't send your message.",
     ]);
     expect(landingMocks.navigate).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
