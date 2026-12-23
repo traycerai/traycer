@@ -599,6 +599,35 @@ describe("arms 1 and 2: the host's verdict", () => {
     expect(other.detail).toBe("off");
   });
 
+  it.each([
+    [LABEL, `"${LABEL}"`],
+    [null, "the host"],
+  ])(
+    "says where a chat the host doesn't show may be missing, without ids (host label %s)",
+    (hostLabel, named) => {
+      const view = describeChatPreContent(
+        input({
+          session: {
+            ...stream("closed", 0),
+            fatalClose: {
+              code: "CHAT_NOT_VISIBLE",
+              reason:
+                "CHAT_NOT_VISIBLE: Chat 'c1' is not visible in epic 'e1'.",
+              upgradeGuidance: null,
+            },
+          },
+          hostLabel,
+        }),
+      );
+      expect(view.headline).toBe("This agent could not be opened.");
+      expect(view.detail).toBe(
+        `It isn't on ${named}, or you don't have access to it.`,
+      );
+      expect(view.offersTryAgain).toBe(true);
+      expect(view.offersReport).toBe(true);
+    },
+  );
+
   it("keeps the host update for a disk-format refusal even when the host is newer than the app", () => {
     // HOST_OLDER_THAN_DATA is a fact about the host's own reader, so no app
     // version can make updating the app the fix.
