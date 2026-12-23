@@ -26,6 +26,10 @@ import {
   seedMarkedClaim,
   seedUnconfirmedMarked,
   syncCount,
+  MESSAGE_CONTENT,
+  SANDBOX_ID,
+  usePendingSandboxSendStore,
+  type MarkedRow,
 } from "./marked-pending-send-harness";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, cleanup, waitFor } from "@testing-library/react";
@@ -34,11 +38,12 @@ import type { TaskEnvironmentAttachmentResult } from "@traycer-clients/shared/ho
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
 import {
   SANDBOX_CANNOT_OPEN_TASK_COPY,
-  STAGED_ATTACH_UNANSWERED_COPY,
-  TEAM_PLAN_STAGED_SEND_COPY,
+  STAGED_ATTACH_FAILED_COPY,
 } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 import { useLandingSendStamps } from "@/lib/persist/landing-sends-port";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import type { PendingSandboxSendDispatch } from "@/stores/sandboxes/pending-sandbox-send-store";
 
 /** How long a held check or a lookup that could not tell waits before it asks again. */
 const RETRY_MS = 30_000;
@@ -327,7 +332,7 @@ describe("a marked send its landing left behind, on a team's new sandbox", () =>
   });
 
   it.each([
-    ["the team's plan", "team_plan_required", TEAM_PLAN_STAGED_SEND_COPY],
+    ["the team's plan", "team_plan_required", STAGED_ATTACH_FAILED_COPY],
     ["the person's access", "forbidden", SANDBOX_CANNOT_OPEN_TASK_COPY],
   ] as const)(
     "goes back to Drafts once, with the reason, when the attachment is refused for %s",
@@ -406,7 +411,7 @@ describe("a marked send its landing left behind, on a team's new sandbox", () =>
     expect([...main.drafts.keys()]).toEqual([recoveryDraftIdOf(row.id)]);
     await waitFor(() => {
       expect(said.mock.calls.map(([message]) => message)).toEqual([
-        STAGED_ATTACH_UNANSWERED_COPY,
+        STAGED_ATTACH_FAILED_COPY,
       ]);
     });
   });
@@ -443,7 +448,7 @@ describe("a marked send its landing left behind, on a team's new sandbox", () =>
       expect(main.raw(row.pendingKey)).toBe("null");
       await vi.waitFor(() => {
         expect(said.mock.calls.map(([message]) => message)).toEqual([
-          STAGED_ATTACH_UNANSWERED_COPY,
+          STAGED_ATTACH_FAILED_COPY,
         ]);
       });
     },
@@ -467,16 +472,18 @@ describe("a marked send its landing left behind, on a team's new sandbox", () =>
 });
 
 describe("a marked send an older version confirmed before its task was attached", () => {
-  async function leftConfirmed() {
+  async function leftConfirmed(create: "claimed" | "unclaimed") {
     const row = await seedUnconfirmedMarkedAt(
       Date.now() - 60 * 60_000,
       TEAM_TARGET,
     );
+    const { epicId } = usePendingSandboxSendStore.getState().sends[row.id];
     main.setRaw(
       row.pendingKey,
       JSON.stringify({
         ...JSON.parse(main.raw(row.pendingKey) ?? "null"),
         epicConfirmed: true,
+        ...(create === "claimed" ? claimedCreate(row, epicId) : {}),
       }),
     );
     useStagedSandboxStore
@@ -496,7 +503,7 @@ describe("a marked send an older version confirmed before its task was attached"
 
   it("goes back to Drafts once, with the reason, and creates no agent", async () => {
     mocks.attachTask.mockResolvedValue({ kind: "team_plan_required" });
-    const { row, said } = await leftConfirmed();
+    const { row, said } = await leftConfirmed("unclaimed");
 
     await waitFor(() => {
       expect(main.commits).toBe(1);
@@ -504,7 +511,7 @@ describe("a marked send an older version confirmed before its task was attached"
     expect([...main.drafts.keys()]).toEqual([recoveryDraftIdOf(row.id)]);
     await waitFor(() => {
       expect(said.mock.calls.map(([message]) => message)).toEqual([
-        TEAM_PLAN_STAGED_SEND_COPY,
+        STAGED_ATTACH_FAILED_COPY,
       ]);
     });
     expect(receiptRecordedFor(row.id)).toBeDefined();
@@ -522,11 +529,11 @@ describe("a marked send an older version confirmed before its task was attached"
     async (_name, delayReturn) => {
       mocks.attachTask.mockResolvedValue({ kind: "team_plan_required" });
       delayReturn();
-      const { said } = await leftConfirmed();
+      const { said } = await leftConfirmed("unclaimed");
 
       await waitFor(() => {
         expect(said.mock.calls.map(([message]) => message)).toEqual([
-          TEAM_PLAN_STAGED_SEND_COPY,
+          STAGED_ATTACH_FAILED_COPY,
         ]);
       });
       expect(syncCount("return-driver")).toBe(1);
@@ -537,7 +544,7 @@ describe("a marked send an older version confirmed before its task was attached"
   it("is delivered only once its task is attached", async () => {
     const checked = deferred<TaskEnvironmentAttachmentResult>();
     mocks.attachTask.mockReturnValue(checked.promise);
-    await leftConfirmed();
+    await leftConfirmed("unclaimed");
     await waitFor(() => {
       expect(mocks.attachTask).toHaveBeenCalledTimes(1);
     });
@@ -559,7 +566,7 @@ describe("a marked send an older version confirmed before its task was attached"
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    const { row } = await leftConfirmed();
+    const { row } = await leftConfirmed("unclaimed");
     await act(() => vi.advanceTimersByTimeAsync(ATTACH_RECHECK_MS));
     expect(mocks.attachTask).not.toHaveBeenCalled();
     expect(createChatCalls()).toHaveLength(0);
@@ -584,7 +591,7 @@ describe("a marked send an older version confirmed before its task was attached"
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    const { said } = await leftConfirmed();
+    const { said } = await leftConfirmed("unclaimed");
     await waitFor(() => {
       expect(mocks.attachTask).toHaveBeenCalledTimes(1);
     });
@@ -612,7 +619,7 @@ describe("a marked send an older version confirmed before its task was attached"
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    await leftConfirmed();
+    await leftConfirmed("unclaimed");
     await main.whenAsked("return-driver", 1);
 
     await act(() =>
@@ -634,7 +641,7 @@ describe("a marked send an older version confirmed before its task was attached"
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    const { row, said } = await leftConfirmed();
+    const { row, said } = await leftConfirmed("unclaimed");
     for (let asked = 1; asked < heldAsks; asked += 1) {
       await main.whenAsked("return-driver", asked);
       await act(() => vi.advanceTimersByTimeAsync(RETRY_MS));
@@ -664,7 +671,7 @@ describe("a marked send an older version confirmed before its task was attached"
     });
     // The fixture's sandbox list counts as current for a minute only.
     mocks.listReadAt = Date.now() + 10 * 60_000;
-    await leftConfirmed();
+    await leftConfirmed("unclaimed");
     for (
       let waited = 0;
       waited < HELD_LANDING_SEND_DEADLINE_MS;
@@ -683,7 +690,7 @@ describe("a marked send an older version confirmed before its task was attached"
   it("says where the message went when its return is finished later", async () => {
     mocks.attachTask.mockResolvedValue({ kind: "team_plan_required" });
     main.holdPrepares(Number.POSITIVE_INFINITY);
-    const { row, said } = await leftConfirmed();
+    const { row, said } = await leftConfirmed("unclaimed");
     await waitFor(() => {
       expect(said).toHaveBeenCalledTimes(1);
     });
@@ -721,7 +728,56 @@ describe("a marked send an older version confirmed before its task was attached"
     });
     expect(said).toHaveBeenCalledTimes(1);
   });
+
+  it("goes on with an agent create already claimed, though the attachment would be refused", async () => {
+    mocks.attachTask.mockResolvedValue({ kind: "team_plan_required" });
+    await leftConfirmed("claimed");
+
+    await waitForCreateChats(1);
+  });
 });
+
+/** The agent create a window had claimed for this send before it closed. */
+function claimedCreate(
+  row: MarkedRow,
+  epicId: string,
+): {
+  readonly dispatch: PendingSandboxSendDispatch;
+  readonly observationRequestedAt: number;
+} {
+  return {
+    dispatch: {
+      input: {
+        epicId,
+        hostId: SANDBOX_HOST,
+        parentId: null,
+        title: "",
+        chatId: row.chatId,
+        workspaceMode: "folderless",
+        worktreeIntent: null,
+        settings: PICKED_SETTINGS,
+        initialMessage: {
+          messageId: row.messageId,
+          clientActionId: row.clientActionId,
+          content: MESSAGE_CONTENT,
+          sender: { type: "user", userId: "user-1" },
+          settings: PICKED_SETTINGS,
+          accountContext: { type: "PERSONAL" },
+          sentFromHostId: null,
+        },
+      },
+      status: "sending",
+      delivery: {
+        chatId: row.chatId,
+        hostId: SANDBOX_HOST,
+        sandboxId: SANDBOX_ID,
+        readySeconds: 24,
+      },
+    },
+    // A claim asks for an observation: a row read after it counts.
+    observationRequestedAt: 1_000,
+  };
+}
 
 /** A record written before sends named their task's host. */
 function withoutTaskHost(raw: string | null): string {

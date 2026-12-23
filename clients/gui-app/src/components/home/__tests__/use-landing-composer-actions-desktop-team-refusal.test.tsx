@@ -25,7 +25,7 @@ import {
   installDesktopUndeliveredSends,
   resetUndeliveredSendsForTests,
 } from "@/lib/persist/undelivered-sends-port";
-import { TEAM_PLAN_STAGED_SEND_COPY } from "@/hooks/epic/use-epic-attach-environment-mutation";
+import { STAGED_ATTACH_FAILED_COPY } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { tabItemId } from "@/stores/tabs/layout";
@@ -192,7 +192,7 @@ describe("a desktop Send its team refuses", () => {
     expect(desktop.confirmAccepted).not.toHaveBeenCalled();
     expect(desktop.finishConfirmation).toHaveBeenCalledTimes(1);
     expect(vi.mocked(toast.error).mock.calls.map(([line]) => line)).toEqual([
-      TEAM_PLAN_STAGED_SEND_COPY,
+      STAGED_ATTACH_FAILED_COPY,
     ]);
 
     landingMocks.navigate.mockClear();
@@ -227,7 +227,7 @@ describe("a desktop Send its team refuses", () => {
       label: "Open draft",
     });
     expect(vi.mocked(toast.error).mock.calls.map(([line]) => line)).toEqual([
-      TEAM_PLAN_STAGED_SEND_COPY,
+      STAGED_ATTACH_FAILED_COPY,
     ]);
   });
 
@@ -259,7 +259,7 @@ describe("a desktop Send its team refuses", () => {
     await refuse();
 
     expect(vi.mocked(toast.error).mock.calls.map(([line]) => line)).toEqual([
-      TEAM_PLAN_STAGED_SEND_COPY,
+      STAGED_ATTACH_FAILED_COPY,
     ]);
     expect(landingMocks.navigate).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
