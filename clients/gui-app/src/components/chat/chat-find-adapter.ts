@@ -371,12 +371,14 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.getMountedMessageRoot = options.getMountedMessageRoot;
     this.getMountedUnitRoot = options.getMountedUnitRoot;
     this.highlighter = new ChatFindHighlighter();
-    // Only the active unit is observed, only while find has a target. Async
-    // diagram rendering can replace its DOM without changing transcript rows.
+    // Observed only while find has a target. Async diagram rendering can
+    // replace the active unit's DOM without changing transcript rows.
     // Ignore our own hit attributes so a repaint cannot schedule itself.
-    this.mountedObserver = new MutationObserver(() =>
-      this.syncMountedHighlight(),
-    );
+    this.mountedObserver = new MutationObserver((records) => {
+      if (records.some((record) => this.disturbsPaintedRoot(record))) {
+        this.syncMountedHighlight();
+      }
+    });
     this.snapshot = createChatFindSnapshot({
       requestId: 0,
       status: "idle",
@@ -1435,15 +1437,33 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     if (this.observedRoot === root) return;
     this.mountedObserver.disconnect();
     this.observedRoot = root;
-    if (root !== null) {
-      this.mountedObserver.observe(root, {
-        subtree: true,
-        childList: true,
-        characterData: true,
-        attributes: true,
-        attributeFilter: [FIND_VISIBLE_ATTR],
-      });
+    if (root === null) return;
+    this.mountedObserver.observe(root, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: [FIND_VISIBLE_ATTR],
+    });
+    // The list puts its rows back in reading order a while after a landing. A
+    // moved row keeps its elements, but the move collapses the painted range.
+    for (
+      let ancestor = root.parentElement;
+      ancestor !== null;
+      ancestor = ancestor.parentElement
+    ) {
+      this.mountedObserver.observe(ancestor, { childList: true });
     }
+  }
+
+  /** Whether a change is inside the painted root, or took the root with it. */
+  private disturbsPaintedRoot(record: MutationRecord): boolean {
+    const root = this.observedRoot;
+    if (root === null) return false;
+    return (
+      root.contains(record.target) ||
+      Array.from(record.removedNodes).some((node) => node.contains(root))
+    );
   }
 
   private clearHighlight(): void {

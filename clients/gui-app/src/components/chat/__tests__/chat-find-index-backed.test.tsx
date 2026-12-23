@@ -818,6 +818,45 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     highlights.restore();
   });
 
+  it("paints the match again when the list moves its row", async () => {
+    const highlights = installMockHighlights();
+    const host = hostFixture(fakeFind([]));
+    const transcript = oldAndNew(true);
+    const find = renderFind({
+      initial: transcript,
+      client: host.client,
+      queryClient: host.queryClient,
+      scroller,
+      requestIndexJump,
+      requestIndexRead,
+    });
+    find.scrollToLocation.mockImplementation(
+      (_location: unknown, afterSettle: () => void) => afterSettle(),
+    );
+    mountRow(scroller, transcript.messages[0]);
+    act(() => {
+      void find.getAdapter().search({
+        requestId: 1,
+        query: "haystack",
+        matchCase: false,
+      });
+    });
+    flushFrames();
+    expect(activeHighlightText(highlights.values)).toBe("haystack");
+
+    const row = scroller.children[0];
+    const moved = new Promise((resolve) => {
+      new MutationObserver(resolve).observe(scroller, { childList: true });
+    });
+    scroller.append(row);
+    expect(activeHighlightText(highlights.values)).toBe("");
+    await moved;
+    flushFrames();
+
+    expect(activeHighlightText(highlights.values)).toBe("haystack");
+    highlights.restore();
+  });
+
   it("does not double count a hit inside the hydrated window", async () => {
     const host = hostFixture(
       fakeFind([
