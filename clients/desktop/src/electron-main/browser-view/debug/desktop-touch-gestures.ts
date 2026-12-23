@@ -264,6 +264,8 @@ function desktopTouchGestureSource(): string {
     context.font = [style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily].join(" ");
     return context.measureText(text).width;
   };
+  // Right-to-left letters, and the marks that turn text right to left.
+  const RIGHT_TO_LEFT = /[\u0590-\u08FF\u200F\u202B\u202E\u2067\uD802\uD803\uD83A\uD83B\uFB1D-\uFDFF\uFE70-\uFEFC]/;
   // The row of a wrapped textarea that has the caret, as the page drew it, from
   // the first offset of each: Chromium alone knows where the text broke. Null
   // when something covers the rows. A caret at a break is on the lower row for
@@ -296,7 +298,8 @@ function desktopTouchGestureSource(): string {
       if (bottom === last && visible < box.contentBottom - 1) {
         const end = caretAt(box.right - 0.5, base + bottom);
         const rest = element.value.slice(end, offset);
-        if (atStart ? end < offset || (end === offset && element.value[offset] !== "\n") : rest.trim() !== "") return { hidden: "below" };
+        // The end is on this row with only spaces, then at most one line break, before it.
+        if (atStart ? end < offset || (end === offset && element.value[offset] !== "\n") : !/^[^\S\n]*\n?$/.test(rest)) return { hidden: "below" };
       }
       from = 0;
       to = bottom;
@@ -331,7 +334,9 @@ function desktopTouchGestureSource(): string {
       const wraps = !/^(pre|nowrap)$/.test(style.whiteSpace);
       const left = element.clientLeft + padLeft - element.scrollLeft;
       const contentTop = element.clientTop + padTop - element.scrollTop;
-      const row = wraps
+      // The drawn rows are read only where each starts at its left edge.
+      const drawn = wraps && style.direction === "ltr" && !RIGHT_TO_LEFT.test(element.value);
+      const row = drawn
         ? drawnRow(element, bounds, scale, {
             left,
             right: left + width,
@@ -342,7 +347,7 @@ function desktopTouchGestureSource(): string {
             line,
           }, offset, atStart)
         : null;
-      covered = wraps && !row;
+      covered = drawn && !row;
       let lines = 0, used = 0;
       if (row && !row.hidden) used = measure(style, element.value.slice(row.first, offset));
       else before.split("\n").forEach((paragraph, index) => {
@@ -383,7 +388,7 @@ function desktopTouchGestureSource(): string {
       control.offsetHeight, control.clientLeft, control.clientTop, control.clientWidth, control.clientHeight,
       control.scrollLeft, control.scrollTop, control.scrollHeight,
       style.paddingLeft, style.paddingTop, style.paddingRight, style.paddingBottom,
-      style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily, style.lineHeight, style.whiteSpace,
+      style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily, style.lineHeight, style.whiteSpace, style.direction,
     ].join("|");
     if (!controlSelection || controlSelection.control !== control || controlSelection.key !== key || controlSelection.value !== control.value) {
       controlSelection = { control, key, value: control.value, first: controlCaret(control, start, true), last: controlCaret(control, end, false) };
@@ -433,6 +438,8 @@ function desktopTouchGestureSource(): string {
     window.visualViewport.addEventListener("scroll", trusted(watched));
     window.visualViewport.addEventListener("resize", trusted(watched));
   }
+  // A font that arrives late changes the widths measured and nothing in the key.
+  if (document.fonts) document.fonts.addEventListener("loadingdone", trusted(() => { controlSelection = null; }));
   let touching = false;
   let singleTouchPrevented = false;
   let openGuard = null;
