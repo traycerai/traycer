@@ -8162,6 +8162,8 @@ export interface RangeAnswerDoubts {
   /** Whether this record's body may predate a write to it. */
   readonly mayPredateWrite: (message: OpenMessage) => boolean;
   readonly writingTurnId: string | null;
+  /** Whether the answer may seat only the rows it serves, never a whole turn. */
+  readonly servedRowsOnly: boolean;
 }
 
 /**
@@ -8264,6 +8266,7 @@ function doubtedRowOffsets(
           ),
           rowId,
           ordinal: response.fromOrdinal + offset,
+          servedRowsOnly: doubts.servedRowsOnly,
         });
       provenTurns.set(source.turnKey, proven);
     }
@@ -8290,10 +8293,11 @@ function servedTurnMatchesIndex(
     /** One of the turn's rows, and where the answer served it. */
     readonly rowId: string;
     readonly ordinal: number;
+    readonly servedRowsOnly: boolean;
   },
 ): boolean {
   if (!window.skeletonComplete) return false;
-  const { turnRows, rowId, ordinal } = turn;
+  const { turnRows, rowId, ordinal, servedRowsOnly } = turn;
   const recordIds = new Set(
     turnRows.flatMap((row) => rowRecordIds(row.source).messageIds),
   );
@@ -8309,6 +8313,14 @@ function servedTurnMatchesIndex(
   const fromOrdinal =
     ordinal - turnRows.findIndex((row) => row.rowId === rowId);
   const toOrdinal = fromOrdinal + turnRows.length;
+  // Seating part of a turn too large for one frame stops a later answer from
+  // seating all of it, and every row left out downloads the turn again.
+  if (
+    servedRowsOnly &&
+    (fromOrdinal < response.fromOrdinal ||
+      toOrdinal > response.fromOrdinal + response.rowIds.length)
+  )
+    return false;
   const anchor = window.skeleton[ordinal]?.createdAt;
   if (
     [fromOrdinal - 1, toOrdinal].some((edge) => {

@@ -90,6 +90,19 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  /** Under `mentions`, so a refresh of that read also drops this one. */
+  renamedMentions: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    rename: { readonly title: string; readonly at: number } | null,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "mentions",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    "renamed",
+    rename,
+  ],
   mentionName: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,

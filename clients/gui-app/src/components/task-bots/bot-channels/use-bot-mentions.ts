@@ -17,8 +17,13 @@ import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 import {
+  useRecentBotRename,
+  type BotRename,
+} from "@/stores/task-bots/bot-rename-store";
+import {
   mentionServices,
   mentionWrite,
+  nameFollowsTitle,
   sameChoice,
   type MentionDraft,
   type MentionListing,
@@ -66,6 +71,23 @@ function empty(stamp: string): Draft {
   return { stamp, changes: new Map(), labels: new Map(), open: null };
 }
 
+/** Hides the automatic names a rename has retired. Custom names outlive it. */
+function withoutRetiredNames(
+  services: readonly MentionService[],
+  rename: BotRename,
+  readAt: number,
+): readonly MentionService[] {
+  return services.map((service) => ({
+    ...service,
+    workspaces: service.workspaces.filter(
+      (workspace) =>
+        workspace.followsDisplayName !== true ||
+        (readAt >= rename.at &&
+          nameFollowsTitle(workspace.mentionName, rename.title)),
+    ),
+  }));
+}
+
 function useMentionReads(bot: ConnectorBotKey) {
   const viewer = useBotConnectorViewer();
   const client = useQueryClient();
@@ -98,6 +120,8 @@ function useMentionReads(bot: ConnectorBotKey) {
     descriptors.isSuccess && supported && mentions.isSuccess
       ? mentionServices(descriptors.data.providers, mentions.data)
       : [];
+  const rename = useRecentBotRename(bot.taskId, bot.botChatId);
+  const live = rows ?? [];
   const failed =
     descriptors.isError || (supported && mentions.isError) || rows === null;
   const pending =
@@ -112,7 +136,10 @@ function useMentionReads(bot: ConnectorBotKey) {
     failed,
     notFound: isBotConnectorNotFound(descriptors.error),
     pending,
-    live: rows ?? [],
+    live:
+      rename === null
+        ? live
+        : withoutRetiredNames(live, rename, mentions.dataUpdatedAt),
   };
 }
 

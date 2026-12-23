@@ -4,7 +4,9 @@
  * `first-send-test-support.ts`.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
+import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
 import {
   BOT,
   BOT_TARGET,
@@ -28,6 +30,45 @@ import {
 } from "./first-send-test-support";
 
 beforeEach(startFirstSendTest);
+
+const PICKED_WORKTREE: WorktreeIntent = {
+  entries: [
+    {
+      kind: "worktree",
+      workspacePath: "/repo/app",
+      repoIdentifier: null,
+      isPrimary: true,
+      branch: {
+        type: "new",
+        name: "traycer/new-bot",
+        source: "main",
+        carryUncommittedChanges: false,
+      },
+      scripts: null,
+    },
+  ],
+};
+
+/** A Send that also carries what the draft's folder picker decided. */
+function sendWithWorkspace(
+  r: Rig,
+  draft: ChatDraft,
+  workspace: {
+    readonly worktreeIntent: WorktreeIntent | null;
+    readonly deferWorktreeProvisioning: boolean;
+  },
+  dispatch: Dispatch,
+) {
+  return r.send.sendChatDraft(draft, {
+    settings: SETTINGS,
+    workspaceMode: deriveWorkspaceMode(1, workspace.worktreeIntent),
+    ...workspace,
+    flushLocalDraft: null,
+    readPendingEdit: null,
+    onFlushError: null,
+    dispatch,
+  });
+}
 
 describe("the first Send of a thread draft", () => {
   it("is one epic.createChat carrying the proposed ids, the thread and the message", async () => {
@@ -188,6 +229,23 @@ describe("the first Send of a thread draft", () => {
     await sendOf(r, draft, dispatch);
 
     expect(dispatch.mock.calls[0][0].forkSource).toEqual(fork.forkSource);
+  });
+
+  it("takes neither the folders nor the deferral a bot draft would send", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "hello");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+
+    await sendWithWorkspace(
+      r,
+      draft,
+      { worktreeIntent: PICKED_WORKTREE, deferWorktreeProvisioning: true },
+      dispatch,
+    );
+
+    const [request] = dispatch.mock.calls[0];
+    expect(request).not.toHaveProperty("worktreeIntent");
+    expect(request).not.toHaveProperty("deferWorktreeProvisioning");
   });
 
   it("keeps the worktree intent an explicit sibling fork chose", async () => {
@@ -381,6 +439,62 @@ describe("the first Send of a bot draft", () => {
       expect(dispatch.mock.calls[0][0].workspaceMode).toBe(mode);
     },
   );
+
+  it("freezes the picked folders and their deferral, which Retry sends whatever it is handed", async () => {
+    const r = await rig();
+    const draft = await typed(r, BOT_TARGET, "hello");
+    const first = vi.fn<Dispatch>(() =>
+      Promise.reject(rpcError(r, "RPC_ERROR")),
+    );
+    await sendWithWorkspace(
+      r,
+      draft,
+      { worktreeIntent: PICKED_WORKTREE, deferWorktreeProvisioning: true },
+      first,
+    );
+    const retry = vi.fn<Dispatch>(created(draft));
+    const laterPick: WorktreeIntent = {
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/repo/other",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    };
+
+    await sendWithWorkspace(
+      r,
+      await stored(r, draft),
+      { worktreeIntent: laterPick, deferWorktreeProvisioning: false },
+      retry,
+    );
+
+    const [request] = first.mock.calls[0];
+    expect(request).toMatchObject({
+      worktreeIntent: PICKED_WORKTREE,
+      deferWorktreeProvisioning: true,
+    });
+    expect(retry.mock.calls[0][0]).toEqual(request);
+  });
+
+  it("leaves both off the request where no folders were staged and nothing is deferred", async () => {
+    const r = await rig();
+    const draft = await typed(r, BOT_TARGET, "hello");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+
+    await sendWithWorkspace(
+      r,
+      draft,
+      { worktreeIntent: null, deferWorktreeProvisioning: false },
+      dispatch,
+    );
+
+    const [request] = dispatch.mock.calls[0];
+    expect(request).not.toHaveProperty("worktreeIntent");
+    expect(request).not.toHaveProperty("deferWorktreeProvisioning");
+  });
 });
 
 describe("Retry", () => {

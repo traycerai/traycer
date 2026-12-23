@@ -10493,6 +10493,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             assistantTurnKey(message) !== writing &&
             mark.writtenTurns?.has(assistantTurnKey(message)) === true),
         writingTurnId: writing,
+        servedRowsOnly: mustLimitCoverage(mark),
       });
     };
 

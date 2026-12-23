@@ -78,6 +78,7 @@ function draft(): ChatDraft {
     crops: [],
     files: [],
     settings: null,
+    workspace: null,
     overrides: {},
     overrideMask: {
       harnessId: false,

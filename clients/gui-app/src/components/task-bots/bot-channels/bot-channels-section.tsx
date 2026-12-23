@@ -54,6 +54,7 @@ import {
   type ChannelScopeGroup,
 } from "@/hooks/bot-connectors/use-channel-scope-options-query";
 import { BotEditorOverlay } from "../bot-editor-overlay";
+import { useRenamedBotMentionsQuery } from "@/hooks/bot-connectors/use-renamed-bot-mentions-query";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import {
@@ -712,6 +713,13 @@ function ChannelsReadStatus(props: {
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   const { channels } = props.form;
   const { mentions } = props;
+  useRenamedBotMentionsQuery(
+    props.form.bot,
+    !props.disabled &&
+      mentions !== undefined &&
+      mentions.installed.length > 0 &&
+      !mentions.pending,
+  );
   // The channels read draws the chat platforms only. Mentions draw from
   // their own reads, so a failed or pending channels read hides none of them.
   const chats = channels.isError ? null : (channels.data ?? null);
