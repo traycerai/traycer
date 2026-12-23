@@ -1806,14 +1806,16 @@ describe("the number Chromium is told a finger by", () => {
     },
   );
 
-  it("keeps the number through a two-finger tap, which does not scroll", async () => {
-    const { step, scroll, numberOf } = await readyFingers();
+  it("keeps the number through a two-finger tap and a wheel's scroll after it", async () => {
+    const { harness, step, scroll, numberOf } = await readyFingers();
     await scroll([left, right], [left, right]);
 
     await step("touchStart", [onPage(3, 40)]);
     await step("touchStart", [onPage(3, 40), onPage(4, 60)]);
     await step("touchEnd", [onPage(3, 40)]);
     await step("touchEnd", []);
+    // With no finger down, as a wheel's scroll begins.
+    harness.session.notifyTouchScrollStarted();
 
     expect(await numberOf(onPage(5, 40))).toBe(1);
   });

@@ -504,19 +504,23 @@ describe("BrowserViewEntryFactory", () => {
     expect(observed).toEqual(["scroll", "press", "release"]);
   });
 
-  it("tells the tab's debug session that the page began to scroll under a touch", () => {
+  it("tells the tab's debug session that a scroll began, which a pinch's touch signal can leave out", () => {
     const { contents, debugSessions, entry } = createHarness({ now: 0 }, false);
     const scrolled = vi.spyOn(
       debugSessions.ensure(entry),
       "notifyTouchScrollStarted",
     );
 
-    contents.emit("input-event", {}, guestInput("gestureScrollBegin", 0));
-    expect(scrolled).not.toHaveBeenCalled();
     contents.emit(
       "input-event",
       {},
       guestInput("touchScrollStarted", FROM_DEBUGGER),
+    );
+    expect(scrolled).not.toHaveBeenCalled();
+    contents.emit(
+      "input-event",
+      {},
+      guestInput("gestureScrollBegin", FROM_DEBUGGER),
     );
 
     expect(scrolled).toHaveBeenCalledTimes(1);

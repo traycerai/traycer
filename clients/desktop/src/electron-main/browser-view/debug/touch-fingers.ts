@@ -37,8 +37,9 @@ export class TouchFingers {
     return this.kept.get(page) ?? 0;
   }
 
+  /** A scroll began. With no finger down it is a wheel's. */
   noteScroll(): void {
-    this.hasScrolled = true;
+    if (this.down.size > 0) this.hasScrolled = true;
   }
 
   /** Takes a step about to be sent, and returns what to send, in order. */
