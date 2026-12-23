@@ -37,9 +37,11 @@ import {
 } from "../connector-return-broker";
 import {
   declaredServer,
+  hostMcpServer,
   negotiateMethods,
   reachableHost,
 } from "./mcp-skills-test-support";
+import { rowActions } from "./environment-connectors-plain-row-support";
 import {
   mountSignedInTeamPage,
   poolSource,
@@ -1376,7 +1378,7 @@ describe("Guarded catalogue writes from the combined list", () => {
 });
 
 describe("environment-scoped service-only connector rows", () => {
-  it("hides absent event providers while keeping a connected tools row", async () => {
+  it("hides absent event providers and gives a connected Notion row Disconnect alone, its name still opening its tools", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = CONNECTOR_CATALOGUE.find(
       (candidate) => candidate.id === "notion",
@@ -1396,7 +1398,10 @@ describe("environment-scoped service-only connector rows", () => {
     });
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
-      handlers({ servers: () => [declaration], hostServers: [] }),
+      handlers({
+        servers: () => [declaration],
+        hostServers: [hostMcpServer("notion", ["search"])],
+      }),
     );
     harness.cloudResponses.set(`GET ${BASE}/mcp-servers`, () => ({
       status: 200,
@@ -1418,12 +1423,20 @@ describe("environment-scoped service-only connector rows", () => {
       }),
     }));
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Notion" });
+    await waitFor(() =>
+      expect(rowActions(serverRow("Notion"))).toEqual(["Disconnect"]),
+    );
     expect(screen.queryByText("Discord", { exact: true })).toBeNull();
     expect(screen.queryByText("Teams", { exact: true })).toBeNull();
+    const row = serverRow("Notion");
+    expect(within(row).queryByRole("switch")).toBeNull();
+    expect(within(row).queryByText(/Enabled ·/u)).toBeNull();
+
+    await userEvent.click(within(row).getByRole("button", { expanded: false }));
     expect(
-      within(serverRow("Notion")).getByRole("button", { name: "Disconnect" }),
+      await within(row).findByRole("switch", { name: "Notion search" }),
     ).toBeTruthy();
+    expect(within(row).queryByText(/Enabled ·/u)).toBeNull();
     expect(legacyStartRequests(harness)).toEqual([]);
   });
 
@@ -2279,7 +2292,9 @@ describe("Slack with tools only", () => {
       }),
     }));
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Slack" });
+    await waitFor(() =>
+      expect(rowActions(serverRow("Slack"))).toEqual(["Disconnect"]),
+    );
     await userEvent.click(
       within(serverRow("Slack")).getByRole("button", { name: "Disconnect" }),
     );

@@ -121,7 +121,9 @@ export function ConnectorCatalogueRow(
         </span>
       </span>
       {props.connected && !connection ? (
-        <span role="status">Connected</span>
+        <span role="status" className="sr-only">
+          Connected
+        </span>
       ) : null}
       {connection ? (
         <ConnectorReturnControls view={connection} />

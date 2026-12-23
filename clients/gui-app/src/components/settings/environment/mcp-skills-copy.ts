@@ -162,6 +162,10 @@ export function removeTitle(entry: string): string {
   return `Remove ${entry}?`;
 }
 
+export function disconnectTitle(entry: string): string {
+  return `Disconnect ${entry}?`;
+}
+
 /** What removing a server does, on every place it reaches. */
 export function removeReach(
   personal: boolean,

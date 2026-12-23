@@ -2580,10 +2580,10 @@ describe("connector marks", () => {
 });
 
 describe("GitHub servers beside the generic sign-in", () => {
-  /** The closest element around a server's name and its Remove button. */
+  /** The closest element around a server's name and its Disconnect button. */
   function serverCard(name: string): HTMLElement {
     let node = screen.getByRole("button", {
-      name: `Remove ${name}`,
+      name: "Disconnect",
     }).parentElement;
     while (node !== null && within(node).queryByText(name) === null)
       node = node.parentElement;
@@ -2664,15 +2664,15 @@ describe("GitHub servers beside the generic sign-in", () => {
       const { wire } = await mountConnectorReturns(harness, {});
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await screen.findByRole("button", { name: "Remove Old GitHub" });
+      await screen.findByRole("button", { name: "Disconnect" });
       const card = serverCard("Old GitHub");
 
       expect(
         within(card).getByRole("button", { name: /^Old GitHub/u }),
       ).toHaveProperty("disabled", true);
-      for (const name of ["Connect", "Disconnect"]) {
-        expect(within(card).queryByRole("button", { name })).toBeNull();
-      }
+      expect(
+        within(card).queryByRole("button", { name: "Connect" }),
+      ).toBeNull();
       expect(screen.queryByLabelText("Secret value")).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
       expectNothingStarted(harness, wire);
