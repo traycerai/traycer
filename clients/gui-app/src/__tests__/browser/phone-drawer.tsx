@@ -29,7 +29,6 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
-import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import { setMobileApp } from "@/lib/mobile-app";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -158,9 +157,6 @@ useAuthStore.getState().setSignedIn(
   { userId: FIXTURE_ORGANIZATION_OWNER_ID, username: "sample.person" },
   [],
 );
-useLayoutStore.setState({
-  arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
-});
 if (params.get("home") === "1") {
   useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
 }

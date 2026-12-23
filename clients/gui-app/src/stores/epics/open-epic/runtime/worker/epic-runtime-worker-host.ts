@@ -62,6 +62,7 @@ import {
 } from "@traycer-clients/shared/replica-runtime/worker/worker-stream-client";
 import type { RuntimeEnvironment } from "@traycer-clients/shared/replica-runtime/runtime-environment";
 import { createWorkerRuntimeEnvironment } from "../worker-runtime-environment";
+import { createProjectionTableEncoder } from "./projection-table-wire";
 import { createWorkerAccountingPort } from "./worker-accounting-port";
 import type { EpicRuntimeAccountingPort } from "../epic-runtime-accounting-port";
 
@@ -344,6 +345,7 @@ export function startEpicRuntimeWorkerHost(
   let currentUserId: string | null = null;
   let viewerEpoch = 0;
   let externalFactsEpoch: number | null = null;
+  const tables = createProjectionTableEncoder();
   let stopped = false;
   // A repeated prepare can arrive while equality still awaits coverage, or
   // after its answer was lost. Both deliveries share the original ruling.
@@ -859,17 +861,26 @@ export function startEpicRuntimeWorkerHost(
       ) {
         dirtyProjectionRevision = projectionRevision;
       }
-      bridge.emit(
-        {
-          kind: "projection",
-          revision: projectionRevision,
-          value:
-            typeof value === "object" && value !== null
-              ? { ...value, externalFactsEpoch }
-              : value,
-        },
-        NO_TRANSFER,
-      );
+      if (typeof value !== "object" || value === null) {
+        bridge.emit(
+          { kind: "projection", revision: projectionRevision, value },
+          NO_TRANSFER,
+        );
+        return;
+      }
+      try {
+        bridge.emit(
+          {
+            kind: "projection",
+            revision: projectionRevision,
+            value: tables.encode({ ...value, externalFactsEpoch }),
+          },
+          NO_TRANSFER,
+        );
+      } catch (error) {
+        tables.forget();
+        throw error;
+      }
     },
     dirtyProjectionRevision: () => dirtyProjectionRevision,
     onBootstrap(listener): () => void {

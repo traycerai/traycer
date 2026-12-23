@@ -21,6 +21,7 @@ import {
   binding,
   signIn,
   signOut,
+  withoutPictureRoutes,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
@@ -29,7 +30,6 @@ import {
   openBotSettings,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { BotPictureRoutesContext } from "@/hooks/bot-connectors/bot-picture-upload";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import {
@@ -210,24 +210,18 @@ function warmTask(ownerId: string | null): void {
   handle.store.setState({ snapshotLoaded: true, permissionRole: "owner" });
 }
 
-function withProviders(
-  server: Server,
-  pictureRoutes: boolean,
-  children: ReactNode,
-): ReactNode {
+function withProviders(server: Server, children: ReactNode): ReactNode {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   return (
     <QueryClientProvider client={dialogState.queryClient}>
       <TooltipProvider>
         <BotConnectorSettingsClientContext value={server.client}>
-          <BotPictureRoutesContext value={pictureRoutes}>
-            <EpicSessionContext.Provider value={handle}>
-              <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
-                {children}
-              </EpicViewTabContext.Provider>
-            </EpicSessionContext.Provider>
-          </BotPictureRoutesContext>
+          <EpicSessionContext.Provider value={handle}>
+            <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
+              {children}
+            </EpicViewTabContext.Provider>
+          </EpicSessionContext.Provider>
         </BotConnectorSettingsClientContext>
       </TooltipProvider>
     </QueryClientProvider>
@@ -249,13 +243,14 @@ export function openDialogAtTab(
   pictureRoutes: boolean,
   tab: "profile" | "channels" | "triggers",
 ): void {
+  if (!pictureRoutes) withoutPictureRoutes(server);
   warmTask(ownerId);
   act(() => {
     openBotSettings(EPIC_ID, BOT_ID, null, null);
   });
   render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
     wrapper: (props: { readonly children: ReactNode }) =>
-      withProviders(server, pictureRoutes, props.children),
+      withProviders(server, props.children),
   });
   if (tab !== "profile") {
     const label = tab === "channels" ? "Channels" : "Triggers";

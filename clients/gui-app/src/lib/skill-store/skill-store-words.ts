@@ -24,35 +24,25 @@ export function sayChangedWhileLooking(): void {
 }
 
 /** The frozen lock's tooltip, on a row. */
-const FROZEN_LOCK_TOOLTIP =
-  "Frozen. Nothing changes until an admin accepts it.";
-
-export function frozenLockTooltip(personal: boolean): string {
-  return personal
-    ? "Frozen. Nothing changes until you accept it."
-    : FROZEN_LOCK_TOOLTIP;
-}
+export const FROZEN_LOCK_TOOLTIP = "Frozen. Agents can't change it.";
 
 /** Display name of a skill's update source: "Traycer" for built-ins, or the repo label. */
 export function sourceDisplayName(source: SkillSource): string {
   return source.kind === "built_in" ? "Traycer" : source.label;
 }
 
-/** Short label for the `follows` mode option and toast. */
-export function followsModeLabel(source: SkillSource): string {
-  return `Follows ${sourceDisplayName(source)}`;
-}
-
-/** Short label for a skill's current mode. */
+/** What the page calls each mode: the one place that names them. */
 export function skillModeLabel(
   mode: SkillMode,
   source: SkillSource | null,
 ): string {
   switch (mode) {
-    case "follows":
-      return source === null ? "Follows Traycer" : followsModeLabel(source);
+    case "auto_update":
+      return `Follows ${source === null ? "Traycer" : sourceDisplayName(source)}`;
     case "self_evolving":
       return "Self-evolving";
+    case "supervised":
+      return "Supervised";
     case "frozen":
       return "Frozen";
   }

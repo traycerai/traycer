@@ -125,6 +125,7 @@ import {
 } from "@/lib/query-keys/providers-native-query-keys";
 import {
   builtInIdOf,
+  keepsStoredText,
   type ListedSkill,
 } from "@/lib/skill-store/skill-store-answers";
 import { cn } from "@/lib/utils";
@@ -887,11 +888,12 @@ function HostSkillAddSection(props: {
   );
 }
 
-// A frozen copy is delivered from the store even when the person's list
-// shows no edited text. Before places were sent a copy applied everywhere.
+// A copy that keeps its stored text is delivered from the store even when the
+// person's list shows no edited text. Before places were sent a copy applied
+// everywhere.
 function followsWholeEnvironment(skill: ListedSkill): boolean {
   return (
-    skill.mode !== "frozen" &&
+    !keepsStoredText(skill.mode) &&
     skill.inUse === null &&
     skill.builtIn !== null &&
     skill.builtIn.places.every(

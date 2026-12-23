@@ -450,7 +450,6 @@ function restoringProposal(fields: Partial<ListedSkill>): SkillStoreShell {
     listedSkill({
       skillId: "notes",
       shared: "v-gone",
-      frozen: false,
       inUse: {
         version: "w-back",
         name: "notes",
@@ -501,7 +500,7 @@ describe("Accepting restores this skill", () => {
       listedSkill({
         skillId: "brand-new",
         shared: null,
-        frozen: true,
+        mode: "supervised",
         inUse: null,
         waiting: [waitingChange({ version: "w-new", name: "brand-new" })],
       }),
@@ -527,7 +526,7 @@ describe("Accepting restores this skill", () => {
       listedSkill({
         skillId: "notes",
         shared: "v1",
-        frozen: true,
+        mode: "supervised",
         inUse: {
           version: "v1",
           name: "notes",
@@ -559,7 +558,7 @@ describe("Accepting restores this skill", () => {
       listedSkill({
         skillId: "notes",
         shared: "v1",
-        frozen: true,
+        mode: "supervised",
         inUse: {
           version: "v1",
           name: "notes",

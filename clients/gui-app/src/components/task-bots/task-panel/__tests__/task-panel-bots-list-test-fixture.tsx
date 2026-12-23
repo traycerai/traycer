@@ -59,6 +59,10 @@ import { useFrontBotChatId, useOpenTaskBots } from "../use-task-bots";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { TaskPanelScrollerContext } from "../task-rail-context";
+import {
+  BotConnectorSettingsClientContext,
+  type BotConnectorSettingsClient,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
 
 export const EPIC_ID = "task-bots-list";
 export const HOST = mockLocalHostEntry.hostId;
@@ -108,6 +112,9 @@ export interface BotsListState {
   starters: Readonly<Record<string, string>>;
   /** Origins supplied at the tab boundary, where the record has no field yet. */
   origins: Readonly<Record<string, string>>;
+  /** What the rows reach the bots' connector settings through; null: nothing. */
+  connectors: BotConnectorSettingsClient | null;
+  permissionRole: "editor" | null;
 }
 
 export const botsListState: BotsListState = {
@@ -119,6 +126,8 @@ export const botsListState: BotsListState = {
   teammates: [],
   starters: {},
   origins: {},
+  connectors: null,
+  permissionRole: "editor",
 };
 
 function indicators() {
@@ -216,7 +225,7 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
   handle.store.setState({
     snapshotLoaded: true,
     chatRecordListAuthoritative: true,
-    permissionRole: "editor",
+    permissionRole: botsListState.permissionRole,
     chatRecordStarters: Object.fromEntries(
       Object.entries(botsListState.starters).map(([chatId, starter]) => [
         chatRecordKey(OWNER, HOST, chatId),
@@ -243,9 +252,13 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
                     fallback={<div data-testid="bots-suspense-fallback" />}
                   >
                     {state === "unmounted" ? null : (
-                      <Scroller>
-                        <Panel />
-                      </Scroller>
+                      <BotConnectorSettingsClientContext
+                        value={botsListState.connectors}
+                      >
+                        <Scroller>
+                          <Panel />
+                        </Scroller>
+                      </BotConnectorSettingsClientContext>
                     )}
                     <SuspendPanel active={state === "suspended"} />
                   </Suspense>
@@ -327,6 +340,8 @@ export function resetBotsListBeforeEach(): void {
   });
   botsListState.starters = { th1: OWNER };
   botsListState.origins = {};
+  botsListState.connectors = null;
+  botsListState.permissionRole = "editor";
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     value: vi.fn(),
     configurable: true,

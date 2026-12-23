@@ -10,11 +10,12 @@ import {
   useSkillVersionQuery,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import type { HostRpcRegistry } from "@/lib/host";
-import type {
-  ListedSkill,
-  SkillInUse,
-  SkillMode,
-  WaitingChange,
+import {
+  keepsStoredText,
+  type ListedSkill,
+  type SkillInUse,
+  type SkillMode,
+  type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
@@ -89,8 +90,8 @@ export function BuiltInFollowingDialog(
   const action = following.mutation;
   const canChange = props.storeStatus === "ready";
   const waitingCount = props.skill?.waiting.length ?? 0;
-  const mode: SkillMode = props.skill?.mode ?? "follows";
-  const pinnedFrozen = isPinnedFrozenBuiltIn(props.skill);
+  const mode: SkillMode = props.skill?.mode ?? "auto_update";
+  const pinned = isPinnedBuiltIn(props.skill);
   const modePending = action.isPending && action.variables.kind === "set-mode";
   return (
     <SkillDialogView
@@ -110,7 +111,7 @@ export function BuiltInFollowingDialog(
       description={props.description}
       marks={{
         source: { kind: "built_in" },
-        customized: false,
+        customized: null,
         derivedFrom: null,
       }}
       appliesTo={
@@ -121,7 +122,7 @@ export function BuiltInFollowingDialog(
           skill={props.skill}
           reviewer={props.reviewer}
           storeStatus={props.storeStatus}
-          canRead={!props.overridden && (canRead || pinnedFrozen)}
+          canRead={!props.overridden && (canRead || pinned)}
           read={reread}
         />
       }
@@ -129,7 +130,7 @@ export function BuiltInFollowingDialog(
       modePending={modePending}
       canAct={offersActions(props, { canRead, mode, waitingCount })}
       canChange={canChange}
-      canRemove={canRead || pinnedFrozen}
+      canRemove={canRead || pinned}
       files={
         <FollowingFiles
           environmentId={environmentId}
@@ -161,13 +162,13 @@ export function BuiltInFollowingDialog(
   );
 }
 
-function isPinnedFrozenBuiltIn(skill: ListedSkill | null): boolean {
-  return skill !== null && skill.mode === "frozen" && skill.shared !== null;
+function isPinnedBuiltIn(skill: ListedSkill | null): boolean {
+  return skill !== null && keepsStoredText(skill.mode) && skill.shared !== null;
 }
 
 /**
  * Setting changes and Remove are offered while the text can be read, while
- * the copy is no longer in `follows` (pinned Frozen or Self-evolving), or
+ * the copy is no longer on `auto_update`, or
  * while something waits, and never beside a changed copy on some tasks or
  * bots: changing the built-in there happens on the copy's own row.
  */
@@ -182,7 +183,9 @@ function offersActions(
   if (props.overridden || props.storeStatus === "failed") {
     return false;
   }
-  return state.canRead || state.mode !== "follows" || state.waitingCount > 0;
+  return (
+    state.canRead || state.mode !== "auto_update" || state.waitingCount > 0
+  );
 }
 
 /**
@@ -256,9 +259,9 @@ function storedVersionForFollowing(
   readonly showFailure: boolean;
 } | null {
   if (skill === null) return null;
-  // An uncustomized Frozen built-in pins its stored shared version rather than
+  // A built-in that keeps its stored text has its shared version rather than
   // showing a newer app folder from the local computer.
-  if (skill.mode === "frozen" && skill.shared !== null)
+  if (keepsStoredText(skill.mode) && skill.shared !== null)
     return {
       skillId: skill.skillId,
       version: skill.shared,

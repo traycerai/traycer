@@ -242,12 +242,14 @@ function useTestAnswer(args: {
   readonly draft: RoutingDraft;
   readonly candidate: TierCandidate | null;
   readonly providers: Providers;
+  readonly labels: ReadonlyMap<string, string>;
   readonly accounts: readonly TestAccount[];
   readonly accountId: string | null;
   readonly problem: RoutingProblem;
   readonly providerNotice: ProviderNotice;
 }): { readonly lead: string; readonly rows: readonly TestRow[] } {
-  const { client, draft, providers, accounts, accountId, problem } = args;
+  const { client, draft, providers, labels, accounts, accountId, problem } =
+    args;
   const catalogs = useRoutingCatalogs();
   const { model, subject } = useTestSubject(args.candidate);
   const policy = policyFromDraft(draft);
@@ -273,7 +275,6 @@ function useTestAnswer(args: {
     problem,
   });
   if (subject === null || tiers === null) return { lead: "", rows: [] };
-  const labels = buildFallbackProfileLabels(providers);
   return {
     lead: testLead({
       enabled: draft.enabled,
@@ -308,6 +309,7 @@ function useTestAnswer(args: {
 }
 
 const NO_PROVIDERS: Providers = [];
+const NO_LABELS: ReadonlyMap<string, string> = new Map();
 
 /**
  * "Test a model": says where a chat stopped on one model would go, from the
@@ -325,9 +327,13 @@ export function RoutingTestPanel(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const { id, client, draft } = props;
-  const providers =
-    useProvidersListForClient(client, { enabled: true, subscribed: true }).data
-      ?.providers ?? NO_PROVIDERS;
+  const list = useProvidersListForClient(client, {
+    enabled: true,
+    subscribed: true,
+  }).data;
+  const providers = list?.providers ?? NO_PROVIDERS;
+  const labels =
+    list === undefined ? NO_LABELS : buildFallbackProfileLabels(list);
   const [account, setAccount] = useState<string | null>(null);
   const [problem, setProblem] = useState<RoutingProblem>("rate_limit");
 
@@ -336,10 +342,7 @@ export function RoutingTestPanel(props: {
   const accounts =
     candidate === null
       ? []
-      : testAccounts(
-          profilesOf(providers, candidate.harnessId),
-          buildFallbackProfileLabels(providers),
-        );
+      : testAccounts(profilesOf(providers, candidate.harnessId), labels);
   const chosen =
     accounts.find((entry) => accountValue(entry.profileId) === account) ??
     accounts.at(0) ??
@@ -349,6 +352,7 @@ export function RoutingTestPanel(props: {
     draft,
     candidate,
     providers,
+    labels,
     accounts,
     accountId: chosen?.profileId ?? null,
     problem,

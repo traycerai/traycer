@@ -170,7 +170,7 @@ describe("built-ins on the Skills tab", () => {
       skillId: "copy-pending",
       builtIn: { name: "traycer-pending", settled: "marker-v1" },
       shared: "marker-v1",
-      frozen: true,
+      mode: "auto_update",
       inUse: null,
       waiting: [
         waitingChange({
@@ -265,7 +265,7 @@ describe("built-ins on the Skills tab", () => {
         skillId: "copy-new",
         builtIn: { name: "traycer-new", settled: "marker-v1" },
         shared: "marker-v1",
-        frozen: true,
+        mode: "auto_update",
         inUse: null,
         waiting: [
           waitingChange({
@@ -308,7 +308,7 @@ describe("built-ins on the Skills tab", () => {
         skillId: "copy-new",
         builtIn: { name: "traycer-new", settled: "marker-v1" },
         shared: "marker-v1",
-        frozen: true,
+        mode: "auto_update",
         inUse: null,
         waiting: [
           waitingChange({

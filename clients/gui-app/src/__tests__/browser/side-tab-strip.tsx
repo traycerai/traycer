@@ -218,21 +218,9 @@ const HOME_ROW =
   new URLSearchParams(window.location.search).get("home") === "1";
 
 function seedScene(): void {
-  if (SECTIONS_SCENE) {
-    useLayoutStore.setState({
-      arrangement: {
-        ...DEFAULT_ARRANGEMENT,
-        tabStripPlacement: EDGE,
-        sideStripView: "activity",
-      },
-    });
-  } else {
-    // Tabs only: every other scene is written about the plain task rows,
-    // and the shipped strip lists the agents too.
-    useLayoutStore.setState({
-      arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
-    });
-  }
+  useLayoutStore.setState({
+    arrangement: { ...DEFAULT_ARRANGEMENT, tabStripPlacement: EDGE },
+  });
   if (HOME_ROW) {
     useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
   }

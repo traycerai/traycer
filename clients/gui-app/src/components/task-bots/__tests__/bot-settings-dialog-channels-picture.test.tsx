@@ -14,11 +14,13 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
+  LATER,
   STAMP,
   storedPicture,
   createServer,
@@ -39,7 +41,14 @@ setupDialogChannelsHooks();
 
 describe("the picture a Save of a changed look sends", () => {
   const MASCOT_FAILED = "Couldn't save Mascot. Save again to retry.";
-  const MOVED = "2026-12-12T11:00:00.000Z";
+  const NEVER = new Promise<void>(() => undefined);
+  const TELEGRAM: BotChannel = {
+    provider: "telegram",
+    state: "connected",
+    installKey: "TG1",
+    enabled: true,
+    handle: "triage_bot",
+  };
 
   /** What the server had been sent when the host was asked to save the look. */
   let sentAtAppearance: ReadonlyArray<string> = [];
@@ -106,7 +115,7 @@ describe("the picture a Save of a changed look sends", () => {
     };
   }
 
-  /** The dialog with its reads answered, the picture read included when the routes are on. */
+  /** The dialog with its reads answered. */
   async function openReady(
     server: Server,
     pictureRoutes: boolean,
@@ -121,9 +130,6 @@ describe("the picture a Save of a changed look sends", () => {
     }
     await waitFor(() => {
       expect(dialogState.queryClient.isFetching()).toBe(0);
-      if (pictureRoutes) {
-        expect(opsOf(server, "picture.get").length).toBeGreaterThan(0);
-      }
     });
     return dialog;
   }
@@ -167,7 +173,7 @@ describe("the picture a Save of a changed look sends", () => {
     });
   }
 
-  it("writes the appearance first, then stages the new look with its source against the picture read's version and names it under that version, and closes", async () => {
+  it("writes the appearance first, then stages the new look with its source against the version the Save reads and names it under that version, and closes", async () => {
     const server = newServer({});
     const user = userEvent.setup();
     const dialog = await openReady(server, true);
@@ -286,143 +292,238 @@ describe("the picture a Save of a changed look sends", () => {
     expect(server.state.picture).toEqual(stored);
   });
 
-  it("fails the Save on Mascot, with no stage, while the picture read has failed; once it recovers, Save again publishes without writing the look again", async () => {
-    const server = newServer({ pictureFailure: { kind: "unavailable" } });
-    host.methods.add("epic.setChatAppearance");
-    hostSavesTheLook(server);
-    openDialog(server, OWNER_ID, true);
-    const user = userEvent.setup();
-    const dialog = await screen.findByRole("dialog");
-    await within(dialog).findByText("#general");
-    await waitFor(() => {
-      expect(opsOf(server, "picture.get").length).toBeGreaterThan(0);
-      expect(dialogState.queryClient.isFetching()).toBe(0);
-    });
-
-    await pickOtherMascot(user, dialog);
-    await user.click(saveButton());
-
-    await within(dialog).findByText(MASCOT_FAILED);
-    expect(host.appearanceWrites).toBe(1);
-    expect(pictureWrites(server)).toEqual([]);
-    server.state.pictureFailure = null;
-    await act(async () => {
-      await dialogState.queryClient.invalidateQueries({
-        queryKey: ["bot-connector-settings", "picture"],
+  it.each<[string, () => Partial<Server["state"]>]>([
+    ["cannot be read", () => ({ pictureFailure: { kind: "unavailable" } })],
+    [
+      "cannot be uploaded",
+      () => ({ pictureStageFailure: { kind: "unavailable" } }),
+    ],
+    [
+      "cannot be named",
+      () => ({ pictureUpdateFailure: { kind: "unavailable" } }),
+    ],
+    ["hangs as it is read", () => ({ pictureGates: [NEVER] })],
+    ["hangs as it is uploaded", () => ({ pictureStageGate: NEVER })],
+    ["hangs as it is named", () => ({ pictureUpdateGate: NEVER })],
+  ])(
+    "saves the look, turns the other channel off and closes, saying nothing, when the picture %s",
+    async (_name, failing) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const server = newServer({
+        ...failing(),
+        channels: [ENABLED_SLACK, TELEGRAM],
       });
-    });
-    await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
-    });
+      const user = newUser();
+      const dialog = await openReady(server, true);
+
+      await user.click(
+        within(dialog).getByRole("button", { name: "Telegram" }),
+      );
+      await user.click(
+        await screen.findByRole("switch", { name: "Direct messages" }),
+      );
+      await user.click(screen.getByRole("button", { name: "Close Telegram" }));
+      await pickOtherMascot(user, dialog);
+      await user.click(saveButton());
+      await waitFor(() => {
+        expect(opsOf(server, "picture.get").length).toBeGreaterThan(0);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+
+      await closed();
+      expect(host.appearanceWrites).toBe(1);
+      expect(opsOf(server, "channels.update")).toMatchObject([
+        { write: { provider: "telegram", enabled: false } },
+      ]);
+      expect(server.state.picture.pictureId).toBeNull();
+    },
+  );
+
+  it("sends the picture on the next Save, without writing the look again, after one that did not go", async () => {
+    dialogState.storedAppearance = pickedAppearance();
+    const server = newServer({ picture: storedPicture("an-earlier-look") });
+    const user = userEvent.setup();
+    await openReady(server, true);
+    expect(opsOf(server, "picture.get")).toEqual([]);
+
     await user.click(saveButton());
 
     await closed();
-    expect(host.appearanceWrites).toBe(1);
+    expect(host.appearanceWrites).toBe(0);
     expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
     expect(opsOf(server, "picture.update")).toHaveLength(1);
   });
 
-  /** What the channels read holds now: its status and the answer it keeps. */
-  function channelsRead(): Array<{ status: string; data: unknown }> {
-    return dialogState.queryClient
-      .getQueryCache()
-      .findAll({ queryKey: ["bot-connector-settings", "channels"] })
-      .map((query) => ({ status: query.state.status, data: query.state.data }));
+  it.each([
+    ["narrows", "environment", "People with access to this bot", "bot_access"],
+    ["widens", "bot_access", "Everyone in the environment", "environment"],
+  ] as const)(
+    "names the new look's picture against the version its own audience write moved, when the same Save %s who can message",
+    async (_name, stored, option, sent) => {
+      const server = newServer({
+        audience: { audience: stored, updatedAt: STAMP },
+      });
+      const user = userEvent.setup();
+      const dialog = await openReady(server, true);
+
+      await user.click(
+        within(dialog).getByRole("combobox", { name: "Who can message" }),
+      );
+      await user.click(await screen.findByRole("option", { name: option }));
+      await pickOtherMascot(user, dialog);
+      await user.click(saveButton());
+
+      await closed();
+      expect(opsOf(server, "audience.update")).toEqual([
+        {
+          op: "audience.update",
+          write: { ...KEY, audience: sent, updatedAt: STAMP },
+        },
+      ]);
+      expect(opsOf(server, "picture.stage")).toEqual([
+        await pickedUpload(LATER),
+      ]);
+      expect(server.state.picture.pictureId).toBe("picture-1");
+      expect(host.appearanceWrites).toBe(1);
+    },
+  );
+
+  it("sends the picture beside a refused who can message, which the next Save sends at the version the picture moved before it turns a channel on", async () => {
+    const server = newServer({
+      channels: [
+        ENABLED_SLACK,
+        {
+          provider: "discord",
+          state: "connected",
+          installKey: "D1",
+          enabled: false,
+        },
+      ],
+      optionsByProvider: {
+        discord: { root: [{ key: "channel:D1", label: "announcements" }] },
+      },
+      audience: {
+        audience: "bot_access",
+        whoCanMessage: "bot_access",
+        updatedAt: STAMP,
+      },
+      audienceUpdateFailure: { kind: "stale" },
+    });
+    const user = userEvent.setup();
+    const dialog = await openReady(server, true);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Add channel" }),
+    );
+    await user.click(
+      within(screen.getByRole("dialog", { name: "Add channel" })).getByRole(
+        "button",
+        { name: "Discord" },
+      ),
+    );
+    await user.click(
+      await screen.findByRole("checkbox", { name: "announcements" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Close Discord" }));
+    await user.click(
+      within(dialog).getByRole("combobox", { name: "Who can message" }),
+    );
+    await user.click(
+      await screen.findByRole("option", {
+        name: "Everyone in the environment",
+      }),
+    );
+    await pickOtherMascot(user, dialog);
+    server.state.audience = {
+      audience: "environment",
+      whoCanMessage: "anyone",
+      updatedAt: LATER,
+    };
+    server.state.picture = { ...server.state.picture, updatedAt: LATER };
+
+    await user.click(saveButton());
+
+    await screen.findByText(/Couldn't save/);
+    expect(server.state.picture.pictureId).toBe("picture-1");
+    expect(opsOf(server, "channels.update")).toEqual([]);
+
+    server.state.audienceUpdateFailure = null;
+    const moved = server.state.picture.updatedAt;
+    await user.click(saveButton());
+
+    await closed();
+    expect(
+      opsOf(server, "audience.update").map(({ write }) => write.updatedAt),
+    ).toEqual([STAMP, moved]);
+    expect(server.state.audience.whoCanMessage).toBe("environment");
+    expect(opsOf(server, "channels.update")).toMatchObject([
+      { write: { provider: "discord", enabled: true } },
+    ]);
+  });
+
+  /** Slack was shown on, its picture is another look's, and the Save is held. */
+  async function heldSave(
+    server: Server,
+    held: "look" | "upload",
+  ): Promise<() => void> {
+    const gate = Promise.withResolvers<void>();
+    if (held === "look") host.appearanceGate = gate.promise;
+    else server.state.pictureStageGate = gate.promise;
+    const user = userEvent.setup();
+    const dialog = await openReady(server, true);
+    await pickOtherMascot(user, dialog);
+    await user.click(saveButton());
+    await waitFor(() => {
+      if (held === "look") expect(host.appearanceWrites).toBe(1);
+      else expect(opsOf(server, "picture.stage")).toHaveLength(1);
+    });
+    return gate.resolve;
   }
 
-  async function readChannelsAgain(): Promise<void> {
+  /** The channels read is asked again and settles as `status`. */
+  async function readChannelsAgain(status: string): Promise<void> {
     await act(async () => {
       await dialogState.queryClient.invalidateQueries({
         queryKey: ["bot-connector-settings", "channels"],
       });
     });
+    await waitFor(() => {
+      expect(
+        dialogState.queryClient
+          .getQueryCache()
+          .findAll({ queryKey: ["bot-connector-settings", "channels"] })
+          .map((query) => query.state.status),
+      ).toEqual([status]);
+    });
   }
 
-  /** Slack was shown enabled, its picture is another look's, and the host write is held. */
-  async function saveWithHeldHostWrite(server: Server): Promise<{
-    readonly dialog: HTMLElement;
-    readonly release: () => void;
-  }> {
-    const gate = Promise.withResolvers<void>();
-    host.appearanceGate = gate.promise;
-    const user = userEvent.setup();
-    const dialog = await openReady(server, true);
-    await pickOtherMascot(user, dialog);
-    await user.click(saveButton());
-    await waitFor(() => {
+  it.each([
+    ["look", []],
+    ["upload", ["picture.stage"]],
+  ] as const)(
+    "leaves the stored picture and closes when Slack is turned off while the %s is held",
+    async (held, writes) => {
+      const stored = storedPicture("an-earlier-look");
+      const server = newServer({ picture: stored });
+      const release = await heldSave(server, held);
+      server.state.channels = [DISABLED_SLACK];
+      await readChannelsAgain("success");
+
+      release();
+
+      await closed();
       expect(host.appearanceWrites).toBe(1);
-    });
-    return { dialog, release: gate.resolve };
-  }
+      expect(pictureWrites(server)).toEqual(writes);
+      expect(server.state.picture).toEqual(stored);
+    },
+  );
 
-  it("fails the Save on Mascot, with no stage, while the last channels read failed though Slack was shown enabled; once it recovers, Save again publishes without writing the look again", async () => {
+  it("sends no picture, and closes, while whether Slack is on is not known", async () => {
     const server = newServer({ picture: storedPicture("an-earlier-look") });
-    const user = userEvent.setup();
-    const dialog = await openReady(server, true);
+    const release = await heldSave(server, "look");
     server.state.channelsFailure = { kind: "unavailable" };
-    await readChannelsAgain();
-    await waitFor(() => {
-      expect(channelsRead().map((read) => read.status)).toEqual(["error"]);
-    });
-
-    await pickOtherMascot(user, dialog);
-    await user.click(saveButton());
-
-    await within(dialog).findByText(MASCOT_FAILED);
-    expect(host.appearanceWrites).toBe(1);
-    expect(pictureWrites(server)).toEqual([]);
-    server.state.channelsFailure = null;
-    await readChannelsAgain();
-    await waitFor(() => {
-      expect(channelsRead().map((read) => read.status)).toEqual(["success"]);
-      expect(saveButton().disabled).toBe(false);
-    });
-    await user.click(saveButton());
-
-    await closed();
-    expect(host.appearanceWrites).toBe(1);
-    expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
-    expect(opsOf(server, "picture.update")).toHaveLength(1);
-  });
-
-  it("fails the Save on Mascot, with no stage, when the channels read fails while the host write is held; Save again then publishes without writing the look again", async () => {
-    const server = newServer({ picture: storedPicture("an-earlier-look") });
-    const { dialog, release } = await saveWithHeldHostWrite(server);
-    server.state.channelsFailure = { kind: "unavailable" };
-    await readChannelsAgain();
-    await waitFor(() => {
-      expect(channelsRead().map((read) => read.status)).toEqual(["error"]);
-    });
-
-    release();
-
-    await within(dialog).findByText(MASCOT_FAILED);
-    expect(host.appearanceWrites).toBe(1);
-    expect(pictureWrites(server)).toEqual([]);
-    server.state.channelsFailure = null;
-    await readChannelsAgain();
-    await waitFor(() => {
-      expect(channelsRead().map((read) => read.status)).toEqual(["success"]);
-      expect(saveButton().disabled).toBe(false);
-    });
-    await userEvent.setup().click(saveButton());
-
-    await closed();
-    expect(host.appearanceWrites).toBe(1);
-    expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
-    expect(opsOf(server, "picture.update")).toHaveLength(1);
-  });
-
-  it("closes the Save, with no picture sent, when Slack is turned off while the host write is held", async () => {
-    const server = newServer({ picture: storedPicture("an-earlier-look") });
-    const { release } = await saveWithHeldHostWrite(server);
-    server.state.channels = [DISABLED_SLACK];
-    await readChannelsAgain();
-    await waitFor(() => {
-      expect(channelsRead().map((read) => read.data)).toEqual([
-        [DISABLED_SLACK],
-      ]);
-    });
+    await readChannelsAgain("error");
 
     release();
 
@@ -431,187 +532,7 @@ describe("the picture a Save of a changed look sends", () => {
     expect(pictureWrites(server)).toEqual([]);
   });
 
-  /** Slack was shown enabled, its picture is another look's, and the stage's answer is held. */
-  async function saveWithHeldStage(server: Server): Promise<{
-    readonly dialog: HTMLElement;
-    readonly release: () => void;
-  }> {
-    const gate = Promise.withResolvers<void>();
-    server.state.pictureStageGate = gate.promise;
-    const user = userEvent.setup();
-    const dialog = await openReady(server, true);
-    await pickOtherMascot(user, dialog);
-    await user.click(saveButton());
-    await waitFor(() => {
-      expect(opsOf(server, "picture.stage")).toHaveLength(1);
-    });
-    return { dialog, release: gate.resolve };
-  }
-
-  it("closes the Save, with no picture sent, when Slack turns off while the host write is held, though the picture read had failed", async () => {
-    const server = newServer({
-      picture: storedPicture("an-earlier-look"),
-      pictureFailure: { kind: "unavailable" },
-    });
-    const { release } = await saveWithHeldHostWrite(server);
-    server.state.channels = [DISABLED_SLACK];
-    await readChannelsAgain();
-    await waitFor(() => {
-      expect(channelsRead().map((read) => read.data)).toEqual([
-        [DISABLED_SLACK],
-      ]);
-    });
-
-    release();
-
-    await closed();
-    expect(host.appearanceWrites).toBe(1);
-    expect(pictureWrites(server)).toEqual([]);
-  });
-
-  it("closes the Save, with the staged picture left unnamed, when Slack turns off while the stage's answer is held", async () => {
-    const server = newServer({ picture: storedPicture("an-earlier-look") });
-    const { release } = await saveWithHeldStage(server);
-    server.state.channels = [DISABLED_SLACK];
-    await readChannelsAgain();
-    await waitFor(() => {
-      expect(channelsRead().map((read) => read.data)).toEqual([
-        [DISABLED_SLACK],
-      ]);
-    });
-
-    release();
-
-    await closed();
-    expect(opsOf(server, "picture.stage")).toHaveLength(1);
-    expect(opsOf(server, "picture.update")).toEqual([]);
-  });
-
-  it("fails the Save on Mascot, without naming the staged picture, when the channels read fails while the stage's answer is held; Save again stages anew and names it without writing the look again", async () => {
-    const server = newServer({ picture: storedPicture("an-earlier-look") });
-    const { dialog, release } = await saveWithHeldStage(server);
-    server.state.channelsFailure = { kind: "unavailable" };
-    await readChannelsAgain();
-    await waitFor(() => {
-      expect(channelsRead().map((read) => read.status)).toEqual(["error"]);
-    });
-
-    release();
-
-    await within(dialog).findByText(MASCOT_FAILED);
-    expect(opsOf(server, "picture.stage")).toHaveLength(1);
-    expect(opsOf(server, "picture.update")).toEqual([]);
-    server.state.channelsFailure = null;
-    await readChannelsAgain();
-    await waitFor(() => {
-      expect(channelsRead().map((read) => read.status)).toEqual(["success"]);
-      expect(saveButton().disabled).toBe(false);
-    });
-    await userEvent.setup().click(saveButton());
-
-    await closed();
-    expect(host.appearanceWrites).toBe(1);
-    expect(opsOf(server, "picture.stage")).toHaveLength(2);
-    expect(opsOf(server, "picture.stage")[1]).toEqual(
-      await pickedUpload(STAMP),
-    );
-    expect(opsOf(server, "picture.update")).toEqual([
-      {
-        op: "picture.update",
-        write: { ...KEY, pictureId: "picture-2", expectedUpdatedAt: STAMP },
-      },
-    ]);
-  });
-
-  it("keeps the dialog open when the upload fails after the host saved the look; Save again sends the picture without writing the look again", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const server = newServer({ pictureStageFailure: { kind: "unavailable" } });
-    const user = newUser();
-    const dialog = await openReady(server, true);
-
-    await pickOtherMascot(user, dialog);
-    await user.click(saveButton());
-
-    await within(dialog).findByText(MASCOT_FAILED);
-    expect(host.appearanceWrites).toBe(1);
-    expect(pictureWrites(server)).toEqual(["picture.stage"]);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120_000);
-    });
-    expect(pictureWrites(server)).toEqual(["picture.stage"]);
-    server.state.pictureStageFailure = null;
-    await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
-    });
-    await user.click(saveButton());
-
-    await closed();
-    expect(host.appearanceWrites).toBe(1);
-    expect(pictureWrites(server)).toEqual([
-      "picture.stage",
-      "picture.stage",
-      "picture.update",
-    ]);
-    expect(opsOf(server, "picture.stage")[1]).toEqual(
-      await pickedUpload(STAMP),
-    );
-  });
-
-  it("sends the naming once, never again, when it lost to newer settings; Save again stages against the fresh version without writing the look again", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const server = newServer({});
-    server.state.onPictureStaged = () => {
-      // Another writer moves the settings after the stage answered.
-      server.state.onPictureStaged = null;
-      server.state.picture = { ...server.state.picture, updatedAt: MOVED };
-    };
-    const user = newUser();
-    const dialog = await openReady(server, true);
-
-    await pickOtherMascot(user, dialog);
-    await user.click(saveButton());
-
-    await within(dialog).findByText(MASCOT_FAILED);
-    await waitFor(() => {
-      expect(opsOf(server, "picture.get")).toHaveLength(2);
-      expect(dialogState.queryClient.isFetching()).toBe(0);
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120_000);
-    });
-    expect(host.appearanceWrites).toBe(1);
-    expect(pictureWrites(server)).toEqual(["picture.stage", "picture.update"]);
-    await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
-    });
-    await user.click(saveButton());
-
-    await closed();
-    expect(host.appearanceWrites).toBe(1);
-    expect(opsOf(server, "picture.stage")[1]).toEqual(
-      await pickedUpload(MOVED),
-    );
-    expect(opsOf(server, "picture.update")[1]).toEqual({
-      op: "picture.update",
-      write: { ...KEY, pictureId: "picture-2", expectedUpdatedAt: MOVED },
-    });
-  });
-
-  it("counts a naming whose answer was lost as landed when the settings now name the picture, with one update", async () => {
-    const server = newServer({ pictureUpdateLost: true });
-    const user = userEvent.setup();
-    const dialog = await openReady(server, true);
-
-    await pickOtherMascot(user, dialog);
-    await user.click(saveButton());
-
-    await closed();
-    expect(opsOf(server, "picture.update")).toHaveLength(1);
-    expect(server.state.picture.pictureId).toBe("picture-1");
-    expect(host.appearanceWrites).toBe(1);
-  });
-
-  it("sends no picture request when the server does not serve the picture routes", async () => {
+  it("saves the look and closes, sending no picture, when the server does not serve the picture routes", async () => {
     const server = newServer({});
     const user = userEvent.setup();
     const dialog = await openReady(server, false);
@@ -620,13 +541,11 @@ describe("the picture a Save of a changed look sends", () => {
     await user.click(saveButton());
 
     await closed();
-    expect(
-      server.requests.filter((request) => request.op.startsWith("picture.")),
-    ).toEqual([]);
+    expect(pictureWrites(server)).toEqual([]);
     expect(host.appearanceWrites).toBe(1);
   });
 
-  it("sends no naming, and fails the Save, when the sign-in moved to another account after the host saved the look", async () => {
+  it("sends no naming when the sign-in moved to another account after the picture was uploaded", async () => {
     const server = newServer({});
     server.state.onPictureStaged = () => {
       server.moveClientIdentity("user-2");
@@ -637,13 +556,10 @@ describe("the picture a Save of a changed look sends", () => {
     await pickOtherMascot(user, dialog);
     await user.click(saveButton());
 
-    await within(dialog).findByText(MASCOT_FAILED);
-    expect(host.appearanceWrites).toBe(1);
-    expect(opsOf(server, "picture.stage")).toHaveLength(1);
-    expect(opsOf(server, "picture.update")).toEqual([]);
-    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
-      taskId: EPIC_ID,
-      botChatId: BOT_ID,
+    await waitFor(() => {
+      expect(opsOf(server, "picture.stage")).toHaveLength(1);
+      expect(dialogState.queryClient.isMutating()).toBe(0);
     });
+    expect(opsOf(server, "picture.update")).toEqual([]);
   });
 });

@@ -14,7 +14,7 @@ function wireSkill(fields: Record<string, unknown>): Record<string, unknown> {
   return {
     skillId: "s1",
     owner: { kind: "team", name: "Acme" },
-    frozen: false,
+    mode: "self_evolving",
     reviewer: true,
     shared: null,
     inUse: null,
@@ -48,19 +48,20 @@ const IN_USE = {
   changedAt: 1,
 };
 
+/** A `list` answer read in an environment whose new skills start Self-evolving. */
+function parseList(fields: Record<string, unknown>) {
+  return skillListSchema.parse({ newSkillsMode: "self_evolving", ...fields });
+}
+
 function nameOfOnly(skill: Record<string, unknown>): string {
-  const [listed] = skillListSchema.parse({
-    newSkillsFrozen: false,
-    skills: [skill],
-  }).skills;
+  const [listed] = parseList({ skills: [skill] }).skills;
   return skillName(listed);
 }
 
 describe("the list answer's built-in fields", () => {
   it("keeps the list's reviewer, a built-in's name and settled version, and a Traycer author", () => {
-    const parsed = skillListSchema.parse({
+    const parsed = parseList({
       reviewer: true,
-      newSkillsFrozen: false,
       skills: [
         wireSkill({
           inUse: { ...IN_USE, name: "bundled" },
@@ -84,8 +85,7 @@ describe("the list answer's built-in fields", () => {
   });
 
   it("reads an answer from a server that sends none of them as an ordinary list", () => {
-    const parsed = skillListSchema.parse({
-      newSkillsFrozen: false,
+    const parsed = parseList({
       skills: [
         wireSkill({
           inUse: IN_USE,
@@ -102,8 +102,7 @@ describe("the list answer's built-in fields", () => {
   });
 
   it("keeps the built-in a copy under another name follows", () => {
-    const [skill] = skillListSchema.parse({
-      newSkillsFrozen: false,
+    const [skill] = parseList({
       skills: [
         wireSkill({
           inUse: IN_USE,
@@ -117,7 +116,7 @@ describe("the list answer's built-in fields", () => {
   });
 
   it("normalizes an older server's inUse.usedInstead onto the listed skill and omits it from inUse", () => {
-    const [skill] = skillListSchema.parse({
+    const [skill] = parseList({
       skills: [
         wireSkill({
           inUse: { ...IN_USE, usedInstead: "winner-id" },
@@ -131,7 +130,7 @@ describe("the list answer's built-in fields", () => {
   });
 
   it("preserves an explicit top-level usedInstead: null even when inUse.usedInstead is set", () => {
-    const [skill] = skillListSchema.parse({
+    const [skill] = parseList({
       skills: [
         wireSkill({
           usedInstead: null,
@@ -206,29 +205,26 @@ describe("the write answer", () => {
   });
 });
 
-describe("the three-value mode and update source", () => {
+describe("the mode and update source", () => {
   it("keeps explicit mode and repo source metadata, defaulting source to null and repo customized to false", () => {
-    const parsed = skillListSchema.parse({
+    const parsed = parseList({
       skills: [
         wireSkill({
           skillId: "repo-untouched",
           inUse: IN_USE,
-          frozen: true,
-          mode: "frozen",
+          mode: "supervised",
           source: { kind: "repo", label: "acme/skills" },
         }),
         wireSkill({
           skillId: "repo-customized",
           inUse: IN_USE,
-          frozen: true,
-          mode: "frozen",
+          mode: "supervised",
           source: { kind: "repo", label: "acme/skills", customized: true },
         }),
         wireSkill({
           skillId: "repo-full",
           inUse: IN_USE,
-          frozen: true,
-          mode: "frozen",
+          mode: "supervised",
           source: {
             kind: "repo",
             label: "acme/skills",
@@ -243,14 +239,12 @@ describe("the three-value mode and update source", () => {
         wireSkill({
           skillId: "plain-skill",
           inUse: IN_USE,
-          frozen: false,
-          mode: "self_evolving",
         }),
       ],
     });
 
     const [untouchedRepo, customizedRepo, fullRepo, plain] = parsed.skills;
-    expect(untouchedRepo.mode).toBe("frozen");
+    expect(untouchedRepo.mode).toBe("supervised");
     expect(untouchedRepo.source).toEqual({
       kind: "repo",
       label: "acme/skills",
@@ -298,69 +292,26 @@ describe("the three-value mode and update source", () => {
     expect(skillIsCustomized(plain)).toBe(false);
   });
 
-  it("infers mode from frozen, builtIn and inUse when an older server omits mode", () => {
-    const parsed = skillListSchema.parse({
-      skills: [
-        wireSkill({
-          skillId: "ordinary-frozen",
-          inUse: IN_USE,
-          frozen: true,
-        }),
-        wireSkill({
-          skillId: "ordinary-self",
-          inUse: IN_USE,
-          frozen: false,
-        }),
-        wireSkill({
-          skillId: "built-in-following",
-          builtIn: { name: "bundled", settled: "app-1" },
-          inUse: null,
-          frozen: true,
-        }),
-        wireSkill({
-          skillId: "built-in-self",
-          builtIn: { name: "bundled-self", settled: "app-1" },
-          inUse: null,
-          frozen: false,
-        }),
-        wireSkill({
-          skillId: "built-in-customized-frozen",
-          builtIn: { name: "bundled-custom", settled: "app-1" },
-          inUse: IN_USE,
-          frozen: true,
-        }),
-      ],
-    });
-
-    expect(parsed.skills.map((skill) => [skill.skillId, skill.mode])).toEqual([
-      ["ordinary-frozen", "frozen"],
-      ["ordinary-self", "self_evolving"],
-      ["built-in-following", "follows"],
-      ["built-in-self", "self_evolving"],
-      ["built-in-customized-frozen", "frozen"],
-    ]);
-  });
-
   it("returns built_in for built-ins, null for derived copies, and reports skillIsCustomized for built-in vs derived copies", () => {
-    const parsed = skillListSchema.parse({
+    const parsed = parseList({
       skills: [
         wireSkill({
           skillId: "built-in-untouched",
           builtIn: { name: "bundled", settled: "app-1" },
           inUse: null,
-          mode: "follows",
+          mode: "auto_update",
         }),
         wireSkill({
           skillId: "built-in-customized",
           builtIn: { name: "bundled-custom", settled: "app-1" },
           inUse: IN_USE,
-          mode: "frozen",
+          mode: "supervised",
         }),
         wireSkill({
           skillId: "derived-copy",
           followsBuiltIn: "bundled",
           inUse: IN_USE,
-          mode: "frozen",
+          mode: "supervised",
         }),
       ],
     });

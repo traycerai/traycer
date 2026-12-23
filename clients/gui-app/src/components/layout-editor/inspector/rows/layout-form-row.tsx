@@ -42,8 +42,6 @@ export function LayoutFormRow(props: {
   readonly onRevert: (() => void) | null;
   readonly revertLabel: string;
   readonly stacked: boolean;
-  /** The row the editor's canvas has selected, highlighted as a selected list row is. */
-  readonly selected: boolean;
   readonly availability: ShownRowAvailability;
   /** 1 under the row that controls it (`orderedRows`), else 0. */
   readonly depth: 0 | 1;
@@ -68,7 +66,6 @@ export function LayoutFormRow(props: {
           ? "flex-wrap gap-y-2"
           : page && "max-md:flex-wrap max-md:gap-y-3",
         gutter.row,
-        props.selected && "bg-foreground/6 shadow-[inset_2px_0_0_var(--ring)]",
       )}
     >
       <div

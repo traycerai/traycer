@@ -193,6 +193,48 @@ describe("app-local notifications store", () => {
     ).toBeUndefined();
   });
 
+  it.each([
+    {
+      scope: "the named host",
+      originHostId: "host-a",
+      kept: ["current", "host-error", "other-chat", "third"],
+    },
+    {
+      scope: "every host but the current one",
+      originHostId: null,
+      kept: ["current", "host-error", "other-chat"],
+    },
+  ])(
+    "withdraws a moved chat's stream failures from $scope",
+    ({ originHostId, kept }) => {
+      const store = createAppLocalNotificationsStore(
+        appLocalNotificationsKey("user-a"),
+      );
+      store.getState().activateIdentity("user-a");
+      const rows: ReadonlyArray<AppLocalNotificationEntry> = [
+        entry("left", 1, null),
+        { ...entry("third", 2, null), originHostId: "host-c" },
+        { ...entry("current", 3, null), originHostId: "host-b" },
+        {
+          ...entry("other-chat", 4, null),
+          payload: { kind: "chat", epicId: "epic-1", chatId: "chat-2" },
+        },
+        { ...entry("host-error", 5, null), kind: "host.error" },
+      ];
+      for (const row of rows) store.getState().upsert(row);
+
+      store.getState().removeChatStreamFailures({
+        epicId: "epic-1",
+        chatId: "chat-1",
+        originHostId,
+        excludeHostId: "host-b",
+      });
+
+      expect(Object.keys(store.getState().byId).sort()).toEqual(kept);
+      expect(store.getState().unreadCount).toBe(kept.length);
+    },
+  );
+
   it("does not write entries before an identity is active", () => {
     const store = createAppLocalNotificationsStore(
       appLocalNotificationsKey("user-a"),

@@ -163,21 +163,10 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/layout/dialogs/desktop/report-issue-dialog.tsx",
     texts: ["Loading frozen tail...", "Could not load the frozen log tail."],
   },
-  // The Skills store uses Frozen for a skill's approval policy.
+  // The Skills store uses Frozen for a skill nothing changes.
   {
     file: "components/settings/skill-store/skill-dialog-words.ts",
-    texts: [
-      "Frozen",
-      "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.",
-      "Agents will use these edits again, and this skill will move to Frozen so future changes wait for your approval.",
-      "Agents will use these edits again, and this skill will move to Frozen so future changes wait for approval.",
-      "Accepting moves this skill to Frozen so future changes wait for your approval.",
-      "Accepting moves this skill to Frozen so future changes wait for approval.",
-    ],
-  },
-  {
-    file: "components/settings/skill-store/skill-list-tab.tsx",
-    texts: ["Frozen", "start Frozen, so new ones wait here."],
+    texts: ["Unavailable while it is Frozen."],
   },
   // The picker leads with the host name. On non-Macs this is a trailing status.
   {
@@ -236,10 +225,6 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
   {
     file: "components/settings/move/one-plan/move-review-model.ts",
     texts: ["Local"],
-  },
-  {
-    file: "components/settings/skill-store/new-skills-control.tsx",
-    texts: ["Frozen"],
   },
 ];
 

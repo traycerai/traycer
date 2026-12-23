@@ -124,6 +124,7 @@ import {
   useChatServingHostId,
   useChatServingSettled,
 } from "@/lib/chats/chat-serving-witness";
+import { setMovedChatSessionHooks } from "@/lib/chats/chat-tab-ownership";
 import { createManagedDataByteBudget } from "@/stores/replica-memory/managed-data-byte-budget";
 import {
   readProcessMemoryRuntime,
@@ -260,6 +261,48 @@ export function getChatSessionRegistry(): ChatSessionRegistry {
 // without this the refusal is permanent for exactly the epics whose chats
 // caused it.
 setEpicChatWorkProbe((epicId) => registry.unsettledWorkForEpic(epicId));
+
+/**
+ * Evicts any cached `CHAT_NOT_VISIBLE` session for `(epicId, chatId, hostId)`
+ * (shared or instance-keyed) so moving a bot back onto a host it previously
+ * left opens a fresh live `chat.subscribe` instead of reusing a dead handle.
+ */
+export function evictStaleNotVisibleChatSessions(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): void {
+  registry.forceReleaseWhere(
+    epicId,
+    (entryChatId, entryHostId, handle) =>
+      entryChatId === chatId &&
+      entryHostId === hostId &&
+      handle.store.getState().fatalClose?.code === "CHAT_NOT_VISIBLE",
+  );
+}
+
+/**
+ * Whether `hostId` currently holds a cached session for `(epicId, chatId)`
+ * (shared or instance-keyed) that terminated fatally with `CHAT_NOT_VISIBLE`.
+ */
+export function hasNotVisibleChatSession(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): boolean {
+  return registry.hasSessionWhere(
+    epicId,
+    (entryChatId, entryHostId, handle) =>
+      entryChatId === chatId &&
+      entryHostId === hostId &&
+      handle.store.getState().fatalClose?.code === "CHAT_NOT_VISIBLE",
+  );
+}
+
+setMovedChatSessionHooks({
+  evictStaleNotVisible: evictStaleNotVisibleChatSessions,
+  hasNotVisibleSession: hasNotVisibleChatSession,
+});
 
 /**
  * The registry's own signal is NOT enough, and assuming it was left this retry

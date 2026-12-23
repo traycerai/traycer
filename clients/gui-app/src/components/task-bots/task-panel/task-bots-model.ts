@@ -161,7 +161,7 @@ export interface TaskThreadSummary {
   readonly failedHostIds: ReadonlyArray<string>;
 }
 
-/** Known authorities must match; legacy rows may not state their identity. */
+/** Known owners must match; legacy rows may not state one. */
 function hasThreadParent(
   thread: TaskChatRow,
   bot: TaskChatRow | undefined,
