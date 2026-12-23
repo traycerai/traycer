@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
+import { ExternalLink } from "lucide-react";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -16,13 +17,13 @@ import {
   useSkillActivityQuery,
   type SkillActivityAnswer,
 } from "@/hooks/skill-store/use-skill-store-reads";
+import { useOpenLink } from "@/lib/links/open-link";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   ACTIVITY_PERIODS,
   OPENING_PERIOD,
   SINCE_SEEN,
-  activityAuthors,
-  activitySummary,
+  changeWords,
   endsRemoved,
   isNewChange,
   noChangesIn,
@@ -30,10 +31,18 @@ import {
 } from "@/lib/skill-store/skill-activity";
 import type {
   ActivitySkill,
+  Author,
+  PullRequestEvent,
   SkillActivity,
 } from "@/lib/skill-store/skill-store-answers";
+import { authorName } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPick } from "@/lib/skill-store/skills-pick";
-import { ActivityChangeDialog } from "./activity-change-dialog";
+import { cn } from "@/lib/utils";
+import {
+  ActivityChangeDialog,
+  type SkillChange,
+} from "./activity-change-dialog";
+import { AuthorPicture } from "./author-picture";
 import { InfoTip } from "./info-tip";
 import {
   listedForPick,
@@ -46,9 +55,9 @@ import type { OpenOverList } from "./skill-open-selection";
 const NEVER_SEEN = Number.NEGATIVE_INFINITY;
 
 /**
- * The Activity tab: one row per skill the pick lists that changed over the
- * chosen period, whoever changed it. Rows new to the person come first, with
- * a dot, then the rest, each group newest first.
+ * The Activity tab: a row for each thing that happened over the chosen period,
+ * newest first: a change to a skill the pick lists, whoever made it, and a pull
+ * request raised, merged or closed. A dot marks a row that is new to the person.
  */
 export function ActivityTab(props: {
   readonly pick: SkillsPick;
@@ -79,24 +88,63 @@ function EnvironmentActivity(props: {
     hours: period.hours,
   });
   const look = useActivityLook(environmentId, read);
-  const [viewing, setViewing] = useState<ActivitySkill | null>(null);
-  const opens = listedOpens(props.listing);
+  const [viewing, setViewing] = useState<SkillChange | null>(null);
+  const skills = (look.shown?.answer.skills ?? []).filter((skill) =>
+    listedForPick(pick, skill.places, skill.owner),
+  );
   // A Skills listing read before a removal can still hold the skill's row: a
   // skill the period left removed opens nothing.
-  const opensFor = (skill: ActivitySkill): OpenOverList | null =>
-    endsRemoved(skill) ? null : (opens.get(skill.skillId) ?? null);
-  const rows = look.shown === null ? [] : activityRows(pick, look.shown);
-  // View compares the skill as it was when pressed, but a later answer, read
-  // while View stays open, can report it removed, and what View may open
-  // follows that answer.
-  const currentSkill = (skill: ActivitySkill): ActivitySkill =>
-    rows.find((row) => row.skill.skillId === skill.skillId)?.skill ?? skill;
+  const removed = new Set(
+    skills.filter(endsRemoved).map((skill) => skill.skillId),
+  );
+  const listed = listedOpens(props.listing);
+  const opensFor = (skillId: string): OpenOverList | null =>
+    removed.has(skillId) ? null : (listed.get(skillId) ?? null);
+  const newAfter = look.shown?.newAfter ?? NEVER_SEEN;
+  const changeRows = skills.flatMap((skill) =>
+    skill.changes.map((change) => {
+      const isNew = isNewChange(change, newAfter);
+      return {
+        at: change.at,
+        isNew,
+        row: (
+          <ChangeRow
+            key={change.version}
+            changed={{ skill, change }}
+            isNew={isNew}
+            opens={opensFor(skill.skillId)}
+            onOpen={props.onOpen}
+            onView={setViewing}
+          />
+        ),
+      };
+    }),
+  );
+  const pullRequestRows = (look.shown?.answer.pullRequests ?? []).map(
+    (event) => {
+      const isNew = event.at > newAfter;
+      return {
+        at: event.at,
+        isNew,
+        row: (
+          <PullRequestRow
+            key={`${event.url}:${event.kind}`}
+            event={event}
+            isNew={isNew}
+            opens={event.skillId === null ? null : opensFor(event.skillId)}
+            onOpen={props.onOpen}
+          />
+        ),
+      };
+    },
+  );
+  const rows = [...changeRows, ...pullRequestRows].sort((a, b) => b.at - a.at);
   return (
     <div className="flex flex-col gap-3">
       <ActivityToolbar
         period={period}
         onPeriodChange={setPeriod}
-        anyNew={rows.some((row) => row.isNew)}
+        anyNew={rows.some(({ isNew }) => isNew)}
         markingAllRead={look.markingAllRead}
         onMarkAllRead={look.markAllRead}
       />
@@ -107,23 +155,13 @@ function EnvironmentActivity(props: {
         reading={look.shown === null}
         onRetry={() => void read.refetch()}
       >
-        {rows.map((row) => (
-          <ActivityRow
-            key={row.skill.skillId}
-            skill={row.skill}
-            isNew={row.isNew}
-            opens={opensFor(row.skill)}
-            onOpen={props.onOpen}
-            onView={() => setViewing(row.skill)}
-          />
-        ))}
+        {rows.map(({ row }) => row)}
       </ActivityBody>
       {viewing === null ? null : (
         <ActivityChangeDialog
           environmentId={environmentId}
-          skill={viewing}
-          period={period}
-          opens={opensFor(currentSkill(viewing))}
+          viewed={viewing}
+          opens={opensFor(viewing.skill.skillId)}
           onOpen={props.onOpen}
           onClose={() => setViewing(null)}
         />
@@ -200,26 +238,6 @@ function listedOpens(
   );
 }
 
-/** The pick's rows: new ones first, then the rest, each newest first. */
-function activityRows(
-  pick: SkillsPick,
-  shown: ShownActivity,
-): readonly { readonly skill: ActivitySkill; readonly isNew: boolean }[] {
-  return shown.answer.skills
-    .filter((skill) => listedForPick(pick, skill.places, skill.owner))
-    .map((skill) => ({
-      skill,
-      isNew: skill.changes.some((change) =>
-        isNewChange(change, shown.newAfter),
-      ),
-    }))
-    .sort(
-      (a, b) =>
-        Number(b.isNew) - Number(a.isNew) ||
-        b.skill.changes[0].at - a.skill.changes[0].at,
-    );
-}
-
 function ActivityToolbar(props: {
   readonly period: ActivityPeriod;
   readonly onPeriodChange: (period: ActivityPeriod) => void;
@@ -250,7 +268,7 @@ function ActivityToolbar(props: {
         </SelectContent>
       </Select>
       <InfoTip
-        label="One line per skill, however many times it changed. New ones come first, with a dot."
+        label="A dot marks what is new since you last looked."
         mark="info"
         side="top"
       />
@@ -269,7 +287,15 @@ function ActivityToolbar(props: {
   );
 }
 
-/** The rows, or why there are none: a failed read, one still on its way, or nothing changed in the period. */
+/**
+ * Every row is a subgrid of the one table, so the columns line up under
+ * their heads whatever each row holds. Narrow, the table keeps two columns
+ * and a row stacks: the name beside View, what happened, then who and when.
+ */
+const ROW =
+  "col-span-full grid grid-cols-subgrid gap-x-4 border-b border-border/60 px-4 last:border-b-0";
+
+/** The table, or why there is none: a failed read, one still on its way, or nothing changed in the period. */
 function ActivityBody(props: {
   readonly environmentName: string;
   readonly period: ActivityPeriod;
@@ -298,40 +324,131 @@ function ActivityBody(props: {
       </p>
     );
   return (
-    <div
-      aria-label="Activity"
-      className="flex flex-col divide-y divide-border/60 overflow-hidden rounded-lg border border-border/60"
-    >
-      {props.children}
+    <div className="@container/activity overflow-clip rounded-lg border border-border/60 bg-card/40">
+      <div
+        role="table"
+        aria-label="Activity"
+        className="grid grid-cols-[minmax(0,1fr)_auto] @min-[36rem]/activity:grid-cols-[minmax(0,1.1fr)_minmax(0,1.4fr)_minmax(0,1.1fr)_auto_auto]"
+      >
+        <div
+          role="row"
+          className={cn(
+            ROW,
+            "py-2 text-ui-xs text-muted-foreground @max-[36rem]/activity:hidden",
+          )}
+        >
+          <span role="columnheader">Skill</span>
+          <span role="columnheader">What happened</span>
+          <span role="columnheader">Who</span>
+          <span role="columnheader">When</span>
+          <span role="columnheader">
+            <span className="sr-only">Actions</span>
+          </span>
+        </div>
+        {props.children}
+      </div>
     </div>
   );
 }
 
-/**
- * One skill over the period: the dot when it is new, its name, which opens
- * it while the Skills tab lists it, what happened, who last changed it and
- * when, and View.
- */
-function ActivityRow(props: {
-  readonly skill: ActivitySkill;
+/** One change to one skill; View shows what it changed. */
+function ChangeRow(props: {
+  readonly changed: SkillChange;
   readonly isNew: boolean;
   readonly opens: OpenOverList | null;
   readonly onOpen: (selection: OpenOverList) => void;
-  readonly onView: () => void;
+  readonly onView: (changed: SkillChange) => void;
 }): ReactNode {
-  const { skill, opens } = props;
-  const age = useCompactRelativeTime(skill.changes[0].at);
+  const { skill, change } = props.changed;
   return (
-    <div className="flex min-w-0 items-center gap-3 px-3 py-2">
-      {/* Every row keeps the dot's slot, so names line up new or not. */}
-      <span className="flex w-1.5 shrink-0">
-        {props.isNew ? <NewDot words="New since you last looked" /> : null}
-      </span>
-      <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-        {opens === null ? (
-          <span className="max-w-full min-w-0 truncate font-medium">
-            {skill.name}
+    <ActivityRow
+      isNew={props.isNew}
+      name={skill.name}
+      opens={props.opens}
+      onOpen={props.onOpen}
+      happened={changeWords(change)}
+      author={change.by}
+      who={authorName(change.by)}
+      at={change.at}
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={() => props.onView(props.changed)}
+      >
+        View
+      </Button>
+    </ActivityRow>
+  );
+}
+
+/** One pull request raised, merged or closed; View opens it on GitHub. */
+function PullRequestRow(props: {
+  readonly event: PullRequestEvent;
+  readonly isNew: boolean;
+  readonly opens: OpenOverList | null;
+  readonly onOpen: (selection: OpenOverList) => void;
+}): ReactNode {
+  const { event } = props;
+  const openLink = useOpenLink();
+  return (
+    <ActivityRow
+      isNew={props.isNew}
+      name={event.name}
+      opens={props.opens}
+      onOpen={props.onOpen}
+      happened={`Pull request #${String(event.number)} ${event.kind}`}
+      author={event.by}
+      who={`Proposed by ${authorName(event.by)}`}
+      at={event.at}
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        aria-label={`Open pull request #${String(event.number)}`}
+        onClick={(press) => void openLink(event.url, "github", press)}
+      >
+        View
+        <ExternalLink data-icon="inline-end" aria-hidden />
+      </Button>
+    </ActivityRow>
+  );
+}
+
+/**
+ * One row of the table: the dot when it is new, the skill's name, which opens
+ * the skill while the Skills tab lists it, what happened, who did it and when,
+ * and its View.
+ */
+function ActivityRow(props: {
+  readonly isNew: boolean;
+  readonly name: string;
+  readonly opens: OpenOverList | null;
+  readonly onOpen: (selection: OpenOverList) => void;
+  readonly happened: string;
+  readonly author: Author;
+  readonly who: string;
+  readonly at: number;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { opens } = props;
+  const age = useCompactRelativeTime(props.at);
+  return (
+    <div
+      role="row"
+      className={cn(ROW, "items-center gap-y-0.5 py-2 text-ui-sm")}
+    >
+      <div role="cell" className="relative flex min-w-0 items-center">
+        {/* In the row's own padding, so names line up with their head. */}
+        {props.isNew ? (
+          <span className="absolute -left-2.5">
+            <NewDot words="New since you last looked" />
           </span>
+        ) : null}
+        {opens === null ? (
+          <span className="min-w-0 truncate font-medium">{props.name}</span>
         ) : (
           <Button
             type="button"
@@ -340,22 +457,35 @@ function ActivityRow(props: {
             className="max-w-full min-w-0"
             onClick={() => props.onOpen(opens)}
           >
-            <span className="truncate">{skill.name}</span>
+            <span className="truncate">{props.name}</span>
           </Button>
         )}
-        <span className="max-w-full text-ui-xs text-muted-foreground wrap-anywhere">
-          {activitySummary(skill)} · {activityAuthors(skill)} · {age}
-        </span>
-      </span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="shrink-0"
-        onClick={props.onView}
+      </div>
+      <div
+        role="cell"
+        className="min-w-0 wrap-anywhere @max-[36rem]/activity:col-span-full @max-[36rem]/activity:row-start-2"
       >
-        View
-      </Button>
+        {props.happened}
+      </div>
+      <div
+        role="cell"
+        className="flex min-w-0 items-center gap-1.5 text-muted-foreground @max-[36rem]/activity:row-start-3"
+      >
+        <AuthorPicture author={props.author} />
+        <span className="min-w-0 wrap-anywhere">{props.who}</span>
+      </div>
+      <div
+        role="cell"
+        className="whitespace-nowrap text-muted-foreground tabular-nums @max-[36rem]/activity:row-start-3 @max-[36rem]/activity:justify-self-end"
+      >
+        {age}
+      </div>
+      <div
+        role="cell"
+        className="flex justify-end @max-[36rem]/activity:col-start-2 @max-[36rem]/activity:row-start-1"
+      >
+        {props.children}
+      </div>
     </div>
   );
 }
@@ -370,8 +500,9 @@ function NewDot(props: { readonly words: string }): ReactNode {
 }
 
 /**
- * The Activity label's dot, while another tab is open: a change someone else
- * made to a skill the pick lists, after the person last looked.
+ * The Activity label's dot, while another tab is open: something the tab would
+ * mark as new. A change someone else made to a skill the pick lists, or a pull
+ * request something happened to, after the person last looked.
  */
 export function ActivityTabDot(props: {
   readonly pick: SkillsPick;
@@ -382,12 +513,15 @@ export function ActivityTabDot(props: {
     pick.environment.environmentId,
     SINCE_SEEN,
   );
+  if (props.activityOpen || !sinceSeen.data) return null;
+  const { skills, pullRequests } = sinceSeen.data;
   const anyNew =
-    sinceSeen.data?.skills.some(
+    pullRequests.length > 0 ||
+    skills.some(
       (skill) =>
         listedForPick(pick, skill.places, skill.owner) &&
         skill.changes.some((change) => !change.mine),
-    ) ?? false;
-  if (props.activityOpen || !anyNew) return null;
+    );
+  if (!anyNew) return null;
   return <NewDot words="New changes since you last looked" />;
 }

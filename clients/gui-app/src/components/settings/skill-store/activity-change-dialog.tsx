@@ -10,34 +10,42 @@ import {
 } from "@/components/ui/dialog";
 import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import { useCompactRelativeTime } from "@/lib/relative-time";
+import { changeWords } from "@/lib/skill-store/skill-activity";
+import type {
+  ActivityChange,
+  ActivitySkill,
+} from "@/lib/skill-store/skill-store-answers";
+import { authorName } from "@/lib/skill-store/skill-store-words";
 import {
-  activityAuthors,
-  activitySummary,
-  endsRemoved,
-  type ActivityPeriod,
-} from "@/lib/skill-store/skill-activity";
-import type { ActivitySkill } from "@/lib/skill-store/skill-store-answers";
-import { READ_CHANGE_FAILED } from "./skill-dialog-words";
+  HISTORY_DIFF_HEADINGS,
+  READ_CHANGE_FAILED,
+} from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
 import type { OpenOverList } from "./skill-open-selection";
 import { useComparedChange } from "./skill-version-change";
-import { MovedChips, SkillVersionComparison } from "./skill-version-comparison";
+import { SkillVersionComparison } from "./skill-version-comparison";
+
+/** One change that took effect, and the skill it changed. */
+export interface SkillChange {
+  readonly skill: ActivitySkill;
+  readonly change: ActivityChange;
+}
 
 /**
- * A skill as it was at the start of the period beside the skill now: one
- * comparison however many changes came between. Nothing waits, so there is
- * nothing to decide; Open skill opens it while the Skills tab lists it.
+ * One change: the skill just before it beside the skill as it left it.
+ * Nothing waits, so there is nothing to decide; Open skill opens it while the
+ * Skills tab lists it.
  */
 export function ActivityChangeDialog(props: {
   readonly environmentId: string;
-  readonly skill: ActivitySkill;
-  readonly period: ActivityPeriod;
+  readonly viewed: SkillChange;
   readonly opens: OpenOverList | null;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const { skill, opens } = props;
-  const age = useCompactRelativeTime(skill.changes[0].at);
+  const { opens } = props;
+  const { skill, change } = props.viewed;
+  const age = useCompactRelativeTime(change.at);
   return (
     <Dialog
       open
@@ -58,7 +66,7 @@ export function ActivityChangeDialog(props: {
               {skill.name}
             </DialogTitle>
             <span className="max-w-full text-muted-foreground wrap-anywhere">
-              {activitySummary(skill)} · {activityAuthors(skill)} · {age}
+              {changeWords(change)} · {authorName(change.by)} · {age}
             </span>
           </div>
           <DialogClose asChild>
@@ -73,11 +81,18 @@ export function ActivityChangeDialog(props: {
           </DialogClose>
         </div>
         <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-          <PeriodBody
-            environmentId={props.environmentId}
-            skill={skill}
-            then={props.period.then}
-          />
+          {change.change.kind === "removed" && change.before !== null ? (
+            <Removed
+              environmentId={props.environmentId}
+              skillId={skill.skillId}
+              version={change.before}
+            />
+          ) : (
+            <ChangeComparison
+              environmentId={props.environmentId}
+              changed={props.viewed}
+            />
+          )}
         </div>
         <DialogFooter className="flex-row items-center justify-end">
           {opens === null ? null : (
@@ -101,61 +116,25 @@ export function ActivityChangeDialog(props: {
   );
 }
 
-/**
- * What View shows under its header. Nothing in use here now is a removal
- * only when the period ended with one. A skill that only stopped applying
- * here shows where it applied and its text at the start of the period.
- */
-function PeriodBody(props: {
+/** The skill just before the change beside the version the change made. */
+function ChangeComparison(props: {
   readonly environmentId: string;
-  readonly skill: ActivitySkill;
-  readonly then: string;
+  readonly changed: SkillChange;
 }): ReactNode {
-  const { skill } = props;
-  const before = skill.changes[skill.changes.length - 1].before;
-  // Nothing was here at the start of the period and nothing is now, as for a
-  // skill created and removed within it: there is no side to show, and the
-  // header already says what happened.
-  if (before === null && skill.now === null) return null;
-  if (skill.now === null && !endsRemoved(skill) && before !== null)
-    return (
-      <LeftHere
-        environmentId={props.environmentId}
-        skill={skill}
-        version={before}
-        then={props.then}
-      />
-    );
-  return (
-    <PeriodComparison
-      environmentId={props.environmentId}
-      skill={skill}
-      before={before}
-      then={props.then}
-    />
-  );
-}
-
-/** The skill at the start of the period beside the skill now, or beside its removal. */
-function PeriodComparison(props: {
-  readonly environmentId: string;
-  readonly skill: ActivitySkill;
-  readonly before: string | null;
-  readonly then: string;
-}): ReactNode {
+  const { skill, change } = props.changed;
   const compared = useComparedChange({
     environmentId: props.environmentId,
-    skillId: props.skill.skillId,
-    beforeVersion: props.before,
-    afterVersion: props.skill.now,
+    skillId: skill.skillId,
+    beforeVersion: change.before,
+    afterVersion: change.version,
     keepPlaces: false,
   });
   return (
     <SkillVersionComparison
       environmentId={props.environmentId}
-      skill={props.skill}
+      skill={skill}
       compared={compared}
-      headings={{ before: props.then, after: "Now" }}
+      headings={HISTORY_DIFF_HEADINGS}
       movedAs="chips"
       readFailed={READ_CHANGE_FAILED}
       action={null}
@@ -165,34 +144,26 @@ function PeriodComparison(props: {
   );
 }
 
-/** A skill that stopped applying here: where it applied, and its text as it was then. */
-function LeftHere(props: {
+/** What a removal removed: there is no other side to show. */
+function Removed(props: {
   readonly environmentId: string;
-  readonly skill: ActivitySkill;
+  readonly skillId: string;
   readonly version: string;
-  readonly then: string;
 }): ReactNode {
   const version = useSkillVersionQuery(
     props.environmentId,
-    props.skill.skillId,
+    props.skillId,
     props.version,
   );
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      {version.data === undefined ? null : (
-        <MovedChips
-          from={version.data.places}
-          to={[]}
-          owner={props.skill.owner}
-        />
-      )}
       <p className="shrink-0 text-ui-xs font-medium text-muted-foreground">
-        {props.then}
+        {HISTORY_DIFF_HEADINGS.before}
       </p>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border/60">
         <SkillFilesTab
           environmentId={props.environmentId}
-          skillId={props.skill.skillId}
+          skillId={props.skillId}
           version={version}
         />
       </div>

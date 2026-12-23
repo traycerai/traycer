@@ -117,6 +117,7 @@ export function SkillListTab(props: {
           environment={props.pick.environment}
           rows={listing.waiting}
           newSkillsMode={list.data.newSkillsMode}
+          newSkillsIn={list.data.newSkillsIn}
           newSkillsDisabled={list.isError || changingNewSkills}
           onChangeNewSkills={props.onChangeNewSkills}
           onOpenReview={(row) =>

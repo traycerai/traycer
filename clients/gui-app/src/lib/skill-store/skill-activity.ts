@@ -1,13 +1,13 @@
 import type { ActivityChange, ActivitySkill } from "./skill-store-answers";
 import { authorName } from "./skill-store-words";
 
-/** Activity's periods as its list offers them, with the words over the left side of View. */
+/** Activity's periods as its list offers them. */
 export const ACTIVITY_PERIODS = [
-  { hours: 1, label: "Last hour", then: "An hour ago" },
-  { hours: 12, label: "Last 12 hours", then: "12 hours ago" },
-  { hours: 24, label: "Last day", then: "A day ago" },
-  { hours: 168, label: "Last 7 days", then: "7 days ago" },
-  { hours: 720, label: "Last 30 days", then: "30 days ago" },
+  { hours: 1, label: "Last hour" },
+  { hours: 12, label: "Last 12 hours" },
+  { hours: 24, label: "Last day" },
+  { hours: 168, label: "Last 7 days" },
+  { hours: 720, label: "Last 30 days" },
 ] as const;
 
 export type ActivityPeriod = (typeof ACTIVITY_PERIODS)[number];
@@ -40,77 +40,21 @@ export function endsRemoved(skill: ActivitySkill): boolean {
   return skill.changes[0].change.kind === "removed" && skill.now === null;
 }
 
-type ActivityStep = "created" | "edited" | "moved" | "removed" | "restored";
-
-/** The steps one change took: an edit that also moved the skill took both. */
-function stepsOf(change: ActivityChange["change"]): ActivityStep[] {
+/** What a change did to the skill. One that edited it and moved it did both. */
+export function changeWords({ change }: ActivityChange): string {
   switch (change.kind) {
     case "created":
-    case "removed":
-    case "restored":
-      return [change.kind];
-    case "changed":
-      return [
-        ...(change.text ? (["edited"] as const) : []),
-        ...(change.places ? (["moved"] as const) : []),
-      ];
-  }
-}
-
-/** One step, or a creation and the edits right after it, with how many times in a row. */
-interface ActivityRun {
-  step: ActivityStep | "created and edited";
-  times: number;
-}
-
-/**
- * What happened to a skill over the period, in the order it happened, joined
- * by " · ". A step repeated in a row is said once, and only edits say how many
- * ("Edited 2 times"); a creation with the edits right after it reads "Created
- * and edited". So a skill created, removed and restored reads "Created ·
- * Removed · Restored".
- */
-export function activitySummary(skill: ActivitySkill): string {
-  const runs: ActivityRun[] = [];
-  for (const entry of [...skill.changes].reverse()) {
-    for (const step of stepsOf(entry.change)) {
-      const last = runs.at(-1);
-      if (last?.step === "created" && step === "edited")
-        last.step = "created and edited";
-      else if (
-        last !== undefined &&
-        (last.step === step ||
-          (last.step === "created and edited" && step === "edited"))
-      )
-        last.times += 1;
-      else runs.push({ step, times: 1 });
-    }
-  }
-  return runs.map(runWords).join(" · ");
-}
-
-function runWords({ step, times }: ActivityRun): string {
-  switch (step) {
-    case "created":
       return "Created";
-    case "created and edited":
-      return "Created and edited";
-    case "edited":
-      return times === 1 ? "Edited" : `Edited ${String(times)} times`;
-    case "moved":
-      return "Applies to changed";
     case "removed":
       return "Removed";
     case "restored":
       return "Restored";
+    case "changed":
+      return [
+        ...(change.text ? ["Edited"] : []),
+        ...(change.places ? ["Applies to changed"] : []),
+      ].join(" · ");
   }
-}
-
-/** Who made the latest change, with "+N" for the others who changed it over the period. */
-export function activityAuthors(skill: ActivitySkill): string {
-  const names = new Set(skill.changes.map((entry) => authorName(entry.by)));
-  const latest = authorName(skill.changes[0].by);
-  return names.size === 1 ? latest : `${latest} +${String(names.size - 1)}`;
 }
 
 /** The person has not seen this change: someone else made it after `newAfter`. */
