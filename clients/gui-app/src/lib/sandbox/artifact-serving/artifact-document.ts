@@ -21,7 +21,8 @@ export function artifactBasePolicy(policySource: string | null): string {
 }
 
 export interface ArtifactDocumentOptions {
-  readonly artifactRootPath?: string;
+  /** The folders holding the artifact's own pages, as URL paths from the tree root. */
+  readonly artifactPageFolders?: readonly string[];
   readonly canvas?: boolean;
   /** With `canvas`: an html page a reader can comment on, not a board. */
   readonly canvasLinks?: "native";

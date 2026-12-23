@@ -8,6 +8,21 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { ResolveArtifactByPathResult } from "@traycer/protocol/host/epic/unary-schemas";
+import { artifactProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
+import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
+import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { HtmlArtifactLinks } from "../html-artifact-links";
 import { useHtmlArtifactLinkOpener } from "../html-artifact-link-context";
 
@@ -91,7 +106,25 @@ const linkAt = (href: string, pageUrl: string) => ({
 });
 const linkOn = (href: string) => linkAt(href, TRAYCER_PAGE);
 
-const epicSession = {} as React.ContextType<typeof EpicSessionContext>;
+/** The open task's session. */
+let openEpic: OpenedStoreForTest;
+
+/** Lists the open task's html artifacts by id, each at its path in the tree. */
+function projectArtifacts(treePaths: Readonly<Record<string, string>>): void {
+  openEpic.store.setState({
+    artifacts: {
+      byId: Object.fromEntries(
+        Object.entries(treePaths).map(
+          ([id, relativePath]): [string, ArtifactProjection] => [
+            id,
+            { ...artifactProjection(id), kind: "html", relativePath },
+          ],
+        ),
+      ),
+      allIds: Object.keys(treePaths),
+    },
+  });
+}
 
 /** Renders the provider around a frame stand-in and returns what the frame calls on a click. */
 function mountFrame(options: {
@@ -111,7 +144,7 @@ function mountFrame(options: {
   render(
     <QueryClientProvider client={queryClient}>
       <TabHostContext value={options.tileHost}>
-        <EpicSessionContext value={options.epicSession ? epicSession : null}>
+        <EpicSessionContext value={options.epicSession ? openEpic : null}>
           <HtmlArtifactLinks epicId="epic-1" viewTabId={options.viewTabId}>
             <Frame />
           </HtmlArtifactLinks>
@@ -130,9 +163,19 @@ const IN_EPIC_TAB = {
   epicSession: true,
 } as const;
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  openEpic.dispose();
+});
 
 beforeEach(() => {
+  openEpic = openStoreForTest({
+    epicId: "epic-1",
+    userId: null,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   mocks.worktrees.mockReset();
   mocks.worktrees.mockReturnValue({
     data: { rows: [{ runningDir: "/tab/repo", disabledReason: null }] },
@@ -166,20 +209,18 @@ describe("HtmlArtifactLinks", () => {
   };
 
   it.each([
-    ["../sibling/index.html", "epics/epic-1/artifacts/a/sibling/index.md"],
-    ["../../top/", "epics/epic-1/artifacts/top/index.md"],
-    [
-      "../sibling/canvas.json?v=2#part",
-      "epics/epic-1/artifacts/a/sibling/index.md",
-    ],
-    ["../sibling/?v=2", "epics/epic-1/artifacts/a/sibling/index.md"],
-    ["../sibling/#intro", "epics/epic-1/artifacts/a/sibling/index.md"],
-    ["/research/top/", "epics/epic-1/artifacts/research/top/index.md"],
-    ["my doc/", "epics/epic-1/artifacts/a/b/my doc/index.md"],
-    ["my%20doc/", "epics/epic-1/artifacts/a/b/my doc/index.md"],
+    ["../sibling/index.html", "a/sibling"],
+    ["../../top/", "top"],
+    ["../sibling/canvas.json?v=2#part", "a/sibling"],
+    ["../sibling/?v=2", "a/sibling"],
+    ["../sibling/#intro", "a/sibling"],
+    ["/research/top/", "research/top"],
+    ["my doc/", "a/b/my doc"],
+    ["my%20doc/", "a/b/my doc"],
   ])(
     "opens the artifact %s names from page a/b/index.html in a tile",
-    async (href, resolvedPath) => {
+    async (href, treePath) => {
+      projectArtifacts({ "artifact-target": treePath });
       mocks.resolveArtifactByPath.mockResolvedValue(FOUND);
       const open = mountFrame(IN_EPIC_TAB);
 
@@ -190,7 +231,7 @@ describe("HtmlArtifactLinks", () => {
         expect.objectContaining({
           hostId: "tab-host",
           epicId: "epic-1",
-          filePath: resolvedPath,
+          filePath: `epics/epic-1/artifacts/${treePath}/index.md`,
         }),
       );
       expect(mocks.openTile).toHaveBeenCalledWith(
@@ -218,15 +259,112 @@ describe("HtmlArtifactLinks", () => {
     },
   );
 
-  it("toasts when the link names nothing in the tree", async () => {
+  // The page is artifact `a1` at `a/b`, inside the html artifact `parent`.
+  it.each<[string, string, ResolveArtifactByPathResult | null]>([
+    ["nothing", "../missing/index.html", null],
+    ["nothing, as for a deleted page file", "../gone.html", null],
+    [
+      "the page's own artifact, as for a deleted child",
+      "2-child/",
+      { artifactId: "a1", kind: "html" },
+    ],
+    [
+      "an enclosing artifact, as for a deleted sibling",
+      "../sibling/",
+      { artifactId: "parent", kind: "html" },
+    ],
+  ])(
+    "says the artifact doesn't exist when the host answers a link to one with %s",
+    async (_label, href, answer) => {
+      projectArtifacts({ a1: "a/b", parent: "a" });
+      mocks.resolveArtifactByPath.mockResolvedValue(answer);
+      const open = mountFrame(IN_EPIC_TAB);
+
+      open(linkOn(href));
+      await vi.waitFor(() =>
+        expect(mocks.toast).toHaveBeenCalledWith("This artifact doesn't exist"),
+      );
+
+      expect(mocks.openTile).not.toHaveBeenCalled();
+    },
+  );
+
+  it("toasts for a file in the page's own artifact, which the host answers with that artifact", async () => {
+    projectArtifacts({ a1: "a/b" });
+    mocks.resolveArtifactByPath.mockResolvedValue({
+      artifactId: "a1",
+      kind: "html",
+    });
     const open = mountFrame(IN_EPIC_TAB);
 
-    open(linkOn("../missing/index.html"));
+    open(linkOn("shots/a.png"));
     await vi.waitFor(() =>
       expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link"),
     );
 
     expect(mocks.openTile).not.toHaveBeenCalled();
+  });
+
+  it("says the link couldn't be opened, not that the artifact is gone, when the host call fails", async () => {
+    mocks.resolveArtifactByPath.mockRejectedValue(new Error("unreachable"));
+    const open = mountFrame(IN_EPIC_TAB);
+
+    open(linkOn("../sibling/"));
+    await vi.waitFor(() =>
+      expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link"),
+    );
+
+    expect(mocks.openTile).not.toHaveBeenCalled();
+  });
+
+  it("keeps the page the pane is previewing open when its link opens another artifact", async () => {
+    // The real tile opening, without the route write.
+    const openForReal = (
+      intent: TileOpenIntent,
+      provenance: NestedFocusProvenance,
+    ): void => {
+      openTileWithNavigation(intent, commitWithoutNavigation, {
+        ...MANUAL_TILE_OPEN,
+        provenance,
+      });
+    };
+    mocks.openTile.mockImplementation(openForReal);
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Links");
+    // The page, as one click on its row leaves it: the pane's preview tab.
+    openForReal(
+      {
+        node: {
+          id: "a1",
+          instanceId: "instance-page",
+          type: "html",
+          name: "Page",
+          hostId: "tab-host",
+        },
+        target: { tabId },
+        gesture: "single",
+        modifiers: null,
+        placement: null,
+        dedupe: true,
+        source: "direct_ui",
+      },
+      "user",
+    );
+    projectArtifacts({ a1: "a/b", "artifact-target": "a/sibling" });
+    mocks.resolveArtifactByPath.mockResolvedValue(FOUND);
+    const open = mountFrame({ ...IN_EPIC_TAB, viewTabId: tabId });
+    const openArtifactIds = (): readonly (string | undefined)[] => {
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      return Object.values(canvas?.tilesByInstanceId ?? {}).map(
+        (tile) => tile?.id,
+      );
+    };
+
+    open(linkOn("../sibling/index.html"));
+    await vi.waitFor(() =>
+      expect(openArtifactIds()).toContain("artifact-target"),
+    );
+
+    expect(openArtifactIds()).toEqual(["a1", "artifact-target"]);
   });
 
   it("opens an href written out in full on the page's own origin, read from the tree root", async () => {
@@ -382,15 +520,22 @@ describe("HtmlArtifactLinks", () => {
   });
 
   it.each([
-    ["a loose html file", "../sibling/report.html", "a/sibling/report.html"],
     [
-      "a file inside an html artifact's folder, which the host answers with the owning artifact",
+      "a loose html file",
+      "../sibling/report.html",
+      "a/sibling/report.html",
+      "a/sibling/report.html",
+    ],
+    [
+      "a file inside another html artifact's folder, which the host answers with that artifact",
       "../report/shots/a.png",
       "a/report/shots/a.png",
+      "a/report",
     ],
   ])(
     "opens %s, asking the host for exactly its spelling and not probing the workspace",
-    async (_label, href, treePath) => {
+    async (_label, href, treePath, answeredAt) => {
+      projectArtifacts({ a1: "a/b", "artifact-target": answeredAt });
       const filePath = `epics/epic-1/artifacts/${treePath}/index.md`;
       mocks.resolveArtifactByPath.mockImplementation((args) =>
         Promise.resolve(args.filePath === filePath ? FOUND : null),

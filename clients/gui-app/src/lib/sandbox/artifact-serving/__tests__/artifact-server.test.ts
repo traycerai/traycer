@@ -54,11 +54,13 @@ const DOCUMENT_OPTIONS: ArtifactDocumentOptions = {
 };
 
 /**
- * The options the server composes a page with: the shared ones plus the root
- * the served tree lives under, which the page's links are confined to.
+ * The options the server composes a page with: the shared ones plus the
+ * folders holding the artifact's pages, which the page's links are confined to.
  */
-function composedWith(artifactRootPath: string): ArtifactDocumentOptions {
-  return { ...DOCUMENT_OPTIONS, artifactRootPath };
+function composedWith(
+  ...artifactPageFolders: readonly string[]
+): ArtifactDocumentOptions {
+  return { ...DOCUMENT_OPTIONS, artifactPageFolders };
 }
 
 function entry(
@@ -347,7 +349,7 @@ describe("ArtifactServer.serve — a page the artifact lacks", () => {
     expect(page.kind).toBe("bytes");
     if (page.kind === "bytes") {
       expect(new TextDecoder().decode(page.bytes)).toBe(
-        buildMissingPageDocument(composedWith("/site/")),
+        buildMissingPageDocument(DOCUMENT_OPTIONS),
       );
       expect(page.mediaType).toBe("text/html; charset=utf-8");
     }
@@ -407,7 +409,7 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
       expect(page.kind).toBe("bytes");
       if (page.kind === "bytes") {
         expect(new TextDecoder().decode(page.bytes)).toBe(
-          buildUnreachablePageDocument(composedWith("/site/")),
+          buildUnreachablePageDocument(DOCUMENT_OPTIONS),
         );
         expect(page.mediaType).toBe("text/html; charset=utf-8");
       }
@@ -495,7 +497,7 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
     expect(refused.kind).toBe("bytes");
     if (refused.kind === "bytes") {
       expect(new TextDecoder().decode(refused.bytes)).toBe(
-        buildUnreachablePageDocument(composedWith("/site/")),
+        buildUnreachablePageDocument(DOCUMENT_OPTIONS),
       );
     }
 
@@ -505,7 +507,7 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
       expect(new TextDecoder().decode(served.bytes)).toBe(
         buildArtifactDocument(
           new TextDecoder().decode(rawHtml),
-          composedWith("/site/"),
+          composedWith(),
         ),
       );
     }
@@ -550,16 +552,13 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
     const first = await ask();
     if (first.kind !== "bytes") throw new Error("expected the stand-in page");
     expect(new TextDecoder().decode(first.bytes)).toBe(
-      buildUnreachablePageDocument(composedWith("/site/")),
+      buildUnreachablePageDocument(DOCUMENT_OPTIONS),
     );
 
     const second = await ask();
     if (second.kind !== "bytes") throw new Error("expected the composed page");
     expect(new TextDecoder().decode(second.bytes)).toBe(
-      buildArtifactDocument(
-        new TextDecoder().decode(rawHtml),
-        composedWith("/site/"),
-      ),
+      buildArtifactDocument(new TextDecoder().decode(rawHtml), composedWith()),
     );
     expect(readSpan).toHaveBeenCalledTimes(2);
   });
@@ -1094,6 +1093,60 @@ describe("ArtifactServer.serve — HTML documents", () => {
     }
   });
 
+  it("confines a page's links to the folders holding the artifact's own pages, each named once", async () => {
+    const rawHtml = new TextEncoder().encode("<p>hi</p>");
+    const page = htmlEntry(rawHtml, {});
+    const server = new ArtifactServer({
+      treePath: "site",
+      // `assets` holds no page, so a link into it is not one the frame follows.
+      manifest: {
+        files: {
+          "index.html": page,
+          "about.html": page,
+          "docs/guide.htm": page,
+          "assets/logo.png": entry({ sha256: "sha-logo" }),
+        },
+      },
+      readSpan: spanOf(rawHtml, page.mediaType),
+      document: DOCUMENT_OPTIONS,
+    });
+
+    const result = await server.serve({
+      path: "site/index.html",
+      offset: 0,
+      length: FOUR_MIB,
+      signal: signal(),
+    });
+
+    if (result.kind !== "bytes") throw new Error("page was not served");
+    expect(new TextDecoder().decode(result.bytes)).toBe(
+      buildArtifactDocument("<p>hi</p>", composedWith("/site/", "/site/docs/")),
+    );
+  });
+
+  it("gives a single-file artifact's page no folders, the pages beside it being other artifacts", async () => {
+    const rawHtml = new TextEncoder().encode("<p>hi</p>");
+    const page = htmlEntry(rawHtml, {});
+    const server = new ArtifactServer({
+      treePath: "spec",
+      manifest: manifestWith("report.html", page),
+      readSpan: spanOf(rawHtml, page.mediaType),
+      document: DOCUMENT_OPTIONS,
+    });
+
+    const result = await server.serve({
+      path: "spec/report.html",
+      offset: 0,
+      length: FOUR_MIB,
+      signal: signal(),
+    });
+
+    if (result.kind !== "bytes") throw new Error("page was not served");
+    expect(new TextDecoder().decode(result.bytes)).toBe(
+      buildArtifactDocument("<p>hi</p>", composedWith()),
+    );
+  });
+
   it("slices a composed document across multiple requests and reassembles it exactly, reading the source only once", async () => {
     const rawHtml = new TextEncoder().encode("<p>hello artifact world</p>");
     const e = htmlEntry(rawHtml, {});
@@ -1305,10 +1358,10 @@ describe("ArtifactServer.serve — HTML documents", () => {
       throw new Error("expected both compositions to succeed");
     }
     expect(new TextDecoder().decode(changed.bytes)).toBe(
-      buildArtifactDocument("<p>bb</p>", composedWith("/")),
+      buildArtifactDocument("<p>bb</p>", composedWith()),
     );
     expect(new TextDecoder().decode(first.bytes)).toBe(
-      buildArtifactDocument("<p>a</p>", composedWith("/")),
+      buildArtifactDocument("<p>a</p>", composedWith()),
     );
   });
 
