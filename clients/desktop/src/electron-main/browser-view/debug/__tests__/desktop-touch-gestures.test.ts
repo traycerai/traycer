@@ -1055,14 +1055,16 @@ function dispatchTouch(
     readonly y: number;
   }>,
 ) {
-  return session.dispatch(ROOT_TARGET, {
+  const command: Parameters<BrowserDebugSession["touchArrived"]>[0] = {
     kind: "cdpDispatchTouchEvent",
     type,
     touchPoints: [...touchPoints],
     modifiers: null,
     timestamp: null,
     frameDocument: null,
-  });
+  };
+  session.touchArrived(command);
+  return session.dispatch(ROOT_TARGET, command);
 }
 
 describe("DesktopTouchGestures", () => {
@@ -2003,6 +2005,8 @@ describe("DesktopTouchGestures", () => {
     h.viewport.configurePhoneDensity({
       ensureDebugSession: (e) => h.debugSessions.ensure(e),
       displayScaleFactor: () => embedderDpr,
+      windowZoom: () => 1,
+      isWindowFocused: () => true,
       pointerScreenPoint: () => ({ x: 0, y: 0 }),
       windowScreenPoint: (_windowId, point) => point,
       onRescaled: () => undefined,

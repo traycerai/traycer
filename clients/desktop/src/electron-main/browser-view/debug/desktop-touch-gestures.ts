@@ -74,8 +74,21 @@ export interface DesktopTouchGesturesPort {
   readonly now: () => number;
 }
 
+/** A first finger as it reached this computer, however late the page hears of it. */
+interface TouchContact {
+  readonly start: DesktopTouchInput;
+  readonly startMs: number;
+  readonly startX: number;
+  readonly startY: number;
+  /** The furthest it has been from its start, in the finger's coordinates. */
+  travel: number;
+  /** When it lifted, moved away or was joined by another. */
+  endMs: number | null;
+}
+
 interface ActiveLongPressHold {
   readonly token: number;
+  readonly contact: TouchContact;
   /** The input reset count the finger's own touch was issued under. */
   readonly issuedAt: number;
   /** Tile pixels per unit of the finger's coordinates. */
@@ -843,6 +856,14 @@ function safeGuestUrl(raw: string | null): string | null {
   return guestVisibleUrl(raw, config);
 }
 
+/** Whether the finger's own times say it was held too briefly for a long press. */
+function endedEarly(contact: TouchContact): boolean {
+  return (
+    contact.endMs !== null &&
+    contact.endMs - contact.startMs < LONG_PRESS_DELAY_MS
+  );
+}
+
 export class DesktopTouchGestures {
   private readonly port: DesktopTouchGesturesPort;
   private readonly sinks = new Set<DesktopTouchGesturesObserverSink>();
@@ -885,6 +906,7 @@ export class DesktopTouchGestures {
   } | null = null;
   private owedTimer: NodeJS.Timeout | null = null;
   private holdToken = 0;
+  private contact: TouchContact | null = null;
   private activeHold: ActiveLongPressHold | null = null;
   private longPressConsumedHold = false;
   private queue: Promise<void> = Promise.resolve();
@@ -993,24 +1015,46 @@ export class DesktopTouchGestures {
    * A touch step on its way to the page, before anything waits on the page.
    * A busy page can answer later than the long press is due, so a finger that
    * lifted, moved away or was joined by another ends the hold here. One whose
-   * long press has fired is left alone.
+   * long press has fired is left alone, unless it was too short to be one.
    */
-  touchArrived(input: DesktopTouchInput): void {
+  touchArrived(
+    input: DesktopTouchInput,
+    timestampSeconds: number | null,
+  ): void {
+    const atMs =
+      timestampSeconds === null ? this.port.now() : timestampSeconds * 1_000;
+    const pt =
+      input.touchPoints.length === 1 ? input.touchPoints[0] : undefined;
     const hold = this.activeHold;
-    if (hold === null) return;
-    const pt = input.touchPoints[0];
-    if (
-      input.type === "touchMove" &&
-      input.touchPoints.length === 1 &&
-      pt !== undefined &&
-      Math.hypot(
-        pt.x * hold.tileScale - hold.startTileX,
-        pt.y * hold.tileScale - hold.startTileY,
-      ) <= LONG_PRESS_SLOP_DIP
-    ) {
+    if (input.type === "touchStart" && pt !== undefined) {
+      if (hold !== null) this.cancelLongPressHold();
+      this.contact = {
+        start: input,
+        startMs: atMs,
+        startX: pt.x,
+        startY: pt.y,
+        travel: 0,
+        endMs: null,
+      };
       return;
     }
-    this.cancelLongPressHold();
+    const contact = this.contact;
+    if (contact === null) return;
+    if (input.type === "touchMove" && pt !== undefined) {
+      contact.travel = Math.max(
+        contact.travel,
+        Math.hypot(pt.x - contact.startX, pt.y - contact.startY),
+      );
+      // Without a hold the page's scale is not known yet: arming one checks.
+      if (
+        hold === null ||
+        contact.travel * hold.tileScale <= LONG_PRESS_SLOP_DIP
+      ) {
+        return;
+      }
+    }
+    contact.endMs ??= atMs;
+    if (hold !== null) this.cancelLongPressHold();
   }
 
   async beforeTouchDispatch(
@@ -1079,7 +1123,13 @@ export class DesktopTouchGestures {
     ) {
       const pt = input.touchPoints[0];
       if (pt !== undefined) {
-        this.armLongPressHold(pt.x * scale, pt.y * scale, scale, issuedAt);
+        this.armLongPressHold(
+          input,
+          pt.x * scale,
+          pt.y * scale,
+          scale,
+          issuedAt,
+        );
       }
       return;
     }
@@ -1315,6 +1365,7 @@ export class DesktopTouchGestures {
   }
 
   private armLongPressHold(
+    start: DesktopTouchInput,
     tileX: number,
     tileY: number,
     tileScale: number,
@@ -1322,9 +1373,19 @@ export class DesktopTouchGestures {
   ): void {
     this.cancelLongPressHold();
     if (this.sinks.size === 0) return;
+    const { contact } = this;
+    if (
+      contact === null ||
+      contact.start !== start ||
+      contact.endMs !== null ||
+      contact.travel * tileScale > LONG_PRESS_SLOP_DIP
+    ) {
+      return;
+    }
     const token = (this.holdToken += 1);
     const hold: ActiveLongPressHold = {
       token,
+      contact,
       issuedAt,
       tileScale,
       startTileX: tileX,
@@ -1361,6 +1422,7 @@ export class DesktopTouchGestures {
       return;
     }
     this.activeHold = null;
+    const { contact } = hold;
     const prepared = await this.evaluatePrepareLongPress(
       hold.lastTileX,
       hold.lastTileY,
@@ -1368,6 +1430,7 @@ export class DesktopTouchGestures {
     if (
       prepared === null ||
       !prepared.allowed ||
+      endedEarly(contact) ||
       this.disposed ||
       this.holdToken !== hold.token ||
       !this.port.isTouchApplied()
@@ -1377,12 +1440,18 @@ export class DesktopTouchGestures {
     this.longPressConsumedHold = true;
     // The click can wait its turn among other input.
     const { resetGeneration, documentGeneration } = this;
-    const refusal = (): string | null =>
-      this.resetGeneration === resetGeneration &&
-      this.documentGeneration === documentGeneration &&
-      this.port.isTouchApplied()
+    const refusal = (): string | null => {
+      if (endedEarly(contact)) {
+        // No menu opens, so the page gets this finger's own lift.
+        if (this.contact === contact) this.longPressConsumedHold = false;
+        return "The finger was not held long enough for a long press.";
+      }
+      return this.resetGeneration === resetGeneration &&
+        this.documentGeneration === documentGeneration &&
+        this.port.isTouchApplied()
         ? null
         : "The tab was handed back or left its page before the long press's click was sent.";
+    };
     await this.port
       .triggerContextMenuClick(
         prepared.clientX,

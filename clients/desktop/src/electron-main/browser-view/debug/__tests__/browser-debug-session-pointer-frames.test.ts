@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   BrowserCdpCommand,
   BrowserCdpTarget,
 } from "@traycer/protocol/host/browser/contracts";
 import { BrowserDebugSession } from "../browser-debug-session";
+import type { DesktopTouchPoint } from "../desktop-touch-frames";
 import {
   FakeWebContents,
   type RecordedCommand,
@@ -2740,6 +2741,143 @@ describe("BrowserDebugSession phone viewport density override", () => {
     ]);
 
     await harness.session.setViewportDensityOverride(null);
+    releaseLease();
+  });
+
+  function toHundredths(value: unknown): number {
+    return Math.round(Number(value) * 100) / 100;
+  }
+
+  /** Where a root finger put down at (24, 152) is sent to. */
+  async function touchSentFrom(harness: FrameTreeHarness) {
+    harness.webContents.debugger.commands.length = 0;
+    for (const type of ["touchStart", "touchEnd"] as const) {
+      await harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpDispatchTouchEvent",
+        type,
+        touchPoints: type === "touchStart" ? [{ id: 1, x: 24, y: 152 }] : [],
+        modifiers: null,
+        timestamp: null,
+        frameDocument: null,
+      });
+    }
+    return harness.webContents.debugger.commands
+      .filter(
+        (cmd) =>
+          cmd.method === "Input.dispatchTouchEvent" &&
+          cmd.params["type"] === "touchStart",
+      )
+      .flatMap((cmd) => {
+        const points = cmd.params["touchPoints"];
+        if (!Array.isArray(points)) return [];
+        return points.map((point: DesktopTouchPoint) => ({
+          x: toHundredths(point.x),
+          y: toHundredths(point.y),
+        }));
+      });
+  }
+
+  function mouseSent(harness: FrameTreeHarness) {
+    return harness.dispatchedMouseCommands().map((cmd) => ({
+      sessionId: cmd.sessionId,
+      type: cmd.params["type"],
+      x: toHundredths(cmd.params["x"]),
+      y: toHundredths(cmd.params["y"]),
+    }));
+  }
+
+  it.each([
+    {
+      label: "only the app window's zoom",
+      override: { ...DENSITY_OVERRIDE, scale: 1.25 },
+      zoom: 1.25,
+      sent: { x: 24, y: 152 },
+    },
+    {
+      label: "a zoom above the density's scale",
+      override: { ...DENSITY_OVERRIDE, scale: 1.25 },
+      zoom: 1.5,
+      sent: { x: 20, y: 126.67 },
+    },
+    {
+      label: "an unzoomed tab",
+      override: { ...DENSITY_OVERRIDE, scale: 1.25 },
+      zoom: 1,
+      sent: { x: 30, y: 190 },
+    },
+    {
+      label: "a zoomed tab and no density",
+      override: null,
+      zoom: 1.25,
+      sent: { x: 24, y: 152 },
+    },
+  ])(
+    "sends a root touch and a root press at the zoomed point, with $label",
+    async ({ override, zoom, sent }) => {
+      const harness = simpleCrossOriginHarness();
+      vi.spyOn(harness.webContents, "getZoomFactor").mockReturnValue(zoom);
+      const releaseLease = await harness.ready();
+      await harness.session.setViewportDensityOverride(override);
+
+      expect(await touchSentFrom(harness)).toEqual([sent]);
+      harness.webContents.debugger.commands.length = 0;
+      await harness.session.dispatch(
+        ROOT_TARGET,
+        mouseCommand("mousePressed", 24, 152),
+      );
+      expect(mouseSent(harness)).toEqual([
+        { sessionId: undefined, type: "mousePressed", ...sent },
+      ]);
+
+      releaseLease();
+    },
+  );
+
+  it("scales the hover move on the way into a frame by a scale below 1", async () => {
+    const harness = simpleCrossOriginHarness();
+    vi.spyOn(harness.webContents, "getZoomFactor").mockReturnValue(1.5);
+    const releaseLease = await harness.ready();
+    await harness.session.setViewportDensityOverride({
+      ...DENSITY_OVERRIDE,
+      scale: 1.25,
+    });
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", 10, 20),
+    );
+    harness.webContents.debugger.commands.length = 0;
+
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", 210, 250),
+    );
+
+    expect(mouseSent(harness)).toEqual([
+      { sessionId: undefined, type: "mouseMoved", x: 175, y: 208.33 },
+      {
+        sessionId: harness.sessionByFrameId.get("oopif-a"),
+        type: "mouseMoved",
+        x: 170,
+        y: 50,
+      },
+    ]);
+
+    releaseLease();
+  });
+
+  it("sends the next touch by the tab's new zoom while the density stays", async () => {
+    const harness = simpleCrossOriginHarness();
+    const zoom = vi.spyOn(harness.webContents, "getZoomFactor");
+    const releaseLease = await harness.ready();
+    await harness.session.setViewportDensityOverride({
+      ...DENSITY_OVERRIDE,
+      scale: 1.25,
+    });
+    expect(await touchSentFrom(harness)).toEqual([{ x: 30, y: 190 }]);
+
+    zoom.mockReturnValue(1.25);
+
+    expect(await touchSentFrom(harness)).toEqual([{ x: 24, y: 152 }]);
     releaseLease();
   });
 });

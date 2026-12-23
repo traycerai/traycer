@@ -701,6 +701,15 @@ export function registerBrowserViewIpc(
       if (!isElectronBrowserWindow(window) || window.isDestroyed()) return 1;
       return screen.getDisplayMatching(window.getBounds()).scaleFactor;
     },
+    windowZoom: (windowId) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      if (!isElectronBrowserWindow(window) || window.isDestroyed()) return 1;
+      return window.webContents.getZoomFactor();
+    },
+    isWindowFocused: (windowId) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      return window?.isDestroyed() === false && window.isFocused();
+    },
     pointerScreenPoint: () => screen.getCursorScreenPoint(),
     windowScreenPoint: (windowId, point) => {
       const window = bridge.windowRegistry.getRecordById(windowId)?.window;

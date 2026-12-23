@@ -89,7 +89,7 @@ import {
 } from "./manager/browser-view-entry";
 import {
   BrowserViewEntryFactory,
-  steppedEntryZoom,
+  steppedZoom,
 } from "./manager/browser-view-entry-factory";
 import {
   BrowserViewUserActivation,
@@ -220,6 +220,9 @@ interface BrowserViewManagerOptions {
   ) => Promise<boolean>;
   /** Device pixels per CSS pixel of the display the window is on. */
   readonly displayScaleFactor: (windowId: string) => number;
+  /** The zoom of the window's own page, which Electron gives its tabs too. */
+  readonly windowZoom: (windowId: string) => number;
+  readonly isWindowFocused: (windowId: string) => boolean;
   /** Where the system's mouse pointer is, in screen DIPs. */
   readonly pointerScreenPoint: () => Point;
   /** Where a point of a window's own page is on the screen; null once the window is gone. */
@@ -483,6 +486,7 @@ export class BrowserViewManager {
           ),
         ),
       pageZoom: (entry) => this.viewport.effectiveSurfaceScale(entry),
+      landedSize: (entry) => this.viewport.landedSize(entry),
       isRescaling: (entry) => this.viewport.isRescaling(entry),
       triggerLongPressContextMenu: async (
         entry,
@@ -557,6 +561,8 @@ export class BrowserViewManager {
     this.viewport.configurePhoneDensity({
       ensureDebugSession: (entry) => this.debugSessions.ensure(entry),
       displayScaleFactor: options.displayScaleFactor,
+      windowZoom: options.windowZoom,
+      isWindowFocused: options.isWindowFocused,
       pointerScreenPoint: options.pointerScreenPoint,
       windowScreenPoint: options.windowScreenPoint,
       onRescaled: (entry) => {
@@ -649,6 +655,7 @@ export class BrowserViewManager {
           });
         });
       },
+      pageZoom: (entry) => this.viewport.pageZoom(entry),
       refreshViewport: (entry) => {
         void this.viewport
           .refreshAfterNavigation(entry)
@@ -1358,6 +1365,13 @@ export class BrowserViewManager {
     // Read before the first wait: an input still waiting when the host resets
     // the tab's input is not sent after the reset.
     const issuedAt = debugSession.inputResetCount();
+    // Also before it: a busy page holds a step back long after the finger moved.
+    if (
+      command.kind === "cdpDispatchTouchEvent" &&
+      input.target.kind === "root"
+    ) {
+      debugSession.touchArrived(command);
+    }
     if (
       command.kind === "cdpApplyTextEdit" &&
       command.operation.kind === "read"
@@ -1787,7 +1801,10 @@ export class BrowserViewManager {
     entry: BrowserViewEntry,
     direction: 1 | -1,
   ): Promise<void> {
-    return this.trySetEntryZoom(entry, steppedEntryZoom(entry, direction));
+    return this.trySetEntryZoom(
+      entry,
+      steppedZoom(this.viewport.pageZoom(entry), direction),
+    );
   }
 
   private async trySetEntryZoom(
@@ -1967,7 +1984,9 @@ export class BrowserViewManager {
     if (entry.internalNavigation) return;
     const webContents = this.readLiveWebContents(entry);
     if (webContents === null) return;
-    const readings = readNavigationReadings(webContents);
+    const readings = readNavigationReadings(webContents, () =>
+      this.viewport.pageZoom(entry),
+    );
     if (readings === null) return;
     const change: BrowserViewNativeTabStatusChange = {
       ...entry.identity.key,
@@ -2218,7 +2237,10 @@ export class BrowserViewManager {
  * One failure means the whole status frame is unreliable, so they share a
  * single guard rather than three nullable levels.
  */
-function readNavigationReadings(webContents: BrowserViewWebContents): {
+function readNavigationReadings(
+  webContents: BrowserViewWebContents,
+  readPageZoom: () => number,
+): {
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
   readonly zoomPercent: number;
@@ -2229,7 +2251,7 @@ function readNavigationReadings(webContents: BrowserViewWebContents): {
     return {
       canGoBack: navigationHistory.canGoBack(),
       canGoForward: navigationHistory.canGoForward(),
-      zoomPercent: Math.round(webContents.getZoomFactor() * 100),
+      zoomPercent: Math.round(readPageZoom() * 100),
     };
   } catch {
     return null;

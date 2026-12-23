@@ -113,6 +113,11 @@ export interface BrowserViewNativeCaptureOptions {
   ) => void;
   readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
   readonly pageZoom?: (entry: BrowserViewEntry) => number;
+  /** The page's own size while its box is not simply that size zoomed. */
+  readonly landedSize: (entry: BrowserViewEntry) => {
+    readonly width: number;
+    readonly height: number;
+  } | null;
   readonly isRescaling: (entry: BrowserViewEntry) => boolean;
   /**
    * `issuedAt` is the input reset count the hold's finger-down was issued
@@ -236,6 +241,7 @@ export class BrowserViewNativeCapture {
           ? 1
           : (this.options.pageZoom?.(entry) ??
             entry.webContents.getZoomFactor()),
+      landedSize: () => this.options.landedSize(entry),
       isRescaling: () => this.options.isRescaling(entry),
       dialogsUnrelayed: () => {
         const relay = this.relays.get(entry);

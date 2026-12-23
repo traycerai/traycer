@@ -109,6 +109,11 @@ type LongPressContextMenuDispatcher = (
   refusal: () => string | null,
 ) => Promise<void>;
 
+type DispatchTouchCommand = Extract<
+  BrowserCdpCommand,
+  { readonly kind: "cdpDispatchTouchEvent" }
+>;
+
 export class BrowserDebugSession {
   private readonly webContents: BrowserDebugWebContents;
   private readonly onDetached: (reason: string) => void;
@@ -616,8 +621,16 @@ export class BrowserDebugSession {
     return this.viewportDensityOverride !== null;
   }
 
+  /**
+   * What a point of the page is multiplied by for the debugger, 1 without a
+   * density. The page takes no zoom while it has one, but Chromium still
+   * multiplies each point by the tab's zoom, the app window's included.
+   */
   currentViewportDensityScale(): number {
-    return this.viewportDensityOverride?.scale ?? 1;
+    if (this.viewportDensityOverride === null) return 1;
+    return (
+      this.viewportDensityOverride.scale / this.webContents.getZoomFactor()
+    );
   }
 
   dispatch(
@@ -631,6 +644,15 @@ export class BrowserDebugSession {
       (send) => send(1 / this.currentViewportDensityScale()),
       () => null,
     );
+  }
+
+  /**
+   * A touch step for the main page has reached this computer. Called with the
+   * same `command` its dispatch gets, before anything waits on the page: a
+   * finger whose start was not noted here never becomes a long press.
+   */
+  touchArrived(command: DispatchTouchCommand): void {
+    this.touchGestures.touchArrived(command, command.timestamp);
   }
 
   setFieldEditHandler(handler: BrowserFieldEditHandler): void {
@@ -863,10 +885,7 @@ export class BrowserDebugSession {
    */
   private async dispatchAimedTouch(
     route: ResolvedTargetRoute,
-    command: Extract<
-      BrowserCdpCommand,
-      { readonly kind: "cdpDispatchTouchEvent" }
-    >,
+    command: DispatchTouchCommand,
     method: string,
     params: Record<string, unknown>,
     issuedAt: number,
@@ -881,11 +900,8 @@ export class BrowserDebugSession {
       const refused = refusal();
       if (refused !== null) throw new Error(refused);
     };
-    const rawTouchInput: DesktopTouchInput = {
-      type: command.type,
-      touchPoints: command.touchPoints,
-    };
-    this.touchGestures.touchArrived(rawTouchInput);
+    // The command itself: a long press knows its finger's start by it.
+    const rawTouchInput: DesktopTouchInput = command;
     const initialPlan = await this.touchFrames.plan(rawTouchInput);
     const gesturePre = await this.touchGestures.beforeTouchDispatch(
       rawTouchInput,
@@ -2030,7 +2046,12 @@ export class BrowserDebugSession {
 
 type BrowserDebugWebContents = Pick<
   BrowserViewWebContents,
-  "id" | "debugger" | "isDestroyed" | "reload" | "reloadIgnoringCache"
+  | "id"
+  | "debugger"
+  | "isDestroyed"
+  | "reload"
+  | "reloadIgnoringCache"
+  | "getZoomFactor"
 >;
 
 /** `Page.getNavigationHistory`, read for how its entries were made. */
@@ -2166,7 +2187,7 @@ function scaleRootMouseCoords(
   y: number,
   densityScale: number,
 ): { readonly x: number; readonly y: number } {
-  if (!(densityScale > 1) || (x < 0 && y < 0)) return { x, y };
+  if (densityScale === 1 || (x < 0 && y < 0)) return { x, y };
   return { x: x * densityScale, y: y * densityScale };
 }
 
@@ -2175,7 +2196,7 @@ function scaleRootMouseParams(
   densityScale: number,
 ): Record<string, unknown> {
   if (
-    !(densityScale > 1) ||
+    densityScale === 1 ||
     typeof params["x"] !== "number" ||
     typeof params["y"] !== "number" ||
     (params["x"] < 0 && params["y"] < 0)

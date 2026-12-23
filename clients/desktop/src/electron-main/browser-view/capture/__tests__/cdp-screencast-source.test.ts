@@ -350,6 +350,8 @@ interface SetupOptions {
   textFocusReady?: (supported: boolean) => void;
   /** Counts the focus observations the page reports. */
   textFocusObserved?: () => void;
+  /** The page's size while an override pins it. */
+  landedSize?: { readonly width: number; readonly height: number };
 }
 
 function setup(options: SetupOptions) {
@@ -414,6 +416,7 @@ function setup(options: SetupOptions) {
         ? options.pageZoom()
         : (options.pageZoom ?? 1),
     isRescaling: options.isRescaling ?? (() => false),
+    landedSize: () => options.landedSize ?? null,
     dialogsUnrelayed: options.dialogsUnrelayed ?? (() => false),
     monotonicMs: () => performance.now(),
     claimSession: (sessionId) => claimed.push(sessionId),
@@ -1542,6 +1545,44 @@ describe("CdpScreencastSource", () => {
     expect(h.views).toEqual([0, 1]);
     h.source.stop();
   });
+
+  it.each([
+    {
+      label: "1 px off the landed size reports the landed size",
+      pageZoom: 1,
+      landedSize: { width: 412, height: 751 },
+      box: { deviceWidth: 413, deviceHeight: 752 },
+      reported: { width: 412, height: 751 },
+    },
+    {
+      label: "2 px off the landed size reports what it measured",
+      pageZoom: 1,
+      landedSize: { width: 412, height: 751 },
+      box: { deviceWidth: 414, deviceHeight: 753 },
+      reported: { width: 414, height: 753 },
+    },
+    {
+      label: "with no landed size reports its own rounded",
+      pageZoom: 1.25,
+      landedSize: undefined,
+      box: { deviceWidth: 516, deviceHeight: 939 },
+      reported: { width: 413, height: 751 },
+    },
+  ])(
+    "a frame whose box measures $label",
+    async ({ pageZoom, landedSize, box, reported }) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(100_000));
+      const h = setup({ pageZoom: () => pageZoom, landedSize, ...box });
+      await h.debuggerPort.waitForStarts(1);
+      await h.settle();
+
+      h.frame(100);
+
+      expect(h.frames).toEqual([expect.objectContaining(reported)]);
+      h.source.stop();
+    },
+  );
 
   it("retires the view on show when the layout is lost, and accepts a later frame at the same zoom as a new view", async () => {
     vi.useFakeTimers();

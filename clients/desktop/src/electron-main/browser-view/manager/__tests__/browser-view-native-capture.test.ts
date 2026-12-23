@@ -119,6 +119,7 @@ function setup() {
     presentDialog: async () => ({ accepted: false, userInput: "" }),
     dialogInputHeldChanged: () => undefined,
     devicePixelRatio: () => 1,
+    landedSize: () => null,
     isRescaling: (asked) => asked === entry && guest.rescaling,
     now: () => Date.now(),
   });

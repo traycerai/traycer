@@ -76,6 +76,8 @@ interface BrowserViewEntryFactoryOptions {
     reason: string | null,
   ) => void;
   readonly emitStatus: (entry: BrowserViewEntry) => void;
+  /** The page's zoom inside its window. */
+  readonly pageZoom: (entry: BrowserViewEntry) => number;
   readonly requestZoom: (entry: BrowserViewEntry, factor: number) => void;
   readonly refreshViewport: (entry: BrowserViewEntry) => void;
   readonly agentFocus: BrowserViewAgentFocus;
@@ -142,6 +144,7 @@ export class BrowserViewEntryFactory {
     reason: string | null,
   ) => void;
   private readonly emitStatus: (entry: BrowserViewEntry) => void;
+  private readonly pageZoom: (entry: BrowserViewEntry) => number;
   private readonly requestZoom: (
     entry: BrowserViewEntry,
     factor: number,
@@ -183,6 +186,7 @@ export class BrowserViewEntryFactory {
     this.observePrimaryProfileOrigin = options.observePrimaryProfileOrigin;
     this.setStatus = options.setStatus;
     this.emitStatus = options.emitStatus;
+    this.pageZoom = options.pageZoom;
     this.requestZoom = options.requestZoom;
     this.refreshViewport = options.refreshViewport;
     this.agentFocus = options.agentFocus;
@@ -708,7 +712,7 @@ export class BrowserViewEntryFactory {
     }
     const step = browserZoomStepForKey(input.key);
     if (step === null) return false;
-    const factor = step === 0 ? 1 : steppedEntryZoom(entry, step);
+    const factor = step === 0 ? 1 : steppedZoom(this.pageZoom(entry), step);
     this.requestZoom(entry, factor);
     return true;
   }
@@ -728,11 +732,7 @@ export function applyEntryZoom(
   return true;
 }
 
-export function steppedEntryZoom(
-  entry: BrowserViewEntry,
-  direction: 1 | -1,
-): number {
-  const current = entry.webContents.getZoomFactor();
+export function steppedZoom(current: number, direction: 1 | -1): number {
   if (direction === 1) {
     return (
       BROWSER_ZOOM_FACTORS.find((factor) => factor > current + 0.001) ??

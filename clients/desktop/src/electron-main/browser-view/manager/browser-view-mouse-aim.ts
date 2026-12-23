@@ -11,7 +11,7 @@ const HELD_BUTTON = {
   right: "rightbuttondown",
 } as const satisfies Record<MouseButton, string>;
 
-/** The page's box: how much phone density enlarges it, and the page's own size. */
+/** The page's box: its own pixels for each of the page's, and the page's size. */
 interface PageLayout {
   readonly scale: number;
   readonly width: number;
@@ -21,7 +21,7 @@ interface PageLayout {
 /** Where the window draws the page, which maps a point on the screen into it. */
 interface PagePlacement {
   readonly scale: number;
-  /** How much the window squeezes the page to fit its pane. */
+  /** Screen pixels the window draws for each of the page's. */
   readonly squeeze: number;
   /** The page's corner on the screen, by the last move over it or the window's report. */
   readonly corner: Point | null;
@@ -40,8 +40,6 @@ export class BrowserViewMouseAim {
   /** The placement before the last change, until an event arrives at the new one. */
   private previous: PagePlacement | null = null;
   private isChanging = false;
-  /** The corner by the window's last report. */
-  private drawnCorner: Point | null = null;
   private held: MouseInputEvent[] = [];
   /** The press was sent from here, so its release is too. */
   private hasSentPress = false;
@@ -57,36 +55,35 @@ export class BrowserViewMouseAim {
 
   /**
    * How the window draws the page now, with no corner while it shows none.
-   * The corner counts only when the page has moved: no event has shown the new
-   * place yet. Else the corner an event showed stands, which is Chromium's own.
+   * A corner that is near the known one leaves that standing: an event may have
+   * shown it, and those are Chromium's own.
    */
   noteDrawn(corner: Point | null, squeeze: number): void {
-    const hasMoved =
-      corner === null ||
-      this.drawnCorner === null ||
-      !isNear(corner, this.drawnCorner);
+    const { corner: known } = this.placed;
+    const isInPlace =
+      corner !== null && known !== null && isNear(corner, known);
     this.placed = {
       ...this.placed,
       squeeze,
-      corner: hasMoved ? corner : this.placed.corner,
+      corner: isInPlace ? known : corner,
     };
-    this.drawnCorner = corner;
   }
 
   /**
-   * The page is about to get `layout`. `holdsResize` when a size change alone
-   * holds presses too: another device has the tab before or after it.
+   * The page is about to get `layout`. `holdsPresses` when another device has
+   * the tab before or after the change.
    */
-  beginChange(layout: PageLayout, holdsResize: boolean): void {
-    const isResize =
+  beginChange(layout: PageLayout, holdsPresses: boolean): void {
+    const isChange =
+      layout.scale !== this.placed.scale ||
       this.layout?.width !== layout.width ||
       this.layout.height !== layout.height;
     this.layout = layout;
-    if (layout.scale === this.placed.scale && !(holdsResize && isResize))
-      return;
-    this.previous = this.placed;
+    if (holdsPresses && isChange) {
+      this.previous = this.placed;
+      this.isChanging = true;
+    }
     this.placed = { ...this.placed, scale: layout.scale };
-    this.isChanging = true;
   }
 
   /**
@@ -120,14 +117,11 @@ export class BrowserViewMouseAim {
     this.previous = null;
     const { globalX, globalY } = mouse;
     if (globalX === undefined || globalY === undefined) return;
-    const { scale, squeeze, corner: known } = this.placed;
+    const { scale, squeeze } = this.placed;
     const corner = {
       x: globalX - (mouse.x / scale) * squeeze,
       y: globalY - (mouse.y / scale) * squeeze,
     };
-    // The page moved since the report, so the next one counts even if the page
-    // is back where that report had it.
-    if (known !== null && !isNear(corner, known)) this.drawnCorner = null;
     this.placed = { ...this.placed, corner };
   }
 

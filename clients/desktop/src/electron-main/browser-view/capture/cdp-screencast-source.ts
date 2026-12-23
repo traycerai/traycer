@@ -120,6 +120,15 @@ export interface CdpScreencastSourceDeps {
    */
   readonly pageZoom: () => number;
   /**
+   * The page's size as the host was told it while another device holds the
+   * tab, else null. The box is whole pixels of a window that can be zoomed, so
+   * it can measure one off.
+   */
+  readonly landedSize: () => {
+    readonly width: number;
+    readonly height: number;
+  } | null;
+  /**
    * True while the guest's box and its page's metrics change one after the
    * other. A frame taken in between shows neither scale, so none is sent.
    */
@@ -1104,8 +1113,9 @@ export class CdpScreencastSource implements NativeCaptureSource {
       return;
     }
     this.lastZoom = scale;
-    const width = Math.round(metadata.deviceWidth / scale);
-    const height = Math.round(metadata.deviceHeight / scale);
+    const landed = this.deps.landedSize();
+    const width = pagePixels(metadata.deviceWidth / scale, landed?.width);
+    const height = pagePixels(metadata.deviceHeight / scale, landed?.height);
     if (width < 1 || height < 1) return;
     if (
       this.awaitsLayout({
@@ -1566,4 +1576,11 @@ function readMetadata(value: unknown): BrowserScreencastMetadata | null {
     // Chromium's frame time when present, seconds since the epoch.
     timestamp: read("timestamp") ?? Date.now() / 1_000,
   };
+}
+
+/** `measured` as whole page pixels: `landed` when it is that but for rounding. */
+function pagePixels(measured: number, landed: number | undefined): number {
+  return landed !== undefined && Math.abs(measured - landed) <= 1
+    ? landed
+    : Math.round(measured);
 }
