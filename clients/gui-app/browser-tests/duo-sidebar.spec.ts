@@ -153,6 +153,31 @@ test("New Task and Notifications are on the rail in both states, once each", asy
   await expect(strip(page).getByTestId("side-strip-new-task")).toBeVisible();
 });
 
+test("the bell moves to the header while the keyboard takes the rail away", async ({
+  page,
+}) => {
+  const rail = page.locator("[data-mobile-status-rail]");
+  const bell = page.getByTestId("notifications-bell");
+  const setKeyboardOpen = (open: boolean) =>
+    page.evaluate(
+      (next) =>
+        (
+          window as Window & {
+            __sideTabStripProbe?: { setKeyboardOpen: (open: boolean) => void };
+          }
+        ).__sideTabStripProbe?.setKeyboardOpen(next),
+      open,
+    );
+  await setKeyboardOpen(true);
+  await expect(rail).toHaveCount(0);
+  await expect(bell).toHaveCount(1);
+  await expect(
+    page.getByTestId("app-header").getByTestId("notifications-bell"),
+  ).toBeInViewport();
+  await setKeyboardOpen(false);
+  await expect(rail.getByTestId("notifications-bell")).toBeInViewport();
+});
+
 test("a second tile hides the docked sidebar, and the button slides it over", async ({
   page,
 }) => {

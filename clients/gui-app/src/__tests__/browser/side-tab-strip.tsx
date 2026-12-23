@@ -79,6 +79,7 @@ import {
   setMobileAppPlatform,
   setPhoneLayoutOnly,
 } from "@/lib/mobile-app";
+import { setNativeKeyboardState } from "@/lib/native-keyboard";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
@@ -161,6 +162,8 @@ interface SideTabStripProbe {
   readonly setCompletionUnread: (epicId: string, unread: boolean) => void;
   /** Opens or closes a second tile beside the active task's first. */
   readonly setSecondTile: (open: boolean) => void;
+  /** Raises or lowers the phone's keyboard, as its shell reports it. */
+  readonly setKeyboardOpen: (open: boolean) => void;
 }
 
 declare global {
@@ -447,6 +450,8 @@ function buildProbe(): SideTabStripProbe {
     },
     setCompletionUnread: setSideStripCompletionUnread,
     setSecondTile,
+    setKeyboardOpen: (open) =>
+      setNativeKeyboardState({ open, transitioning: false }),
   };
 }
 
