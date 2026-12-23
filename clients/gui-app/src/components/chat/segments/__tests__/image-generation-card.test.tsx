@@ -310,7 +310,7 @@ describe("<ImageGenerationCard /> lifecycle states", () => {
 
     const card = screen.getByRole("region", { name: "Image generation" });
     const frame = card.querySelector("[data-image-generation-media]");
-    expect(screen.getByText("Waiting for image sync")).toBeTruthy();
+    expect(screen.getByText("Loading image…")).toBeTruthy();
     expect(screen.getByText("400 × 300")).toBeTruthy();
     expect(frame?.getAttribute("style")).toMatch(/aspect-ratio:\s*1\.333/);
     expect(frame?.getAttribute("style")).not.toMatch(/aspect-ratio:\s*1\.777/);
@@ -326,7 +326,7 @@ describe("<ImageGenerationCard /> lifecycle states", () => {
       ],
     });
 
-    expect(screen.getByText("Waiting for image sync")).toBeTruthy();
+    expect(screen.getByText("Loading image…")).toBeTruthy();
     expect(screen.queryByText(/^\d+ × \d+$/)).toBeNull();
   });
 
@@ -341,10 +341,10 @@ describe("<ImageGenerationCard /> lifecycle states", () => {
       ],
     });
 
-    expect(screen.queryByText("Waiting for image sync")).toBeNull();
+    expect(screen.queryByText("Loading image…")).toBeNull();
     expect(
       screen.getByRole("status", {
-        name: "missing generated image: This image is no longer available.",
+        name: "missing generated image: Image unavailable",
       }),
     ).toBeTruthy();
   });

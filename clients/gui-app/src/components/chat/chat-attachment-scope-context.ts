@@ -95,6 +95,8 @@ export interface ChatAttachmentScopeValue {
    * Never true while reachability is still being established.
    */
   readonly computerOutOfReach: boolean;
+  /** What an image says while the chat's computer is offline, else null. */
+  readonly imageWaitsFor: string | null;
   /**
    * The serving peer's BUILD, from its directory entry; `null` while the
    * directory has not resolved one.

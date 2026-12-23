@@ -15,6 +15,10 @@ import type {
   ScopedImageBytesFetcher,
 } from "@/lib/attachments/image-blob-cache";
 import { persistTranscriptImageBytes } from "@/lib/attachments/transcript-image-bytes-store";
+import {
+  ImageSourceNotReadyError,
+  type ImageBlobUrlState,
+} from "@/lib/attachments/use-image-blob-url";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import { getImageBytes } from "@/lib/composer/landing-image-store";
@@ -226,7 +230,8 @@ async function readChatAttachmentFromHost(
   hash: string,
   signal: AbortSignal,
 ): Promise<ImageBytesResult | null> {
-  if (scope === null || scope.client === null) return null;
+  if (scope === null) return null;
+  if (scope.client === null) throw new ImageSourceNotReadyError();
   const buildKey = hostBuildKey(scope);
   if (buildKey !== null && hostBuildsWithoutChatAttachmentRead.has(buildKey)) {
     return null;
@@ -339,6 +344,9 @@ export function useChatImageFetcher(
           hasChatPlaneError = true;
           chatPlaneError = error;
         }
+      } else if (scope !== null) {
+        hasChatPlaneError = true;
+        chatPlaneError = new ImageSourceNotReadyError();
       }
       if (fromChatPlane !== null) return fromChatPlane;
       try {
@@ -360,6 +368,21 @@ export function useChatImageFetcher(
     const fetcher = { scopeKey: chatAttachmentScopeKey(handle, scope), fetch };
     return persistBytes ? persistTranscriptImageBytes(fetcher) : fetcher;
   }, [handle, scope, fetch, persistBytes]);
+}
+
+/**
+ * What a chat image says instead of `status` while the chat's computer is offline,
+ * or null. Traycer cloud is asked in that computer's place: a read there is
+ * still loading, but not having the image is no answer from the computer.
+ */
+export function chatImageWaitsFor(
+  scope: ChatAttachmentScopeValue | null,
+  status: ImageBlobUrlState["status"],
+): string | null {
+  if (scope === null) return null;
+  const waiting =
+    scope.servingHostId === scope.hostId ? "loading" : "unavailable";
+  return status === waiting ? scope.imageWaitsFor : null;
 }
 
 /**

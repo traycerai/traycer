@@ -31,7 +31,9 @@ import {
   installTranscriptImageBytesBackend,
   readTranscriptImageBytes,
 } from "@/lib/attachments/transcript-image-bytes-store";
+import { ImageSourceNotReadyError } from "@/lib/attachments/use-image-blob-url";
 import {
+  chatImageWaitsFor,
   LANDING_FALLBACK_TIMEOUT_MS,
   READ_CHAT_ATTACHMENT_LOCAL_ONLY_MINOR,
   resetChatAttachmentHostSupport,
@@ -168,6 +170,7 @@ function scopeAt(
     hostId,
     servingHostId: hostId,
     computerOutOfReach: false,
+    imageWaitsFor: null,
     hostVersion,
     client: withClient ? stubClient : null,
   };
@@ -503,6 +506,30 @@ describe("useChatImageFetcher", () => {
     );
     expect(request).not.toHaveBeenCalled();
   });
+
+  it("says nothing about the image while there is no client to ask", async () => {
+    await expect(bytesOnce(scopeValue("host-1", false))).rejects.toBeInstanceOf(
+      ImageSourceNotReadyError,
+    );
+  });
+
+  it.each([
+    ["its own computer is asked", "host-1", "loading"],
+    ["Traycer cloud is asked and hasn't got it", "cloud", "unavailable"],
+  ] as const)(
+    "waits for the chat's computer while it is offline and %s",
+    (_name, servingHostId, status) => {
+      const scope = {
+        ...scopeValue("host-1", true),
+        servingHostId,
+        imageWaitsFor: "It's offline.",
+      };
+      for (const other of ["loading", "unavailable", "ready"] as const)
+        expect(chatImageWaitsFor(scope, other)).toBe(
+          other === status ? "It's offline." : null,
+        );
+    },
+  );
 
   it("skips the chat-plane leg for a cloud-homed epic once the cloud verdict is withdrawn", async () => {
     // The host's leg is a bearer pass-through to the cloud blob for an

@@ -408,6 +408,7 @@ import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat
 import { cloudChatBelongsToViewer } from "@/lib/chats/cloud-chat-view-ownership";
 import { SYSTEM_ACTOR_ID } from "@/lib/identity/person-identity";
 import { EVICTED_SEND_FAILED_MESSAGE } from "@/lib/chats/evicted-chat-refusal";
+import { useImageWaitsForComputer } from "@/hooks/agent/use-image-waits-for-computer";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
@@ -2808,6 +2809,7 @@ function useChatTileAttachmentScope(input: {
   const tabHostUnreachable =
     useHostReachability(tabHostId).status === "unreachable";
   const computerOutOfReach = tabHostId === POOL_HOST_ID || tabHostUnreachable;
+  const imageWaitsFor = useImageWaitsForComputer(tabHostId);
   return useMemo(
     () => ({
       epicId,
@@ -2815,6 +2817,7 @@ function useChatTileAttachmentScope(input: {
       hostId: tabHostId,
       servingHostId,
       computerOutOfReach,
+      imageWaitsFor,
       hostVersion,
       client,
     }),
@@ -2824,6 +2827,7 @@ function useChatTileAttachmentScope(input: {
       computerOutOfReach,
       epicId,
       hostVersion,
+      imageWaitsFor,
       servingHostId,
       tabHostId,
     ],

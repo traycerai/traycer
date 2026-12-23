@@ -376,6 +376,7 @@ const SCOPE_BASE = {
   hostId: "host-1",
   servingHostId: "host-1",
   computerOutOfReach: false,
+  imageWaitsFor: null,
   hostVersion: "1.30.0",
 };
 

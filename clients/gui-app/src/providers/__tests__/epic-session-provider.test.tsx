@@ -1301,6 +1301,7 @@ describe("<TestEpicSessionTab />", () => {
       artifactId: "fixture-artifact",
       hostId: "host-a",
       hostVersion: "fixture-version",
+      imageWaitsFor: null,
       client: { requestWithSignal },
     };
     try {
