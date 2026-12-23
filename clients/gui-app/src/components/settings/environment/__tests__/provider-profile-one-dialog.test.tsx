@@ -1,7 +1,8 @@
 import "./team-provider-profiles-test-support";
+import { QueryObserver } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
@@ -9,6 +10,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
 import {
   admitCurrentUserToTeamWindow,
   configurationItem,
@@ -175,6 +177,66 @@ describe("a Personal profile's one dialog", () => {
     reread.resolve();
     await waitFor(() => {
       expect(save).toHaveProperty("disabled", false);
+    });
+  });
+
+  it("keeps a second switch write pending when the first one's reread settles", async () => {
+    let current = workProfile(4, true);
+    const firstReread = Promise.withResolvers<void>();
+    const secondReread = Promise.withResolvers<void>();
+    const harness = mountPersonalPage({
+      ...handlers(() => [current]),
+      "environment.configuration.items": async () => {
+        if (current.revision === 6) await secondReread.promise;
+        return { items: [current] };
+      },
+      "environment.configuration.items.put": () => {
+        const revision = current.revision + 1;
+        current = workProfile(revision, revision !== 5);
+        return { outcome: "saved", revision };
+      },
+    });
+    await screen.findByRole("button", {
+      name: profileTriggerName("Work", false),
+    });
+    const editor = await openProfileEditor();
+    const agents = within(editor).getByRole("switch", {
+      name: "Allow agents to use Work",
+    });
+    // Another host's read, slower than the item read each write also waits for.
+    const slowRead = new QueryObserver(harness.queryClient, {
+      queryKey: hostQueryKeys.methodScope("slow-host", "environment.list"),
+      queryFn: () => firstReread.promise.then(() => "answered"),
+      initialData: "known",
+      staleTime: Infinity,
+    });
+    onTestFinished(slowRead.subscribe(() => undefined));
+    await userEvent.click(agents);
+    await waitFor(() => {
+      expect(agents.getAttribute("aria-checked")).toBe("false");
+      expect(agents).toHaveProperty("disabled", false);
+    });
+    expect(slowRead.getCurrentResult().isFetching).toBe(true);
+
+    const readsBefore = harness.paramsOf(
+      "environment.configuration.items",
+    ).length;
+    await userEvent.click(agents);
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items").length,
+      ).toBeGreaterThan(readsBefore);
+    });
+    firstReread.resolve();
+    await waitFor(() => {
+      expect(slowRead.getCurrentResult().data).toBe("answered");
+    });
+    expect(agents).toHaveProperty("disabled", true);
+
+    secondReread.resolve();
+    await waitFor(() => {
+      expect(agents.getAttribute("aria-checked")).toBe("true");
+      expect(agents).toHaveProperty("disabled", false);
     });
   });
 

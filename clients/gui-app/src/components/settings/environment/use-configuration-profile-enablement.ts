@@ -50,7 +50,8 @@ export function useConfigurationProfileEnablement(
     const item = profiles.find((row) => row.item.key === profileKey)?.item;
     if (item === undefined) return;
     const environmentId = source.environmentId;
-    setReplaced({ key: item.key, revision: item.revision });
+    const spent = { key: item.key, revision: item.revision };
+    setReplaced(spent);
     // On the promise, not in per-call callbacks: closing the dialog drops those.
     void put
       .mutateAsync({
@@ -69,7 +70,10 @@ export function useConfigurationProfileEnablement(
           "environment.configuration.items",
         ]),
       )
-      .finally(() => setReplaced(null));
+      .finally(() =>
+        // A later write may already hold the slot.
+        setReplaced((current) => (current === spent ? null : current)),
+      );
   };
   return {
     pending,
