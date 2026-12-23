@@ -246,6 +246,13 @@ function localServiceHealth(
   };
 }
 
+export function offlineHostDetail(
+  item: HostListItem | null,
+  nowMs: number,
+): string | null {
+  return capitalize(formatLastSeen(item?.status.lastSeenAt ?? null, nowMs));
+}
+
 /** The one health whose wording depends on the time it is read. */
 export function offlineHostHealth(
   item: HostListItem | null,
@@ -254,7 +261,7 @@ export function offlineHostHealth(
   return {
     state: "offline",
     label: "Offline",
-    detail: capitalize(formatLastSeen(item?.status.lastSeenAt ?? null, nowMs)),
+    detail: offlineHostDetail(item, nowMs),
     tone: HOST_HEALTH_TONE.offline,
   };
 }
