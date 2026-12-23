@@ -1,4 +1,5 @@
 import { AddToTeamButton } from "./add-to-team-button";
+import { useRereadAfterAddToTeam } from "@/hooks/environment/use-reread-after-add-to-team";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
@@ -1266,6 +1267,7 @@ function EnvironmentMcpServers({
   }, []);
   const serviceViewAllowed = services.isViewAllowed;
   const refetchConnectorServices = services.refetch;
+  const openedAddToTeam = useRereadAfterAddToTeam(services);
   const query = useConfigurationMcpServersQuery(false);
   const providers = useMcpProviders();
   const canEdit = useCanEditConfiguration();
@@ -2001,6 +2003,7 @@ function EnvironmentMcpServers({
                             disconnecting={disconnectingId === entry.id}
                             held={actionsHeld}
                             onRun={() => runService(service, undefined)}
+                            onAddToTeam={openedAddToTeam}
                             onDisconnect={disconnectService}
                           />
                         ) : null
@@ -2024,6 +2027,7 @@ function ServiceOnlyActions(props: {
   readonly disconnecting: boolean;
   readonly held: boolean;
   readonly onRun: () => void;
+  readonly onAddToTeam: () => void;
   readonly onDisconnect: (
     service: EnvironmentConnectorSummary,
     environmentId: string,
@@ -2035,24 +2039,27 @@ function ServiceOnlyActions(props: {
   return (
     <>
       {addUrl === undefined ? null : (
-        <AddToTeamButton url={addUrl} disabled={held} />
-      )}
-      {connected || addUrl === undefined ? (
-        <Button
-          type="button"
-          size="sm"
-          data-connects={connectsMark(service.catalogueId, service, connected)}
+        <AddToTeamButton
+          url={addUrl}
+          disabled={held}
           variant={connected ? "outline" : "default"}
-          disabled={held || unifiedConnectStep(service).kind === "unavailable"}
-          onClick={props.onRun}
-        >
-          <ServiceActionLabel
-            connected={connected}
-            disconnecting={disconnecting}
-            connectLabel="Connect"
-          />
-        </Button>
-      ) : null}
+          onOpen={props.onAddToTeam}
+        />
+      )}
+      <Button
+        type="button"
+        size="sm"
+        data-connects={connectsMark(service.catalogueId, service, connected)}
+        variant={connected || addUrl !== undefined ? "outline" : "default"}
+        disabled={held || unifiedConnectStep(service).kind === "unavailable"}
+        onClick={props.onRun}
+      >
+        <ServiceActionLabel
+          connected={connected}
+          disconnecting={disconnecting}
+          connectLabel="Connect"
+        />
+      </Button>
       <DisconnectEventsButton
         service={service}
         pending={disconnecting}

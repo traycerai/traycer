@@ -1179,7 +1179,8 @@ from `environment.configuration.mcpServers.list`, under **Connected** or
 service shows its mark, name, account, bots and **Disconnect**. One switched
 off stays under Connected and adds **Turn on** (`mcpServers.setEnabled`); a
 viewer sees Disabled. A signed-in Teams row adds **Add to a team**, which opens
-Microsoft Teams, and shows it in place of Connect until a team has the app.
+Microsoft Teams, beside Connect until the row is connected. After that press
+the page rereads the services on each window focus until Teams is connected.
 Disconnect ends the sign-in; for a pasted credential, or a server that needs
 none, it asks first and then removes the server, or disconnects the whole
 service where its events are connected. A connector added by hand shows

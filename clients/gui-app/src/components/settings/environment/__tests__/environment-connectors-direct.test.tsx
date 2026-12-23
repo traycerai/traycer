@@ -9,6 +9,7 @@ import {
 } from "./environment-mcp-servers-test-support";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -42,7 +43,11 @@ import {
   negotiateMethods,
   reachableHost,
 } from "./mcp-skills-test-support";
-import { rowActions } from "./environment-connectors-plain-row-support";
+import {
+  headingOver,
+  rowActions,
+  settled,
+} from "./environment-connectors-plain-row-support";
 import {
   mountSignedInTeamPage,
   poolSource,
@@ -1684,15 +1689,16 @@ function mountHeldServiceRow(options: {
   readonly status: "connected" | "awaiting_approval";
   readonly teamsAddUrl: string | null;
   readonly role: "editor" | "viewer";
-}): TeamPageHarness {
+}): { readonly harness: TeamPageHarness; readonly connect: () => void } {
   negotiateMethods(ALL_METHODS);
-  const { provider, status, teamsAddUrl } = options;
+  const { provider, teamsAddUrl } = options;
+  let status = options.status;
   let held = true;
   const harness = mountSignedInTeamPage(
     poolSource(options.role),
     handlers({ servers: () => [], hostServers: [] }),
   );
-  const heldRow = {
+  const heldRow = () => ({
     catalogueId: provider,
     tools: null,
     events: {
@@ -1712,13 +1718,13 @@ function mountHeldServiceRow(options: {
     },
     actionSnapshot: HELD_INSTALL_SNAPSHOT,
     ...(teamsAddUrl === null ? {} : { teamsAddUrl }),
-  };
+  });
   harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
     status: 200,
     text: JSON.stringify({
       connectors: [
         held
-          ? heldRow
+          ? heldRow()
           : {
               catalogueId: provider,
               tools: null,
@@ -1736,19 +1742,34 @@ function mountHeldServiceRow(options: {
     },
   );
   render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-  return harness;
+  return {
+    harness,
+    connect: () => {
+      status = "connected";
+    },
+  };
 }
 
+function serviceReads(harness: TeamPageHarness): number {
+  return harness.cloudRequests.filter(
+    (request) =>
+      request.method === "GET" &&
+      new URL(request.url).pathname === CONNECTOR_SERVICES_PATH,
+  ).length;
+}
+
+const PENDING_ACTIONS = ["Add to a team", "Connect", "Disconnect"];
+
 describe("the Teams row's add-to-team link", () => {
-  it("is offered in place of Connect while no team has the app, opens outside the app and writes nothing, beside a Disconnect that ends the service", async () => {
-    const harness = mountHeldServiceRow({
+  it("is offered beside Connect while no team has the app, opens outside the app and writes nothing, beside a Disconnect that ends the service", async () => {
+    const { harness } = mountHeldServiceRow({
       provider: "teams",
       status: "awaiting_approval",
       teamsAddUrl: TEAMS_ADD_URL,
       role: "editor",
     });
     const row = await rowFor("Teams");
-    expect(rowActions(row)).toEqual(["Add to a team", "Disconnect"]);
+    expect(rowActions(row)).toEqual(PENDING_ACTIONS);
     const requestStart = harness.cloudRequests.length;
 
     await userEvent.click(
@@ -1773,7 +1794,117 @@ describe("the Teams row's add-to-team link", () => {
     ]);
   });
 
-  it("takes Connect's place on a connected row too", async () => {
+  it("starts the Teams sign-in from Connect on a pending row that has the link", async () => {
+    const { harness } = mountHeldServiceRow({
+      provider: "teams",
+      status: "awaiting_approval",
+      teamsAddUrl: TEAMS_ADD_URL,
+      role: "editor",
+    });
+    const { wire, runtime } = await mountConnectorReturns(harness, {});
+    const row = await rowFor("Teams");
+    const requestStart = harness.cloudRequests.length;
+
+    await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
+
+    await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
+    expect(connectorReturnSteps(harness, requestStart)).toEqual([
+      "GET capabilities",
+      "POST teams/prepare",
+      "POST teams/start",
+    ]);
+    expect(wire.prepares().at(0)?.body).toMatchObject({
+      purpose: "install",
+      selection: {
+        catalogueId: "teams",
+        part: "events",
+        offer: { events: "awaiting_approval" },
+        actionSnapshot: HELD_INSTALL_SNAPSHOT,
+      },
+    });
+    expect(openConnectorAuthorization).not.toHaveBeenCalled();
+  });
+
+  it("rereads the services on each window focus after Add to a team, until Teams is connected", async () => {
+    const { harness, connect } = mountHeldServiceRow({
+      provider: "teams",
+      status: "awaiting_approval",
+      teamsAddUrl: TEAMS_ADD_URL,
+      role: "editor",
+    });
+    const row = await rowFor("Teams");
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Add to a team" }),
+    );
+    await settled(harness);
+    const reads = serviceReads(harness);
+
+    fireEvent.focus(window);
+    // A reread is under way as soon as it is asked for, which the last focus relies on.
+    expect(harness.queryClient.isFetching()).toBe(1);
+    await settled(harness);
+    expect(serviceReads(harness)).toBe(reads + 1);
+    expect(rowActions(await rowFor("Teams"))).toEqual(PENDING_ACTIONS);
+
+    connect();
+    fireEvent.focus(window);
+    await waitFor(async () =>
+      expect(rowActions(await rowFor("Teams"))).toEqual([
+        "Add to a team",
+        "Disconnect",
+      ]),
+    );
+    await settled(harness);
+    expect(headingOver(await rowFor("Teams"))).toMatch(/^Connected/u);
+    expect(serviceReads(harness)).toBe(reads + 2);
+
+    fireEvent.focus(window);
+    expect(harness.queryClient.isFetching()).toBe(0);
+    await settled(harness);
+    expect(serviceReads(harness)).toBe(reads + 2);
+  });
+
+  it("rereads nothing on window focus before Add to a team is pressed", async () => {
+    const { harness } = mountHeldServiceRow({
+      provider: "teams",
+      status: "awaiting_approval",
+      teamsAddUrl: TEAMS_ADD_URL,
+      role: "editor",
+    });
+    await rowFor("Teams");
+    await settled(harness);
+    const reads = serviceReads(harness);
+
+    fireEvent.focus(window);
+
+    expect(harness.queryClient.isFetching()).toBe(0);
+    await settled(harness);
+    expect(serviceReads(harness)).toBe(reads);
+  });
+
+  it("stops rereading on window focus once the page closes", async () => {
+    const { harness } = mountHeldServiceRow({
+      provider: "teams",
+      status: "awaiting_approval",
+      teamsAddUrl: TEAMS_ADD_URL,
+      role: "editor",
+    });
+    const row = await rowFor("Teams");
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Add to a team" }),
+    );
+    await settled(harness);
+    const reads = serviceReads(harness);
+
+    cleanup();
+    fireEvent.focus(window);
+
+    expect(harness.queryClient.isFetching()).toBe(0);
+    await settled(harness);
+    expect(serviceReads(harness)).toBe(reads);
+  });
+
+  it("leaves a connected row its link and Disconnect", async () => {
     mountHeldServiceRow({
       provider: "teams",
       status: "connected",
