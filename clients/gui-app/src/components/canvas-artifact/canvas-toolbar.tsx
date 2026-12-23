@@ -21,6 +21,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import type { CanvasTool } from "./canvas-model";
 import type { CanvasSeenViewport } from "./canvas-seen-viewport";
 
@@ -161,11 +162,15 @@ function ZoomMenu(props: {
             <DropdownMenuSeparator />
             <DropdownMenuItem disabled={!props.canUndo} onSelect={props.undo}>
               Undo
-              <DropdownMenuShortcut>Ctrl Z</DropdownMenuShortcut>
+              <DropdownMenuShortcut>
+                {formatChordForDisplay("mod+z")}
+              </DropdownMenuShortcut>
             </DropdownMenuItem>
             <DropdownMenuItem disabled={!props.canRedo} onSelect={props.redo}>
               Redo
-              <DropdownMenuShortcut>Ctrl ⇧ Z</DropdownMenuShortcut>
+              <DropdownMenuShortcut>
+                {formatChordForDisplay("mod+shift+z")}
+              </DropdownMenuShortcut>
             </DropdownMenuItem>
           </>
         )}
