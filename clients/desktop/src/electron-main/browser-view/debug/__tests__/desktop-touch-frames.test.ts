@@ -584,7 +584,7 @@ describe("DesktopTouchFrames", () => {
     for (let remaining = 4; remaining >= 1; remaining -= 1) {
       const lift = await frames.plan({
         type: "touchEnd",
-        touchPoints: contacts.slice(0, remaining),
+        touchPoints: contacts.slice(remaining, remaining + 1),
       });
       expect(lift.sessionId).toBe(sessionA);
       expect(lift.previousContactCount).toBe(remaining + 1);
@@ -1478,18 +1478,18 @@ describe("DesktopTouchFrames", () => {
       {
         sessionId: undefined,
         type: "touchStart",
-        touchPoints: [{ id: 1, x: 250, y: 300 }],
+        touchPoints: [{ id: 0, x: 250, y: 300 }],
       },
       { sessionId: undefined, type: "touchEnd", touchPoints: [] },
       {
         sessionId: oopifSession,
         type: "touchStart",
-        touchPoints: [{ id: 2, x: 80, y: 60 }],
+        touchPoints: [{ id: 0, x: 80, y: 60 }],
       },
       {
         sessionId: oopifSession,
         type: "touchMove",
-        touchPoints: [{ id: 2, x: -10, y: 320 }],
+        touchPoints: [{ id: 0, x: -10, y: 320 }],
       },
       { sessionId: oopifSession, type: "touchEnd", touchPoints: [] },
     ]);
@@ -1546,10 +1546,7 @@ describe("the finger count after the debugger puts fingers down", () => {
   const first = { id: 1, x: 40, y: 50 };
   const second = { id: 2, x: 60, y: 50 };
   const third = { id: 3, x: 80, y: 50 };
-  /**
-   * The lift of a finger that never was down: 31 is the highest id Chromium
-   * takes, and no finger has it here.
-   */
+  /** The lift of a finger that never was down. */
   const evening = (sessionId: string | undefined) => ({
     type: "touchEnd",
     ids: [31],
@@ -1588,7 +1585,7 @@ describe("the finger count after the debugger puts fingers down", () => {
 
     await dispatch(touchCommand("touchStart", [first]));
 
-    expect(touches()).toEqual([sent("touchStart", [1], undefined)]);
+    expect(touches()).toEqual([sent("touchStart", [0], undefined)]);
   });
 
   it.each([
@@ -1604,7 +1601,7 @@ describe("the finger count after the debugger puts fingers down", () => {
       expect(touches()).toEqual([
         sent(
           "touchStart",
-          fingers.map((finger) => finger.id),
+          fingers.map((_, number) => number),
           undefined,
         ),
         ...Array.from({ length: extra }, () => evening(undefined)),
@@ -1620,52 +1617,15 @@ describe("the finger count after the debugger puts fingers down", () => {
     await dispatch(touchCommand("touchStart", [first, second, third]));
 
     expect(touches()).toEqual([
-      sent("touchStart", [1], undefined),
-      sent("touchStart", [1, 2], undefined),
+      sent("touchStart", [0], undefined),
+      sent("touchStart", [0, 1], undefined),
       evening(undefined),
-      sent("touchStart", [1, 2, 3], undefined),
+      sent("touchStart", [0, 1, 2], undefined),
       evening(undefined),
     ]);
   });
 
-  it.each([
-    { down: { ...first, id: 31 }, joining: { ...second, id: 30 }, lifted: 29 },
-    { down: first, joining: { ...second, id: 31 }, lifted: 30 },
-  ])(
-    "lifts finger $lifted, the highest no finger has, when finger $joining.id joins finger $down.id",
-    async ({ down, joining, lifted }) => {
-      const { dispatch, touches } = await readyTouches();
-
-      await dispatch(touchCommand("touchStart", [down]));
-      await dispatch(touchCommand("touchStart", [down, joining]));
-
-      expect(touches()).toEqual([
-        sent("touchStart", [down.id], undefined),
-        sent("touchStart", [down.id, joining.id], undefined),
-        sent("touchEnd", [lifted], undefined),
-      ]);
-    },
-  );
-
-  it("gives both extra lifts of three fingers put down together the highest id none of them has", async () => {
-    const { dispatch, touches } = await readyTouches();
-
-    await dispatch(
-      touchCommand("touchStart", [
-        { ...first, id: 31 },
-        { ...second, id: 30 },
-        { ...third, id: 1 },
-      ]),
-    );
-
-    expect(touches()).toEqual([
-      sent("touchStart", [31, 30, 1], undefined),
-      sent("touchEnd", [29], undefined),
-      sent("touchEnd", [29], undefined),
-    ]);
-  });
-
-  it("sends nothing more for two fingers' moves and lifts", async () => {
+  it("lifts no unused finger for two fingers' moves and lifts", async () => {
     const { dispatch, touches } = await readyTouches();
     await dispatch(touchCommand("touchStart", [first, second]));
     const down = touches().length;
@@ -1675,9 +1635,67 @@ describe("the finger count after the debugger puts fingers down", () => {
     await dispatch(touchCommand("touchEnd", []));
 
     expect(touches().slice(down)).toEqual([
+      sent("touchMove", [0, 1], undefined),
+      sent("touchMove", [0, 1], undefined),
+      sent("touchEnd", [0], undefined),
+      sent("touchEnd", [], undefined),
+    ]);
+  });
+
+  it.each([
+    {
+      where: "the tab's page",
+      place: (finger: typeof first) => finger,
+      sessionId: undefined,
+    },
+    {
+      where: "an embedded page",
+      place: (finger: typeof first) => ({
+        ...finger,
+        x: finger.x + 60,
+        y: 260,
+      }),
+      sessionId: expect.any(String),
+    },
+  ])(
+    "takes the finger a touchEnd names for the one lifted, on $where, and lifts one unused finger for the next to join",
+    async ({ place, sessionId }) => {
+      const { dispatch, touches } = await readyTouches();
+
+      await dispatch(touchCommand("touchStart", [place(first), place(second)]));
+      await dispatch(touchCommand("touchEnd", [place(first)]));
+      await dispatch(touchCommand("touchStart", [place(second), place(third)]));
+
+      expect(touches()).toEqual([
+        sent("touchStart", [0, 1], sessionId),
+        evening(sessionId),
+        sent("touchMove", [0, 1], sessionId),
+        sent("touchEnd", [0], sessionId),
+        sent("touchStart", [1, 0], sessionId),
+        evening(sessionId),
+      ]);
+    },
+  );
+
+  it("lifts one unused finger for a finger that joins after two of three were lifted one by one", async () => {
+    const { dispatch, touches } = await readyTouches();
+    const fourth = { id: 4, x: 100, y: 50 };
+
+    await dispatch(touchCommand("touchStart", [first, second, third]));
+    await dispatch(touchCommand("touchEnd", [first]));
+    await dispatch(touchCommand("touchEnd", [second]));
+    await dispatch(touchCommand("touchStart", [third, fourth]));
+
+    expect(touches()).toEqual([
+      sent("touchStart", [0, 1, 2], undefined),
+      evening(undefined),
+      evening(undefined),
+      sent("touchMove", [0, 1, 2], undefined),
+      sent("touchEnd", [0], undefined),
       sent("touchMove", [1, 2], undefined),
       sent("touchEnd", [1], undefined),
-      sent("touchEnd", [], undefined),
+      sent("touchStart", [2, 0], undefined),
+      evening(undefined),
     ]);
   });
 
@@ -1694,7 +1712,7 @@ describe("the finger count after the debugger puts fingers down", () => {
     const page = harness.sessionByFrameId.get("oopif-a");
     expect(page).toEqual(expect.any(String));
     expect(touches()).toEqual([
-      sent("touchStart", [1, 2], page),
+      sent("touchStart", [0, 1], page),
       evening(page),
     ]);
   });

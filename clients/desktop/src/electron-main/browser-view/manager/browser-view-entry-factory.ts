@@ -345,6 +345,9 @@ export class BrowserViewEntryFactory {
             case "touchEnd":
               if (!isFromDebugger(input)) releasePress("touch");
               break;
+            case "touchScrollStarted":
+              entry.debugSession?.notifyTouchScrollStarted();
+              break;
             case "touchCancel":
               if (pressed === "touch") cancelPress();
               break;

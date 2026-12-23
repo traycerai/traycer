@@ -461,10 +461,10 @@ class TouchZoomVmHarness {
       const pts = Array.isArray(params["touchPoints"])
         ? (params["touchPoints"] as Array<{ readonly id: number }>)
         : [];
-      if (type === "touchCancel") {
+      if (type === "touchCancel" || (type === "touchEnd" && pts.length === 0)) {
         this.activeTouchIds.clear();
       } else if (type === "touchEnd") {
-        this.activeTouchIds = new Set(pts.map((p) => p.id));
+        for (const p of pts) this.activeTouchIds.delete(p.id);
       } else {
         for (const p of pts) this.activeTouchIds.add(p.id);
       }
@@ -532,6 +532,10 @@ const SECOND_FINGER_PLAN: DesktopTouchPlan = {
   recipient: { kind: "top" },
   sessionId: undefined,
   localPoints: null,
+  numbers: new Map([
+    [1, 0],
+    [2, 1],
+  ]),
   pageScale: 1,
   viewport: RESTING_VIEWPORT,
   previousContactCount: 1,
@@ -604,6 +608,13 @@ function makeZoomPort(): {
     onBindingCalled: (listener) => {
       bindingListeners.add(listener);
       return () => bindingListeners.delete(listener);
+    },
+    cancelTouch: async () => {
+      await port.sendCommand(
+        "Input.dispatchTouchEvent",
+        { type: "touchCancel", touchPoints: [] },
+        undefined,
+      );
     },
     onRenewed: () => () => undefined,
     now: () => 1000,
@@ -848,6 +859,8 @@ describe("DesktopTouchZoom", () => {
       // The finger the debugger counted twice, evened out.
       "touchEnd",
       "touchMove",
+      // The nudge before a cancel of two fingers.
+      "touchMove",
       "touchCancel",
     ]);
     expect(harness.scrollToCalls).toContainEqual({ left: 100, top: 200 });
@@ -876,6 +889,7 @@ describe("DesktopTouchZoom", () => {
       "touchStart",
       "touchStart",
       "touchEnd",
+      "touchMove",
       "touchMove",
       "touchCancel",
     ]);
@@ -1058,6 +1072,15 @@ describe("DesktopTouchZoom", () => {
           );
         };
 
+        /** Lands or lifts fingers until `to` are the ones down. */
+        const change = (from: readonly number[], to: readonly number[]) =>
+          to.length > from.length
+            ? send("touchStart", to)
+            : send(
+                "touchEnd",
+                from.filter((id) => !to.includes(id)),
+              );
+
         await send("touchStart", [1]);
         await send("touchStart", [1, 2]);
         if (zoomFirst) {
@@ -1068,17 +1091,16 @@ describe("DesktopTouchZoom", () => {
         const before = harness.pageScaleFactor;
         let held = [1, 2];
         for (const next of through) {
-          await send(
-            next.length > held.length ? "touchStart" : "touchEnd",
-            next,
-          );
+          await change(held, next);
           held = next;
         }
         if (down.includes(2)) {
           at.set(2, 100 + apart);
           await send("touchMove", held);
         }
-        await send(down.length > held.length ? "touchStart" : "touchEnd", down);
+        await change(held, down);
+        // The fingers down are measured at their first move after a lift.
+        await send("touchMove", down);
 
         const [, second] = down;
         at.set(second ?? 0, 100 + apart * 1.1);
@@ -1178,18 +1200,18 @@ describe("DesktopTouchZoom", () => {
     it.each([
       {
         change: "the first finger lifts",
-        steps: [["touchEnd", [2]]],
+        steps: [["touchEnd", [1]]],
         left: [2],
       },
       {
         change: "the second finger lifts",
-        steps: [["touchEnd", [1]]],
+        steps: [["touchEnd", [2]]],
         left: [1],
       },
       {
         change: "one lifts and another lands",
         steps: [
-          ["touchEnd", [1]],
+          ["touchEnd", [2]],
           ["touchStart", [1, 3]],
         ],
         left: [1, 3],
@@ -1198,7 +1220,7 @@ describe("DesktopTouchZoom", () => {
         change: "a third lands and the first lifts",
         steps: [
           ["touchStart", [1, 2, 3]],
-          ["touchEnd", [2, 3]],
+          ["touchEnd", [1]],
         ],
         left: [2, 3],
       },
@@ -1206,7 +1228,7 @@ describe("DesktopTouchZoom", () => {
         change: "a third lands and two lift together",
         steps: [
           ["touchStart", [1, 2, 3]],
-          ["touchEnd", [3]],
+          ["touchEnd", [1, 2]],
         ],
         left: [3],
       },
@@ -1218,6 +1240,8 @@ describe("DesktopTouchZoom", () => {
       const page = await pinchedPage(2);
       const before = page.corner();
       for (const [type, ids] of steps) await page.send(type, ids);
+      // The fingers left are measured at their first move after a lift.
+      await page.moveBy(left, 0, 0);
       expect(page.corner()).toEqual(before);
       page.harness.webContents.debugger.commands.length = 0;
 
@@ -1540,6 +1564,8 @@ describe("DesktopTouchZoom", () => {
         // The finger the debugger counted twice, evened out.
         "touchEnd",
         "touchMove",
+        "touchMove",
+        // The nudge before two fingers lift at once.
         "touchMove",
         "touchEnd",
       ]);

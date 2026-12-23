@@ -4,6 +4,7 @@ import type {
   PointerFrameSession,
   PointerFramesPort,
 } from "./browser-pointer-frames";
+import { TouchFingers } from "./touch-fingers";
 
 export type DesktopTouchEventType =
   | "touchStart"
@@ -47,6 +48,8 @@ export interface DesktopTouchViewportMetrics {
 export interface DesktopTouchPlan {
   readonly recipient: DesktopTouchRecipient;
   readonly sessionId: string | undefined;
+  /** Chromium's number for each finger of the step, by the phone's id. */
+  readonly numbers: ReadonlyMap<number, number>;
   readonly pageScale: number;
   readonly viewport: DesktopTouchViewportMetrics | null;
   /**
@@ -69,14 +72,15 @@ type TouchBoxTransform = (layoutPoint: TouchCoord) => TouchCoord;
 
 interface TouchFrameHop {
   readonly parentSessionId: string | undefined;
+  readonly frameId: string;
   readonly ownerNodeId: number;
   readonly session: PointerFrameSession;
 }
 
 const MAX_FRAME_DEPTH = 16;
 
-/** Chromium's own limit: newer ones refuse a finger with a higher id. */
-const MAX_TOUCH_ID = 31;
+/** Chromium's highest finger number, more than a hand's fingers ever get. */
+export const UNUSED_TOUCH_ID = 31;
 
 /**
  * How long after the page answered a lift its tap can still follow: Chromium
@@ -112,7 +116,9 @@ export class DesktopTouchFrames {
   private released: PromiseWithResolvers<void> | null = null;
   private pinnedHops: readonly TouchFrameHop[] = [];
   private pinnedLocalMapper: ((pt: TouchCoord) => TouchCoord) | null = null;
-  private activeIds = new Set<number>();
+  /** Chromium's number for each finger that is down, by the phone's id. */
+  private active: ReadonlyMap<number, number> = new Map();
+  private readonly fingers = new TouchFingers();
   private readonly touchEnabledSessions = new Set<string>();
   /** Raised when the contacts are dropped: a plan made before is void. */
   private contactGeneration = 0;
@@ -122,7 +128,12 @@ export class DesktopTouchFrames {
   }
 
   hasActiveContacts(): boolean {
-    return this.activeIds.size > 0;
+    return this.active.size > 0;
+  }
+
+  /** The page scrolls under the finger. */
+  noteScroll(): void {
+    this.fingers.noteScroll();
   }
 
   pinnedRecipient(): DesktopTouchRecipient | null {
@@ -215,7 +226,9 @@ export class DesktopTouchFrames {
     this.forgetUnanswered(() => true);
     this.pinnedHops = [];
     this.pinnedLocalMapper = null;
-    this.activeIds.clear();
+    this.active = new Map();
+    // The page loses them with the debugger.
+    this.fingers.take("touchCancel", []);
     this.touchEnabledSessions.clear();
   }
 
@@ -227,33 +240,35 @@ export class DesktopTouchFrames {
   async cancelActiveTouch(): Promise<void> {
     this.contactGeneration += 1;
     const recipient = this.pinned;
-    const hadContacts = this.activeIds.size > 0;
+    const hadContacts = this.active.size > 0;
     this.pin(null);
     this.forgetUnanswered(() => true);
     this.pinnedHops = [];
     this.pinnedLocalMapper = null;
-    this.activeIds.clear();
+    this.active = new Map();
     if (!hadContacts || recipient === null) return;
     if (recipient.kind === "oopif") {
-      if (!recipient.session.isLive()) return;
       // Not waited for: an embedded page whose process is busy acknowledges
       // only when it yields, and what follows a cancel is the tab's own.
-      void this.port
-        .send(
-          "Input.dispatchTouchEvent",
-          { type: "touchCancel", touchPoints: [] },
-          recipient.session.sessionId,
-        )
-        .catch(() => undefined);
+      if (recipient.session.isLive())
+        void this.sendCancel(recipient.session.sessionId);
+      else this.fingers.take("touchCancel", []);
       return;
     }
-    await this.port
-      .send(
-        "Input.dispatchTouchEvent",
-        { type: "touchCancel", touchPoints: [] },
-        undefined,
-      )
-      .catch(() => undefined);
+    await this.sendCancel(undefined);
+  }
+
+  /** Cancels the touch for the page; the phone's fingers may stay down. */
+  async sendCancel(sessionId: string | undefined): Promise<void> {
+    await Promise.all(
+      this.fingers
+        .take("touchCancel", [])
+        .map((step) =>
+          this.port
+            .send("Input.dispatchTouchEvent", { ...step }, sessionId)
+            .catch(() => undefined),
+        ),
+    );
   }
 
   /**
@@ -277,11 +292,19 @@ export class DesktopTouchFrames {
     }
   }
 
-  /** An id Chromium takes and no finger that is down has. */
-  unusedTouchId(): number {
-    let id = MAX_TOUCH_ID;
-    while (this.activeIds.has(id)) id -= 1;
-    return id;
+  /** What to send, in order, for a step whose `points` are the page's own. */
+  takeStep(
+    type: DesktopTouchEventType,
+    points: readonly DesktopTouchPoint[],
+    numbers: DesktopTouchPlan["numbers"],
+  ): readonly DesktopTouchInput[] {
+    return this.fingers.take(
+      type,
+      points.map((point) => ({
+        ...point,
+        id: numbers.get(point.id) ?? point.id,
+      })),
+    );
   }
 
   async plan(input: DesktopTouchInput): Promise<DesktopTouchPlan> {
@@ -291,11 +314,12 @@ export class DesktopTouchFrames {
     const previousPinned = this.pinned;
     const previousHops = this.pinnedHops;
     const previousMapper = this.pinnedLocalMapper;
-    const previousIds = new Set(this.activeIds);
+    const previous = this.active;
+    const undoFingers = this.fingers.undo();
 
     const isFreshFirstFinger =
       input.type === "touchStart" &&
-      this.activeIds.size === 0 &&
+      previous.size === 0 &&
       input.touchPoints.length === 1;
 
     let recipient: DesktopTouchRecipient;
@@ -335,7 +359,10 @@ export class DesktopTouchFrames {
       if (!recipient.session.isLive()) {
         void this.cancelActiveTouch();
         // Its last lift or cancel has nothing left to end.
-        if (computeNextIds(previousIds, input).size === 0)
+        if (
+          input.type !== "touchStart" &&
+          fingersAfter(previous, input).size === 0
+        )
           return this.plan(input);
         throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
       }
@@ -367,32 +394,44 @@ export class DesktopTouchFrames {
       }
     }
 
-    const nextIds = computeNextIds(previousIds, input);
-    const nextPinned = nextIds.size === 0 ? null : recipient;
-    const nextHops = nextIds.size === 0 ? [] : hops;
-    const nextMapper = nextIds.size === 0 ? null : localMapper;
+    const numbers = new Map(previous);
+    for (const { id } of input.touchPoints) {
+      if (numbers.has(id)) continue;
+      numbers.set(
+        id,
+        numbers.size === 0
+          ? this.fingers.first(hops.at(-1)?.frameId)
+          : lowestFree(new Set(numbers.values())),
+      );
+    }
+    const next = fingersAfter(numbers, input);
+    const nextPinned = next.size === 0 ? null : recipient;
+    const nextHops = next.size === 0 ? [] : hops;
+    const nextMapper = next.size === 0 ? null : localMapper;
     const sessionId =
       recipient.kind === "oopif" ? recipient.session.sessionId : undefined;
 
     return {
       recipient,
       sessionId,
+      numbers,
       pageScale,
       viewport: rootMetrics,
       localPoints,
-      previousContactCount: previousIds.size,
-      nextContactCount: nextIds.size,
+      previousContactCount: previous.size,
+      nextContactCount: next.size,
       commit: () => {
         if (this.contactGeneration !== contactGeneration)
           throw new Error("Touch contacts were reset before dispatch.");
-        this.activeIds = nextIds;
+        this.active = next;
         this.pin(nextPinned);
         this.pinnedHops = nextHops;
         this.pinnedLocalMapper = nextMapper;
       },
       rollback: () => {
         if (this.contactGeneration !== contactGeneration) return;
-        this.activeIds = previousIds;
+        this.active = previous;
+        undoFingers();
         this.pin(previousPinned);
         this.pinnedHops = previousHops;
         this.pinnedLocalMapper = previousMapper;
@@ -491,6 +530,7 @@ export class DesktopTouchFrames {
       if (childSession === null) break;
       hops.push({
         parentSessionId: sessionId,
+        frameId,
         ownerNodeId,
         session: childSession,
       });
@@ -727,18 +767,21 @@ export function mapTouchPointsForDispatch(
   }));
 }
 
-function computeNextIds(
-  previous: ReadonlySet<number>,
-  input: DesktopTouchInput,
-): Set<number> {
-  if (input.type === "touchCancel") return new Set();
-  if (input.type === "touchEnd") {
-    if (input.touchPoints.length === 0) return new Set();
-    return new Set(input.touchPoints.map((pt) => pt.id));
-  }
-  const next = new Set(previous);
-  for (const pt of input.touchPoints) next.add(pt.id);
-  return next;
+/** The fingers of `fingers` still down after `input`, which names those it lifts. */
+function fingersAfter(
+  fingers: ReadonlyMap<number, number>,
+  { type, touchPoints }: DesktopTouchInput,
+): ReadonlyMap<number, number> {
+  if (type === "touchStart" || type === "touchMove") return fingers;
+  if (type === "touchCancel" || touchPoints.length === 0) return new Map();
+  const lifted = new Set(touchPoints.map(({ id }) => id));
+  return new Map([...fingers].filter(([id]) => !lifted.has(id)));
+}
+
+function lowestFree(taken: ReadonlySet<number>): number {
+  let number = 0;
+  while (taken.has(number)) number += 1;
+  return number;
 }
 
 function finiteOr(value: unknown, fallback: number): number {

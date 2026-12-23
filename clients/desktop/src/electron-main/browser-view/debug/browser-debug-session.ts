@@ -36,6 +36,7 @@ import {
 import {
   DesktopTouchFrames,
   mapTouchPointsForDispatch,
+  UNUSED_TOUCH_ID,
   type DesktopTouchInput,
   type DesktopTouchPlan,
   type DesktopTouchPoint,
@@ -257,6 +258,7 @@ export class BrowserDebugSession {
       readViewportMetrics: () =>
         this.touchFrames.readViewportMetrics(undefined),
       onBindingCalled: (listener) => this.onBindingCalled(listener),
+      cancelTouch: () => this.touchFrames.sendCancel(undefined),
       onRenewed: (listener) => this.onRenewed(listener),
       now: () => Date.now(),
     });
@@ -317,6 +319,10 @@ export class BrowserDebugSession {
 
   subscribeTouchGestures(sink: DesktopTouchGesturesObserverSink): () => void {
     return this.touchGestures.subscribe(sink);
+  }
+
+  notifyTouchScrollStarted(): void {
+    this.touchFrames.noteScroll();
   }
 
   notifyTouchNavigationStarted(): void {
@@ -1017,15 +1023,16 @@ export class BrowserDebugSession {
         plan.commit();
         return this.touchFrames
           .whileUnanswered(plan.sessionId, () => {
-            const sent = this.webContents.debugger.sendCommand(
-              method,
-              {
-                ...params,
-                type: touchInput.type,
-                touchPoints: mappedPoints,
-              },
-              plan.sessionId,
-            );
+            const answers = this.touchFrames
+              .takeStep(touchInput.type, mappedPoints, plan.numbers)
+              .map((step) =>
+                this.webContents.debugger.sendCommand(
+                  method,
+                  { ...params, ...step },
+                  plan.sessionId,
+                ),
+              );
+            const sent = Promise.all(answers);
             if (touchInput.type === "touchStart")
               this.balanceFingerCount(plan, mappedPoints[0]);
             return this.untilDocumentEnds(sent, plan.sessionId);
@@ -1072,12 +1079,11 @@ export class BrowserDebugSession {
     if (at === undefined) return;
     const countedTwice =
       plan.nextContactCount - Math.max(1, plan.previousContactCount);
-    const id = this.touchFrames.unusedTouchId();
     for (let i = 0; i < countedTwice; i += 1) {
       void this.webContents.debugger
         .sendCommand(
           "Input.dispatchTouchEvent",
-          { type: "touchEnd", touchPoints: [{ ...at, id }] },
+          { type: "touchEnd", touchPoints: [{ ...at, id: UNUSED_TOUCH_ID }] },
           plan.sessionId,
         )
         .catch(() => undefined);
