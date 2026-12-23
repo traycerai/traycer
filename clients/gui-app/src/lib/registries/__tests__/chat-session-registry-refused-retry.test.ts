@@ -171,8 +171,10 @@ describe("a chat refused while its task could not be opened", () => {
     expect(chat.opened).toHaveLength(2);
   });
 
-  it("leaves alone a chat on its first try and one closed for good", () => {
+  it("leaves alone a chat on its first try, one whose computer never answered and one closed for good", () => {
     const lanes = openTask();
+    const silent = holdChat("chat-silent", dials);
+    silent.opened.at(-1)?.onConnectionStatus("reconnecting", null, null, null);
     const first = holdChat("chat-first", dials);
     const closed = holdChat("chat-closed", dials);
     closed.refuse();
@@ -195,6 +197,7 @@ describe("a chat refused while its task could not be opened", () => {
     lanes.serve(laneTask({}));
 
     expect(first.opened).toHaveLength(1);
+    expect(silent.opened).toHaveLength(1);
     expect(closed.opened).toHaveLength(1);
   });
 

@@ -501,7 +501,8 @@ const openTaskWatches = new Map<OpenEpicStoreHandle, () => void>();
  * waits longer after each refusal. Once the task has loaded, each refused chat
  * asks again at once instead of sitting out that wait: one try, and a further
  * refusal waits as before. A chat still on its first try, one that has loaded
- * and one closed for good are left alone.
+ * and one closed for good are left alone. So is one whose computer never
+ * answered: the task can load from elsewhere, which says nothing about it.
  *
  * A session no tile holds asks too: while the task's own screen covers the
  * canvas its chat is one of those, and the tile that comes back joins the
@@ -513,7 +514,7 @@ function retryRefusedChats(epicId: string): void {
     const state = handle.store.getState();
     if (
       state.snapshotLoaded ||
-      state.preSnapshotRetries === null ||
+      (state.preSnapshotRetries?.code ?? null) === null ||
       state.fatalClose !== null
     )
       continue;
