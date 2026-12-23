@@ -4,6 +4,7 @@ import { config } from "../../config";
 import { log } from "./logger";
 import { isSentryEnabled, markSentryEnabled } from "./crash-reporter-state";
 import { desktopSentryBeforeSend } from "./crash-reporter-guest-scope";
+import { reduceConsoleBreadcrumbInPlace } from "@traycer-clients/shared/platform/console-breadcrumb";
 import {
   scrubSentryBreadcrumbInPlace,
   scrubSentrySpanInPlace,
@@ -159,6 +160,7 @@ export function initCrashReporter(): void {
     // are persisted to `scope_v3.json` as they accumulate and a native crash
     // event is assembled from that persisted scope on the next launch.
     beforeBreadcrumb: (breadcrumb) => {
+      reduceConsoleBreadcrumbInPlace(breadcrumb);
       scrubSentryBreadcrumbInPlace(breadcrumb);
       return breadcrumb;
     },

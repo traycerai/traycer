@@ -6,11 +6,12 @@ import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { SkillColumnFilter } from "./skill-column-filter";
 import type { ListRow } from "./skill-list-model";
-import {
-  NO_TICKS,
-  type SkillListView,
-  type SkillSort,
-  type ValueColumn,
+import type {
+  ChangeSkillListView,
+  Folding,
+  SkillListView,
+  SkillSort,
+  ValueColumn,
 } from "./skill-list-view";
 import type { OpenOverList } from "./skill-open-selection";
 import {
@@ -44,7 +45,9 @@ export function SkillTable(props: {
   readonly table: TableContents;
   /** Its ticks are ones the table has (`ticksInTable`). */
   readonly view: SkillListView;
-  readonly onView: (view: SkillListView) => void;
+  readonly onView: ChangeSkillListView;
+  /** Empties the search and the ticks. */
+  readonly onClear: () => void;
   readonly rowOverrides: SkillRowOverrides;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
@@ -82,12 +85,12 @@ export function SkillTable(props: {
       ticked={ticks[column]}
       counted={matchingRows(table, search, ticks, column)}
       onTicked={(ticked) =>
-        onView({ ...view, ticks: { ...ticks, [column]: ticked } })
+        onView((set) => ({ ...set, ticks: { ...set.ticks, [column]: ticked } }))
       }
     />
   );
   const onSort = (column: SkillSort["column"]) =>
-    onView({ ...view, sort: nextSort(sort, column) });
+    onView((set) => ({ ...set, sort: nextSort(set.sort, column) }));
   return (
     <TableBox label="Skills">
       <TableHeads columns={COLUMNS}>
@@ -115,7 +118,7 @@ export function SkillTable(props: {
         <TableSpan columns={COLUMNS} className="px-3 py-6">
           <NoRows
             anySkill={table.rows.length > 0}
-            onClear={() => onView({ ...view, search: "", ticks: NO_TICKS })}
+            onClear={props.onClear}
           />
         </TableSpan>
       ) : null}
@@ -129,7 +132,10 @@ export function SkillTable(props: {
                   group={group}
                   folded={folded}
                   onToggle={() =>
-                    onView({ ...view, folding: withFold(view, group, !folded) })
+                    onView((set) => ({
+                      ...set,
+                      folding: withFold(set.folding, group, !folded),
+                    }))
                   }
                 />
                 {folded
@@ -143,10 +149,10 @@ export function SkillTable(props: {
 }
 
 function withFold(
-  { folding }: SkillListView,
+  folding: Folding,
   { value }: RowGroup,
   folded: boolean,
-): SkillListView["folding"] {
+): Folding {
   const pressed = new Map(folding.pressed);
   pressed.set(value.key, folded ? "folded" : "open");
   return { ...folding, pressed };

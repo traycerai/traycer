@@ -462,16 +462,16 @@ export function groupedRows(
     const under = rowsWith(table, column, value, rows);
     return under.length === 0
       ? []
-      : [{ value, rows: under, how: howItComes(value, under) }];
+      : [{ value, rows: under, how: howItComes(table, value) }];
   });
 }
 
-function howItComes(
-  value: TableValue,
-  rows: readonly ListRow[],
-): RowGroup["how"] {
+/** Of all the repository's skills, not only the ones a search leaves. */
+function howItComes(table: TableContents, value: TableValue): RowGroup["how"] {
   if (value.mark?.kind !== "repository") return null;
-  return rows.some(({ skill }) => skill !== null && skillIsFollowed(skill))
+  return rowsWith(table, "source", value, table.rows).some(
+    ({ skill }) => skill !== null && skillIsFollowed(skill),
+  )
     ? "Followed"
     : "Imported";
 }

@@ -27,6 +27,20 @@ export interface WaitingSend {
 /** `null` outside a chat that can answer it, where "Waiting" is text. */
 export const WaitingSendContext = createContext<WaitingSend | null>(null);
 
+export interface HeldSend {
+  readonly cancel: (() => void) | null;
+}
+
+/** A paused prompt may already have a saved row. Match either row by message id. */
+export const HeldSendContext = createContext<ReadonlyMap<
+  string,
+  HeldSend
+> | null>(null);
+
+export function useHeldSend(messageId: string): HeldSend | undefined {
+  return use(HeldSendContext)?.get(messageId);
+}
+
 export function useWaitingSend(): WaitingSend | null {
   return use(WaitingSendContext);
 }

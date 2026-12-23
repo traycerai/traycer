@@ -93,7 +93,16 @@ export function invalidateConfigurationReads(
   environmentId: string,
   reads: ReadonlyArray<keyof HostRpcRegistry & string>,
 ): void {
-  void queryClient.invalidateQueries({
+  void refreshConfigurationReads(queryClient, environmentId, reads);
+}
+
+/** `invalidateConfigurationReads`, settling once the reads on screen have answered or failed. */
+export function refreshConfigurationReads(
+  queryClient: QueryClient,
+  environmentId: string,
+  reads: ReadonlyArray<keyof HostRpcRegistry & string>,
+): Promise<void> {
+  return queryClient.invalidateQueries({
     predicate: (query) =>
       configurationReadMatches(query.queryKey, environmentId, reads),
   });

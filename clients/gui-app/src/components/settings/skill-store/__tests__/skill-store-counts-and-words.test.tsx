@@ -21,6 +21,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -149,7 +150,7 @@ describe("every word on the page", () => {
 
   /** The Needs approval row button for `name`. */
   async function reviewButtonOf(name: string): Promise<HTMLElement> {
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     return needsApprovalRowButton(strip, name, false);
   }
 

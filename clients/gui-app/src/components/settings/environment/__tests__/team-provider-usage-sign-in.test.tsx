@@ -989,7 +989,7 @@ describe("team Providers usage sign-in", () => {
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const dialog = await screen.findByRole("dialog", {
-      name: "Sign in again",
+      name: /^Sign in to /,
     });
     expect(dialog).toBeTruthy();
     // The request is consumed, so a later visit does not reopen it.
@@ -1008,7 +1008,7 @@ describe("team Providers usage sign-in", () => {
     );
 
     expect(
-      await screen.findByRole("dialog", { name: "Sign in again" }),
+      await screen.findByRole("dialog", { name: /^Sign in to / }),
     ).toBeTruthy();
     await waitFor(() => {
       expect(harness.paramsOf("providers.startLogin")).toMatchObject([
@@ -1194,7 +1194,7 @@ describe("team Providers usage sign-in", () => {
         ?.profileId,
     ).toBe(TEAM_PROFILE_ID);
     expect(
-      await screen.findByRole("dialog", { name: "Sign in again" }),
+      await screen.findByRole("dialog", { name: /^Sign in to / }),
     ).toBeTruthy();
     await waitFor(() => {
       expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
@@ -1255,7 +1255,7 @@ describe("team Providers usage sign-in", () => {
         expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
       });
       const dialog = await screen.findByRole("dialog", {
-        name: "Sign in again",
+        name: /^Sign in to /,
       });
       return { harness, dialog };
     }
@@ -1264,9 +1264,7 @@ describe("team Providers usage sign-in", () => {
       harness: TeamBoundaryPageHarness,
       dialog: HTMLElement,
     ): void {
-      expect(screen.getByRole("dialog", { name: "Sign in again" })).toBe(
-        dialog,
-      );
+      expect(screen.getByRole("dialog", { name: /^Sign in to / })).toBe(dialog);
       expect(harness.paramsOf("providers.startLogin")).toMatchObject([
         { providerId: "antigravity", target: { profileId: TEAM_PROFILE_ID } },
       ]);
@@ -1367,7 +1365,7 @@ it("routes the named account after refreshing an older Team host list", async ()
     { timeout: 5000 },
   );
   expect(
-    await screen.findByRole("dialog", { name: "Sign in again" }),
+    await screen.findByRole("dialog", { name: /^Sign in to / }),
   ).toBeTruthy();
   expect(loginHostIds).toContain(target.hostId);
   expect(loginHostIds).not.toContain(reachableHost.hostId);

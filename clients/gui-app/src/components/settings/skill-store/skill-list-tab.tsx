@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useDeferredValue, useRef, type ReactNode, type Ref } from "react";
 import { Search } from "lucide-react";
 import { useEnvironmentOverrideHosts } from "@/components/settings/environment/environment-host-controls-model";
 import { ClearFiltersButton } from "@/components/home/toolbar/clear-filters-button";
@@ -8,11 +8,17 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { SkillGroupByMenu } from "./skill-group-by-menu";
 import type { ListRow } from "./skill-list-model";
 import { SkillListRead } from "./skill-list-read";
-import { AS_GROUPED, NO_TICKS, type SkillListView } from "./skill-list-view";
+import {
+  AS_GROUPED,
+  NO_TICKS,
+  type ChangeSkillListView,
+  type SkillListView,
+} from "./skill-list-view";
 import type { OpenOverList } from "./skill-open-selection";
 import { SkillTable } from "./skill-table";
 import { tableContents, ticksInTable } from "./skill-table-model";
@@ -25,7 +31,7 @@ interface SkillListTabProps {
   readonly failed: boolean;
   readonly onRetry: () => void;
   readonly view: SkillListView;
-  readonly onView: (view: SkillListView) => void;
+  readonly onView: ChangeSkillListView;
   readonly onOpen: (selection: OpenOverList) => void;
 }
 
@@ -47,10 +53,17 @@ function SkillList(
   props: SkillListTabProps & { readonly rows: readonly ListRow[] },
 ): ReactNode {
   const { environment, onView } = props;
-  const table = tableContents(environment, props.rows, props.view.offered);
-  const view = {
-    ...props.view,
-    ticks: ticksInTable(table, props.view.ticks),
+  // The table follows a moment later, so the search stays quick to type in
+  // over thousands of skills.
+  const shown = useDeferredValue(props.view);
+  const table = tableContents(environment, props.rows, shown.offered);
+  const view = { ...shown, ticks: ticksInTable(table, shown.ticks) };
+  const searchField = useRef<HTMLInputElement>(null);
+  // "Clear" goes with what it cleared, so the keyboard goes on from the
+  // search. On a touch screen that would open the keyboard over the list.
+  const clear: ChangeSkillListView = (change) => {
+    onView(change);
+    if (!isCoarsePointer()) searchField.current?.focus();
   };
   const hosts = useEnvironmentOverrideHosts();
   const summary = useHostOverridesSummaryReadQuery({
@@ -63,25 +76,26 @@ function SkillList(
     <>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <SkillSearch
-          value={view.search}
-          onChange={(search) => onView({ ...view, search })}
+          field={searchField}
+          value={props.view.search}
+          onChange={(search) => onView((set) => ({ ...set, search }))}
         />
         <SkillGroupByMenu
-          groupBy={view.groupBy}
+          groupBy={props.view.groupBy}
           onGroupBy={(groupBy) =>
-            onView({ ...view, groupBy, folding: AS_GROUPED })
+            onView((set) => ({ ...set, groupBy, folding: AS_GROUPED }))
           }
-          onFold={(folding) => onView({ ...view, folding })}
+          onFold={(folding) => onView((set) => ({ ...set, folding }))}
         />
         {narrowed ? (
           <ClearFiltersButton
             onClick={() =>
-              onView({
-                ...view,
+              clear((set) => ({
+                ...set,
                 ticks: NO_TICKS,
                 groupBy: null,
                 folding: AS_GROUPED,
-              })
+              }))
             }
           />
         ) : null}
@@ -90,6 +104,9 @@ function SkillList(
         table={table}
         view={view}
         onView={onView}
+        onClear={() =>
+          clear((set) => ({ ...set, search: "", ticks: NO_TICKS }))
+        }
         rowOverrides={{ hosts, summary: summary.data }}
         onOpen={props.onOpen}
       />
@@ -98,6 +115,7 @@ function SkillList(
 }
 
 function SkillSearch(props: {
+  readonly field: Ref<HTMLInputElement>;
   readonly value: string;
   readonly onChange: (value: string) => void;
 }): ReactNode {
@@ -107,6 +125,7 @@ function SkillSearch(props: {
         <Search className="size-3.5" aria-hidden />
       </InputGroupAddon>
       <InputGroupInput
+        ref={props.field}
         type="search"
         value={props.value}
         onChange={(event) => props.onChange(event.target.value)}

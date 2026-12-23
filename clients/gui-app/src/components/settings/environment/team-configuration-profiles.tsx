@@ -2,11 +2,10 @@ import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { releasedManagedProfileValue } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import { PROFILE_RECORD_FAILURE_COPY } from "@traycer-clients/shared/host-client/profile-record-actions";
-import {
-  providerProfileAccentColorSchema,
-  type ProviderId,
-  type ProviderProfile,
-  type ProviderProfileAccentColor,
+import type {
+  ProviderId,
+  ProviderProfile,
+  ProviderProfileAccentColor,
 } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
@@ -26,14 +25,23 @@ import { ProfileSummaryActions } from "@/components/settings/panels/profile-summ
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ProfileEditDialogPresentation } from "@/components/settings/panels/profile-edit-dialog-presentation";
+import {
+  ProfileEligibilityEditor,
+  ProfileSwitchAccountButton,
+} from "@/components/settings/panels/profile-edit-dialog-sections";
 import { configurationProfileValueSchema } from "@/hooks/environment/team/configuration-item-values";
+import {
+  useConfigurationProfileEnablement,
+  type ConfigurationProfileEnablement,
+} from "./use-configuration-profile-enablement";
+import { configurationProfile } from "./configuration-profile";
+import { SWITCH_ACCOUNT_ADDS_PROFILE_TEXT } from "@/components/providers/profile-sync-copy";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import {
   onPressedSignIn,
   pressedSignInEnded,
   useAuthSavePress,
-  useEnvironmentCloudMutation,
   useEnvironmentHandOver,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
@@ -54,33 +62,9 @@ import {
   useCanEditConfiguration,
   useCanEditConfigurationNow,
   useConfigurationSource,
-  type ConfigurationSource,
 } from "./configuration-source";
 
 const NO_REMOVED_PROFILES: readonly RemovedProviderProfile[] = [];
-
-/** Configuration profiles have no live auth or usage standing. */
-function pickerProfile(item: ConfigurationItem): ProviderProfile {
-  const value = configurationProfileValueSchema.parse(item.value);
-  return {
-    profileId: item.key,
-    kind: "managed",
-    label: value.name,
-    accentColor: providerProfileAccentColorSchema
-      .nullable()
-      .catch(null)
-      .parse(value.color),
-    enabled: value.enabled,
-    authType: "oauth",
-    auth: { status: "unknown", badgeText: null, label: null, detail: null },
-    identity: null,
-    usageUpdatedAt: null,
-    rateLimitStatus: "unknown",
-    rateLimitLimitedScopes: null,
-    duplicateOfProfileId: null,
-    ambientDriftNotice: null,
-  };
-}
 
 /** A viewer can inspect disabled profiles without changing their availability. */
 export function ConfigurationProfiles(props: {
@@ -93,19 +77,16 @@ export function ConfigurationProfiles(props: {
   readonly onProfileSignIn: ((profileKey: string | null) => void) | undefined;
   readonly matchedHostProfile: (rowKey: string) => ProviderProfile | null;
   readonly renderProfileLimits: (rowKey: string) => ReactNode;
+  readonly renderLaunchCommand: (rowKey: string) => ReactNode;
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
 }): ReactNode {
-  const source = useConfigurationSource();
   const canEdit = useCanEditConfiguration();
-  const queries = useQueryClient();
-  const setEnabledPut = useEnvironmentCloudMutation({
-    method: "environment.configuration.items.put",
-    mutationKey: environmentMutationKeys.configurationItemsPut(),
-    errorMessage: "Couldn't save these settings.",
-    invalidateMethods: [],
-  });
+  const enablement = useConfigurationProfileEnablement(
+    props.profiles,
+    props.onOutcome,
+  );
   const [pickedKey, setPickedKey] = useState<string | null>(
     props.focusProfileKey,
   );
@@ -135,39 +116,9 @@ export function ConfigurationProfiles(props: {
       </>
     );
   const selectedItem = selected.item;
-  const profiles = props.profiles.map((row) => pickerProfile(row.item));
+  const profiles = props.profiles.map((row) => configurationProfile(row.item));
   const value = configurationProfileValueSchema.parse(selectedItem.value);
   const liveProfile = props.matchedHostProfile(selectedItem.key);
-  const setEnabled = (profileId: string | null, enabled: boolean): void => {
-    if (!canEdit || source.kind !== "pool" || setEnabledPut.isPending) return;
-    const item = props.profiles.find(
-      (candidate) => candidate.item.key === profileId,
-    )?.item;
-    if (item === undefined) return;
-    const environmentId = source.environmentId;
-    const reread = (): void =>
-      invalidateConfigurationReads(queries, environmentId, [
-        "environment.configuration.items",
-      ]);
-    setEnabledPut.mutate(
-      {
-        environmentId,
-        kind: "managed_profile",
-        key: item.key,
-        os: null,
-        value: { ...releasedManagedProfileValue(item.value), enabled },
-        revision: item.revision,
-        from: null,
-      },
-      {
-        onSuccess: (result) => {
-          props.onOutcome(result);
-          reread();
-        },
-        onError: reread,
-      },
-    );
-  };
   return (
     <section className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/60 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -184,16 +135,15 @@ export function ConfigurationProfiles(props: {
         createProfileDisabled={false}
         createProfileDisabledReason={undefined}
         shortcutHintForIndex={() => null}
-        profileEnablementPending={() => setEnabledPut.isPending}
+        profileEnablementPending={() => enablement.pending}
         contentContainer={null}
         onCloseAutoFocus={null}
         usagePresentation={null}
         eligibilityControls={{
           offered: () => true,
-          pending: () => setEnabledPut.isPending,
-          disabledReason: () =>
-            profileEnablementDisabledReason(canEdit, source),
-          onSetEnabled: setEnabled,
+          pending: () => enablement.pending,
+          disabledReason: () => enablement.disabledReason,
+          onSetEnabled: enablement.setEnabled,
         }}
         admissionByProfileId={null}
         showTerminalBadge={false}
@@ -217,7 +167,7 @@ export function ConfigurationProfiles(props: {
             : null
         }
         managementHeldReason={null}
-        manageHint="Change the profile name and accent color, or remove this profile."
+        manageHint="Change this profile's name, color or account, or remove it."
       >
         <ConfigurationProfileSummary
           accountIdentity={value.accountIdentity}
@@ -247,6 +197,9 @@ export function ConfigurationProfiles(props: {
           open={editOpen}
           onOpenChange={setEditOpen}
           onOutcome={props.onOutcome}
+          enablement={enablement}
+          onSwitchAccount={addProfile}
+          launchCommand={props.renderLaunchCommand(selectedItem.key)}
         />
       ) : null}
     </section>
@@ -310,17 +263,6 @@ function renderConfigurationIdentity(
       {accountIdentity}
     </span>
   );
-}
-
-function profileEnablementDisabledReason(
-  canEdit: boolean,
-  source: ConfigurationSource,
-): string | null {
-  if (canEdit) return null;
-  if (source.kind === "pool" && source.transportReadOnly) {
-    return "Switch to a Personal computer to change this.";
-  }
-  return "You have view-only access.";
 }
 
 /**
@@ -452,6 +394,60 @@ function configurationProfileEditorError(
   return reportedSaveFailure(removeError, "Couldn't remove these settings.");
 }
 
+function configurationProfileEditorDescription(
+  profile: ProviderProfile,
+  offersSwitch: boolean,
+): string {
+  const appears = `Update how ${profileDisplayLabel(profile)} appears`;
+  return offersSwitch ? `${appears} and which account it uses.` : `${appears}.`;
+}
+
+function adoptsConfigurationItem(input: {
+  readonly item: ConfigurationItem;
+  readonly baseline: ConfigurationItem;
+  readonly adoptNext: boolean;
+  readonly changed: boolean;
+}): boolean {
+  if (input.item.revision === input.baseline.revision) return false;
+  if (input.adoptNext || !input.changed) return true;
+  // A change that leaves the fields alone, such as this dialog's own switch,
+  // moves the baseline on without touching the edits.
+  const next = configurationProfile(input.item);
+  const shown = configurationProfile(input.baseline);
+  return next.label === shown.label && next.accentColor === shown.accentColor;
+}
+
+function ConfigurationProfileAccountSection(props: {
+  readonly item: ConfigurationItem;
+  readonly held: boolean;
+  readonly enablement: ConfigurationProfileEnablement;
+  readonly launchCommand: ReactNode;
+  readonly onSwitchAccount: (() => void) | null;
+}): ReactNode {
+  return (
+    <>
+      <ProfileEligibilityEditor
+        profile={configurationProfile(props.item)}
+        available
+        pending={props.held || props.enablement.pending}
+        disabledReason={props.enablement.disabledReason}
+        onSetEnabled={(enabled) =>
+          props.enablement.setEnabled(props.item.key, enabled)
+        }
+      />
+      {props.launchCommand}
+      {props.onSwitchAccount === null ? null : (
+        <ProfileSwitchAccountButton
+          description={SWITCH_ACCOUNT_ADDS_PROFILE_TEXT}
+          disabled={props.held}
+          disabledReason={null}
+          onSwitch={props.onSwitchAccount}
+        />
+      )}
+    </>
+  );
+}
+
 function ConfigurationProfileEditor(props: {
   readonly providerId: ProviderId;
   readonly environmentName: string;
@@ -463,8 +459,13 @@ function ConfigurationProfileEditor(props: {
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
+  readonly enablement: ConfigurationProfileEnablement;
+  /** Null where this page starts no sign-in. */
+  readonly onSwitchAccount: (() => void) | null;
+  readonly launchCommand: ReactNode;
 }): ReactNode {
   const source = useConfigurationSource();
+  const { onSwitchAccount } = props;
   const canEditNow = useCanEditConfigurationNow();
   const { put, remove } = useConfigurationItemMutations();
   const removeRecord = useConfigurationProfileRecordRemove(canEditNow);
@@ -478,11 +479,13 @@ function ConfigurationProfileEditor(props: {
   const [accentColorOverride, setAccentColor] =
     useState<ProviderProfileAccentColor | null>(null);
   const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
-  const profile = pickerProfile(baseline);
+  const profile = configurationProfile(baseline);
   const { label, accentColor, trimmedLabel, invalid, changed } =
     configurationProfileEdits(profile, labelOverride, accentColorOverride);
-  if (props.item.revision !== baseline.revision && (adoptNext || !changed)) {
-    const next = pickerProfile(props.item);
+  if (
+    adoptsConfigurationItem({ item: props.item, baseline, adoptNext, changed })
+  ) {
+    const next = configurationProfile(props.item);
     setBaseline(props.item);
     if (next.label !== profile.label) setLabel(null);
     if (next.accentColor !== profile.accentColor) setAccentColor(null);
@@ -491,6 +494,8 @@ function ConfigurationProfileEditor(props: {
   const removePending =
     writeSlot.holder === "remove" || remove.isPending || removeRecord.isPending;
   const busy = writeSlot.holder !== null || put.isPending || removePending;
+  // The switch writes the same item, so a save waits for its revision.
+  const saveHeld = invalid || props.enablement.pending;
   const onSuccess = (
     result: EnvironmentConfigurationItemWriteResponse,
   ): void => {
@@ -501,7 +506,7 @@ function ConfigurationProfileEditor(props: {
     setConfirmRemoveOpen(false);
   };
   const save = (): void => {
-    if (source.kind !== "pool" || busy || invalid || !changed) return;
+    if (source.kind !== "pool" || busy || saveHeld || !changed) return;
     const release = writeSlot.take("save");
     if (release === null) return;
     void put
@@ -569,7 +574,10 @@ function ConfigurationProfileEditor(props: {
       profile={profile}
       profiles={props.profiles}
       title="Edit profile"
-      description={`Update how ${profileDisplayLabel(profile)} appears.`}
+      description={configurationProfileEditorDescription(
+        profile,
+        onSwitchAccount !== null,
+      )}
       open={props.open}
       onOpenChange={props.onOpenChange}
       switchingAccount={false}
@@ -580,7 +588,7 @@ function ConfigurationProfileEditor(props: {
       onSelectColor={setAccentColor}
       savePending={busy}
       changed={changed}
-      invalid={invalid}
+      invalid={saveHeld}
       onSave={save}
       footerAction={null}
       removePending={removePending}
@@ -609,6 +617,20 @@ function ConfigurationProfileEditor(props: {
       }
       onConfirmRemove={confirmRemove}
     >
+      <ConfigurationProfileAccountSection
+        item={props.item}
+        held={busy}
+        enablement={props.enablement}
+        launchCommand={props.launchCommand}
+        onSwitchAccount={
+          onSwitchAccount === null
+            ? null
+            : () => {
+                props.onOpenChange(false);
+                onSwitchAccount();
+              }
+        }
+      />
       {error === null ? null : (
         <p className="text-ui-xs text-destructive">{error.message}</p>
       )}

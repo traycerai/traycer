@@ -63,9 +63,10 @@ import {
   byPerson,
   findNotice,
   minutesAgo,
-  needsApprovalRowButton,
   unmountSkillsPage,
   waitingChange,
+  openNeedsApproval,
+  findListRow,
 } from "./skill-store-test-support";
 
 let hasFocus: MockInstance<typeof document.hasFocus> | null = null;
@@ -1050,7 +1051,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     ).toBeNull();
   });
 
-  it("opens the team's Needs approval list on the Skills tab with no review open", async () => {
+  it("opens the team's Needs approval tab with no review open", async () => {
     mountWaitingInTeamAndPersonal();
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     // Away from Skills first, so the press has to bring the page back to it.
@@ -1061,15 +1062,16 @@ describe("the bell's row for several skills waiting in one environment", () => {
     await user.click(group);
 
     expect(
-      await screen.findByRole("tab", { name: /^Skills/, selected: true }),
+      await screen.findByRole("tab", {
+        name: /^Needs approval/,
+        selected: true,
+      }),
     ).toBeTruthy();
-    expect(
-      await screen.findByRole("region", { name: "Needs approval" }),
-    ).toBeTruthy();
+    expect(await openNeedsApproval()).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("brings the Settings pane back to its top on each press of the row, also with Skills already open", async () => {
+  it("brings the Settings pane back to its top on each press of the row, also with Needs approval already open", async () => {
     mountWaitingInTeamAndPersonal();
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const pane = await screen.findByTestId("settings-pane");
@@ -1089,21 +1091,20 @@ describe("the bell's row for several skills waiting in one environment", () => {
 
     await waitFor(() => expect(pane.scrollTop).toBe(0));
     expect(
-      screen.getByRole("tab", { name: /^Skills/, selected: true }),
+      screen.getByRole("tab", { name: /^Needs approval/, selected: true }),
     ).toBeTruthy();
 
-    // Scrolled down again with Skills open: each press counts, not the first.
+    // Scrolled down again with Needs approval open: each press counts, not the first.
     pane.scrollTop = 250;
     await user.click(group);
 
     await waitFor(() => expect(pane.scrollTop).toBe(0));
   });
 
-  it("closes a skill open over Skills when the row is pressed, and leaves Skills selected", async () => {
+  it("closes a skill open over Skills when the row is pressed, and shows Needs approval", async () => {
     mountWaitingInTeamAndPersonal();
     const user = userEvent.setup({ pointerEventsCheck: 0 });
-    const list = await screen.findByRole("region", { name: "Needs approval" });
-    await user.click(needsApprovalRowButton(list, "gamma", false));
+    await user.click(await findListRow("gamma"));
     await screen.findByRole("dialog");
 
     const group = await screen.findByTestId("skill-review-environment-item");
@@ -1111,7 +1112,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(
-      screen.getByRole("tab", { name: /^Skills/, selected: true }),
+      screen.getByRole("tab", { name: /^Needs approval/, selected: true }),
     ).toBeTruthy();
   });
 
@@ -1165,9 +1166,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     act(() => {
       useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
     });
-    const personalList = await screen.findByRole("region", {
-      name: "Needs approval",
-    });
+    const personalList = await openNeedsApproval();
     expect(within(personalList).getByText("journal")).toBeTruthy();
 
     const group = await screen.findByTestId("skill-review-environment-item");
@@ -1291,9 +1290,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
 
     await user.click(await waitingRowIn("unread", ENVIRONMENT_ROW));
 
-    expect(
-      await screen.findByRole("region", { name: "Needs approval" }),
-    ).toBeTruthy();
+    expect(await openNeedsApproval()).toBeTruthy();
     await waitFor(() =>
       expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(10)]),
     );

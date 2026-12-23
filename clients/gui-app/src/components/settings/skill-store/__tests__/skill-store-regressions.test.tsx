@@ -26,6 +26,7 @@ import {
   findNotice,
   type ListedSkill,
   type Place,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -471,7 +472,7 @@ function restoringProposal(fields: Partial<ListedSkill>): SkillStoreShell {
 }
 
 async function openDecision(user: UserEvent): Promise<HTMLElement> {
-  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  const strip = await openNeedsApproval();
   await user.click(needsApprovalRowButtons(strip, false)[0]);
   const review = await screen.findByRole("dialog");
   await waitFor(() => {
@@ -512,7 +513,7 @@ describe("Accepting restores this skill", () => {
     );
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     await user.click(needsApprovalRowButtons(strip, false)[0]);
     const review = await screen.findByRole("dialog");
 
@@ -575,7 +576,7 @@ describe("Accepting restores this skill", () => {
     goneVersion(shell, "w-back");
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     await user.click(needsApprovalRowButtons(strip, false)[0]);
     const review = await screen.findByRole("dialog");
 

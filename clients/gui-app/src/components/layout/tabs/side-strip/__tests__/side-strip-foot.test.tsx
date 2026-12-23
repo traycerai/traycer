@@ -1,6 +1,7 @@
 /**
  * `SideStripFoot`: the account row's name, host line (just the host
- * label - no running-agent count), health dot, collapsed avatar-only state,
+ * label - no running-agent count), health dot and its delayed-messages note,
+ * collapsed avatar-only state,
  * and the signed-out fallback. Mounted through the real `SideTabStrip` so
  * `ColumnEdgeContext` and the real auth/agent-activity/selection-authority
  * stores are exactly what production reads.
@@ -295,6 +296,7 @@ describe("SideStripFoot", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     useAuthStore.getState().setSignedOut();
     resetSharedState();
   });
@@ -492,26 +494,54 @@ describe("SideStripFoot", () => {
     cause: "breaker-open",
   } as const;
 
-  it("reads a ready lease with paused cross-host messages as degraded, with the visible line", async () => {
-    messagingRef.value = PAUSED;
+  const DELAYED_NOTE =
+    "Messages to and from agents on your other computers are delayed.";
+
+  it.each([
+    ["long ago", PAUSED],
+    ["at an unreported time", { ...PAUSED, pausedSince: null }],
+  ] as const)(
+    "reads a ready lease whose cross-host messages paused %s as degraded, keeping the host name and saying why on the account row",
+    async (_label, messaging) => {
+      messagingRef.value = messaging;
+      seedHost("host-a", "Ada's Mac", "ready");
+      renderStrip();
+      await screen.findByTestId("side-tab-strip");
+
+      expect(healthDot()).toEqual({
+        label: `Host connected. ${DELAYED_NOTE}`,
+        health: "degraded",
+        destructive: false,
+      });
+      expect(screen.getByTestId("side-strip-host-line").textContent).toBe(
+        "Ada's Mac",
+      );
+
+      fireEvent.focus(screen.getByTestId("user-menu-trigger"));
+      expect(screen.getByRole("tooltip").textContent).toBe(DELAYED_NOTE);
+    },
+  );
+
+  it("stays ready until a pause has lasted two minutes, then swaps the tooltip without remounting the account row", async () => {
+    vi.useFakeTimers();
+    messagingRef.value = { ...PAUSED, pausedSince: Date.now() - 60_000 };
     seedHost("host-a", "Ada's Mac", "ready");
     renderStrip();
-    await screen.findByTestId("side-tab-strip");
+    await act(() => vi.advanceTimersByTimeAsync(0));
 
-    const dot = await waitFor(() => {
-      const element = screen.getByTestId("side-strip-host-health");
-      expect(element.getAttribute("data-health")).toBe("degraded");
-      return element;
+    await act(() => vi.advanceTimersByTimeAsync(59_999));
+    expect(healthDot().health).toBe("ready");
+    const trigger = screen.getByTestId("user-menu-trigger");
+    act(() => {
+      trigger.focus();
     });
-    expect(dot.getAttribute("aria-label")).toBe(
-      "Host connected. Degraded: cross-host messages paused",
-    );
-    expect(screen.getByTestId("side-strip-host-degraded").textContent).toBe(
-      "Degraded: cross-host messages paused",
-    );
-    // The fixed-height row has two lines: the degraded line replaces the host
-    // name rather than adding a third.
-    expect(screen.queryByTestId("side-strip-host-line")).toBeNull();
+    expect(screen.getByRole("tooltip").textContent).toBe("Ada Lovelace");
+
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(healthDot().health).toBe("degraded");
+    expect(screen.getByTestId("user-menu-trigger")).toBe(trigger);
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.getByRole("tooltip").textContent).toBe(DELAYED_NOTE);
   });
 
   it.each([
@@ -530,7 +560,6 @@ describe("SideStripFoot", () => {
           .getByTestId("side-strip-host-health")
           .getAttribute("data-health"),
       ).toBe("ready");
-      expect(screen.queryByTestId("side-strip-host-degraded")).toBeNull();
       expect(screen.getByTestId("side-strip-host-line").textContent).toBe(
         "Ada's Mac",
       );
@@ -544,8 +573,6 @@ describe("SideStripFoot", () => {
       seedHost("host-a", "Ada's Mac", status);
       renderStrip();
       await screen.findByTestId("side-tab-strip");
-      // Let the host.status query settle so the paused reading is available.
-      await new Promise((resolve) => setTimeout(resolve, 50));
 
       expect(
         screen
@@ -553,7 +580,6 @@ describe("SideStripFoot", () => {
           .getAttribute("data-health"),
       ).toBe("pending");
       expect(screen.getByRole("img", { name: "Host connecting" })).toBeTruthy();
-      expect(screen.queryByTestId("side-strip-host-degraded")).toBeNull();
       expect(screen.getByTestId("side-strip-host-line").textContent).toBe(
         "Ada's Mac",
       );
