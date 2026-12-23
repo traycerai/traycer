@@ -23,7 +23,12 @@ import {
 import { useLandingDraftShell } from "@/stores/home/landing-draft-store";
 import { LandingTerminalPaneAnchor } from "@/components/home/terminal-panel/landing-terminal-host";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
+import {
+  useMobileStripForm,
+  useSideStripDrawnCollapsed,
+} from "@/components/layout/tabs/mobile-strip-form-context";
+import { useTabStripPlacement } from "@/components/layout/tabs/use-tab-strip-placement";
+import { sideTabStripEdge } from "@/lib/layout/layout-arrangement";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import "./home-touch-targets.css";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -74,7 +79,6 @@ export function LandingDraftSurface() {
     (state) => state.showRecentHistory,
   );
   const paneActivationFocusIntent = usePaneActivationFocusIntent();
-  const layout = startPageLayout(showGreeting, showRecentHistory);
 
   const pendingDraftId = usePendingDraftId(draftId);
   const composerMountId = draftId ?? pendingDraftId;
@@ -89,6 +93,12 @@ export function LandingDraftSurface() {
   // carries "Recent tasks" + "All tasks" off the same `useHistoryQuery`, so an
   // inline copy is pure duplication at this width.
   const isMobile = useIsMobileViewport();
+  const besideTaskList = useSideTaskListShown();
+  const [hasTasks, setHasTasks] = useState(false);
+  const layout = startPageLayout(
+    showGreeting,
+    showRecentHistory && (isMobile || !besideTaskList || hasTasks),
+  );
   const setNavOpen = useMobileNavStore((state) => state.setOpen);
   const stripMounted = useMobileStripForm() !== null;
   const { openHistory } = useSystemTabModalActions();
@@ -281,10 +291,18 @@ export function LandingDraftSurface() {
               View history
             </button>
           ) : null}
-          {layout.recentTasks && !isMobile ? (
-            <div className="flex min-h-0 flex-1 flex-col pb-6 @max-[54rem]/start-page:pb-12">
+          {showRecentHistory && !isMobile ? (
+            <div
+              className={cn(
+                layout.recentTasks &&
+                  "flex min-h-0 flex-1 flex-col pb-6 @max-[54rem]/start-page:pb-12",
+              )}
+            >
               {!systemModalOpen && activity.visible ? (
-                <CurrentTasksSection />
+                <CurrentTasksSection
+                  besideTaskList={besideTaskList}
+                  onHasTasksChange={setHasTasks}
+                />
               ) : null}
             </div>
           ) : null}
@@ -296,6 +314,13 @@ export function LandingDraftSurface() {
       )}
     </div>
   );
+}
+
+/** Whether the side strip is on screen as the task list, not as its rail. */
+function useSideTaskListShown(): boolean {
+  const placement = useTabStripPlacement();
+  const collapsed = useSideStripDrawnCollapsed();
+  return sideTabStripEdge(placement) !== null && !collapsed;
 }
 
 function usePendingDraftId(draftId: string | null): string {
@@ -322,16 +347,19 @@ function usePendingDraftId(draftId: string | null): string {
 }
 
 /**
- * Where the composer sits, and the classes that put it there. With neither the
- * greeting nor the recent list there is no pair to balance above and below it,
- * so the hero row collapses outright (the hero stays MOUNTED - unmounting it
- * would reconcile the composer against its slot and remount the editor) and
- * the composer centres itself in the whole remainder. Any other combination
- * keeps the fractional two-row split described at the grid itself.
+ * Where the composer sits, and the classes that put it there. Three shapes on
+ * desktop:
  *
- * Desktop is that split from `md` up, and Current tasks share the composer
- * row. Below md there is no list, the body scrolls, and the composer's row
- * keeps its own height so a grown composer is not clipped.
+ * - With the recent list, the greeting takes its own height near the top and
+ *   the list shares the rest of the page with the composer.
+ * - With the greeting alone, it and the composer meet a little above the
+ *   middle, so the pair reads as centred.
+ * - With neither, the hero row collapses outright (the hero stays MOUNTED -
+ *   unmounting it would reconcile the composer against its slot and remount
+ *   the editor) and the composer centres itself in the whole remainder.
+ *
+ * Below md there is no list, the body scrolls, and the composer's row keeps
+ * its own height so a grown composer is not clipped.
  */
 interface StartPageLayout {
   readonly rows: string;
@@ -348,29 +376,36 @@ const START_PAGE_HERO =
 
 function startPageLayout(
   showGreeting: boolean,
-  showRecentHistory: boolean,
+  recentTasks: boolean,
 ): StartPageLayout {
-  return showGreeting || showRecentHistory
-    ? {
-        rows: cn(
-          "md:grid-rows-[auto_auto_minmax(0,1fr)]",
-          "max-md:grid-rows-[auto_minmax(0,1fr)_minmax(min-content,1.4fr)] max-md:short-landscape:grid-rows-[auto_0_auto]",
-        ),
-        hero: cn(START_PAGE_HERO, !showGreeting && "invisible"),
-        composer: "md:min-h-0",
-        placement: "top",
-        recentTasks: showRecentHistory,
-      }
-    : {
-        rows: cn(
-          "md:grid-rows-[auto_minmax(0,0fr)_minmax(0,1fr)]",
-          "max-md:grid-rows-[auto_0_minmax(min-content,1fr)] max-md:short-landscape:grid-rows-[auto_0_auto]",
-        ),
-        hero: cn(START_PAGE_HERO, "invisible h-0 overflow-hidden"),
-        composer: "justify-center",
-        placement: "centered",
-        recentTasks: false,
-      };
+  if (!showGreeting && !recentTasks) {
+    return {
+      rows: cn(
+        "md:grid-rows-[auto_minmax(0,0fr)_minmax(0,1fr)]",
+        "max-md:grid-rows-[auto_0_minmax(min-content,1fr)] max-md:short-landscape:grid-rows-[auto_0_auto]",
+      ),
+      hero: cn(START_PAGE_HERO, "invisible h-0 overflow-hidden"),
+      composer: "justify-center",
+      placement: "centered",
+      recentTasks,
+    };
+  }
+  return {
+    rows: cn(
+      recentTasks
+        ? "md:grid-rows-[auto_auto_minmax(0,1fr)]"
+        : "md:grid-rows-[auto_minmax(min-content,1fr)_minmax(0,1.3fr)]",
+      "max-md:grid-rows-[auto_minmax(0,1fr)_minmax(min-content,1.4fr)] max-md:short-landscape:grid-rows-[auto_0_auto]",
+    ),
+    hero: cn(
+      START_PAGE_HERO,
+      !recentTasks && "md:pt-3",
+      !showGreeting && "invisible",
+    ),
+    composer: "md:min-h-0",
+    placement: recentTasks ? "top" : "centered",
+    recentTasks,
+  };
 }
 
 /**

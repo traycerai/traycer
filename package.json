@@ -120,6 +120,7 @@
     "@floating-ui/dom": "^1.8.0",
     "@floating-ui/react": "^0.27.20",
     "@fontsource-variable/figtree": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
     "@legendapp/list": "3.3.4",
     "@lobehub/icons": "^5.23.1",
     "@number-flow/react": "^0.6.2",

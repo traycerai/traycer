@@ -9,7 +9,7 @@ export const DEFAULT_UI_FONT_STACK =
   '"Figtree Variable", "Figtree", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 
 export const DEFAULT_MONO_FONT_STACK =
-  '"SFMono-Regular", "SF Mono", "Cascadia Code", "Roboto Mono", ui-monospace, monospace';
+  '"SFMono-Regular", "SF Mono", "Cascadia Code", "Geist Mono Variable", "Roboto Mono", ui-monospace, monospace';
 
 export function quoteFontFamily(name: string): string {
   // Escape backslashes before quotes so a family name containing either stays a

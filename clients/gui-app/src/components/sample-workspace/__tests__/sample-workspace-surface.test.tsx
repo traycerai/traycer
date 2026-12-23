@@ -215,7 +215,33 @@ describe("SampleWorkspaceBody - content", () => {
   // the changed-files COUNT with its header actions, the collapsible agents
   // and background panels, the pinned todo and the queued message - so a
   // return to hand-drawn headers fails every one of them.
+  it("folds the status rows to one line of chips in the Default preset, above the changed files and the queue", () => {
+    renderBody();
+
+    for (const section of [
+      "todo",
+      "goal",
+      "activeAgents",
+      "background",
+      "sandboxes",
+    ]) {
+      expect(screen.getByTestId(`chat-dock-chip-${section}`)).not.toBeNull();
+    }
+    expect(screen.getByTestId("accumulated-changes-panel")).not.toBeNull();
+    expect(screen.queryByTestId("chat-dock-chip-filesChanged")).toBeNull();
+    expect(screen.getByTestId("queued-message-rows")).not.toBeNull();
+  });
+
   it("mounts the real dock panels with sample data, the composer, and the sample context chip", () => {
+    for (const region of [
+      "todo",
+      "goal",
+      "runningAgents",
+      "background",
+      "sandboxes",
+    ] as const) {
+      useLayoutStore.getState().setRegionValues(region, { size: "full" });
+    }
     renderBody();
 
     const changes = screen.getByTestId("accumulated-changes-panel");

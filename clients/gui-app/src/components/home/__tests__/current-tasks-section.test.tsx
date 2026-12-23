@@ -309,8 +309,18 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
+/** The section where no side task list stands beside it. */
+function Section(): ReactNode {
+  return (
+    <CurrentTasksSection
+      besideTaskList={false}
+      onHasTasksChange={() => undefined}
+    />
+  );
+}
+
 function renderSection() {
-  return render(<CurrentTasksSection />, { wrapper: Providers });
+  return render(<Section />, { wrapper: Providers });
 }
 
 function buildCurrentTasksHostClient(): HostClientInstance<HostRpcRegistry> {
@@ -398,7 +408,7 @@ function renderSectionWithOrganization(view: OrganizationView) {
   };
   return render(
     <OrganizationContext.Provider value={organization}>
-      <CurrentTasksSection />
+      <Section />
     </OrganizationContext.Provider>,
     { wrapper: Providers },
   );
@@ -1307,7 +1317,7 @@ describe("<CurrentTasksSection />", () => {
       // The pill's links read the query client through the open-link seam.
       render(
         <QueryClientProvider client={new QueryClient()}>
-          <CurrentTasksSection />
+          <Section />
         </QueryClientProvider>,
       );
 
@@ -1797,7 +1807,7 @@ describe("<CurrentTasksSection />", () => {
         pinned: [task("c", { isPinned: true })],
         open: [task("d", {})],
       });
-      view.rerender(<CurrentTasksSection />);
+      view.rerender(<Section />);
 
       expect(document.activeElement).toBe(rowButton("c"));
     });
@@ -1810,7 +1820,7 @@ describe("<CurrentTasksSection />", () => {
         inProgress: [task("a", {})],
         pinned: [task("b", { isPinned: true }), task("c", { isPinned: true })],
       });
-      view.rerender(<CurrentTasksSection />);
+      view.rerender(<Section />);
 
       expect(document.activeElement).toBe(rowButton("c"));
     });
@@ -1823,7 +1833,7 @@ describe("<CurrentTasksSection />", () => {
         inProgress: [task("a", {})],
         open: [task("d", {})],
       });
-      view.rerender(<CurrentTasksSection />);
+      view.rerender(<Section />);
 
       expect(document.activeElement).toBe(rowButton("d"));
     });
@@ -1835,7 +1845,7 @@ describe("<CurrentTasksSection />", () => {
 
       setGroups({});
       testState.pinsComplete = false;
-      view.rerender(<CurrentTasksSection />);
+      view.rerender(<Section />);
 
       expect(document.activeElement).toBe(viewHistory());
     });
@@ -1850,7 +1860,7 @@ describe("<CurrentTasksSection />", () => {
         pinned: [task("b", { isPinned: true })],
         open: [task("d", {})],
       });
-      view.rerender(<CurrentTasksSection />);
+      view.rerender(<Section />);
 
       expect(document.activeElement).toBe(rowButton("d"));
     });
@@ -1865,7 +1875,7 @@ describe("<CurrentTasksSection />", () => {
         pinned: [task("b", { isPinned: true })],
         open: [task("d", {})],
       });
-      view.rerender(<CurrentTasksSection />);
+      view.rerender(<Section />);
 
       expect(document.activeElement).toBe(rowButton("c"));
       expect(
@@ -1882,7 +1892,7 @@ describe("<CurrentTasksSection />", () => {
       act(() => outside.focus());
 
       setGroups({ inProgress: [task("a", {})] });
-      view.rerender(<CurrentTasksSection />);
+      view.rerender(<Section />);
 
       expect(document.activeElement).toBe(outside);
       outside.remove();

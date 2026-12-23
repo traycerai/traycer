@@ -1016,20 +1016,25 @@ test.describe("right-edge column drag-to-collapse", () => {
     const handle = page.getByTestId("epic-sidebar-resize-handle");
     const rail = page.getByTestId("epic-sidebar-rail");
 
+    const columnBox = await column.boundingBox();
     const handleBox = await handle.boundingBox();
     const floorPx = Number(await handle.getAttribute("aria-valuemin"));
-    if (handleBox === null) {
-      throw new Error("no layout for right sidebar handle");
+    if (columnBox === null || handleBox === null) {
+      throw new Error("no layout for right sidebar");
     }
     expect(floorPx).toBeGreaterThanOrEqual(200);
+    expect(columnBox.width).toBeGreaterThan(floorPx);
 
     const startX = handleBox.x + handleBox.width / 2;
     const startY = handleBox.y + handleBox.height / 2;
     await page.mouse.move(startX, startY);
     await page.mouse.down();
-    // 230px toward the right edge from 400px leaves 170px: below the floor
-    // and above the collapse point, the midpoint of the floor and the strip.
-    await page.mouse.move(startX + 230, startY, { steps: 10 });
+    // Between the floor and the collapse point, the midpoint of the floor and
+    // the 48px strip.
+    const targetPx = floorPx - (floorPx - 48) / 4;
+    await page.mouse.move(startX + columnBox.width - targetPx, startY, {
+      steps: 10,
+    });
 
     await expect(column).toBeVisible();
     await expect

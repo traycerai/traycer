@@ -399,21 +399,21 @@ describe("keyboard applies a preset exactly like a click, as one undo step (R2-B
 });
 
 describe("a preset's miniature draws that PRESET's density, not the current one (R2-B)", () => {
-  it("Compact's miniature folds the dock to chips while Default's still shows full rows", () => {
+  it("Detailed's miniature shows the dock's full rows while Default's folds them to chips", () => {
     render(<PresetsBlock reveal={vi.fn()} />);
 
     const defaultMiniature = within(cardOf("Default")).getByTestId(
       "preset-miniature",
     );
-    const compactMiniature = within(cardOf("Compact")).getByTestId(
+    const detailedMiniature = within(cardOf("Detailed")).getByTestId(
       "preset-miniature",
     );
 
     expect(
-      within(defaultMiniature).queryByTestId("app-frame-dock-chips"),
+      within(detailedMiniature).queryByTestId("app-frame-dock-chips"),
     ).toBeNull();
     expect(
-      within(compactMiniature).getByTestId("app-frame-dock-chips"),
+      within(defaultMiniature).getByTestId("app-frame-dock-chips"),
     ).not.toBeNull();
   });
 });

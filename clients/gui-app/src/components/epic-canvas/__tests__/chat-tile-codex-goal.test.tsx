@@ -12,6 +12,10 @@ import {
 import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import { codexGoal } from "@/components/chat/__tests__/codex-goal-fixture";
 import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
+import {
   CHAT_ARTIFACT,
   chatHarness,
   cleanUpQueueEditTileTest,
@@ -29,6 +33,8 @@ let consoleError: MockInstance<typeof console.error> | null = null;
 
 beforeEach(() => {
   resetQueueEditTileTest();
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+  useLayoutStore.getState().setRegionValues("goal", { size: "full" });
   consoleError = vi.spyOn(console, "error");
 });
 

@@ -226,7 +226,7 @@ describe("the layout payloads survive the analytics sanitizer", () => {
         // a panel that still has one (railComments), ModelStyle, ContextStyle,
         // AmountMode, a boolean leaf and the one list leaf.
         mic: { shown: "hidden" },
-        runningAgents: { shown: "hidden", size: "chip" },
+        runningAgents: { shown: "hidden", size: "full" },
         railTerminals: { shown: "hidden" },
         railComments: { shown: "hidden" },
         model: { style: "bars-text", reasoningControl: "list" },
@@ -257,7 +257,7 @@ describe("the layout payloads survive the analytics sanitizer", () => {
     expect(properties.layout_context_usage_style).toBe("ring");
     expect(properties.layout_context_usage_pinned_fields).toBe("changed");
     expect(properties.layout_usage_limits_amount).toBe("remaining");
-    expect(properties.layout_running_agents_size).toBe("chip");
+    expect(properties.layout_running_agents_size).toBe("full");
     expect(
       Analytics.getInstance().track(AnalyticsEvent.LayoutSnapshot, properties),
     ).toBe(true);
@@ -352,11 +352,11 @@ describe("the layout payloads survive the analytics sanitizer", () => {
   it("reports the Sandboxes region's visibility and size", () => {
     const properties = layoutSnapshotProperties({
       ...DEFAULT_LAYOUT_SNAPSHOT,
-      overrides: { sandboxes: { shown: "hidden", size: "chip" } },
+      overrides: { sandboxes: { shown: "hidden", size: "full" } },
     });
 
     expect(properties.layout_sandboxes_shown).toBe("hidden");
-    expect(properties.layout_sandboxes_size).toBe("chip");
+    expect(properties.layout_sandboxes_size).toBe("full");
   });
 
   it("sends layout_quick_verb for every verb the menu offers", () => {

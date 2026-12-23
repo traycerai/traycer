@@ -11,6 +11,11 @@ export const DIFF_PANEL_UNSAFE_CSS = `
     --diffs-fg: var(--canvas-foreground);
   }
 
+  /* Wrapped lines never scroll sideways, so no empty scrollbar under them. */
+  [data-overflow="wrap"] {
+    --diffs-overflow-override: clip;
+  }
+
   /* Syntax colours are picked for the plain canvas. On a changed line's fill,
      and the stronger fill of its changed words, each keeps its hue and is held
      to a lightness that reads there. The text fill, since the highlighter

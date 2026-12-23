@@ -70,12 +70,12 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
   toolActivity: { size: "chip" },
   thinking: { shown: "shown", size: "chip" },
   timestamps: { shown: "shown" },
-  runningAgents: { shown: "shown", size: "full" },
+  runningAgents: { shown: "shown", size: "chip" },
   changedFiles: { shown: "shown", size: "full" },
-  background: { shown: "shown", size: "full" },
-  sandboxes: { shown: "shown", size: "full" },
-  todo: { shown: "shown", size: "full" },
-  goal: { shown: "shown", size: "full" },
+  background: { shown: "shown", size: "chip" },
+  sandboxes: { shown: "shown", size: "chip" },
+  todo: { shown: "shown", size: "chip" },
+  goal: { shown: "shown", size: "chip" },
   attachImage: { shown: "shown" },
   access: { size: "full" },
   model: {
@@ -201,6 +201,11 @@ const DETAILED_VALUES: LayoutValues = {
   },
   toolActivity: { size: "full" },
   thinking: { shown: "shown", size: "full" },
+  runningAgents: { shown: "shown", size: "full" },
+  background: { shown: "shown", size: "full" },
+  sandboxes: { shown: "shown", size: "full" },
+  todo: { shown: "shown", size: "full" },
+  goal: { shown: "shown", size: "full" },
 };
 
 export const PRESET_VALUES: Readonly<Record<LayoutPresetId, LayoutValues>> = {

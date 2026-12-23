@@ -32,6 +32,20 @@ export function groupCurrentTasks(
   return { inProgress, pinned, open };
 }
 
+/** The groups without the tasks another list on screen already shows. */
+export function withoutListedTasks(
+  groups: CurrentTaskGroups,
+  listedEpicIds: ReadonlySet<string>,
+): CurrentTaskGroups {
+  const unlisted = (item: HistoryItem): boolean =>
+    !listedEpicIds.has(item.epicId);
+  return {
+    inProgress: groups.inProgress.filter(unlisted),
+    pinned: groups.pinned.filter(unlisted),
+    open: groups.open.filter(unlisted),
+  };
+}
+
 function byRecentAtDescending(left: HistoryItem, right: HistoryItem): number {
   return (
     (right.recentAtMs ?? right.updatedAtMs) -

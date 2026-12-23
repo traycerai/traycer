@@ -10,6 +10,7 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { DraftSurfaceContext } from "@/providers/draft-surface-context";
 
@@ -96,6 +97,8 @@ function makeDraft(intro: "none" | "task"): string {
 }
 
 beforeEach(() => {
+  // The rail lists no titles, so Home keeps its own task list.
+  useSideTabStripStore.setState({ collapsed: true });
   useLandingDraftStore.setState({
     drafts: [],
     activeDraftId: null,
@@ -105,6 +108,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useSideTabStripStore.setState({ collapsed: false });
   setViewportWidth(DESKTOP_WIDTH);
   useAuthStore.getState().setSignedOut();
   useSettingsStore.setState({ showGreeting: true, showRecentHistory: true });

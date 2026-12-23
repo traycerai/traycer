@@ -42,6 +42,7 @@ interface CurrentTaskPins {
   readonly userId: string | null;
   readonly listPeerId: string | null;
   readonly pinnedPeerId: string | null;
+  readonly pinnedListServed: boolean;
   readonly pinsComplete: boolean;
   readonly isPending: boolean;
 }
@@ -56,6 +57,11 @@ interface CurrentTaskHydrationInput {
 
 export interface CurrentTasks {
   readonly groups: CurrentTaskGroups;
+  /**
+   * The tasks the side task list has a row for: this window's open tabs and
+   * the account's pins, where the host serves a list of them.
+   */
+  readonly sideListEpicIds: ReadonlySet<string>;
   readonly userId: string | null;
   readonly listPeerId: string | null;
   readonly pinnedPeerId: string | null;
@@ -108,9 +114,19 @@ export function useCurrentTasks(): CurrentTasks {
       workingEpicIds,
     ],
   );
+  const { pinnedItems, pinnedListServed } = pins;
+  const sideListEpicIds = useMemo(
+    () =>
+      new Set([
+        ...openEpicIds,
+        ...(pinnedListServed ? pinnedItems.map((item) => item.epicId) : []),
+      ]),
+    [openEpicIds, pinnedItems, pinnedListServed],
+  );
   const activityCoverage = useActivityFleetCoverage();
   return {
     groups,
+    sideListEpicIds,
     userId: pins.userId,
     listPeerId: pins.listPeerId,
     pinnedPeerId: pins.pinnedPeerId,
@@ -197,6 +213,7 @@ function useCurrentTaskPins(nowMs: number): CurrentTaskPins {
     userId,
     listPeerId: hostId,
     pinnedPeerId: pinnedUnsupported ? hostId : pinnedPeerId,
+    pinnedListServed: !pinnedUnsupported,
     ...status,
   };
 }

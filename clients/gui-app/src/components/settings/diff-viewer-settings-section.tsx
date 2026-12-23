@@ -40,7 +40,7 @@ export function DiffViewerSettingsSection(): ReactNode {
   // The stored choice, not the rendered one: this door edits what a window
   // wide enough for two columns shows. The Layout row is withheld while the
   // window is narrower than that, where every diff renders one column
-  // regardless (`useDiffViewerPreferences`). Width is read here rather than
+  // regardless (`useTileDiffViewer`). Width is read here rather than
   // through the row's `availableWhen`, which keys on shell facts: the row
   // stays searchable, and it is back the moment the window is widened or
   // the device rotated.

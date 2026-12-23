@@ -1,4 +1,10 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useState,
+  type ReactNode,
+  type RefCallback,
+} from "react";
 import { createPortal } from "react-dom";
 import { FileDiff } from "lucide-react";
 import { MiddleTruncatedText } from "@/components/ui/middle-truncated-text";
@@ -12,10 +18,12 @@ interface DiffTabShellProps {
   readonly secondaryLine: ReactNode | null;
   readonly contextLabel: string | null;
   readonly toolbar: ReactNode;
+  /** Follows the tile's own width (`useTileDiffViewer`). */
+  readonly measureTile: RefCallback<HTMLElement>;
   readonly children: ReactNode;
 }
 
-export function DiffTabShell(props: DiffTabShellProps) {
+export function DiffTabShell({ measureTile, ...props }: DiffTabShellProps) {
   const [headerAccessoryTarget, setHeaderAccessoryTarget] =
     useState<HTMLElement | null>(null);
   // The whole diff toolbar - view mode, refresh, settings, collapse-all - is
@@ -28,7 +36,10 @@ export function DiffTabShell(props: DiffTabShellProps) {
 
   return (
     <DiffTabHeaderAccessoryContext.Provider value={headerAccessoryTarget}>
-      <div className="flex h-full min-h-0 w-full flex-col bg-background">
+      <div
+        ref={measureTile}
+        className="flex h-full min-h-0 w-full flex-col bg-background"
+      >
         <div
           data-mobile-shell-touch-scope={isMobileViewport ? "" : undefined}
           className="z-10 flex min-h-[clamp(2.5rem,5dvh,3rem)] shrink-0 items-center justify-between gap-3 border-b border-border/70 bg-background px-3 py-2"

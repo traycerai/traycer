@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/figtree";
+@import "@fontsource-variable/geist-mono";
 @import "./editor-core/styles/editor.css";
 @import "./styles/usage-analytics-chart.css";
 @import "./styles/image-preview.css";
@@ -1581,8 +1582,8 @@ html[data-chips-as-twins]
   --traycer-font-pixel:
     "Geist Pixel Square", "Geist Mono", var(--traycer-font-heading);
   --traycer-font-mono:
-    "SFMono-Regular", "SF Mono", "Cascadia Code", "Roboto Mono", ui-monospace,
-    monospace;
+    "SFMono-Regular", "SF Mono", "Cascadia Code", "Geist Mono Variable",
+    "Roboto Mono", ui-monospace, monospace;
 
   --app-background: var(--background);
   --app-canvas: var(--canvas);

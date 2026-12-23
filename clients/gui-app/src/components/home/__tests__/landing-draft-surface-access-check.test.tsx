@@ -44,6 +44,7 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
 }));
 vi.mock("@/components/layout/tabs/mobile-strip-form-context", () => ({
   useMobileStripForm: () => null,
+  useSideStripDrawnCollapsed: () => true,
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({

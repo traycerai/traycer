@@ -13,7 +13,7 @@ import type {
 import { prLocalDiffPathKey } from "@/lib/pr/pr-local-diff-file-key";
 import type { PrDiffTileRef } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useTileDiffViewer } from "@/hooks/ui/use-diff-viewer-preferences";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { BoundedTileLoad } from "@/components/epic-canvas/renderers/tile-host-load-state";
@@ -238,9 +238,8 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
   const { node } = props;
   const tabHostId = useTabHostId();
   const queryClient = useQueryClient();
-  const preferences = useSettingsStore((state) => state.diffViewerPreferences);
-  const patchPreferences = useSettingsStore(
-    (state) => state.patchDiffViewerPreferences,
+  const { preferences, patchPreferences, measureTile } = useTileDiffViewer(
+    node.instanceId,
   );
   const updateView = useEpicCanvasStore(
     (state) => state.updatePrDiffTileViewInTab,
@@ -404,6 +403,7 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
       primaryTitle={header.primaryTitle}
       secondaryLine={header.secondaryLine}
       contextLabel={null}
+      measureTile={measureTile}
       toolbar={
         <DiffTabToolbar
           view={toolbarView}

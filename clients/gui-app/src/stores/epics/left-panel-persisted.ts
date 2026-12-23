@@ -73,7 +73,7 @@ export function activeChatFilters(value: unknown): Record<string, ChatFilter> {
 
 // ─── Sidebar width (global) ────────────────────────────────────────────────
 // The default the store's persisted width starts at; see the store.
-export const DEFAULT_SIDEBAR_WIDTH_PX = 400;
+export const DEFAULT_SIDEBAR_WIDTH_PX = 280;
 /** The default until v4; see `migrateLeftPanelPersistedState`. */
 const V3_DEFAULT_SIDEBAR_WIDTH_PX = 320;
 
@@ -85,9 +85,11 @@ const V3_DEFAULT_SIDEBAR_WIDTH_PX = 320;
  * v3 adds ownership to each chat filter. An older filter without it defaults
  * to All.
  *
- * v4 widens the default. Every record carries a width whether or not its
+ * v4 moves the default. Every record carries a width whether or not its
  * owner ever dragged the edge, so a record from before v4 still at the old
- * default never chose it and moves to the new one; any other width is kept.
+ * default never chose it and moves to the current one; any other width is
+ * kept. A v4 record's width is always kept, since its default of 400 cannot
+ * be told apart from a 400 someone dragged to.
  */
 export function migrateLeftPanelPersistedState(
   persisted: unknown,

@@ -11,6 +11,7 @@ describe("DiffTabShell", () => {
         primaryTitle="test-file.tsx"
         secondaryLine="src · Working"
         contextLabel="traycer · main"
+        measureTile={() => undefined}
         toolbar={<div>Toolbar</div>}
       >
         <div>Content</div>
@@ -28,6 +29,7 @@ describe("DiffTabShell", () => {
         primaryTitle="test-file.tsx"
         secondaryLine={null}
         contextLabel={null}
+        measureTile={() => undefined}
         toolbar={<div data-testid="test-toolbar">Toolbar Content</div>}
       >
         <div>Content</div>
@@ -43,6 +45,7 @@ describe("DiffTabShell", () => {
         primaryTitle="test-file.tsx"
         secondaryLine={null}
         contextLabel={null}
+        measureTile={() => undefined}
         toolbar={<div data-testid="test-toolbar">Toolbar</div>}
       >
         <DiffTabHeaderPortal>
@@ -64,6 +67,7 @@ describe("DiffTabShell", () => {
         primaryTitle="test-file.tsx"
         secondaryLine={null}
         contextLabel={null}
+        measureTile={() => undefined}
         toolbar={<div>Toolbar</div>}
       >
         <div data-testid="test-content">Main Content</div>
@@ -80,6 +84,7 @@ describe("DiffTabShell", () => {
         primaryTitle={longTitle}
         secondaryLine={null}
         contextLabel={null}
+        measureTile={() => undefined}
         toolbar={<div>Toolbar</div>}
       >
         <div>Content</div>
@@ -96,6 +101,7 @@ describe("DiffTabShell", () => {
         primaryTitle="test.tsx"
         secondaryLine={null}
         contextLabel={null}
+        measureTile={() => undefined}
         toolbar={<div>Toolbar</div>}
       >
         <div>Content</div>

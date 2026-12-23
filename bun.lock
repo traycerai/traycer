@@ -106,6 +106,7 @@
         "@floating-ui/dom": "catalog:",
         "@floating-ui/react": "catalog:",
         "@fontsource-variable/figtree": "catalog:",
+        "@fontsource-variable/geist-mono": "catalog:",
         "@legendapp/list": "catalog:",
         "@lobehub/icons": "catalog:",
         "@number-flow/react": "catalog:",
@@ -435,6 +436,7 @@
     "@floating-ui/dom": "^1.8.0",
     "@floating-ui/react": "^0.27.20",
     "@fontsource-variable/figtree": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
     "@legendapp/list": "3.3.4",
     "@lobehub/icons": "^5.23.1",
     "@number-flow/react": "^0.6.2",
@@ -896,6 +898,8 @@
     "@floating-ui/utils": ["@floating-ui/utils@0.2.12", "", {}, "sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww=="],
 
     "@fontsource-variable/figtree": ["@fontsource-variable/figtree@5.3.1", "", {}, "sha512-TIXA8zIYPrUg5Vk3dNvKxRcQdUxx8rXs4UWPg6/YCb1C5WhxQjsVc9KUMRAtyjiD1+Q7MZi13/34AbGTJWkiLw=="],
+
+    "@fontsource-variable/geist-mono": ["@fontsource-variable/geist-mono@5.3.1", "", {}, "sha512-v56FPkAweNYp/9XlfU2pTs+8nDAKDuP8VGyXty/95BDJjEuGftAY7sWQ58C7iQF2MXM4rL2zGlpzPDIEGJWebw=="],
 
     "@giscus/react": ["@giscus/react@3.1.0", "", { "dependencies": { "giscus": "^1.6.0" }, "peerDependencies": { "react": "^16 || ^17 || ^18 || ^19", "react-dom": "^16 || ^17 || ^18 || ^19" } }, "sha512-0TCO2TvL43+oOdyVVGHDItwxD1UMKP2ZYpT6gXmhFOqfAJtZxTzJ9hkn34iAF/b6YzyJ4Um89QIt9z/ajmAEeg=="],
 

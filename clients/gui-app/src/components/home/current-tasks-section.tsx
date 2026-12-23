@@ -40,7 +40,14 @@ import {
   useEpicSetPinned,
   usePendingSetPinnedEpicIds,
 } from "@/hooks/epic/use-epic-set-pinned-mutation";
-import { useCurrentTasks } from "@/hooks/home/use-current-tasks";
+import {
+  useCurrentTasks,
+  type CurrentTasks,
+} from "@/hooks/home/use-current-tasks";
+import {
+  withoutListedTasks,
+  type CurrentTaskGroups,
+} from "@/lib/home/current-tasks";
 import { useNotificationIndicators } from "@/hooks/notifications/use-notification-indicators-query";
 import { useOrganizationTasks } from "@/hooks/organization/organization-context";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -80,9 +87,42 @@ const ROW_SELECTOR = "[data-current-task-id]";
 const MORE_CLASS_NAME =
   "mt-2 self-start rounded-sm bg-foreground/6 px-3 py-1.25 text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground active:press-scrim focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2";
 
-export function CurrentTasksSection(): ReactNode {
+/**
+ * Home's Current tasks. Beside the side task list it lists only the tasks that
+ * list has no row for, such as one running with no tab open, and draws nothing
+ * when there are none: the list, its History button and the shortcut are all
+ * on screen already.
+ */
+export function CurrentTasksSection(props: {
+  /** Whether the side task list is on screen, expanded. */
+  readonly besideTaskList: boolean;
+  /** Told before paint, so the page lays itself out for what is drawn. */
+  readonly onHasTasksChange: (hasTasks: boolean) => void;
+}): ReactNode {
+  const { besideTaskList, onHasTasksChange } = props;
+  const tasks = useCurrentTasks();
+  const groups = useMemo(
+    () =>
+      besideTaskList
+        ? withoutListedTasks(tasks.groups, tasks.sideListEpicIds)
+        : tasks.groups,
+    [besideTaskList, tasks.groups, tasks.sideListEpicIds],
+  );
+  const hasTasks =
+    groups.inProgress.length + groups.pinned.length + groups.open.length > 0;
+  useLayoutEffect(() => {
+    onHasTasksChange(hasTasks);
+  }, [hasTasks, onHasTasksChange]);
+  if (besideTaskList && !hasTasks) return null;
+  return <CurrentTasksList tasks={tasks} groups={groups} />;
+}
+
+function CurrentTasksList(props: {
+  readonly tasks: CurrentTasks;
+  readonly groups: CurrentTaskGroups;
+}): ReactNode {
+  const { groups } = props;
   const {
-    groups,
     isPending,
     pinsComplete,
     activityCoverage,
@@ -90,7 +130,7 @@ export function CurrentTasksSection(): ReactNode {
     listPeerId,
     pinnedPeerId,
     userId,
-  } = useCurrentTasks();
+  } = props.tasks;
   const { openHistory } = useSystemTabModalActions();
   const setPinned = useEpicSetPinned();
   const pendingPinIds = usePendingSetPinnedEpicIds();

@@ -102,7 +102,7 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
   const view = props.view;
   const isSplit = view.mode === "split";
   // A narrow window renders one column whatever the stored mode
-  // (`useDiffViewerPreferences`), so a toggle here would flip a choice the
+  // (`useTileDiffViewer`), so a toggle here would flip a choice the
   // tile cannot show. Width, not the phone-layout policy: an iPad in
   // landscape gets the toggle back.
   const narrowWindow = useIsNarrowWindow();

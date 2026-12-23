@@ -2261,8 +2261,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     the grouping changed. Backing state lives in `settings-store.ts`:
     `uiFontFamily` / `codeFontFamily` / `terminalFontFamily` (`string | null`)
     and `terminalFontSize` (`number | null`) - `null` means "use the default"
-    (UI: Figtree, Code: the system mono stack) or, for the two terminal
-    fields, "follow the Code font/size". `uiFontSize` is clamped 10-20 (it
+    (UI: Figtree, Code: SF Mono or Cascadia Code where the system has one,
+    else the bundled Geist Mono) or, for the two terminal fields, "follow the
+    Code font/size". `uiFontSize` is clamped 10-20 (it
     scales the root font-size and breaks layout above that); `codeFontSize`
     and `terminalFontSize` are clamped 10-24. `theme-provider.tsx` applies
     `uiFontFamily`/`codeFontFamily` as inline overrides of

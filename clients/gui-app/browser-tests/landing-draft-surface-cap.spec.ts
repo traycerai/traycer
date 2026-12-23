@@ -155,10 +155,12 @@ async function rectOfLocator(target: Locator): Promise<Rect> {
   return { top: box.y, bottom: box.y + box.height, height: box.height };
 }
 
-// A new task opens on the start page: the
-// time-of-day hero above the box. From md up the greeting stays near the top
-// at every height, so the task list under the box has the rest of the page.
+// A new task opens on the start page: the time-of-day hero above the box. From
+// md up, beside the side task list, the pair sits in the middle of the page.
+// Beside the rail the page draws its own task list under the box, so the
+// greeting stays near the top at every height and the list has the rest.
 const HERO_INSET_MAX_PX = 112;
+type Strip = "list" | "rail";
 const HERO = "[data-landing-hero]";
 
 const AreaSchema = z.object({
@@ -195,14 +197,18 @@ async function measureArea(page: Page): Promise<z.infer<typeof AreaSchema>> {
   );
 }
 
-async function openStartPage(page: Page): Promise<void> {
-  await page.goto(fixture("landing-draft-surface-cap"));
+async function openStartPage(
+  page: Page,
+  strip: Strip,
+  placement: "top" | "centered",
+): Promise<void> {
+  await page.goto(`${fixture("landing-draft-surface-cap")}?strip=${strip}`);
   await expect(page.locator(EDITOR)).toBeVisible();
   await expect(page.locator(`${VISIBLE} ${HERO}`)).toBeVisible();
   await nextFrames(page, 4);
   await expect(page.locator(COMPOSER)).toHaveAttribute(
     "data-composer-placement",
-    "top",
+    placement,
   );
 }
 
@@ -212,13 +218,27 @@ test.describe("a new task on desktop", () => {
       page,
     }) => {
       await page.setViewportSize({ width: 1280, height });
-      await openStartPage(page);
+      await openStartPage(page, "rail", "top");
 
       const area = await measureArea(page);
       expect(area.heroBottom).toBeLessThanOrEqual(area.composerTop);
       expect(area.heroTop - area.areaTop).toBeLessThanOrEqual(
         HERO_INSET_MAX_PX,
       );
+    });
+
+    test(`sits in the middle of the page beside the task list (${String(height)}px tall)`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height });
+      await openStartPage(page, "list", "centered");
+
+      const area = await measureArea(page);
+      const box = await readComposerBox(page);
+      expect(area.heroBottom).toBeLessThanOrEqual(area.composerTop);
+      expect(
+        Math.abs((area.heroTop + box.bottom) / 2 - (area.areaTop + height) / 2),
+      ).toBeLessThanOrEqual(height * 0.08);
     });
   }
 });
@@ -232,7 +252,7 @@ test.describe("a new task on a phone", () => {
   });
 
   test("opens on the start page, the hero above the box", async ({ page }) => {
-    await openStartPage(page);
+    await openStartPage(page, "list", "top");
 
     const area = await measureArea(page);
     expect(area.heroBottom).toBeLessThanOrEqual(area.composerTop);
@@ -270,7 +290,7 @@ test.describe("a new task on a short desktop window", () => {
   test("scrolls so Send and Add folder can be reached under a long draft", async ({
     page,
   }) => {
-    await openStartPage(page);
+    await openStartPage(page, "list", "centered");
     await typeTallDraft(page.locator(EDITOR));
     const send = page.locator(VISIBLE).getByRole("button", { name: "Send" });
     const addFolder = page
@@ -291,7 +311,7 @@ test.describe("a new task at a normal desktop height", () => {
   test.use({ viewport: DESKTOP });
 
   test("has nothing to scroll with an empty box", async ({ page }) => {
-    await openStartPage(page);
+    await openStartPage(page, "list", "centered");
 
     const surface = ScrollSchema.parse(
       await page.locator(SURFACE).evaluate((node) => ({
@@ -325,7 +345,7 @@ for (const [label, size, mobile] of [
     test("sits between the hero and the box, fills the empty box on a press, leaves the caret at the end, and goes", async ({
       page,
     }) => {
-      await openStartPage(page);
+      await openStartPage(page, "list", mobile ? "top" : "centered");
       const idea = page.locator(IDEAS);
       await expect(idea).toBeVisible();
       const hero = await rectOfLocator(page.locator(`${VISIBLE} ${HERO}`));
@@ -358,7 +378,7 @@ test.describe("the Start a factory idea on a double click", () => {
   test("fills once, and the second click lands on the box, so typing goes on", async ({
     page,
   }) => {
-    await openStartPage(page);
+    await openStartPage(page, "list", "centered");
     const idea = page.locator(IDEAS);
     const editor = page.locator(EDITOR);
 

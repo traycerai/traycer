@@ -112,7 +112,7 @@ vi.mock("react-virtuoso", () => ({
 }));
 
 // A narrow window renders one column whatever the stored diff mode
-// (`useDiffViewerPreferences`); the tile reads the width through this seam.
+// (`useTileDiffViewer`); the tile reads the width through this seam.
 // Partial: the shell's `useIsMobileViewport` subscribes through this
 // module's real query plumbing and must keep it.
 const viewport = vi.hoisted(() => ({ narrow: false }));

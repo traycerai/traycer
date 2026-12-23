@@ -215,6 +215,7 @@ describe("<SnapshotBundleDiffTileContent /> file navigation", () => {
           node={node}
           viewTabId={viewTabId}
           entries={[ENTRY]}
+          diffViewerPreferences={DEFAULT_DIFF_VIEWER_PREFERENCES}
         />
       </TooltipProvider>,
     );
@@ -256,6 +257,7 @@ describe("<SnapshotBundleDiffTileContent /> file navigation", () => {
           node={node}
           viewTabId="view-1"
           entries={[ENTRY, PDF_ENTRY, DOCX_ENTRY]}
+          diffViewerPreferences={DEFAULT_DIFF_VIEWER_PREFERENCES}
         />
       </TooltipProvider>,
     );
@@ -298,6 +300,7 @@ describe("<SnapshotBundleDiffTileContent /> file navigation", () => {
           node={node}
           viewTabId="view-1"
           entries={[ENTRY, PDF_ENTRY, DOCX_ENTRY]}
+          diffViewerPreferences={DEFAULT_DIFF_VIEWER_PREFERENCES}
         />
       </TooltipProvider>,
     );

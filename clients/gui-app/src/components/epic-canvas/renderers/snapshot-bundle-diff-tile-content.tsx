@@ -5,7 +5,6 @@ import type {
   SnapshotDiffTileRef,
 } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { DiffViewerPreferences } from "@/lib/diff/diff-viewer-preferences";
 import {
   makeSnapshotCumulativeDiffTile,
@@ -58,10 +57,9 @@ export function SnapshotBundleDiffTileContent(props: {
   readonly node: SnapshotCumulativeBundleDiffTileRef;
   readonly viewTabId: string;
   readonly entries: ReadonlyArray<SnapshotBundleSectionEntry>;
+  readonly diffViewerPreferences: DiffViewerPreferences;
 }): ReactNode {
-  const diffViewerPreferences = useSettingsStore(
-    (s) => s.diffViewerPreferences,
-  );
+  const { diffViewerPreferences } = props;
   const updateView = useEpicCanvasStore(
     (s) => s.updateSnapshotDiffTileViewInTab,
   );
@@ -168,6 +166,7 @@ export function SnapshotBundleDiffTileContent(props: {
               node={props.node}
               viewTabId={props.viewTabId}
               entry={entry}
+              diffViewerPreferences={diffViewerPreferences}
             />
           )}
         />
@@ -180,11 +179,10 @@ function SnapshotBundleFileSection(props: {
   readonly node: SnapshotCumulativeBundleDiffTileRef;
   readonly viewTabId: string;
   readonly entry: SnapshotBundleSectionEntry;
+  readonly diffViewerPreferences: DiffViewerPreferences;
 }): ReactNode {
   const bundleFindRegistration = useBundleDiffFindRegistrationContext();
-  const diffViewerPreferences = useSettingsStore(
-    (s) => s.diffViewerPreferences,
-  );
+  const { diffViewerPreferences } = props;
   const { openTile } = useEpicTileNavigation();
   const toggleCollapsed = useEpicCanvasStore(
     (s) => s.toggleSnapshotDiffBundleFileCollapsedInTab,

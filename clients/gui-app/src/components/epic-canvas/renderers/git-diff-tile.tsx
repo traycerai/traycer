@@ -16,8 +16,10 @@ import {
   type GitListChangedFilesSubscriptionResult,
 } from "@/hooks/git/use-git-list-changed-files-subscription";
 import { gitQueryKeys } from "@/lib/query-keys/git-query-keys";
-import { useSettingsStore } from "@/stores/settings/settings-store";
-import { useDiffViewerPreferences } from "@/hooks/ui/use-diff-viewer-preferences";
+import {
+  useTileDiffViewer,
+  type TileDiffViewer,
+} from "@/hooks/ui/use-diff-viewer-preferences";
 import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import type { DiffViewerPreferences } from "@/lib/diff/diff-viewer-preferences";
@@ -191,9 +193,7 @@ function GitDiffTileStreamScope(props: {
 }
 
 function GitDiffTileLive(props: GitDiffTileLiveProps): ReactNode {
-  const ignoreWhitespace = useSettingsStore(
-    (s) => s.diffViewerPreferences.ignoreWhitespace,
-  );
+  const viewer = useTileDiffViewer(props.node.instanceId);
   // Gate on tile visibility: a diff tile in a background canvas tab must not
   // hold the host's status poller (and its watcher set) alive. On
   // re-activation, a still-running poller (another consumer kept it alive)
@@ -203,7 +203,7 @@ function GitDiffTileLive(props: GitDiffTileLiveProps): ReactNode {
   const subscription = useGitListChangedFilesSubscription({
     hostId: props.node.hostId,
     runningDir: props.node.diff.runningDir,
-    ignoreWhitespace,
+    ignoreWhitespace: viewer.preferences.ignoreWhitespace,
     enabled: props.isActive,
   });
 
@@ -224,6 +224,7 @@ function GitDiffTileLive(props: GitDiffTileLiveProps): ReactNode {
       primaryTitle={header.primaryTitle}
       secondaryLine={header.secondaryLine}
       contextLabel={header.contextLabel}
+      measureTile={viewer.measureTile}
       toolbar={
         <>
           {/* Renders only while degraded, so the toolbar is unchanged in the
@@ -238,6 +239,7 @@ function GitDiffTileLive(props: GitDiffTileLiveProps): ReactNode {
           />
           <GitDiffTileToolbar
             node={props.node}
+            viewer={viewer}
             viewTabId={props.viewTabId}
             onOpenFile={tileOpenFilePath(props.node.diff)}
             bundleFilePaths={bundleFilePaths(
@@ -254,6 +256,7 @@ function GitDiffTileLive(props: GitDiffTileLiveProps): ReactNode {
           node={props.node}
           viewTabId={props.viewTabId}
           subscription={subscription}
+          diffViewerPreferences={viewer.preferences}
           isActive={props.isActive}
         />
       ) : null}
@@ -262,6 +265,7 @@ function GitDiffTileLive(props: GitDiffTileLiveProps): ReactNode {
           node={props.node}
           viewTabId={props.viewTabId}
           subscription={subscription}
+          diffViewerPreferences={viewer.preferences}
           isActive={props.isActive}
         />
       ) : null}
@@ -271,6 +275,7 @@ function GitDiffTileLive(props: GitDiffTileLiveProps): ReactNode {
 
 interface GitDiffTileToolbarProps {
   readonly node: GitDiffTileRef;
+  readonly viewer: TileDiffViewer;
   readonly viewTabId: string;
   readonly onOpenFile: string | null;
   // Bundle file paths for collapse/expand-all; null for single-file tiles.
@@ -284,10 +289,7 @@ function GitDiffTileToolbar(props: GitDiffTileToolbarProps): ReactNode {
   const effectiveEditor = useEffectiveDefaultEditor(tabHostId);
   const showNoEditorInstalledNotice = useNoEditorInstalledNotice(tabHostId);
   const canOpenHostPaths = useHostPathOpenAvailability(tabHostId);
-  const diffViewerPreferences = useDiffViewerPreferences();
-  const patchDiffViewerPreferences = useSettingsStore(
-    (s) => s.patchDiffViewerPreferences,
-  );
+  const { preferences: diffViewerPreferences, patchPreferences } = props.viewer;
   // The toolbar's "open file" targets the path the TILE is diffing, which lives
   // on the tab's host (D15).
   const editorOpen = useEditorOpenForClient(useTabHostClient(), "file");
@@ -315,10 +317,10 @@ function GitDiffTileToolbar(props: GitDiffTileToolbarProps): ReactNode {
         });
         return;
       }
-      patchDiffViewerPreferences(patch);
+      patchPreferences(patch);
     },
     [
-      patchDiffViewerPreferences,
+      patchPreferences,
       props.node.id,
       props.node.view,
       props.viewTabId,
@@ -421,11 +423,12 @@ interface GitFileDiffTileBodyProps {
   readonly node: GitFileDiffTileRef;
   readonly viewTabId: string;
   readonly subscription: GitListChangedFilesSubscriptionResult;
+  readonly diffViewerPreferences: DiffViewerPreferences;
   readonly isActive: boolean;
 }
 
 function GitFileDiffTileBody(props: GitFileDiffTileBodyProps): ReactNode {
-  const diffViewerPreferences = useDiffViewerPreferences();
+  const { diffViewerPreferences } = props;
   if (props.subscription.error !== null) {
     return (
       <>
@@ -940,12 +943,13 @@ interface GitBundleDiffTileBodyProps {
   readonly node: GitBundleDiffTileRef;
   readonly viewTabId: string;
   readonly subscription: GitListChangedFilesSubscriptionResult;
+  readonly diffViewerPreferences: DiffViewerPreferences;
   readonly isActive: boolean;
 }
 
 function GitBundleDiffTileBody(props: GitBundleDiffTileBodyProps): ReactNode {
   const bundleTabHostId = useTabHostId();
-  const diffViewerPreferences = useDiffViewerPreferences();
+  const { diffViewerPreferences } = props;
   const bundleGroup = props.node.diff.bundleGroup;
   // Derive content before any early return so the restoration hooks run
   // unconditionally (React rules of hooks).

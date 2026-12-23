@@ -21,9 +21,14 @@ import type {
   SnapshotDiffTilePayload,
 } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
-import { useDiffViewerPreferences } from "@/hooks/ui/use-diff-viewer-preferences";
-import type { DiffViewerPreferences } from "@/lib/diff/diff-viewer-preferences";
+import {
+  useTileDiffViewer,
+  type TileDiffViewer,
+} from "@/hooks/ui/use-diff-viewer-preferences";
+import type {
+  DiffViewerPreferences,
+  GitDiffViewMode,
+} from "@/lib/diff/diff-viewer-preferences";
 import {
   resolveHashBackedEndpoints,
   settledSnapshotSegmentCapture,
@@ -102,6 +107,7 @@ export function SnapshotDiffTileBody(
   props: SnapshotDiffTileBodyProps,
 ): ReactNode {
   const { node, viewTabId } = props;
+  const viewer = useTileDiffViewer(node.instanceId);
   const hostId = useTabHostId();
   // A chat set aside reads nothing: not its session, not its edits. Whether
   // it is set aside is its own host's to say, which a diff of a published
@@ -117,7 +123,7 @@ export function SnapshotDiffTileBody(
 
   if (setAside) {
     return (
-      <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>
+      <SnapshotDiffTileShell node={node} viewTabId={viewTabId} viewer={viewer}>
         <ChatTileSetAside
           chatId={node.diff.chatId}
           testId={`snapshot-diff-tile-set-aside-${node.id}`}
@@ -127,7 +133,7 @@ export function SnapshotDiffTileBody(
   }
   if (handle === null) {
     return (
-      <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>
+      <SnapshotDiffTileShell node={node} viewTabId={viewTabId} viewer={viewer}>
         <SnapshotDiffFindRegistration
           tileInstanceId={node.instanceId}
           source={createLoadingDiffTileFindSource({
@@ -147,7 +153,9 @@ export function SnapshotDiffTileBody(
           subject="diff"
           onRetry={null}
           testId={`snapshot-diff-tile-load-${node.id}`}
-          fallback={<SnapshotDiffLoading node={node} />}
+          fallback={
+            <SnapshotDiffLoading node={node} mode={viewer.preferences.mode} />
+          }
         />
       </SnapshotDiffTileShell>
     );
@@ -158,6 +166,7 @@ export function SnapshotDiffTileBody(
       node={node}
       handle={handle}
       viewTabId={viewTabId}
+      viewer={viewer}
     />
   );
 }
@@ -165,6 +174,7 @@ export function SnapshotDiffTileBody(
 interface SnapshotDiffTileShellProps {
   readonly node: SnapshotDiffTileRef;
   readonly viewTabId: string;
+  readonly viewer: TileDiffViewer;
   readonly children: ReactNode;
 }
 
@@ -172,10 +182,11 @@ const SnapshotDiffTileShell = memo(function SnapshotDiffTileShell(
   props: SnapshotDiffTileShellProps,
 ) {
   const { node, viewTabId, children } = props;
-  const diffViewerPreferences = useDiffViewerPreferences();
-  const patchDiffViewerPreferences = useSettingsStore(
-    (s) => s.patchDiffViewerPreferences,
-  );
+  const {
+    preferences: diffViewerPreferences,
+    patchPreferences,
+    measureTile,
+  } = props.viewer;
   const updateView = useEpicCanvasStore(
     (s) => s.updateSnapshotDiffTileViewInTab,
   );
@@ -194,9 +205,9 @@ const SnapshotDiffTileShell = memo(function SnapshotDiffTileShell(
         });
         return;
       }
-      patchDiffViewerPreferences(patch);
+      patchPreferences(patch);
     },
-    [patchDiffViewerPreferences, node.id, node.view, updateView, viewTabId],
+    [patchPreferences, node.id, node.view, updateView, viewTabId],
   );
 
   const primaryTitle = snapshotDiffPrimaryTitle(node.diff);
@@ -224,6 +235,7 @@ const SnapshotDiffTileShell = memo(function SnapshotDiffTileShell(
       primaryTitle={primaryTitle}
       secondaryLine={secondaryLine}
       contextLabel={null}
+      measureTile={measureTile}
       toolbar={toolbar}
     >
       {children}
@@ -235,14 +247,15 @@ function SnapshotDiffTileResolved(props: {
   readonly node: SnapshotDiffTileRef;
   readonly handle: ChatSessionStoreHandle;
   readonly viewTabId: string;
+  readonly viewer: TileDiffViewer;
 }): ReactNode {
-  const { node, handle, viewTabId } = props;
+  const { node, handle, viewTabId, viewer } = props;
   const tabHostClient = useTabHostClient();
   const tabHostId = useTabHostId();
   const tabHostUnreachable =
     useHostReachability(tabHostId).status === "unreachable";
   const computerLabel = useOutOfReachComputerLabel(tabHostId);
-  const diffViewerPreferences = useDiffViewerPreferences();
+  const diffViewerPreferences = viewer.preferences;
   const source = useStore(
     handle.store,
     useShallow(
@@ -445,7 +458,7 @@ function SnapshotDiffTileResolved(props: {
 
   if (reads.onComputer) {
     return (
-      <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>
+      <SnapshotDiffTileShell node={node} viewTabId={viewTabId} viewer={viewer}>
         <SnapshotDiffFindRegistration
           tileInstanceId={node.instanceId}
           source={createMissingDiffTileFindSource({
@@ -462,14 +475,14 @@ function SnapshotDiffTileResolved(props: {
 
   if (!snapshotLoaded || segmentPending || cumulative.isLoading) {
     return (
-      <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>
+      <SnapshotDiffTileShell node={node} viewTabId={viewTabId} viewer={viewer}>
         <SnapshotDiffFindRegistration
           tileInstanceId={node.instanceId}
           source={createLoadingDiffTileFindSource({
             coverageMessage: SNAPSHOT_DIFF_LOADING_FIND_MESSAGE,
           })}
         />
-        <SnapshotDiffLoading node={node} />
+        <SnapshotDiffLoading node={node} mode={diffViewerPreferences.mode} />
       </SnapshotDiffTileShell>
     );
   }
@@ -479,7 +492,7 @@ function SnapshotDiffTileResolved(props: {
     // metadata (name, directory, kind) and an honest coverage note, rather
     // than a tile that simply does not exist to it.
     return (
-      <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>
+      <SnapshotDiffTileShell node={node} viewTabId={viewTabId} viewer={viewer}>
         <SnapshotDiffFindRegistration
           tileInstanceId={node.instanceId}
           source={createMetadataOnlyDiffTileFindSource({
@@ -499,7 +512,7 @@ function SnapshotDiffTileResolved(props: {
 
   if (resolved.length === 0) {
     return (
-      <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>
+      <SnapshotDiffTileShell node={node} viewTabId={viewTabId} viewer={viewer}>
         <SnapshotDiffFindRegistration
           tileInstanceId={node.instanceId}
           source={createMissingDiffTileFindSource({
@@ -515,11 +528,12 @@ function SnapshotDiffTileResolved(props: {
 
   if (isSnapshotCumulativeBundleDiffTileRef(node)) {
     return (
-      <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>
+      <SnapshotDiffTileShell node={node} viewTabId={viewTabId} viewer={viewer}>
         <SnapshotBundleDiffTileContent
           node={node}
           viewTabId={viewTabId}
           entries={bundleEntries}
+          diffViewerPreferences={diffViewerPreferences}
         />
       </SnapshotDiffTileShell>
     );
@@ -528,7 +542,7 @@ function SnapshotDiffTileResolved(props: {
   if (patch === null) return null;
 
   return (
-    <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>
+    <SnapshotDiffTileShell node={node} viewTabId={viewTabId} viewer={viewer}>
       <SnapshotFileDiffContent
         node={node}
         patch={patch}
@@ -731,8 +745,9 @@ function snapshotDiffFindKindLabel(diff: SnapshotDiffTilePayload): string {
 
 function SnapshotDiffLoading(props: {
   readonly node: SnapshotDiffTileRef;
+  readonly mode: GitDiffViewMode;
 }): ReactNode {
-  const { mode } = useDiffViewerPreferences();
+  const { mode } = props;
   if (props.node.diff.kind === "snapshot-cumulative-bundle") {
     return <DiffBundleLoadingSkeleton mode={mode} />;
   }

@@ -31,6 +31,7 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import "@/index.css";
 
@@ -158,6 +159,10 @@ seedStartPage();
 seedCollapsedPanelWithActiveTab();
 // 16px keeps 12.5rem at 200px and 15rem at 240px.
 useSettingsStore.setState({ uiFontSize: 16 });
+// `strip=rail` is the page with no task list beside it, so it draws its own.
+if (new URLSearchParams(window.location.search).get("strip") === "rail") {
+  useSideTabStripStore.setState({ collapsed: true });
+}
 if (new URLSearchParams(window.location.search).get("theme") === "dark") {
   useSettingsStore.getState().setTheme("dark");
 }

@@ -41,6 +41,7 @@ import type {
 import type { TerminalSubscribeViewer } from "@traycer/protocol/host/terminal/subscribe";
 import type { TerminalScope } from "@traycer/protocol/host/terminal/unary-schemas";
 import { useTerminalThemeHint } from "@/lib/terminal-theme-hint";
+import { DEFAULT_MONO_FONT_STACK } from "@/lib/default-font-stacks";
 // Last-resort opening grid when the measurement probe never reported (its
 // chunk failed to load within the timeout, or the tile never mounted one) and
 // no kept-alive engine exists to peek. Everything downstream can still heal
@@ -59,13 +60,30 @@ const TERMINAL_DEFAULT_ROWS = 24;
  */
 export const MEASURE_GRID_TIMEOUT_MS = 2_000;
 
+/** One character from each file the bundled code font is split into. */
+const BUNDLED_MONO_FONT_SAMPLE = "A\u0100\u0410\u0460\u1ea0\u2500";
+
+/**
+ * Settles once the bundled code font can be drawn, or has failed to load. A
+ * terminal opened sooner measures its cells, and caches its glyphs, from the
+ * next font in the stack, and nothing measures them again when this one lands.
+ */
+async function bundledMonoFontSettled(): Promise<void> {
+  if (!("fonts" in document)) return;
+  await document.fonts
+    .load(`12px ${DEFAULT_MONO_FONT_STACK}`, BUNDLED_MONO_FONT_SAMPLE)
+    .catch(() => undefined);
+}
+
 export const TerminalXtermHost = lazy(async () => {
   // Only the first terminal of a session downloads the ~150 KB `@xterm/*`
   // chunk; later tiles resolve from module cache. Time the fetch so that
   // one-off cost is visible and not blamed on per-tile mount work.
   const startedAt = performance.now();
+  const fontSettled = bundledMonoFontSettled();
   const module =
     await import("@/components/epic-canvas/renderers/terminal-tile-xterm");
+  await fontSettled;
   markXtermChunkLoad(performance.now() - startedAt);
   return module;
 });

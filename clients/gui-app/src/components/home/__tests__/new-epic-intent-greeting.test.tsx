@@ -142,7 +142,7 @@ describe("a draft opened through openNewEpicIntent", () => {
 
     expect(screen.getByTestId("home-hero")).toBeTruthy();
     expect(
-      container.querySelector('[data-composer-placement="top"]'),
+      container.querySelector('[data-composer-placement="centered"]'),
     ).not.toBeNull();
   });
 });
