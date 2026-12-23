@@ -74,7 +74,6 @@ export const homeTabModule: TabKindModule<"home", null> = {
     // Refuses. Home is the surface every close lands ON; a close that could
     // remove it would leave the strip with nothing to fall back to.
     requestClose: () => undefined,
-    requiresCloseConfirm: () => false,
     // Never offered - `canOpenInNewWindow` is false on the record above - so
     // this exists only to satisfy the exhaustive dispatch.
     openInNewWindow: () => undefined,

@@ -946,6 +946,7 @@ export class OpenEpicSessionRegistry {
   private keepsHeldBodiesOnRetire = false;
   private readonly heldBodyRestores = new Map<string, HeldBodyRestoreState>();
   private readonly retained = new Map<string, RetainedUnsyncedBuffer[]>();
+  private readonly closing = new Map<string, () => void>();
   private retainedCount: number = 0;
   private retainedSoftCapLogged: boolean = false;
   private nextRetentionSeq: number = 0;
@@ -1020,6 +1021,7 @@ export class OpenEpicSessionRegistry {
           this.unsentCanvases(session.epicId).length === 0 &&
           holdsNothingToLose(session.handle.store.getState()),
         onBeforeDispose: (session, cause) => {
+          this.closing.get(session.epicId)?.();
           this.repointBodyProgress(session.epicId, null);
           if (cause !== "replaced") {
             this.capExemptionEpisodes.delete(session.epicId);
@@ -1104,7 +1106,7 @@ export class OpenEpicSessionRegistry {
     this.sessions.notify();
   }
 
-  /** While the canvas has unsent edits the task stays, and the person is asked before unsaved ones are lost. */
+  /** Keep the canvas registered while its peer still owes an answer. */
   holdCanvasEdits(epicId: string, canvas: CanvasEditsOwner): () => void {
     const canvases = this.canvases.get(epicId) ?? new Set<CanvasEditsOwner>();
     this.canvases.set(epicId, canvases.add(canvas));
@@ -2160,6 +2162,7 @@ export class OpenEpicSessionRegistry {
       // takes; a fresh surface with no prior session takes none of them and
       // would adopt a handle whose worker is gone - the identical defect, one
       // path over, which is exactly what a fix on ONE path to a state costs.
+      this.closing.get(epicId)?.();
       this.retireIfDead(epicId);
       const handle = this.sessions.acquire(epicId, EPIC_SESSION_SCOPE, () =>
         this.createSession(epicId, factory(epicId), false),
@@ -2204,6 +2207,63 @@ export class OpenEpicSessionRegistry {
     // Its restores ended with the worker and gave their records back: the
     // session that replaces it takes them as a first open does.
     this.sessions.discard(epicId, "released");
+  }
+
+  /**
+   * Give the original writer a bounded chance to finish. The transport owns
+   * replay and deduplication. A close never submits a second copy of an edit.
+   */
+  releaseAfterTabClose(
+    epicId: string,
+    identity: RetainedHandleIdentity | null,
+    mounted: boolean,
+  ): void {
+    const handle = this.peek(epicId);
+    if (
+      handle === null ||
+      identity === null ||
+      !liveUnsyncedWork(handle).dirty
+    ) {
+      this.release(epicId, "keep", identity);
+      return;
+    }
+    if (mounted) this.releaseMounted(epicId);
+    const entry = this.sessions.peekEntry(epicId);
+    if (
+      entry?.session.handle !== handle ||
+      entry.demand > 0 ||
+      this.closing.has(epicId)
+    )
+      return;
+
+    const finish = () => {
+      if (this.closing.get(epicId) !== cancel) return;
+      cancel();
+      const current = this.sessions.peekEntry(epicId);
+      if (current?.session.handle === handle && current.demand === 0)
+        this.release(epicId, "keep", {
+          ...identity,
+          keepsBodyCarrySource: true,
+        });
+    };
+    const timer = window.setTimeout(finish, 30_000);
+    const unsubscribe = handle.store.subscribe(() => {
+      if (!liveUnsyncedWork(handle).dirty)
+        queueMicrotask(() => {
+          if (
+            this.closing.get(epicId) === cancel &&
+            !liveUnsyncedWork(handle).dirty
+          )
+            finish();
+        });
+    });
+    const cancel = () => {
+      window.clearTimeout(timer);
+      unsubscribe();
+      this.closing.delete(epicId);
+    };
+    this.closing.set(epicId, cancel);
+    if (!liveUnsyncedWork(handle).dirty) finish();
   }
 
   releaseMounted(epicId: string): void {
@@ -2932,13 +2992,7 @@ export class OpenEpicSessionRegistry {
   /**
    * Dispose the live session for an epic.
    *
-   * `retainedBuffers` is required, and every caller must state it, because
-   * this method has three callers meaning three different things and only one
-   * of them is a user decision:
-   *
-   *   - the tab-close wrappers - the user answered the close confirmation,
-   *     which reads the retained buffer too, so the answer covers it
-   *     (`"discard"`);
+   *   - ordinary tab closure keeps outstanding work for the next open;
    *   - a denied desktop ownership claim - an involuntary navigate-away when
    *     another window wins, no decision offered (`"keep"`);
    *   - the provider's rebuild arm, which is TWO conditions: a `userId`

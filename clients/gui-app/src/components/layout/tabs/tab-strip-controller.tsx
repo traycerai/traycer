@@ -219,19 +219,13 @@ export function useTabStripController(): TabStripController {
     onTaskPinMenuOpen,
     onNewTab,
     onHomeTab,
-    dialogs: (
-      <>
-        {closeTabFlow.unsyncedDialog}
-        <UnsyncedEpicMoveDialog flow={openInNewWindowFlow.epicFlow} />
-      </>
-    ),
+    dialogs: <UnsyncedEpicMoveDialog flow={openInNewWindowFlow.epicFlow} />,
   };
 }
 
 /**
  * The strip's keybindings that act on the active tab: `tab.split.*`, and
- * `epic.close` through the close flow, so a task with unsynced edits asks
- * before it closes. The controller registers them for whichever strip is
+ * `epic.close` through the close flow. The controller registers them for whichever strip is
  * drawn; where none is (the phone held upright), the shell registers them
  * alone. Exactly one owner is mounted at a time.
  */

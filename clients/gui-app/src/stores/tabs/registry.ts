@@ -228,47 +228,6 @@ export function tabActivate(intent: TabNavigationIntent): void {
 }
 
 /**
- * Returns `true` when closing `tab` should prompt the user first
- * (e.g., an epic tab with unsynced edits). Returns `false` when the
- * close is safe to perform silently. Drives bulk-close skip logic
- * and the single-close confirmation prompt.
- */
-export function tabRequiresCloseConfirm(tab: HeaderTab): boolean {
-  switch (tab.kind) {
-    case "epic":
-      return TAB_KINDS.epic.descriptor.requiresCloseConfirm(tab);
-    case "draft":
-      return TAB_KINDS.draft.descriptor.requiresCloseConfirm(tab);
-    case "history":
-      return TAB_KINDS.history.descriptor.requiresCloseConfirm(tab);
-    case "settings":
-      return TAB_KINDS.settings.descriptor.requiresCloseConfirm(tab);
-    case "sample-workspace":
-      return TAB_KINDS["sample-workspace"].descriptor.requiresCloseConfirm(tab);
-    case "home":
-      return TAB_KINDS.home.descriptor.requiresCloseConfirm(tab);
-  }
-}
-
-/**
- * Returns the epic id associated with `tab` when the tab is an epic tab,
- * `null` otherwise. Used by the unsynced-close dialog to subscribe to epic
- * registry changes without leaking kind knowledge into the dialog component.
- */
-export function tabEpicId(tab: HeaderTab): string | null {
-  switch (tab.kind) {
-    case "epic":
-      return tab.epicId;
-    case "draft":
-    case "history":
-    case "settings":
-    case "home":
-    case "sample-workspace":
-      return null;
-  }
-}
-
-/**
  * Opens `tab` in a new desktop window via the per-kind descriptor's
  * `openInNewWindow` method. Caller MUST guard on `tab.canOpenInNewWindow`
  * first - a kind that does not support new-window implements the method

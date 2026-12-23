@@ -1,26 +1,16 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { UnsyncedCloseDialog } from "@/components/layout/dialogs/unsynced-close-dialog";
-
-// The dialog dismisses itself the moment its epic reads clean, so the
-// registry has to report unsynced edits or the dialog would be measured after
-// it had already closed.
-vi.mock("@/lib/registries/epic-session-registry", () => ({
-  epicHasUnsyncedEdits: () => true,
-  getOpenEpicRegistry: () => ({
-    subscribe: () => () => undefined,
-  }),
-}));
 
 describe("UnsyncedCloseDialog", () => {
   afterEach(() => {
     cleanup();
   });
 
-  // The tab-close confirmation is reached by closing a tab, which people do
+  // The reload confirmation is reached by closing a tab, which people do
   // constantly, and its destructive answer discards unsynced work. Radix's
   // FocusScope focuses the first tabbable descendant on open, and this
-  // footer's DOM order puts the destructive "Close anyway" first, so without
+  // footer's DOM order puts the destructive "Reload anyway" first, so without
   // the dialog's own `onOpenAutoFocus` it opens focused on the destructive
   // control (measured in a real browser: FOCUS_ON_OPEN =
   // epic-tab-unsynced-discard, TAB_ORDER = discard > wait > close-x).
@@ -29,11 +19,11 @@ describe("UnsyncedCloseDialog", () => {
   // "first tabbable descendant" from tabIndex and computed visibility, which
   // jsdom has, and the claim reads `document.activeElement` on open without
   // sending any input.
-  it("opens focused on Keep open, not on Close anyway", async () => {
+  it("opens focused on Keep open, not on Reload anyway", async () => {
     render(
       <UnsyncedCloseDialog
         open
-        epicId="epic-close-focus"
+        mode="reload-window"
         onWait={() => undefined}
         onDiscard={() => undefined}
       />,
@@ -47,16 +37,16 @@ describe("UnsyncedCloseDialog", () => {
     expect(
       closeAnyway.compareDocumentPosition(keepOpen) &
         Node.DOCUMENT_POSITION_FOLLOWING,
-      "Close anyway must precede Keep open in DOM order, or this test no longer guards the fix",
+      "Reload anyway must precede Keep open in DOM order, or this test no longer guards the fix",
     ).toBeGreaterThan(0);
 
     expect(
       document.activeElement,
-      'the tab-close confirmation must open with focus on "Keep open"',
+      'the reload confirmation must open with focus on "Keep open"',
     ).toBe(keepOpen);
     expect(
       document.activeElement,
-      'the tab-close confirmation must not open with focus on "Close anyway"',
+      'the reload confirmation must not open with focus on "Reload anyway"',
     ).not.toBe(closeAnyway);
   });
 });

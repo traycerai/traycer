@@ -68,7 +68,6 @@ export function useUnsyncedWindowReload() {
     reloadDialog: (
       <UnsyncedCloseDialog
         open={pendingReload !== null}
-        epicId={null}
         mode="reload-window"
         onWait={() => {
           setPendingReload(null);

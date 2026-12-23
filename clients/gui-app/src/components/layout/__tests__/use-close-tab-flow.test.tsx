@@ -5,7 +5,6 @@ import {
   render,
   renderHook,
   screen,
-  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
@@ -47,8 +46,6 @@ installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 const routerState = vi.hoisted(() => ({ pathname: "/" }));
 const mockUnsynced = vi.hoisted(() => ({
   epicIds: new Set<string>(),
-  /** The device-copy discards a confirmed close asked for, as `[epicId, tabId]`. */
-  deviceCopyDiscards: [] as [string, string][],
 }));
 const navigateSpy = vi.hoisted(() => vi.fn());
 const requestCloseWindowSpy = vi.hoisted(() =>
@@ -91,9 +88,6 @@ vi.mock("@/providers/windows-bridge-context", () => ({
 // its consumers fall back to the app-wide client.
 vi.mock("@/lib/registries/epic-session-registry", () => ({
   epicHasUnsyncedEdits: (epicId: string) => mockUnsynced.epicIds.has(epicId),
-  discardEpicDeviceCopyOnClose: (epicId: string, tabId: string) => {
-    mockUnsynced.deviceCopyDiscards.push([epicId, tabId]);
-  },
   releaseOpenEpicSessionIfUnused: () => undefined,
   getOpenEpicRegistry: () => ({
     subscribe: () => () => undefined,
@@ -111,7 +105,6 @@ function resetStores(): void {
   useTabRecoveryHistory.setState({ entries: [], ready: true });
   useTabVisualOrderStore.setState({ keys: null });
   mockUnsynced.epicIds.clear();
-  mockUnsynced.deviceCopyDiscards.length = 0;
 }
 
 function epicHeaderTab(epicId: string, tabId: string, name: string): HeaderTab {
@@ -156,16 +149,13 @@ function seedThreeTabs() {
 function CloseTabHarness(props: { readonly tab: HeaderTab }) {
   const flow = useCloseTabFlow();
   return (
-    <>
-      {flow.unsyncedDialog}
-      <button
-        type="button"
-        data-testid="close-tab"
-        onClick={() => flow.requestCloseTab(props.tab)}
-      >
-        close tab
-      </button>
-    </>
+    <button
+      type="button"
+      data-testid="close-tab"
+      onClick={() => flow.requestCloseTab(props.tab)}
+    >
+      close tab
+    </button>
   );
 }
 
@@ -731,8 +721,8 @@ describe("useCloseTabFlow", () => {
     expect(useTabsStore.getState().stripOrder).toEqual([refA]);
   });
 
-  it("keeps a tab with unsynced edits open when closing the other tabs, and names it in a toast", () => {
-    const { a, b } = seedThreeTabs();
+  it("closes a tab with unsynced edits silently when closing the other tabs", () => {
+    const { a, refA } = seedThreeTabs();
     mockUnsynced.epicIds.add("epic-b");
     const warn = vi.spyOn(toast, "warning").mockReturnValue("toast-id");
 
@@ -741,53 +731,79 @@ describe("useCloseTabFlow", () => {
       result.current.closeOtherTabs(epicHeaderTab("epic-a", a, "Alpha"));
     });
 
-    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([a, b]);
-    expect(warn.mock.calls.map(([message]) => message)).toEqual([
-      'Kept "Beta" open with unsynced edits',
-    ]);
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([a]);
+    expect(useTabsStore.getState().stripOrder).toEqual([refA]);
+    expect(warn).not.toHaveBeenCalled();
   });
 
-  it("asks about a canvas note that still has the cursor", () => {
-    const { a, refA, refB, refC } = seedThreeTabs();
+  it("closes the tabs after the target silently, unsynced ones included, but never a close-locked one", () => {
+    const { a, c, refA, refC } = seedThreeTabs();
+    mockUnsynced.epicIds.add("epic-b");
+    mockUnsynced.epicIds.add("epic-c");
+    registerTabCloseLockPredicate((ref) => ref.id === c);
+    const warn = vi.spyOn(toast, "warning").mockReturnValue("toast-id");
+    vi.spyOn(TabNav, "navigateToTabIntent").mockReturnValue();
+
+    const { result } = renderHook(() => useCloseTabsAfter());
+    act(() => {
+      result.current(epicHeaderTab("epic-a", a, "Alpha"));
+    });
+
+    // Beta held unsynced edits and closed; the structurally locked Gamma stays.
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([a, c]);
+    expect(useTabsStore.getState().stripOrder).toEqual([refA, refC]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("blurs a focused canvas note before closing its tab, without a dialog", () => {
+    const { a, b, c } = seedThreeTabs();
+    let openAtBlur: ReadonlyArray<string> = [];
     render(
       <>
         <CloseTabHarness tab={epicHeaderTab("epic-a", a, "Alpha")} />
         <textarea
           data-canvas-note-text=""
-          onBlur={() => mockUnsynced.epicIds.add("epic-a")}
+          onBlur={() => {
+            openAtBlur = useEpicCanvasStore.getState().openTabOrder;
+            mockUnsynced.epicIds.add("epic-a");
+          }}
         />
       </>,
     );
     act(() => screen.getByRole("textbox").focus());
     fireEvent.click(screen.getByTestId("close-tab"));
-    expect(screen.getByTestId("epic-tab-unsynced-dialog")).toBeTruthy();
-    expect(useTabsStore.getState().stripOrder).toEqual([refA, refB, refC]);
+
+    expect(openAtBlur).toEqual([a, b, c]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([b, c]);
   });
 
-  it("asks before closing the active tab with unsynced edits, and drops its device copy once the discard is confirmed", () => {
-    const { a, b, c, refA, refB, refC } = seedThreeTabs();
+  it("closes the active tab with unsynced edits at once: no dialog, no toast, no device-copy discard", () => {
+    const { a, b, c, refB, refC } = seedThreeTabs();
     mockUnsynced.epicIds.add("epic-a");
+    const warn = vi.spyOn(toast, "warning").mockReturnValue("toast-id");
 
     render(<CloseTabHarness tab={epicHeaderTab("epic-a", a, "Alpha")} />);
-    const unsyncedDialog = (): HTMLElement =>
-      screen.getByRole("dialog", {
-        name: "You have unsynced changes for this task.",
-      });
     fireEvent.click(screen.getByTestId("close-tab"));
-    expect(useTabsStore.getState().stripOrder).toEqual([refA, refB, refC]);
 
-    fireEvent.click(
-      within(unsyncedDialog()).getByRole("button", { name: "Keep open" }),
-    );
-    expect(useTabsStore.getState().stripOrder).toEqual([refA, refB, refC]);
-    expect(mockUnsynced.deviceCopyDiscards).toEqual([]);
-
-    fireEvent.click(screen.getByTestId("close-tab"));
-    fireEvent.click(
-      within(unsyncedDialog()).getByRole("button", { name: "Close anyway" }),
-    );
-
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([b, c]);
-    expect(mockUnsynced.deviceCopyDiscards).toEqual([["epic-a", a]]);
+    expect(useTabsStore.getState().stripOrder).toEqual([refB, refC]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps a close-locked tab with unsynced edits when closing the other tabs, and closes the rest", () => {
+    const { a, b, refA, refB } = seedThreeTabs();
+    mockUnsynced.epicIds.add("epic-a");
+    registerTabCloseLockPredicate((ref) => ref.id === a);
+    const warn = vi.spyOn(toast, "warning").mockReturnValue("toast-id");
+
+    const { result } = renderHook(() => useCloseTabFlow());
+    act(() => {
+      result.current.closeOtherTabs(epicHeaderTab("epic-b", b, "Beta"));
+    });
+
+    expect(useTabsStore.getState().stripOrder).toEqual([refA, refB]);
+    expect(warn).not.toHaveBeenCalled();
   });
 });
