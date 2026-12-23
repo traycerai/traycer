@@ -1,0 +1,448 @@
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+
+const ipc = vi.hoisted(() => ({ send: vi.fn() }));
+
+vi.mock("electron", () => ({ ipcRenderer: ipc }));
+
+import { GUEST_FRAME_PRESS_CHANNEL } from "../../ipc-contracts/guest-frame-press-channel";
+import { claimFramePresses } from "../guest-frame-presses";
+
+type Pointer = "mouse" | "touch" | "pen";
+
+const LEFT = 0;
+const MIDDLE = 1;
+const RIGHT = 2;
+/** `MouseEvent.buttons` has these, in the order of `button`. */
+const HELD = [1, 4, 2] as const;
+
+/** Main's clock and the page's as a press is heard, and how old it is then. */
+const NOW = 1_000_000;
+const PAGE_NOW = 5_000;
+const AGE = 30;
+
+/**
+ * The frame element as the page draws it: 300 by 200 at this corner, with 5 of
+ * border and 10 of padding, so its content runs from 115,65 to 385,235.
+ */
+const FRAME = { left: 100, top: 50, width: 300, height: 200 };
+const INSIDE = { clientX: 200, clientY: 150 };
+
+const PRESS_EVENTS = [
+  "pointerdown",
+  "mousedown",
+  "pointerup",
+  "mouseup",
+  "click",
+  "auxclick",
+  "dblclick",
+  "contextmenu",
+] as const;
+
+interface At {
+  readonly clientX: number;
+  readonly clientY: number;
+}
+
+/** The events dispatched here that stand for the person's own. */
+const byThePerson = new WeakSet<Event>();
+
+/**
+ * `event` as the browser would mark the person's, made `AGE` ago. jsdom marks
+ * every dispatched event untrusted and lets nobody redefine that on the event
+ * itself, and stamps it by another clock than a browser does.
+ */
+function asTrusted(event: Event): Event {
+  return new Proxy(event, {
+    get(target, key) {
+      if (key === "isTrusted") return true;
+      if (key === "timeStamp") return PAGE_NOW - AGE;
+      const value: unknown = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+/**
+ * Has every listener the preload adds to the window hear the person's events as
+ * trusted ones.
+ */
+function installPreload(): void {
+  const add = window.addEventListener.bind(window);
+  const spy = vi
+    .spyOn(window, "addEventListener")
+    .mockImplementation((type, listener, options) => {
+      if (typeof listener !== "function")
+        throw new Error("The preload was to listen with a function.");
+      add(
+        type,
+        (event) => listener(byThePerson.has(event) ? asTrusted(event) : event),
+        options,
+      );
+    });
+  claimFramePresses();
+  spy.mockRestore();
+}
+
+/** Dispatches an event of the person's. */
+function fire<E extends Event>(target: Element, event: E): E {
+  byThePerson.add(event);
+  target.dispatchEvent(event);
+  return event;
+}
+
+function init(button: number, buttons: number, at: At): MouseEventInit {
+  return {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    button,
+    buttons,
+    ...at,
+  };
+}
+
+function down(
+  target: Element,
+  button: number,
+  pointerType: Pointer,
+  buttons: number,
+  at: At,
+): { readonly pointer: Event; readonly mouse: Event } {
+  const pointer = fire(
+    target,
+    new PointerEvent("pointerdown", {
+      ...init(button, buttons, at),
+      pointerType,
+    }),
+  );
+  const mouse = fire(
+    target,
+    new MouseEvent("mousedown", { ...init(button, buttons, at), detail: 1 }),
+  );
+  return { pointer, mouse };
+}
+
+function up(
+  target: Element,
+  button: number,
+  pointerType: Pointer,
+  at: At,
+): void {
+  fire(
+    target,
+    new PointerEvent("pointerup", { ...init(button, 0, at), pointerType }),
+  );
+  fire(target, new MouseEvent("mouseup", init(button, 0, at)));
+}
+
+function follow(
+  target: Element,
+  type: "click" | "auxclick" | "dblclick" | "contextmenu",
+  button: number,
+  buttons: number,
+  at: At,
+): Event {
+  return fire(
+    target,
+    new MouseEvent(type, { ...init(button, buttons, at), detail: 1 }),
+  );
+}
+
+/**
+ * An iframe in `parent`, laid out as `FRAME` and drawn at `scale` by a
+ * transform. jsdom lays nothing out.
+ */
+function frameIn(parent: Element | ShadowRoot, scale: number): Element {
+  const frame = document.createElement("iframe");
+  frame.style.paddingTop = "10px";
+  frame.style.paddingRight = "10px";
+  frame.style.paddingBottom = "10px";
+  frame.style.paddingLeft = "10px";
+  parent.append(frame);
+  for (const [name, value] of [
+    ["offsetWidth", FRAME.width],
+    ["offsetHeight", FRAME.height],
+    ["clientLeft", 5],
+    ["clientTop", 5],
+    ["clientWidth", FRAME.width - 10],
+    ["clientHeight", FRAME.height - 10],
+  ] as const)
+    Object.defineProperty(frame, name, { configurable: true, value });
+  vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(
+      FRAME.left,
+      FRAME.top,
+      FRAME.width * scale,
+      FRAME.height * scale,
+    ),
+  );
+  return frame;
+}
+
+describe("a press the tab's page gets on an embedded page", () => {
+  /** The events the page's listeners heard, in order. */
+  let heard: string[] = [];
+  let listeners = new AbortController();
+  let frame: Element;
+  let plain: Element;
+
+  const reports = (): unknown[][] => ipc.send.mock.calls;
+
+  const report = (
+    button: "left" | "middle" | "right",
+    x: number,
+    y: number,
+  ): unknown[] => [
+    GUEST_FRAME_PRESS_CHANNEL,
+    { button, pressedAt: NOW - AGE, x, y },
+  ];
+
+  beforeAll(() => {
+    // Once, as the preload does: its listeners stay for the page's life.
+    installPreload();
+  });
+
+  beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    vi.spyOn(performance, "now").mockReturnValue(PAGE_NOW);
+    plain = document.createElement("div");
+    document.body.replaceChildren(plain);
+    frame = frameIn(document.body, 1);
+    // A press of the page's own with each button, so no test sees another's.
+    for (const button of [LEFT, MIDDLE, RIGHT] as const) {
+      down(plain, button, "mouse", HELD[button], INSIDE);
+      up(plain, button, "mouse", INSIDE);
+    }
+    ipc.send.mockClear();
+    heard = [];
+    listeners = new AbortController();
+    // Added after the preload's, on the window itself and further in.
+    for (const type of PRESS_EVENTS) {
+      window.addEventListener(type, () => heard.push(type), {
+        capture: true,
+        signal: listeners.signal,
+      });
+    }
+  });
+
+  afterEach(() => {
+    listeners.abort();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { what: "the mouse", pointerType: "mouse" },
+    { what: "a pen", pointerType: "pen" },
+  ] as const)(
+    "keeps a press of $what on the frame's content, and what follows it, from the page, and reports it once",
+    ({ pointerType }) => {
+      const onFrame = vi.fn();
+      for (const type of PRESS_EVENTS) frame.addEventListener(type, onFrame);
+
+      const { pointer, mouse } = down(
+        frame,
+        LEFT,
+        pointerType,
+        HELD[LEFT],
+        INSIDE,
+      );
+      up(frame, LEFT, pointerType, INSIDE);
+      follow(frame, "click", LEFT, 0, INSIDE);
+      follow(frame, "dblclick", LEFT, 0, INSIDE);
+
+      expect(heard).toEqual([]);
+      expect(onFrame).not.toHaveBeenCalled();
+      // With the pointer's default stopped, no `mousedown` would follow it.
+      expect(pointer.defaultPrevented).toBe(false);
+      expect(mouse.defaultPrevented).toBe(true);
+      expect(reports()).toEqual([report("left", 200, 150)]);
+    },
+  );
+
+  it.each([
+    { what: "a right click", button: RIGHT, name: "right" },
+    { what: "a middle click", button: MIDDLE, name: "middle" },
+  ] as const)(
+    "keeps $what on the frame's content, its menu and its release from the page",
+    ({ button, name }) => {
+      down(frame, button, "mouse", HELD[button], INSIDE);
+      const menu = follow(frame, "contextmenu", button, HELD[button], INSIDE);
+      up(frame, button, "mouse", INSIDE);
+      follow(frame, "auxclick", button, 0, INSIDE);
+
+      expect(heard).toEqual([]);
+      expect(menu.defaultPrevented).toBe(true);
+      expect(reports()).toEqual([report(name, 200, 150)]);
+    },
+  );
+
+  it("keeps a press on a frame in an open shadow root from the page", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const inShadow = frameIn(host.attachShadow({ mode: "open" }), 1);
+
+    down(inShadow, LEFT, "mouse", HELD[LEFT], INSIDE);
+    up(inShadow, LEFT, "mouse", INSIDE);
+
+    expect(heard).toEqual([]);
+    expect(reports()).toEqual([report("left", 200, 150)]);
+  });
+
+  it.each([
+    { where: "the first point of its content", clientX: 115, clientY: 65 },
+    { where: "the last point of its content", clientX: 384, clientY: 234 },
+  ])("counts $where as the embedded page's", ({ clientX, clientY }) => {
+    down(frame, LEFT, "mouse", HELD[LEFT], { clientX, clientY });
+
+    expect(heard).toEqual([]);
+    expect(reports()).toEqual([report("left", clientX, clientY)]);
+  });
+
+  it.each([
+    { where: "its left border", clientX: 102, clientY: 150 },
+    { where: "its left padding", clientX: 114, clientY: 150 },
+    { where: "its top padding", clientX: 200, clientY: 64 },
+    { where: "its right padding", clientX: 385, clientY: 150 },
+    { where: "its bottom padding", clientX: 200, clientY: 235 },
+  ])("leaves a press on $where to the page", ({ clientX, clientY }) => {
+    const at = { clientX, clientY };
+
+    const { mouse } = down(frame, LEFT, "mouse", HELD[LEFT], at);
+    up(frame, LEFT, "mouse", at);
+    follow(frame, "click", LEFT, 0, at);
+
+    expect(heard).toEqual([
+      "pointerdown",
+      "mousedown",
+      "pointerup",
+      "mouseup",
+      "click",
+    ]);
+    expect(mouse.defaultPrevented).toBe(false);
+    expect(reports()).toEqual([]);
+  });
+
+  it("finds the content of a frame that a transform draws at half its size", () => {
+    const small = frameIn(document.body, 0.5);
+    // Inside its content as drawn: 16 of the frame's own from its left edge.
+    down(small, LEFT, "mouse", HELD[LEFT], { clientX: 108, clientY: 80 });
+    expect(heard).toEqual([]);
+    up(small, LEFT, "mouse", { clientX: 108, clientY: 80 });
+
+    // On its right padding as drawn, though inside the box at full size.
+    down(small, LEFT, "mouse", HELD[LEFT], { clientX: 245, clientY: 80 });
+
+    expect(heard).toEqual(["pointerdown", "mousedown"]);
+    expect(reports()).toEqual([report("left", 108, 80)]);
+  });
+
+  it.each([
+    { what: "a finger's tap", pointerType: "touch", button: LEFT, buttons: 1 },
+    {
+      what: "a press with no button",
+      pointerType: "mouse",
+      button: LEFT,
+      buttons: 0,
+    },
+    { what: "the back button", pointerType: "mouse", button: 3, buttons: 8 },
+    {
+      what: "the forward button",
+      pointerType: "mouse",
+      button: 4,
+      buttons: 16,
+    },
+  ] as const)(
+    "leaves $what on the frame to the page",
+    ({ pointerType, button, buttons }) => {
+      down(frame, button, pointerType, buttons, INSIDE);
+      up(frame, button, pointerType, INSIDE);
+      follow(frame, "click", button, 0, INSIDE);
+
+      expect(heard).toEqual([
+        "pointerdown",
+        "mousedown",
+        "pointerup",
+        "mouseup",
+        "click",
+      ]);
+      expect(reports()).toEqual([]);
+    },
+  );
+
+  it("leaves a press on another element to the page", () => {
+    down(plain, LEFT, "mouse", HELD[LEFT], INSIDE);
+    up(plain, LEFT, "mouse", INSIDE);
+    follow(plain, "click", LEFT, 0, INSIDE);
+
+    expect(heard).toEqual([
+      "pointerdown",
+      "mousedown",
+      "pointerup",
+      "mouseup",
+      "click",
+    ]);
+    expect(reports()).toEqual([]);
+  });
+
+  it("leaves a press the page makes itself on the frame to the page", () => {
+    for (const event of [
+      new PointerEvent("pointerdown", {
+        ...init(LEFT, HELD[LEFT], INSIDE),
+        pointerType: "mouse",
+      }),
+      new MouseEvent("mousedown", init(LEFT, HELD[LEFT], INSIDE)),
+      new MouseEvent("click", { ...init(LEFT, 0, INSIDE), detail: 1 }),
+    ])
+      frame.dispatchEvent(event);
+
+    expect(heard).toEqual(["pointerdown", "mousedown", "click"]);
+    expect(reports()).toEqual([]);
+  });
+
+  it("leaves a second button pressed over the frame, while the first is down, to the page", () => {
+    down(plain, LEFT, "mouse", HELD[LEFT], INSIDE);
+
+    // It has no `pointerdown`, and goes where the first one went.
+    const second = fire(
+      frame,
+      new MouseEvent(
+        "mousedown",
+        init(RIGHT, HELD[LEFT] + HELD[RIGHT], INSIDE),
+      ),
+    );
+
+    expect(heard).toEqual(["pointerdown", "mousedown", "mousedown"]);
+    expect(second.defaultPrevented).toBe(false);
+    expect(reports()).toEqual([]);
+  });
+
+  it("lets the page hear the release of a drag of its own that ends over the frame", () => {
+    down(plain, LEFT, "mouse", HELD[LEFT], INSIDE);
+    heard = [];
+
+    up(frame, LEFT, "mouse", INSIDE);
+
+    expect(heard).toEqual(["pointerup", "mouseup"]);
+  });
+
+  it("reports the point as the window draws a pinch-zoomed page", () => {
+    vi.stubGlobal("visualViewport", {
+      scale: 2,
+      offsetLeft: 30,
+      offsetTop: 20,
+    });
+
+    down(frame, LEFT, "mouse", HELD[LEFT], INSIDE);
+
+    expect(reports()).toEqual([report("left", 340, 260)]);
+  });
+});

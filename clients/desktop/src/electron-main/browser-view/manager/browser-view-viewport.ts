@@ -9,6 +9,7 @@ import type {
   BrowserViewGuestViewportResult,
   BrowserViewGuestViewportRequested,
 } from "@traycer-clients/shared/platform/browser-view";
+import type { GuestFramePress } from "../../../ipc-contracts/guest-frame-press-channel";
 import type { BrowserGuestPressReport } from "../../../ipc-contracts/browser-guest-press-types";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import { describeLogError, log } from "../../app/logger";
@@ -35,6 +36,7 @@ import {
   BrowserViewMouseAim,
   buttonOf,
   isNear,
+  pressMadeAt,
   type AimedMouse,
   type MouseButton,
   type MouseSender,
@@ -157,6 +159,7 @@ const WINDOW_BUTTONS: ReadonlySet<string> = new Set([
 interface AskedPress {
   readonly entry: BrowserViewEntry;
   readonly mouse: MouseInputEvent;
+  readonly heardAt: number;
   readonly answer: (isMeant: boolean) => void;
 }
 
@@ -405,6 +408,13 @@ export class BrowserViewViewport {
       : sender;
   }
 
+  /** `entry`'s page let nobody act on a press that is an embedded page's. */
+  takeMisroutedPress(entry: BrowserViewEntry, press: GuestFramePress): void {
+    const aim = this.states.get(entry)?.mouseAim;
+    if (aim?.takeMisrouted(press.button, press.pressedAt, press) !== true)
+      log.debug("[browser-view] no press is known for an embedded page's");
+  }
+
   /**
    * A mouse event Chromium sent to `entry`'s page. While phone density
    * enlarges the page, Chromium can pick the wrong frame for the person's
@@ -546,7 +556,12 @@ export class BrowserViewViewport {
     mouse: MouseInputEvent,
   ): Promise<boolean> {
     const { promise, resolve } = Promise.withResolvers<boolean>();
-    const asked: AskedPress = { entry, mouse, answer: resolve };
+    const asked: AskedPress = {
+      entry,
+      mouse,
+      heardAt: Date.now(),
+      answer: resolve,
+    };
     this.askedPresses.add(asked);
     try {
       return await withinViewportDeadline(
@@ -568,9 +583,13 @@ export class BrowserViewViewport {
         buttonOf(mouse) === report.button &&
         isNear({ x: mouse.x / zoom, y: mouse.y / zoom }, report),
     );
-    for (const { entry, mouse, answer } of about) {
-      if (mouse === about[0].mouse)
-        answer(entry.identity.registrationId === report.registrationId);
+    const mouse = pressMadeAt(about, report.pressedAt)?.mouse;
+    for (const asked of about) {
+      if (asked.mouse !== mouse) continue;
+      this.askedPresses.delete(asked);
+      asked.answer(
+        asked.entry.identity.registrationId === report.registrationId,
+      );
     }
   }
 
@@ -602,6 +621,9 @@ export class BrowserViewViewport {
           frameMouseTimeout,
         );
         if (outcome !== "outer") return outcome === "sent";
+        // The tab's page has said that this one is not its own.
+        if (press.outcome === "held" && press.isInFrame)
+          throw new Error("No embedded page is at the press any more.");
       } catch (error) {
         // A page around it can hang while the one that has the press works on:
         // without its release, a drag there would never end.

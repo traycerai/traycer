@@ -3,6 +3,12 @@ import type { MouseInputEvent, Point } from "electron";
 /** How far, in DIPs, a point may be from where the old placement would put it. */
 const AIM_SLACK = 3;
 
+/** What a page says of an older press answers nothing. */
+const REPORT_LIMIT_MS = 4_000;
+
+/** How far apart a page and main may read the time of the same moment. */
+const CLOCK_SLACK_MS = 20;
+
 export type MouseButton = NonNullable<MouseInputEvent["button"]>;
 
 /** Someone else is an agent or a remote viewer. */
@@ -20,10 +26,20 @@ interface Press {
   outcome: PressOutcome;
   /** Where it is on the page, in the page's own pixels; null when not known. */
   point: Point | null;
-  /** A page embedded in the tab's has it, in a process of its own. */
+  /** A page embedded in the tab's has it or is to get it, in its own process. */
   isInFrame: boolean;
   /** Settles once it is no longer "asked". */
   readonly answered: Promise<void>;
+}
+
+/** A press of the person's that went to the tab's own page. */
+interface PassedPress {
+  readonly mouse: MouseInputEvent;
+  readonly press: Press;
+  readonly heardAt: number;
+  /** Where that page heard it, in its own pixels. */
+  readonly point: Point;
+  release: MouseInputEvent | null;
 }
 
 /** The person's press or release, on its way to the page from here. */
@@ -93,6 +109,8 @@ export class BrowserViewMouseAim {
   private readonly held: HeldMouse[] = [];
   private isDelivering = false;
   private readonly presses = new Map<MouseButton, Press>();
+  /** The latest ones, which the page may still say were an embedded page's. */
+  private passed: PassedPress[] = [];
   /** The buttons someone else has down, and whether that is known or guessed. */
   private readonly othersButtons = new Map<MouseButton, "known" | "guessed">();
   /** The event sent from here that has yet to come by again. */
@@ -271,7 +289,41 @@ export class BrowserViewMouseAim {
     };
     this.presses.set(buttonOf(mouse), press);
     if (isHeld) this.hold({ mouse, press });
+    else if (!press.isInFrame) this.notePassed(mouse, press);
     return isHeld;
+  }
+
+  private notePassed(mouse: MouseInputEvent, press: Press): void {
+    const now = Date.now();
+    this.passed = this.passed.filter(
+      ({ heardAt }) => now - heardAt < REPORT_LIMIT_MS,
+    );
+    const { scale } = this.placed;
+    const point = { x: mouse.x / scale, y: mouse.y / scale };
+    this.passed.push({ mouse, press, heardAt: now, point, release: null });
+  }
+
+  /**
+   * The tab's page got a press on an element that holds an embedded page, and
+   * has let nobody act on it. When it is the person's, the embedded page gets
+   * it, and then its release: one that page heard before had no press, and
+   * makes no click. False when no such press is known.
+   */
+  takeMisrouted(button: MouseButton, pressedAt: number, point: Point): boolean {
+    const passed = pressMadeAt(
+      this.passed.filter(
+        (one) => buttonOf(one.mouse) === button && isNear(one.point, point),
+      ),
+      pressedAt,
+    );
+    if (passed === null) return false;
+    this.passed.splice(this.passed.indexOf(passed), 1);
+    const { mouse, press, release } = passed;
+    press.outcome = "held";
+    press.isInFrame = true;
+    this.hold({ mouse, press });
+    if (release !== null) this.hold({ mouse: release, press });
+    return true;
   }
 
   /**
@@ -305,8 +357,10 @@ export class BrowserViewMouseAim {
     const press = this.presses.get(button);
     if (press === undefined) return;
     this.presses.delete(button);
-    if (press.outcome !== "dropped")
-      this.hold({ mouse: { ...mouse, ...OFF_PAGE }, press });
+    if (press.outcome === "dropped") return;
+    const release = { ...mouse, ...OFF_PAGE };
+    this.noteReleased(release, press);
+    this.hold({ mouse: release, press });
   }
 
   private takeRelease(mouse: MouseInputEvent, waits: boolean): boolean {
@@ -314,12 +368,18 @@ export class BrowserViewMouseAim {
     const press = this.presses.get(button) ?? null;
     this.presses.delete(button);
     if (press?.outcome === "dropped") return true;
+    if (press !== null) this.noteReleased(mouse, press);
     if (press === null || press.outcome === "passed") {
       // Chromium takes the release to the embedded page that has the press.
       if (!waits || press?.isInFrame === true) return false;
     }
     this.hold({ mouse, press });
     return true;
+  }
+
+  private noteReleased(mouse: MouseInputEvent, press: Press): void {
+    const passed = this.passed.find((one) => one.press === press);
+    if (passed !== undefined) passed.release = mouse;
   }
 
   private hold(held: HeldMouse): void {
@@ -416,6 +476,22 @@ export class BrowserViewMouseAim {
       this.expected = null;
     }
   }
+}
+
+/**
+ * The press a page means that heard one made at `pressedAt`, out of those main
+ * heard that are like it in all else, in their order. Main hears none before it
+ * is made, and reports come in the order of their presses, so it is the first
+ * one heard since. Null when it is too old to act on.
+ */
+export function pressMadeAt<T extends { readonly heardAt: number }>(
+  presses: readonly T[],
+  pressedAt: number,
+): T | null {
+  if (Date.now() - pressedAt >= REPORT_LIMIT_MS) return null;
+  return (
+    presses.find(({ heardAt }) => heardAt >= pressedAt - CLOCK_SLACK_MS) ?? null
+  );
 }
 
 export function buttonOf(mouse: MouseInputEvent): MouseButton {

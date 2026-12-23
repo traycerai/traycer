@@ -19,7 +19,7 @@ const ipc = vi.hoisted(() => ({
 
 vi.mock("electron", () => ({ ipcRenderer: ipc }));
 
-import { BROWSER_GUEST_REGISTRATION_ATTRIBUTE } from "@traycer-clients/shared/platform/browser-view";
+import { BROWSER_GUEST_REGISTRATION_ATTRIBUTE } from "../../ipc-contracts/browser-guest-press-types";
 import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import { buildBrowserViewBridge } from "../browser-view-bridge";
 
@@ -31,6 +31,11 @@ const RIGHT = 2;
 /** `MouseEvent.buttons` has these, in the order of `button`. */
 const HELD = [1, 4, 2] as const;
 const AT = { clientX: 30, clientY: 40 };
+
+/** Main's clock and the page's as a press is heard, and how old it is then. */
+const NOW = 1_000_000;
+const PAGE_NOW = 5_000;
+const AGE = 30;
 
 const PRESS_EVENTS = [
   "pointerdown",
@@ -47,13 +52,15 @@ const PRESS_EVENTS = [
 const byThePerson = new WeakSet<Event>();
 
 /**
- * `event` as the browser would mark the person's. jsdom marks every dispatched
- * event untrusted and lets nobody redefine that on the event itself.
+ * `event` as the browser would mark the person's, made `AGE` ago. jsdom marks
+ * every dispatched event untrusted and lets nobody redefine that on the event
+ * itself, and stamps it by another clock than a browser does.
  */
 function asTrusted(event: Event): Event {
   return new Proxy(event, {
     get(target, key) {
       if (key === "isTrusted") return true;
+      if (key === "timeStamp") return PAGE_NOW - AGE;
       const value: unknown = Reflect.get(target, key);
       return typeof value === "function" ? value.bind(target) : value;
     },
@@ -156,6 +163,8 @@ describe("a press the app's own page gets on a browser tab", () => {
   });
 
   beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    vi.spyOn(performance, "now").mockReturnValue(PAGE_NOW);
     const wrapper = document.createElement("div");
     wrapper.setAttribute(BROWSER_GUEST_REGISTRATION_ATTRIBUTE, "reg-1");
     guest = document.createElement("webview");
@@ -181,6 +190,7 @@ describe("a press the app's own page gets on a browser tab", () => {
 
   afterEach(() => {
     listeners.abort();
+    vi.restoreAllMocks();
   });
 
   it("keeps a press on a tab from the app, and reports which tab", () => {
@@ -199,7 +209,13 @@ describe("a press the app's own page gets on a browser tab", () => {
     expect(reports()).toEqual([
       [
         RunnerHostInvoke.browserViewGuestPressReport,
-        { button: "left", x: 30, y: 40, registrationId: "reg-1" },
+        {
+          button: "left",
+          pressedAt: NOW - AGE,
+          x: 30,
+          y: 40,
+          registrationId: "reg-1",
+        },
       ],
     ]);
   });
@@ -223,7 +239,13 @@ describe("a press the app's own page gets on a browser tab", () => {
     expect(reports()).toEqual([
       [
         RunnerHostInvoke.browserViewGuestPressReport,
-        { button: "left", x: 30, y: 40, registrationId: null },
+        {
+          button: "left",
+          pressedAt: NOW - AGE,
+          x: 30,
+          y: 40,
+          registrationId: null,
+        },
       ],
     ]);
   });
@@ -256,7 +278,13 @@ describe("a press the app's own page gets on a browser tab", () => {
     expect(reports()).toEqual([
       [
         RunnerHostInvoke.browserViewGuestPressReport,
-        { button: "right", x: 30, y: 40, registrationId: "reg-1" },
+        {
+          button: "right",
+          pressedAt: NOW - AGE,
+          x: 30,
+          y: 40,
+          registrationId: "reg-1",
+        },
       ],
     ]);
   });
@@ -270,7 +298,13 @@ describe("a press the app's own page gets on a browser tab", () => {
     expect(reports()).toEqual([
       [
         RunnerHostInvoke.browserViewGuestPressReport,
-        { button: "middle", x: 30, y: 40, registrationId: "reg-1" },
+        {
+          button: "middle",
+          pressedAt: NOW - AGE,
+          x: 30,
+          y: 40,
+          registrationId: "reg-1",
+        },
       ],
     ]);
   });
@@ -297,7 +331,13 @@ describe("a press the app's own page gets on a browser tab", () => {
     expect(reports()).toEqual([
       [
         RunnerHostInvoke.browserViewGuestPressReport,
-        { button: "left", x: 30, y: 40, registrationId: "reg-1" },
+        {
+          button: "left",
+          pressedAt: NOW - AGE,
+          x: 30,
+          y: 40,
+          registrationId: "reg-1",
+        },
       ],
     ]);
   });
@@ -389,7 +429,13 @@ describe("a press the app's own page gets on a browser tab", () => {
     expect(reports()).toEqual([
       [
         RunnerHostInvoke.browserViewGuestPressReport,
-        { button: "left", x: 30, y: 40, registrationId: null },
+        {
+          button: "left",
+          pressedAt: NOW - AGE,
+          x: 30,
+          y: 40,
+          registrationId: null,
+        },
       ],
     ]);
   });
@@ -408,11 +454,23 @@ describe("a press the app's own page gets on a browser tab", () => {
     expect(reports()).toEqual([
       [
         RunnerHostInvoke.browserViewGuestPressReport,
-        { button: "left", x: 30, y: 40, registrationId: null },
+        {
+          button: "left",
+          pressedAt: NOW - AGE,
+          x: 30,
+          y: 40,
+          registrationId: null,
+        },
       ],
       [
         RunnerHostInvoke.browserViewGuestPressReport,
-        { button: "right", x: 30, y: 40, registrationId: "reg-1" },
+        {
+          button: "right",
+          pressedAt: NOW - AGE,
+          x: 30,
+          y: 40,
+          registrationId: "reg-1",
+        },
       ],
     ]);
   });

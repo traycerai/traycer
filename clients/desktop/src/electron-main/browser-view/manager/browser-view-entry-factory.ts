@@ -3,14 +3,20 @@ import type {
   Event,
   Input,
   InputEvent,
+  IpcMainEvent,
   MouseInputEvent,
   RenderProcessGoneDetails,
   Result,
 } from "electron";
+import { z } from "zod";
 import {
   browserZoomStepForKey,
   type BrowserViewStatus,
 } from "@traycer-clients/shared/platform/browser-view";
+import {
+  GUEST_FRAME_PRESS_CHANNEL,
+  type GuestFramePress,
+} from "../../../ipc-contracts/guest-frame-press-channel";
 import { log } from "../../app/logger";
 import { guestNavigationGuards } from "../browser-guest-navigation";
 import type { BrowserViewWebContents } from "../browser-view-port";
@@ -52,6 +58,15 @@ import {
 
 /** Chromium's `net::ERR_ABORTED`: the navigation was cancelled, not refused. */
 const ERR_ABORTED = -3;
+
+const guestFramePressSchema: z.ZodType<GuestFramePress> = z
+  .object({
+    button: z.enum(["left", "middle", "right"]),
+    pressedAt: z.number(),
+    x: z.number(),
+    y: z.number(),
+  })
+  .strict();
 
 /** Bounded, single-line copy for a load failure the tile shows the user. */
 function failedLoadReason(errorDescription: string): string {
@@ -117,6 +132,11 @@ interface BrowserViewEntryFactoryOptions {
     mouse: MouseInputEvent,
     pressSender: MouseSender | null,
   ) => MouseSender | "taken";
+  /** The guest's own page got a press that is an embedded page's. */
+  readonly takeMisroutedPress: (
+    entry: BrowserViewEntry,
+    press: GuestFramePress,
+  ) => void;
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -176,6 +196,10 @@ export class BrowserViewEntryFactory {
     mouse: MouseInputEvent,
     pressSender: MouseSender | null,
   ) => MouseSender | "taken";
+  private readonly takeMisroutedPress: (
+    entry: BrowserViewEntry,
+    press: GuestFramePress,
+  ) => void;
   private readonly isRemoteDebuggingOn: () => boolean;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -203,6 +227,7 @@ export class BrowserViewEntryFactory {
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeGuestMouse = options.observeGuestMouse;
     this.takeGuestMouse = options.takeGuestMouse;
+    this.takeMisroutedPress = options.takeMisroutedPress;
     this.observeNavigation = options.observeNavigation;
     this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
     this.userActivation = options.userActivation;
@@ -284,6 +309,20 @@ export class BrowserViewEntryFactory {
             this.userActivation.tileInput(entry, "press");
           } else this.userActivation.driven(entry);
           if (!press.injected) beginPress(mouse.button);
+        },
+        "ipc-message": (
+          event: IpcMainEvent,
+          channel: string,
+          payload: unknown,
+        ): void => {
+          // The preload runs in the main frame.
+          if (
+            channel !== GUEST_FRAME_PRESS_CHANNEL ||
+            event.senderFrame?.parent !== null
+          )
+            return;
+          const press = guestFramePressSchema.safeParse(payload);
+          if (press.success) this.takeMisroutedPress(entry, press.data);
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);

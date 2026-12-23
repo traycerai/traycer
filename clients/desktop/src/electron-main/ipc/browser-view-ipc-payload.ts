@@ -165,6 +165,7 @@ const guestHeldInputReportSchema: z.ZodType<BrowserViewGuestHeldInputReport> =
 const guestPressReportSchema: z.ZodType<BrowserGuestPressReport> = z
   .object({
     button: z.enum(["left", "middle", "right"]),
+    pressedAt: z.number(),
     x: z.number(),
     y: z.number(),
     registrationId: nonEmptyStringSchema.nullable(),

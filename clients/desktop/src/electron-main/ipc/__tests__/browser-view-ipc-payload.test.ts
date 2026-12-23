@@ -167,6 +167,7 @@ describe("browserViewIpcPayload.guestDrawHoldApplied", () => {
 describe("browserViewIpcPayload.guestPressReport", () => {
   const report = {
     button: "left",
+    pressedAt: 1_000,
     x: 12.5,
     y: 40,
     registrationId: "registration-1",
@@ -184,11 +185,12 @@ describe("browserViewIpcPayload.guestPressReport", () => {
     ).toEqual({ ...report, registrationId: null });
   });
 
-  it("rejects an empty registration, another button, a point that is not a number and an extra key", () => {
+  it("rejects an empty registration, another button, a point that is not a number, no time and an extra key", () => {
     const refused = [
       { ...report, registrationId: "" },
       { ...report, button: "back" },
       { ...report, x: "12.5" },
+      { ...report, pressedAt: undefined },
       { ...report, windowId: "window-2" },
     ];
     expect(
@@ -196,7 +198,7 @@ describe("browserViewIpcPayload.guestPressReport", () => {
         (payload) =>
           browserViewIpcPayload.guestPressReport.safeParse(payload).success,
       ),
-    ).toEqual([false, false, false, false]);
+    ).toEqual([false, false, false, false, false]);
   });
 });
 

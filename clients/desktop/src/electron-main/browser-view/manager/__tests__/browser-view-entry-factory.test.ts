@@ -19,6 +19,11 @@ import { BrowserViewFind } from "../browser-view-find";
 import type { MouseSender } from "../browser-view-mouse-aim";
 import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
 import { BrowserViewPopups } from "../browser-view-popups";
+import {
+  GUEST_FRAME_PRESS_CHANNEL,
+  type GuestFramePress,
+} from "../../../../ipc-contracts/guest-frame-press-channel";
+import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../../../ipc-contracts/guest-prompt-channel";
 import { RunnerHostEvent } from "../../../../ipc-contracts/ipc-channels";
 import { BrowserViewDebugSessions } from "../debug-session-for";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
@@ -105,6 +110,11 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
   /** Who each event was said to be a press of, in order. */
   const saidPressSender: Array<MouseSender | null> = [];
   const navigations: string[] = [];
+  /** The presses said to be on an element that holds an embedded page. */
+  const framePresses: Array<{
+    readonly entry: BrowserViewEntry;
+    readonly press: GuestFramePress;
+  }> = [];
   const userActivation = new BrowserViewUserActivation(
     () => clock.now,
     isRemoteDebuggingOn,
@@ -154,6 +164,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
       saidPressSender.push(pressSender);
       return taken.has(mouse) ? "taken" : "other";
     },
+    takeMisroutedPress: (entry, press) => framePresses.push({ entry, press }),
     observeGuestMouse: (entry, mouse) => {
       mice.push({ entry, mouse });
       return lostPresses.has(mouse);
@@ -183,6 +194,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     lostPresses,
     taken,
     saidPressSender,
+    framePresses,
     navigations,
     reports,
     reportedRefusals,
@@ -375,6 +387,63 @@ describe("BrowserViewEntryFactory", () => {
     },
   );
 
+  it("passes on a press the guest's preload reports from its main frame", () => {
+    const { contents, entry, framePresses } = createHarness({ now: 0 }, false);
+    const press = { button: "left", pressedAt: 1_000, x: 12.5, y: 40 };
+
+    contents.emit(
+      "ipc-message",
+      { senderFrame: { parent: null } },
+      GUEST_FRAME_PRESS_CHANNEL,
+      press,
+    );
+
+    expect(framePresses).toHaveLength(1);
+    expect(framePresses[0]?.entry).toBe(entry);
+    expect(framePresses[0]?.press).toEqual(press);
+  });
+
+  it.each([
+    { what: "a subframe", senderFrame: { parent: {} } },
+    { what: "a frame that is gone", senderFrame: null },
+    { what: "another channel", channel: GUEST_PROMPT_RELAYED_CHANNEL },
+    {
+      what: "another button",
+      payload: { button: "back", pressedAt: 1_000, x: 1, y: 2 },
+    },
+    {
+      what: "a point that is no number",
+      payload: { button: "left", pressedAt: 1_000, x: "1", y: 2 },
+    },
+    {
+      what: "a press with no time",
+      payload: { button: "left", x: 1, y: 2 },
+    },
+    {
+      what: "a payload with more in it",
+      payload: {
+        button: "left",
+        pressedAt: 1_000,
+        x: 1,
+        y: 2,
+        registrationId: "agent",
+      },
+    },
+    { what: "no payload", payload: null },
+  ])("takes no press from $what", (row) => {
+    const { contents, framePresses } = createHarness({ now: 0 }, false);
+    const { senderFrame, channel, payload } = {
+      senderFrame: { parent: null },
+      channel: GUEST_FRAME_PRESS_CHANNEL,
+      payload: { button: "left", pressedAt: 1_000, x: 1, y: 2 },
+      ...row,
+    };
+
+    contents.emit("ipc-message", { senderFrame }, channel, payload);
+
+    expect(framePresses).toEqual([]);
+  });
+
   it("does not observe an injected press as desktop input", () => {
     const { agentFocus, contents, observed } = createHarness({ now: 0 }, false);
     vi.spyOn(agentFocus, "takeInjectedPress").mockReturnValueOnce(true);
@@ -490,6 +559,7 @@ describe("BrowserViewEntryFactory", () => {
       observeGuestScroll: () => undefined,
       observeGuestMouse: () => false,
       takeGuestMouse: () => "other",
+      takeMisroutedPress: () => undefined,
       isRemoteDebuggingOn: () => false,
       observeNavigation: () => undefined,
       userActivation: new BrowserViewUserActivation(
