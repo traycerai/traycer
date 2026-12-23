@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  taskAppearanceSchema,
+  taskKindSchema,
+} from "@traycer/protocol/host/epic/task-kind";
 import { savedBotAppearanceSchema } from "./skills-pick";
 
 /**
@@ -27,6 +31,14 @@ const newSkillsModeSchema = skillModeSchema.extract([
 ]);
 export type NewSkillsMode = z.infer<typeof newSkillsModeSchema>;
 
+/**
+ * Where a skill from a repository is changed: here, for an imported one
+ * (`traycer`), or in its repository, for one of a repository the environment
+ * follows (`git`).
+ */
+const skillHomeSchema = z.enum(["traycer", "git"]);
+export type SkillHome = z.infer<typeof skillHomeSchema>;
+
 export const skillSourceRefKindSchema = z.enum(["branch", "pinned"]);
 export type SkillSourceRefKind = z.infer<typeof skillSourceRefKindSchema>;
 
@@ -39,6 +51,7 @@ export interface SkillSource {
 /** Repository source metadata normalized from either the full server payload or a minimal stub. */
 export interface ListedSkillSource {
   readonly kind: "repo";
+  readonly home: SkillHome;
   readonly label: string;
   readonly refKind: SkillSourceRefKind;
   readonly ref: string | null;
@@ -51,6 +64,7 @@ export interface ListedSkillSource {
 const repoSourceWireSchema = z.union([
   z.object({
     kind: z.literal("repo").optional(),
+    home: skillHomeSchema.default("traycer"),
     label: z.string(),
     customized: z.boolean().optional(),
     refKind: skillSourceRefKindSchema,
@@ -61,6 +75,7 @@ const repoSourceWireSchema = z.union([
   }),
   z.object({
     kind: z.literal("repo"),
+    home: skillHomeSchema.default("traycer"),
     label: z.string(),
     customized: z.boolean().default(false),
   }),
@@ -74,6 +89,7 @@ function normalizeRepoSource(
   if ("refKind" in raw) {
     return {
       kind: "repo",
+      home: raw.home,
       label: raw.label,
       refKind: raw.refKind,
       ref: raw.ref,
@@ -85,6 +101,7 @@ function normalizeRepoSource(
   }
   return {
     kind: "repo",
+    home: raw.home,
     label: raw.label,
     refKind: "branch",
     ref: null,
@@ -141,6 +158,14 @@ const authorSchema = z.object({
 });
 export type Author = z.infer<typeof authorSchema>;
 
+/** Whether a task is a factory. A kind this build cannot read, and a server from before it was sent, read as a task. */
+const placeTaskKindSchema = taskKindSchema.default("task").catch("task");
+/** A task's saved look, null for none, which a factory's badge is drawn in. */
+const placeTaskAppearanceSchema = taskAppearanceSchema
+  .nullable()
+  .default(null)
+  .catch(null);
+
 /**
  * One place a skill applies. `name` is null for a task or bot this person
  * cannot open, as is a bot's saved look. A bot names the task it is in,
@@ -155,12 +180,16 @@ const placeSchema = z.discriminatedUnion("kind", [
     kind: z.literal("factory"),
     taskId: z.string(),
     name: z.string().nullable(),
+    taskKind: placeTaskKindSchema,
+    appearance: placeTaskAppearanceSchema,
   }),
   z.object({
     kind: z.literal("bot"),
     chatId: z.string(),
     taskId: z.string().nullable().default(null),
     taskName: z.string().nullable().default(null),
+    taskKind: placeTaskKindSchema,
+    taskAppearance: placeTaskAppearanceSchema,
     name: z.string().nullable(),
     appearance: savedBotAppearanceSchema,
   }),
@@ -303,6 +332,14 @@ export function modeOnceAccepted(
 /** Whether a sourced skill carries local edits distinct from its update source. */
 export function skillIsCustomized(skill: ListedSkill): boolean {
   return skill.source !== null && skill.source.customized;
+}
+
+/**
+ * Whether the skill is of a repository the environment follows. Its text is
+ * changed there, so here it is only set, and applied to places, by an admin.
+ */
+export function skillIsFollowed(skill: ListedSkill): boolean {
+  return skill.source !== null && skill.source.home === "git";
 }
 
 /** A listed skill with a copy in use here: the only kind that opens. */
