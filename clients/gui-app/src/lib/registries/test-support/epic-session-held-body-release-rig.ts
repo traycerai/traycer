@@ -1129,6 +1129,7 @@ export async function openReleaseRig(
       expect(spy.sessions).toHaveLength(priorCount + 1);
       const session = spy.sessions.at(priorCount);
       assertPoolTaskLanes(session, "expected a newly retargeted session");
+      session.artifactMinor = minorOf(hostId);
       return session;
     },
     stageSecondPool: async () => {
@@ -1136,6 +1137,7 @@ export async function openReleaseRig(
       await waitFor(() => expect(spy.sessions).toHaveLength(4));
       const session = spy.sessions.at(3);
       assertPoolTaskLanes(session, "expected the next pool task lanes");
+      session.artifactMinor = minorOf(POOL_HOST_ID);
       const epoch = `${name}-pool-2`;
       return () => {
         session.status.onConnectionStatus("open", null, null, null);

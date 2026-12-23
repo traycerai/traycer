@@ -279,10 +279,63 @@ it.each<{ name: string; base: Json[]; edit: Edit }>([
     edit: [line("see  ok")],
   },
   {
+    name: "a word before a bold one that starts the same",
+    base: [line("one two ", bold("three"))],
+    edit: [line("one ", bold("three"))],
+  },
+  {
     name: "part of a link",
     base: [line("see ", link("the whole page"), " ok")],
     edit: [line("see ", link("the page"), " ok")],
   },
 ])("leaves one line where the writer only deleted $name", ({ base, edit }) => {
   expect(placed(base, edit, base)).toBe(reads(...base));
+});
+
+it.each<{ name: string; base: Json[]; edit: Json[] }>([
+  {
+    name: "a word made bold and another deleted",
+    base: [line("one two three")],
+    edit: [line("one ", bold("three"))],
+  },
+  {
+    name: "a heading's level changed and a word deleted",
+    base: [heading(1, "one two")],
+    edit: [heading(2, "one")],
+  },
+  {
+    name: "a mention changed and a word deleted",
+    base: [line("see it ", A, " ok")],
+    edit: [line("see ", B, " ok")],
+  },
+  {
+    name: "a task ticked and a word in it deleted",
+    base: [tasks(task(false, "buy milk now"))],
+    edit: [tasks(task(true, "buy milk"))],
+  },
+])("leaves $name once where the server has it already", ({ base, edit }) => {
+  expect(placed(base, edit, edit)).toBe(reads(...edit));
+});
+
+it.each([
+  { name: "left as it was", served: "buy milk now" },
+  { name: "added a word to", served: "buy milk now please" },
+])(
+  "leaves a task once that someone else ticked too and $name",
+  ({ served }) => {
+    expect(
+      placed(
+        [tasks(task(false, "buy milk now"))],
+        [tasks(task(true, "buy milk"))],
+        [tasks(task(true, served))],
+      ),
+    ).toBe(reads(tasks(task(true, served))));
+  },
+);
+
+it("places a typed letter although the server's line reads the same", () => {
+  const edit = [line("one ", bold("three"), "!")];
+  expect(placed([line("one two three")], edit, edit)).toBe(
+    reads(...edit, ...edit),
+  );
 });
