@@ -394,6 +394,7 @@ function mountConfigurationPermissionBoundary(options: {
   readonly failEnvironmentList?: { current: boolean };
   readonly children?: ReactNode;
   readonly handlers?: MockHandlerMap<HostRpcRegistry>;
+  readonly registeredHosts?: () => Promise<HostListResponse | null>;
 }): TeamPageHarness["queryClient"] {
   const handlers: MockHandlerMap<HostRpcRegistry> = {
     "environment.list": () => {
@@ -404,6 +405,8 @@ function mountConfigurationPermissionBoundary(options: {
     ...options.handlers,
   };
   const harness = mountTeamPage(poolSource("admin"), handlers);
+  if (options.registeredHosts !== undefined)
+    harness.auth.fetchRegisteredHosts = options.registeredHosts;
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(harness.queryClient),
@@ -1515,6 +1518,21 @@ describe("configuration access while this computer's owner is being read", () =>
       personalEditable: false,
       saysReadOnly: false,
     });
+  });
+
+  it("says Personal is read-only on a team's remote computer before the registry answers", async () => {
+    mountConfigurationPermissionBoundary({
+      target: { kind: "personal" },
+      environments: [PERSONAL],
+      activeHost: TEAM_OWNED_PHYSICAL_HOST,
+      registeredHosts: () => new Promise(() => undefined),
+    });
+
+    const probe = await screen.findByTestId("configuration-permission-probe");
+    expect(probe.getAttribute("data-can-edit")).toBe("false");
+    expect(
+      screen.getByText("You can see Personal's settings but not change them."),
+    ).toBeTruthy();
   });
 
   it("keeps Personal read-only after a cold registry failure", async () => {

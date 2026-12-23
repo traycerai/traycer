@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, type ReactNode } from "react";
 import { Plus, Search, X } from "lucide-react";
 import { settingsRailRowClassName } from "@/components/settings/settings-rail-row";
 import { Button } from "@/components/ui/button";
@@ -91,15 +91,17 @@ function RailRow(props: {
 /** Every tier in the order they are matched, with search and "+ New tier". */
 export function RoutingTierRail(props: {
   readonly tiers: readonly RoutingTier[];
+  readonly query: string;
+  readonly onQueryChange: (query: string) => void;
   readonly selectedKey: string | null;
   readonly readOnly: boolean;
   readonly onSelect: (key: string) => void;
   readonly onMove: (from: number, to: number) => void;
   readonly onNewTier: () => void;
 }): ReactNode {
-  const { tiers, selectedKey, readOnly, onMove } = props;
+  const { tiers, query, onQueryChange, selectedKey, readOnly, onMove } = props;
   const catalogs = useRoutingCatalogs();
-  const [query, setQuery] = useState("");
+  const searchBox = useRef<HTMLInputElement>(null);
   const hintId = useId();
   const searchable = tiers.length > SEARCH_ABOVE;
   const needle = searchable ? query.trim().toLowerCase() : "";
@@ -135,13 +137,14 @@ export function RoutingTierRail(props: {
               <Search className="size-3.5" aria-hidden />
             </InputGroupAddon>
             <InputGroupInput
+              ref={searchBox}
               type="text"
               aria-label="Search tiers"
               placeholder="Search"
               autoComplete="off"
               spellCheck={false}
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => onQueryChange(event.target.value)}
             />
             {query === "" ? null : (
               <InputGroupAddon align="inline-end">
@@ -149,7 +152,10 @@ export function RoutingTierRail(props: {
                   type="button"
                   size="icon-xs"
                   aria-label="Clear tier search"
-                  onClick={() => setQuery("")}
+                  onClick={() => {
+                    onQueryChange("");
+                    searchBox.current?.focus();
+                  }}
                 >
                   <X className="size-3.5" aria-hidden />
                 </InputGroupButton>
@@ -201,10 +207,7 @@ export function RoutingTierRail(props: {
             className="w-full justify-start"
             data-new-tier
             disabled={hasBlank}
-            onClick={() => {
-              setQuery("");
-              props.onNewTier();
-            }}
+            onClick={props.onNewTier}
           >
             <Plus aria-hidden />
             New tier

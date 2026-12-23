@@ -36,6 +36,24 @@ for (const height of [560, 860]) {
   }
 }
 
+test("scrolls a long tier to its last control", async ({ page }) => {
+  await open(page, { width: 960, height: 560 }, "?tiers=40");
+  await page.getByRole("button", { name: /^tier-1\b/ }).click();
+  const addModel = page.getByRole("button", { name: "Add model" });
+  await expect(addModel).not.toBeInViewport();
+
+  await page.mouse.move(600, 380);
+  await page.mouse.wheel(0, 5_000);
+
+  await expect(addModel).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("button", { name: "Change" })).toBeInViewport({
+    ratio: 1,
+  });
+  await expect(page.getByRole("textbox", { name: "Tier name" })).toBeInViewport(
+    { ratio: 1 },
+  );
+});
+
 test("centres its loading mark in the pane", async ({ page }) => {
   const pane = await open(page, { width: 960, height: 860 }, "?loading");
   const mark = page.getByText("Loading model routing…");

@@ -886,6 +886,14 @@ describe("tiers", () => {
         "button",
       ),
     ).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: "Clear tier search" }));
+    await user.keyboard("tier 38");
+    expect(tierRow(/^tier 38sonnet/)).toBeTruthy();
+    expect(
+      screen.getByRole<HTMLInputElement>("textbox", { name: "Search tiers" })
+        .value,
+    ).toBe("tier 38");
   });
 
   it("moves a tier past its neighbour in the search, not in the whole list", async () => {
@@ -1059,6 +1067,31 @@ describe("tiers", () => {
 
     await user.click(back);
     expect(document.activeElement).toBe(tierRow(/^light/));
+  });
+
+  it("keeps the search on a phone while one of its tiers is open", async () => {
+    viewport.phone = true;
+    const user = userEvent.setup();
+    const many = Array.from({ length: 12 }, (_, index) =>
+      tier(`tier ${String(index + 1)}`, ["sonnet"]),
+    );
+    const { store } = editable(
+      policyWith({ tierGroups: many, defaultTierGroupId: null }),
+    );
+    mount(store, NO_COMPUTER);
+    await user.type(
+      screen.getByRole("textbox", { name: "Search tiers" }),
+      "tier 12",
+    );
+
+    await user.click(tierRow(/^tier 12sonnet/));
+    await user.click(screen.getByRole("button", { name: "Tiers" }));
+
+    expect(
+      within(screen.getByRole("list", { name: "Tiers" })).getAllByRole(
+        "button",
+      ),
+    ).toEqual([tierRow(/^tier 12sonnet/)]);
   });
 
   it("leaves a row another window changed alone, and adds rather than replaces", async () => {

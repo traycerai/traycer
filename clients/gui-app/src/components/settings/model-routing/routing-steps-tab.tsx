@@ -49,8 +49,8 @@ export function RoutingStepsTab(props: {
         <div>
           <h3 className="text-ui-base font-semibold">Try these in order</h3>
           <p className="mt-0.5 text-ui-sm text-muted-foreground">
-            Steps that can’t fix the problem are skipped. A switch uses the
-            other account’s plan or credits.
+            Steps that can’t fix the problem are skipped. A switch uses the plan
+            or credits of the account it moves to.
           </p>
         </div>
         <ol className="divide-y divide-border rounded-lg border border-border">

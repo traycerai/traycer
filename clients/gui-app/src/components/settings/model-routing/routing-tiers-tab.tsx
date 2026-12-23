@@ -64,6 +64,8 @@ export function RoutingTiersTab(props: {
   const mobile = useIsMobileViewport();
   // On a phone the list and one tier take turns.
   const [open, setOpen] = useState(false);
+  // Held here because the list is gone while a phone shows a tier.
+  const [query, setQuery] = useState("");
   const root = useRef<HTMLDivElement>(null);
   // Where focus goes once the change just made is on the page.
   const afterRender = useRef<((page: HTMLElement) => void) | null>(null);
@@ -142,12 +144,15 @@ export function RoutingTiersTab(props: {
   const list = (
     <RoutingTierRail
       tiers={draft.tiers}
+      query={query}
+      onQueryChange={setQuery}
       selectedKey={selected?.key ?? null}
       readOnly={readOnly}
       onSelect={select}
       onMove={(from, to) => onEdit((current) => moveTier(current, from, to))}
       onNewTier={() => {
         const tier = newTier();
+        setQuery("");
         afterRender.current = (page) => {
           page
             .querySelector(SELECTED_ROW)

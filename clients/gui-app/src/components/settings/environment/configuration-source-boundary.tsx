@@ -126,11 +126,13 @@ export function ConfigurationSourceBoundary(props: {
   // computer.
   const windowOwnership = useWindowHostOwnership();
   const physicalOwnership = usePhysicalHostOwnership();
-  const onTeamComputer =
-    (props.section === "permissions" || props.section === "fallback"
+  const ownership =
+    props.section === "permissions" || props.section === "fallback"
       ? physicalOwnership
-      : windowOwnership) !== "not-team";
-  const ownershipPending = useRegisteredHosts().isPending;
+      : windowOwnership;
+  const onTeamComputer = ownership !== "not-team";
+  const registryPending = useRegisteredHosts().isPending;
+  const ownershipPending = ownership === "unknown" && registryPending;
   const { list, descriptor } = useConfigurationTarget(target);
   const listFailed = list.isError;
   const source = useMemo<ConfigurationSource>(() => {
