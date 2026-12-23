@@ -1377,6 +1377,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         revision: 1,
         applied: true,
+        squeeze: 1,
       }),
     ]);
   });
@@ -1438,6 +1439,7 @@ describe("persistent browser guest host", () => {
           registrationId: REGISTRATION_A,
           revision: 1,
           applied: true,
+          squeeze: 0.5,
         },
       ]);
       expect(guestNodes(REGISTRATION_A).wrapper).toBe(first.wrapper);
@@ -1479,6 +1481,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         revision: 2,
         applied: true,
+        squeeze: 1,
       });
       expect(guestNodes(REGISTRATION_A).webview).toBe(first.webview);
       expect(first.webview.style.width).toBe("1280px");
@@ -1633,6 +1636,7 @@ describe("persistent browser guest host", () => {
           registrationId: REGISTRATION_A,
           revision: 1,
           applied: true,
+          squeeze: 1,
         },
       ]);
 
@@ -2858,7 +2862,14 @@ describe("persistent browser guest host phone density scaling", () => {
       6,
     );
 
+    // The last step of the scale, without which nothing is reported yet.
+    await drawFrame();
     await waitForViewportRequest();
+    expect(bridge.guestViewportResultCalls.at(-1)).toMatchObject({
+      requestId: "req-density-1",
+      applied: true,
+      squeeze: displayScale,
+    });
 
     confirmBrowserGuestViewport({
       registrationId: REGISTRATION_A,
@@ -2938,6 +2949,67 @@ describe("persistent browser guest host phone density scaling", () => {
     await drawFrame();
     expect(webview.style.transform).toBe(`scale(${displayScale})`);
     expect(browserGuestScale(REGISTRATION_A)).toBe(displayScale);
+  });
+});
+
+describe("a confirmed phone-density box at scale 1", () => {
+  it("is kept, so the box stays as asked while the desktop's mouse is in use", async () => {
+    vi.useFakeTimers();
+    const bridge = new FakeBrowserViewBridge({});
+    startHost(bridge, NOOP_ACTIVATE);
+    bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+    const { webview } = guestNodes(REGISTRATION_A);
+    setOwnedPlacement(Symbol("tile"), {
+      registrationId: REGISTRATION_A,
+      instanceId: INSTANCE_A,
+      viewTabId: "view-1",
+      viewTabKind: "epic",
+      paneId: "pane-1",
+      presented: true,
+      viewport: {
+        width: 390,
+        height: 844,
+        scale: 1,
+        autoFit: true,
+        requestId: "req-unenlarged",
+      },
+    });
+    setMeasuredGuestSize(webview, 390, 844);
+    bridge.emitGuestViewportRequested({
+      requestId: "req-unenlarged",
+      registrationId: REGISTRATION_A,
+      revision: 1,
+      width: 390,
+      height: 844,
+      intent: { mode: "fit" },
+      zoom: 1,
+      remoteHolder: true,
+      densityScale: 1,
+    });
+    await waitForViewportRequest();
+
+    confirmBrowserGuestViewport({
+      registrationId: REGISTRATION_A,
+      state: {
+        sessionId: "session-1",
+        tabId: "tab-1",
+        intent: { mode: "fit" },
+        applied: { width: 390, height: 844, dpr: 2.5 },
+        revision: 1,
+        source: "user",
+        fitOwnerId: "phone-1",
+        touch: true,
+      },
+      zoom: 1,
+    });
+
+    expect(readBrowserGuestViewport(REGISTRATION_A)).toMatchObject({
+      requestId: "req-unenlarged",
+      confirmed: true,
+      width: 390,
+      height: 844,
+      densityScale: 1,
+    });
   });
 });
 
@@ -3120,5 +3192,222 @@ describe("a guest's scale while the window has yet to draw its new geometry", ()
     expect(startedAnimations.map(({ element }) => element.isConnected)).toEqual(
       [false],
     );
+  });
+});
+
+describe("the report of a viewport request that changes the density", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  interface Asked {
+    readonly revision: number;
+    readonly pageWidth: number;
+    readonly densityScale: number | null;
+    /** The guest measures the size asked for, so the request applies. */
+    readonly laidOut: boolean;
+  }
+
+  const DENSE: Asked = {
+    revision: 1,
+    pageWidth: 390,
+    densityScale: 2.5,
+    laidOut: true,
+  };
+
+  /** A guest a phone holds, on a tile that shows it at 0.8. */
+  function phoneGuest() {
+    const bridge = new FakeBrowserViewBridge({});
+    startHost(bridge, NOOP_ACTIVATE);
+    bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+    const { webview } = guestNodes(REGISTRATION_A);
+    const owner = Symbol("tile");
+    const ask = (asked: Asked): void => {
+      const { revision, pageWidth, densityScale, laidOut } = asked;
+      const width = Math.round(pageWidth * (densityScale ?? 1));
+      const height = Math.round(844 * (densityScale ?? 1));
+      const requestId = `viewport-${revision}`;
+      setOwnedPlacement(owner, {
+        ...PRESENTED_A,
+        viewport: {
+          width: pageWidth,
+          height: 844,
+          scale: 0.8,
+          autoFit: true,
+          requestId,
+        },
+      });
+      setMeasuredGuestSize(webview, laidOut ? width : width - 1, height);
+      bridge.emitGuestViewportRequested({
+        requestId,
+        registrationId: REGISTRATION_A,
+        revision,
+        width,
+        height,
+        intent: { mode: "fit" },
+        zoom: 1,
+        remoteHolder: true,
+        ...(densityScale === null ? {} : { densityScale }),
+      });
+    };
+    /** The reports made so far, with nothing more drawn. */
+    const reports = async () => {
+      await vi.advanceTimersByTimeAsync(0);
+      return bridge.guestViewportResultCalls.map(({ revision, applied }) => ({
+        revision,
+        applied,
+      }));
+    };
+    return { bridge, webview, ask, reports };
+  }
+
+  const FIRST = { revision: 1, applied: true };
+  const SECOND = { revision: 2, applied: true };
+
+  it("is made once the window has drawn both steps of the new geometry", async () => {
+    const { webview, ask, reports } = phoneGuest();
+
+    ask(DENSE);
+    expect(await reports()).toEqual([]);
+    await drawFrame();
+
+    // The exact scale is set now, and has its own frame still to be drawn.
+    expect(webview.style.transform).toBe(`scale(${0.8 / 2.5})`);
+    expect(await reports()).toEqual([]);
+    await drawFrame();
+    expect(await reports()).toEqual([FIRST]);
+  });
+
+  it("is made at once for a request with no density", async () => {
+    const { ask, reports } = phoneGuest();
+
+    ask({ ...DENSE, densityScale: null });
+
+    expect(await reports()).toEqual([FIRST]);
+  });
+
+  it.each([
+    { label: "none", densityScale: null },
+    { label: "2.5", densityScale: 2.5 },
+  ])(
+    "is made at once for a request that keeps the density, $label",
+    async ({ densityScale }) => {
+      const { ask, reports } = phoneGuest();
+      ask({ ...DENSE, densityScale });
+      await drawFrame();
+      await drawFrame();
+      expect(await reports()).toEqual([FIRST]);
+
+      // A new size, which the window has yet to draw.
+      ask({ ...DENSE, revision: 2, pageWidth: 400, densityScale });
+
+      expect(await reports()).toEqual([FIRST, SECOND]);
+    },
+  );
+
+  it.each([
+    { label: "none", densityScale: null },
+    { label: "1", densityScale: 1 },
+  ])(
+    "waits for the drawn box when the density goes back to $label",
+    async ({ densityScale }) => {
+      const { ask, reports } = phoneGuest();
+      ask(DENSE);
+      await drawFrame();
+      await drawFrame();
+
+      ask({ ...DENSE, revision: 2, densityScale });
+
+      expect(await reports()).toEqual([FIRST]);
+      await drawFrame();
+      expect(await reports()).toEqual([FIRST]);
+      await drawFrame();
+      expect(await reports()).toEqual([FIRST, SECOND]);
+    },
+  );
+
+  it("is made at once in a hidden window, which draws nothing", async () => {
+    vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const { ask, reports } = phoneGuest();
+
+    ask(DENSE);
+
+    expect(await reports()).toEqual([FIRST]);
+  });
+
+  // A locked or covered window, or one hidden since, may draw nothing more.
+  it("is made 300 ms after it was asked when the window stops drawing, and not before", async () => {
+    const { bridge, ask, reports } = phoneGuest();
+    ask(DENSE);
+    const askedAt = Date.now();
+    // The request has applied, and the wait for the window begun.
+    expect(await reports()).toEqual([]);
+    await drawFrame();
+
+    await vi.advanceTimersByTimeAsync(askedAt + 299 - Date.now());
+    expect(bridge.guestViewportResultCalls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await reports()).toEqual([FIRST]);
+  });
+
+  it("is made once by a window that draws before the 300 ms, with nothing more at their end", async () => {
+    const { ask, reports } = phoneGuest();
+    ask(DENSE);
+    await drawFrame();
+    await drawFrame();
+    expect(await reports()).toEqual([FIRST]);
+
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(await reports()).toEqual([FIRST]);
+  });
+
+  it.each([
+    {
+      label: "the window has drawn it",
+      end: async (_bridge: FakeBrowserViewBridge) => {
+        await drawFrame();
+        await drawFrame();
+      },
+    },
+    {
+      label: "the guest is removed",
+      end: (bridge: FakeBrowserViewBridge) => {
+        bridge.emitGuestReleaseRequested({ registrationId: REGISTRATION_A });
+        return Promise.resolve();
+      },
+    },
+  ])("leaves no timer behind once $label", async ({ end }) => {
+    const { bridge, ask, reports } = phoneGuest();
+    ask(DENSE);
+    expect(await reports()).toEqual([]);
+
+    await end(bridge);
+
+    expect(await reports()).toEqual([FIRST]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("waits for the drawn box for a second request at a density still to be drawn", async () => {
+    const { ask, reports } = phoneGuest();
+    ask(DENSE);
+    expect(await reports()).toEqual([]);
+
+    ask({ ...DENSE, revision: 2, pageWidth: 400 });
+
+    expect(await reports()).toEqual([]);
+    await drawFrame();
+    expect(await reports()).toEqual([]);
+    await drawFrame();
+    expect(await reports()).toEqual([FIRST, SECOND]);
+  });
+
+  it("is made at once for a request that did not apply", async () => {
+    const { ask, reports } = phoneGuest();
+
+    ask({ ...DENSE, laidOut: false });
+
+    expect(await reports()).toEqual([{ revision: 1, applied: false }]);
   });
 });

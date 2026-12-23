@@ -116,6 +116,7 @@ const guestViewportResultSchema: z.ZodType<BrowserViewGuestViewportResult> = z
     registrationId: nonEmptyStringSchema,
     revision: z.number().int().nonnegative(),
     applied: z.boolean(),
+    squeeze: z.number().positive(),
   })
   .strict();
 const guestDrawHoldAppliedSchema: z.ZodType<BrowserViewGuestDrawHoldApplied> = z

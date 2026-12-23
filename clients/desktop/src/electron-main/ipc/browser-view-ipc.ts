@@ -701,6 +701,7 @@ export function registerBrowserViewIpc(
       if (!isElectronBrowserWindow(window) || window.isDestroyed()) return 1;
       return screen.getDisplayMatching(window.getBounds()).scaleFactor;
     },
+    pointerScreenPoint: () => screen.getCursorScreenPoint(),
     notifyHostWindowRendererReset: (windowId) => {
       bridge.markRendererUnavailable(windowId);
       // The renderer's tab bindings die with it, so the host-side rebind is

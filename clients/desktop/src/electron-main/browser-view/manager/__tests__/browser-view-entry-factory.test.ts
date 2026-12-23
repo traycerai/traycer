@@ -47,6 +47,12 @@ function mouseDown(button: string): MouseInputEvent {
   return mouse;
 }
 
+function mouseUp(button: string): MouseInputEvent {
+  const mouse: MouseInputEvent = { type: "mouseUp", x: 1, y: 2 };
+  Reflect.set(mouse, "button", button);
+  return mouse;
+}
+
 function guestInput(type: InputEvent["type"], modifiers: number): InputEvent {
   const input: InputEvent = { type, modifiers: [] };
   Reflect.set(input, "_modifiers", modifiers);
@@ -87,6 +93,14 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     send,
   });
   const observed: string[] = [];
+  const mice: Array<{
+    readonly entry: BrowserViewEntry;
+    readonly mouse: MouseInputEvent;
+  }> = [];
+  // The releases the page's density says came without their press.
+  const lostPresses = new WeakSet<MouseInputEvent>();
+  // The events the page's density sends again itself.
+  const taken = new WeakSet<MouseInputEvent>();
   const navigations: string[] = [];
   const userActivation = new BrowserViewUserActivation(
     () => clock.now,
@@ -132,6 +146,11 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     noteCrashedGuest: () => undefined,
     observeDesktopInput: (_entry, trigger) => observed.push(trigger),
     observeGuestScroll: () => observed.push("scroll"),
+    takeGuestMouse: (_entry, mouse) => taken.has(mouse),
+    observeGuestMouse: (entry, mouse) => {
+      mice.push({ entry, mouse });
+      return lostPresses.has(mouse);
+    },
     isRemoteDebuggingOn,
     observeNavigation: (_entry, event) => navigations.push(event),
     userActivation,
@@ -153,6 +172,9 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     setWindowOpenHandler,
     send,
     observed,
+    mice,
+    lostPresses,
+    taken,
     navigations,
     reports,
     reportedRefusals,
@@ -248,6 +270,80 @@ describe("BrowserViewEntryFactory", () => {
     expect(deliver(contents, mouseDown("left"))).toBe(0);
     expect(handleGuestMouse).toHaveBeenCalledTimes(2);
     expect(observed).toEqual(["press"]);
+  });
+
+  it("reports each mouse event for the page's density, except a press the agent focus guard drops", () => {
+    const { agentFocus, contents, entry, mice } = createHarness(
+      { now: 0 },
+      false,
+    );
+    vi.spyOn(agentFocus, "handleGuestMouse").mockReturnValueOnce(true);
+    const press = mouseDown("left");
+    const move: MouseInputEvent = { type: "mouseMove", x: 3, y: 4 };
+
+    expect(deliver(contents, mouseDown("left"))).toBe(1);
+    expect(mice).toEqual([]);
+    deliver(contents, press);
+    deliver(contents, move);
+
+    expect(mice).toEqual([
+      { entry, mouse: press },
+      { entry, mouse: move },
+    ]);
+  });
+
+  it("observes a press and its release for a release whose press never came, and a normal pair once", () => {
+    const { contents, lostPresses, observed } = createHarness(
+      { now: 0 },
+      false,
+    );
+    const release = mouseUp("left");
+    lostPresses.add(release);
+
+    deliver(contents, release);
+    expect(observed).toEqual(["press", "release"]);
+
+    deliver(contents, mouseDown("left"));
+    deliver(contents, mouseUp("left"));
+    expect(observed).toEqual(["press", "release", "press", "release"]);
+  });
+
+  it("observes a press and its release once each when the page's density missed the press the guest saw", () => {
+    const { contents, lostPresses, observed } = createHarness(
+      { now: 0 },
+      false,
+    );
+    const release = mouseUp("left");
+    lostPresses.add(release);
+
+    deliver(contents, mouseDown("left"));
+    deliver(contents, release);
+
+    expect(observed).toEqual(["press", "release"]);
+  });
+
+  it("observes nothing for a release with no press that is not the person's lost one", () => {
+    const { contents, observed } = createHarness({ now: 0 }, false);
+
+    deliver(contents, mouseUp("left"));
+
+    expect(observed).toEqual([]);
+  });
+
+  it("stops an event the page's density sends again, and hears nothing else of it", () => {
+    const { agentFocus, contents, mice, observed, taken } = createHarness(
+      { now: 0 },
+      false,
+    );
+    const guard = vi.spyOn(agentFocus, "handleGuestMouse");
+    const press = mouseDown("left");
+    taken.add(press);
+
+    expect(deliver(contents, press)).toBe(1);
+
+    expect(guard).not.toHaveBeenCalled();
+    expect(mice).toEqual([]);
+    expect(observed).toEqual([]);
   });
 
   it("does not observe an injected press as desktop input", () => {
@@ -362,6 +458,8 @@ describe("BrowserViewEntryFactory", () => {
       noteCrashedGuest: () => undefined,
       observeDesktopInput: () => undefined,
       observeGuestScroll: () => undefined,
+      observeGuestMouse: () => false,
+      takeGuestMouse: () => false,
       isRemoteDebuggingOn: () => false,
       observeNavigation: () => undefined,
       userActivation: new BrowserViewUserActivation(

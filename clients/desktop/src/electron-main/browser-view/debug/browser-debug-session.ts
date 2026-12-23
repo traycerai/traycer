@@ -150,6 +150,7 @@ export class BrowserDebugSession {
    */
   private deviceMetricsOverride: Record<string, unknown> | null = null;
   private viewportDensityOverride: BrowserViewportDensityOverride | null = null;
+  private touchStartHold: Promise<void> | null = null;
   /**
    * A clear of the phone density failed on a live attachment, so the page may
    * still carry it. The next clear, a disposal or the last lease's release
@@ -590,6 +591,27 @@ export class BrowserDebugSession {
     };
   }
 
+  /** Whether a finger is on the page, or its tap may still be on the way. */
+  isTouchBusy(): boolean {
+    return this.touchFrames.isBusy();
+  }
+
+  /**
+   * Keeps a first finger off the page until `done`: while the page changes
+   * scale, a point meant for one scale would land at the other.
+   */
+  holdTouchStart(done: Promise<void>): void {
+    this.touchStartHold = done;
+  }
+
+  whenTouchSettled(): Promise<void> {
+    return this.touchFrames.whenReleased();
+  }
+
+  isPhoneLayoutHeld(): boolean {
+    return this.viewportDensityOverride !== null;
+  }
+
   currentViewportDensityScale(): number {
     return this.viewportDensityOverride?.scale ?? 1;
   }
@@ -702,15 +724,20 @@ export class BrowserDebugSession {
       if (target.kind === "root" && command.kind === "cdpDispatchTouchEvent") {
         let outcome: DesktopTouchDispatchOutcome = {};
         await dispatchCuratedCdp(async (method, params) => {
-          outcome = await this.dispatchAimedTouch(
-            route,
-            command,
-            method,
-            params,
-            issuedAt,
-            around,
-            refusal,
-          );
+          const isStart = await this.awaitTouchStart(command.type);
+          try {
+            outcome = await this.dispatchAimedTouch(
+              route,
+              command,
+              method,
+              params,
+              issuedAt,
+              around,
+              refusal,
+            );
+          } finally {
+            if (isStart) this.touchFrames.setStarting(false);
+          }
           return {};
         }, command);
         return {
@@ -802,6 +829,21 @@ export class BrowserDebugSession {
     }
   }
 
+  /** Waits until a first finger may go to the page. False for any other step. */
+  private async awaitTouchStart(
+    type: DesktopTouchInput["type"],
+  ): Promise<boolean> {
+    if (type !== "touchStart" || this.touchFrames.hasFinger()) return false;
+    let hold = this.touchStartHold;
+    while (hold !== null) {
+      await hold;
+      if (this.touchStartHold === hold) this.touchStartHold = null;
+      hold = this.touchStartHold;
+    }
+    this.touchFrames.setStarting(true);
+    return true;
+  }
+
   /**
    * Resolves a root-targeted pointer input's frame target and hover moves
    * BEFORE entering `around`, then re-checks sendability and child session
@@ -875,15 +917,17 @@ export class BrowserDebugSession {
           appliedDensityScale,
         );
         plan.commit();
-        return this.webContents.debugger
-          .sendCommand(
-            method,
-            {
-              ...params,
-              type: touchInput.type,
-              touchPoints: mappedPoints,
-            },
-            plan.sessionId,
+        return this.touchFrames
+          .whileUnanswered(plan.sessionId, () =>
+            this.webContents.debugger.sendCommand(
+              method,
+              {
+                ...params,
+                type: touchInput.type,
+                touchPoints: mappedPoints,
+              },
+              plan.sessionId,
+            ),
           )
           .catch((error: unknown) => {
             plan.rollback();
@@ -903,6 +947,7 @@ export class BrowserDebugSession {
       command.timestamp,
       appliedGuestScale,
       appliedDensityScale,
+      this.isPhoneLayoutHeld(),
     );
   }
 

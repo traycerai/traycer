@@ -296,6 +296,8 @@ export interface BrowserViewGuestViewportResult {
   readonly registrationId: string;
   readonly revision: number;
   readonly applied: boolean;
+  /** How much the tile scales the page down to fit it; 1 at full size. */
+  readonly squeeze: number;
 }
 
 export interface BrowserViewElectronViewport extends BrowserViewNativeTabCapability {

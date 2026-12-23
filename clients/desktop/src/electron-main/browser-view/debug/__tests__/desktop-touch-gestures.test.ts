@@ -1022,6 +1022,7 @@ function createViewportHarness(initialGeometry: BrowserViewportGeometry) {
             registrationId,
             revision,
             applied: true,
+            squeeze: 1,
           });
         });
       }
@@ -1742,6 +1743,9 @@ describe("DesktopTouchGestures", () => {
     h.viewport.configurePhoneDensity({
       ensureDebugSession: (e) => h.debugSessions.ensure(e),
       displayScaleFactor: () => embedderDpr,
+      pointerScreenPoint: () => ({ x: 0, y: 0 }),
+      onRescaled: () => undefined,
+      onPressDropped: () => undefined,
     });
 
     await h.viewport.apply(h.entry, {

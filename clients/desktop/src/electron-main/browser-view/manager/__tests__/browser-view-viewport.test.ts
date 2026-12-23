@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { BrowserViewportGeometry } from "@traycer/protocol/host/browser/viewport";
+import type { MouseInputEvent, Point } from "electron";
 import type {
   BrowserViewElectronViewport,
   BrowserViewNativeTabCapability,
@@ -20,7 +21,13 @@ import {
   type BrowserViewEntry,
   type BrowserViewSend,
 } from "../browser-view-entry";
+import { BrowserViewAgentFocus } from "../browser-view-agent-focus";
 import { BrowserViewAnnotationHost } from "../browser-view-annotation-host";
+import { BrowserViewChords } from "../browser-view-chords";
+import { BrowserViewEntryFactory } from "../browser-view-entry-factory";
+import { BrowserViewFind } from "../browser-view-find";
+import { BrowserViewPopups } from "../browser-view-popups";
+import { BrowserViewUserActivation } from "../browser-view-user-activation";
 import {
   BrowserViewEntryRegistry,
   type BrowserViewEntryKey,
@@ -219,6 +226,7 @@ function createAcknowledgingViewport(
         registrationId,
         revision,
         applied: true,
+        squeeze: 1,
       });
     });
     return true;
@@ -303,6 +311,7 @@ function createUnacknowledgedViewport(
             registrationId,
             revision,
             applied: true,
+            squeeze: 1,
           });
         });
       }
@@ -393,6 +402,7 @@ function createFitRefusingViewport(readback: BrowserViewportGeometry): {
         registrationId: payload.registrationId,
         revision: payload.revision,
         applied: payload.intent.mode === "fixed",
+        squeeze: 1,
       });
       return true;
     },
@@ -750,6 +760,7 @@ describe("BrowserViewViewport", () => {
                 registrationId,
                 revision,
                 applied: true,
+                squeeze: 1,
               });
             });
           }
@@ -1319,6 +1330,7 @@ function createAnnotatedViewportHarness(
             registrationId,
             revision,
             applied: true,
+            squeeze: 1,
           });
         });
       }
@@ -2009,9 +2021,22 @@ function createPhoneDensityViewportHarness(input: {
   ) => void;
   /** Guest draw holds, releases and presentations, in order. */
   readonly events: string[];
+  /** Where the system's pointer is. */
+  readonly setPointer: (point: Point) => void;
+  /** `isRescaling` as each `onRescaled` found it. */
+  readonly rescales: boolean[];
+  readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>;
+  /** How much the window's pane squeezes the page from now on. */
+  readonly setSqueeze: (squeeze: number) => void;
+  /** Hears of each held press the viewport drops. */
+  readonly onPressDropped: (callback: () => void) => void;
 } {
   const events: string[] = [];
+  const rescales: boolean[] = [];
+  let pointer: Point = { x: 0, y: 0 };
   let displayScale = input.initialDisplayScale;
+  let squeeze = 1;
+  let pressDropped = (): void => undefined;
   const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
   const debugSessions = new BrowserViewDebugSessions({
     onDetached: () => undefined,
@@ -2078,6 +2103,7 @@ function createPhoneDensityViewportHarness(input: {
           registrationId: presentation.registrationId,
           revision: presentation.revision,
           applied: true,
+          squeeze,
         });
       });
       return true;
@@ -2089,6 +2115,11 @@ function createPhoneDensityViewportHarness(input: {
   viewport.configurePhoneDensity({
     ensureDebugSession: (entry) => debugSessions.ensure(entry),
     displayScaleFactor: () => displayScale,
+    pointerScreenPoint: () => pointer,
+    onRescaled: (rescaled) => {
+      rescales.push(viewport.isRescaling(rescaled));
+    },
+    onPressDropped: () => pressDropped(),
   });
   const entry = createEntry(webContents);
   entries.register(entry);
@@ -2104,6 +2135,17 @@ function createPhoneDensityViewportHarness(input: {
       presentationCallback = callback;
     },
     events,
+    setPointer: (point) => {
+      pointer = point;
+    },
+    rescales,
+    entries,
+    setSqueeze: (next) => {
+      squeeze = next;
+    },
+    onPressDropped: (callback) => {
+      pressDropped = callback;
+    },
   };
 }
 
@@ -2574,5 +2616,1777 @@ describe("BrowserViewViewport phone density", () => {
       PHONE_DENSITY_DPR,
       6,
     );
+  });
+
+  const ON_POINTER: Point = { x: 0, y: 0 };
+  /** The phone's enlargement on the 2x display of `phoneHeldTab`. */
+  const ENLARGED = PHONE_DENSITY_DPR / 2;
+  /** Where the pointer of `phoneHeldTab` is after one `move`, on the tab. */
+  const ON_THE_TAB: Point = { x: 510, y: 400 };
+  const OFF_THE_TAB: Point = { x: 2_000, y: 400 };
+
+  /** A tab the phone holds on a 2x display, and the person's mouse. */
+  async function phoneHeldTab(touch: boolean) {
+    const harness = createPhoneDensityViewportHarness({
+      initialDisplayScale: 2,
+      pageKind: "responsive",
+    });
+    await harness.viewport.apply(harness.entry, { ...PHONE_INPUT, touch });
+    const { debugSession } = harness.entry;
+    if (debugSession === null) throw new Error("expected a debug session");
+    let lifted: PromiseWithResolvers<void> | null = null;
+    const finger = {
+      land: (): void => {
+        lifted = Promise.withResolvers<void>();
+      },
+      /** Resolves once whoever waited for the lift has heard of it. */
+      lift: (): Promise<void> => {
+        const waited = lifted;
+        if (waited === null) throw new Error("no finger is down");
+        lifted = null;
+        waited.resolve();
+        return waited.promise;
+      },
+    };
+    vi.spyOn(debugSession, "isTouchBusy").mockImplementation(
+      () => lifted !== null,
+    );
+    vi.spyOn(debugSession, "whenTouchSettled").mockImplementation(
+      () => lifted?.promise ?? Promise.resolve(),
+    );
+    let pointer: Point = { x: 500, y: 400 };
+    harness.setPointer(pointer);
+    const send = (
+      type: MouseInputEvent["type"],
+      at: Point,
+      offset: Point,
+    ): boolean => {
+      const event = {
+        type,
+        x: at.x,
+        y: at.y,
+        globalX: pointer.x + offset.x,
+        globalY: pointer.y + offset.y,
+      };
+      // Where a move puts the page is how the tab's box is known.
+      if (type === "mouseMove")
+        harness.viewport.takeGuestMouse(harness.entry, event);
+      return harness.viewport.noteGuestMouse(harness.entry, event);
+    };
+    /** An event the page hears `offset` away from the system's pointer. */
+    const mouse = (type: MouseInputEvent["type"], offset: Point): boolean =>
+      send(type, { x: 10, y: 10 }, offset);
+    /** An event at the system's pointer, `at` this place in the page. */
+    const mouseAt = (type: MouseInputEvent["type"], at: Point): boolean =>
+      send(type, at, ON_POINTER);
+    /** The system's pointer goes there, and no page hears of it. */
+    const pointTo = (point: Point): void => {
+      pointer = point;
+      harness.setPointer(pointer);
+    };
+    const movePointer = (): void =>
+      pointTo({ x: pointer.x + 10, y: pointer.y });
+    /** The person moves the mouse over the page. */
+    const move = (): void => {
+      // A move counts against an earlier reading of the pointer.
+      mouse("mouseMove", ON_POINTER);
+      movePointer();
+      mouse("mouseMove", ON_POINTER);
+    };
+    /** Resolves once whatever the mouse queued has run. */
+    const settled = () =>
+      harness.viewport.refreshAfterNavigation(harness.entry);
+    const scale = () => harness.viewport.effectiveSurfaceScale(harness.entry);
+    const after = async (ms: number): Promise<number> => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await settled();
+      return scale();
+    };
+    return {
+      harness,
+      finger,
+      mouse,
+      mouseAt,
+      pointTo,
+      movePointer,
+      move,
+      settled,
+      scale,
+      after,
+    };
+  }
+
+  /**
+   * Puts the tab's own debug session back behind `phoneHeldTab`'s pretend
+   * finger, held and ready as a viewer's input finds it.
+   */
+  async function withRealTouches(entry: BrowserViewEntry) {
+    const { debugSession } = entry;
+    if (debugSession === null) throw new Error("expected a debug session");
+    vi.mocked(debugSession.isTouchBusy).mockRestore();
+    vi.mocked(debugSession.whenTouchSettled).mockRestore();
+    await debugSession.acquire().ready();
+    return (type: "touchStart" | "touchEnd") =>
+      debugSession.dispatch(
+        { kind: "root" },
+        {
+          kind: "cdpDispatchTouchEvent",
+          type,
+          touchPoints: type === "touchStart" ? [{ id: 1, x: 100, y: 200 }] : [],
+          modifiers: null,
+          timestamp: null,
+          frameDocument: null,
+        },
+      );
+  }
+
+  /** Holds the page's next answer about its geometry until it is let go. */
+  function holdNextRead(webContents: PhoneDensityWebContents) {
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    const read = webContents.executeJavaScript.bind(webContents);
+    vi.spyOn(webContents, "executeJavaScript").mockImplementationOnce(
+      async (script, userGesture) => {
+        asked.resolve();
+        await answer.promise;
+        return read(script, userGesture);
+      },
+    );
+    return { asked: asked.promise, letGo: answer.resolve };
+  }
+
+  /** Has the window refuse the next `count` boxes it is asked for. */
+  function refuseBoxes(viewport: BrowserViewViewport, count: number): void {
+    const report = viewport.reportPresentation.bind(viewport);
+    let left = count;
+    vi.spyOn(viewport, "reportPresentation").mockImplementation(
+      (windowId, result) => {
+        report(windowId, { ...result, applied: left <= 0 });
+        left -= 1;
+      },
+    );
+  }
+
+  it("takes the enlargement off in one step for the person's move, keeping the phone's layout", async () => {
+    const tab = await phoneHeldTab(false);
+    const { commands } = tab.harness.webContents.debugger;
+    const commandsBefore = commands.length;
+    const presentedBefore = tab.harness.presentations.length;
+
+    tab.move();
+    await tab.settled();
+
+    const metrics = commands
+      .slice(commandsBefore)
+      .filter((command) => command.method.endsWith("DeviceMetricsOverride"));
+    // The override is only ever set again, never cleared.
+    expect(metrics.map((command) => command.method)).not.toContain(
+      "Emulation.clearDeviceMetricsOverride",
+    );
+    expect(metrics.at(-1)?.params).toMatchObject({
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      scale: 1,
+      mobile: true,
+    });
+    expect(tab.harness.presentations.slice(presentedBefore)).toEqual([
+      expect.objectContaining({ width: 390, height: 844, densityScale: 1 }),
+    ]);
+    expect(tab.scale()).toBe(1);
+  });
+
+  it("leaves the enlargement off after a leave with the pointer still on the tab", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    tab.move();
+    await tab.settled();
+
+    tab.mouse("mouseLeave", ON_POINTER);
+
+    expect(await tab.after(1_500)).toBe(1);
+    expect(await tab.after(7_500)).toBe(1);
+    // The request's box, and the one without the enlargement.
+    expect(tab.harness.presentations).toHaveLength(2);
+  });
+
+  it("enlarges the page again at the first look after the pointer is off the tab", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    tab.move();
+    await tab.settled();
+
+    tab.pointTo(OFF_THE_TAB);
+
+    expect(await tab.after(1_499)).toBe(1);
+    expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
+    expect(tab.harness.presentations.at(-1)).toMatchObject({
+      width: 489,
+      height: 1_059,
+      densityScale: ENLARGED,
+    });
+  });
+
+  it("enlarges the page again at the first look 10 s after the pointer last moved", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    tab.move();
+    await tab.settled();
+
+    expect(await tab.after(10_499)).toBe(1);
+    expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
+  });
+
+  it("counts a pointer that moved on the tab without an event as moved", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    tab.move();
+    await tab.settled();
+    expect(await tab.after(4_000)).toBe(1);
+
+    tab.movePointer();
+
+    // Seen at 4.5 s, so the 10 s end with the look at 15 s.
+    expect(await tab.after(10_999)).toBe(1);
+    expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
+  });
+
+  it("starts the 10 s again on each move", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+
+    tab.move();
+    expect(await tab.after(9_999)).toBe(1);
+    tab.move();
+    expect(await tab.after(9_999)).toBe(1);
+    tab.move();
+    expect(await tab.after(10_499)).toBe(1);
+    expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
+  });
+
+  // The tab's box is 390 x 844 from (410, 200): the pointer at (510, 400) is
+  // over the page's point 100 across and 200 down, which the enlarged page
+  // hears as `ENLARGED` times that.
+  it.each([
+    { label: "1 px inside its left edge", to: { x: 411, y: 600 }, scale: 1 },
+    {
+      label: "1 px past its left edge",
+      to: { x: 409, y: 600 },
+      scale: ENLARGED,
+    },
+    { label: "1 px inside its right edge", to: { x: 799, y: 600 }, scale: 1 },
+    {
+      label: "1 px past its right edge",
+      to: { x: 801, y: 600 },
+      scale: ENLARGED,
+    },
+    { label: "1 px inside its top edge", to: { x: 600, y: 201 }, scale: 1 },
+    {
+      label: "1 px past its top edge",
+      to: { x: 600, y: 199 },
+      scale: ENLARGED,
+    },
+    {
+      label: "1 px inside its bottom edge",
+      to: { x: 600, y: 1_043 },
+      scale: 1,
+    },
+    {
+      label: "1 px past its bottom edge",
+      to: { x: 600, y: 1_045 },
+      scale: ENLARGED,
+    },
+  ])(
+    "takes the pointer $label for on the tab, or off it",
+    async ({ to, scale }) => {
+      vi.useFakeTimers();
+      const tab = await phoneHeldTab(false);
+      tab.mouse("mouseMove", ON_POINTER);
+      tab.movePointer();
+      tab.mouseAt("mouseMove", { x: 100 * ENLARGED, y: 200 * ENLARGED });
+      await tab.settled();
+
+      tab.pointTo(to);
+
+      expect(await tab.after(1_500)).toBeCloseTo(scale, 6);
+    },
+  );
+
+  it("works the tab's box out again on the next visit", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    tab.move();
+    await tab.settled();
+    tab.pointTo(OFF_THE_TAB);
+    expect(await tab.after(1_500)).toBeCloseTo(ENLARGED, 6);
+
+    // The tab is now where the pointer is.
+    tab.move();
+
+    expect(await tab.after(1_500)).toBe(1);
+  });
+
+  it.each([
+    { label: "on the tab", to: ON_THE_TAB, rest: 10_500 },
+    { label: "off the tab", to: OFF_THE_TAB, rest: 1_500 },
+  ])(
+    "does not look while a button is down, then from the release, with the pointer $label",
+    async ({ to, rest }) => {
+      vi.useFakeTimers();
+      const tab = await phoneHeldTab(false);
+      tab.move();
+      await tab.settled();
+      tab.mouse("mouseDown", ON_POINTER);
+      tab.pointTo(to);
+      expect(await tab.after(60_000)).toBe(1);
+
+      tab.mouse("mouseUp", ON_POINTER);
+
+      expect(await tab.after(rest - 1)).toBe(1);
+      expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
+    },
+  );
+
+  interface MouseCase {
+    readonly label: string;
+    /** The page reported the pointer's place before. */
+    readonly read: boolean;
+    /** The system's pointer moved since. */
+    readonly moved: boolean;
+    readonly type: MouseInputEvent["type"];
+    readonly offset: Point;
+  }
+
+  async function phoneHeldTabAfter(input: MouseCase) {
+    const tab = await phoneHeldTab(false);
+    if (input.read) tab.mouse("mouseMove", ON_POINTER);
+    if (input.moved) tab.movePointer();
+    tab.mouse(input.type, input.offset);
+    await tab.settled();
+    // A new request lands unenlarged when the mouse counts as in use: a press
+    // starts no switch of its own.
+    await tab.harness.viewport.apply(tab.harness.entry, {
+      ...PHONE_INPUT,
+      touch: false,
+      revision: 2,
+    });
+    return tab;
+  }
+
+  const PERSONS: readonly MouseCase[] = [
+    {
+      label: "a move 64 px across from the pointer",
+      read: true,
+      moved: true,
+      type: "mouseMove",
+      offset: { x: 64, y: 0 },
+    },
+    {
+      label: "a move 64 px down from the pointer",
+      read: true,
+      moved: true,
+      type: "mouseMove",
+      offset: { x: 0, y: -64 },
+    },
+    {
+      label: "a press 4 px across from a pointer that stayed put",
+      read: true,
+      moved: false,
+      type: "mouseDown",
+      offset: { x: -4, y: 0 },
+    },
+    {
+      label: "a press 4 px down, with no earlier reading of the pointer",
+      read: false,
+      moved: false,
+      type: "mouseDown",
+      offset: { x: 0, y: 4 },
+    },
+  ];
+
+  it.each(PERSONS)("takes $label for the person's", async (input) => {
+    const tab = await phoneHeldTabAfter(input);
+
+    expect(tab.scale()).toBe(1);
+  });
+
+  const NOT_PERSONS: readonly MouseCase[] = [
+    {
+      label: "a first move, with no earlier reading of the pointer",
+      read: false,
+      moved: false,
+      type: "mouseMove",
+      offset: ON_POINTER,
+    },
+    {
+      label: "a move while the pointer stayed put",
+      read: true,
+      moved: false,
+      type: "mouseMove",
+      offset: ON_POINTER,
+    },
+    {
+      label: "a move 65 px across from the pointer",
+      read: true,
+      moved: true,
+      type: "mouseMove",
+      offset: { x: -65, y: 0 },
+    },
+    {
+      label: "a move 65 px down from the pointer",
+      read: true,
+      moved: true,
+      type: "mouseMove",
+      offset: { x: 0, y: 65 },
+    },
+    {
+      label: "a press 5 px across from the pointer",
+      read: true,
+      moved: true,
+      type: "mouseDown",
+      offset: { x: 5, y: 0 },
+    },
+    {
+      label: "a press 5 px down from the pointer",
+      read: true,
+      moved: true,
+      type: "mouseDown",
+      offset: { x: 0, y: -5 },
+    },
+    {
+      label: "a leave from a page the person never used",
+      read: true,
+      moved: true,
+      type: "mouseLeave",
+      offset: ON_POINTER,
+    },
+  ];
+
+  it.each([
+    { label: "a leave", type: "mouseLeave" as const },
+    { label: "a wheel step", type: "mouseWheel" as const },
+  ])(
+    "takes a move for another's when $label already read the pointer there",
+    async ({ type }) => {
+      const tab = await phoneHeldTab(false);
+      tab.mouse("mouseMove", ON_POINTER);
+      tab.movePointer();
+      tab.mouse(type, { x: 200, y: 0 });
+      tab.mouse("mouseMove", ON_POINTER);
+      await tab.settled();
+
+      expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+      expect(tab.harness.rescales).toEqual([]);
+    },
+  );
+
+  it.each([
+    { label: "a press", types: ["mouseDown", "mouseUp"] as const },
+    { label: "a wheel step", types: ["mouseWheel"] as const },
+  ])("starts no switch for $label", async ({ types }) => {
+    const tab = await phoneHeldTab(false);
+
+    for (const type of types) tab.mouse(type, ON_POINTER);
+    await tab.settled();
+
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+    expect(tab.harness.rescales).toEqual([]);
+  });
+
+  it("does not switch while a button is down, and does with the next move after it", async () => {
+    const tab = await phoneHeldTab(false);
+
+    // Pressed before the switch the move asked for has had its turn.
+    tab.move();
+    tab.mouse("mouseDown", ON_POINTER);
+    await tab.settled();
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+    expect(tab.harness.rescales).toEqual([]);
+
+    tab.mouse("mouseUp", ON_POINTER);
+    tab.movePointer();
+    tab.mouse("mouseMove", ON_POINTER);
+    await tab.settled();
+
+    expect(tab.scale()).toBe(1);
+  });
+
+  it("keeps reading the pointer while the desktop holds the tab", async () => {
+    const tab = await phoneHeldTab(false);
+    const { viewport, entry } = tab.harness;
+    tab.mouse("mouseMove", ON_POINTER);
+    await viewport.apply(entry, {
+      ...PHONE_INPUT,
+      revision: 2,
+      remoteHolder: false,
+      phoneDensity: false,
+    });
+    tab.movePointer();
+    tab.mouse("mouseMove", ON_POINTER);
+    await viewport.apply(entry, { ...PHONE_INPUT, revision: 3 });
+
+    // The pointer has not moved since, so this one is not the person's.
+    tab.mouse("mouseMove", ON_POINTER);
+    await tab.settled();
+
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+  });
+
+  it.each(NOT_PERSONS)("keeps the enlargement on for $label", async (input) => {
+    const tab = await phoneHeldTabAfter(input);
+
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+    expect(tab.harness.rescales).toEqual([]);
+  });
+
+  it.each([
+    {
+      label: "a viewer holds the tab without phone density",
+      remoteHolder: true,
+      phoneDensity: false,
+    },
+    {
+      label: "the desktop holds the tab again",
+      remoteHolder: false,
+      phoneDensity: true,
+    },
+  ])(
+    "does not count the mouse while $label",
+    async ({ remoteHolder, phoneDensity }) => {
+      const tab = await phoneHeldTab(false);
+      const { viewport, entry, presentations } = tab.harness;
+      await viewport.apply(entry, {
+        ...PHONE_INPUT,
+        revision: 2,
+        remoteHolder,
+        phoneDensity,
+      });
+
+      tab.move();
+      tab.mouse("mouseDown", ON_POINTER);
+      tab.mouse("mouseUp", ON_POINTER);
+      await viewport.apply(entry, { ...PHONE_INPUT, revision: 3 });
+
+      expect(presentations.at(-1)?.densityScale).toBeCloseTo(ENLARGED, 6);
+      expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+    },
+  );
+
+  it("does not switch under a finger that is down, and makes one change once it lifts", async () => {
+    const tab = await phoneHeldTab(false);
+    tab.finger.land();
+    for (let moves = 0; moves < 5; moves += 1) tab.move();
+    await tab.settled();
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+    expect(tab.harness.presentations).toHaveLength(1);
+
+    await tab.finger.lift();
+    await tab.settled();
+
+    expect(tab.scale()).toBe(1);
+    expect(tab.harness.presentations).toHaveLength(2);
+    expect(tab.harness.rescales).toEqual([false]);
+  });
+
+  it.each([
+    { label: "rests on the tab", to: ON_THE_TAB, rest: 10_500 },
+    { label: "goes off the tab", to: OFF_THE_TAB, rest: 1_500 },
+  ])(
+    "enlarges again at the lift when the mouse $label while a finger is down",
+    async ({ to, rest }) => {
+      vi.useFakeTimers();
+      const tab = await phoneHeldTab(false);
+      tab.move();
+      await tab.settled();
+      tab.finger.land();
+      tab.pointTo(to);
+      expect(await tab.after(rest)).toBe(1);
+      expect(await tab.after(60_000)).toBe(1);
+
+      await tab.finger.lift();
+      await tab.settled();
+
+      expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+    },
+  );
+
+  it("switches when the mouse comes back to where it rested, with its moves handled once it is there again", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    // An earlier visit: the mouse rests on a point, then leaves the page.
+    tab.move();
+    await tab.settled();
+    tab.pointTo(OFF_THE_TAB);
+    tab.mouse("mouseLeave", ON_POINTER);
+    expect(await tab.after(1_500)).toBeCloseTo(ENLARGED, 6);
+
+    tab.pointTo(ON_THE_TAB);
+    tab.mouse("mouseMove", ON_POINTER);
+    tab.mouse("mouseMove", ON_POINTER);
+    await tab.settled();
+
+    expect(tab.scale()).toBe(1);
+  });
+
+  it.each([{ touch: false }, { touch: true }])(
+    "keeps the phone's layout held while unenlarged, with touch $touch",
+    async ({ touch }) => {
+      const tab = await phoneHeldTab(touch);
+      const { webContents } = tab.harness;
+      const limits = vi.spyOn(webContents, "setVisualZoomLevelLimits");
+      webContents.simulateOriginZoom(1.25);
+      const readsBefore = webContents.evalExpressions.length;
+
+      tab.move();
+      await tab.settled();
+
+      expect(tab.scale()).toBe(1);
+      const reads = webContents.evalExpressions.slice(readsBefore);
+      expect(reads.length).toBeGreaterThan(0);
+      expect(
+        reads.filter((script) => !script.includes("visualViewport")),
+      ).toEqual([]);
+      expect(limits).not.toHaveBeenCalledWith(1, 5);
+      expect(webContents.debugger.attached).toBe(true);
+    },
+  );
+
+  it("answers a Fit that arrives while the mouse is in use with the phone's dpr, and enlarges it once the pointer is off the tab", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    const { viewport, entry, presentations } = tab.harness;
+    tab.move();
+    await tab.settled();
+
+    await expect(
+      viewport.apply(entry, {
+        ...PHONE_INPUT,
+        revision: 2,
+        geometry: { width: 400, height: 800, dpr: PHONE_DENSITY_DPR },
+      }),
+    ).resolves.toEqual({ width: 400, height: 800, dpr: PHONE_DENSITY_DPR });
+    expect(presentations.at(-1)).toMatchObject({
+      width: 400,
+      height: 800,
+      densityScale: 1,
+    });
+    expect(viewport.effectiveDevicePixelRatio(entry, 2)).toBeCloseTo(
+      PHONE_DENSITY_DPR,
+      6,
+    );
+
+    tab.pointTo(OFF_THE_TAB);
+
+    expect(await tab.after(1_500)).toBeCloseTo(ENLARGED, 6);
+    expect(presentations.at(-1)).toMatchObject({
+      width: 502,
+      height: 1_004,
+      densityScale: ENLARGED,
+    });
+  });
+
+  it("goes back to the enlargement when the window refuses the switch", async () => {
+    const tab = await phoneHeldTab(false);
+    const { viewport, webContents, presentations } = tab.harness;
+    const presentedBefore = presentations.length;
+    refuseBoxes(viewport, 1);
+
+    tab.move();
+    await tab.settled();
+
+    expect(
+      presentations.slice(presentedBefore).map((box) => box.densityScale),
+    ).toEqual([1, ENLARGED]);
+    expect(
+      webContents.debugger.commands.findLast(
+        (command) => command.method === "Emulation.setDeviceMetricsOverride",
+      )?.params,
+    ).toMatchObject({ scale: ENLARGED });
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+  });
+
+  it("drops the density when the way back fails too, until the next request", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    const { viewport, entry, webContents, presentations } = tab.harness;
+    webContents.simulateOriginZoom(1.25);
+    refuseBoxes(viewport, 2);
+
+    tab.move();
+    await tab.settled();
+
+    // Without a density these are the page's own zoom on the 2x display.
+    expect(tab.scale()).toBe(1.25);
+    expect(viewport.effectiveDevicePixelRatio(entry, 2)).toBe(2.5);
+    expect(
+      webContents.debugger.commands.findLast((command) =>
+        command.method.endsWith("DeviceMetricsOverride"),
+      )?.method,
+    ).toBe("Emulation.clearDeviceMetricsOverride");
+    expect(webContents.debugger.attached).toBe(false);
+    // Unconfirmed: neither the mouse's rest nor a display change lands it.
+    const presented = presentations.length;
+    await tab.after(10_500);
+    viewport.refreshDisplayScale();
+    await tab.settled();
+    expect(presentations).toHaveLength(presented);
+
+    await viewport.apply(entry, { ...PHONE_INPUT, revision: 2 });
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+  });
+
+  it("lets a newer request win over a switch still waiting its turn", async () => {
+    const tab = await phoneHeldTab(false);
+    const { viewport, entry, presentations } = tab.harness;
+    const presentedBefore = presentations.length;
+
+    tab.move();
+    await viewport.apply(entry, {
+      ...PHONE_INPUT,
+      revision: 2,
+      geometry: { width: 390, height: 844, dpr: 1 },
+      phoneDensity: false,
+    });
+
+    expect(
+      presentations.slice(presentedBefore).map((box) => box.densityScale),
+    ).toEqual([undefined]);
+  });
+
+  it("stops waiting for the mouse to rest once the tab is forgotten", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    tab.move();
+    await tab.settled();
+    expect(vi.getTimerCount()).toBe(1);
+
+    tab.harness.viewport.forget(tab.harness.entry);
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    { label: "lands", refusals: 0, readBack: true },
+    { label: "is refused and goes back", refusals: 1, readBack: true },
+    { label: "fails altogether", refusals: 2, readBack: false },
+  ])(
+    "reports rescaling all through a switch that $label, and its end once",
+    async ({ refusals, readBack }) => {
+      const tab = await phoneHeldTab(false);
+      const { viewport, entry, webContents, rescales } = tab.harness;
+      const seen: string[] = [];
+      const see = (step: string): void => {
+        if (rescales.length === 0)
+          seen.push(`${step}:${viewport.isRescaling(entry)}`);
+      };
+      const respond = webContents.debugger.onSendCommand;
+      webContents.debugger.onSendCommand = (command) => {
+        if (command.method === "Emulation.setDeviceMetricsOverride")
+          see("override");
+        respond?.(command);
+      };
+      tab.harness.onPresentation(() => see("present"));
+      const read = webContents.executeJavaScript.bind(webContents);
+      vi.spyOn(webContents, "executeJavaScript").mockImplementation(
+        (script, userGesture) => {
+          see("read");
+          return read(script, userGesture);
+        },
+      );
+      refuseBoxes(viewport, refusals);
+      expect(viewport.isRescaling(entry)).toBe(false);
+
+      tab.move();
+      await tab.settled();
+
+      expect(seen).toContain("override:true");
+      expect(seen).toContain("present:true");
+      expect(seen.includes("read:true")).toBe(readBack);
+      // The one read before the switch begins lets the page catch up.
+      expect(seen.filter((step) => step.endsWith(":false"))).toEqual([
+        "read:false",
+      ]);
+      expect(rescales).toEqual([false]);
+      expect(viewport.isRescaling(entry)).toBe(false);
+    },
+  );
+
+  it.each([
+    { label: "lands", refusals: 0, sent: [{ x: 100, y: 200 }] },
+    {
+      label: "is refused and goes back",
+      refusals: 1,
+      sent: [{ x: 100 * ENLARGED, y: 200 * ENLARGED }],
+    },
+    // No density is left, so the finger goes as it came.
+    { label: "fails altogether", refusals: 2, sent: [{ x: 100, y: 200 }] },
+  ])(
+    "holds a first finger that arrives during a switch that $label until it is over",
+    async ({ refusals, sent }) => {
+      const tab = await phoneHeldTab(true);
+      const { viewport, webContents } = tab.harness;
+      const touch = await withRealTouches(tab.harness.entry);
+      // The window keeps its first answer until the finger is on its way.
+      const report = viewport.reportPresentation.bind(viewport);
+      const asked = Promise.withResolvers<() => void>();
+      let left = refusals;
+      let keeping = true;
+      vi.spyOn(viewport, "reportPresentation").mockImplementation(
+        (windowId, result) => {
+          const answer = (): void => {
+            report(windowId, { ...result, applied: left <= 0 });
+            left -= 1;
+          };
+          if (!keeping) return answer();
+          keeping = false;
+          asked.resolve(answer);
+        },
+      );
+      const { commands } = webContents.debugger;
+      const touches = () =>
+        commands.filter(
+          (command) => command.method === "Input.dispatchTouchEvent",
+        );
+
+      tab.move();
+      const answer = await asked.promise;
+      const finger = touch("touchStart");
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(touches()).toEqual([]);
+
+      answer();
+      await tab.settled();
+
+      await expect(finger).resolves.toMatchObject({ ok: true });
+      expect(touches().map((command) => command.params["touchPoints"])).toEqual(
+        sent.map((point) => [expect.objectContaining(point)]),
+      );
+    },
+  );
+
+  it.each([
+    {
+      label: "the release of a press that never came",
+      events: [{ type: "mouseUp" as const, offset: ON_POINTER }],
+      lost: [true],
+    },
+    {
+      label: "a press and its release",
+      events: [
+        { type: "mouseDown" as const, offset: ON_POINTER },
+        { type: "mouseUp" as const, offset: ON_POINTER },
+      ],
+      lost: [false, false],
+    },
+    {
+      // An agent's click lands where the system's pointer is not.
+      label: "a release away from the pointer",
+      events: [{ type: "mouseUp" as const, offset: { x: 5, y: 0 } }],
+      lost: [false],
+    },
+  ])(
+    "says whether a press was lost, while the mouse is in use: $label",
+    async ({ events, lost }) => {
+      const tab = await phoneHeldTab(false);
+      tab.move();
+      await tab.settled();
+
+      expect(events.map(({ type, offset }) => tab.mouse(type, offset))).toEqual(
+        lost,
+      );
+    },
+  );
+
+  it.each([
+    { label: "the person's", offset: ON_POINTER, lost: true },
+    {
+      // An agent's click lands where the system's pointer is not.
+      label: "one away from the pointer",
+      offset: { x: 5, y: 0 },
+      lost: false,
+    },
+  ])(
+    "takes a release for a lost press with no mouse in use only if it is the person's: $label",
+    async ({ offset, lost }) => {
+      const tab = await phoneHeldTab(false);
+
+      expect(tab.mouse("mouseUp", offset)).toBe(lost);
+    },
+  );
+
+  it("lets go of a button on any release, however far the pointer has gone by then", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    tab.move();
+    await tab.settled();
+    tab.mouse("mouseDown", ON_POINTER);
+    tab.movePointer();
+
+    // Read late: the pointer is 10 px past where the button came up.
+    expect(tab.mouse("mouseUp", { x: -10, y: 0 })).toBe(false);
+    tab.pointTo(OFF_THE_TAB);
+
+    expect(await tab.after(1_500)).toBeCloseTo(ENLARGED, 6);
+  });
+
+  it("lands the new display's density while the enlargement is off for the mouse, and enlarges by that display's afterwards", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    const { viewport, entry, webContents } = tab.harness;
+    const landed = () =>
+      webContents.debugger.commands.findLast(
+        (command) => command.method === "Emulation.setDeviceMetricsOverride",
+      )?.params;
+    tab.move();
+    await tab.settled();
+    expect(landed()).toMatchObject({ deviceScaleFactor: 2, scale: 1 });
+
+    tab.harness.setDisplayScale(1);
+    viewport.refreshDisplayScale();
+    await tab.settled();
+
+    expect(landed()).toMatchObject({ deviceScaleFactor: 1, scale: 1 });
+    // The phone is still to be told its own dpr.
+    expect(viewport.effectiveDevicePixelRatio(entry, 1)).toBeCloseTo(
+      PHONE_DENSITY_DPR,
+      6,
+    );
+    tab.pointTo(OFF_THE_TAB);
+    expect(await tab.after(1_500)).toBeCloseTo(PHONE_DENSITY_DPR, 6);
+    expect(landed()).toMatchObject({
+      deviceScaleFactor: expect.closeTo(PHONE_DENSITY_DPR, 6),
+      scale: expect.closeTo(PHONE_DENSITY_DPR, 6),
+    });
+  });
+
+  it("switches no sooner than 350 ms after a finger lifts, for the tap still on its way", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(true);
+    const touch = await withRealTouches(tab.harness.entry);
+    await touch("touchStart");
+    await touch("touchEnd");
+
+    tab.move();
+
+    expect(await tab.after(349)).toBeCloseTo(ENLARGED, 6);
+    expect(tab.harness.rescales).toEqual([]);
+    expect(await tab.after(1)).toBe(1);
+  });
+
+  it("starts the 350 ms again for a second tap inside them", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(true);
+    const touch = await withRealTouches(tab.harness.entry);
+    await touch("touchStart");
+    await touch("touchEnd");
+    tab.move();
+    expect(await tab.after(200)).toBeCloseTo(ENLARGED, 6);
+
+    await touch("touchStart");
+    await touch("touchEnd");
+
+    expect(await tab.after(349)).toBeCloseTo(ENLARGED, 6);
+    expect(await tab.after(1)).toBe(1);
+  });
+
+  it("switches at once when no touch came before", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(true);
+    await withRealTouches(tab.harness.entry);
+
+    tab.move();
+    await tab.settled();
+
+    expect(tab.scale()).toBe(1);
+  });
+
+  it("holds a switch back for a finger that lands while the page is asked for its geometry", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(true);
+    const touch = await withRealTouches(tab.harness.entry);
+    const read = holdNextRead(tab.harness.webContents);
+    tab.move();
+    await read.asked;
+
+    await touch("touchStart");
+    read.letGo();
+    await tab.settled();
+
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+    expect(tab.harness.rescales).toEqual([]);
+    await touch("touchEnd");
+    expect(await tab.after(350)).toBe(1);
+  });
+
+  it("switches all the same when the page cannot be asked", async () => {
+    const tab = await phoneHeldTab(false);
+    vi.spyOn(
+      tab.harness.webContents,
+      "executeJavaScript",
+    ).mockRejectedValueOnce(new Error("the page is busy"));
+
+    tab.move();
+    await tab.settled();
+
+    expect(tab.scale()).toBe(1);
+  });
+
+  describe("the person's press while the page changes scale", () => {
+    /** The screen point of the page's corner. */
+    const CORNER: Point = { x: 200, y: 100 };
+    /** A point of the page, in its own unenlarged pixels. */
+    const UNDER: Point = { x: 200, y: 300 };
+
+    interface Aim {
+      /** The phone's dpr: on the 2x display the page is enlarged by half it. */
+      readonly dpr: number;
+      /** How much the window's pane squeezes the page. */
+      readonly squeeze: number;
+      /** The mouse has moved onto the page. */
+      readonly moved: boolean;
+    }
+
+    const PLAIN: Aim = { dpr: 2.5, squeeze: 1, moved: true };
+
+    /**
+     * A phone-held tab with its page's mouse events wired as the app wires
+     * them, and the person's mouse over it.
+     */
+    async function aimedTab({ dpr, squeeze, moved }: Aim): Promise<AimedTab> {
+      const harness = createPhoneDensityViewportHarness({
+        initialDisplayScale: 2,
+        pageKind: "responsive",
+      });
+      const { viewport, entry, webContents, entries } = harness;
+      harness.setSqueeze(squeeze);
+      const observed: string[] = [];
+      harness.onPressDropped(() => observed.push("dropped press"));
+      const debugSessions = new BrowserViewDebugSessions({
+        onDetached: () => undefined,
+        isOnScreen: () => false,
+      });
+      const send = (): boolean => false;
+      const isRemoteDebuggingOn = (): boolean => false;
+      new BrowserViewEntryFactory({
+        entries,
+        annotations: new BrowserViewAnnotationHost({
+          entries,
+          send,
+          debugSessions,
+          drawHolds: new BrowserViewDrawHolds(send),
+        }),
+        find: new BrowserViewFind({ entries, send }),
+        popups: new BrowserViewPopups({
+          createPopupWindowOptions: () => ({}),
+          createPopupWindow: () => {
+            throw new Error("popup windows are not created in this test");
+          },
+          registerPopupWebContents: () => undefined,
+          send,
+          reportConnectorRefusal: () => undefined,
+        }),
+        chords: new BrowserViewChords({
+          getWindow: () => null,
+          hostPlatform: "darwin",
+          send,
+        }),
+        observePrimaryProfileOrigin: () => undefined,
+        setStatus: () => undefined,
+        emitStatus: () => undefined,
+        requestZoom: () => undefined,
+        refreshViewport: () => undefined,
+        agentFocus: new BrowserViewAgentFocus({
+          entries,
+          debugSessions,
+          getWindow: () => null,
+          isRemoteDebuggingOn,
+          send,
+        }),
+        emitFocus: () => undefined,
+        closeEntry: () => undefined,
+        noteCrashedGuest: () => undefined,
+        observeDesktopInput: (_entry, trigger) => observed.push(trigger),
+        observeGuestScroll: () => undefined,
+        takeGuestMouse: (_entry, mouse) =>
+          viewport.takeGuestMouse(entry, mouse),
+        observeGuestMouse: (_entry, mouse) =>
+          viewport.noteGuestMouse(entry, mouse),
+        isRemoteDebuggingOn,
+        observeNavigation: () => undefined,
+        userActivation: new BrowserViewUserActivation(
+          () => 0,
+          isRemoteDebuggingOn,
+        ),
+      }).createFromWebContents(
+        "https://example.test",
+        entry.identity,
+        "primary",
+        "persist:traycer-browser",
+        webContents,
+        null,
+      );
+
+      /** The presses and releases the page got, in order. */
+      const reached: MouseInputEvent[] = [];
+      const deliver = (mouse: MouseInputEvent): void => {
+        let stopped = false;
+        webContents.emit(
+          "before-mouse-event",
+          {
+            preventDefault: (): void => {
+              stopped = true;
+            },
+          },
+          mouse,
+        );
+        if (!stopped && mouse.type !== "mouseMove") reached.push(mouse);
+      };
+      // What is sent to a page passes the same listener as what Chromium makes.
+      const sent = vi
+        .spyOn(webContents, "sendInputEvent")
+        .mockImplementation(deliver);
+
+      let under = UNDER;
+      let pointer: Point = { x: 0, y: 0 };
+      /** Puts the system's pointer over this point of the page. */
+      const pointAt = (point: Point): void => {
+        under = point;
+        pointer = {
+          x: CORNER.x + point.x * squeeze,
+          y: CORNER.y + point.y * squeeze,
+        };
+        harness.setPointer(pointer);
+      };
+      /** The person's event, placed as Chromium does by a page at `scale`. */
+      const event = (
+        type: "mouseMove" | "mouseDown" | "mouseUp",
+        scale: number,
+      ): MouseInputEvent => ({
+        type,
+        button: "left",
+        x: Math.round(under.x * scale),
+        y: Math.round(under.y * scale),
+        globalX: pointer.x,
+        globalY: pointer.y,
+      });
+      const press = (scale: number): MouseInputEvent => {
+        const mouse = event("mouseDown", scale);
+        deliver(mouse);
+        return mouse;
+      };
+      const release = (scale: number): MouseInputEvent => {
+        const mouse = event("mouseUp", scale);
+        deliver(mouse);
+        return mouse;
+      };
+      /** The person moves the mouse onto `UNDER`, over a page at `scale`. */
+      const moveOnto = (scale: number): void => {
+        pointAt({ x: UNDER.x - 20, y: UNDER.y });
+        deliver(event("mouseMove", scale));
+        pointAt(UNDER);
+        deliver(event("mouseMove", scale));
+      };
+      const settled = () => viewport.refreshAfterNavigation(entry);
+      /**
+       * Keeps the window's next answer until it is given, `applied` or not;
+       * later ones are `after`.
+       */
+      const keepAnswer = (after: boolean) => {
+        const report = viewport.reportPresentation.bind(viewport);
+        const asked = Promise.withResolvers<(applied: boolean) => void>();
+        let keeping = true;
+        vi.spyOn(viewport, "reportPresentation").mockImplementation(
+          (windowId, result) => {
+            if (!keeping)
+              return report(windowId, { ...result, applied: after });
+            keeping = false;
+            asked.resolve((applied) =>
+              report(windowId, { ...result, applied }),
+            );
+          },
+        );
+        return asked.promise;
+      };
+
+      await viewport.apply(entry, {
+        ...PHONE_INPUT,
+        geometry: { width: 390, height: 844, dpr },
+      });
+      const enlarged = dpr / 2;
+      pointAt(UNDER);
+      if (moved) moveOnto(enlarged);
+      return {
+        harness,
+        enlarged,
+        reached,
+        sent,
+        observed,
+        deliver,
+        event,
+        press,
+        release,
+        pointAt,
+        moveOnto,
+        settled,
+        keepAnswer,
+      };
+    }
+
+    interface AimedTab {
+      readonly harness: {
+        readonly viewport: BrowserViewViewport;
+        readonly entry: BrowserViewEntry;
+        readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>;
+        readonly setPointer: (point: Point) => void;
+        readonly setDisplayScale: (scale: number) => void;
+      };
+      readonly enlarged: number;
+      /** The presses and releases the page got, in order. */
+      readonly reached: MouseInputEvent[];
+      /** What was sent to the page from here. */
+      readonly sent: MockInstance<(mouse: MouseInputEvent) => void>;
+      /** What the desktop was told of the person. */
+      readonly observed: string[];
+      readonly deliver: (mouse: MouseInputEvent) => void;
+      readonly event: (
+        type: "mouseMove" | "mouseDown" | "mouseUp",
+        scale: number,
+      ) => MouseInputEvent;
+      readonly press: (scale: number) => MouseInputEvent;
+      readonly release: (scale: number) => MouseInputEvent;
+      readonly pointAt: (point: Point) => void;
+      readonly moveOnto: (scale: number) => void;
+      readonly settled: () => Promise<boolean>;
+      readonly keepAnswer: (
+        after: boolean,
+      ) => Promise<(applied: boolean) => void>;
+    }
+
+    /** Where the page is to get the person's press and release, at `scale`. */
+    function clickAt(point: Point, scale: number) {
+      const at = {
+        x: Math.round(point.x * scale),
+        y: Math.round(point.y * scale),
+      };
+      return [
+        expect.objectContaining({
+          ...at,
+          type: "mouseDown",
+          modifiers: ["leftbuttondown"],
+        }),
+        expect.objectContaining({ ...at, type: "mouseUp" }),
+      ];
+    }
+
+    /** The switch the mouse asked for, with the window yet to answer it. */
+    async function takingOff(tab: AimedTab) {
+      // `aimedTab` has moved the mouse; its switch has not had its turn.
+      const answer = await tab.keepAnswer(true);
+      return { answer, from: tab.enlarged, to: 1 };
+    }
+
+    /** The switch back after a rest, with the window yet to answer it. */
+    async function puttingBack(tab: AimedTab) {
+      await tab.settled();
+      tab.moveOnto(1);
+      const asked = tab.keepAnswer(true);
+      await vi.advanceTimersByTimeAsync(10_500);
+      return { answer: await asked, from: 1, to: tab.enlarged };
+    }
+
+    it.each([
+      { label: "comes off, from 1.25", dpr: 2.5, start: takingOff },
+      { label: "comes off, from 1.5", dpr: 3, start: takingOff },
+      { label: "goes back on, to 1.25", dpr: 2.5, start: puttingBack },
+      { label: "goes back on, to 1.5", dpr: 3, start: puttingBack },
+    ])(
+      "holds a press and its release while the enlargement $label, and sends both once after",
+      async ({ dpr, start }) => {
+        vi.useFakeTimers();
+        const tab = await aimedTab({ dpr, squeeze: 1, moved: true });
+        const { answer, from, to } = await start(tab);
+
+        tab.press(from);
+        tab.release(from);
+
+        expect(tab.reached).toEqual([]);
+        expect(tab.sent).not.toHaveBeenCalled();
+        answer(true);
+        await tab.settled();
+        expect(tab.reached).toEqual(clickAt(UNDER, to));
+        expect(tab.sent).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it("sends a press that still carries the old scale's point after the switch again, at the right one", async () => {
+      const tab = await aimedTab(PLAIN);
+      await tab.settled();
+
+      tab.press(tab.enlarged);
+      tab.release(tab.enlarged);
+
+      expect(tab.reached).toEqual(clickAt(UNDER, 1));
+      expect(tab.sent).toHaveBeenCalledTimes(2);
+    });
+
+    it("lets a press at the right point pass untouched after the switch", async () => {
+      const tab = await aimedTab(PLAIN);
+      await tab.settled();
+
+      const down = tab.press(1);
+      const up = tab.release(1);
+
+      expect(tab.reached).toHaveLength(2);
+      expect(tab.reached[0]).toBe(down);
+      expect(tab.reached[1]).toBe(up);
+      expect(tab.sent).not.toHaveBeenCalled();
+    });
+
+    it("sends a release at the old scale's point again after a press that passed", async () => {
+      const tab = await aimedTab(PLAIN);
+      await tab.settled();
+      const down = tab.press(1);
+
+      tab.release(tab.enlarged);
+
+      expect(tab.reached).toEqual([
+        down,
+        expect.objectContaining({ type: "mouseUp", x: 200, y: 300 }),
+      ]);
+      expect(tab.sent).toHaveBeenCalledTimes(1);
+    });
+
+    it("places a press in a squeezed pane by the pointer, which moved since the last move", async () => {
+      const tab = await aimedTab({ dpr: 2.5, squeeze: 0.6, moved: true });
+      await tab.settled();
+      const moved = { x: 240, y: 340 };
+      tab.pointAt(moved);
+
+      tab.press(tab.enlarged);
+      tab.release(tab.enlarged);
+
+      expect(tab.reached).toEqual(clickAt(moved, 1));
+    });
+
+    const FAILURES = [
+      {
+        label: "the window refuses the switch, which goes back",
+        after: true,
+        fail: async (answer: (applied: boolean) => void) => answer(false),
+        ends: 1.25,
+      },
+      {
+        label: "the window refuses the way back too",
+        after: false,
+        fail: async (answer: (applied: boolean) => void) => answer(false),
+        ends: 1,
+      },
+      {
+        label: "the window never answers, and the switch times out",
+        after: true,
+        fail: async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        },
+        ends: 1.25,
+      },
+    ];
+
+    it.each(FAILURES)(
+      "drops a held click and tells the desktop once when $label, and the next click lands",
+      async ({ after, fail, ends }) => {
+        vi.useFakeTimers();
+        const tab = await aimedTab(PLAIN);
+        const answer = await tab.keepAnswer(after);
+        tab.press(tab.enlarged);
+        tab.release(tab.enlarged);
+
+        await fail(answer);
+        await tab.settled();
+
+        expect(tab.reached).toEqual([]);
+        expect(tab.sent).not.toHaveBeenCalled();
+        expect(tab.observed).toEqual(["dropped press"]);
+        tab.press(ends);
+        tab.release(ends);
+        expect(tab.reached).toEqual([
+          expect.objectContaining({ type: "mouseDown", x: 200 * ends }),
+          expect.objectContaining({ type: "mouseUp", x: 200 * ends }),
+        ]);
+      },
+    );
+
+    it.each(FAILURES)(
+      "tells the desktop of a held press once, as $label, and drops the release that comes later",
+      async ({ after, fail, ends }) => {
+        vi.useFakeTimers();
+        const tab = await aimedTab(PLAIN);
+        const answer = await tab.keepAnswer(after);
+        tab.press(tab.enlarged);
+        await fail(answer);
+        await tab.settled();
+        expect(tab.observed).toEqual(["dropped press"]);
+        const noted = vi.spyOn(tab.harness.viewport, "noteGuestMouse");
+
+        // Read late: the pointer is 10 px past where the button came up.
+        const up = tab.event("mouseUp", ends);
+        tab.harness.setPointer({ x: 410, y: 400 });
+        tab.deliver(up);
+
+        expect(tab.reached).toEqual([]);
+        expect(tab.sent).not.toHaveBeenCalled();
+        expect(noted).not.toHaveBeenCalled();
+        expect(tab.observed).toEqual(["dropped press"]);
+      },
+    );
+
+    it.each(FAILURES)(
+      "lets the next click pass untouched after a press dropped as $label, whose release never came",
+      async ({ after, fail, ends }) => {
+        vi.useFakeTimers();
+        const tab = await aimedTab(PLAIN);
+        const answer = await tab.keepAnswer(after);
+        tab.press(tab.enlarged);
+        await fail(answer);
+        await tab.settled();
+
+        const down = tab.press(ends);
+        const up = tab.release(ends);
+
+        expect(tab.reached).toHaveLength(2);
+        expect(tab.reached[0]).toBe(down);
+        expect(tab.reached[1]).toBe(up);
+        expect(tab.sent).not.toHaveBeenCalled();
+      },
+    );
+
+    it("tells the desktop of a click held by a switch with no mouse move before it, and sends nothing", async () => {
+      const tab = await aimedTab({ ...PLAIN, moved: false });
+      const asked = tab.keepAnswer(true);
+      tab.harness.setDisplayScale(1);
+      tab.harness.viewport.refreshDisplayScale();
+      const answer = await asked;
+
+      tab.press(tab.enlarged);
+      tab.release(tab.enlarged);
+      answer(true);
+      await tab.settled();
+
+      expect(tab.reached).toEqual([]);
+      expect(tab.sent).not.toHaveBeenCalled();
+      expect(tab.observed).toEqual(["dropped press"]);
+    });
+
+    it.each([
+      {
+        label: "at its point, with the page's place known",
+        press: (tab: AimedTab): void => {
+          tab.press(tab.enlarged);
+        },
+        sentAt: { x: 200, y: 300 },
+      },
+      {
+        label: "as it came, with no corner known",
+        press: (tab: AimedTab): void => {
+          // Read after the pointer had moved on, so it shows no corner.
+          const down = tab.event("mouseDown", tab.enlarged);
+          tab.harness.setPointer({ x: 410, y: 400 });
+          tab.deliver(down);
+          tab.pointAt(UNDER);
+        },
+        sentAt: { x: 250, y: 375 },
+      },
+    ])(
+      "sends a release held alone by a change that fails $label",
+      async ({ press, sentAt }) => {
+        const tab = await aimedTab({ ...PLAIN, moved: false });
+        const { viewport, entry } = tab.harness;
+        await tab.settled();
+        press(tab);
+        // The phone's new size, which the window then refuses.
+        const asked = tab.keepAnswer(true);
+        const resize = viewport.apply(entry, {
+          ...PHONE_INPUT,
+          revision: 2,
+          geometry: { width: 400, height: 800, dpr: 3 },
+        });
+        const answer = await asked;
+
+        tab.release(tab.enlarged);
+        answer(false);
+        await expect(resize).rejects.toThrow("could not apply its viewport");
+
+        expect(tab.reached).toEqual([
+          expect.objectContaining({ type: "mouseDown" }),
+          expect.objectContaining({ type: "mouseUp", ...sentAt }),
+        ]);
+        expect(tab.observed).toEqual(["press", "release"]);
+        // No button is down any more, so the mouse takes the enlargement off.
+        tab.moveOnto(tab.enlarged);
+        await tab.settled();
+        expect(viewport.effectiveSurfaceScale(entry)).toBe(1);
+      },
+    );
+
+    it("neither holds nor moves an agent's press during a switch", async () => {
+      const tab = await aimedTab(PLAIN);
+      const answer = await tab.keepAnswer(true);
+      // Where the system's pointer is not.
+      const down = {
+        ...tab.event("mouseDown", tab.enlarged),
+        x: 40,
+        y: 50,
+        globalX: 40,
+        globalY: 50,
+      };
+      const up = { ...down, type: "mouseUp" as const };
+
+      tab.deliver(down);
+      tab.deliver(up);
+
+      expect(tab.reached).toHaveLength(2);
+      expect(tab.reached[0]).toBe(down);
+      expect(tab.reached[1]).toBe(up);
+      answer(true);
+      await tab.settled();
+      expect(tab.sent).not.toHaveBeenCalled();
+    });
+
+    it("sends nothing for a press held when the tab closes", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab(PLAIN);
+      const { viewport, entry, entries } = tab.harness;
+      await tab.keepAnswer(true);
+      tab.press(tab.enlarged);
+      tab.release(tab.enlarged);
+
+      // As the manager closes one.
+      viewport.forget(entry);
+      entries.remove(entry);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(tab.sent).not.toHaveBeenCalled();
+      expect(tab.reached).toEqual([]);
+      expect(tab.observed).toEqual([]);
+    });
+
+    it.each([
+      {
+        label: "held during the switch",
+        click: async (tab: AimedTab) => {
+          const answer = await tab.keepAnswer(true);
+          tab.press(tab.enlarged);
+          tab.release(tab.enlarged);
+          answer(true);
+          await tab.settled();
+        },
+      },
+      {
+        label: "sent again after it",
+        click: async (tab: AimedTab) => {
+          await tab.settled();
+          tab.press(tab.enlarged);
+          tab.release(tab.enlarged);
+        },
+      },
+    ])(
+      "has the desktop take the tab once for a press $label",
+      async ({ click }) => {
+        const tab = await aimedTab(PLAIN);
+
+        await click(tab);
+
+        expect(tab.observed).toEqual(["press", "release"]);
+      },
+    );
+
+    it.each([
+      // The box is 234 x 506.4 from the corner: 390 x 844 squeezed to 0.6.
+      { label: "1 px inside its right edge", x: 433, y: 300, scale: 1 },
+      { label: "1 px past its right edge", x: 435, y: 300, scale: 1.25 },
+      { label: "1 px inside its bottom edge", x: 300, y: 605, scale: 1 },
+      { label: "1 px past its bottom edge", x: 300, y: 608, scale: 1.25 },
+    ])(
+      "takes the pointer $label of a squeezed pane for on the tab, or off it",
+      async ({ x, y, scale }) => {
+        vi.useFakeTimers();
+        const tab = await aimedTab({ dpr: 2.5, squeeze: 0.6, moved: true });
+        await tab.settled();
+
+        tab.harness.setPointer({ x, y });
+        await vi.advanceTimersByTimeAsync(1_500);
+        await tab.settled();
+
+        expect(
+          tab.harness.viewport.effectiveSurfaceScale(tab.harness.entry),
+        ).toBeCloseTo(scale, 6);
+      },
+    );
+
+    it.each([
+      {
+        label: "is held during a switch",
+        press: async (tab: AimedTab) => {
+          const answer = await tab.keepAnswer(true);
+          tab.press(tab.enlarged);
+          return async () => {
+            answer(true);
+            await tab.settled();
+          };
+        },
+      },
+      {
+        label: "was sent from here",
+        press: async (tab: AimedTab) => {
+          await tab.settled();
+          tab.press(tab.enlarged);
+          return async () => undefined;
+        },
+      },
+    ])(
+      "takes the release of a press that $label, with the pointer still moving",
+      async ({ press }) => {
+        const tab = await aimedTab(PLAIN);
+        const finish = await press(tab);
+        // Read late: the pointer is 10 px past where the button came up.
+        const up = tab.event("mouseUp", tab.enlarged);
+        tab.harness.setPointer({ x: 410, y: 400 });
+
+        tab.deliver(up);
+        await finish();
+
+        expect(tab.reached.map((mouse) => mouse.type)).toEqual([
+          "mouseDown",
+          "mouseUp",
+        ]);
+        expect(tab.reached).not.toContain(up);
+      },
+    );
+
+    it("sends a press where it was pressed and its release where it was let go, both held by one switch", async () => {
+      const tab = await aimedTab(PLAIN);
+      const answer = await tab.keepAnswer(true);
+      const released = { x: UNDER.x + 50, y: UNDER.y };
+
+      tab.press(tab.enlarged);
+      tab.pointAt(released);
+      tab.release(tab.enlarged);
+      answer(true);
+      await tab.settled();
+
+      expect(tab.reached).toEqual([
+        expect.objectContaining({ type: "mouseDown", x: 200, y: 300 }),
+        expect.objectContaining({ type: "mouseUp", x: 250, y: 300 }),
+      ]);
+      expect(tab.observed).toEqual(["press", "release"]);
+    });
+
+    /** One click of a run, `count` in it, as the person makes it. */
+    function click(
+      tab: AimedTab,
+      input: {
+        readonly count: number;
+        readonly button: "left" | "right";
+        readonly scale: number;
+      },
+    ): void {
+      const { count, button, scale } = input;
+      tab.deliver({
+        ...tab.event("mouseDown", scale),
+        button,
+        clickCount: count,
+      });
+      tab.deliver({
+        ...tab.event("mouseUp", scale),
+        button,
+        clickCount: count,
+      });
+    }
+
+    it.each([
+      { label: "both held by the switch", secondAfter: false },
+      { label: "the second made after it", secondAfter: true },
+    ])(
+      "sends both clicks of a double click once, in order: $label",
+      async ({ secondAfter }) => {
+        const tab = await aimedTab(PLAIN);
+        const answer = await tab.keepAnswer(true);
+        const first = { count: 1, button: "left", scale: 1.25 } as const;
+        const second = { ...first, count: 2 };
+        const during = secondAfter ? [first] : [first, second];
+        const afterwards = secondAfter ? [second] : [];
+
+        for (const each of during) click(tab, each);
+        answer(true);
+        await tab.settled();
+        for (const each of afterwards) click(tab, each);
+
+        expect(tab.reached).toEqual(
+          [
+            ["mouseDown", 1],
+            ["mouseUp", 1],
+            ["mouseDown", 2],
+            ["mouseUp", 2],
+          ].map(([type, clickCount]) =>
+            expect.objectContaining({ type, clickCount, x: 200, y: 300 }),
+          ),
+        );
+      },
+    );
+
+    it("sends one press and one release with the right button for a right click across a switch", async () => {
+      const tab = await aimedTab(PLAIN);
+      const answer = await tab.keepAnswer(true);
+
+      click(tab, { count: 1, button: "right", scale: tab.enlarged });
+      answer(true);
+      await tab.settled();
+
+      expect(tab.reached).toEqual([
+        expect.objectContaining({
+          type: "mouseDown",
+          button: "right",
+          modifiers: ["rightbuttondown"],
+          x: 200,
+          y: 300,
+        }),
+        expect.objectContaining({
+          type: "mouseUp",
+          button: "right",
+          x: 200,
+          y: 300,
+        }),
+      ]);
+    });
+
+    it("learns where the page is from a first press, when no move came before it", async () => {
+      const tab = await aimedTab({ ...PLAIN, moved: false });
+      click(tab, { count: 1, button: "left", scale: tab.enlarged });
+      // A switch with no move: the mouse counts as in use since that press.
+      const asked = tab.keepAnswer(true);
+      tab.harness.viewport.refreshDisplayScale();
+      const answer = await asked;
+      tab.pointAt({ x: 240, y: 340 });
+
+      click(tab, { count: 1, button: "left", scale: tab.enlarged });
+      answer(true);
+      await tab.settled();
+
+      expect(tab.reached.slice(2)).toEqual(clickAt({ x: 240, y: 340 }, 1));
+    });
+
+    it("does not change the next click after a press sent from here whose release never came", async () => {
+      const tab = await aimedTab(PLAIN);
+      await tab.settled();
+      tab.press(tab.enlarged);
+      tab.sent.mockClear();
+
+      const down = tab.press(1);
+      const up = tab.release(1);
+
+      expect(tab.reached.slice(1)).toHaveLength(2);
+      expect(tab.reached[1]).toBe(down);
+      expect(tab.reached[2]).toBe(up);
+      expect(tab.sent).not.toHaveBeenCalled();
+    });
   });
 });

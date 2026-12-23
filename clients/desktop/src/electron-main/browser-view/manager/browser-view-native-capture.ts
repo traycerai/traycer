@@ -113,6 +113,7 @@ export interface BrowserViewNativeCaptureOptions {
   ) => void;
   readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
   readonly pageZoom?: (entry: BrowserViewEntry) => number;
+  readonly isRescaling: (entry: BrowserViewEntry) => boolean;
   /** `issuedAt` is the input reset count the hold's finger-down was issued under. */
   readonly triggerLongPressContextMenu?: (
     entry: BrowserViewEntry,
@@ -231,6 +232,7 @@ export class BrowserViewNativeCapture {
           ? 1
           : (this.options.pageZoom?.(entry) ??
             entry.webContents.getZoomFactor()),
+      isRescaling: () => this.options.isRescaling(entry),
       dialogsUnrelayed: () => {
         const relay = this.relays.get(entry);
         return relay?.isEngaged !== true || !relay.ownsOpenDialogs;
@@ -410,6 +412,11 @@ export class BrowserViewNativeCapture {
     for (const source of this.captures.get(entry) ?? []) {
       source.guestScrolled(phase === "end");
     }
+  }
+
+  /** The guest's box changed scale under an unchanged page layout. */
+  observeRescaled(entry: BrowserViewEntry): void {
+    for (const source of this.captures.get(entry) ?? []) source.rescaled();
   }
 
   /** The person at this desktop gave the guest input. */

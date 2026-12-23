@@ -658,6 +658,7 @@ async function doubleTap(
       atSeconds,
       1,
       1,
+      false,
     );
     return zoom.afterTouchDispatched(
       { type: "touchEnd", touchPoints: [] },
@@ -665,6 +666,7 @@ async function doubleTap(
       atSeconds + 0.04,
       1,
       1,
+      false,
     );
   };
   await tap(1);
@@ -688,6 +690,7 @@ function pinchDown(
     1,
     1,
     1,
+    false,
   );
 }
 
@@ -707,6 +710,7 @@ function pinchSpread(
     1.01,
     1,
     1,
+    false,
   );
 }
 
@@ -1009,6 +1013,7 @@ describe("DesktopTouchZoom", () => {
       1.0,
       0.4,
       2.5,
+      true,
     );
 
     for (let step = 1; step <= 10; step += 1) {
@@ -1029,6 +1034,7 @@ describe("DesktopTouchZoom", () => {
         1.0 + step * 0.01,
         0.4,
         2.5,
+        true,
       );
     }
 
@@ -1361,6 +1367,16 @@ describe("DesktopTouchZoom", () => {
       zoomedScale: 1,
     },
     {
+      name: "a 980px page with no viewport tag, the phone's layout held at scale 1",
+      densityScale: 1,
+      viewportMeta: null,
+      guestWidth: 390,
+      layoutWidth: 980,
+      contentWidth: 980,
+      restingScale: 390 / 980,
+      zoomedScale: 1,
+    },
+    {
       name: "a device-width page with wider content at phone density",
       densityScale: 2.5,
       viewportMeta: "width=device-width, initial-scale=1",
@@ -1428,107 +1444,110 @@ describe("DesktopTouchZoom", () => {
     },
   );
 
-  it("uses cssLayoutViewport and fitScale (visibleWidth / contentWidth) so a 980px no-viewport page on a 390px tile zooms into the right column and pinches back out to fit", async () => {
-    const fitScale = 390 / 980;
-    const html = makeElement({
-      localName: "html",
-      clientWidth: 980,
-      scrollWidth: 980,
-    });
-    const body = makeElement({
-      localName: "body",
-      parentElement: html,
-      clientWidth: 980,
-      scrollWidth: 980,
-    });
-    const harness = new TouchZoomVmHarness({
-      guestWidth: 390,
-      guestHeight: 600,
-      layoutWidth: 980,
-      layoutHeight: 1508,
-      contentWidth: 980,
-      contentHeight: 2000,
-      viewportMeta: null,
-      elementAt: () => body,
-    });
-    harness.pageScaleFactor = fitScale;
-    const release = await harness.ready();
-    await harness.session.setViewportDensityOverride({
-      width: 390,
-      height: 600,
-      deviceScaleFactor: 2.5,
-      scale: 2.5,
-    });
+  it.each([{ densityScale: 2.5 }, { densityScale: 1 }])(
+    "uses cssLayoutViewport and fitScale (visibleWidth / contentWidth) so a 980px no-viewport page on a 390px tile zooms into the right column and pinches back out to fit, at density scale $densityScale",
+    async ({ densityScale }) => {
+      const fitScale = 390 / 980;
+      const html = makeElement({
+        localName: "html",
+        clientWidth: 980,
+        scrollWidth: 980,
+      });
+      const body = makeElement({
+        localName: "body",
+        parentElement: html,
+        clientWidth: 980,
+        scrollWidth: 980,
+      });
+      const harness = new TouchZoomVmHarness({
+        guestWidth: 390,
+        guestHeight: 600,
+        layoutWidth: 980,
+        layoutHeight: 1508,
+        contentWidth: 980,
+        contentHeight: 2000,
+        viewportMeta: null,
+        elementAt: () => body,
+      });
+      harness.pageScaleFactor = fitScale;
+      const release = await harness.ready();
+      await harness.session.setViewportDensityOverride({
+        width: 390,
+        height: 600,
+        deviceScaleFactor: densityScale,
+        scale: densityScale,
+      });
 
-    const cx = 300;
-    const cy = 200;
-    await dispatchTouch(
-      harness.session,
-      "touchStart",
-      [{ id: 1, x: cx / fitScale, y: (cy - 50) / fitScale }],
-      1.0,
-      1,
-    );
-    await dispatchTouch(
-      harness.session,
-      "touchStart",
-      [
-        { id: 1, x: cx / fitScale, y: (cy - 50) / fitScale },
-        { id: 2, x: cx / fitScale, y: (cy + 50) / fitScale },
-      ],
-      1.01,
-      1,
-    );
-    const zoomedIn = await dispatchTouch(
-      harness.session,
-      "touchMove",
-      [
-        { id: 1, x: cx / fitScale, y: (cy - 150) / fitScale },
-        { id: 2, x: cx / fitScale, y: (cy + 150) / fitScale },
-      ],
-      1.02,
-      1,
-    );
-    expect(zoomedIn.ok).toBe(true);
-    expect(harness.pageScaleFactor).toBeCloseTo(fitScale * 3, 4);
-    expect(harness.visualOffsetX).toBeGreaterThan(480);
-    const tileXAfterZoom =
-      (300 / fitScale - harness.visualOffsetX) * harness.pageScaleFactor;
-    expect(Math.abs(tileXAfterZoom - 300)).toBeLessThan(2);
-    await dispatchTouch(harness.session, "touchEnd", [], 1.03, 1);
+      const cx = 300;
+      const cy = 200;
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        [{ id: 1, x: cx / fitScale, y: (cy - 50) / fitScale }],
+        1.0,
+        1,
+      );
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        [
+          { id: 1, x: cx / fitScale, y: (cy - 50) / fitScale },
+          { id: 2, x: cx / fitScale, y: (cy + 50) / fitScale },
+        ],
+        1.01,
+        1,
+      );
+      const zoomedIn = await dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: cx / fitScale, y: (cy - 150) / fitScale },
+          { id: 2, x: cx / fitScale, y: (cy + 150) / fitScale },
+        ],
+        1.02,
+        1,
+      );
+      expect(zoomedIn.ok).toBe(true);
+      expect(harness.pageScaleFactor).toBeCloseTo(fitScale * 3, 4);
+      expect(harness.visualOffsetX).toBeGreaterThan(480);
+      const tileXAfterZoom =
+        (300 / fitScale - harness.visualOffsetX) * harness.pageScaleFactor;
+      expect(Math.abs(tileXAfterZoom - 300)).toBeLessThan(2);
+      await dispatchTouch(harness.session, "touchEnd", [], 1.03, 1);
 
-    const sNow = harness.pageScaleFactor;
-    await dispatchTouch(
-      harness.session,
-      "touchStart",
-      [{ id: 3, x: cx / sNow, y: (cy - 150) / sNow }],
-      2.0,
-      1,
-    );
-    await dispatchTouch(
-      harness.session,
-      "touchStart",
-      [
-        { id: 3, x: cx / sNow, y: (cy - 150) / sNow },
-        { id: 4, x: cx / sNow, y: (cy + 150) / sNow },
-      ],
-      2.01,
-      1,
-    );
-    await dispatchTouch(
-      harness.session,
-      "touchMove",
-      [
-        { id: 3, x: cx / sNow, y: (cy - 20) / sNow },
-        { id: 4, x: cx / sNow, y: (cy + 20) / sNow },
-      ],
-      2.02,
-      1,
-    );
-    expect(harness.pageScaleFactor).toBeCloseTo(fitScale, 4);
-    expect(harness.visualOffsetX).toBeCloseTo(0, 1);
-    release();
-  });
+      const sNow = harness.pageScaleFactor;
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        [{ id: 3, x: cx / sNow, y: (cy - 150) / sNow }],
+        2.0,
+        1,
+      );
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        [
+          { id: 3, x: cx / sNow, y: (cy - 150) / sNow },
+          { id: 4, x: cx / sNow, y: (cy + 150) / sNow },
+        ],
+        2.01,
+        1,
+      );
+      await dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 3, x: cx / sNow, y: (cy - 20) / sNow },
+          { id: 4, x: cx / sNow, y: (cy + 20) / sNow },
+        ],
+        2.02,
+        1,
+      );
+      expect(harness.pageScaleFactor).toBeCloseTo(fitScale, 4);
+      expect(harness.visualOffsetX).toBeCloseTo(0, 1);
+      release();
+    },
+  );
 
   it("double tap on a page with minimum-scale=1.5 zooms in from 1.5 and comes back to 1.5, never to 1", async () => {
     const content = makeElement({ localName: "div" });
@@ -1742,6 +1761,7 @@ describe("DesktopTouchZoom", () => {
       1.02,
       1,
       1,
+      false,
     );
     await reached;
     zoom.reset();

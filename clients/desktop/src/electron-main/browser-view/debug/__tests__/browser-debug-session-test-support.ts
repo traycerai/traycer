@@ -1,3 +1,4 @@
+import type { MouseInputEvent } from "electron";
 import { EventEmitter } from "node:events";
 import { BrowserDebugSession } from "../browser-debug-session";
 import type {
@@ -401,6 +402,12 @@ export class FakeWebContents
   }
 
   setZoomFactor(_factor: number): void {}
+
+  /** The mouse events sent to the page from here. */
+  readonly sentMouseEvents: MouseInputEvent[] = [];
+  sendInputEvent(mouse: MouseInputEvent): void {
+    this.sentMouseEvents.push(mouse);
+  }
 
   setVisualZoomLevelLimits(
     _minimumLevel: number,

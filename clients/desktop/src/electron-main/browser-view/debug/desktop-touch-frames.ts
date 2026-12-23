@@ -73,6 +73,11 @@ interface TouchFrameHop {
 }
 
 const MAX_FRAME_DEPTH = 16;
+/**
+ * How long after the page answered a lift its tap can still follow: Chromium
+ * waits 300 ms for a second tap where one would zoom.
+ */
+const TAP_SETTLE_MS = 350;
 
 /**
  * Pins a desktop `<webview>` touch gesture's frame recipient (top document or
@@ -93,6 +98,13 @@ const MAX_FRAME_DEPTH = 16;
 export class DesktopTouchFrames {
   private readonly port: PointerFramesPort;
   private pinned: DesktopTouchRecipient | null = null;
+  private starting = false;
+  /** Touch steps the page has not answered, by the session they went to. */
+  private readonly unanswered = new Set<{
+    readonly sessionId: string | undefined;
+  }>();
+  private tapSettling: NodeJS.Timeout | null = null;
+  private released: PromiseWithResolvers<void> | null = null;
   private pinnedHops: readonly TouchFrameHop[] = [];
   private pinnedLocalMapper: ((pt: TouchCoord) => TouchCoord) | null = null;
   private activeIds = new Set<number>();
@@ -112,13 +124,90 @@ export class DesktopTouchFrames {
     return this.pinned;
   }
 
+  /** Whether a finger is down, or on its way to the page. */
+  hasFinger(): boolean {
+    return this.starting || this.pinned !== null;
+  }
+
+  /** Whether a finger is down, or the last one's tap may still be on its way. */
+  isBusy(): boolean {
+    return this.isTouching() || this.tapSettling !== null;
+  }
+
+  private isTouching(): boolean {
+    return this.hasFinger() || this.unanswered.size > 0;
+  }
+
+  /** Settles once `isBusy` is false. */
+  whenReleased(): Promise<void> {
+    if (!this.isBusy()) return Promise.resolve();
+    this.released ??= Promise.withResolvers<void>();
+    return this.released.promise;
+  }
+
+  setStarting(starting: boolean): void {
+    const wasTouching = this.isTouching();
+    this.starting = starting;
+    this.noteTouching(wasTouching);
+  }
+
+  /**
+   * Runs one touch step, busy until the page has answered it: Chromium makes
+   * the tap only then, however long a slow page takes over the lift.
+   */
+  async whileUnanswered<T>(
+    sessionId: string | undefined,
+    step: () => Promise<T>,
+  ): Promise<T> {
+    const sent = { sessionId };
+    const wasTouching = this.isTouching();
+    this.unanswered.add(sent);
+    this.noteTouching(wasTouching);
+    try {
+      return await step();
+    } finally {
+      this.forgetUnanswered((other) => other === sent);
+    }
+  }
+
+  private forgetUnanswered(
+    isForgotten: (sent: { readonly sessionId: string | undefined }) => boolean,
+  ): void {
+    const wasTouching = this.isTouching();
+    const forgotten = [...this.unanswered].filter(isForgotten);
+    if (forgotten.length === 0) return;
+    for (const sent of forgotten) this.unanswered.delete(sent);
+    this.noteTouching(wasTouching);
+  }
+
+  private pin(recipient: DesktopTouchRecipient | null): void {
+    const wasTouching = this.isTouching();
+    this.pinned = recipient;
+    this.noteTouching(wasTouching);
+  }
+
+  private noteTouching(wasTouching: boolean): void {
+    if (!wasTouching && !this.isTouching()) return;
+    if (this.tapSettling !== null) clearTimeout(this.tapSettling);
+    this.tapSettling = this.isTouching()
+      ? null
+      : setTimeout(() => {
+          this.tapSettling = null;
+          this.released?.resolve();
+          this.released = null;
+        }, TAP_SETTLE_MS);
+  }
+
   invalidateSession(sessionId: string): void {
     this.touchEnabledSessions.delete(sessionId);
+    // A page that is gone may never answer.
+    this.forgetUnanswered((sent) => sent.sessionId === sessionId);
   }
 
   reset(): void {
     this.contactGeneration += 1;
-    this.pinned = null;
+    this.pin(null);
+    this.forgetUnanswered(() => true);
     this.pinnedHops = [];
     this.pinnedLocalMapper = null;
     this.activeIds.clear();
@@ -134,7 +223,8 @@ export class DesktopTouchFrames {
     this.contactGeneration += 1;
     const recipient = this.pinned;
     const hadContacts = this.activeIds.size > 0;
-    this.pinned = null;
+    this.pin(null);
+    this.forgetUnanswered(() => true);
     this.pinnedHops = [];
     this.pinnedLocalMapper = null;
     this.activeIds.clear();
@@ -235,7 +325,7 @@ export class DesktopTouchFrames {
           input.type === "touchCancel" ||
           (input.type === "touchEnd" && input.touchPoints.length === 0)
         ) {
-          this.pinned = null;
+          this.pin(null);
           this.pinnedHops = [];
           this.pinnedLocalMapper = null;
           this.activeIds.clear();
@@ -289,14 +379,14 @@ export class DesktopTouchFrames {
         if (this.contactGeneration !== contactGeneration)
           throw new Error("Touch contacts were reset before dispatch.");
         this.activeIds = nextIds;
-        this.pinned = nextPinned;
+        this.pin(nextPinned);
         this.pinnedHops = nextHops;
         this.pinnedLocalMapper = nextMapper;
       },
       rollback: () => {
         if (this.contactGeneration !== contactGeneration) return;
         this.activeIds = previousIds;
-        this.pinned = previousPinned;
+        this.pin(previousPinned);
         this.pinnedHops = previousHops;
         this.pinnedLocalMapper = previousMapper;
       },

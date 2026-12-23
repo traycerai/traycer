@@ -100,6 +100,7 @@ function setup() {
   };
   const drawHolds = new BrowserViewDrawHolds(() => false);
   const throttling = new BrowserViewGuestThrottling();
+  const guest = { rescaling: false };
   const capture = new BrowserViewNativeCapture({
     debugSessions,
     drawing: new BrowserViewGuestDrawingHolds({
@@ -118,6 +119,7 @@ function setup() {
     presentDialog: async () => ({ accepted: false, userInput: "" }),
     dialogInputHeldChanged: () => undefined,
     devicePixelRatio: () => 1,
+    isRescaling: (asked) => asked === entry && guest.rescaling,
     now: () => Date.now(),
   });
   const takeovers: string[] = [];
@@ -126,6 +128,7 @@ function setup() {
   capture.onInteraction((interacted) => interactions.push(interacted));
   return {
     contents,
+    guest,
     invalidate,
     entry,
     capture,
@@ -630,6 +633,52 @@ describe("BrowserViewNativeCapture logical viewport", () => {
     emit(17);
 
     expect(frames).toEqual([{ width: 640, height: 400 }]);
+    source.stop();
+  });
+
+  it("sends none of a capture's frames while its guest is rescaled, and restarts it once told", async () => {
+    const h = setup();
+    const frames: number[] = [];
+    const source = h.capture.createSource(h.entry);
+    source.start(CAPTURE_PARAMS, {
+      ...SILENT_SINK,
+      frame: (frame) => frames.push(frame.logicalViewport.width),
+    });
+    const emit = (sessionId: number): void =>
+      h.contents.debugger.emitMessage(
+        "Page.screencastFrame",
+        {
+          sessionId,
+          data: "AQI=",
+          metadata: {
+            offsetTop: 0,
+            pageScaleFactor: 1,
+            deviceWidth: 800,
+            deviceHeight: 500,
+            scrollOffsetX: 0,
+            scrollOffsetY: 0,
+            timestamp: Date.now() / 1_000,
+          },
+        },
+        CAPTURE_SESSION,
+      );
+    await h.contents.debugger.until(
+      () => screencastStarts(h.contents.debugger) === 1,
+    );
+    await awaitFreshCast(h.contents.debugger, () => emit(21));
+    emit(22);
+    expect(frames).toHaveLength(1);
+
+    h.guest.rescaling = true;
+    emit(23);
+    expect(frames).toHaveLength(1);
+    h.guest.rescaling = false;
+    const starts = screencastStarts(h.contents.debugger);
+    h.capture.observeRescaled(h.entry);
+
+    await h.contents.debugger.until(
+      () => screencastStarts(h.contents.debugger) === starts + 1,
+    );
     source.stop();
   });
 

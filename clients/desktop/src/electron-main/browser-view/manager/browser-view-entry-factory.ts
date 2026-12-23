@@ -95,6 +95,22 @@ interface BrowserViewEntryFactoryOptions {
   ) => void;
   /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
   readonly isRemoteDebuggingOn: () => boolean;
+  /**
+   * A mouse event about to reach the guest, whoever sent it. Returns true for
+   * a release by the person's mouse whose press never came.
+   */
+  readonly observeGuestMouse: (
+    entry: BrowserViewEntry,
+    mouse: MouseInputEvent,
+  ) => boolean;
+  /**
+   * Asked first. True for a press or release that must not reach the guest:
+   * it was placed by another scale than the page has, and is sent again.
+   */
+  readonly takeGuestMouse: (
+    entry: BrowserViewEntry,
+    mouse: MouseInputEvent,
+  ) => boolean;
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -143,6 +159,14 @@ export class BrowserViewEntryFactory {
     entry: BrowserViewEntry,
     phase: BrowserViewGuestScrollPhase,
   ) => void;
+  private readonly observeGuestMouse: (
+    entry: BrowserViewEntry,
+    mouse: MouseInputEvent,
+  ) => boolean;
+  private readonly takeGuestMouse: (
+    entry: BrowserViewEntry,
+    mouse: MouseInputEvent,
+  ) => boolean;
   private readonly isRemoteDebuggingOn: () => boolean;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -167,6 +191,8 @@ export class BrowserViewEntryFactory {
     this.noteCrashedGuest = options.noteCrashedGuest;
     this.observeDesktopInput = options.observeDesktopInput;
     this.observeGuestScroll = options.observeGuestScroll;
+    this.observeGuestMouse = options.observeGuestMouse;
+    this.takeGuestMouse = options.takeGuestMouse;
     this.observeNavigation = options.observeNavigation;
     this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
     this.userActivation = options.userActivation;
@@ -221,11 +247,17 @@ export class BrowserViewEntryFactory {
           );
         },
         "before-mouse-event": (event: Event, mouse: MouseInputEvent): void => {
+          if (this.takeGuestMouse(entry, mouse)) {
+            event.preventDefault();
+            return;
+          }
           if (mouse.type === "mouseDown") cancelPress();
           if (this.agentFocus.handleGuestMouse(entry, mouse)) {
             event.preventDefault();
             return;
           }
+          const lostPress = this.observeGuestMouse(entry, mouse);
+          if (lostPress && pressed === undefined) beginPress(mouse.button);
           if (mouse.type === "mouseUp") return releasePress(mouse.button);
           if (mouse.type !== "mouseDown" || isButtonless(mouse)) return;
           const press = this.agentFocus.takePress(entry);

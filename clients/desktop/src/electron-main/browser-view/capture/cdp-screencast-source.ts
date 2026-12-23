@@ -120,6 +120,11 @@ export interface CdpScreencastSourceDeps {
    */
   readonly pageZoom: () => number;
   /**
+   * True while the guest's box and its page's metrics change one after the
+   * other. A frame taken in between shows neither scale, so none is sent.
+   */
+  readonly isRescaling: () => boolean;
+  /**
    * True when the guest's dialogs are NOT relayed to the host (the relay's
    * guard refused this Electron). A dialog open then is the desktop's alone,
    * and the capture reads `blocked` while it is up, or while it cannot yet
@@ -1092,6 +1097,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
         return;
       }
     }
+    if (this.deps.isRescaling()) return;
     const scale = this.currentZoom();
     if (this.lastZoom !== null && scale !== this.lastZoom) {
       this.zoomChanged(scale, nowSeconds);
@@ -1145,6 +1151,19 @@ export class CdpScreencastSource implements NativeCaptureSource {
         showsMove,
       ),
     });
+  }
+
+  /**
+   * The guest is drawn at another scale with the page laid out as it was, so
+   * the newest frame's view still maps input. An idle page sends no picture at
+   * the new scale by itself.
+   */
+  rescaled(): void {
+    if (this.stopped || this.lastZoom === null) return;
+    this.lastZoom = this.currentZoom();
+    this.raiseFloor(this.readWallSeconds());
+    this.beginRecovery();
+    this.restartScreencast();
   }
 
   /**

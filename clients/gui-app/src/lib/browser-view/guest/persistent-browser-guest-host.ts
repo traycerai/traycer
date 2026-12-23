@@ -297,6 +297,8 @@ interface GuestRecord {
   styledScale: number;
   /** What changed in the frame the window has yet to draw; null at rest. */
   undrawnGeometry: UndrawnGeometry | null;
+  /** Called once `undrawnGeometry` is at rest, or the guest is gone. */
+  readonly drawnWaiters: Set<() => void>;
   retainedSize: { readonly width: number; readonly height: number } | null;
   /** Main's read in flight on this guest; while set, an unshown guest draws. */
   drawHoldId: string | null;
@@ -330,6 +332,13 @@ interface RunningHost {
  * once that frame has been drawn.
  */
 const NEAR_SCALE_FACTOR = 0.9999;
+
+/**
+ * How long a new density waits for the window to draw it. A locked or covered
+ * window may draw nothing without being hidden, and a phone must still get the
+ * tab then.
+ */
+const DRAWN_WAIT_LIMIT_MS = 300;
 
 /** A real, laid-out box: Chromium keeps other animations off the compositor. */
 const DRAWN_MARKER_CSS_TEXT =
@@ -408,7 +417,7 @@ function shouldRetireUnappliedViewport(
 function retainConfirmedViewportRequest(
   request: BrowserGuestViewportPresentation,
 ): BrowserGuestViewportPresentation | null {
-  return request.intent.mode === "fixed" || (request.densityScale ?? 1) > 1
+  return request.intent.mode === "fixed" || request.densityScale !== undefined
     ? { ...request, confirmed: true }
     : null;
 }
@@ -505,13 +514,14 @@ export function startPersistentBrowserGuestHost(
   });
   const inputHeldSub = bridge.onGuestInputHeld(handleInputHeld);
   const viewportSub = bridge.onGuestViewportRequested((request) => {
-    void applyViewportRequest(request)
+    void applyDrawnViewportRequest(request)
       .then((applied) =>
         bridge.reportGuestViewportResult({
           requestId: request.requestId,
           registrationId: request.registrationId,
           revision: request.revision,
           applied,
+          squeeze: guests.get(request.registrationId)?.displayScale ?? 1,
         }),
       )
       .catch(() => undefined);
@@ -636,6 +646,7 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     styledHeight: "100%",
     styledScale: 1,
     undrawnGeometry: null,
+    drawnWaiters: new Set(),
     retainedSize: null,
     drawHoldId: null,
     inputHeld: false,
@@ -940,6 +951,24 @@ function reapplyUnshownPresentation(guest: GuestRecord): void {
   applyGuestPresentation(guest, placement);
 }
 
+/**
+ * Applies `request`, and when that changes the guest's density, waits until the
+ * window has drawn it: until then Chromium places a tap or a click by the old
+ * one.
+ */
+async function applyDrawnViewportRequest(
+  request: BrowserViewGuestViewportRequested,
+): Promise<boolean> {
+  const guest = guests.get(request.registrationId);
+  const previousScale = guest?.viewportRequest?.densityScale ?? 1;
+  const applied = await applyViewportRequest(request);
+  if (!applied || guest === undefined) return applied;
+  const isChange = (request.densityScale ?? 1) !== previousScale;
+  // A waiter: an earlier request's density is not drawn yet.
+  if (isChange || guest.drawnWaiters.size > 0) await guestGeometryDrawn(guest);
+  return true;
+}
+
 function applyViewportRequest(
   request: BrowserViewGuestViewportRequested,
 ): Promise<boolean> {
@@ -1007,6 +1036,7 @@ function removeGuest(registrationId: string): void {
   guest.sizeObserver.disconnect();
   guest.detachPressRelay();
   guest.undrawnGeometry?.cancelWait();
+  for (const settle of guest.drawnWaiters) settle();
   finishViewportLayout(guest, false);
   notifyViewportListeners();
   relinquishGuestFocus(guest);
@@ -1232,6 +1262,7 @@ function styleGuestScale(
       guest.undrawnGeometry = null;
       // The last step is a scale change of its own, undrawn in its turn.
       if (near) styleGuestScale(guest, { size: false, scale: true });
+      else for (const settle of guest.drawnWaiters) settle();
     }),
   };
 }
@@ -1267,6 +1298,21 @@ function onNextFrameDrawn(drawn: () => void): () => void {
     cancelled = true;
     cancelAnimationFrame(frame);
   };
+}
+
+/** Settles when the window has drawn `guest` as it is styled now, or draws nothing. */
+function guestGeometryDrawn(guest: GuestRecord): Promise<void> {
+  if (guest.undrawnGeometry === null || document.hidden)
+    return Promise.resolve();
+  return new Promise((resolve) => {
+    const settle = (): void => {
+      clearTimeout(limit);
+      guest.drawnWaiters.delete(settle);
+      resolve();
+    };
+    const limit = setTimeout(settle, DRAWN_WAIT_LIMIT_MS);
+    guest.drawnWaiters.add(settle);
+  });
 }
 
 function relinquishGuestFocus(guest: GuestRecord): void {

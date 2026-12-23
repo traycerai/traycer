@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import type { InputEvent, WebContents } from "electron";
+import type { InputEvent, WebContents, MouseInputEvent } from "electron";
 import {
   afterEach,
   beforeEach,
@@ -91,6 +91,7 @@ import {
   FROM_DEBUGGER,
   personKey,
 } from "../manager/__tests__/input-event-fixtures";
+import { BrowserViewViewport } from "../manager/browser-view-viewport";
 
 // The popup path hands non-http(s) targets to the OS through the app's
 // scheme allowlist; mocking the seam keeps the assertion on "we delegated"
@@ -756,6 +757,7 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
   }
 
   invalidate(): void {}
+  sendInputEvent(_mouse: MouseInputEvent): void {}
 
   findInPage(
     text: string,
@@ -1268,6 +1270,7 @@ function createHarnessWithOptions(
     },
     presentNativeDialog: () => Promise.resolve(false),
     displayScaleFactor: () => 1,
+    pointerScreenPoint: () => ({ x: 0, y: 0 }),
     onWindowShownChange: (listener) => {
       windowShownListeners.add(listener);
       return () => {
@@ -1430,6 +1433,7 @@ function createHarnessWithOptions(
               registrationId,
               revision,
               applied: true,
+              squeeze: 1,
             });
           });
           return true;
@@ -2109,6 +2113,33 @@ describe("BrowserViewManager native tab lifecycle", () => {
       );
       return { harness, capability, view, takeovers, source, window };
     }
+
+    it("takes the tab over, and reports the interaction, for a press the viewport drops", async () => {
+      const configure = vi.spyOn(
+        BrowserViewViewport.prototype,
+        "configurePhoneDensity",
+      );
+      const { harness, capability, view, takeovers, source } =
+        await nativeTabWithTakeovers();
+      const taken = vi.spyOn(harness.manager.viewport, "takeGuestMouse");
+      // A move takes nothing over; it only shows which tab the page's is.
+      view.emit(
+        "before-mouse-event",
+        { preventDefault: () => undefined },
+        { type: "mouseMove", x: 1, y: 2 },
+      );
+      const entry = taken.mock.calls[0]?.[0];
+      const phoneDensity = configure.mock.calls[0]?.[0];
+      configure.mockRestore();
+      if (entry === undefined || phoneDensity === undefined)
+        throw new Error("expected the tab and the viewport's callbacks");
+
+      phoneDensity.onPressDropped(entry);
+
+      expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+      expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+      source.stop();
+    });
 
     it("takes the tab over at the press and reports the interaction to its surface window only at the release", async () => {
       const { harness, capability, view, takeovers, source } =

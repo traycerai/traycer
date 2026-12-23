@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserCdpTarget } from "@traycer/protocol/host/browser/contracts";
 import { BrowserDebugSession } from "../browser-debug-session";
 import {
@@ -449,6 +449,10 @@ function childTouchSwitches(commands: readonly RecordedCommand[]) {
 }
 
 describe("DesktopTouchFrames", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("pins 0 -> 1 to root or OOPIF via hit-test + box model, reuses pinned OOPIF across 2nd-5th contacts without hopping, and resolves fresh after -> 0", async () => {
     const sent: RecordedCommand[] = [];
     const liveSessions = new Map<string, { live: boolean; frameId: string }>();
@@ -620,6 +624,345 @@ describe("DesktopTouchFrames", () => {
     expect(frames.pinnedRecipient()).toBeNull();
   });
 
+  it.each(["touchEnd", "touchCancel"] as const)(
+    "says the touch is busy until 350 ms after its %s, which the page has been sent by then",
+    async (end) => {
+      const harness = new TouchSceneHarness(twoOopifScenes());
+      const release = await harness.ready();
+      vi.useFakeTimers();
+      expect(harness.session.isTouchBusy()).toBe(false);
+      await expect(harness.session.whenTouchSettled()).resolves.toBeUndefined();
+
+      await harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]),
+      );
+      /** The touches the page had been sent when the wait settled. */
+      const sentAtLift: unknown[] = [];
+      let lifted = false;
+      const touchUp = harness.session.whenTouchSettled().then(() => {
+        lifted = true;
+        sentAtLift.push(
+          ...harness.touchCommands().map((command) => command.params["type"]),
+        );
+      });
+      await harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchMove", [{ id: 1, x: 100, y: 250 }]),
+      );
+      expect(harness.session.isTouchBusy()).toBe(true);
+      expect(lifted).toBe(false);
+
+      await harness.session.dispatch(ROOT_TARGET, touchCommand(end, []));
+
+      await vi.advanceTimersByTimeAsync(349);
+      expect(lifted).toBe(false);
+      expect(harness.session.isTouchBusy()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      await touchUp;
+      expect(sentAtLift.at(-1)).toBe(end);
+      expect(harness.session.isTouchBusy()).toBe(false);
+      release();
+    },
+  );
+
+  it.each([
+    {
+      how: "reaches the page",
+      spoil: (_harness: TouchSceneHarness) => undefined,
+      ok: true,
+    },
+    {
+      // Refused after it was counted as landed.
+      how: "the page refuses",
+      spoil: (harness: TouchSceneHarness) => {
+        const send = harness.webContents.debugger.sendCommand;
+        harness.webContents.debugger.sendCommand = (
+          method,
+          params,
+          sessionId,
+        ) =>
+          method === "Input.dispatchTouchEvent"
+            ? Promise.reject(new Error("refused"))
+            : send(method, params, sessionId);
+      },
+      ok: false,
+    },
+    {
+      // Refused before it was ever sent.
+      how: "a fresh attachment cuts off",
+      spoil: (harness: TouchSceneHarness) => harness.session.renewAttachment(),
+      ok: false,
+    },
+  ])(
+    "counts a first finger as down on its way to the page, and after it only if it got there: one that $how",
+    async ({ spoil, ok }) => {
+      const harness = new TouchSceneHarness(twoOopifScenes());
+      const release = await harness.ready();
+      vi.useFakeTimers();
+      const onItsWay = harness.holdAnswer(
+        (command) => command.method === "Page.getLayoutMetrics",
+      );
+      const sent = harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]),
+      );
+      await onItsWay.reached;
+      expect(harness.session.isTouchBusy()).toBe(true);
+      let settled = false;
+      const touchUp = harness.session.whenTouchSettled().then(() => {
+        settled = true;
+      });
+
+      spoil(harness);
+      onItsWay.release();
+
+      await expect(sent).resolves.toMatchObject({ ok });
+      // A finger that is down keeps the wait open until its lift.
+      await vi.advanceTimersByTimeAsync(350);
+      expect(harness.session.isTouchBusy()).toBe(ok);
+      expect(settled).toBe(!ok);
+      if (ok) {
+        await harness.session.dispatch(
+          ROOT_TARGET,
+          touchCommand("touchEnd", []),
+        );
+        await vi.advanceTimersByTimeAsync(350);
+      }
+      await touchUp;
+      release();
+    },
+  );
+
+  it("holds nothing back once a finger is down: its moves, a second finger and the lift", async () => {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    const release = await harness.ready();
+    const first = { id: 1, x: 100, y: 260 };
+    const second = { id: 2, x: 120, y: 260 };
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [first]),
+    );
+    // A switch that never ends.
+    harness.session.holdTouchStart(Promise.withResolvers<void>().promise);
+
+    for (const step of [
+      touchCommand("touchMove", [first]),
+      touchCommand("touchStart", [first, second]),
+      touchCommand("touchEnd", []),
+    ]) {
+      await expect(
+        harness.session.dispatch(ROOT_TARGET, step),
+      ).resolves.toMatchObject({ ok: true });
+    }
+    release();
+  });
+
+  it("holds the second tap of a double tap back for a switch, and counts it as on its way", async () => {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    const release = await harness.ready();
+    vi.useFakeTimers();
+    const tap = touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]);
+    await harness.session.dispatch(ROOT_TARGET, tap);
+    await harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", []));
+    const switched = Promise.withResolvers<void>();
+    harness.session.holdTouchStart(switched.promise);
+    const onItsWay = harness.holdAnswer(
+      (command) => command.method === "Page.getLayoutMetrics",
+    );
+    const sentBefore = harness.touchCommands().length;
+
+    const second = harness.session.dispatch(ROOT_TARGET, tap);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.touchCommands()).toHaveLength(sentBefore);
+
+    switched.resolve();
+    await onItsWay.reached;
+    // Past the first tap's 350 ms.
+    await vi.advanceTimersByTimeAsync(350);
+    expect(harness.session.isTouchBusy()).toBe(true);
+    onItsWay.release();
+    await expect(second).resolves.toMatchObject({ ok: true });
+    release();
+  });
+
+  const isLift = (command: RecordedCommand): boolean =>
+    command.method === "Input.dispatchTouchEvent" &&
+    command.params["type"] === "touchEnd";
+
+  it("stays busy until 350 ms after the page answers the lift, however late that is", async () => {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    const release = await harness.ready();
+    vi.useFakeTimers();
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]),
+    );
+    const answer = harness.holdAnswer(isLift);
+    let settled = false;
+    const touchSettled = harness.session.whenTouchSettled().then(() => {
+      settled = true;
+    });
+    const lift = harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchEnd", []),
+    );
+    await answer.reached;
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(harness.session.isTouchBusy()).toBe(true);
+    expect(settled).toBe(false);
+
+    answer.release();
+    await lift;
+    await vi.advanceTimersByTimeAsync(349);
+    expect(harness.session.isTouchBusy()).toBe(true);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await touchSettled;
+    expect(harness.session.isTouchBusy()).toBe(false);
+    release();
+  });
+
+  it("puts the finger of a refused lift back down, and ends busy 350 ms after the cancel that follows", async () => {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    const release = await harness.ready();
+    vi.useFakeTimers();
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]),
+    );
+    const send = harness.webContents.debugger.sendCommand;
+    harness.webContents.debugger.sendCommand = (method, params, sessionId) =>
+      isLift({ method, params, sessionId })
+        ? Promise.reject(new Error("refused"))
+        : send(method, params, sessionId);
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", [])),
+    ).resolves.toMatchObject({ ok: false });
+    // The page never had the lift.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(harness.session.isTouchBusy()).toBe(true);
+
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchCancel", []),
+    );
+    await vi.advanceTimersByTimeAsync(349);
+    expect(harness.session.isTouchBusy()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.session.isTouchBusy()).toBe(false);
+    release();
+  });
+
+  it("takes a second tap that starts while the first lift is unanswered for a first finger", async () => {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    const release = await harness.ready();
+    vi.useFakeTimers();
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]),
+    );
+    const answer = harness.holdAnswer(isLift);
+    const lift = harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchEnd", []),
+    );
+    await answer.reached;
+    const switched = Promise.withResolvers<void>();
+    harness.session.holdTouchStart(switched.promise);
+    const sentBefore = harness.touchCommands().length;
+
+    // Over the other embedded page.
+    const second = harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [{ id: 2, x: 400, y: 260 }]),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.touchCommands()).toHaveLength(sentBefore);
+    switched.resolve();
+
+    await expect(second).resolves.toMatchObject({ ok: true });
+    expect(harness.touchCommands().at(-1)?.sessionId).toBe(
+      harness.sessionByFrameId.get("oopif-b"),
+    );
+    answer.release();
+    await lift;
+    release();
+  });
+
+  it.each([
+    {
+      how: "the frames are reset for a fresh attachment",
+      drop: async (harness: TouchSceneHarness) =>
+        harness.session.renewAttachment(),
+    },
+    {
+      how: "the tab is handed back, which cancels the touch",
+      drop: (harness: TouchSceneHarness) =>
+        harness.session.resetTouchViewport(),
+    },
+    {
+      how: "its embedded page goes away",
+      drop: async (harness: TouchSceneHarness) =>
+        harness.detachFrame("oopif-a"),
+    },
+  ])("stops waiting for a lift's answer once $how", async ({ drop }) => {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    const release = await harness.ready();
+    vi.useFakeTimers();
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]),
+    );
+    // Never answered.
+    const answer = harness.holdAnswer(isLift);
+    void harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", []));
+    await answer.reached;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(harness.session.isTouchBusy()).toBe(true);
+
+    await drop(harness);
+
+    await vi.advanceTimersByTimeAsync(349);
+    expect(harness.session.isTouchBusy()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.session.isTouchBusy()).toBe(false);
+    release();
+  });
+
+  it("keeps waiting for a lift's answer when another embedded page goes away", async () => {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    const release = await harness.ready();
+    vi.useFakeTimers();
+    // A tap on the other page first, so that it has a session of its own.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [{ id: 1, x: 400, y: 260 }]),
+    );
+    await harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", []));
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [{ id: 2, x: 100, y: 260 }]),
+    );
+    const answer = harness.holdAnswer(isLift);
+    const lift = harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchEnd", []),
+    );
+    await answer.reached;
+    expect(harness.sessionByFrameId.has("oopif-b")).toBe(true);
+
+    harness.detachFrame("oopif-b");
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(harness.session.isTouchBusy()).toBe(true);
+    answer.release();
+    await lift;
+    release();
+  });
+
   it("drops mid-gesture events instead of falling back to root when the pinned OOPIF detaches", async () => {
     const harness = new TouchSceneHarness(twoOopifScenes());
     const release = await harness.ready();
@@ -738,6 +1081,68 @@ describe("DesktopTouchFrames", () => {
     ).toEqual([]);
     expect(frames.hasActiveContacts()).toBe(false);
     expect(frames.pinnedRecipient()).toBeNull();
+  });
+
+  const TWO_FINGERS = [
+    { id: 1, x: 50, y: 50 },
+    { id: 2, x: 60, y: 60 },
+  ];
+
+  it.each([
+    {
+      how: "the last finger lifts",
+      end: async (frames: DesktopTouchFrames) =>
+        (await frames.plan({ type: "touchEnd", touchPoints: [] })).commit(),
+    },
+    {
+      how: "the touch is cancelled",
+      end: async (frames: DesktopTouchFrames) =>
+        (await frames.plan({ type: "touchCancel", touchPoints: [] })).commit(),
+    },
+    {
+      how: "the contacts are cancelled for a swap",
+      end: (frames: DesktopTouchFrames) => frames.cancelActiveTouch(),
+    },
+    {
+      how: "the frames are reset",
+      end: async (frames: DesktopTouchFrames) => frames.reset(),
+    },
+    {
+      how: "the last finger lifts from an embedded page that has gone",
+      end: async (frames: DesktopTouchFrames, page: { live: boolean }) => {
+        page.live = false;
+        await expect(
+          frames.plan({ type: "touchEnd", touchPoints: [] }),
+        ).rejects.toThrow("detached");
+      },
+    },
+  ])("settles the wait 350 ms after $how, and not before", async ({ end }) => {
+    vi.useFakeTimers();
+    const { frames, page } = framesOverOneOopif();
+    (
+      await frames.plan({ type: "touchStart", touchPoints: TWO_FINGERS })
+    ).commit();
+    let lifted = false;
+    const released = frames.whenReleased().then(() => {
+      lifted = true;
+    });
+    // One finger lifts and the other stays.
+    (
+      await frames.plan({
+        type: "touchEnd",
+        touchPoints: TWO_FINGERS.slice(0, 1),
+      })
+    ).commit();
+    await Promise.resolve();
+    expect(lifted).toBe(false);
+
+    await end(frames, page);
+    await vi.advanceTimersByTimeAsync(349);
+    expect(lifted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await released;
+
+    expect(lifted).toBe(true);
   });
 
   it("turns touch off once in an embedded page that got it, even when that is refused, and on again for its next touch", async () => {

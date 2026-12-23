@@ -337,6 +337,7 @@ interface SetupOptions {
   guestGone?: () => boolean;
   dialogsUnrelayed?: () => boolean;
   pageZoom?: number | (() => number);
+  isRescaling?: () => boolean;
   deviceWidth?: number;
   deviceHeight?: number;
   navigation?: { outstanding: number; committedAtMs: number | null };
@@ -412,6 +413,7 @@ function setup(options: SetupOptions) {
       typeof options.pageZoom === "function"
         ? options.pageZoom()
         : (options.pageZoom ?? 1),
+    isRescaling: options.isRescaling ?? (() => false),
     dialogsUnrelayed: options.dialogsUnrelayed ?? (() => false),
     monotonicMs: () => performance.now(),
     claimSession: (sessionId) => claimed.push(sessionId),
@@ -1483,6 +1485,59 @@ describe("CdpScreencastSource", () => {
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(h.debuggerPort.commands).toHaveLength(commandCountAfterStop);
+  });
+
+  it("sends no frame while its guest is rescaled, and sends them again afterwards", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    let rescaling = false;
+    const h = setup({ isRescaling: () => rescaling });
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.frame(100);
+    rescaling = true;
+    vi.setSystemTime(new Date(100_100));
+    h.frame(100.1);
+    expect(h.frames).toHaveLength(1);
+
+    rescaling = false;
+    vi.setSystemTime(new Date(100_200));
+    h.frame(100.2);
+
+    expect(h.frames).toHaveLength(2);
+    h.source.stop();
+  });
+
+  it("restarts once its guest is rescaled, keeping the newest view current and dropping frames taken before", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.frame(100);
+    const commandsBefore = h.debuggerPort.commands.length;
+    vi.setSystemTime(new Date(100_100));
+
+    h.source.rescaled();
+
+    expect(h.source.newestViewGeneration()).toBe(0);
+    await h.debuggerPort.waitForStarts(2);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandsBefore)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    h.frame(100.05);
+    expect(h.frames).toHaveLength(1);
+    vi.setSystemTime(new Date(100_200));
+    h.frame(100.2);
+    expect(h.views).toEqual([0, 0]);
+    h.source.stop();
   });
 
   it("drops and restarts on a page zoom change before sending the new viewport", async () => {

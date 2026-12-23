@@ -523,6 +523,7 @@ export class DesktopTouchZoom {
     timestampSeconds: number | null,
     guestScale: number,
     densityScale: number,
+    phoneLayout: boolean,
   ): Promise<DesktopTouchDispatchOutcome> {
     if (!this.port.isTouchApplied() || plan.recipient.kind !== "top") {
       this.clearGestureState();
@@ -659,7 +660,7 @@ export class DesktopTouchZoom {
               y0,
               x1,
               y1,
-              densityScale > 1,
+              phoneLayout,
             );
             if (policy === null || !policy.allowed) {
               if (this.pinch === activePinch) activePinch.disallowed = true;
@@ -759,7 +760,7 @@ export class DesktopTouchZoom {
           const policy = await this.evaluateDoubleTapPolicy(
             tx,
             ty,
-            densityScale > 1,
+            phoneLayout,
           );
           if (policy !== null && policy.allowed && current()) {
             const vp = await this.port.readViewportMetrics();

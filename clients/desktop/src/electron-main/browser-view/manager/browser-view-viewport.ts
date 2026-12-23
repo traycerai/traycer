@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { MouseInputEvent, Point, Rectangle } from "electron";
 import {
   browserViewportGeometrySchema,
   type BrowserViewportGeometry,
@@ -21,13 +22,48 @@ import type { BrowserViewAnnotationHost } from "./browser-view-annotation-host";
 import type { BrowserViewDrawHolds } from "./browser-view-draw-holds";
 import { applyEntryZoom } from "./browser-view-entry-factory";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
+import { BrowserViewMouseAim } from "./browser-view-mouse-aim";
 
 const DENSITY_EPSILON = 1e-6;
 const DPR_READBACK_TOLERANCE = 1e-3;
 
+/** How long the person's mouse may rest on a phone-held tab before its density returns. */
+const MOUSE_IDLE_MS = 10_000;
+/**
+ * How often to look whether that mouse is still over the tab. Longer than the
+ * host's capture page takes to trust a size again, so a mouse going in and out
+ * does not end live video.
+ */
+const MOUSE_CHECK_MS = 1_500;
+/** How far, in DIPs, the pointer may be from an event of its own: a move lags behind it. */
+const MOUSE_MOVE_LAG = 64;
+const MOUSE_PRESS_LAG = 4;
+
+interface PersonMouse {
+  buttonDown: boolean;
+  timer: NodeJS.Timeout | null;
+  pointer: Point;
+  movedAt: number;
+  /** Where the tab is on the screen. */
+  readonly box: Rectangle;
+}
+
 export interface BrowserViewPhoneDensityOptions {
   readonly ensureDebugSession: (entry: BrowserViewEntry) => BrowserDebugSession;
   readonly displayScaleFactor: (windowId: string) => number;
+  readonly pointerScreenPoint: () => Point;
+  /** The guest's box changed scale under an unchanged page layout. */
+  readonly onRescaled: (entry: BrowserViewEntry) => void;
+  /** The person pressed during a scale change, and no page gets it. */
+  readonly onPressDropped: (entry: BrowserViewEntry) => void;
+}
+
+interface LandedDensity {
+  /** How much the guest's box is enlarged; 1 while the person uses the mouse. */
+  readonly scale: number;
+  readonly dpr: number;
+  /** The dpr the phone gets once enlarged, which is the one the host is told. */
+  readonly fullDpr: number;
 }
 
 interface ViewportEntry {
@@ -40,11 +76,20 @@ interface ViewportEntry {
    * landed, which is the monitor's own when that is the higher one.
    */
   requestedDpr: number | null;
-  densityScale: number;
-  densityDpr: number | null;
+  /** The phone density the page has landed; null while it has its own. */
+  density: LandedDensity | null;
   densityLease: BrowserDebugLease | null;
   touchLease: BrowserDebugLease | null;
   guestZoomLimitsUnlocked: boolean;
+  /** Set while the person uses the mouse on the tab. */
+  personMouse: PersonMouse | null;
+  readonly mouseAim: BrowserViewMouseAim;
+  /** Whether density lands without its enlargement, for the person's mouse. */
+  unenlarged: boolean;
+  /** What a density change waits for while the phone touches the page. */
+  touchSettled: Promise<void> | null;
+  /** The box and the page's metrics are changing in turn: no frame shows either. */
+  rescaling: boolean;
   work: Promise<void>;
 }
 
@@ -66,6 +111,7 @@ export class BrowserViewViewport {
   private readonly states = new Map<BrowserViewEntry, ViewportEntry>();
   private readonly pending = new Map<string, PendingPresentation>();
   private phoneDensity: BrowserViewPhoneDensityOptions | null = null;
+  private lastPointer: Point | null = null;
   private debugSessions: BrowserViewDebugSessions | null = null;
   private embedderZoomLockTarget:
     | ((windowId: string) => BrowserViewZoomLockTarget | null)
@@ -138,10 +184,10 @@ export class BrowserViewViewport {
     state: ViewportEntry,
     touchEnabled: boolean,
   ): Promise<void> {
-    const densityActive = state.densityScale > 1 + DENSITY_EPSILON;
+    const densityActive = state.density !== null;
     if (touchEnabled) {
       if (densityActive) {
-        // Under k > 1, mobile device-metrics emulation already enables 0.25..5
+        // While phone density is held, mobile device-metrics emulation already enables 0.25..5
         // page scale in Chromium without unlocking the embedder window or
         // forcing SetInitialPageScaleOverride(1) on non-viewport pages.
         if (state.guestZoomLimitsUnlocked) {
@@ -207,25 +253,25 @@ export class BrowserViewViewport {
     return false;
   }
 
-  /** Effective guest surface scale: k while phone-density held, else user zoom. */
+  /** Effective guest surface scale: the landed density scale while phone-density held, else user zoom. */
   effectiveSurfaceScale(entry: BrowserViewEntry): number {
     const state = this.states.get(entry);
-    if (state !== undefined && state.densityScale > 1 + DENSITY_EPSILON) {
-      return state.densityScale;
+    if (state !== undefined && state.density !== null) {
+      return state.density.scale;
     }
     return entry.webContents.isDestroyed()
       ? 1
       : entry.webContents.getZoomFactor();
   }
 
-  /** Effective backing DPR: target DPR while phone-density held, else monitor * user zoom. */
+  /** Effective backing DPR: the phone's while phone-density held, else monitor * user zoom. */
   effectiveDevicePixelRatio(
     entry: BrowserViewEntry,
     embedderScaleFactor: number,
   ): number {
     const state = this.states.get(entry);
-    if (state !== undefined && state.densityDpr !== null) {
-      return state.densityDpr;
+    if (state !== undefined && state.density !== null) {
+      return state.density.fullDpr;
     }
     const zoom = entry.webContents.isDestroyed()
       ? 1
@@ -236,66 +282,217 @@ export class BrowserViewViewport {
   /** Re-lands phone-density tabs whose monitor scale factor changed. */
   refreshDisplayScale(): void {
     for (const [entry, state] of this.states) {
-      const confirmed = state.confirmed;
-      if (
-        confirmed === null ||
-        confirmed.phoneDensity !== true ||
-        !confirmed.remoteHolder ||
-        !this.entries.isCurrent(entry)
-      ) {
-        continue;
-      }
-      const nextScale = this.phoneDensityScaleFor(
-        entry,
-        this.asRequested(state) ?? confirmed,
-      );
-      if (Math.abs(nextScale - state.densityScale) <= DENSITY_EPSILON) {
-        continue;
-      }
-      const expectedLatest = state.latest;
-      const refreshWork = state.work.then(async () => {
-        if (
-          !this.entries.isCurrent(entry) ||
-          this.states.get(entry) !== state ||
-          state.latest !== expectedLatest ||
-          state.confirmed === null ||
-          state.confirmed.phoneDensity !== true ||
-          !state.confirmed.remoteHolder
-        ) {
-          return;
-        }
-        const requested = this.asRequested(state) ?? state.confirmed;
-        const currentScale = this.phoneDensityScaleFor(entry, requested);
-        if (Math.abs(currentScale - state.densityScale) <= DENSITY_EPSILON) {
-          return;
-        }
-        try {
-          const geometry = await this.land(entry, state, {
-            ...requested,
-            revision: state.latest.revision,
-          });
-          if (state.confirmed.touch === true) {
-            await this.syncGuestTouchZoomLimits(entry, state, true);
+      this.refreshDensity(entry, state);
+    }
+  }
+
+  /**
+   * A mouse event about to reach `entry`'s page. Returns true for one that
+   * must not: a press or release placed by another scale than the page has,
+   * which is sent again at the right point.
+   */
+  takeGuestMouse(entry: BrowserViewEntry, mouse: MouseInputEvent): boolean {
+    const aim = this.states.get(entry)?.mouseAim;
+    if (aim === undefined || this.phoneDensity === null) return false;
+    const pointer = this.phoneDensity.pointerScreenPoint();
+    const isOwnRelease = mouse.type === "mouseUp" && aim.hasPress();
+    if (!isOwnRelease && !isPersonMouse(mouse, pointer, true)) return false;
+    if (mouse.type === "mouseMove" || aim.placement() === null)
+      aim.locate(mouse);
+    return isButtonEvent(mouse) && aim.takeButton(mouse);
+  }
+
+  /**
+   * A mouse event Chromium sent to `entry`'s page. While phone density
+   * enlarges the page, Chromium can pick the wrong frame for the person's
+   * mouse: a lookup it makes inside the page leaves the enlargement out. So
+   * the enlargement comes off while the person uses the mouse there, and the
+   * page keeps the phone's layout.
+   *
+   * Returns true for a release whose press never came: Chromium drops a press
+   * made while the enlargement changes.
+   */
+  noteGuestMouse(entry: BrowserViewEntry, mouse: MouseInputEvent): boolean {
+    if (this.phoneDensity === null) return false;
+    // Read on every event, a leave and a tab no phone holds included: a move
+    // handled late finds the pointer where it stopped, maybe where it last was.
+    const pointer = this.phoneDensity.pointerScreenPoint();
+    const hasMoved =
+      this.lastPointer !== null && !isSamePoint(this.lastPointer, pointer);
+    this.lastPointer = pointer;
+    const state = this.states.get(entry);
+    // Let go in the middle of a drag, the pointer is already elsewhere.
+    const isOwnRelease =
+      mouse.type === "mouseUp" && state?.personMouse?.buttonDown === true;
+    if (
+      state === undefined ||
+      state.confirmed?.phoneDensity !== true ||
+      !state.confirmed.remoteHolder ||
+      !(isOwnRelease || isPersonMouse(mouse, pointer, hasMoved))
+    ) {
+      return false;
+    }
+    const lostPress =
+      mouse.type === "mouseUp" && state.personMouse?.buttonDown !== true;
+    const { width, height } = state.confirmed.geometry;
+    const { corner, squeeze } = state.mouseAim.placement() ?? {
+      corner: pointer,
+      squeeze: 1,
+    };
+    const use = (state.personMouse ??= {
+      buttonDown: false,
+      timer: null,
+      pointer,
+      movedAt: 0,
+      box: {
+        ...corner,
+        width: width * squeeze,
+        height: height * squeeze,
+      },
+    });
+    use.pointer = pointer;
+    use.movedAt = Date.now();
+    if (mouse.type === "mouseDown") use.buttonDown = true;
+    else if (mouse.type === "mouseUp") use.buttonDown = false;
+    this.watchPersonMouse(entry, state);
+    // A press does not start a switch: it would be lost in the middle of one,
+    // and it takes the tab from the phone, which ends the enlargement anyway.
+    if (mouse.type === "mouseMove") this.refreshDensity(entry, state);
+    return lostPress;
+  }
+
+  /**
+   * Looks where the pointer is until it has left the tab or rested. No event
+   * says so: over a page embedded in the tab the moves stop coming, and the
+   * tab hears that the mouse left.
+   */
+  private watchPersonMouse(
+    entry: BrowserViewEntry,
+    state: ViewportEntry,
+  ): void {
+    const use = state.personMouse;
+    if (use === null) return;
+    if (use.timer !== null) clearTimeout(use.timer);
+    use.timer = use.buttonDown
+      ? null
+      : setTimeout(() => {
+          const pointer =
+            this.phoneDensity?.pointerScreenPoint() ?? use.pointer;
+          if (!isSamePoint(pointer, use.pointer)) {
+            use.pointer = pointer;
+            use.movedAt = Date.now();
           }
-          this.releaseUnusedDensityLease(state);
-          state.confirmed = { ...state.confirmed, geometry };
-        } catch (error) {
-          // `land` moved the density before it failed, and there is no earlier
-          // scale to go back to on this display. Left as after a failed
-          // rollback: no density, and the next request lands in full.
-          log.warn("[browser-view] phone density refresh failed", {
-            error: describeLogError(error),
-          });
+          if (
+            Date.now() - use.movedAt < MOUSE_IDLE_MS &&
+            isWithin(use.box, pointer)
+          ) {
+            this.watchPersonMouse(entry, state);
+            return;
+          }
+          state.personMouse = null;
+          this.refreshDensity(entry, state);
+        }, MOUSE_CHECK_MS);
+  }
+
+  /** Whether the box and the page's metrics are between two densities. */
+  isRescaling(entry: BrowserViewEntry): boolean {
+    return this.states.get(entry)?.rescaling === true;
+  }
+
+  /** What to land for `confirmed`, when that is not what the page has. */
+  private staleDensity(
+    entry: BrowserViewEntry,
+    state: ViewportEntry,
+    unenlarged: boolean,
+  ): BrowserViewElectronViewport | null {
+    const requested = this.asRequested(state);
+    if (
+      state.personMouse?.buttonDown === true ||
+      requested === null ||
+      requested.phoneDensity !== true ||
+      !requested.remoteHolder ||
+      !this.entries.isCurrent(entry) ||
+      this.states.get(entry) !== state
+    ) {
+      return null;
+    }
+    const next = this.densityFor(entry, requested, unenlarged);
+    const landed = state.density;
+    const same =
+      next === null || landed === null
+        ? next === landed
+        : Math.abs(next.scale - landed.scale) <= DENSITY_EPSILON &&
+          Math.abs(next.dpr - landed.dpr) <= DENSITY_EPSILON;
+    return same ? null : requested;
+  }
+
+  private refreshDensity(entry: BrowserViewEntry, state: ViewportEntry): void {
+    if (this.staleDensity(entry, state, state.personMouse !== null) === null)
+      return;
+    const expectedLatest = state.latest;
+    const refreshWork = state.work.then(async () => {
+      // An answer from the page: it has handled the input sent before this.
+      await this.readDensityGeometry(entry).catch(() => undefined);
+      const unenlarged = state.personMouse !== null;
+      const requested = this.staleDensity(entry, state, unenlarged);
+      if (state.latest !== expectedLatest || requested === null) return;
+      // A finger's points are scaled by the enlargement: one that is down
+      // would jump, and a tap still on its way would land elsewhere.
+      const debug = entry.debugSession;
+      if (unenlarged !== state.unenlarged && debug?.isTouchBusy() === true) {
+        const touchSettled = debug.whenTouchSettled();
+        if (state.touchSettled === touchSettled) return;
+        state.touchSettled = touchSettled;
+        void touchSettled.then(() => {
+          this.refreshDensity(entry, state);
+        });
+        return;
+      }
+      const previous = state.unenlarged;
+      state.unenlarged = unenlarged;
+      state.rescaling = true;
+      const landed = Promise.withResolvers<void>();
+      debug?.holdTouchStart(landed.promise);
+      try {
+        await this.landDensity(entry, state, requested);
+      } catch (error) {
+        log.warn("[browser-view] phone density refresh failed", {
+          error: describeLogError(error),
+        });
+        state.unenlarged = previous;
+        try {
+          await this.landDensity(entry, state, requested);
+        } catch {
+          // No density, and the next request lands in full.
           await this.teardownDensityState(entry, state);
           state.confirmed = null;
           state.unconfirmedAfterFailure = true;
         }
-      });
-      state.work = refreshWork.then(
-        () => undefined,
-        () => undefined,
-      );
-    }
+      } finally {
+        state.rescaling = false;
+        landed.resolve();
+        this.phoneDensity?.onRescaled(entry);
+      }
+    });
+    state.work = refreshWork.then(
+      () => undefined,
+      () => undefined,
+    );
+  }
+
+  private async landDensity(
+    entry: BrowserViewEntry,
+    state: ViewportEntry,
+    requested: BrowserViewElectronViewport,
+  ): Promise<void> {
+    const geometry = await this.land(entry, state, {
+      ...requested,
+      revision: state.latest.revision,
+    });
+    if (requested.touch === true)
+      await this.syncGuestTouchZoomLimits(entry, state, true);
+    this.releaseUnusedDensityLease(state);
+    state.confirmed = { ...requested, geometry };
   }
 
   apply(
@@ -308,11 +505,24 @@ export class BrowserViewViewport {
       unconfirmedAfterFailure: false,
       confirmedZoom: null,
       requestedDpr: null,
-      densityScale: 1,
-      densityDpr: null,
+      density: null,
       densityLease: null,
       touchLease: null,
       guestZoomLimitsUnlocked: false,
+      personMouse: null,
+      mouseAim: new BrowserViewMouseAim(
+        (mouse) => {
+          if (this.entries.isCurrent(entry))
+            entry.webContents.sendInputEvent(mouse);
+        },
+        () => {
+          if (this.entries.isCurrent(entry))
+            this.phoneDensity?.onPressDropped(entry);
+        },
+      ),
+      unenlarged: false,
+      touchSettled: null,
+      rescaling: false,
       work: Promise.resolve(),
     };
     if (
@@ -335,6 +545,7 @@ export class BrowserViewViewport {
         await this.annotations.preserveBeforeViewportChange(entry);
       }
       this.requireCurrent(entry, state, input);
+      state.unenlarged = state.personMouse !== null;
       const before = this.asRequested(state) ?? {
         ...input,
         intent: { mode: "fit" as const },
@@ -482,7 +693,7 @@ export class BrowserViewViewport {
     )
       return;
     const current = await this.readCurrentGeometry(entry, state);
-    const densityActive = state.densityScale > 1 + DENSITY_EPSILON;
+    const { density } = state;
     const needsResize =
       confirmed.intent.mode === "fixed"
         ? current.width !== confirmed.intent.width ||
@@ -491,14 +702,10 @@ export class BrowserViewViewport {
           (!withinNativePixel(
             current,
             confirmed.geometry,
-            densityActive
-              ? state.densityScale
-              : entry.webContents.getZoomFactor(),
+            density?.scale ?? entry.webContents.getZoomFactor(),
           ) ||
-            (densityActive &&
-              state.densityDpr !== null &&
-              Math.abs(current.dpr - state.densityDpr) >
-                DPR_READBACK_TOLERANCE));
+            (density !== null &&
+              Math.abs(current.dpr - density.dpr) > DPR_READBACK_TOLERANCE));
     const geometry = needsResize
       ? await this.land(entry, state, {
           ...(this.asRequested(state) ?? confirmed),
@@ -527,20 +734,22 @@ export class BrowserViewViewport {
       return;
     this.pending.delete(result.requestId);
     clearTimeout(pending.timer);
-    if (result.applied && this.entries.isCurrent(pending.entry))
+    if (result.applied && this.entries.isCurrent(pending.entry)) {
+      this.states.get(pending.entry)?.mouseAim.noteSqueeze(result.squeeze);
       pending.resolve();
-    else
+    } else {
       pending.reject(
         new Error("The browser guest could not apply its viewport."),
       );
+    }
   }
 
   forget(entry: BrowserViewEntry): void {
     const state = this.states.get(entry);
     this.states.delete(entry);
     if (state !== undefined) {
-      state.densityScale = 1;
-      state.densityDpr = null;
+      if (state.personMouse?.timer) clearTimeout(state.personMouse.timer);
+      state.density = null;
       const lease = state.densityLease;
       state.densityLease = null;
       if (lease !== null) {
@@ -567,8 +776,7 @@ export class BrowserViewViewport {
   }
 
   private releaseUnusedDensityLease(state: ViewportEntry): void {
-    if (state.densityScale > 1 + DENSITY_EPSILON || state.densityLease === null)
-      return;
+    if (state.density !== null || state.densityLease === null) return;
     const lease = state.densityLease;
     state.densityLease = null;
     lease.release();
@@ -578,15 +786,15 @@ export class BrowserViewViewport {
     entry: BrowserViewEntry,
     state: ViewportEntry,
   ): Promise<void> {
-    const hadDensity =
-      state.densityScale > 1 + DENSITY_EPSILON || state.densityLease !== null;
-    state.densityScale = 1;
-    state.densityDpr = null;
+    const hadDensity = state.density !== null || state.densityLease !== null;
+    state.density = null;
+    state.mouseAim.beginScale(1);
     if (hadDensity && entry.debugSession !== null) {
       await entry.debugSession
         .setViewportDensityOverride(null)
         .catch(() => undefined);
     }
+    state.mouseAim.endScale(false);
     const lease = state.densityLease;
     state.densityLease = null;
     lease?.release();
@@ -629,6 +837,23 @@ export class BrowserViewViewport {
     return Number.isFinite(k) && k > 1 + DENSITY_EPSILON ? k : 1;
   }
 
+  /** The density to land for `input`; null when the phone needs none here. */
+  private densityFor(
+    entry: BrowserViewEntry,
+    input: BrowserViewElectronViewport,
+    unenlarged: boolean,
+  ): LandedDensity | null {
+    const enlarged = this.phoneDensityScaleFor(entry, input);
+    if (enlarged <= 1 + DENSITY_EPSILON) return null;
+    const embedderDpr = this.readDisplayScale(entry);
+    const scale = unenlarged ? 1 : enlarged;
+    return {
+      scale,
+      dpr: embedderDpr * scale,
+      fullDpr: embedderDpr * enlarged,
+    };
+  }
+
   private requireCurrent(
     entry: BrowserViewEntry,
     state: ViewportEntry,
@@ -642,18 +867,25 @@ export class BrowserViewViewport {
     }
   }
 
-  private land(
+  private async land(
     entry: BrowserViewEntry,
     state: ViewportEntry,
     input: BrowserViewElectronViewport,
   ): Promise<BrowserViewportGeometry> {
-    return withinViewportDeadline(
-      (signal) => this.applyNativeGeometry(entry, state, input, signal),
-      () =>
-        new ViewportNotDrawnError(
-          "The browser did not apply its viewport in time.",
-        ),
-    );
+    let hasLanded = false;
+    try {
+      const geometry = await withinViewportDeadline(
+        (signal) => this.applyNativeGeometry(entry, state, input, signal),
+        () =>
+          new ViewportNotDrawnError(
+            "The browser did not apply its viewport in time.",
+          ),
+      );
+      hasLanded = true;
+      return geometry;
+    } finally {
+      state.mouseAim.endScale(hasLanded);
+    }
   }
 
   private async applyNativeGeometry(
@@ -665,10 +897,9 @@ export class BrowserViewViewport {
     const zoom = entry.webContents.getZoomFactor();
     const target =
       input.intent.mode === "fixed" ? input.intent : input.geometry;
-    const densityScale = this.phoneDensityScaleFor(entry, input);
-    if (densityScale > 1 + DENSITY_EPSILON && this.phoneDensity !== null) {
-      const embedderDpr = this.readDisplayScale(entry);
-      const targetDpr = embedderDpr * densityScale;
+    const density = this.densityFor(entry, input, state.unenlarged);
+    if (density !== null && this.phoneDensity !== null) {
+      const { scale: densityScale, dpr: targetDpr } = density;
       const debug = this.phoneDensity.ensureDebugSession(entry);
       if (state.densityLease === null) {
         state.densityLease = debug.acquireBare();
@@ -677,8 +908,8 @@ export class BrowserViewViewport {
       signal.throwIfAborted();
       if (!this.entries.isCurrent(entry))
         throw new Error("The browser tab closed during resize.");
-      state.densityScale = densityScale;
-      state.densityDpr = targetDpr;
+      state.density = density;
+      state.mouseAim.beginScale(densityScale);
       await debug.setViewportDensityOverride({
         width: target.width,
         height: target.height,
@@ -706,22 +937,22 @@ export class BrowserViewViewport {
           signal,
         );
         signal.throwIfAborted();
-        return await this.readLaidOutDensityGeometry(
+        const landed = await this.readLaidOutDensityGeometry(
           entry,
           target,
           densityScale,
           targetDpr,
           signal,
         );
+        return state.unenlarged ? { ...landed, dpr: density.fullDpr } : landed;
       } finally {
         guestDrawing.release();
       }
     }
 
-    const hadDensity =
-      state.densityScale > 1 + DENSITY_EPSILON || state.densityLease !== null;
-    state.densityScale = 1;
-    state.densityDpr = null;
+    const hadDensity = state.density !== null || state.densityLease !== null;
+    state.density = null;
+    state.mouseAim.beginScale(1);
     const debug = entry.debugSession;
     if (!hadDensity && debug !== null) {
       if (await debug.clearDeviceMetricsOverride()) signal.throwIfAborted();
@@ -839,7 +1070,7 @@ export class BrowserViewViewport {
     entry: BrowserViewEntry,
     state: ViewportEntry,
   ): Promise<BrowserViewportGeometry> {
-    return state.densityScale > 1 + DENSITY_EPSILON
+    return state.density !== null
       ? this.readDensityGeometry(entry)
       : this.readGeometry(entry);
   }
@@ -966,6 +1197,43 @@ export class BrowserViewViewport {
       if (onAbort !== null) signal.removeEventListener("abort", onAbort);
     });
   }
+}
+
+function isSamePoint(a: Point, b: Point): boolean {
+  return a.x === b.x && a.y === b.y;
+}
+
+function isWithin(box: Rectangle, point: Point): boolean {
+  return (
+    point.x >= box.x &&
+    point.y >= box.y &&
+    point.x < box.x + box.width &&
+    point.y < box.y + box.height
+  );
+}
+
+/**
+ * An agent's or a remote viewer's mouse carries its own point and leaves the
+ * system's pointer where it is.
+ */
+function isPersonMouse(
+  mouse: MouseInputEvent,
+  pointer: Point,
+  hasMoved: boolean,
+): boolean {
+  if (mouse.type === "mouseLeave") return false;
+  if (mouse.globalX === undefined || mouse.globalY === undefined) return false;
+  const isMove = mouse.type === "mouseMove";
+  if (isMove && !hasMoved) return false;
+  const lag = isMove ? MOUSE_MOVE_LAG : MOUSE_PRESS_LAG;
+  return (
+    Math.abs(mouse.globalX - pointer.x) <= lag &&
+    Math.abs(mouse.globalY - pointer.y) <= lag
+  );
+}
+
+function isButtonEvent(mouse: MouseInputEvent): boolean {
+  return mouse.type === "mouseDown" || mouse.type === "mouseUp";
 }
 
 function isLocalFitResize(

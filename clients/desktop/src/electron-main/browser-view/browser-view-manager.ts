@@ -6,7 +6,7 @@ import {
 import { config } from "../../config";
 import { createHash } from "node:crypto";
 import { inheritInputDeadline } from "./manager/browser-input-turn";
-import type { BrowserWindowConstructorOptions } from "electron";
+import type { BrowserWindowConstructorOptions, Point } from "electron";
 import type {
   BrowserCdpCommand,
   BrowserCdpResult,
@@ -220,6 +220,8 @@ interface BrowserViewManagerOptions {
   ) => Promise<boolean>;
   /** Device pixels per CSS pixel of the display the window is on. */
   readonly displayScaleFactor: (windowId: string) => number;
+  /** Where the system's mouse pointer is, in screen DIPs. */
+  readonly pointerScreenPoint: () => Point;
   readonly createPopupWindowOptions: () => BrowserWindowConstructorOptions;
   readonly createPopupWindow: (input: {
     readonly windowOptions: BrowserWindowConstructorOptions;
@@ -479,6 +481,7 @@ export class BrowserViewManager {
           ),
         ),
       pageZoom: (entry) => this.viewport.effectiveSurfaceScale(entry),
+      isRescaling: (entry) => this.viewport.isRescaling(entry),
       triggerLongPressContextMenu: async (
         entry,
         clientX,
@@ -550,6 +553,14 @@ export class BrowserViewManager {
     this.viewport.configurePhoneDensity({
       ensureDebugSession: (entry) => this.debugSessions.ensure(entry),
       displayScaleFactor: options.displayScaleFactor,
+      pointerScreenPoint: options.pointerScreenPoint,
+      onRescaled: (entry) => {
+        this.nativeCapture.observeRescaled(entry);
+      },
+      onPressDropped: (entry) => {
+        this.nativeCapture.observeDesktopInput(entry, "press");
+        this.nativeCapture.observeDesktopInput(entry, "release");
+      },
     });
     this.viewport.attachDebugSessions(this.debugSessions);
     this.viewport.configureEmbedderZoomLock(
@@ -610,6 +621,10 @@ export class BrowserViewManager {
       entries: this.entries,
       annotations: this.annotations,
       find: this.find,
+      observeGuestMouse: (entry, mouse) =>
+        this.viewport.noteGuestMouse(entry, mouse),
+      takeGuestMouse: (entry, mouse) =>
+        this.viewport.takeGuestMouse(entry, mouse),
       popups: this.popups,
       chords: this.chords,
       observePrimaryProfileOrigin: options.observePrimaryProfileOrigin,
