@@ -199,8 +199,8 @@ export interface PlacedEditNotes {
   /** Starts to note a place. Nothing waits for it. */
   readonly add: (placement: EditPlacement) => void;
   /**
-   * The device has neither the newest note nor a mark that it is missing:
-   * after a restart the edit would seem never to have been placed there.
+   * The device does not have the newest note yet: after a restart the edit
+   * would seem never to have been placed there.
    */
   readonly areLost: () => boolean;
 }
