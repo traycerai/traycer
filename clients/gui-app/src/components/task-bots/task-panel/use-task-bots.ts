@@ -262,7 +262,9 @@ export function taskChatRows(
   const { allIds, byId } = chats;
   const last = lastRowsByIds.get(allIds);
   const changed =
-    last?.starters === starters ? changedRows(last.byId, byId) : null;
+    last !== undefined && last.starters === starters
+      ? changedRows(last.byId, byId)
+      : null;
   const rows =
     last === undefined || changed === null
       ? allIds.flatMap((id) =>
