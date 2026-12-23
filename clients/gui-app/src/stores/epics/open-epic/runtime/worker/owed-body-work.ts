@@ -204,6 +204,11 @@ export interface PlacedEditNotes {
   readonly earlier: readonly EditPlacement[];
   /** Starts to note a place. Nothing waits for it. */
   readonly add: (placement: EditPlacement) => void;
+  /**
+   * The device has neither the newest note nor a mark that it is missing:
+   * after a restart the edit would seem never to have been placed there.
+   */
+  readonly areLost: () => boolean;
 }
 
 interface FollowedEdit {
@@ -1124,7 +1129,8 @@ export class OwedBodyWork {
 
   /**
    * Tells `arrived` what this work deleted where it was placed before, and
-   * then which edits of an earlier run arrived there, or may have.
+   * then which edits of an earlier run arrived there, or may have. An edit
+   * the next run could place once more is placed without its deletions.
    */
   holdPlaced(arrived: ArrivedEdits): void {
     for (const { writes } of this.bindings.values())
@@ -1146,6 +1152,11 @@ export class OwedBodyWork {
       )
         arrived.settle(held.docGuid, readBodyBatchProof(held.update));
       else if (!showsArrivals(places, arrived)) arrived.doubt(held.docGuid);
+    for (const { followed } of this.bindings.values())
+      for (const { cut, notes } of followed.values()) {
+        const held = notes.areLost() ? cut.readHeld?.() : null;
+        if (held) arrived.doubt(held.docGuid);
+      }
   }
 
   /**

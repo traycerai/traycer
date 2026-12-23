@@ -149,6 +149,32 @@ describe("the device's notes of where a kept edit is placed", () => {
     faultyDevice().arm(() => false);
   });
 
+  it("An edit is placed only once its note is on the disk, and typing does not wait for the disk", async () => {
+    const { epicId, begin } = await keepOneEdit();
+    faultyDevice().arm(() => false);
+    const slow = faultyDevice().holdNextWrite();
+    let placed = false;
+
+    const noted = begin("second")?.then(() => {
+      placed = true;
+    });
+    await slow.whenParked;
+
+    expect(faultyDevice().durabilities()).toEqual(["strict"]);
+    expect(placed).toBe(false);
+
+    slow.release();
+    await noted;
+    expect(await journalPlaces()).toEqual([
+      [{ docGuid: "second", as: "announced" }],
+    ]);
+
+    faultyDevice().arm(() => false);
+    heldBodyJournal.hold(ACCOUNT, epicId, typedIn("first", 2));
+    await heldBodyJournal.flush();
+    expect(faultyDevice().durabilities()).toEqual(["default"]);
+  });
+
   it("An edit typed while another is being placed is kept with its place", async () => {
     const { epicId, begin } = await keepOneEdit();
     await begin("second");

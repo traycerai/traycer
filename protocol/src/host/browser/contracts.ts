@@ -2538,20 +2538,22 @@ const browserCdpResultV29FrameSchema = lazySchema(() =>
 );
 
 // The 2.8 arms stay frozen; 2.9/2.10 replace only the arms whose shapes grew.
-const browserSessionsElectronViewportRequestV210Schema = z
-  .object({
-    kind: z.literal("electronViewportRequest"),
-    ...requestFrameFields,
-    sessionId: z.string(),
-    tabId: z.string(),
-    registrationId: z.string(),
-    revision: z.number().int().nonnegative(),
-    intent: browserViewportIntentSchema,
-    geometry: browserViewportGeometrySchema,
-    touch: z.boolean(),
-    remoteHolder: z.boolean(),
-  })
-  .strict();
+const browserSessionsElectronViewportRequestV210Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("electronViewportRequest"),
+      ...requestFrameFields,
+      sessionId: z.string(),
+      tabId: z.string(),
+      registrationId: z.string(),
+      revision: z.number().int().nonnegative(),
+      intent: browserViewportIntentSchema,
+      geometry: browserViewportGeometrySchema,
+      touch: z.boolean(),
+      remoteHolder: z.boolean(),
+    })
+    .strict(),
+);
 
 export const browserSessionsServerFrameV210Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [

@@ -181,7 +181,7 @@ export function CanvasEditingOverlay(
   const field = retypeField(request, selection, document.data);
   const opened = !computerNeeded && showsSourceText(field) ? field : null;
   // Beside the selection's own controls, which go with the selection.
-  const fields = (
+  const unsaved = (
     <CanvasRetypeFields
       opened={commenting ? null : opened}
       artifactId={props.scope.artifactId}
@@ -199,7 +199,7 @@ export function CanvasEditingOverlay(
           hideHandles
           onSelectParent={null}
         />
-        {fields}
+        {unsaved}
       </>
     );
   const selectParent = selectParentAction(selection, request, props.registry);
@@ -243,7 +243,7 @@ export function CanvasEditingOverlay(
         concealAction={draftOpen}
         hideHandles
       />
-      {fields}
+      {unsaved}
     </>
   );
 }
