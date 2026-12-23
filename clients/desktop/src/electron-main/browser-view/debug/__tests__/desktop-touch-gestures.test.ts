@@ -1415,6 +1415,31 @@ describe("DesktopTouchGestures", () => {
     release();
   });
 
+  it("shows no menu the page reports after the tab was handed back, and the next one still", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    // The right click is sent now; the page reports its menu a timer later.
+    await vi.advanceTimersByTimeAsync(500);
+    expect(harness.contextMenuClicks).toHaveLength(1);
+    expect(menuReports(harness)).toEqual([]);
+
+    await harness.session.resetTouchViewport();
+    await harness.session.setTouchEmulation(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(menuReports(harness)).toEqual([]);
+
+    // The next finger, whose "contact" the page reports before its menu.
+    await longPressLink(harness);
+    expect(menuReports(harness)).toEqual([
+      expect.objectContaining({ target: "link" }),
+    ]);
+    release();
+  });
+
   it("opens the menu again on the same page after the debugger was detached", async () => {
     vi.useFakeTimers();
     const harness = new TouchGesturesVmHarness();

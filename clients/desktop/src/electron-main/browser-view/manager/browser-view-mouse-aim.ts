@@ -43,8 +43,8 @@ export class BrowserViewMouseAim {
   private held: MouseInputEvent[] = [];
   /** The press was sent from here, so its release is too. */
   private hasSentPress = false;
-  /** The press was dropped, so its release is too. */
-  private hasDroppedPress = false;
+  /** The buttons whose press was dropped, so their release is too. */
+  private readonly droppedButtons = new Set<MouseButton>();
   private isSending = false;
 
   constructor(
@@ -89,20 +89,21 @@ export class BrowserViewMouseAim {
   /**
    * `hasLanded` when the page and its box have the new layout. After a failure
    * nothing says which one the page has, and with no corner known no point can
-   * be told, so a press that was held is dropped. A release held before it
-   * still goes: the page has its press.
+   * be told, so a press that was held is dropped. The release of a button the
+   * page has the press of still goes.
    */
   endChange(hasLanded: boolean): void {
     this.isChanging = false;
-    const held = this.held.splice(0);
-    const press = held.findIndex((mouse) => mouse.type === "mouseDown");
-    const isDropped =
-      press !== -1 && !(hasLanded && this.placed.corner !== null);
-    for (const mouse of isDropped ? held.slice(0, press) : held)
-      this.sendAimed(mouse);
-    if (!isDropped) return;
-    this.hasDroppedPress = held.at(-1)?.type === "mouseDown";
-    this.onPressDropped();
+    const canPlace = hasLanded && this.placed.corner !== null;
+    let hasDropped = false;
+    for (const mouse of this.held.splice(0)) {
+      if (this.takeDroppedRelease(mouse)) continue;
+      if (mouse.type === "mouseDown" && !canPlace) {
+        this.droppedButtons.add(buttonOf(mouse));
+        hasDropped = true;
+      } else this.sendAimed(mouse);
+    }
+    if (hasDropped) this.onPressDropped();
   }
 
   /** The page's corner and squeeze, for telling where on the screen it is. */
@@ -127,15 +128,15 @@ export class BrowserViewMouseAim {
 
   /** Whether the release to come belongs to a press this has taken. */
   hasPress(): boolean {
-    return this.hasSentPress || this.hasDroppedPress || this.held.length > 0;
+    return (
+      this.hasSentPress || this.droppedButtons.size > 0 || this.held.length > 0
+    );
   }
 
   /** Whether the person's press or release goes on from here, not as it is. */
   takeButton(mouse: MouseInputEvent): boolean {
     if (this.isSending) return false;
-    const isDropped = this.hasDroppedPress && mouse.type === "mouseUp";
-    this.hasDroppedPress = false;
-    if (isDropped) return true;
+    if (this.takeDroppedRelease(mouse)) return true;
     if (this.isChanging) {
       this.held.push(mouse);
       return true;
@@ -145,6 +146,16 @@ export class BrowserViewMouseAim {
     if (!this.hasSentPress && !this.isStale(mouse)) return false;
     this.sendAimed(mouse);
     return true;
+  }
+
+  /**
+   * Whether `mouse` is the release of a dropped press. Any event of a button
+   * ends what is remembered of its dropped press.
+   */
+  private takeDroppedRelease(mouse: MouseInputEvent): boolean {
+    return (
+      this.droppedButtons.delete(buttonOf(mouse)) && mouse.type === "mouseUp"
+    );
   }
 
   private isStale(mouse: MouseInputEvent): boolean {
@@ -174,13 +185,17 @@ export class BrowserViewMouseAim {
         y: Math.round((at ?? mouse).y),
         modifiers: [
           ...(mouse.modifiers ?? []),
-          ...(this.hasSentPress ? [HELD_BUTTON[mouse.button ?? "left"]] : []),
+          ...(this.hasSentPress ? [HELD_BUTTON[buttonOf(mouse)]] : []),
         ],
       });
     } finally {
       this.isSending = false;
     }
   }
+}
+
+function buttonOf(mouse: MouseInputEvent): MouseButton {
+  return mouse.button ?? "left";
 }
 
 /** The point under the pointer, as an event of a page drawn at `placement` has it. */

@@ -3656,6 +3656,65 @@ describe("BrowserViewViewport phone density", () => {
     return asked.promise;
   }
 
+  it("lands once more when the app's zoom changes while a phone is taking the tab", async () => {
+    const harness = createPhoneDensityViewportHarness({
+      initialDisplayScale: 2,
+      pageKind: "responsive",
+    });
+    const { viewport, entry, presentations } = harness;
+    harness.setWindowZoom(1);
+    // The first box is being asked for, so its size is already worked out.
+    harness.onPresentation(() => {
+      harness.onPresentation(null);
+      harness.setWindowZoom(1.25);
+      viewport.refreshDisplayScale();
+    });
+
+    await viewport.apply(entry, PHONE_INPUT);
+    // Each waits behind the work queued before it.
+    await viewport.refreshAfterNavigation(entry);
+    await viewport.refreshAfterNavigation(entry);
+    await viewport.refreshAfterNavigation(entry);
+
+    const boxScale = ENLARGED / 1.25;
+    expect(presentations).toEqual([
+      expect.objectContaining({
+        densityScale: expect.closeTo(ENLARGED, 6),
+      }),
+      expect.objectContaining({
+        width: Math.round(PHONE_INPUT.geometry.width * boxScale),
+        height: Math.round(PHONE_INPUT.geometry.height * boxScale),
+        densityScale: expect.closeTo(boxScale, 6),
+      }),
+    ]);
+  });
+
+  it("enlarges in one more landing when the mouse leaves just as the enlargement starts to come off", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    const { viewport, entry, presentations } = tab.harness;
+    const { debugSession } = entry;
+    if (debugSession === null) throw new Error("expected a debug session");
+    const before = presentations.length;
+    // Called as the switch begins, before it has recorded its new density: the
+    // next look finds the mouse gone, and sees nothing to change yet.
+    vi.spyOn(debugSession, "holdTouchStart").mockImplementationOnce(() => {
+      tab.pointTo(OFF_THE_TAB);
+      vi.advanceTimersByTime(1_500);
+    });
+
+    tab.move();
+    // Each waits behind the work queued before it.
+    await tab.settled();
+    await tab.settled();
+    await tab.settled();
+
+    expect(presentations.slice(before).map((box) => box.densityScale)).toEqual([
+      1,
+      expect.closeTo(ENLARGED, 6),
+    ]);
+  });
+
   it("asks for the phone's size once more after a switch and its way back both fail", async () => {
     vi.useFakeTimers();
     const tab = await phoneHeldTab(false);
@@ -5008,6 +5067,66 @@ describe("BrowserViewViewport phone density", () => {
       ]);
       expect(tab.observed).toEqual(["press", "release", "dropped press"]);
     });
+
+    it.each([
+      {
+        label: "before the failure",
+        during: ["left", "right"] as const,
+        later: [] as const,
+        isUntouched: false,
+        sends: 1,
+      },
+      {
+        label: "after the failure",
+        during: [] as const,
+        later: ["left", "right"] as const,
+        isUntouched: true,
+        sends: 0,
+      },
+    ])(
+      "releases the left button once and drops the right one's click, both coming up $label",
+      async ({ during, later, isUntouched, sends }) => {
+        vi.useFakeTimers();
+        const tab = await aimedTab({ ...PLAIN, moved: false });
+        const { viewport, entry } = tab.harness;
+        const releases: MouseInputEvent[] = [];
+        /** The button comes up over the page, placed by its scale as it is. */
+        const comeUp = (button: "left" | "right", scale: number): void => {
+          const mouse = { ...tab.event("mouseUp", scale), button };
+          releases.push(mouse);
+          tab.deliver(mouse);
+        };
+        tab.press(tab.enlarged);
+        const asked = tab.keepAnswer(true);
+        const applied = viewport.apply(entry, {
+          ...PHONE_INPUT,
+          geometry: { width: 390, height: 844, dpr: PLAIN.dpr },
+          revision: 2,
+        });
+        const answer = await asked;
+        tab.deliver({
+          ...tab.event("mouseDown", tab.enlarged),
+          button: "right",
+        });
+        for (const button of during) comeUp(button, tab.enlarged);
+
+        answer(false);
+        await expect(applied).rejects.toThrow();
+        for (const button of later)
+          comeUp(button, viewport.effectiveSurfaceScale(entry));
+
+        expect(tab.reached.map(({ type, button }) => [type, button])).toEqual([
+          ["mouseDown", "left"],
+          ["mouseUp", "left"],
+        ]);
+        // The left button's release as it came, or one sent from here.
+        expect(tab.reached.includes(releases[0])).toBe(isUntouched);
+        expect(tab.sent).toHaveBeenCalledTimes(sends);
+        expect(tab.observed.filter((told) => told === "dropped press")).toEqual(
+          ["dropped press"],
+        );
+      },
+    );
 
     it.each(FAILURES)(
       "lets the next click pass untouched after a press dropped as $label, whose release never came",

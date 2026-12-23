@@ -961,6 +961,8 @@ export class DesktopTouchGestures {
 
   reset(): void {
     this.resetGeneration += 1;
+    // A menu the page still reports is for whoever had the tab.
+    this.awaitingContact = true;
     this.cancelLongPressHold();
     this.contact = null;
     this.longPressConsumedHold = false;

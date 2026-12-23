@@ -564,7 +564,8 @@ export class BrowserViewViewport {
       state.rescaling = true;
       const landed = Promise.withResolvers<void>();
       debug?.holdTouchStart(landed.promise);
-      let shouldRetry = false;
+      // What the density is worked out from may have changed meanwhile.
+      let shouldLookAgain = true;
       let isLayoutLost = false;
       try {
         await this.landDensity(entry, state, requested);
@@ -580,13 +581,14 @@ export class BrowserViewViewport {
         try {
           await this.landDensity(entry, state, requested);
           // The window draws again, so the change may land now.
-          shouldRetry = state.refusedChanges < MAX_REFUSED_CHANGES;
+          shouldLookAgain = state.refusedChanges < MAX_REFUSED_CHANGES;
         } catch {
           // No density, and the next request lands in full.
           await this.teardownDensityState(entry, state);
           state.confirmed = null;
           state.unconfirmedAfterFailure = true;
           isLayoutLost = true;
+          shouldLookAgain = false;
         }
       } finally {
         state.rescaling = false;
@@ -603,7 +605,7 @@ export class BrowserViewViewport {
         else landed.resolve();
         this.phoneDensity?.onRescaled(entry);
       }
-      if (shouldRetry) this.refreshDensity(entry, state);
+      if (shouldLookAgain) this.refreshDensity(entry, state);
     });
     state.work = refreshWork.then(
       () => undefined,
@@ -713,6 +715,8 @@ export class BrowserViewViewport {
         state.refusedChanges = 0;
         state.unconfirmedAfterFailure = false;
         state.confirmedZoom = entry.webContents.getZoomFactor();
+        // A change of zoom or display during this found nothing confirmed.
+        this.refreshDensity(entry, state);
         return geometry;
       } catch (error) {
         if (
