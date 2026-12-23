@@ -130,6 +130,9 @@ interface HarnessOptions {
   readonly capabilityBody: unknown;
   readonly capabilities: unknown;
   readonly startResult: unknown;
+  /** What a start answers for one provider, ahead of `startResult`. */
+  readonly startResults: ReadonlyMap<string, unknown>;
+  readonly startExpiresAtMs: number;
   readonly statusResult: unknown;
   /** What a status answers for one attempt id, ahead of `statusResult`. */
   readonly statusResults: ReadonlyMap<string, unknown>;
@@ -166,6 +169,12 @@ interface HarnessOptions {
   readonly prepareGate: Promise<void>;
   /** What a redeem answers; null accepts it as pending. */
   readonly redeemResult: unknown;
+  /** What a redeem answers for one attempt id, once it settles, ahead of `redeemResult`. */
+  readonly redeemResults: ReadonlyMap<string, Promise<unknown>>;
+  /** The transport loses the answer to redeeming an attempt `redeemResults` omits. */
+  readonly lostRedeem: boolean;
+  /** An older server: it refuses a prepare that names `continueTo`. */
+  readonly refusesContinueTo: boolean;
   /** Further attempts whose status the wire answers, beside the prepared one. */
   readonly otherAttemptIds: readonly string[];
   /** A redeem the server refuses with this status and code. */
@@ -220,12 +229,16 @@ function envelope(
   result: unknown,
   phaseId: string,
 ): WireAnswer {
-  return answer({
-    attemptId: state.attemptId,
-    phaseId,
-    expiresAtMs: expiry(),
-    result,
-  });
+  return envelopeUntil(state, result, phaseId, expiry());
+}
+
+function envelopeUntil(
+  state: WireState,
+  result: unknown,
+  phaseId: string,
+  expiresAtMs: number,
+): WireAnswer {
+  return answer({ attemptId: state.attemptId, phaseId, expiresAtMs, result });
 }
 
 function bodyField(body: unknown, field: string): string | null {
@@ -374,6 +387,18 @@ const routePrepare: WireRoute = ({ path, request }, state) => {
   const prepared = () =>
     answer({ attemptId: state.attemptId, expiresAtMs: expiry() });
   const { prepareGate, lostPrepare, prepareAnswer } = state.options;
+  if (
+    state.options.refusesContinueTo &&
+    JSON.stringify(request.body).includes("continueTo")
+  )
+    return {
+      status: 400,
+      text: JSON.stringify({
+        statusCode: 400,
+        code: "connector_return_invalid",
+        error: "refused",
+      }),
+    };
   if (lostPrepare)
     return Promise.reject(new Error("The transport did not answer."));
   if (prepareAnswer)
@@ -392,10 +417,14 @@ const routeStart: WireRoute = ({ path }, state) => {
   const unreadable = state.options.startAnswer;
   if (unreadable)
     return { status: unreadable.status, text: JSON.stringify(unreadable.body) };
-  return envelope(
+  const provider = path.split("/").at(-2) ?? "";
+  return envelopeUntil(
     state,
-    state.options.startResult ?? authorizeFor(path.split("/").at(-2) ?? ""),
+    state.options.startResults?.get(provider) ??
+      state.options.startResult ??
+      authorizeFor(provider),
     state.phaseId,
+    state.options.startExpiresAtMs ?? expiry(),
   );
 };
 
@@ -413,7 +442,10 @@ const routeStatus: WireRoute = ({ path }, state) => {
   );
 };
 
-async function previewAnswer(state: WireState): Promise<WireAnswer> {
+async function previewAnswer(
+  state: WireState,
+  attemptId: string,
+): Promise<WireAnswer> {
   const { previewGate, previewError, previewErrorCount, statusPhaseId } =
     state.options;
   state.previewRequests += 1;
@@ -428,7 +460,7 @@ async function previewAnswer(state: WireState): Promise<WireAnswer> {
       text: JSON.stringify({ ...previewError, error: "refused" }),
     };
   return envelope(
-    state,
+    { ...state, attemptId },
     state.options.previewResult ?? {
       kind: "preview",
       workspaceLabel: "Northstar",
@@ -437,8 +469,13 @@ async function previewAnswer(state: WireState): Promise<WireAnswer> {
   );
 }
 
-const routePreview: WireRoute = ({ path }, state) =>
-  path.endsWith(`/${state.attemptId}/preview`) ? previewAnswer(state) : null;
+const routePreview: WireRoute = ({ path }, state) => {
+  const attemptId = [
+    state.attemptId,
+    ...(state.options.otherAttemptIds ?? []),
+  ].find((candidate) => path.endsWith(`/${candidate}/preview`));
+  return attemptId === undefined ? null : previewAnswer(state, attemptId);
+};
 
 const routeCancel: WireRoute = ({ path }, state) => {
   if (!path.endsWith(`/${state.attemptId}/cancel`)) return null;
@@ -471,6 +508,11 @@ const routeChoose: WireRoute = ({ path }, state) =>
 
 async function redeemAnswer(state: WireState): Promise<WireAnswer> {
   if (state.options.redemptionGate) await state.options.redemptionGate;
+  if (
+    state.options.lostRedeem &&
+    !state.options.redeemResults?.has(state.attemptId)
+  )
+    throw new Error("The transport did not answer.");
   const refusal = state.options.redeemRefusal;
   if (refusal)
     return {
@@ -479,7 +521,8 @@ async function redeemAnswer(state: WireState): Promise<WireAnswer> {
     };
   return envelope(
     state,
-    state.options.redeemResult ?? { kind: "pending" },
+    (await state.options.redeemResults?.get(state.attemptId)) ??
+      state.options.redeemResult ?? { kind: "pending" },
     state.phaseId,
   );
 }
@@ -1548,6 +1591,7 @@ describe("unified connector return broker", () => {
       purpose: "tools",
       selection: { part: "tools", serverId: SERVER_ID },
     });
+    expect(toolsPrepare?.body).not.toHaveProperty("selection.continueTo");
     expect(eventsPrepare?.body).toMatchObject({
       purpose: "install",
       selection: {
@@ -1557,6 +1601,518 @@ describe("unified connector return broker", () => {
         offer: { tools: "connected", events: "disconnected" },
         actionSnapshot: committed,
       },
+    });
+  });
+
+  describe("both approvals in one browser trip", () => {
+    const NEXT_ID = "66666666-6666-4666-8666-666666666666";
+    const RECEIPT_PROOF = "A".repeat(43);
+    const offeredAt = "2026-12-23T00:00:00.000Z";
+    const committedAt = "2026-12-23T00:05:00.000Z";
+    const jiraKey = connectorKey(ENVIRONMENT_ID, "atlassian", null);
+    const install = {
+      installKey: "99999999-9999-4999-8999-999999999999",
+      ownershipGeneration: "88888888-8888-4888-8888-888888888888",
+      credentialRevision: 1,
+    };
+    const offered: EnvironmentConnectorSummary = {
+      catalogueId: "atlassian",
+      tools: { status: "disconnected", serverId: SERVER_ID },
+      events: { status: "disconnected", installs: [] },
+      actionSnapshot: {
+        tools: { serverId: SERVER_ID, updatedAt: offeredAt },
+        install: null,
+      },
+    };
+    const toolsOnly: EnvironmentConnectorSummary = {
+      ...offered,
+      tools: { status: "connected", serverId: SERVER_ID },
+      actionSnapshot: {
+        tools: { serverId: SERVER_ID, updatedAt: committedAt },
+        install: null,
+      },
+    };
+    const eventsRow = (
+      base: EnvironmentConnectorSummary,
+      status: "connected" | "awaiting_approval",
+    ): EnvironmentConnectorSummary => ({
+      ...base,
+      events: {
+        status,
+        installs: [
+          {
+            id: install.installKey,
+            environmentId: ENVIRONMENT_ID,
+            provider: "jira",
+            vendorAccountId: null,
+            vendorAccountLabel: null,
+            botAddress: null,
+            status,
+            statusReason: null,
+          },
+        ],
+      },
+      actionSnapshot: { ...base.actionSnapshot, install },
+    });
+    const complete = eventsRow(toolsOnly, "connected");
+    const toolsConnected = {
+      kind: "connected",
+      actionSnapshot: toolsOnly.actionSnapshot,
+      githubLink: null,
+    };
+    const next = {
+      attemptId: NEXT_ID,
+      provider: "jira",
+      selection: {
+        catalogueId: "atlassian",
+        part: "events",
+        serverId: null,
+        offer: { tools: "connected", events: "awaiting_approval" },
+        actionSnapshot: toolsOnly.actionSnapshot,
+      },
+    };
+
+    function trip(
+      options: {
+        readonly readbackRow: EnvironmentConnectorSummary;
+        readonly second: Promise<unknown> | null;
+      },
+      overrides: Partial<HarnessOptions>,
+    ): Harness {
+      const { readbackRow, second } = options;
+      return harness({
+        row: offered,
+        readbackRow,
+        capabilities: {
+          version: 1,
+          providers: ["mcp", "jira"],
+          fixedMcpCatalogueIds: [],
+          continuesToEvents: true,
+        },
+        connectedServer: {
+          serverId: SERVER_ID,
+          updatedAt: Date.parse(committedAt),
+        },
+        otherAttemptIds: [NEXT_ID],
+        redeemResult: second ? { ...toolsConnected, next } : toolsConnected,
+        redeemResults: new Map(second ? [[NEXT_ID, second]] : []),
+        ...overrides,
+      });
+    }
+
+    async function returnFromBrowser(
+      test: Harness,
+      refused: ConnectorPress["refused"],
+    ): Promise<ConnectorAttemptRecord> {
+      await beginConnector(
+        { ...test.press, name: "Jira", refused },
+        test.runtime,
+      );
+      const first = [...test.store.records.values()].at(0);
+      if (first === undefined) throw new Error("attempt was not saved");
+      deliverConnectorReturn({
+        attemptId: first.attemptId,
+        receipt: RECEIPT_PROOF,
+      });
+      return first;
+    }
+
+    function redemptions(test: Harness) {
+      return test.requests
+        .filter(({ path }) => path.endsWith("/redeem"))
+        .map(({ path, body }) => ({ id: path.split("/").at(-2), body }));
+    }
+
+    it("claims the second approval with the first one's verifier and opens the browser once", async () => {
+      const test = trip(
+        {
+          readbackRow: complete,
+          second: Promise.resolve({
+            kind: "connected",
+            actionSnapshot: complete.actionSnapshot,
+            githubLink: null,
+          }),
+        },
+        {},
+      );
+      const refused = vi.fn();
+      const first = await returnFromBrowser(test, refused);
+      await vi.waitFor(() => expect(returnView(jiraKey)).toBeNull());
+
+      expect(first.selection.continueTo).toBe("events");
+      expect(redemptions(test)).toEqual([
+        {
+          id: first.attemptId,
+          body: {
+            verifier: first.verifier,
+            proof: { kind: "receipt", receipt: RECEIPT_PROOF },
+          },
+        },
+        {
+          id: NEXT_ID,
+          body: {
+            verifier: first.verifier,
+            proof: { kind: "receipt", receipt: RECEIPT_PROOF },
+          },
+        },
+      ]);
+      expect(test.writes).toEqual([
+        `open:${LAUNCH_NONCE}`,
+        "refresh:false",
+        "hand-over",
+        "refresh:true",
+        "refresh:true",
+      ]);
+      expect(test.requests.some(({ path }) => /jira\//u.test(path))).toBe(
+        false,
+      );
+      expect(refused).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(test.store.records.size).toBe(0));
+    });
+
+    it("keeps the tools and opens nothing more when the second approval did not come back", async () => {
+      const test = trip({ readbackRow: toolsOnly, second: null }, {});
+      const refused = vi.fn();
+      await returnFromBrowser(test, refused);
+      await vi.waitFor(() => expect(returnView(jiraKey)).toBeNull());
+
+      expect(redemptions(test)).toHaveLength(1);
+      expect(test.writes).toEqual([
+        `open:${LAUNCH_NONCE}`,
+        "refresh:false",
+        "hand-over",
+        "refresh:true",
+      ]);
+      expect(
+        test.requests.filter(({ path }) => path.endsWith("/prepare")),
+      ).toHaveLength(1);
+      expect(refused).not.toHaveBeenCalled();
+    });
+
+    it("shows the tools as connected before it reports a refused second approval", async () => {
+      const test = trip(
+        {
+          readbackRow: toolsOnly,
+          second: Promise.resolve({
+            kind: "refused",
+            code: "connector_access_denied",
+            reason: null,
+          }),
+        },
+        {},
+      );
+      const refused = vi.fn();
+      await returnFromBrowser(test, refused);
+      await vi.waitFor(() =>
+        expect(returnView(jiraKey)?.state.kind).toBe("failed"),
+      );
+
+      expect(test.writes).toEqual([
+        `open:${LAUNCH_NONCE}`,
+        "refresh:false",
+        "hand-over",
+        "refresh:true",
+        "refresh:false",
+      ]);
+      expect(refused).toHaveBeenCalledTimes(1);
+    });
+
+    it("offers the Jira site choice of the second approval", async () => {
+      const sites = [
+        {
+          cloudId: "cloud-1",
+          name: "Example Jira",
+          url: "https://example.atlassian.net",
+        },
+      ];
+      const test = trip(
+        {
+          readbackRow: toolsOnly,
+          second: Promise.resolve({ kind: "choose-site", sites }),
+        },
+        {},
+      );
+      await returnFromBrowser(test, () => undefined);
+      await vi.waitFor(() =>
+        expect(returnView(jiraKey)?.state).toEqual({ kind: "sites", sites }),
+      );
+      expect(ownedAttempts()).toEqual([NEXT_ID]);
+    });
+
+    it("starts the events itself when the tools connected without a browser", async () => {
+      const test = trip(
+        { readbackRow: toolsOnly, second: null },
+        { startResults: new Map([["mcp", toolsConnected]]) },
+      );
+      await beginConnector(test.press, test.runtime);
+
+      expect(
+        test.requests
+          .filter(({ path }) => path.endsWith("/start"))
+          .map(({ path }) => path.split("/").at(-2)),
+      ).toEqual(["mcp", "jira"]);
+      expect(test.writes.filter((write) => write.startsWith("open:"))).toEqual([
+        `open:${LAUNCH_NONCE}`,
+      ]);
+      expect(returnView(jiraKey)?.state.kind).toBe("waiting");
+    });
+
+    it.each([
+      { providers: ["mcp", "jira"], asking: offered, asks: true },
+      {
+        providers: ["mcp", "jira"],
+        asking: eventsRow(offered, "awaiting_approval"),
+        asks: true,
+      },
+      { providers: ["mcp"], asking: offered, asks: false },
+    ])(
+      "asks for the second approval ($asks) with $providers and events $asking.events.status",
+      async ({ providers, asking, asks }) => {
+        const test = trip(
+          { readbackRow: toolsOnly, second: null },
+          {
+            row: asking,
+            capabilities: {
+              version: 1,
+              providers,
+              fixedMcpCatalogueIds: [],
+              continuesToEvents: true,
+            },
+          },
+        );
+        await beginConnector(test.press, test.runtime);
+
+        const saved = [...test.store.records.values()].at(0);
+        expect(saved?.selection.continueTo).toBe(asks ? "events" : undefined);
+      },
+    );
+
+    it("asks an older server once more without the second approval", async () => {
+      const test = trip(
+        { readbackRow: toolsOnly, second: null },
+        { refusesContinueTo: true },
+      );
+      await returnFromBrowser(test, () => undefined);
+      // Two trips, as before: the events attempt opens the browser itself.
+      await vi.waitFor(() =>
+        expect(
+          test.writes.filter((write) => write.startsWith("open:")),
+        ).toHaveLength(2),
+      );
+      const prepares = test.requests.filter(({ path }) =>
+        path.endsWith("/prepare"),
+      );
+      expect(
+        prepares.map(({ path, body }) => [
+          path.split("/").at(-2),
+          JSON.stringify(body).includes("continueTo"),
+        ]),
+      ).toEqual([
+        ["mcp", true],
+        ["mcp", false],
+        ["jira", false],
+      ]);
+    });
+
+    it("previews and claims the second approval with the typed code, naming its workspace", async () => {
+      const test = trip(
+        { readbackRow: toolsOnly, second: new Promise<never>(() => undefined) },
+        {},
+      );
+      await beginConnector({ ...test.press, name: "Jira" }, test.runtime);
+      render(<ReturnPanel catalogueId="atlassian" />);
+      const waiting = returnView(jiraKey);
+      if (waiting === null) throw new Error("the attempt has no view");
+      act(() =>
+        returnActions(waiting).submit({ kind: "code", code: "ABCDEFGH" }),
+      );
+
+      expect(
+        await screen.findByText("Waiting for Jira · Northstar"),
+      ).toBeTruthy();
+      await vi.waitFor(() => expect(redemptions(test)).toHaveLength(2));
+      const steps = test.requests
+        .map(({ path }) => path.split("/").slice(-2))
+        .filter(([id]) => id === NEXT_ID)
+        .map(([, step]) => step);
+      expect(steps.indexOf("preview")).toBeGreaterThan(-1);
+      expect(steps.indexOf("preview")).toBeLessThan(steps.indexOf("redeem"));
+      expect(redemptions(test).at(1)).toMatchObject({
+        id: NEXT_ID,
+        body: { proof: { kind: "code", code: "ABCDEFGH", phaseId: PHASE_ID } },
+      });
+    });
+
+    it("carries on from a status read when the first claim lost its answer", async () => {
+      const test = trip(
+        {
+          readbackRow: complete,
+          second: Promise.resolve({
+            kind: "connected",
+            actionSnapshot: complete.actionSnapshot,
+            githubLink: null,
+          }),
+        },
+        {
+          lostRedeem: true,
+          statusResult: { ...toolsConnected, next },
+          statusResults: new Map([[NEXT_ID, { kind: "waiting" }]]),
+        },
+      );
+      const first = await returnFromBrowser(test, () => undefined);
+      await vi.waitFor(() => expect(returnView(jiraKey)).toBeNull());
+
+      expect(redemptions(test).map(({ id }) => id)).toEqual([
+        first.attemptId,
+        NEXT_ID,
+      ]);
+    });
+
+    it("does not claim the second approval once the person cancels, even if the cancel is lost", async () => {
+      const test = trip(
+        { readbackRow: toolsOnly, second: new Promise<never>(() => undefined) },
+        {},
+      );
+      const { cloud } = test.press;
+      const cancelling: EnvironmentCloud = {
+        ...cloud,
+        transport: (request) => {
+          const { pathname } = new URL(request.url);
+          // The cancel of the second attempt finds no route, so its answer is lost.
+          if (pathname.endsWith(`/${NEXT_ID}/status`)) {
+            const view = returnView(jiraKey);
+            if (view !== null) returnActions(view).cancel();
+          }
+          return cloud.transport(request);
+        },
+      };
+      await beginConnector({ ...test.press, cloud: cancelling }, test.runtime);
+      const first = [...test.store.records.values()].at(0);
+      if (first === undefined) throw new Error("attempt was not saved");
+      deliverConnectorReturn({
+        attemptId: first.attemptId,
+        receipt: RECEIPT_PROOF,
+      });
+      await vi.waitFor(() =>
+        expect(returnView(jiraKey)?.state.kind).toBe("cancel-retry"),
+      );
+      expect(redemptions(test).map(({ id }) => id)).toEqual([first.attemptId]);
+    });
+
+    it("leaves the second approval alone after a restart that lost the proof", async () => {
+      const started = trip({ readbackRow: toolsOnly, second: null }, {});
+      await beginConnector(started.press, started.runtime);
+      const saved = structuredClone([...started.store.records.values()]);
+      started.live.value = false;
+      retireSignedOutConnections();
+
+      const restarted = trip(
+        { readbackRow: toolsOnly, second: null },
+        {
+          admittedRows: [toolsOnly],
+          otherAttemptIds: saved.map(({ attemptId }) => attemptId),
+          statusResult: { ...toolsConnected, next },
+        },
+      );
+      for (const record of saved)
+        restarted.store.records.set(record.attemptId, record);
+      await restoreConnectorReturns(restarted.runtime, restarted.press.cloud);
+
+      expect(returnView(jiraKey)).toBeNull();
+      expect(restarted.writes).toEqual(["hand-over", "refresh:true"]);
+      expect(
+        restarted.requests.some(({ path }) => path.includes(NEXT_ID)),
+      ).toBe(false);
+    });
+
+    it("keeps the attempt and says where to finish when Copy link is refused", async () => {
+      const test = trip(
+        { readbackRow: toolsOnly, second: null },
+        {
+          relaunchAnswer: {
+            status: 409,
+            body: {
+              statusCode: 409,
+              code: "revision_conflict",
+              error: "refused",
+            },
+          },
+        },
+      );
+      await beginConnector(test.press, test.runtime);
+      const attempts = ownedAttempts();
+      const waiting = returnView(jiraKey);
+      if (waiting === null) throw new Error("the attempt has no view");
+      returnActions(waiting).submit({ kind: "copy" });
+      await vi.waitFor(() =>
+        expect(returnView(jiraKey)).toMatchObject({
+          state: { kind: "waiting" },
+          busy: false,
+          line: "Finish connecting in the browser where you started.",
+        }),
+      );
+      expect(ownedAttempts()).toEqual(attempts);
+    });
+
+    it("keeps a receipt that arrives after the deadline the app last read", async () => {
+      const test = trip(
+        {
+          readbackRow: complete,
+          second: Promise.resolve({
+            kind: "connected",
+            actionSnapshot: complete.actionSnapshot,
+            githubLink: null,
+          }),
+        },
+        { startExpiresAtMs: Date.now() + 1_000 },
+      );
+      await beginConnector(test.press, test.runtime);
+      const first = [...test.store.records.values()].at(0);
+      if (first === undefined) throw new Error("attempt was not saved");
+      await vi.waitFor(
+        () => expect(Date.now()).toBeGreaterThan(first.expiresAtMs),
+        { timeout: 3_000 },
+      );
+      deliverConnectorReturn({
+        attemptId: first.attemptId,
+        receipt: RECEIPT_PROOF,
+      });
+      await vi.waitFor(() => expect(returnView(jiraKey)).toBeNull());
+
+      expect(redemptions(test).map(({ id }) => id)).toEqual([
+        first.attemptId,
+        NEXT_ID,
+      ]);
+    });
+
+    it("resumes the second approval after a restart that lost its claim", async () => {
+      const test = trip(
+        {
+          readbackRow: toolsOnly,
+          second: new Promise<never>(() => undefined),
+        },
+        {},
+      );
+      await returnFromBrowser(test, () => undefined);
+      await vi.waitFor(() => expect(redemptions(test)).toHaveLength(2));
+      expect([...test.store.records.keys()]).toEqual([NEXT_ID]);
+      const saved = structuredClone([...test.store.records.values()]);
+      expect(JSON.stringify(saved)).not.toContain(RECEIPT_PROOF);
+
+      test.live.value = false;
+      retireSignedOutConnections();
+      const restarted = trip({ readbackRow: toolsOnly, second: null }, {});
+      for (const record of saved)
+        restarted.store.records.set(record.attemptId, record);
+      await restoreConnectorReturns(restarted.runtime, restarted.press.cloud);
+
+      expect(
+        restarted.requests.map(({ path }) =>
+          path.split("/").slice(-2).join("/"),
+        ),
+      ).toEqual([`${NEXT_ID}/status`]);
+      expect(ownedAttempts()).toEqual([NEXT_ID]);
+      expect(returnView(jiraKey)?.state.kind).toBe("waiting");
     });
   });
 

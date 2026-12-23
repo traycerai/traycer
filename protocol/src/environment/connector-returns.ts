@@ -40,6 +40,8 @@ export const connectorReturnCapabilitiesSchema = lazySchema(() =>
     version: z.literal(1),
     providers: z.array(connectorReturnProviderSchema),
     fixedMcpCatalogueIds: z.array(z.string().refine(isFixedMcpCatalogueId)),
+    /** One browser trip can collect the tools and the events approval. */
+    continuesToEvents: z.literal(true).optional(),
   }),
 );
 // An older app may see an additional provider, but cannot start it.
@@ -47,6 +49,7 @@ export const connectorReturnCapabilitiesReaderSchema = lazySchema(() =>
   connectorReturnCapabilitiesSchema.strip().extend({
     providers: z.array(z.string().min(1)),
     fixedMcpCatalogueIds: z.array(z.string().min(1)),
+    continuesToEvents: z.literal(true).optional().catch(undefined),
   }),
 );
 export type ConnectorReturnCapabilities = z.infer<
@@ -76,6 +79,23 @@ const scheme = lazySchema(() =>
   z.string().regex(/^traycer(?:-staging|-dev(?:-[a-z0-9][a-z0-9-]{0,63})?)?$/),
 );
 
+/**
+ * The provider of the second approval, for a service whose tools and events are
+ * approved apart. Null for every other service.
+ */
+export function continuesToEventsProvider(catalogueId: string | null) {
+  switch (catalogueId) {
+    case "linear":
+    case "gitlab":
+    case "sentry":
+      return catalogueId;
+    case "atlassian":
+      return "jira";
+    default:
+      return null;
+  }
+}
+
 export const connectorReturnSelectionSchema = lazySchema(() =>
   z
     .strictObject({
@@ -90,6 +110,8 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       actionSnapshot: connectorServiceActionSnapshotSchema,
       serverId: z.uuid().nullable(),
       selectionVersion: selectionVersion.optional(),
+      /** Asks the server to go on to the events approval in the same browser. */
+      continueTo: z.literal("events").optional(),
     })
     .refine((selection) => {
       const { catalogueId, part, offer, actionSnapshot, serverId } = selection;
@@ -126,6 +148,24 @@ export type ConnectorReturnSelection = z.infer<
   typeof connectorReturnSelectionSchema
 >;
 
+/**
+ * Whether tools sign-in may ask for the events approval in the same trip. An
+ * abandoned trip leaves events awaiting approval. Sentry's own approval looks
+ * the same, so only a disconnected Sentry may ask.
+ */
+export function canContinueToEvents({
+  catalogueId,
+  part,
+  offer,
+}: ConnectorReturnSelection): boolean {
+  return (
+    part === "tools" &&
+    continuesToEventsProvider(catalogueId) !== null &&
+    (offer.events === "disconnected" ||
+      (offer.events === "awaiting_approval" && catalogueId !== "sentry"))
+  );
+}
+
 export const connectorReturnPrepareBodySchema = lazySchema(() =>
   z
     .strictObject({
@@ -136,6 +176,8 @@ export const connectorReturnPrepareBodySchema = lazySchema(() =>
       selection: connectorReturnSelectionSchema,
     })
     .refine(({ purpose, selection }) => {
+      if (selection.continueTo !== undefined && !canContinueToEvents(selection))
+        return false;
       if (purpose === "tools") return selection.part === "tools";
       if (purpose === "person-link") return selection.part === "person";
       return selection.part === "events" || selection.part === "combined";
@@ -261,6 +303,21 @@ const githubLogin = lazySchema(() =>
   z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/),
 );
 
+// The second approval, collected in the same browser as the tools. The proof
+// that claimed the first attempt claims this one too.
+function nextSchema(reader: boolean) {
+  const shape = {
+    attemptId: connectorReturnAttemptIdSchema,
+    provider: z.enum(["linear", "gitlab", "jira", "sentry"]),
+    selection: connectorReturnSelectionSchema,
+  };
+  return (reader ? z.object(shape) : z.strictObject(shape)).refine(
+    ({ provider, selection }) =>
+      selection.part === "events" &&
+      continuesToEventsProvider(selection.catalogueId) === provider,
+  );
+}
+
 // Project at every depth. A future field in a picker entry must not
 // reach the app's stored view of the attempt.
 function resultSchema(reader: boolean) {
@@ -308,10 +365,14 @@ function resultSchema(reader: boolean) {
         ? githubCommittedLinkSchema.strip()
         : githubCommittedLinkSchema
       ).nullable(),
+      next: reader
+        ? nextSchema(true).optional().catch(undefined)
+        : nextSchema(false).optional(),
     }).refine(
-      ({ githubLink, actionSnapshot }) =>
-        githubLink === null ||
-        (actionSnapshot.install === null && actionSnapshot.tools === null),
+      ({ githubLink, actionSnapshot, next }) =>
+        (githubLink === null ||
+          (actionSnapshot.install === null && actionSnapshot.tools === null)) &&
+        (reader || next === undefined || actionSnapshot.tools !== null),
     ),
     object({ kind: z.literal("linked") }),
     object({

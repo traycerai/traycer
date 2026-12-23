@@ -15,6 +15,7 @@ import {
   connectorReturnRelaunchBodySchema,
   connectorReturnStartBodySchema,
   connectorReturnStatusBodySchema,
+  continuesToEventsProvider,
   isFixedMcpCatalogueId,
   matchesConnectorReturnAuthorization,
   type ConnectorReturnCancelBody,
@@ -67,6 +68,8 @@ export interface ConnectorReturnAdmission {
   readonly cloud: EnvironmentCloud;
   readonly environmentId: string;
   readonly provider: ConnectorReturnProvider;
+  /** The server can collect this service's tools and events approvals in one trip. */
+  readonly continuesToEvents: boolean;
 }
 
 function checked<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -158,7 +161,17 @@ export async function requireConnectorReturnCapability(
       "oauth_client_unconfigured",
       null,
     );
-  return { [admittedCatalogueId]: catalogueId, cloud, environmentId, provider };
+  const eventsProvider = continuesToEventsProvider(catalogueId);
+  return {
+    [admittedCatalogueId]: catalogueId,
+    cloud,
+    environmentId,
+    provider,
+    continuesToEvents:
+      capabilities.continuesToEvents === true &&
+      eventsProvider !== null &&
+      capabilities.providers.includes(eventsProvider),
+  };
 }
 
 export async function prepareConnectorReturn(

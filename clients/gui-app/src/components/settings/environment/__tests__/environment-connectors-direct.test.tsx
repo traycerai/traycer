@@ -461,6 +461,11 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(
       within(serverRow("Linear")).getByText("Waiting for Linear"),
     ).toBeTruthy();
+    expect(
+      await within(serverRow("Linear")).findByText(
+        "Not a Linear admin? Cancel, then connect again.",
+      ),
+    ).toBeTruthy();
     const [saved] = runtime.saved();
     expect(saved).toMatchObject({
       attemptId: prepared?.attemptId,
@@ -2198,6 +2203,7 @@ describe("Slack return refreshes", () => {
     expect(
       within(await rowFor("Slack")).getByText(/^Waiting for /u),
     ).toBeTruthy();
+    expect(screen.queryByText(/admin\?/u)).toBeNull();
     expect(wire.starts()).toHaveLength(1);
 
     // The completing return, once the status read says connected, is the one

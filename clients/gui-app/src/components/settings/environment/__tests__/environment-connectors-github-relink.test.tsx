@@ -993,11 +993,13 @@ describe("GithubFeedback", () => {
     github: true,
     key: "github-install",
     name: "GitHub",
+    catalogueId: "github",
     phase: 1,
     state: { kind: "failed" },
     busy: false,
     exhausted: false,
     copyLimit: false,
+    workspace: null,
     line: FAILED_LINE,
     relink: true,
   };
