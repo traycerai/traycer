@@ -274,6 +274,11 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private dialog: "unknown" | "open" | "closed" = "unknown";
   /** From sending `Page.startScreencast` until sending its stop. */
   private screencasting = false;
+  /**
+   * A start failed while a navigation was replacing the page, so nothing
+   * captures until the next one.
+   */
+  private startOwed = false;
   /** Seconds since the epoch: a frame stamped earlier is not sent. */
   private floorSeconds: number | null = null;
   /** After a return or a zoom change, until a stamped frame goes out. */
@@ -742,7 +747,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const layout = this.layout;
     if (layout?.kind === "probing" && !this.navigationHolds(layout))
       this.probeLayout(layout.latest);
-    if (this.unstable && this.fence === null) this.restartScreencast();
+    if ((this.unstable || this.startOwed) && this.fence === null)
+      this.restartScreencast();
   }
 
   private raiseFence(holdingMs: number): void {
@@ -984,6 +990,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
       return;
     }
     this.screencasting = true;
+    this.startOwed = false;
     // The zoom the first frame is checked against: one that changes before
     // that frame arrives is a layout change like any other.
     this.lastZoom ??= this.currentZoom();
@@ -1005,6 +1012,13 @@ export class CdpScreencastSource implements NativeCaptureSource {
           attachment !== this.retiredAttachments ||
           cast !== this.cast
         ) {
+          return;
+        }
+        // Chromium refuses a start on a page that is going away. The
+        // navigation brings the capture back: its fence's settle, or its stop.
+        if (this.outstanding > 0 || this.fence !== null) {
+          this.screencasting = false;
+          this.startOwed = true;
           return;
         }
         log.warn("[native-capture] screencast start failed", {
