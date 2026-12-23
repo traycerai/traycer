@@ -1166,6 +1166,12 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.restartScreencast();
   }
 
+  /** The page may be laid out at another size, so the newest frame's view maps no input. */
+  layoutLost(): void {
+    if (this.stopped || this.lastZoom === null) return;
+    this.zoomChanged(this.currentZoom(), this.readWallSeconds());
+  }
+
   /**
    * The page zoom moved off the newest frame's: that frame's view no longer
    * maps input, and a fresh picture is taken from a restart, since an idle

@@ -1382,6 +1382,170 @@ describe("persistent browser guest host", () => {
     ]);
   });
 
+  it("reports where a shown page is drawn, and no corner for a parked one", async () => {
+    const bridge = new FakeBrowserViewBridge({});
+    startHost(bridge, NOOP_ACTIVATE);
+    bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+    const owner = Symbol("tile");
+    setOwnedPlacement(owner, { ...PRESENTED_A, presented: false });
+    const guest = guestNodes(REGISTRATION_A);
+    setMeasuredGuestSize(guest.webview, 800, 600);
+    vi.spyOn(guest.webview, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(40, 60, 800, 600),
+    );
+    const request = {
+      registrationId: REGISTRATION_A,
+      width: 800,
+      height: 600,
+      intent: { mode: "fixed", width: 800, height: 600 },
+      zoom: 1,
+      remoteHolder: true,
+    } as const;
+
+    bridge.emitGuestViewportRequested({
+      ...request,
+      requestId: "parked",
+      revision: 1,
+    });
+    await waitForViewportRequest();
+    setOwnedPlacement(owner, PRESENTED_A);
+    bridge.emitGuestViewportRequested({
+      ...request,
+      requestId: "shown",
+      revision: 2,
+    });
+    await waitForViewportRequest();
+
+    expect(
+      bridge.guestViewportResultCalls.map(({ requestId, corner }) => ({
+        requestId,
+        corner,
+      })),
+    ).toEqual([
+      { requestId: "parked", corner: null },
+      { requestId: "shown", corner: { x: 40, y: 60 } },
+    ]);
+  });
+
+  describe("a remote holder's confirmed size", () => {
+    /** The host's answer at `revision`, with the size it applied, if any. */
+    function fitState(
+      revision: number,
+      applied: BrowserViewportState["applied"],
+    ): BrowserViewportState {
+      return {
+        sessionId: "session-1",
+        tabId: "tab-1",
+        intent: { mode: "fit" },
+        applied,
+        revision,
+        source: "user",
+        fitOwnerId: null,
+        touch: false,
+      };
+    }
+
+    /** A Fit asked for by this holder, laid out and confirmed. */
+    async function confirmFit(
+      bridge: FakeBrowserViewBridge,
+      owner: symbol,
+      fit: {
+        readonly revision: number;
+        readonly width: number;
+        readonly height: number;
+        readonly remoteHolder: boolean;
+      },
+    ): Promise<void> {
+      const { revision, width, height, remoteHolder } = fit;
+      const requestId = `fit-${revision}`;
+      // A remote holder's size is read as the request arrives.
+      setMeasuredGuestSize(guestNodes(REGISTRATION_A).webview, width, height);
+      bridge.emitGuestViewportRequested({
+        requestId,
+        registrationId: REGISTRATION_A,
+        revision,
+        width,
+        height,
+        intent: { mode: "fit" },
+        zoom: 1,
+        remoteHolder,
+      });
+      setOwnedPlacement(owner, {
+        ...PRESENTED_A,
+        viewport: { width, height, scale: 1, autoFit: true, requestId },
+      });
+      await waitForViewportRequest();
+      confirmBrowserGuestViewport({
+        registrationId: REGISTRATION_A,
+        state: fitState(revision, { width, height, dpr: 2 }),
+        zoom: 1,
+      });
+    }
+
+    function mounted() {
+      const bridge = new FakeBrowserViewBridge({});
+      startHost(bridge, NOOP_ACTIVATE);
+      bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+      return { bridge, owner: Symbol("tile") };
+    }
+
+    const PHONE_FIT = {
+      revision: 1,
+      width: 390,
+      height: 844,
+      remoteHolder: true,
+    };
+    const DESKTOP_FIT = {
+      revision: 2,
+      width: 800,
+      height: 600,
+      remoteHolder: false,
+    };
+
+    async function keptPhoneFit() {
+      const host = mounted();
+      await confirmFit(host.bridge, host.owner, PHONE_FIT);
+      expect(readBrowserGuestViewport(REGISTRATION_A)).toMatchObject({
+        requestId: "fit-1",
+        confirmed: true,
+      });
+      return host;
+    }
+
+    it("is kept for a Fit with no density", async () => {
+      await keptPhoneFit();
+    });
+
+    it("goes when the desktop's own Fit is confirmed", async () => {
+      const { bridge, owner } = await keptPhoneFit();
+
+      await confirmFit(bridge, owner, DESKTOP_FIT);
+
+      expect(readBrowserGuestViewport(REGISTRATION_A)).toBeNull();
+    });
+
+    it("goes when a newer revision has no applied size", async () => {
+      await keptPhoneFit();
+
+      confirmBrowserGuestViewport({
+        registrationId: REGISTRATION_A,
+        state: fitState(2, null),
+        zoom: 1,
+      });
+
+      expect(readBrowserGuestViewport(REGISTRATION_A)).toBeNull();
+    });
+
+    it("is not kept for the desktop's own Fit", async () => {
+      const { bridge, owner } = mounted();
+
+      await confirmFit(bridge, owner, DESKTOP_FIT);
+
+      expect(bridge.guestViewportResultCalls).toHaveLength(1);
+      expect(readBrowserGuestViewport(REGISTRATION_A)).toBeNull();
+    });
+  });
+
   describe("guest identity", () => {
     it("keeps the guest identity while applying fixed scale and reset acknowledgements", async () => {
       vi.useFakeTimers();
@@ -1440,6 +1604,7 @@ describe("persistent browser guest host", () => {
           revision: 1,
           applied: true,
           squeeze: 0.5,
+          corner: { x: 0, y: 0 },
         },
       ]);
       expect(guestNodes(REGISTRATION_A).wrapper).toBe(first.wrapper);
@@ -1482,6 +1647,7 @@ describe("persistent browser guest host", () => {
         revision: 2,
         applied: true,
         squeeze: 1,
+        corner: { x: 0, y: 0 },
       });
       expect(guestNodes(REGISTRATION_A).webview).toBe(first.webview);
       expect(first.webview.style.width).toBe("1280px");
@@ -1637,6 +1803,7 @@ describe("persistent browser guest host", () => {
           revision: 1,
           applied: true,
           squeeze: 1,
+          corner: null,
         },
       ]);
 

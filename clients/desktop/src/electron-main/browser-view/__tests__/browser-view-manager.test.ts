@@ -1271,6 +1271,7 @@ function createHarnessWithOptions(
     presentNativeDialog: () => Promise.resolve(false),
     displayScaleFactor: () => 1,
     pointerScreenPoint: () => ({ x: 0, y: 0 }),
+    windowScreenPoint: (_windowId, point) => point,
     onWindowShownChange: (listener) => {
       windowShownListeners.add(listener);
       return () => {
@@ -1434,6 +1435,7 @@ function createHarnessWithOptions(
               revision,
               applied: true,
               squeeze: 1,
+              corner: { x: 0, y: 0 },
             });
           });
           return true;
@@ -3259,6 +3261,75 @@ describe("BrowserViewManager native tab lifecycle", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("retires a capture's view when the viewport reports the layout lost", async () => {
+    const configure = vi.spyOn(
+      BrowserViewViewport.prototype,
+      "configurePhoneDensity",
+    );
+    const harness = createHarness();
+    const phoneDensity = configure.mock.calls[0]?.[0];
+    configure.mockRestore();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const source = harness.manager.createNativeCaptureSource(capability);
+    if (source === null) throw new Error("expected native capture source");
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+    const starts = () =>
+      view.debugger.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ).length;
+    const emitFrame = (): void =>
+      view.debugger.emitMessage(
+        "Page.screencastFrame",
+        {
+          sessionId: 1,
+          data: "AQI=",
+          metadata: {
+            offsetTop: 0,
+            pageScaleFactor: 1,
+            deviceWidth: 800,
+            deviceHeight: 500,
+            scrollOffsetX: 0,
+            scrollOffsetY: 0,
+            timestamp: Date.now() / 1_000,
+          },
+        },
+        "capture",
+      );
+    await view.debugger.until(() => starts() === 1);
+    // The first frame waits for the guest's layout.
+    emitFrame();
+    await view.debugger.until(() => starts() === 2);
+    emitFrame();
+    expect(source.newestViewGeneration()).toBe(0);
+    // Any mouse event names the page's tab.
+    const taken = vi.spyOn(harness.manager.viewport, "takeGuestMouse");
+    view.emit(
+      "before-mouse-event",
+      { preventDefault: () => undefined },
+      { type: "mouseMove", x: 1, y: 2 },
+    );
+    const entry = taken.mock.calls[0]?.[0];
+    if (entry === undefined || phoneDensity === undefined)
+      throw new Error("expected the tab and the viewport's callbacks");
+
+    phoneDensity.onLayoutLost(entry);
+
+    expect(source.newestViewGeneration()).toBeNull();
+    source.stop();
   });
 
   it("keeps the view generation for frames without a scroll gesture", async () => {

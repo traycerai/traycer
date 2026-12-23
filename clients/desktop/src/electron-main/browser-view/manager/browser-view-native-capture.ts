@@ -114,12 +114,16 @@ export interface BrowserViewNativeCaptureOptions {
   readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
   readonly pageZoom?: (entry: BrowserViewEntry) => number;
   readonly isRescaling: (entry: BrowserViewEntry) => boolean;
-  /** `issuedAt` is the input reset count the hold's finger-down was issued under. */
+  /**
+   * `issuedAt` is the input reset count the hold's finger-down was issued
+   * under. `refusal` is read as the press is sent.
+   */
   readonly triggerLongPressContextMenu?: (
     entry: BrowserViewEntry,
     clientX: number,
     clientY: number,
     issuedAt: number,
+    refusal: () => string | null,
   ) => Promise<void>;
   readonly videoHelperRuntime?: DesktopVideoHelperRuntime | null;
   readonly now: () => number;
@@ -294,8 +298,8 @@ export class BrowserViewNativeCapture {
         if (this.options.triggerLongPressContextMenu !== undefined) {
           const trigger = this.options.triggerLongPressContextMenu;
           debugSession.setLongPressContextMenuDispatcher(
-            (clientX, clientY, issuedAt) =>
-              trigger(entry, clientX, clientY, issuedAt),
+            (clientX, clientY, issuedAt, refusal) =>
+              trigger(entry, clientX, clientY, issuedAt, refusal),
           );
         }
         releaseTouchZoom = debugSession.subscribeTouchZoom({
@@ -417,6 +421,11 @@ export class BrowserViewNativeCapture {
   /** The guest's box changed scale under an unchanged page layout. */
   observeRescaled(entry: BrowserViewEntry): void {
     for (const source of this.captures.get(entry) ?? []) source.rescaled();
+  }
+
+  /** The guest lost the layout its newest frames show. */
+  observeLayoutLost(entry: BrowserViewEntry): void {
+    for (const source of this.captures.get(entry) ?? []) source.layoutLost();
   }
 
   /** The person at this desktop gave the guest input. */

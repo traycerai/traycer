@@ -10,6 +10,7 @@ const TOUCH_ZOOM_WORLD = "traycerDesktopTouchZoom";
 const TOUCH_ZOOM_BINDING = "traycerDesktopTouchZoomReport";
 
 const MIN_PINCH_SPAN_DIP = 12;
+const MIN_FOCAL_MOVE_DIP = 0.5;
 const TAP_SLOP_DIP = 12;
 const DOUBLE_TAP_SLOP_DIP = 36;
 const MAX_SINGLE_TAP_DURATION_MS = 280;
@@ -66,6 +67,9 @@ interface PinchAnchor {
   readonly focalDocY: number;
   readonly anchorScale: number;
   readonly scroll: FocalScrollState;
+  /** Where on the tile the page last followed the fingers to. */
+  focalTileX: number;
+  focalTileY: number;
   minScale: number;
   maxScale: number;
   disallowed: boolean;
@@ -173,9 +177,11 @@ function desktopTouchZoomSource(): string {
   // otherwise the scale that fits its content.
   const restingScale = (fitScale) => (hasDeviceWidthTag() ? 1 : fitScale);
 
-  const parseViewportPolicy = (restScale) => {
+  // Chrome's limits: a page zooms out until its content fits unless its tag
+  // stops it sooner, and a maximum below the minimum gives way to it.
+  const parseViewportPolicy = (fitScale) => {
     let userScalable = true;
-    let minScale = restScale;
+    let minScale = ${DEFAULT_MIN_SCALE};
     let maxScale = ${DEFAULT_MAX_SCALE};
     for (const tag of document.querySelectorAll('meta[name="viewport" i]')) {
       const content = tag.getAttribute("content") || "";
@@ -191,12 +197,13 @@ function desktopTouchZoomSource(): string {
           if (Number.isFinite(n) && n > 0) minScale = Math.max(0.25, Math.min(5, n));
         } else if (key === "maximum-scale") {
           const n = Number.parseFloat(val);
-          if (Number.isFinite(n) && n > 0) maxScale = Math.max(1, Math.min(5, n));
+          if (Number.isFinite(n) && n > 0) maxScale = Math.max(${DEFAULT_MIN_SCALE}, Math.min(5, n));
         }
       }
     }
-    if (maxScale <= 1.001) userScalable = false;
-    return { userScalable, minScale: Math.min(minScale, maxScale), maxScale };
+    maxScale = Math.max(minScale, maxScale);
+    minScale = Math.min(maxScale, Math.max(minScale, fitScale));
+    return { userScalable, minScale, maxScale };
   };
 
   const isDeviceWidth = (dipWidth) => {
@@ -247,17 +254,19 @@ function desktopTouchZoomSource(): string {
       new Promise((resolve) =>
         setTimeout(() => {
           const v = view();
-          const vp = parseViewportPolicy(restingScale(computeFitScale(v, canFit)));
+          const vp = parseViewportPolicy(computeFitScale(v, canFit));
+          const minScale = Math.max(${DEFAULT_MIN_SCALE}, Math.min(vp.minScale, v.scale));
           const p0 = fromTile(x0, y0);
           const p1 = fromTile(x1, y1);
           const allowed =
             vp.userScalable &&
+            vp.maxScale - minScale >= 0.005 &&
             !multiPrevented &&
             checkTouchAction(p0.x, p0.y, "pinch") &&
             checkTouchAction(p1.x, p1.y, "pinch");
           resolve({
             allowed,
-            minScale: Math.max(${DEFAULT_MIN_SCALE}, Math.min(vp.minScale, v.scale)),
+            minScale,
             maxScale: vp.maxScale,
           });
         }, 0),
@@ -267,8 +276,9 @@ function desktopTouchZoomSource(): string {
         setTimeout(() => {
           const v = view();
           const dipWidth = v.width * v.scale;
-          const restScale = restingScale(computeFitScale(v, canFit));
-          const vp = parseViewportPolicy(restScale);
+          const fitScale = computeFitScale(v, canFit);
+          const restScale = restingScale(fitScale);
+          const vp = parseViewportPolicy(fitScale);
           const pt = fromTile(tx, ty);
           const hit = deepElementFromPoint(pt.x, pt.y) || document.documentElement;
           if (
@@ -591,10 +601,15 @@ export class DesktopTouchZoom {
       }
     }
 
-    // 2-finger pinch lifecycle
-    if (plan.nextContactCount === 2 && input.touchPoints.length === 2) {
+    // Once a pinch took the gesture the page gets no raw touches, so a finger
+    // left alone moves the page from here too, at the scale the pinch left.
+    const contacts = plan.nextContactCount;
+    if (
+      input.touchPoints.length === contacts &&
+      (contacts === 2 || (contacts === 1 && this.pinchConsumedGesture))
+    ) {
       const p0 = input.touchPoints[0];
-      const p1 = input.touchPoints[1];
+      const p1 = input.touchPoints[contacts - 1];
       if (p0 !== undefined && p1 !== undefined) {
         const x0 = p0.x * scale;
         const y0 = p0.y * scale;
@@ -610,7 +625,7 @@ export class DesktopTouchZoom {
           const gesture = this.gestureGeneration;
           const vp = plan.viewport ?? (await this.port.readViewportMetrics());
           if (!this.gestureCurrent(gesture)) return {};
-          if (vp !== null && span >= MIN_PINCH_SPAN_DIP) {
+          if (vp !== null && (contacts === 1 || span >= MIN_PINCH_SPAN_DIP)) {
             const guestWidth = vp.clientWidth * vp.scale;
             const guestHeight = vp.clientHeight * vp.scale;
             const layoutWidth = Math.max(1, vp.layoutWidth);
@@ -635,6 +650,8 @@ export class DesktopTouchZoom {
                 wheelRemY: 0,
                 currentScale: vp.scale,
               },
+              focalTileX: midX,
+              focalTileY: midY,
               minScale: DEFAULT_MIN_SCALE,
               maxScale: DEFAULT_MAX_SCALE,
               disallowed: false,
@@ -649,14 +666,13 @@ export class DesktopTouchZoom {
         if (
           input.type === "touchMove" &&
           this.pinch !== null &&
-          !this.pinch.disallowed &&
-          this.pinch.spanDip >= MIN_PINCH_SPAN_DIP
+          !this.pinch.disallowed
         ) {
           const activePinch = this.pinch;
           const gesture = this.gestureGeneration;
           const stepCurrent = (): boolean =>
             this.pinch === activePinch && this.gestureCurrent(gesture);
-          if (!activePinch.zoomed) {
+          if (!activePinch.zoomed && contacts === 2) {
             const policy = await this.evaluatePinchPolicy(
               x0,
               y0,
@@ -673,26 +689,37 @@ export class DesktopTouchZoom {
           }
           if (!stepCurrent()) return {};
           const rawNext =
-            activePinch.anchorScale * (span / activePinch.spanDip);
+            activePinch.anchorScale *
+            (contacts === 1 ? 1 : span / activePinch.spanDip);
           const nextScale = clamp(
             rawNext,
             activePinch.minScale,
             activePinch.maxScale,
           );
-          if (Math.abs(nextScale - activePinch.scroll.currentScale) < 0.005) {
+          if (
+            Math.abs(nextScale - activePinch.scroll.currentScale) < 0.005 &&
+            // Until a pinch takes the gesture, the page scrolls itself.
+            (!this.pinchConsumedGesture ||
+              Math.hypot(
+                midX - activePinch.focalTileX,
+                midY - activePinch.focalTileY,
+              ) < MIN_FOCAL_MOVE_DIP)
+          ) {
             return {};
           }
           if (!activePinch.zoomed) {
             activePinch.zoomed = true;
-            this.pinchConsumedGesture = true;
             this.awaitingZoomEndLift = true;
-            await this.port
-              .sendCommand(
-                "Input.dispatchTouchEvent",
-                { type: "touchCancel", touchPoints: [] },
-                undefined,
-              )
-              .catch(() => undefined);
+            if (!this.pinchConsumedGesture) {
+              this.pinchConsumedGesture = true;
+              await this.port
+                .sendCommand(
+                  "Input.dispatchTouchEvent",
+                  { type: "touchCancel", touchPoints: [] },
+                  undefined,
+                )
+                .catch(() => undefined);
+            }
             const freshVp = await this.port.readViewportMetrics();
             if (freshVp !== null && stepCurrent()) {
               activePinch.scroll.visualX = freshVp.offsetX;
@@ -712,6 +739,8 @@ export class DesktopTouchZoom {
             activePinch.scroll,
           );
           if (!applied || !stepCurrent()) return {};
+          activePinch.focalTileX = midX;
+          activePinch.focalTileY = midY;
           this.lastPinchScroll = activePinch.scroll;
           this.emitPageScale(nextScale, false);
           return { pageScaleFactor: nextScale };

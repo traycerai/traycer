@@ -101,6 +101,14 @@ export interface BrowserDebugLease {
   release(): void;
 }
 
+/** `refusal` is read as the press is sent: a reason it gives drops the click. */
+type LongPressContextMenuDispatcher = (
+  clientX: number,
+  clientY: number,
+  issuedAt: number,
+  refusal: () => string | null,
+) => Promise<void>;
+
 export class BrowserDebugSession {
   private readonly webContents: BrowserDebugWebContents;
   private readonly onDetached: (reason: string) => void;
@@ -111,9 +119,7 @@ export class BrowserDebugSession {
   private readonly touchFrames: DesktopTouchFrames;
   private readonly touchZoom: DesktopTouchZoom;
   private readonly touchGestures: DesktopTouchGestures;
-  private contextMenuDispatcher:
-    | ((clientX: number, clientY: number, issuedAt: number) => Promise<void>)
-    | null = null;
+  private contextMenuDispatcher: LongPressContextMenuDispatcher | null = null;
   private readonly bindingCalledListeners = new Set<
     (params: Record<string, unknown>) => void
   >();
@@ -234,12 +240,12 @@ export class BrowserDebugSession {
       readPageScale: async () =>
         (await this.touchFrames.readViewportMetrics(undefined))?.scale ?? 1,
       readDensityScale: () => this.currentViewportDensityScale(),
-      triggerContextMenuClick: async (clientX, clientY, issuedAt) => {
+      triggerContextMenuClick: async (clientX, clientY, issuedAt, refusal) => {
         if (this.contextMenuDispatcher !== null) {
-          await this.contextMenuDispatcher(clientX, clientY, issuedAt);
+          await this.contextMenuDispatcher(clientX, clientY, issuedAt, refusal);
           return;
         }
-        if (issuedAt !== this.inputResets) return;
+        if (issuedAt !== this.inputResets || refusal() !== null) return;
         await this.sendCommand(
           "Input.dispatchMouseEvent",
           {
@@ -272,9 +278,7 @@ export class BrowserDebugSession {
   }
 
   setLongPressContextMenuDispatcher(
-    dispatcher:
-      | ((clientX: number, clientY: number, issuedAt: number) => Promise<void>)
-      | null,
+    dispatcher: LongPressContextMenuDispatcher | null,
   ): void {
     this.contextMenuDispatcher = dispatcher;
   }
@@ -881,6 +885,7 @@ export class BrowserDebugSession {
       type: command.type,
       touchPoints: command.touchPoints,
     };
+    this.touchGestures.touchArrived(rawTouchInput);
     const initialPlan = await this.touchFrames.plan(rawTouchInput);
     const gesturePre = await this.touchGestures.beforeTouchDispatch(
       rawTouchInput,

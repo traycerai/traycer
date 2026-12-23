@@ -6,6 +6,7 @@ import type {
   BrowserViewNativeTabCapability,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserAnnotationTheme } from "../../../../ipc-contracts/browser-annotation-types";
+import { log } from "../../../app/logger";
 import { RunnerHostEvent } from "../../../../ipc-contracts/ipc-channels";
 import {
   ANNOTATION_BINDING_NAME,
@@ -227,6 +228,7 @@ function createAcknowledgingViewport(
         revision,
         applied: true,
         squeeze: 1,
+        corner: { x: 0, y: 0 },
       });
     });
     return true;
@@ -312,6 +314,7 @@ function createUnacknowledgedViewport(
             revision,
             applied: true,
             squeeze: 1,
+            corner: { x: 0, y: 0 },
           });
         });
       }
@@ -403,6 +406,7 @@ function createFitRefusingViewport(readback: BrowserViewportGeometry): {
         revision: payload.revision,
         applied: payload.intent.mode === "fixed",
         squeeze: 1,
+        corner: { x: 0, y: 0 },
       });
       return true;
     },
@@ -761,6 +765,7 @@ describe("BrowserViewViewport", () => {
                 revision,
                 applied: true,
                 squeeze: 1,
+                corner: { x: 0, y: 0 },
               });
             });
           }
@@ -1331,6 +1336,7 @@ function createAnnotatedViewportHarness(
             revision,
             applied: true,
             squeeze: 1,
+            corner: { x: 0, y: 0 },
           });
         });
       }
@@ -2030,12 +2036,23 @@ function createPhoneDensityViewportHarness(input: {
   readonly setSqueeze: (squeeze: number) => void;
   /** Hears of each held press the viewport drops. */
   readonly onPressDropped: (callback: () => void) => void;
+  /** Where the window says it draws the page, in its own pixels, if it does. */
+  readonly setDrawnCorner: (corner: Point | null) => void;
+  /** Hears of each time the viewport reports the layout lost. */
+  readonly onLayoutLost: (callback: () => void) => void;
+  /** From now on the window cannot say where it is on the screen. */
+  readonly loseWindow: () => void;
 } {
   const events: string[] = [];
   const rescales: boolean[] = [];
   let pointer: Point = { x: 0, y: 0 };
   let displayScale = input.initialDisplayScale;
   let squeeze = 1;
+  // The window's page starts at (100, 50) on the screen, so it draws the
+  // guest at (200, 100) there.
+  let windowOrigin: Point | null = { x: 100, y: 50 };
+  let drawnCorner: Point | null = { x: 100, y: 50 };
+  let layoutLost = (): void => undefined;
   let pressDropped = (): void => undefined;
   const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
   const debugSessions = new BrowserViewDebugSessions({
@@ -2104,6 +2121,7 @@ function createPhoneDensityViewportHarness(input: {
           revision: presentation.revision,
           applied: true,
           squeeze,
+          corner: drawnCorner,
         });
       });
       return true;
@@ -2116,10 +2134,15 @@ function createPhoneDensityViewportHarness(input: {
     ensureDebugSession: (entry) => debugSessions.ensure(entry),
     displayScaleFactor: () => displayScale,
     pointerScreenPoint: () => pointer,
+    windowScreenPoint: (_windowId, point) =>
+      windowOrigin === null
+        ? null
+        : { x: windowOrigin.x + point.x, y: windowOrigin.y + point.y },
     onRescaled: (rescaled) => {
       rescales.push(viewport.isRescaling(rescaled));
     },
     onPressDropped: () => pressDropped(),
+    onLayoutLost: () => layoutLost(),
   });
   const entry = createEntry(webContents);
   entries.register(entry);
@@ -2145,6 +2168,15 @@ function createPhoneDensityViewportHarness(input: {
     },
     onPressDropped: (callback) => {
       pressDropped = callback;
+    },
+    setDrawnCorner: (corner) => {
+      drawnCorner = corner;
+    },
+    onLayoutLost: (callback) => {
+      layoutLost = callback;
+    },
+    loseWindow: () => {
+      windowOrigin = null;
     },
   };
 }
@@ -3432,10 +3464,11 @@ describe("BrowserViewViewport phone density", () => {
     const tab = await phoneHeldTab(false);
     const { viewport, entry, webContents, presentations } = tab.harness;
     webContents.simulateOriginZoom(1.25);
-    refuseBoxes(viewport, 2);
+    // The switch, the way back, and the phone's size asked for once more.
+    refuseBoxes(viewport, 3);
 
     tab.move();
-    await tab.settled();
+    await tab.after(60_000);
 
     // Without a density these are the page's own zoom on the 2x display.
     expect(tab.scale()).toBe(1.25);
@@ -3509,6 +3542,158 @@ describe("BrowserViewViewport phone density", () => {
     await tab.after(1_500);
     await tab.after(60_000);
     expect(tries()).toBe(4);
+  });
+
+  /** The densities of the boxes asked for since `before`. */
+  function densitiesSince(
+    presentations: readonly PhoneDensityPresentation[],
+    before: number,
+  ) {
+    return presentations.slice(before).map((box) => box.densityScale);
+  }
+
+  /** Keeps the window's first answer; the first `refusals` are refusals. */
+  function keepFirstAnswer(viewport: BrowserViewViewport, refusals: number) {
+    const report = viewport.reportPresentation.bind(viewport);
+    const asked = Promise.withResolvers<() => void>();
+    let left = refusals;
+    let keeping = true;
+    vi.spyOn(viewport, "reportPresentation").mockImplementation(
+      (windowId, result) => {
+        const answer = (): void => {
+          report(windowId, { ...result, applied: left <= 0 });
+          left -= 1;
+        };
+        if (!keeping) return answer();
+        keeping = false;
+        asked.resolve(answer);
+      },
+    );
+    return asked.promise;
+  }
+
+  it("asks for the phone's size once more after a switch and its way back both fail", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    const { viewport, presentations, webContents } = tab.harness;
+    const before = presentations.length;
+    refuseBoxes(viewport, 2);
+
+    tab.move();
+    await tab.settled();
+    await tab.settled();
+
+    // The switch, the way back, then the phone's size once more.
+    expect(densitiesSince(presentations, before)).toHaveLength(3);
+    expect(
+      webContents.debugger.commands.findLast(
+        (command) => command.method === "Emulation.setDeviceMetricsOverride",
+      )?.params,
+    ).toMatchObject({ width: 390, height: 844 });
+  });
+
+  it("warns once and asks nothing more when the phone's size fails again", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(log, "warn");
+    const tab = await phoneHeldTab(false);
+    const { viewport, presentations } = tab.harness;
+    const before = presentations.length;
+    refuseBoxes(viewport, 3);
+
+    tab.move();
+    await tab.after(1_000);
+    await tab.after(60_000);
+    viewport.refreshDisplayScale();
+    await tab.settled();
+
+    // The fourth box is the refused request's own way back.
+    expect(densitiesSince(presentations, before)).toHaveLength(4);
+    expect(
+      warn.mock.calls.filter(
+        ([message]) =>
+          message === "[browser-view] phone density could not be restored",
+      ),
+    ).toHaveLength(1);
+    warn.mockRestore();
+  });
+
+  it("asks for nothing extra when the phone has sent a newer size meanwhile", async () => {
+    const tab = await phoneHeldTab(false);
+    const { viewport, entry, presentations, webContents } = tab.harness;
+    const before = presentations.length;
+    const asked = keepFirstAnswer(viewport, 2);
+
+    tab.move();
+    const answer = await asked;
+    const newer = viewport.apply(entry, {
+      ...PHONE_INPUT,
+      revision: 2,
+      geometry: { width: 400, height: 800, dpr: PHONE_DENSITY_DPR },
+    });
+    answer();
+    await newer;
+    await tab.settled();
+    await tab.settled();
+
+    // The switch, the way back, and the newer size: nothing after it.
+    expect(densitiesSince(presentations, before)).toHaveLength(3);
+    expect(
+      webContents.debugger.commands.findLast(
+        (command) => command.method === "Emulation.setDeviceMetricsOverride",
+      )?.params,
+    ).toMatchObject({ width: 400, height: 800 });
+  });
+
+  it("reports the layout lost before a touch held for the failed switch runs", async () => {
+    const tab = await phoneHeldTab(true);
+    const { viewport, webContents, onLayoutLost } = tab.harness;
+    const touch = await withRealTouches(tab.harness.entry);
+    const touches = () =>
+      webContents.debugger.commands.filter(
+        (command) => command.method === "Input.dispatchTouchEvent",
+      );
+    /** How many touches the page had been sent at each report. */
+    const sentBefore: number[] = [];
+    onLayoutLost(() => sentBefore.push(touches().length));
+    const asked = keepFirstAnswer(viewport, 2);
+
+    tab.move();
+    const answer = await asked;
+    const finger = touch("touchStart");
+    await new Promise((resolve) => setImmediate(resolve));
+    answer();
+    await tab.settled();
+    await finger;
+
+    expect(sentBefore).toEqual([0]);
+    expect(touches()).toHaveLength(1);
+  });
+
+  it("reports no layout lost when a tab with no density is torn down", async () => {
+    const harness = createPhoneDensityViewportHarness({
+      initialDisplayScale: 2,
+      pageKind: "responsive",
+    });
+    const { viewport, entry } = harness;
+    const lost = vi.fn();
+    harness.onLayoutLost(lost);
+    const desktop = {
+      ...PHONE_INPUT,
+      remoteHolder: false,
+      phoneDensity: false,
+    };
+    await viewport.apply(entry, desktop);
+    refuseBoxes(viewport, 2);
+
+    await expect(
+      viewport.apply(entry, {
+        ...desktop,
+        revision: 2,
+        geometry: { width: 800, height: 600, dpr: 2 },
+      }),
+    ).rejects.toThrow("could not be restored");
+
+    expect(lost).not.toHaveBeenCalled();
   });
 
   it("lets a newer request win over a switch still waiting its turn", async () => {
@@ -3594,8 +3779,12 @@ describe("BrowserViewViewport phone density", () => {
       refusals: 1,
       sent: [{ x: 100 * ENLARGED, y: 200 * ENLARGED }],
     },
-    // No density is left, so the finger goes as it came.
-    { label: "fails altogether", refusals: 2, sent: [{ x: 100, y: 200 }] },
+    // The phone's size is asked for again and lands before the finger goes.
+    {
+      label: "fails altogether",
+      refusals: 2,
+      sent: [{ x: 100 * ENLARGED, y: 200 * ENLARGED }],
+    },
   ])(
     "holds a first finger that arrives during a switch that $label until it is over",
     async ({ refusals, sent }) => {
@@ -3820,21 +4009,29 @@ describe("BrowserViewViewport phone density", () => {
       readonly squeeze: number;
       /** The mouse has moved onto the page. */
       readonly moved: boolean;
+      /** The window can say where it draws the page. */
+      readonly shown: boolean;
     }
 
-    const PLAIN: Aim = { dpr: 2.5, squeeze: 1, moved: true };
+    const PLAIN: Aim = { dpr: 2.5, squeeze: 1, moved: true, shown: true };
 
     /**
      * A phone-held tab with its page's mouse events wired as the app wires
      * them, and the person's mouse over it.
      */
-    async function aimedTab({ dpr, squeeze, moved }: Aim): Promise<AimedTab> {
+    async function aimedTab({
+      dpr,
+      squeeze,
+      moved,
+      shown,
+    }: Aim): Promise<AimedTab> {
       const harness = createPhoneDensityViewportHarness({
         initialDisplayScale: 2,
         pageKind: "responsive",
       });
       const { viewport, entry, webContents, entries } = harness;
       harness.setSqueeze(squeeze);
+      if (!shown) harness.loseWindow();
       const observed: string[] = [];
       harness.onPressDropped(() => observed.push("dropped press"));
       const debugSessions = new BrowserViewDebugSessions({
@@ -4015,6 +4212,8 @@ describe("BrowserViewViewport phone density", () => {
         readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>;
         readonly setPointer: (point: Point) => void;
         readonly setDisplayScale: (scale: number) => void;
+        readonly setDrawnCorner: (corner: Point | null) => void;
+        readonly setSqueeze: (squeeze: number) => void;
       };
       readonly enlarged: number;
       /** The presses and releases the page got, in order. */
@@ -4079,7 +4278,7 @@ describe("BrowserViewViewport phone density", () => {
       "holds a press and its release while the enlargement $label, and sends both once after",
       async ({ dpr, start }) => {
         vi.useFakeTimers();
-        const tab = await aimedTab({ dpr, squeeze: 1, moved: true });
+        const tab = await aimedTab({ ...PLAIN, dpr });
         const { answer, from, to } = await start(tab);
 
         tab.press(from);
@@ -4133,7 +4332,7 @@ describe("BrowserViewViewport phone density", () => {
     });
 
     it("places a press in a squeezed pane by the pointer, which moved since the last move", async () => {
-      const tab = await aimedTab({ dpr: 2.5, squeeze: 0.6, moved: true });
+      const tab = await aimedTab({ ...PLAIN, squeeze: 0.6 });
       await tab.settled();
       const moved = { x: 240, y: 340 };
       tab.pointAt(moved);
@@ -4262,8 +4461,25 @@ describe("BrowserViewViewport phone density", () => {
       },
     );
 
-    it("tells the desktop of a click held by a switch with no mouse move before it, and sends nothing", async () => {
+    it("sends a click held by a switch with no mouse move before it by the corner the window reported", async () => {
+      vi.useFakeTimers();
       const tab = await aimedTab({ ...PLAIN, moved: false });
+      const asked = tab.keepAnswer(true);
+      tab.harness.setDisplayScale(1);
+      tab.harness.viewport.refreshDisplayScale();
+      const answer = await asked;
+
+      tab.press(tab.enlarged);
+      tab.release(tab.enlarged);
+      answer(true);
+      await tab.settled();
+
+      // The 1x display shows the phone's dpr in full.
+      expect(tab.reached).toEqual(clickAt(UNDER, 2.5));
+    });
+
+    it("tells the desktop of a click held by a switch with no corner known, and sends nothing", async () => {
+      const tab = await aimedTab({ ...PLAIN, moved: false, shown: false });
       const asked = tab.keepAnswer(true);
       tab.harness.setDisplayScale(1);
       tab.harness.viewport.refreshDisplayScale();
@@ -4301,7 +4517,7 @@ describe("BrowserViewViewport phone density", () => {
     ])(
       "sends a release held alone by a change that fails $label",
       async ({ press, sentAt }) => {
-        const tab = await aimedTab({ ...PLAIN, moved: false });
+        const tab = await aimedTab({ ...PLAIN, moved: false, shown: false });
         const { viewport, entry } = tab.harness;
         await tab.settled();
         press(tab);
@@ -4329,6 +4545,295 @@ describe("BrowserViewViewport phone density", () => {
         expect(viewport.effectiveSurfaceScale(entry)).toBe(1);
       },
     );
+
+    it("sends a click held while the desktop takes the tab by the page's new corner", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab(PLAIN);
+      await tab.settled();
+      // The mouse rests, and the enlargement comes back.
+      await vi.advanceTimersByTimeAsync(10_500);
+      await tab.settled();
+      const first = [tab.press(tab.enlarged), tab.release(tab.enlarged)];
+      // That click takes the tab, and the window draws the page 40 px higher.
+      tab.harness.setDrawnCorner({ x: 100, y: 10 });
+      const asked = tab.keepAnswer(true);
+      const applied = tab.harness.viewport.apply(tab.harness.entry, {
+        ...PHONE_INPUT,
+        revision: 2,
+        geometry: { width: 800, height: 600, dpr: 2 },
+        remoteHolder: false,
+        phoneDensity: false,
+      });
+      const answer = await asked;
+
+      tab.press(tab.enlarged);
+      tab.release(tab.enlarged);
+      answer(true);
+      await applied;
+
+      expect(tab.reached).toEqual([
+        ...first,
+        ...clickAt({ x: UNDER.x, y: UNDER.y + 40 }, 1),
+      ]);
+      expect(tab.sent).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps the corner the mouse showed when the window's report has not moved", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab({ ...PLAIN, dpr: 3 });
+      // This move puts the page's corner 2 px right of the window's report.
+      tab.deliver({
+        ...tab.event("mouseMove", tab.enlarged),
+        x: (UNDER.x - 2) * tab.enlarged,
+      });
+      const answer = await tab.keepAnswer(true);
+
+      tab.press(tab.enlarged);
+      tab.release(tab.enlarged);
+      answer(true);
+      await tab.settled();
+
+      expect(tab.reached).toEqual(clickAt({ x: UNDER.x - 2, y: UNDER.y }, 1));
+    });
+
+    it("goes by the window's report once the page has moved away and back between two", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab(PLAIN);
+      await tab.settled();
+      // This move shows the page 40 px right of where the report had it.
+      tab.deliver({ ...tab.event("mouseMove", 1), x: UNDER.x - 40 });
+      const asked = tab.keepAnswer(true);
+      // The mouse rests; the enlargement's report has the page back.
+      await vi.advanceTimersByTimeAsync(10_500);
+      const answer = await asked;
+
+      tab.press(1);
+      tab.release(1);
+      answer(true);
+      await tab.settled();
+
+      expect(tab.reached).toEqual(clickAt(UNDER, tab.enlarged));
+    });
+
+    it("forgets the corner when the window shows no page, and takes the next report", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab(PLAIN);
+      const { viewport, entry, setDrawnCorner } = tab.harness;
+      await tab.settled();
+      // The events put the corner 2 px right of the report, which stands.
+      tab.deliver({ ...tab.event("mouseMove", 1), x: UNDER.x - 2 });
+      setDrawnCorner(null);
+      await viewport.apply(entry, {
+        ...PHONE_INPUT,
+        geometry: { width: 390, height: 844, dpr: PLAIN.dpr },
+        revision: 2,
+      });
+      setDrawnCorner({ x: 100, y: 50 });
+      const asked = tab.keepAnswer(true);
+      await vi.advanceTimersByTimeAsync(10_500);
+      const answer = await asked;
+
+      tab.press(1);
+      tab.release(1);
+      answer(true);
+      await tab.settled();
+
+      expect(tab.reached).toEqual(clickAt(UNDER, tab.enlarged));
+    });
+
+    /** The desktop's own request: a wide page no phone holds. */
+    const DESKTOP_INPUT: BrowserViewElectronViewport = {
+      ...PHONE_INPUT,
+      geometry: { width: 920, height: 600, dpr: 2 },
+      remoteHolder: false,
+      phoneDensity: false,
+    };
+    /** Where the pointer over `UNDER` at 0.9 is on a page nothing squeezes. */
+    const UNSQUEEZED: Point = { x: 180, y: 270 };
+
+    /** The page gets `input`'s size, which the pane then draws at `squeeze`. */
+    function resize(
+      tab: AimedTab,
+      input: BrowserViewElectronViewport,
+      squeeze: number,
+    ) {
+      tab.harness.setSqueeze(squeeze);
+      return tab.harness.viewport.apply(tab.harness.entry, input);
+    }
+
+    /** A phone's tab squeezed to 0.9, unenlarged for the mouse on it. */
+    async function squeezedTab() {
+      vi.useFakeTimers();
+      const tab = await aimedTab({ ...PLAIN, squeeze: 0.9 });
+      await tab.settled();
+      return tab;
+    }
+
+    it("sends a click at the old squeeze's point once, at the new one, after the desktop takes the tab", async () => {
+      const tab = await squeezedTab();
+      const first = [tab.press(1), tab.release(1)];
+      await resize(tab, { ...DESKTOP_INPUT, revision: 2 }, 1);
+
+      tab.press(1);
+      tab.release(1);
+
+      expect(tab.reached).toEqual([...first, ...clickAt(UNSQUEEZED, 1)]);
+      expect(tab.sent).toHaveBeenCalledTimes(2);
+    });
+
+    it("corrects only the release when the press after a resize arrived right", async () => {
+      const tab = await squeezedTab();
+      await resize(tab, { ...DESKTOP_INPUT, revision: 2 }, 1);
+
+      // Chromium already placed the press by the new squeeze.
+      const down = tab.press(0.9);
+      tab.release(1);
+
+      expect(tab.reached).toEqual([
+        down,
+        expect.objectContaining({ type: "mouseUp", ...UNSQUEEZED }),
+      ]);
+      expect(tab.sent).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      {
+        label: "during the change",
+        release: async (tab: AimedTab) => {
+          const asked = tab.keepAnswer(true);
+          const resized = resize(tab, { ...DESKTOP_INPUT, revision: 2 }, 1);
+          const answer = await asked;
+          const reached = tab.reached.length;
+          tab.release(1);
+          // Held: the page has only the press so far.
+          expect(tab.reached).toHaveLength(reached);
+          answer(true);
+          await resized;
+        },
+      },
+      {
+        label: "after the change",
+        release: async (tab: AimedTab) => {
+          await resize(tab, { ...DESKTOP_INPUT, revision: 2 }, 1);
+          tab.release(1);
+        },
+      },
+    ])(
+      "sends the release of a click that straddles a resize at the new point, when it comes $label",
+      async ({ release }) => {
+        const tab = await squeezedTab();
+        const down = tab.press(1);
+
+        await release(tab);
+
+        expect(tab.reached).toEqual([
+          down,
+          expect.objectContaining({ type: "mouseUp", ...UNSQUEEZED }),
+        ]);
+        expect(tab.sent).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("holds a click made during a size change until the window has answered", async () => {
+      const tab = await squeezedTab();
+      const asked = tab.keepAnswer(true);
+      const resized = resize(tab, { ...DESKTOP_INPUT, revision: 2 }, 1);
+      const answer = await asked;
+
+      tab.press(1);
+      tab.release(1);
+
+      expect(tab.reached).toEqual([]);
+      answer(true);
+      await resized;
+      expect(tab.reached).toEqual(clickAt(UNSQUEEZED, 1));
+      expect(tab.sent).toHaveBeenCalledTimes(2);
+    });
+
+    it("learns no corner from a move that still has the old squeeze's point", async () => {
+      const tab = await squeezedTab();
+      await resize(tab, { ...DESKTOP_INPUT, revision: 2 }, 1);
+      tab.deliver(tab.event("mouseMove", 1));
+
+      tab.press(1);
+      tab.release(1);
+
+      expect(tab.reached).toEqual(clickAt(UNSQUEEZED, 1));
+    });
+
+    it("holds nothing for a resize of a tab no remote device has before or after", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab(PLAIN);
+      await tab.settled();
+      await resize(tab, { ...DESKTOP_INPUT, revision: 2 }, 1);
+      const asked = tab.keepAnswer(true);
+      const resized = resize(
+        tab,
+        {
+          ...DESKTOP_INPUT,
+          revision: 3,
+          geometry: { width: 800, height: 600, dpr: 2 },
+        },
+        1,
+      );
+      const answer = await asked;
+
+      const down = tab.press(1);
+      const up = tab.release(1);
+
+      expect(tab.reached).toEqual([down, up]);
+      expect(tab.sent).not.toHaveBeenCalled();
+      answer(true);
+      await resized;
+    });
+
+    it("corrects a stale click after a resize of a tab held remotely with no density", async () => {
+      const tab = await squeezedTab();
+      // A viewer with no density of its own takes the tab from the phone.
+      await resize(
+        tab,
+        {
+          ...PHONE_INPUT,
+          revision: 2,
+          phoneDensity: false,
+          geometry: { width: 390, height: 844, dpr: PLAIN.dpr },
+        },
+        0.9,
+      );
+      tab.deliver(tab.event("mouseMove", 1));
+      await resize(tab, { ...DESKTOP_INPUT, revision: 3 }, 1);
+
+      tab.press(1);
+      tab.release(1);
+
+      expect(tab.reached).toEqual(clickAt(UNSQUEEZED, 1));
+      expect(tab.sent).toHaveBeenCalledTimes(2);
+    });
+
+    it("corrects a click at the old point after the phone takes the tab from the desktop", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab(PLAIN);
+      await tab.settled();
+      await resize(tab, { ...DESKTOP_INPUT, revision: 2 }, 1);
+      // At the display's own dpr, so nothing is enlarged.
+      await resize(
+        tab,
+        {
+          ...PHONE_INPUT,
+          revision: 3,
+          geometry: { width: 390, height: 844, dpr: 2 },
+        },
+        0.9,
+      );
+
+      tab.press(1);
+      tab.release(1);
+
+      expect(tab.reached).toEqual(
+        clickAt({ x: UNDER.x / 0.9, y: UNDER.y / 0.9 }, 1),
+      );
+      expect(tab.sent).toHaveBeenCalledTimes(2);
+    });
 
     it("neither holds nor moves an agent's press during a switch", async () => {
       const tab = await aimedTab(PLAIN);
@@ -4412,7 +4917,7 @@ describe("BrowserViewViewport phone density", () => {
       "takes the pointer $label of a squeezed pane for on the tab, or off it",
       async ({ x, y, scale }) => {
         vi.useFakeTimers();
-        const tab = await aimedTab({ dpr: 2.5, squeeze: 0.6, moved: true });
+        const tab = await aimedTab({ ...PLAIN, squeeze: 0.6 });
         await tab.settled();
 
         tab.harness.setPointer({ x, y });

@@ -13,17 +13,22 @@ const RELEASE = {
   ...POINT,
 };
 
-async function clickAnswered(result: BrowserCdpResult) {
+async function clickAnswered(
+  result: BrowserCdpResult,
+  refusal: () => string | null,
+) {
   const sent: Array<{
     readonly command: BrowserCdpInputCommand;
     readonly issuedAt: number;
+    readonly refused: string | null;
   }> = [];
   await dispatchLongPressContextClick(
-    async (command, issuedAt) => {
-      sent.push({ command, issuedAt });
+    async (command, issuedAt, dispatchRefusal) => {
+      sent.push({ command, issuedAt, refused: dispatchRefusal() });
       return result;
     },
     ISSUED_AT,
+    refusal,
     POINT.x,
     POINT.y,
   );
@@ -33,22 +38,49 @@ async function clickAnswered(result: BrowserCdpResult) {
 describe("dispatchLongPressContextClick", () => {
   it("follows a delivered right press with its release under the same reset count", async () => {
     await expect(
-      clickAnswered({ kind: "cdpDispatchPointerEvent", ok: true }),
+      clickAnswered({ kind: "cdpDispatchPointerEvent", ok: true }, () => null),
     ).resolves.toEqual([
-      { command: expect.objectContaining(PRESS), issuedAt: ISSUED_AT },
-      { command: expect.objectContaining(RELEASE), issuedAt: ISSUED_AT },
+      {
+        command: expect.objectContaining(PRESS),
+        issuedAt: ISSUED_AT,
+        refused: null,
+      },
+      {
+        command: expect.objectContaining(RELEASE),
+        issuedAt: ISSUED_AT,
+        refused: null,
+      },
+    ]);
+  });
+
+  it("lets the caller refuse the press, but not the release of a delivered one", async () => {
+    await expect(
+      clickAnswered(
+        { kind: "cdpDispatchPointerEvent", ok: true },
+        () => "the tab was handed back",
+      ),
+    ).resolves.toMatchObject([
+      { command: PRESS, refused: "the tab was handed back" },
+      { command: RELEASE, refused: null },
     ]);
   });
 
   it("sends no release after a press that was not delivered", async () => {
     await expect(
-      clickAnswered({
-        kind: "cdpDispatchPointerEvent",
-        ok: false,
-        error: { kind: "cdp_error", message: "Input not sent", code: null },
-      }),
+      clickAnswered(
+        {
+          kind: "cdpDispatchPointerEvent",
+          ok: false,
+          error: { kind: "cdp_error", message: "Input not sent", code: null },
+        },
+        () => null,
+      ),
     ).resolves.toEqual([
-      { command: expect.objectContaining(PRESS), issuedAt: ISSUED_AT },
+      {
+        command: expect.objectContaining(PRESS),
+        issuedAt: ISSUED_AT,
+        refused: null,
+      },
     ]);
   });
 });

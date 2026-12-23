@@ -414,10 +414,16 @@ function shouldRetireUnappliedViewport(
   );
 }
 
+/**
+ * A remote holder's size stays until the next request, so that main hears of
+ * the change before the page moves under the person's mouse.
+ */
 function retainConfirmedViewportRequest(
   request: BrowserGuestViewportPresentation,
 ): BrowserGuestViewportPresentation | null {
-  return request.intent.mode === "fixed" || request.densityScale !== undefined
+  return request.intent.mode === "fixed" ||
+    request.densityScale !== undefined ||
+    request.remoteHolder
     ? { ...request, confirmed: true }
     : null;
 }
@@ -515,15 +521,21 @@ export function startPersistentBrowserGuestHost(
   const inputHeldSub = bridge.onGuestInputHeld(handleInputHeld);
   const viewportSub = bridge.onGuestViewportRequested((request) => {
     void applyDrawnViewportRequest(request)
-      .then((applied) =>
-        bridge.reportGuestViewportResult({
+      .then((applied) => {
+        const guest = guests.get(request.registrationId);
+        const drawn =
+          guest !== undefined && isPresented(guest.wrapper)
+            ? guest.webview.getBoundingClientRect()
+            : null;
+        return bridge.reportGuestViewportResult({
           requestId: request.requestId,
           registrationId: request.registrationId,
           revision: request.revision,
           applied,
-          squeeze: guests.get(request.registrationId)?.displayScale ?? 1,
-        }),
-      )
+          squeeze: guest?.displayScale ?? 1,
+          corner: drawn === null ? null : { x: drawn.x, y: drawn.y },
+        });
+      })
       .catch(() => undefined);
   });
   // Ahead of every app listener, this host being the first to start.

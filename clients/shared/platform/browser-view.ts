@@ -298,6 +298,8 @@ export interface BrowserViewGuestViewportResult {
   readonly applied: boolean;
   /** How much the tile scales the page down to fit it; 1 at full size. */
   readonly squeeze: number;
+  /** Where the shown page is drawn, in the window's own CSS pixels. */
+  readonly corner: { readonly x: number; readonly y: number } | null;
 }
 
 export interface BrowserViewElectronViewport extends BrowserViewNativeTabCapability {

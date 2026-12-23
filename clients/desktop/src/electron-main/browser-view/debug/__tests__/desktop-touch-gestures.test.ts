@@ -352,7 +352,7 @@ class TouchGesturesVmHarness {
           readonly path?: readonly FakeNode[];
         }
       | undefined,
-  ): void {
+  ): { readonly preventDefault: () => void } {
     const scope = this.ensureVm();
     const dispatch = scope["__emitGuestEvent"] as (
       evType: string,
@@ -361,8 +361,8 @@ class TouchGesturesVmHarness {
         readonly target: FakeNode;
         readonly path: readonly FakeNode[];
       },
-    ) => void;
-    dispatch(type, {
+    ) => { readonly preventDefault: () => void };
+    return dispatch(type, {
       touchCount: options?.touchCount ?? 0,
       target: options?.target ?? this.body,
       path: options?.path ?? [
@@ -738,7 +738,7 @@ class TouchGesturesVmHarness {
         },
       ) => {
         let prevented = false;
-        const ev: Record<string, unknown> = {
+        const ev = {
           type: evType,
           isTrusted: true,
           touches: { length: opts.touchCount },
@@ -753,6 +753,7 @@ class TouchGesturesVmHarness {
         };
         for (const fn of docListeners.get(evType) ?? []) fn(ev);
         for (const fn of winListeners.get(evType) ?? []) fn(ev);
+        return ev;
       },
     };
     scope["window"] = scope;
@@ -1028,6 +1029,7 @@ function createViewportHarness(initialGeometry: BrowserViewportGeometry) {
             revision,
             applied: true,
             squeeze: 1,
+            corner: { x: 0, y: 0 },
           });
         });
       }
@@ -1506,6 +1508,138 @@ describe("DesktopTouchGestures", () => {
   );
 
   it.each([
+    { name: "lifts", type: "touchEnd", points: [], clicks: 0 },
+    { name: "is cancelled", type: "touchCancel", points: [], clicks: 0 },
+    {
+      name: "moves past the slop",
+      type: "touchMove",
+      points: [{ id: 1, x: 40, y: 190 }],
+      clicks: 0,
+    },
+    {
+      name: "is joined by a second one",
+      type: "touchStart",
+      points: [
+        { id: 1, x: 40, y: 170 },
+        { id: 2, x: 140, y: 170 },
+      ],
+      clicks: 0,
+    },
+    {
+      name: "moves within the slop",
+      type: "touchMove",
+      points: [{ id: 1, x: 43, y: 170 }],
+      clicks: 1,
+    },
+  ] as const)(
+    "sends $clicks long-press clicks when the finger $name while a busy page has not answered",
+    async ({ type, points, clicks }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 170 },
+      ]);
+
+      const busy = harness.holdAnswer(
+        ({ method }) => method === "Page.getLayoutMetrics",
+      );
+      const step = dispatchTouch(harness.session, type, points);
+      await busy.reached;
+      await vi.advanceTimersByTimeAsync(501);
+      busy.release();
+      await step;
+
+      expect(harness.contextMenuClicks).toHaveLength(clicks);
+      release();
+    },
+  );
+
+  it.each([
+    {
+      name: "is refused after a hand-back",
+      interrupt: async (session: BrowserDebugSession) => {
+        await session.resetTouchViewport();
+        await session.setTouchEmulation(true);
+      },
+      refused: expect.any(String),
+    },
+    {
+      name: "is refused after a navigation starts",
+      interrupt: async (session: BrowserDebugSession) =>
+        session.notifyTouchNavigationStarted(),
+      refused: expect.any(String),
+    },
+    {
+      name: "is refused after touch is turned off",
+      interrupt: (session: BrowserDebugSession) =>
+        session.setTouchEmulation(false),
+      refused: expect.any(String),
+    },
+    {
+      name: "is still allowed after the finger lifts",
+      interrupt: (session: BrowserDebugSession) =>
+        dispatchTouch(session, "touchEnd", []),
+      refused: null,
+    },
+  ])("a long press's waiting click $name", async ({ interrupt, refused }) => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    const refusals: Array<() => string | null> = [];
+    harness.session.setLongPressContextMenuDispatcher(
+      async (_clientX, _clientY, _issuedAt, refusal) => {
+        refusals.push(refusal);
+      },
+    );
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 55 },
+    ]);
+    await vi.advanceTimersByTimeAsync(501);
+    expect(refusals.map((refusal) => refusal())).toEqual([null]);
+
+    await interrupt(harness.session);
+
+    expect(refusals.map((refusal) => refusal())).toEqual([refused]);
+    release();
+  });
+
+  it.each(["touchend", "touchcancel"])(
+    "long presses again after a removed element was the only one to get %s",
+    async (end) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      // A first tap puts the script on the page.
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 55 },
+      ]);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      harness
+        .emitGuestEvent("touchstart", {
+          touchCount: 1,
+          target: harness.paragraph,
+          path: [harness.paragraph, harness.body, harness.html],
+        })
+        .preventDefault();
+      await vi.advanceTimersByTimeAsync(0);
+      harness.paragraph.dispatchEvent({
+        type: end,
+        isTrusted: true,
+        touches: { length: 0 },
+      });
+
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 2, x: 40, y: 170 },
+      ]);
+      await vi.advanceTimersByTimeAsync(501);
+
+      expect(harness.contextMenuClicks).toHaveLength(1);
+      release();
+    },
+  );
+
+  it.each([
     {
       name: "a navigation starts",
       interrupt: async (session: BrowserDebugSession) =>
@@ -1870,8 +2004,10 @@ describe("DesktopTouchGestures", () => {
       ensureDebugSession: (e) => h.debugSessions.ensure(e),
       displayScaleFactor: () => embedderDpr,
       pointerScreenPoint: () => ({ x: 0, y: 0 }),
+      windowScreenPoint: (_windowId, point) => point,
       onRescaled: () => undefined,
       onPressDropped: () => undefined,
+      onLayoutLost: () => undefined,
     });
 
     await h.viewport.apply(h.entry, {

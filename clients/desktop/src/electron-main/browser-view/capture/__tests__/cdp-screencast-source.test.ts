@@ -1511,13 +1511,16 @@ describe("CdpScreencastSource", () => {
   it("restarts once its guest is rescaled, keeping the newest view current and dropping frames taken before", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(100_000));
-    const h = setup({});
+    let pageZoom = 1;
+    const h = setup({ pageZoom: () => pageZoom });
     await h.debuggerPort.waitForStarts(1);
     await h.settle();
     h.frame(100);
     const commandsBefore = h.debuggerPort.commands.length;
     vi.setSystemTime(new Date(100_100));
 
+    // The rescale moved the page zoom, which is no layout change.
+    pageZoom = 1.25;
     h.source.rescaled();
 
     expect(h.source.newestViewGeneration()).toBe(0);
@@ -1536,8 +1539,63 @@ describe("CdpScreencastSource", () => {
     expect(h.frames).toHaveLength(1);
     vi.setSystemTime(new Date(100_200));
     h.frame(100.2);
-    expect(h.views).toEqual([0, 0]);
+    expect(h.views).toEqual([0, 1]);
     h.source.stop();
+  });
+
+  it("retires the view on show when the layout is lost, and accepts a later frame at the same zoom as a new view", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.frame(100);
+    expect(h.source.newestViewGeneration()).toBe(0);
+    vi.setSystemTime(new Date(100_100));
+
+    h.source.layoutLost();
+
+    expect(h.source.newestViewGeneration()).toBeNull();
+    await h.debuggerPort.waitForStarts(2);
+    vi.setSystemTime(new Date(100_200));
+    h.frame(100.2);
+    expect(h.views).toEqual([0, 1]);
+    expect(h.source.newestViewGeneration()).toBe(1);
+    h.source.stop();
+  });
+
+  it("takes no layout as lost before it knows a zoom", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    let pageZoom = 1;
+    const attach = gate();
+    const h = setup({ pageZoom: () => pageZoom, attachGate: attach.promise });
+
+    h.source.layoutLost();
+
+    // The zoom the first frame is checked against is read at the first start.
+    pageZoom = 1.25;
+    attach.open();
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.frame(100);
+    expect(h.frames).toHaveLength(1);
+    h.source.stop();
+  });
+
+  it("leaves nothing running when the layout is lost after stop", async () => {
+    vi.useFakeTimers();
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.source.stop();
+    const commands = h.debuggerPort.commands.length;
+    const timers = vi.getTimerCount();
+
+    h.source.layoutLost();
+
+    expect(vi.getTimerCount()).toBe(timers);
+    expect(h.debuggerPort.commands).toHaveLength(commands);
   });
 
   it("drops and restarts on a page zoom change before sending the new viewport", async () => {

@@ -54,8 +54,12 @@ export interface BrowserViewPhoneDensityOptions {
   readonly ensureDebugSession: (entry: BrowserViewEntry) => BrowserDebugSession;
   readonly displayScaleFactor: (windowId: string) => number;
   readonly pointerScreenPoint: () => Point;
+  /** Where a point of the window's own page is on the screen; null once the window is gone. */
+  readonly windowScreenPoint: (windowId: string, point: Point) => Point | null;
   /** The guest's box changed scale under an unchanged page layout. */
   readonly onRescaled: (entry: BrowserViewEntry) => void;
+  /** No layout landed: pictures and input points of the last one are void. */
+  readonly onLayoutLost: (entry: BrowserViewEntry) => void;
   /** The person pressed during a scale change, and no page gets it. */
   readonly onPressDropped: (entry: BrowserViewEntry) => void;
 }
@@ -459,6 +463,7 @@ export class BrowserViewViewport {
       const landed = Promise.withResolvers<void>();
       debug?.holdTouchStart(landed.promise);
       let shouldRetry = false;
+      let isLayoutLost = false;
       try {
         await this.landDensity(entry, state, requested);
         state.refusedChanges = 0;
@@ -477,6 +482,7 @@ export class BrowserViewViewport {
           await this.teardownDensityState(entry, state);
           state.confirmed = null;
           state.unconfirmedAfterFailure = true;
+          isLayoutLost = true;
         }
       } finally {
         state.rescaling = false;
@@ -484,6 +490,14 @@ export class BrowserViewViewport {
         this.phoneDensity?.onRescaled(entry);
       }
       if (shouldRetry) this.refreshDensity(entry, state);
+      // Nothing else asks again for the size the phone holds.
+      if (isLayoutLost && state.latest === expectedLatest) {
+        void this.apply(entry, state.latest).catch((error: unknown) => {
+          log.warn("[browser-view] phone density could not be restored", {
+            error: describeLogError(error),
+          });
+        });
+      }
     });
     state.work = refreshWork.then(
       () => undefined,
@@ -750,7 +764,14 @@ export class BrowserViewViewport {
     this.pending.delete(result.requestId);
     clearTimeout(pending.timer);
     if (result.applied && this.entries.isCurrent(pending.entry)) {
-      this.states.get(pending.entry)?.mouseAim.noteSqueeze(result.squeeze);
+      const corner =
+        result.corner === null
+          ? null
+          : (this.phoneDensity?.windowScreenPoint(windowId, result.corner) ??
+            null);
+      this.states
+        .get(pending.entry)
+        ?.mouseAim.noteDrawn(corner, result.squeeze);
       pending.resolve();
     } else {
       pending.reject(
@@ -803,13 +824,14 @@ export class BrowserViewViewport {
   ): Promise<void> {
     const hadDensity = state.density !== null || state.densityLease !== null;
     state.density = null;
-    state.mouseAim.beginScale(1);
+    state.mouseAim.beginChange({ scale: 1, width: 0, height: 0 }, false);
     if (hadDensity && entry.debugSession !== null) {
       await entry.debugSession
         .setViewportDensityOverride(null)
         .catch(() => undefined);
     }
-    state.mouseAim.endScale(false);
+    if (hadDensity) this.phoneDensity?.onLayoutLost(entry);
+    state.mouseAim.endChange(false);
     const lease = state.densityLease;
     state.densityLease = null;
     lease?.release();
@@ -899,7 +921,7 @@ export class BrowserViewViewport {
       hasLanded = true;
       return geometry;
     } finally {
-      state.mouseAim.endScale(hasLanded);
+      state.mouseAim.endChange(hasLanded);
     }
   }
 
@@ -913,6 +935,8 @@ export class BrowserViewViewport {
     const target =
       input.intent.mode === "fixed" ? input.intent : input.geometry;
     const density = this.densityFor(entry, input, state.unenlarged);
+    const isRemoteChange =
+      state.confirmed?.remoteHolder === true || input.remoteHolder;
     if (density !== null && this.phoneDensity !== null) {
       const { scale: densityScale, dpr: targetDpr } = density;
       const debug = this.phoneDensity.ensureDebugSession(entry);
@@ -924,7 +948,10 @@ export class BrowserViewViewport {
       if (!this.entries.isCurrent(entry))
         throw new Error("The browser tab closed during resize.");
       state.density = density;
-      state.mouseAim.beginScale(densityScale);
+      state.mouseAim.beginChange(
+        { scale: densityScale, width: target.width, height: target.height },
+        isRemoteChange,
+      );
       await debug.setViewportDensityOverride({
         width: target.width,
         height: target.height,
@@ -967,7 +994,10 @@ export class BrowserViewViewport {
 
     const hadDensity = state.density !== null || state.densityLease !== null;
     state.density = null;
-    state.mouseAim.beginScale(1);
+    state.mouseAim.beginChange(
+      { scale: 1, width: target.width, height: target.height },
+      isRemoteChange,
+    );
     const debug = entry.debugSession;
     if (!hadDensity && debug !== null) {
       if (await debug.clearDeviceMetricsOverride()) signal.throwIfAborted();

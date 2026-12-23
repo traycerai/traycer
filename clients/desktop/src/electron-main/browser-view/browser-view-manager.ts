@@ -222,6 +222,8 @@ interface BrowserViewManagerOptions {
   readonly displayScaleFactor: (windowId: string) => number;
   /** Where the system's mouse pointer is, in screen DIPs. */
   readonly pointerScreenPoint: () => Point;
+  /** Where a point of a window's own page is on the screen; null once the window is gone. */
+  readonly windowScreenPoint: (windowId: string, point: Point) => Point | null;
   readonly createPopupWindowOptions: () => BrowserWindowConstructorOptions;
   readonly createPopupWindow: (input: {
     readonly windowOptions: BrowserWindowConstructorOptions;
@@ -487,6 +489,7 @@ export class BrowserViewManager {
         clientX,
         clientY,
         issuedAt,
+        refusal,
       ) => {
         if (!this.entries.isCurrent(entry) || entry.webContents.isDestroyed()) {
           return;
@@ -506,16 +509,17 @@ export class BrowserViewManager {
         try {
           await this.userActivation.whileDriven(entry, "command", async () => {
             await dispatchLongPressContextClick(
-              (command, issuedAt) =>
+              (command, issuedAt, refusal) =>
                 this.agentFocus.dispatchInput(
                   entry,
                   debugSession,
                   { kind: "root" },
                   command,
                   issuedAt,
-                  () => null,
+                  refusal,
                 ),
               issuedAt,
+              refusal,
               clientX,
               clientY,
             );
@@ -554,8 +558,12 @@ export class BrowserViewManager {
       ensureDebugSession: (entry) => this.debugSessions.ensure(entry),
       displayScaleFactor: options.displayScaleFactor,
       pointerScreenPoint: options.pointerScreenPoint,
+      windowScreenPoint: options.windowScreenPoint,
       onRescaled: (entry) => {
         this.nativeCapture.observeRescaled(entry);
+      },
+      onLayoutLost: (entry) => {
+        this.nativeCapture.observeLayoutLost(entry);
       },
       onPressDropped: (entry) => {
         this.nativeCapture.observeDesktopInput(entry, "press");

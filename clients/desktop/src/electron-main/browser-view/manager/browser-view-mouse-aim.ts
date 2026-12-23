@@ -1,6 +1,6 @@
 import type { MouseInputEvent, Point } from "electron";
 
-/** How far, in DIPs, a point may be from where the old scale would put it. */
+/** How far, in DIPs, a point may be from where the old placement would put it. */
 const AIM_SLACK = 3;
 
 type MouseButton = NonNullable<MouseInputEvent["button"]>;
@@ -11,22 +11,37 @@ const HELD_BUTTON = {
   right: "rightbuttondown",
 } as const satisfies Record<MouseButton, string>;
 
+/** The page's box: how much phone density enlarges it, and the page's own size. */
+interface PageLayout {
+  readonly scale: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Where the window draws the page, which maps a point on the screen into it. */
+interface PagePlacement {
+  readonly scale: number;
+  /** How much the window squeezes the page to fit its pane. */
+  readonly squeeze: number;
+  /** The page's corner on the screen, by the last move over it or the window's report. */
+  readonly corner: Point | null;
+}
+
 /**
  * Keeps the person's press on what they see while the guest's box changes
- * scale. The box and the page change one after the other, and Chromium places
- * the mouse by the last frame the window drew, so for a moment a press carries
- * the old scale's point. Such a press is stopped and sent once, with its
- * release, at the point under the pointer.
+ * scale or size. The box and the page change one after the other, and Chromium
+ * places the mouse by the last frame the window drew, so for a moment a press
+ * or a release carries the old placement's point. Such an event is stopped and
+ * sent once at the point under the pointer.
  */
 export class BrowserViewMouseAim {
-  private scale = 1;
-  /** The scale before the last change, until an event arrives at the new one. */
-  private previousScale: number | null = null;
+  private layout: PageLayout | null = null;
+  private placed: PagePlacement = { scale: 1, squeeze: 1, corner: null };
+  /** The placement before the last change, until an event arrives at the new one. */
+  private previous: PagePlacement | null = null;
   private isChanging = false;
-  /** How much the window squeezes the page to fit its pane. */
-  private squeeze = 1;
-  /** Where the page's corner is on the screen, by the last move over it, or a first press. */
-  private corner: Point | null = null;
+  /** The corner by the window's last report. */
+  private drawnCorner: Point | null = null;
   private held: MouseInputEvent[] = [];
   /** The press was sent from here, so its release is too. */
   private hasSentPress = false;
@@ -40,28 +55,52 @@ export class BrowserViewMouseAim {
     private readonly onPressDropped: () => void,
   ) {}
 
-  noteSqueeze(squeeze: number): void {
-    this.squeeze = squeeze;
+  /**
+   * How the window draws the page now, with no corner while it shows none.
+   * The corner counts only when the page has moved: no event has shown the new
+   * place yet. Else the corner an event showed stands, which is Chromium's own.
+   */
+  noteDrawn(corner: Point | null, squeeze: number): void {
+    const hasMoved =
+      corner === null ||
+      this.drawnCorner === null ||
+      !isNear(corner, this.drawnCorner);
+    this.placed = {
+      ...this.placed,
+      squeeze,
+      corner: hasMoved ? corner : this.placed.corner,
+    };
+    this.drawnCorner = corner;
   }
 
-  beginScale(scale: number): void {
-    if (scale === this.scale) return;
-    this.previousScale = this.scale;
-    this.scale = scale;
+  /**
+   * The page is about to get `layout`. `holdsResize` when a size change alone
+   * holds presses too: another device has the tab before or after it.
+   */
+  beginChange(layout: PageLayout, holdsResize: boolean): void {
+    const isResize =
+      this.layout?.width !== layout.width ||
+      this.layout.height !== layout.height;
+    this.layout = layout;
+    if (layout.scale === this.placed.scale && !(holdsResize && isResize))
+      return;
+    this.previous = this.placed;
+    this.placed = { ...this.placed, scale: layout.scale };
     this.isChanging = true;
   }
 
   /**
-   * `hasLanded` when the page and its box have the new scale. After a failure
-   * nothing says which scale the page has, and with no corner known no point
-   * can be told, so a press that was held is dropped. A release held before
-   * it still goes: the page has its press.
+   * `hasLanded` when the page and its box have the new layout. After a failure
+   * nothing says which one the page has, and with no corner known no point can
+   * be told, so a press that was held is dropped. A release held before it
+   * still goes: the page has its press.
    */
-  endScale(hasLanded: boolean): void {
+  endChange(hasLanded: boolean): void {
     this.isChanging = false;
     const held = this.held.splice(0);
     const press = held.findIndex((mouse) => mouse.type === "mouseDown");
-    const isDropped = press !== -1 && !(hasLanded && this.corner !== null);
+    const isDropped =
+      press !== -1 && !(hasLanded && this.placed.corner !== null);
     for (const mouse of isDropped ? held.slice(0, press) : held)
       this.sendAimed(mouse);
     if (!isDropped) return;
@@ -71,21 +110,25 @@ export class BrowserViewMouseAim {
 
   /** The page's corner and squeeze, for telling where on the screen it is. */
   placement(): { readonly corner: Point; readonly squeeze: number } | null {
-    return this.corner === null
-      ? null
-      : { corner: this.corner, squeeze: this.squeeze };
+    const { corner, squeeze } = this.placed;
+    return corner === null ? null : { corner, squeeze };
   }
 
   /** Learns where the page is from an event that shows it. */
   locate(mouse: MouseInputEvent): void {
     if (this.isChanging || this.isStale(mouse)) return;
-    this.previousScale = null;
+    this.previous = null;
     const { globalX, globalY } = mouse;
     if (globalX === undefined || globalY === undefined) return;
-    this.corner = {
-      x: globalX - (mouse.x / this.scale) * this.squeeze,
-      y: globalY - (mouse.y / this.scale) * this.squeeze,
+    const { scale, squeeze, corner: known } = this.placed;
+    const corner = {
+      x: globalX - (mouse.x / scale) * squeeze,
+      y: globalY - (mouse.y / scale) * squeeze,
     };
+    // The page moved since the report, so the next one counts even if the page
+    // is back where that report had it.
+    if (known !== null && !isNear(corner, known)) this.drawnCorner = null;
+    this.placed = { ...this.placed, corner };
   }
 
   /** Whether the release to come belongs to a press this has taken. */
@@ -111,21 +154,30 @@ export class BrowserViewMouseAim {
   }
 
   private isStale(mouse: MouseInputEvent): boolean {
-    const at = this.pagePoint(mouse);
-    if (at === null || this.previousScale === null) return false;
-    const fromOld = distance(mouse, at, this.previousScale);
-    return fromOld <= AIM_SLACK && fromOld < distance(mouse, at, this.scale);
+    if (this.previous === null) return false;
+    const at = pointIn(this.placed, mouse);
+    // A tab whose old corner nobody saw is taken to have stayed in place.
+    const old = pointIn(
+      { ...this.previous, corner: this.previous.corner ?? this.placed.corner },
+      mouse,
+    );
+    return (
+      at !== null &&
+      old !== null &&
+      isNear(old, mouse) &&
+      distance(old, mouse) < distance(at, mouse)
+    );
   }
 
   private sendAimed(mouse: MouseInputEvent): void {
-    const at = this.pagePoint(mouse);
+    const at = pointIn(this.placed, mouse);
     this.hasSentPress = mouse.type === "mouseDown";
     this.isSending = true;
     try {
       this.send({
         ...mouse,
-        x: at === null ? mouse.x : Math.round(at.x * this.scale),
-        y: at === null ? mouse.y : Math.round(at.y * this.scale),
+        x: Math.round((at ?? mouse).x),
+        y: Math.round((at ?? mouse).y),
         modifiers: [
           ...(mouse.modifiers ?? []),
           ...(this.hasSentPress ? [HELD_BUTTON[mouse.button ?? "left"]] : []),
@@ -135,24 +187,26 @@ export class BrowserViewMouseAim {
       this.isSending = false;
     }
   }
-
-  /** The point under the pointer, in the page's own unenlarged pixels. */
-  private pagePoint(mouse: MouseInputEvent): Point | null {
-    const { globalX, globalY } = mouse;
-    if (
-      this.corner === null ||
-      globalX === undefined ||
-      globalY === undefined
-    ) {
-      return null;
-    }
-    return {
-      x: (globalX - this.corner.x) / this.squeeze,
-      y: (globalY - this.corner.y) / this.squeeze,
-    };
-  }
 }
 
-function distance(mouse: MouseInputEvent, at: Point, scale: number): number {
-  return Math.hypot(mouse.x - at.x * scale, mouse.y - at.y * scale);
+/** The point under the pointer, as an event of a page drawn at `placement` has it. */
+function pointIn(
+  placement: PagePlacement,
+  { globalX, globalY }: MouseInputEvent,
+): Point | null {
+  const { corner, squeeze, scale } = placement;
+  if (corner === null || globalX === undefined || globalY === undefined)
+    return null;
+  return {
+    x: ((globalX - corner.x) / squeeze) * scale,
+    y: ((globalY - corner.y) / squeeze) * scale,
+  };
+}
+
+function isNear(a: Point, b: Point): boolean {
+  return distance(a, b) <= AIM_SLACK;
+}
+
+function distance(a: Point, b: Point): number {
+  return Math.hypot(a.x - b.x, a.y - b.y);
 }
