@@ -108,6 +108,11 @@ export function SkillsForPick(props: {
     listState,
     deletedState,
   );
+  // Either read's refusal fails both tabs, so Retry on either reads both again.
+  const rereadLists = () => {
+    void list.refetch();
+    void deleted.refetch();
+  };
   useRereadSkillStoreOnFocus(environmentId);
   const listing =
     list.data === undefined || list.data === null
@@ -186,7 +191,7 @@ export function SkillsForPick(props: {
             list={list}
             listing={listing}
             failed={status === "failed"}
-            onRetry={() => void list.refetch()}
+            onRetry={rereadLists}
             search={search}
             onSearch={setSearch}
             onPick={props.onPick}
@@ -198,10 +203,7 @@ export function SkillsForPick(props: {
           <DeletedSkillsTab
             environmentId={environmentId}
             view={deletedView}
-            onRetry={() => {
-              void list.refetch();
-              void deleted.refetch();
-            }}
+            onRetry={rereadLists}
           />
         </TabsContent>
         <TabsContent value="activity">
