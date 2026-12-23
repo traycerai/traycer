@@ -130,9 +130,10 @@ describe("<HostTrustAlertBridge />", () => {
     expect(second[0]).toBe("Couldn't connect. Check your network.");
 
     render(second[1].action);
-    await userEvent.hover(
-      screen.getByRole("button", { name: "Error details" }),
-    );
+    await userEvent.pointer({
+      keys: "[TouchA]",
+      target: screen.getByRole("button", { name: "Error details" }),
+    });
     const details = await screen.findByRole("tooltip");
     expect(details.textContent).toContain(
       "auth.example.com (net::ERR_CERT_AUTHORITY_INVALID)",

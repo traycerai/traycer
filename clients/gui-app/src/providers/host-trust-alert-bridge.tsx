@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { InfoIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -66,9 +66,20 @@ export function HostTrustAlertBridge(): null {
 function RefusedCertificatesInfo(props: {
   readonly errorByHostname: ReadonlyMap<string, string>;
 }): ReactNode {
+  const [open, setOpen] = useState(false);
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
+    <Tooltip open={open} onOpenChange={setOpen}>
+      {/* Radix closes a tooltip on a press and never opens one on a tap. */}
+      <TooltipTrigger
+        asChild
+        onPointerDown={(event) => {
+          event.preventDefault();
+        }}
+        onClick={(event) => {
+          event.preventDefault();
+          setOpen(true);
+        }}
+      >
         <Button
           type="button"
           variant="ghost"
