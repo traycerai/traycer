@@ -403,6 +403,22 @@ describe("a bot whose sandbox was removed", () => {
     expect(within(channels).queryByRole("switch")).toBeNull();
   });
 
+  it("leaves out a service that is off", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    const server = connectedServer();
+    server.state.channels = [DISABLED_SLACK, TELEGRAM];
+    server.state.mentions = [
+      { provider: "github", state: "removed", scopes: [] },
+    ];
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+
+    const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    await within(channels).findByRole("button", { name: "Telegram" });
+    await waitFor(() => expect(dialogState.queryClient.isFetching()).toBe(0));
+    expect(buttonNames(channels)).toEqual(["Telegram", "Copy @triage_bot"]);
+    expect(within(channels).queryByRole("switch")).toBeNull();
+  });
+
   it("removes the webhook, and offers no new one", async () => {
     taskHosts.view = listed(REMOVED_SANDBOX);
     const webhook = {
@@ -640,8 +656,9 @@ describe("a bot whose sandbox was removed", () => {
     expect(isChecked(slack)).toBe(true);
 
     await removeSandbox();
-    await waitFor(() => expect(isChecked(slack)).toBe(false));
-    expect(slack.hasAttribute("disabled")).toBe(true);
+    await waitFor(() =>
+      expect(buttonNames(channels)).toEqual(["Telegram", "Copy @triage_bot"]),
+    );
     fireEvent.click(within(channels).getByRole("button", { name: "Telegram" }));
     await user.click(
       await screen.findByRole("switch", { name: "Direct messages" }),

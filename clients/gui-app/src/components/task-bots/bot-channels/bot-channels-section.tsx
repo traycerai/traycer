@@ -688,7 +688,8 @@ function ChannelList(
       const { disabled, onPress } = chatMenu(provider);
       return connectRow(provider, locked || disabled, onPress);
     }
-    if (entry.state === "connected" && provider === "slack")
+    if (entry.state === "connected" && provider === "slack") {
+      if (sandboxRemoved && !entry.enabled) return null;
       return {
         provider,
         connected: true,
@@ -697,12 +698,13 @@ function ChannelList(
             <SlackRowControls
               entry={entry}
               form={form}
-              locked={entry.enabled ? removeLocked : locked}
+              locked={removeLocked}
               openMenu={() => setPanel(provider)}
             />
           </ChannelRow>
         ),
       };
+    }
     // Discord and Teams are answered with the mentions once connected.
     if (
       entry.state === "connected" ||
@@ -719,6 +721,7 @@ function ChannelList(
       return connectRow(provider, mentionRowLocked, () =>
         props.onConnect(provider, mentions.retry, undefined),
       );
+    if (sandboxRemoved && !service.answers) return null;
     const on = choice.state !== "removed";
     const expanded = mentions.active === service;
     return {
@@ -751,9 +754,7 @@ function ChannelList(
             provider={provider}
             checked={on}
             disabled={
-              (service.answers ? removeLocked : locked) ||
-              mentions.pending ||
-              mentions.names.opening
+              removeLocked || mentions.pending || mentions.names.opening
             }
             onChange={(next) =>
               mentions.leave(() => mentions.toggle(service, next))
