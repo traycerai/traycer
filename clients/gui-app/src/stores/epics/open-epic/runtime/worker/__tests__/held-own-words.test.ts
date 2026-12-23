@@ -213,6 +213,27 @@ class Writer {
   }
 }
 
+/** `held` as the app reads it back from the device after it was closed. */
+function readBack(held: readonly Held[]): Held[] {
+  const reader = new AcknowledgedBodyCutReader();
+  onTestFinished(() => reader.destroy());
+  return held.map(({ sequence, raw, capture: typed, cut }) => {
+    const basis = {
+      update: typed.baseUpdate,
+      previous: null,
+      restored: true,
+    } as const;
+    const capture = reader.capture(history, sequence, basis, raw);
+    const readHeld = () => ({ docGuid: history, basis, update: raw });
+    return {
+      sequence,
+      raw,
+      capture,
+      cut: { ...cut, capture: () => capture, readHeld },
+    };
+  });
+}
+
 const paths = ["install", "carry"] as const;
 type Path = (typeof paths)[number];
 
@@ -1198,6 +1219,20 @@ describe.each(paths)(
       expect(place(writer, [P("ship it"), P("Last")])).toEqual(
         [P("ship it"), P("ship all it"), P("Last")].map(html),
       );
+    });
+
+    it("delete nothing where the app was closed since and may have placed them", () => {
+      const { held } = retyped("ask first");
+      const later = [P("ask first"), P("ship it"), P("Last")];
+      const notArrived = named(readBack(held), 0);
+      const { after } = stage(
+        path,
+        replica(201, later),
+        notArrived,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toContain(html(P("ship it")));
+      expect(shape(after)).toContain(html(P("ask first")));
     });
 
     it("do not type again what the writer typed and deleted", () => {

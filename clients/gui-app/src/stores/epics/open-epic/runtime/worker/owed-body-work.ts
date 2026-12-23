@@ -910,7 +910,7 @@ export class OwedBodyWork {
   holdPlaced(arrived: ArrivedEdits): void {
     for (const { writes } of this.bindings.values())
       for (const { placedIn, proof } of writes)
-        arrived.hold(placedIn, () => proof);
+        arrived.hold({ sourceDocGuid: placedIn }, () => proof);
   }
 
   /**

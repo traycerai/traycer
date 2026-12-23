@@ -1349,6 +1349,11 @@ export interface ArtifactBodyReplaySource {
   readonly baseUpdate: Uint8Array;
   readonly localUpdate: Uint8Array;
   readonly includedLocalSequence: number;
+  /**
+   * Read back from the device: the app closed since the edit was typed, and no
+   * longer knows whether it had placed it in a later document already.
+   */
+  readonly restored?: true | undefined;
 }
 
 export interface ArtifactBodyTakeoverSeed {

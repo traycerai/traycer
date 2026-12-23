@@ -1,4 +1,5 @@
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
+import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import * as Y from "yjs";
 import {
   containsDeleteRanges,
@@ -95,6 +96,8 @@ function broughtIn(update: Uint8Array): Map<number, ClockRange[]> {
   return content;
 }
 
+type HeldSource = Pick<ArtifactBodyReplaySource, "sourceDocGuid" | "restored">;
+
 /** What an edit typed, as the ranges its deletions are written in. */
 function asClockRanges(
   typed: readonly { readonly clock: number; readonly end: number }[],
@@ -107,6 +110,8 @@ export class ArrivedEdits {
   /** What the held edits themselves hold, by the document they are of. */
   private readonly held = new Map<string, (() => BodyBatchProof)[]>();
   private readonly unanswered = new Map<string, Y.Snapshot["ds"]>();
+  /** The documents some held edits of which were read back from the device. */
+  private readonly restored = new Set<string>();
 
   constructor(
     private readonly records: SessionRecords,
@@ -118,8 +123,16 @@ export class ArrivedEdits {
     return this.records.has(docGuid) || this.served?.docGuid === docGuid;
   }
 
-  /** Every held edit is told before the first question. */
-  hold(docGuid: string, read: () => BodyBatchProof): void {
+  /**
+   * Every held edit is told before the first question. That a `restored` one
+   * did not arrive as it was typed does not say that it did not arrive where
+   * it was placed before the app closed.
+   */
+  hold(
+    { sourceDocGuid: docGuid, restored }: HeldSource,
+    read: () => BodyBatchProof,
+  ): void {
+    if (restored) this.restored.add(docGuid);
     const held = this.held.get(docGuid) ?? [];
     held.push(read);
     this.held.set(docGuid, held);
@@ -128,10 +141,10 @@ export class ArrivedEdits {
 
   /**
    * What the held edits of `docGuid` typed and deleted again. Undefined where
-   * the server said which of them arrived.
+   * it is known which of them arrived.
    */
   takenBack(docGuid: string): Y.Snapshot["ds"] | undefined {
-    if (this.knows(docGuid)) return undefined;
+    if (this.answers(docGuid)) return undefined;
     const known = this.unanswered.get(docGuid);
     if (known !== undefined) return known;
     const held = this.heldEdits(docGuid);
@@ -172,11 +185,11 @@ export class ArrivedEdits {
   }
 
   /**
-   * Whether an edit deletes what an earlier held one typed, and the server does
-   * not say whether that arrived. The earlier one is then placed without it.
+   * Whether an edit deletes what an earlier held one typed, and it is not known
+   * whether that arrived. The earlier one is then placed without it.
    */
   takesBack(docGuid: string, read: () => BodyBatchProof): boolean {
-    if (this.knows(docGuid)) return false;
+    if (this.answers(docGuid)) return false;
     const { clients } = read().deletes;
     return (
       clients.size > 0 &&
@@ -188,6 +201,11 @@ export class ArrivedEdits {
         ),
       )
     );
+  }
+
+  /** Whether an edit of `docGuid` that is not shown to have arrived did not. */
+  private answers(docGuid: string): boolean {
+    return this.knows(docGuid) && !this.restored.has(docGuid);
   }
 
   private heldEdits(docGuid: string): BodyBatchProof[] {
