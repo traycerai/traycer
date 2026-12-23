@@ -1697,6 +1697,49 @@ describe("ChatIndicatorHostScopes", () => {
     expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe("");
   });
 
+  it("drops a computer's cached answer when it stops being asked, and not again while the same ones stay unasked", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    const harness = createHarness([]);
+    const cachedAnswers = (hostId: string) =>
+      harness.queryClient.getQueryCache().findAll({
+        queryKey: notificationsQueryKeys.indicatorScope(hostId),
+      }).length;
+    // A new scopes array on every call, naming the same chats.
+    const tree = () => (
+      <HostScopeSurface
+        client={harness.queryClient}
+        visible
+        freshnessMode="base"
+        tabs={[
+          { hostId: HOST_A, chatId: "chat-a" },
+          { hostId: HOST_B, chatId: "chat-b" },
+        ]}
+      >
+        {null}
+      </HostScopeSurface>
+    );
+
+    primeChatQueries(harness.queryClient, HOST_B, ["chat-b"]);
+    const view = render(tree());
+    expect(cachedAnswers(HOST_B)).toBe(0);
+    await act(() => fetchesSettled(harness.queryClient));
+    expect(cachedAnswers(HOST_A)).toBe(1);
+
+    primeChatQueries(harness.queryClient, HOST_B, ["chat-b"]);
+    view.rerender(tree());
+    expect(cachedAnswers(HOST_B)).toBe(1);
+
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        version: 1,
+      });
+    });
+    expect(cachedAnswers(HOST_A)).toBe(0);
+  });
+
   it.each([
     { name: "no approval", lit: false, shows: "failure" },
     { name: "the approval lit", lit: true, shows: "approval,failure" },
