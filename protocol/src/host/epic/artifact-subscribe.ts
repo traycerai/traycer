@@ -811,3 +811,106 @@ export const artifactSubscribeV17 = defineStreamRpcContract({
   serverFrameSchema: artifactSubscribeServerFrameSchemaV17,
   clientFrameSchema: artifactSubscribeClientFrameSchemaV17,
 });
+
+// ─── `artifact.subscribe@1.8` - additive: what a window placed again ──────
+//
+// A client whose document moved to another server places its unsaved edits
+// again, as new edits of the document that server serves. A server that later
+// meets the same edits in another copy could only compare words. `@1.8` lets
+// the client say, in the message that places them, how far its edits of each
+// earlier document are saved or placed here.
+//
+// The statement and the edits are one message, so neither arrives alone. The
+// message names the position of the copy the client placed them on. A server
+// that has taken in another server's revision since refuses the whole message
+// with `placedRefused`: part of the edits may have come in with that revision.
+// It then applies nothing more from this subscription, and the client opens
+// the document anew and places what is still missing.
+//
+// A server below `@1.8` reads the message as an ordinary edit.
+
+export const ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR = 8;
+
+/** How much one snapshot of placed edits may take. A larger one is left out. */
+export const MAX_ARTIFACT_PLACED_SNAPSHOT_BASE64_CHARS = 2_800;
+
+const placedIdSchema = lazySchema(() => z.string().min(1).max(128));
+
+export const artifactPlacedEditsSchema = lazySchema(() =>
+  z.object({
+    /** The client's own name for this placing, repeated in a refusal. */
+    placedId: placedIdSchema,
+    /** The chain position of the copy the edits were placed on. */
+    onPublishedSeq: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    /**
+     * For each earlier document, the edits this client made in it that are
+     * saved or placed here. A snapshot names only the client's own Yjs ids,
+     * each from its first edit on without a gap, and only deletions the client
+     * carried out itself. A document it cannot say that of is left out.
+     */
+    sessions: z
+      .array(
+        z.object({
+          docGuid: artifactSeedCoverageSchema.shape.docGuid,
+          snapshotBase64:
+            artifactSeedCoverageSchema.shape.snapshotBase64.refine(
+              (value) =>
+                value.length <= MAX_ARTIFACT_PLACED_SNAPSHOT_BASE64_CHARS,
+            ),
+        }),
+      )
+      .min(1)
+      .max(MAX_ARTIFACT_SESSION_RECORDS)
+      .refine(
+        (sessions) =>
+          new Set(sessions.map(({ docGuid }) => docGuid)).size ===
+          sessions.length,
+      ),
+  }),
+);
+export type ArtifactPlacedEdits = z.infer<typeof artifactPlacedEditsSchema>;
+
+export const artifactSubscribeClientFrameSchemaV18 = lazySchema(() => {
+  const [applyUpdate, ...others] =
+    artifactSubscribeClientFrameSchemaV17.options;
+  return z.discriminatedUnion("kind", [
+    applyUpdate.extend({
+      /** Only on the message that places edits of earlier documents. */
+      placed: artifactPlacedEditsSchema.optional(),
+    }),
+    ...others,
+  ]);
+});
+export type ArtifactSubscribeClientFrameV18 = z.infer<
+  typeof artifactSubscribeClientFrameSchemaV18
+>;
+
+export const artifactSubscribeServerFrameSchemaV18 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...artifactSubscribeServerFrameSchemaV17.options,
+    /** A placing the server did not take, nor anything sent after it. */
+    z.object({
+      kind: z.literal("placedRefused"),
+      ...epicLaneEpochFrameFields,
+      ...artifactSubscribeAddressFields,
+      /** Both from the refused message. */
+      docGuid: z.string().min(1),
+      placedId: placedIdSchema,
+      ...epicLaneTextFrameFields,
+    }),
+  ]),
+);
+export type ArtifactSubscribeServerFrameV18 = z.infer<
+  typeof artifactSubscribeServerFrameSchemaV18
+>;
+
+export const artifactSubscribeV18 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR,
+  },
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV18,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV18,
+});
