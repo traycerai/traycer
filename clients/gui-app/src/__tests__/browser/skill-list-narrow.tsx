@@ -1,6 +1,10 @@
 import { useMemo, type ReactNode } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { listRows } from "@/components/settings/skill-store/skill-list-model";
+import { NeedsApproval } from "@/components/settings/skill-store/needs-approval";
+import {
+  listRows,
+  waitingRows,
+} from "@/components/settings/skill-store/skill-list-model";
 import { SkillListTab } from "@/components/settings/skill-store/skill-list-tab";
 import { OPENING_VIEW } from "@/components/settings/skill-store/skill-list-view";
 import {
@@ -20,13 +24,14 @@ import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
- * THE SKILLS LIST AT A NARROW WIDTH, in real Chrome.
+ * THE SKILLS LIST AND NEEDS APPROVAL AT A NARROW WIDTH, in real Chrome.
  *
- * The real `SkillListTab`, laid out by the real list model, over one skill
- * whose last change was made by a bot with a very long name: the row's grid
- * under the `@container/skills` 28rem breakpoint is the claim, and jsdom lays
- * out no grid. `?width=<px>` is the list's width; the settings pane gives it
- * about that much beside the sidebar in a narrow window.
+ * The real `NeedsApproval` panel and `SkillListTab`, laid out by the real list
+ * model. The list holds one skill whose last change was made by a bot with a
+ * very long name: the row's grid under the `@container/skills` 28rem
+ * breakpoint is the claim, and jsdom lays out no grid. `?width=<px>` is the
+ * width of both; the settings pane gives it about that much beside the sidebar
+ * in a narrow window.
  */
 
 const NOW = Date.now();
@@ -222,8 +227,25 @@ export function SkillListPage(): ReactNode {
         : listRows(ENVIRONMENT, list.data),
     [list.data],
   );
+  const waiting = useMemo(
+    () =>
+      list.data === undefined || list.data === null
+        ? []
+        : waitingRows(ENVIRONMENT, list.data.skills),
+    [list.data],
+  );
   return (
     <div style={{ width: WIDTH_PX }} className="bg-background text-foreground">
+      {list.data === undefined || list.data === null ? null : (
+        <NeedsApproval
+          environment={ENVIRONMENT}
+          rows={waiting}
+          newSkillsMode={list.data.newSkillsMode}
+          newSkillsIn={list.data.newSkillsIn}
+          onChangeNewSkills={noop}
+          onOpenReview={noop}
+        />
+      )}
       <SkillListTab
         pick={PICK}
         rows={rows}

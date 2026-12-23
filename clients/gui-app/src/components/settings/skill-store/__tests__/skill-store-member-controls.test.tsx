@@ -210,9 +210,7 @@ describe("what Remove tells a member, and what the store's answer says afterward
       expect(
         within(strip).queryByRole("button", { name: "Accept" }),
       ).toBeNull();
-      expect(
-        within(strip).getByRole("button", { name: "An admin decides." }),
-      ).toBeTruthy();
+      expect(within(strip).getByText("An admin decides.")).toBeTruthy();
 
       await user.click(needsApprovalRowButton(strip, "notes", false));
       const review = await screen.findByRole("dialog");
@@ -282,9 +280,7 @@ describe("what Remove tells a member, and what the store's answer says afterward
     expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
     const strip = await openNeedsApproval();
     expect(needsApprovalRowButton(strip, "notes", false)).toBeTruthy();
-    expect(
-      within(strip).getByRole("button", { name: "An admin decides." }),
-    ).toBeTruthy();
+    expect(within(strip).getByText("An admin decides.")).toBeTruthy();
 
     await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
 

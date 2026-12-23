@@ -11,12 +11,9 @@ import {
 } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
-import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { holdDrawing } from "./diff-drawing-gate";
 import {
-  ACME_PLACE,
   bySource,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
@@ -60,6 +57,9 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 afterEach(() => {
   unmountSkillsPage();
 });
+
+/** What the header says of the rows ticked; with none ticked it says nothing. */
+const SELECTED_COUNT = /^\d+ selected$/;
 
 function newSkillProposal(
   skillId: string,
@@ -278,7 +278,7 @@ async function tickSkill(
 }
 
 describe("Needs approval rows and Variation A header", () => {
-  it("renders one row per skill across all change kinds, Customized badge, description, reach, newest age, and row count", async () => {
+  it("renders one row per skill across all change kinds, Customized badge, description, reach and newest age", async () => {
     const removalSkill = listedSkill({
       skillId: "legacy-hook",
       shared: "legacy-v1",
@@ -365,10 +365,7 @@ describe("Needs approval rows and Variation A header", () => {
     mountSkillsPage(shell, "team", "admin");
 
     const strip = await openNeedsApproval();
-    // 6 skills waiting across 7 raw versions: badge counts rows, not raw versions.
-    expect(
-      within(strip).getByTestId("skills-needs-approval-count").textContent,
-    ).toBe("6 waiting");
+    // 6 skills waiting across 7 raw versions: one row per skill.
     expect(needsApprovalRowButtons(strip, false)).toHaveLength(6);
 
     const newRow = needsApprovalRowOf(strip, "deploy");
@@ -417,15 +414,26 @@ describe("Needs approval rows and Variation A header", () => {
     const user = userEvent.setup();
     const strip = await openNeedsApproval();
 
-    // 0 ticked: Needs approval + count, disabled Decline/Accept, active Review with an agent, no X / closer look.
+    // 0 ticked: no title or count, select-all first, then disabled Decline/Accept and active Review with an agent.
     const selectAll = within(strip).getByRole("checkbox", {
       name: "Select all waiting changes",
     });
     expect(selectAll.getAttribute("aria-checked")).toBe("false");
-    expect(within(strip).getByText("Needs approval")).toBeTruthy();
-    expect(
-      within(strip).getByTestId("skills-needs-approval-count").textContent,
-    ).toBe("3 waiting");
+    expect(within(strip).queryByText("Needs approval")).toBeNull();
+    expect(within(strip).queryByText(/^3( waiting)?$/)).toBeNull();
+    expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull();
+    const headerControls = [
+      selectAll,
+      within(strip).getByRole("button", { name: "Decline" }),
+      within(strip).getByRole("button", { name: "Accept" }),
+      within(strip).getByRole("button", { name: "Review with an agent" }),
+    ];
+    for (const [index, control] of headerControls.slice(1).entries()) {
+      expect(
+        headerControls[index].compareDocumentPosition(control) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
+    }
     expect(
       within(strip)
         .getByRole("button", { name: "Decline" })
@@ -481,7 +489,7 @@ describe("Needs approval rows and Variation A header", () => {
         .getByRole("checkbox", { name: "Select all waiting changes" })
         .getAttribute("aria-checked"),
     ).toBe("false");
-    expect(within(strip).getByText("Needs approval")).toBeTruthy();
+    expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull();
 
     // Clicking the unchecked [ ] header checkbox selects all 3 -> aria-checked="true".
     await user.click(
@@ -503,7 +511,7 @@ describe("Needs approval rows and Variation A header", () => {
         .getByRole("checkbox", { name: "Select all waiting changes" })
         .getAttribute("aria-checked"),
     ).toBe("false");
-    expect(within(strip).getByText("Needs approval")).toBeTruthy();
+    expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull();
   });
 
   it("hides checkboxes and action buttons for a member and notes that an admin decides", async () => {
@@ -528,9 +536,7 @@ describe("Needs approval rows and Variation A header", () => {
     expect(
       within(strip).queryByRole("button", { name: "Review with an agent" }),
     ).toBeNull();
-    expect(
-      within(strip).getByRole("button", { name: "An admin decides." }),
-    ).toBeTruthy();
+    expect(within(strip).getByText("An admin decides.")).toBeTruthy();
   });
 });
 
@@ -795,7 +801,7 @@ describe("Needs approval bulk Accept and Decline", () => {
       expect(queryNeedsApprovalRowButton(strip, "triage", false)).toBeNull();
     });
     expect(needsApprovalRowButton(strip, "review-rules", false)).toBeTruthy();
-    expect(within(strip).getByText("Needs approval")).toBeTruthy();
+    expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull();
   });
 
   it("shows one combined confirmation covering both Customized and 2 changes warnings, never two sequential dialogs", async () => {
@@ -1414,7 +1420,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       expect(queryNeedsApprovalRowButton(strip, "triage", false)).toBeNull(),
     );
     expect(needsApprovalRowButton(strip, "review-rules", false)).toBeTruthy();
-    expect(within(strip).getByText("Needs approval")).toBeTruthy();
+    expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull();
   });
 
   it("reports a partial bulk accept when one change is stale, and clears selection", async () => {
@@ -1456,7 +1462,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       expect(queryNeedsApprovalRowButton(strip, "deploy", false)).toBeNull(),
     );
     expect(needsApprovalRowButton(strip, "triage", false)).toBeTruthy();
-    expect(within(strip).getByText("Needs approval")).toBeTruthy();
+    expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull();
   });
 
   it("reports changed while looking when every selected change is stale, and clears selection", async () => {
@@ -1480,7 +1486,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       await findNotice("This changed while you were looking."),
     ).toBeTruthy();
     await waitFor(() =>
-      expect(within(strip).getByText("Needs approval")).toBeTruthy(),
+      expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull(),
     );
   });
 

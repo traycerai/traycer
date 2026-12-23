@@ -9,6 +9,9 @@ import { fixture } from "./support/fixtures.ts";
 // mounted by the `skill-list-narrow` fixture over one skill whose last change
 // came from a bot named "Quarterly release notes and compliance documentation
 // coordinator", 1 hour ago; `?width=` is the list's width in px.
+//
+// The page also mounts the real Needs approval panel over three waiting skills,
+// at the same width.
 
 const WIDTHS_UNDER_28REM = [360, 440] as const;
 const LONG_BOT_NAME =
@@ -115,7 +118,7 @@ for (const width of WIDTHS_UNDER_28REM) {
   });
 }
 
-test("wraps the Needs approval header cleanly at a 276px pane width without truncating the title or selection count", async ({
+test("wraps the Needs approval header cleanly at a 276px pane width without truncating the selection count", async ({
   page,
 }) => {
   await page.goto(`${fixture("skill-list-narrow")}?width=276`);
@@ -125,14 +128,6 @@ test("wraps the Needs approval header cleanly at a 276px pane width without trun
   const sectionMeasure = await measureOf(section);
   expect(sectionMeasure.scrollWidth).toBeLessThanOrEqual(
     sectionMeasure.clientWidth,
-  );
-
-  const heading = section.getByText("Needs approval", { exact: true });
-  await expect(heading).toBeVisible();
-  const headingMeasure = await measureOf(heading);
-  expect(headingMeasure.clientWidth).toBeGreaterThan(0);
-  expect(headingMeasure.scrollWidth).toBeLessThanOrEqual(
-    headingMeasure.clientWidth,
   );
 
   await section.getByRole("checkbox", { name: "Select release-gate" }).click();
@@ -149,7 +144,7 @@ test("wraps the Needs approval header cleanly at a 276px pane width without trun
   );
 });
 
-test("collapses Review with an agent to icon-only at 520px without truncating Needs approval or overflowing", async ({
+test("collapses Review with an agent to icon-only at 520px without overflowing", async ({
   page,
 }) => {
   await page.goto(`${fixture("skill-list-narrow")}?width=520`);
@@ -159,14 +154,6 @@ test("collapses Review with an agent to icon-only at 520px without truncating Ne
   const sectionMeasure = await measureOf(section);
   expect(sectionMeasure.scrollWidth).toBeLessThanOrEqual(
     sectionMeasure.clientWidth,
-  );
-
-  const heading = section.getByText("Needs approval", { exact: true });
-  await expect(heading).toBeVisible();
-  const headingMeasure = await measureOf(heading);
-  expect(headingMeasure.clientWidth).toBeGreaterThan(0);
-  expect(headingMeasure.scrollWidth).toBeLessThanOrEqual(
-    headingMeasure.clientWidth,
   );
 
   const agentButton = section.getByRole("button", {
@@ -181,6 +168,36 @@ test("collapses Review with an agent to icon-only at 520px without truncating Ne
   expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(
     sectionBox.x + sectionBox.width + 1,
   );
+});
+
+test("holds select-all at the left of the header and Decline, Accept and Review with an agent at its right", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("skill-list-narrow")}?width=900`);
+  const section = page.getByRole("region", { name: "Needs approval" });
+  const selectAll = section.getByRole("checkbox", {
+    name: "Select all waiting changes",
+  });
+  await expect(selectAll).toBeVisible();
+
+  const sectionBox = await boxOf(section);
+  const boxes = [
+    await boxOf(selectAll),
+    await boxOf(section.getByRole("button", { name: "Decline" })),
+    await boxOf(section.getByRole("button", { name: "Accept" })),
+    await boxOf(
+      section.getByRole("button", { name: "Review with an agent" }),
+    ),
+  ];
+  const [select, decline, accept, review] = boxes;
+  expect(select.x - sectionBox.x).toBeLessThan(sectionBox.width / 4);
+  expect(decline.x).toBeGreaterThan(sectionBox.x + sectionBox.width / 2);
+  expect(accept.x).toBeGreaterThan(decline.x);
+  expect(review.x).toBeGreaterThan(accept.x);
+  for (const box of boxes)
+    expect(
+      Math.abs(box.y + box.height / 2 - (select.y + select.height / 2)),
+    ).toBeLessThanOrEqual(2);
 });
 
 const NEEDS_APPROVAL_DESCRIPTIONS = [
