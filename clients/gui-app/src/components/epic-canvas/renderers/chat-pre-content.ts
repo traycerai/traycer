@@ -452,12 +452,21 @@ export interface ChatPreContentView {
 
 const KEEPS_RETRYING = "This keeps retrying on its own.";
 
-/** The host is up and retrying, but nobody answers where the chat's text is. */
+/**
+ * The host is up and retrying, but nobody answers where the chat's text is.
+ * Silent under a strip, which already says what the chat waits for.
+ */
 function cloudUnreachableDetail(
+  axes: ChatPreContentAxes,
   input: ChatPreContentInput,
   host: string,
 ): string | null {
-  if (input.session?.retries?.code !== "CHAT_EVICTED_UNREACHABLE") return null;
+  if (
+    axes.strip !== "none" ||
+    input.session?.retries?.code !== "CHAT_EVICTED_UNREACHABLE"
+  ) {
+    return null;
+  }
   const device =
     input.hostKind === "local" ? "This device" : sentenceCase(host);
   return `${device} can't reach the cloud right now. ${KEEPS_RETRYING}`;
@@ -506,7 +515,7 @@ export function describeChatPreContent(
         detail:
           axes.elapsed === "early"
             ? null
-            : (cloudUnreachableDetail(input, host) ??
+            : (cloudUnreachableDetail(axes, input, host) ??
               loadingDetail(axes.evidence, host)),
         settled: false,
         spinner: true,
@@ -754,7 +763,7 @@ function takingTooLongDetail(
     return `${Host} hasn't answered yet. ${KEEPS_RETRYING}`;
   }
   return (
-    cloudUnreachableDetail(input, host) ??
+    cloudUnreachableDetail(axes, input, host) ??
     liveHostDetail(evidence, input.session, host)
   );
 }

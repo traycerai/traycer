@@ -970,6 +970,12 @@ describe("arm 4: taking too long", () => {
         expect(
           describeChatPreContent({ ...waiting, hostKind: "remote" }).detail,
         ).toBe(`"${LABEL}" can't reach the cloud right now. ${KEEPS_RETRYING}`);
+        expect(
+          describeChatPreContent({
+            ...waiting,
+            reachabilityStatus: "host-starting",
+          }).detail,
+        ).not.toContain("the cloud");
       }
       expect(
         describeChatPreContent(
