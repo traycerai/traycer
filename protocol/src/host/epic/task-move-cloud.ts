@@ -237,10 +237,12 @@ const taskMoveProviderSchema = lazySchema(() =>
 /**
  * One active external channel or trigger binding on a moving chat whose
  * install is outside the destination environment:
- * - `may_pause`: Slack or Jira when a matching workspace/site install could
- *   re-link at commit, or when connecting Slack before moving could allow it
- *   (still provisional because shared-install grants and conversation hash
- *   collisions settle at commit).
+ * - `may_pause`: a matching workspace/site install could re-link at commit, or
+ *   connecting Slack before moving could allow it (still provisional because
+ *   shared-install grants and conversation hash collisions settle at commit).
+ * - `keepsRunning`: beside `may_pause`, when the re-link is proved now. Absent
+ *   from an older server. It is no `outcome` of its own because an older app
+ *   reads a value it does not know as a pause.
  * - `will_pause`: a provider that never auto-relinks across environments, or
  *   an install whose workspace/site does not match.
  * - `canConnectToPrevent`: `true` when connecting or granting the provider in
@@ -253,6 +255,7 @@ export const taskMoveBindingImpactSchema = lazySchema(() =>
     provider: taskMoveProviderSchema,
     scopeLabel: z.string().min(1).max(255).nullable(),
     outcome: lenient(["may_pause", "will_pause"], "unknown"),
+    keepsRunning: z.boolean().optional(),
     canConnectToPrevent: z.boolean(),
   }),
 );
