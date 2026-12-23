@@ -56,6 +56,7 @@ import {
 } from "./connector-refusal";
 import { isGithubMcpUrl } from "./mcp-server-form";
 import {
+  continuingToEvents,
   createToolsRow,
   githubChoiceMatches,
   githubSelection,
@@ -129,12 +130,17 @@ export interface ReturnView {
   readonly github: boolean;
   readonly key: string;
   readonly name: string;
+  readonly catalogueId: string | null;
   readonly phase: number;
   readonly state: State;
   readonly busy: boolean;
   readonly exhausted: boolean;
   readonly copyLimit: boolean;
   readonly line: string | null;
+  /** The workspace the typed code verified for a second approval. */
+  readonly workspace: string | null;
+  /** Whether the open browser trip asks for the bot's approval. */
+  readonly asksForEvents: boolean;
   /**
    * GitHub refused this Connect's claim because the person's own sign-in,
    * no longer linked, is another GitHub user. Only an explicit Link my
@@ -144,6 +150,9 @@ export interface ReturnView {
 }
 
 type Attempt = ConnectorAttemptRecord;
+type NextAttempt = NonNullable<
+  Extract<ConnectorReturnResult, { kind: "connected" }>["next"]
+>;
 const RETENTION_MS = 86_400_000;
 
 export function connectorKey(
@@ -337,8 +346,7 @@ export function deliverConnectorReturn(
   delivery: ConnectorReturnDelivery,
 ): boolean {
   for (const owner of owners.values()) {
-    if (owner.attempt?.attemptId !== delivery.attemptId || !owner.live())
-      continue;
+    if (!owner.answersTo(delivery.attemptId) || !owner.live()) continue;
     owner.deliver(delivery.receipt);
     return true;
   }
@@ -363,6 +371,7 @@ function refusalCode(error: unknown): string {
 
 const WRONG_CODE =
   "This code doesn't match this connection. Check the code in your browser.";
+const COPY_REFUSED = "Finish connecting in the browser where you started.";
 const EXHAUSTED = "Too many incorrect codes. Start again from Connectors.";
 
 export type ConnectorPreview =
@@ -455,7 +464,10 @@ async function selectStart(
     row = await createToolsRow({ cloud, environmentId, row, current });
     if (!current()) throw new SetupRefusal("revision_conflict", null);
   }
-  return selectedPart(row, tools);
+  const selection = selectedPart(row, tools);
+  return admission.continuesToEvents
+    ? continuingToEvents(row, selection)
+    : selection;
 }
 
 function startFailure(
@@ -565,6 +577,16 @@ function claimAllowed(
   return action.kind !== "copy" || copies < 5;
 }
 
+/** Whether a refusal settles the claim, rather than asking for it later. */
+function claimDecided(action: Claim, error: unknown): boolean {
+  return (
+    action.kind !== "copy" &&
+    error instanceof ConnectorReturnRefusal &&
+    error.kind !== "unavailable" &&
+    error.code !== "connector_return_limited"
+  );
+}
+
 function nonFinalReturnResult(result: ConnectorReturnResult): boolean {
   return (
     result.kind === "authorize" ||
@@ -605,6 +627,15 @@ class Connection {
   private previewing: number | null = null;
   private relink = false;
   private relinkWithdrawn = false;
+  private launched = false;
+  /** Whether the browser trip under way asks for the events approval. */
+  private askedForEvents = false;
+  /** What claimed this tools attempt. The second approval of its trip takes the same. */
+  private proof: Proof | null = null;
+  /** The first approval's proof, until the server decides its claim on this one. */
+  private inherited: InheritedProof | null = null;
+  /** The person asked for a status read that may send a lost claim again. */
+  private resend = false;
   private readonly cloud: EnvironmentCloud;
   readonly environmentId: string;
 
@@ -619,6 +650,7 @@ class Connection {
     this.view = {
       key,
       name: press.name,
+      catalogueId: null,
       github: github !== null,
       phase: ++sequence,
       exhausted: false,
@@ -626,8 +658,17 @@ class Connection {
       state: { kind: "starting" },
       busy: true,
       line: null,
+      workspace: null,
+      asksForEvents: false,
       relink: false,
     };
+  }
+  /** The trip's return link always names its first attempt. */
+  answersTo(attemptId: string): boolean {
+    return (
+      this.attempt?.attemptId === attemptId ||
+      this.inherited?.firstAttemptId === attemptId
+    );
   }
   live(): boolean {
     return (
@@ -643,6 +684,8 @@ class Connection {
       state,
       busy,
       line,
+      catalogueId: this.attempt?.selection.catalogueId ?? null,
+      asksForEvents: this.askedForEvents,
       relink: state.kind === "failed" && this.relink,
       copyLimit: (this.attempt?.copies ?? 0) >= 5,
     };
@@ -663,6 +706,8 @@ class Connection {
     this.retirement = undefined;
     const attempt = this.attempt;
     this.attempt = null;
+    this.proof = null;
+    this.inherited = null;
     this.claimingReceipt = null;
     if (attempt && this.live()) {
       const { store, scope, client } = this.app;
@@ -802,12 +847,16 @@ class Connection {
     const attemptId = crypto.randomUUID();
     const challenge = await deriveCodeChallenge(verifier);
     if (!current()) throw new SetupRefusal("revision_conflict", null);
+    // Older apps refuse their whole saved list over a field they don't know.
+    const { continueTo, ...saved } = selection;
+    this.askedForEvents =
+      continueTo !== undefined || selection.part === "events";
     const attempt: Attempt = {
       environmentId,
       provider,
       attemptId,
       verifier,
-      selection,
+      selection: saved,
       phaseId: null,
       expiresAtMs: Date.now() + 60_000,
       copies: 0,
@@ -817,12 +866,24 @@ class Connection {
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     publish();
     if (!current()) throw new SetupRefusal("revision_conflict", null);
-    const draft = await prepareConnectorReturn(admission, {
-      attemptId,
-      challenge,
-      scheme: this.app.scheme,
-      purpose: purposeByPart[selection.part],
-      selection,
+    const prepare = (asked: ConnectorReturnSelection) =>
+      prepareConnectorReturn(admission, {
+        attemptId,
+        challenge,
+        scheme: this.app.scheme,
+        purpose: purposeByPart[selection.part],
+        selection: asked,
+      });
+    const draft = await prepare(selection).catch((error: unknown) => {
+      if (
+        continueTo === undefined ||
+        refusalCode(error) !== "connector_return_invalid" ||
+        !current()
+      )
+        throw error;
+      // During a deploy, an older server can refuse the field another offered.
+      this.askedForEvents = false;
+      return prepare(saved);
     });
     return { attempt, expiresAtMs: draft.expiresAtMs };
   }
@@ -928,6 +989,8 @@ class Connection {
     if (
       !this.restored &&
       !this.cancelling &&
+      // A trip that asked for both and brought one back was refused the other.
+      !(this.launched && this.askedForEvents) &&
       selection.part === "tools" &&
       selection.offer.events === "disconnected" &&
       row?.events?.status === "disconnected" &&
@@ -939,6 +1002,56 @@ class Connection {
     )
       return row;
     return undefined;
+  }
+
+  /** Claims the second approval of the same trip. The browser stays closed. */
+  private async adoptNext(
+    first: Attempt,
+    next: NextAttempt | undefined,
+  ): Promise<boolean> {
+    const { proof } = this;
+    if (
+      !next ||
+      !proof ||
+      this.cancelling ||
+      next.selection.catalogueId !== first.selection.catalogueId
+    )
+      return false;
+    const attempt: Attempt = { ...first, ...next, phaseId: null, copies: 0 };
+    this.forget();
+    this.queuedReceipt = null;
+    this.retain(attempt);
+    this.inherited = {
+      proof,
+      firstAttemptId: first.attemptId,
+      sent: false,
+    };
+    this.askedForEvents = false;
+    this.epoch++;
+    this.view = { ...this.view, phase: ++sequence };
+    this.update({ kind: "pending" }, true, null);
+    // The status read names the phase, then `drainReceipt` sends the proof.
+    await this.reconcile(attempt);
+    return true;
+  }
+
+  /** A typed code is previewed for each approval before it can claim it. */
+  private claimCode(code: string): void {
+    const previewing = this.preview(
+      code,
+      () => true,
+      (result) => {
+        if (result.kind !== "verified") {
+          if (result.kind === "wrong_code") this.inherited = null;
+          this.update(this.view.state, false, result.line);
+          return;
+        }
+        this.view = { ...this.view, busy: false, workspace: result.label };
+        this.submit({ kind: "code", code });
+      },
+    );
+    // Another press would start a new claim and drop this one.
+    if (previewing !== null) this.update(this.view.state, true, null);
   }
 
   private async verifyGithub(
@@ -1018,6 +1131,7 @@ class Connection {
     }
     await this.app.refresh(environmentId, true, false, false);
     if (!current()) return;
+    if (await this.adoptNext(attempt, result.next)) return;
     const continuation = this.eventsContinuation(selection, row);
     if (continuation) {
       const next = unifiedConnectStep(continuation);
@@ -1049,7 +1163,11 @@ class Connection {
     ) {
       const cancelled = this.cancelling;
       this.cancelling = false;
-      if (result.kind === "waiting" && attempt.phaseId === null) {
+      if (
+        result.kind === "waiting" &&
+        attempt.phaseId === null &&
+        this.inherited === null
+      ) {
         if (!cancelled && !this.cancelOnly) {
           this.withdraw("invalid");
           return "stop";
@@ -1118,6 +1236,7 @@ class Connection {
       return;
     }
 
+    this.launched = true;
     this.update({ kind: "waiting", copied: false }, true, null);
     try {
       if (typeof source === "object") {
@@ -1280,8 +1399,17 @@ class Connection {
         this.update({ kind: "pending" }, false, null);
       }
     } finally {
-      if (this.checking === epoch) this.checking = null;
+      if (this.checking === epoch) {
+        this.checking = null;
+        this.resend = false;
+      }
     }
+  }
+
+  /** The person's own Refresh. An automatic read never sends a claim again. */
+  retry(): void {
+    this.resend = true;
+    this.refresh();
   }
 
   refresh(): void {
@@ -1308,6 +1436,8 @@ class Connection {
     this.withdrawn = null;
     this.cancelling = true;
     this.claimingReceipt = null;
+    this.proof = null;
+    this.inherited = null;
     this.epoch++;
     this.queuedReceipt = null;
     if (!attempt) {
@@ -1336,6 +1466,16 @@ class Connection {
   }
 
   private drainReceipt(): void {
+    const { inherited } = this;
+    if (inherited && (!inherited.sent || this.resend)) {
+      const { proof } = inherited;
+      this.inherited = { ...inherited, sent: true };
+      this.resend = false;
+      this.queuedReceipt = null;
+      if (proof.kind === "code") this.claimCode(proof.code);
+      else this.submit(proof);
+      return;
+    }
     const receipt = this.queuedReceipt;
     this.queuedReceipt = null;
     if (receipt !== null) this.deliver(receipt);
@@ -1476,6 +1616,8 @@ class Connection {
   }
 
   private exhaust(): void {
+    this.proof = null;
+    this.inherited = null;
     this.view = { ...this.view, exhausted: true };
     this.update({ kind: "waiting", copied: false }, false, EXHAUSTED);
   }
@@ -1509,6 +1651,28 @@ class Connection {
     }
   }
 
+  /** Whether the refusal of a copied link has been explained. The attempt lives on. */
+  private async copyRefused(
+    attempt: Attempt,
+    state: State,
+    code: string,
+  ): Promise<boolean> {
+    if (code === "connector_return_limited") {
+      this.update(
+        state,
+        false,
+        connectRefusalLine("connector_return_unavailable"),
+      );
+      return true;
+    }
+    if (code !== "revision_conflict") return false;
+    const epoch = this.epoch;
+    await this.reconcile(attempt);
+    if (epoch === this.epoch && this.view.state.kind === "waiting")
+      this.update(this.view.state, false, COPY_REFUSED);
+    return true;
+  }
+
   submit(action: Claim): void {
     const attempt = this.attempt;
     const phaseId = attempt?.phaseId;
@@ -1523,11 +1687,18 @@ class Connection {
     const state = this.view.state;
     if (!claimAllowed(action, this.view, attempt.copies)) return;
     if (attempt.expiresAtMs <= Date.now()) {
+      // A second approval can move the deadline while the app is in the back.
+      if (action.kind === "receipt") this.queuedReceipt ??= action.receipt;
       this.refresh();
       return;
     }
     const epoch = ++this.epoch;
     this.claimingReceipt = action.kind === "receipt" ? action.receipt : null;
+    if (
+      attempt.selection.part === "tools" &&
+      (action.kind === "receipt" || action.kind === "code")
+    )
+      this.proof = action;
     const copy = action.kind === "copy" ? requestCopy(this.app) : null;
     this.update(state, true, null);
     void runConnectorOperation(this.app.client, async () => {
@@ -1536,9 +1707,12 @@ class Connection {
       try {
         if (!current()) return;
         const answer = await this.dispatchClaim(attempt, phaseId, action);
-        if (current()) await this.accept(attempt, answer, copy ?? "claim");
+        if (!current()) return;
+        this.inherited = null;
+        await this.accept(attempt, answer, copy ?? "claim");
       } catch (error) {
         if (!current()) return;
+        if (claimDecided(action, error)) this.inherited = null;
         if (error instanceof ConnectorReturnRefusal) {
           if (
             error.code === "connector_app_update_required" ||
@@ -1552,20 +1726,15 @@ class Connection {
             return;
           }
           if (error.reason === "wrong_code") {
+            this.proof = null;
             this.update(state, false, WRONG_CODE);
             return;
           }
           if (
             action.kind === "copy" &&
-            error.code === "connector_return_limited"
-          ) {
-            this.update(
-              state,
-              false,
-              connectRefusalLine("connector_return_unavailable"),
-            );
+            (await this.copyRefused(attempt, state, error.code))
+          )
             return;
-          }
         }
         await this.reconcile(attempt);
       } finally {
@@ -1595,13 +1764,22 @@ function requestCopy(app: ConnectorRuntime): CopyRequest {
   return { resolve, written };
 }
 
-type Claim =
-  | { kind: "copy" }
+type Proof =
   | { kind: "receipt"; receipt: string }
+  | { kind: "code"; code: string };
+
+interface InheritedProof {
+  readonly proof: Proof;
+  readonly firstAttemptId: string;
+  readonly sent: boolean;
+}
+
+type Claim =
+  | Proof
+  | { kind: "copy" }
   | { kind: "jira"; cloudId: string }
   | { kind: "github"; installationId: string }
-  | { kind: "github-another" }
-  | { kind: "code"; code: string };
+  | { kind: "github-another" };
 
 export function returnActions(view: ReturnView) {
   const current = () => {
@@ -1610,7 +1788,7 @@ export function returnActions(view: ReturnView) {
   };
   return {
     cancel: () => current()?.cancel(),
-    refresh: () => current()?.refresh(),
+    refresh: () => current()?.retry(),
     submit: (action: Exclude<Claim, { kind: "receipt" }>) =>
       current()?.submit(action),
     preview: (

@@ -8,9 +8,10 @@ import type {
   EnvironmentConnectorSummary,
   GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
-import type {
-  ConnectorReturnResult,
-  ConnectorReturnSelection,
+import {
+  canContinueToEvents,
+  type ConnectorReturnResult,
+  type ConnectorReturnSelection,
 } from "@traycer/protocol/environment/connector-returns";
 import {
   isDirectStartProvider,
@@ -159,6 +160,16 @@ export function selectedPart(
     },
     actionSnapshot: row.actionSnapshot,
   };
+}
+
+/** Asks for the events approval in the same trip, when this row still needs it. */
+export function continuingToEvents(
+  row: EnvironmentConnectorSummary,
+  selection: ConnectorReturnSelection,
+): ConnectorReturnSelection {
+  return canContinueToEvents(selection) && directProvider(row) !== null
+    ? { ...selection, continueTo: "events" }
+    : selection;
 }
 
 export class SetupRefusal extends Error {

@@ -5,6 +5,19 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 export const connectorMentionProviderSchema = lazySchema(() =>
   z.enum(["github", "gitlab", "jira", "linear"]),
 );
+export const connectorChatMentionProviderSchema = lazySchema(() =>
+  z.enum(["discord", "teams"]),
+);
+/** Every provider where a bot answers to its mention name. */
+export const connectorNamedProviderSchema = lazySchema(() =>
+  z.enum([
+    ...connectorMentionProviderSchema.options,
+    ...connectorChatMentionProviderSchema.options,
+  ]),
+);
+export type ConnectorNamedProvider = z.infer<
+  typeof connectorNamedProviderSchema
+>;
 const identifier = lazySchema(() => z.string().min(1).max(255));
 const narrow = lazySchema(() =>
   z.strictObject({
@@ -64,7 +77,7 @@ const nameTarget = {
   taskId: identifier,
   botOwnerKey: identifier,
   botChatId: identifier,
-  provider: connectorMentionProviderSchema,
+  provider: connectorNamedProviderSchema,
   installKey: identifier,
 };
 
@@ -161,16 +174,28 @@ export type ConnectorMentionChoice = z.infer<
   typeof connectorMentionChoiceSchema
 >;
 
+/** A bot answers in every channel of a chat install, or in none. */
+export const connectorChatMentionSchema = lazySchema(() =>
+  z.object({
+    provider: connectorChatMentionProviderSchema,
+    installKey: identifier,
+    state: z.enum(["everywhere", "removed"]),
+    names: z.array(connectorMentionCopyNameSchema),
+  }),
+);
+export type ConnectorChatMention = z.infer<typeof connectorChatMentionSchema>;
+
 /** [] removes, ["all"] restores, otherwise replace the selected scopes.
  * GitLab can name projects beside "all" to connect them; projects the bot
- * already connected stay. Only GitHub has multiple live installations. */
+ * already connected stay. Only GitHub has multiple live installations.
+ * A chat provider takes only [] or ["all"]. */
 export const connectorMentionUpdateSchema = lazySchema(() =>
   z
     .strictObject({
       taskId: identifier,
       botOwnerKey: identifier,
       botChatId: identifier,
-      provider: connectorMentionProviderSchema,
+      provider: connectorNamedProviderSchema,
       installKey: identifier,
       scopeKeys: z.array(identifier).max(128),
       otherInstalls: z.array(narrow).min(1).max(99).optional(),
@@ -179,6 +204,11 @@ export const connectorMentionUpdateSchema = lazySchema(() =>
       if (
         update.otherInstalls &&
         (update.provider !== "github" || !update.scopeKeys.length)
+      )
+        return false;
+      if (
+        connectorChatMentionProviderSchema.safeParse(update.provider).success &&
+        update.scopeKeys.some((key) => key !== "all")
       )
         return false;
       const selections = [update, ...(update.otherInstalls ?? [])];
@@ -211,12 +241,61 @@ export type ConnectorMentionProject = z.infer<
   typeof connectorMentionProjectSchema
 >;
 
-/** `gitlabProjects` sits beside the choices because released apps reject an
- * unknown field on a choice. Its absence means the server cannot connect one. */
+/** A project connected to the environment's GitLab, whichever bot uses it. */
+export const connectorGitlabConnectedSchema = lazySchema(() =>
+  z.object({
+    installKey: identifier,
+    scopeKey: projectScope,
+    label: z.string().optional(),
+    state: z.enum(["ready", "unavailable", "plan", "setting-up"]),
+  }),
+);
+export type ConnectorGitlabConnected = z.infer<
+  typeof connectorGitlabConnectedSchema
+>;
+
+const gitlabConnectedEntry = lazySchema(() =>
+  z.union([
+    connectorGitlabConnectedSchema,
+    z
+      .object({ state: z.string() })
+      .refine(
+        ({ state }) =>
+          !connectorGitlabConnectedSchema.shape.state.safeParse(state).success,
+      )
+      .transform(() => null),
+  ]),
+);
+
+const chatMentionEntry = lazySchema(() =>
+  z.union([
+    connectorChatMentionSchema,
+    z
+      .object({ provider: z.string() })
+      .refine(
+        ({ provider }) =>
+          !connectorChatMentionProviderSchema.safeParse(provider).success,
+      )
+      .transform(() => null),
+  ]),
+);
+
+/** The other lists sit beside the choices because released apps reject an
+ * unknown field or provider on a choice. The absence of one means the server
+ * cannot do it. An entry of a chat provider or a GitLab state this reader does
+ * not know is dropped. */
 export const connectorMentionsResponseSchema = lazySchema(() =>
   z.object({
     mentions: z.array(connectorMentionChoiceSchema).max(4),
     gitlabProjects: z.array(connectorMentionProjectSchema).max(128).optional(),
+    chatMentions: z
+      .array(chatMentionEntry)
+      .transform((entries) => entries.filter((entry) => entry !== null))
+      .optional(),
+    gitlabConnected: z
+      .array(gitlabConnectedEntry)
+      .transform((entries) => entries.filter((entry) => entry !== null))
+      .optional(),
   }),
 );
 export type ConnectorMentionsResponse = z.infer<

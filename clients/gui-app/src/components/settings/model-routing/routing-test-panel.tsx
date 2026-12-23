@@ -364,7 +364,7 @@ export function RoutingTestPanel(props: {
     <section
       id={id}
       aria-label="Test a model"
-      className="flex flex-col gap-3 border-b border-border bg-foreground/3 px-4 py-4"
+      className="flex shrink-0 flex-col gap-3 border-b border-border/60 bg-foreground/3 px-5 py-4 md:max-h-1/2"
     >
       <div className="flex flex-wrap items-center gap-2 text-ui-sm">
         If
@@ -417,7 +417,7 @@ export function RoutingTestPanel(props: {
       </p>
       <ol
         aria-label="Order tried"
-        className="flex max-h-[40dvh] flex-col overflow-y-auto"
+        className="flex flex-col overflow-y-auto max-md:max-h-[40dvh] md:min-h-0"
       >
         {rows.map((row) => (
           <TestRowLine key={row.key} row={row} />

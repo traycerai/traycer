@@ -461,6 +461,15 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(
       within(serverRow("Linear")).getByText("Waiting for Linear"),
     ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        within(serverRow("Linear")).getByRole("button", { name: "Copy link" }),
+      ).toHaveProperty("disabled", false),
+    );
+    // Only the bot's approval needs an admin.
+    expect(
+      within(serverRow("Linear")).queryByText(/Not a Linear admin/u),
+    ).toBeNull();
     const [saved] = runtime.saved();
     expect(saved).toMatchObject({
       attemptId: prepared?.attemptId,
@@ -2198,6 +2207,7 @@ describe("Slack return refreshes", () => {
     expect(
       within(await rowFor("Slack")).getByText(/^Waiting for /u),
     ).toBeTruthy();
+    expect(screen.queryByText(/admin\?/u)).toBeNull();
     expect(wire.starts()).toHaveLength(1);
 
     // The completing return, once the status read says connected, is the one
