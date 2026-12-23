@@ -170,8 +170,25 @@ export type PullRequest = {
 
 /** A row of `repository/list`, as far as the app reads it. */
 export type RepositoryRow = {
+  readonly sourceId?: string;
+  readonly owner?: string;
+  readonly repo?: string;
+  readonly ref?: string;
+  readonly subpath?: string;
+  /** Null for a repository that skills were only imported from. */
+  readonly follow?: object | null;
   readonly mayPropose?: boolean;
   readonly skills: readonly { readonly skillId: string }[];
+};
+
+/** What the server always says of a repository, for the fields a case leaves out. */
+const UNFOLLOWED_REPOSITORY = {
+  sourceId: "source-1",
+  owner: "acme",
+  repo: "skills",
+  ref: "main",
+  subpath: "",
+  follow: null,
 };
 
 export type ListedSkill = {
@@ -597,6 +614,9 @@ export class SkillStoreShell {
   newSkillsMode: NewSkillsMode = "self_evolving";
   /** What `repository/list` answers. */
   repositories: RepositoryRow[] = [];
+  /** The followed repository new skills are raised in as pull requests; null while they are made in Traycer. */
+  newSkillsIn: { readonly sourceId: string } | null = null;
+  followedSkillsPropose = false;
   /** Traycer's skills as the environment has them; `traycer-skill` turns one on or off. */
   traycerSkills: TraycerSkill[] = [];
   /**
@@ -640,6 +660,8 @@ export class SkillStoreShell {
     answered({ outcome: "imported", skills: [], skipped: [] });
   onRepositoryCheck: (body: Record<string, unknown>) => ShellAnswer = () =>
     answered({ outcome: "checked" });
+  onRepositoryFollow: (body: Record<string, unknown>) => ShellAnswer = () =>
+    answered({ added: 0, sourceId: "source-1" });
   /**
    * What `activity` answers for one environment. The default is that nothing
    * changed. A case replaces it to answer the period, or the read after the
@@ -815,18 +837,26 @@ export class SkillStoreShell {
     if (route === "repository/import") return this.onRepositoryImport(body);
     if (route === "repository/check") return this.onRepositoryCheck(body);
     if (route === "repository/list")
-      return answered({ repositories: this.repositories });
-    if (
-      route === "repository/follow" ||
-      route === "repository/change" ||
-      route === "repository/stop"
-    )
+      return answered({
+        repositories: this.repositories.map((row) => ({
+          ...UNFOLLOWED_REPOSITORY,
+          ...row,
+        })),
+      });
+    if (route === "repository/follow") return this.onRepositoryFollow(body);
+    if (route === "repository/change" || route === "repository/stop")
       throw new Error(`No screen sends ${route}.`);
     if (route === "write") return this.onWrite(recordOf(body.operation));
     if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
     if (route === "new-skills") {
       this.newSkillsMode =
         body.mode === "supervised" ? "supervised" : "self_evolving";
+      // Left out, where new skills are made stays as it is.
+      if (body.createdIn === null) this.newSkillsIn = null;
+      else if (body.createdIn !== undefined)
+        this.newSkillsIn = {
+          sourceId: String(recordOf(body.createdIn).sourceId),
+        };
       return answered({ mode: this.newSkillsMode });
     }
     if (route === "traycer-skill") return this.traycerSkillAnswer(body);
@@ -863,6 +893,8 @@ export class SkillStoreShell {
             this.skills,
           reviewer: this.reviewer,
           newSkillsMode: this.newSkillsMode,
+          newSkillsIn: this.newSkillsIn,
+          followedSkillsPropose: this.followedSkillsPropose,
           traycerSkills: this.traycerSkills,
         });
       case "deleted":
