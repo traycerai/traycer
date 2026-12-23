@@ -265,6 +265,49 @@ describe("useTeammateTaskBots", () => {
 
     expect(result.current).toBe(first);
   });
+
+  it("gives the same list again when a chat of the task is renamed, and another once a listed one is recorded", () => {
+    const data = {
+      chats: [
+        chat("bot-a", { chatKind: "bot" as const }),
+        chat("bot-b", { chatKind: "bot" as const }),
+      ],
+    };
+    listAnswers({ data, isError: false });
+    const record = (
+      id: string,
+      extra: Parameters<typeof chatProjection>[1],
+    ): void => {
+      act(() => {
+        __getOpenEpicRegistryForTests()
+          .peek(EPIC_ID)
+          ?.store.setState(({ chats }) => ({
+            chats: {
+              allIds: [...new Set([...chats.allIds, id])],
+              byId: { ...chats.byId, [id]: chatProjection(id, extra) },
+            },
+          }));
+      });
+    };
+    const listed = () => result.current.map((bot) => bot.chat.identity.chatId);
+
+    const { result } = renderBots(EPIC_ID);
+    const first = result.current;
+    expect(listed()).toEqual(["bot-a", "bot-b"]);
+
+    record("local-chat", { title: "Renamed" });
+    expect(result.current).toBe(first);
+
+    // A chat of the same id on another computer is not the listed one.
+    record("bot-a", { hostId: "another-host" });
+    expect(listed()).toEqual(["bot-a", "bot-b"]);
+    record("bot-a", { hostId: "their-host" });
+    expect(listed()).toEqual(["bot-b"]);
+    record("bot-a", { hostId: "another-host" });
+    expect(listed()).toEqual(["bot-a", "bot-b"]);
+    record("bot-a", { hostId: "another-host", userId: "teammate" });
+    expect(listed()).toEqual(["bot-b"]);
+  });
 });
 
 describe("a mixed team's task on a team's computer", () => {

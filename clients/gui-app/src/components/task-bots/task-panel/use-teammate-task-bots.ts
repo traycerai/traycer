@@ -1,10 +1,12 @@
-import { createContext, useCallback, useMemo } from "react";
-import { useShallow } from "zustand/react/shallow";
+import { createContext, useMemo } from "react";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
-import type { ChatsSlice } from "@/stores/epics/open-epic/types";
+import type {
+  ChatProjection,
+  ChatsSlice,
+} from "@/stores/epics/open-epic/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
@@ -56,34 +58,67 @@ export function useTeammateThreadsOfOwnBots(epicId: string): ThreadsOfOwnBots {
   );
 }
 
-const NO_KEYS: ReadonlyArray<string> = [];
-const keysByChats = new WeakMap<ChatsSlice, ReadonlyArray<string>>();
+const NO_KEYS: ReadonlySet<string> = new Set();
 
-/** Both keys of each of a task's records, read once for each change of its chats. */
+/** What the keys of a chat's record are made of. */
+function sameRecordKeys(left: ChatProjection, right: ChatProjection): boolean {
+  return left.userId === right.userId && left.hostId === right.hostId;
+}
+
+/** Whether both hold the same chats, with the same keys. */
+function sameRecordedChats(left: ChatsSlice, right: ChatsSlice): boolean {
+  const ids = Object.keys(right.byId);
+  return (
+    Object.keys(left.byId).length === ids.length &&
+    ids.every(
+      (id) =>
+        Object.hasOwn(left.byId, id) &&
+        (left.byId[id] === right.byId[id] ||
+          sameRecordKeys(left.byId[id], right.byId[id])),
+    )
+  );
+}
+
 function recordedChatKeys(
   taskId: string,
   chats: ChatsSlice,
-): ReadonlyArray<string> {
-  const cached = keysByChats.get(chats);
-  if (cached !== undefined) return cached;
-  const keys = Object.values(chats.byId).flatMap(({ id, userId, hostId }) => [
-    ...(userId === null
-      ? []
-      : [cloudChatRowKey({ taskId, ownerUserId: userId, chatId: id })]),
-    ...(hostId === null ? [] : [chatOnHostKey(hostId, id)]),
-  ]);
-  keysByChats.set(chats, keys);
-  return keys;
+): ReadonlySet<string> {
+  return new Set(
+    Object.values(chats.byId).flatMap(({ id, userId, hostId }) => [
+      ...(userId === null
+        ? []
+        : [cloudChatRowKey({ taskId, ownerUserId: userId, chatId: id })]),
+      ...(hostId === null ? [] : [chatOnHostKey(hostId, id)]),
+    ]),
+  );
+}
+
+/**
+ * Reads both keys of each of a task's records. The chats move many times a
+ * minute and their keys hardly ever, so the chats are compared, not the keys.
+ */
+function makeRecordedChatKeysReader(
+  taskId: string,
+): (state: OpenEpicState) => ReadonlySet<string> {
+  let read: {
+    readonly chats: ChatsSlice;
+    readonly keys: ReadonlySet<string>;
+  } | null = null;
+  return ({ chats }) => {
+    if (read?.chats === chats) return read.keys;
+    const keys =
+      read !== null && sameRecordedChats(read.chats, chats)
+        ? read.keys
+        : recordedChatKeys(taskId, chats);
+    read = { chats, keys };
+    return keys;
+  };
 }
 
 /** The same set until a chat is added or removed: a new title makes no new one. */
 function useRecordedChatKeys(taskId: string): ReadonlySet<string> {
-  const select = useCallback(
-    (state: OpenEpicState) => recordedChatKeys(taskId, state.chats),
-    [taskId],
-  );
-  const keys = useMaybeEpicStore(useShallow(select), NO_KEYS);
-  return useMemo(() => new Set(keys), [keys]);
+  const select = useMemo(() => makeRecordedChatKeysReader(taskId), [taskId]);
+  return useMaybeEpicStore(select, NO_KEYS);
 }
 
 function useTaskCloudChats(
