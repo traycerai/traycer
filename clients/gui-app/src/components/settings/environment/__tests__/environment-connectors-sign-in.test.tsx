@@ -28,6 +28,11 @@ import {
 } from "@traycer/protocol/environment/connector-catalogue";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
+import {
+  connectorKey,
+  refreshConnectorReturns,
+  returnView,
+} from "../connector-return-broker";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { declaredServer, negotiateMethods } from "./mcp-skills-test-support";
@@ -50,8 +55,10 @@ import {
 } from "./environment-connectors-support";
 import {
   WIRE_LAUNCH_NONCE,
+  WIRE_PHASE_ID,
   connectorReturnSteps,
   mountConnectorReturns,
+  wireEnvelope,
   wireRefusal,
   type ConnectorReturnWire,
   type ConnectorReturnWireOptions,
@@ -2736,5 +2743,207 @@ describe("GitHub servers beside the generic sign-in", () => {
       screen.queryByRole("button", { name: `Connect ${managed.name}` }),
     ).toBeNull();
     expectNothingStarted(harness, wire);
+  });
+});
+
+describe("a Connect visit that reconnects Slack", () => {
+  /** Slack connected in env-a, on the credential `revision` names. */
+  function slackAt(revision: number) {
+    const service = slackConnectorService(true);
+    return {
+      ...service,
+      actionSnapshot: {
+        tools: null,
+        install: {
+          installKey: "11111111-1111-4111-8111-111111111111",
+          ownershipGeneration: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          credentialRevision: revision,
+        },
+      },
+    };
+  }
+
+  /**
+   * A Slack visit over the real return runtime. `slack.authorized` gives the
+   * install its next credential, which the attempt's status then answers.
+   */
+  async function mountSlackVisit(options: {
+    readonly connected: boolean;
+    readonly reconnect: boolean;
+    readonly prepare: ConnectorReturnWireOptions["prepare"];
+  }) {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    const slack = { authorized: false };
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          options.connected
+            ? slackAt(slack.authorized ? 2 : 1)
+            : slackConnectorService(false),
+        ],
+      }),
+    }));
+    const { wire, runtime } = await mountConnectorReturns(harness, {
+      prepare: options.prepare,
+      attempt: (call, operation) =>
+        operation === "status" && slack.authorized
+          ? wireEnvelope(
+              call,
+              {
+                kind: "connected",
+                actionSnapshot: slackAt(2).actionSnapshot,
+                githubLink: null,
+              },
+              WIRE_PHASE_ID,
+            )
+          : null,
+    });
+    const onReturn = vi.fn<(connected: boolean) => void>();
+    const page = () => (
+      <EnvironmentMcpServersPage
+        visit={{
+          environmentId: "env-a",
+          catalogueId: "slack",
+          reconnect: options.reconnect,
+          onReturn,
+        }}
+      />
+    );
+    const view = render(page(), { wrapper: harness.Wrapper });
+    return {
+      harness,
+      wire,
+      runtime,
+      slack,
+      onReturn,
+      renderAgain: () => view.rerender(page()),
+    };
+  }
+
+  async function continueButton(): Promise<HTMLElement> {
+    const button = await screen.findByRole("button", {
+      name: "Continue in browser",
+    });
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+    return button;
+  }
+
+  it("opens Slack's page by itself once, and returns only once the install has changed", async () => {
+    const visit = await mountSlackVisit({
+      connected: true,
+      reconnect: true,
+      prepare: null,
+    });
+
+    await waitFor(() =>
+      expect(visit.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
+    );
+    visit.renderAgain();
+    await act(async () => {
+      await visit.harness.queryClient.invalidateQueries({
+        queryKey: ["environment", "connector-services"],
+      });
+    });
+    expect(visit.wire.prepares().map((call) => call.provider)).toEqual([
+      "slack",
+    ]);
+    expect(visit.onReturn).not.toHaveBeenCalled();
+
+    visit.slack.authorized = true;
+    act(() => {
+      refreshConnectorReturns();
+    });
+    await waitFor(() =>
+      expect(visit.onReturn).toHaveBeenCalledExactlyOnceWith(true),
+    );
+    expect(visit.runtime.opened).toHaveLength(1);
+  });
+
+  it("returns at once without `reconnect`, starting nothing", async () => {
+    const visit = await mountSlackVisit({
+      connected: true,
+      reconnect: false,
+      prepare: null,
+    });
+
+    await waitFor(() =>
+      expect(visit.onReturn).toHaveBeenCalledExactlyOnceWith(true),
+    );
+    expect(returnView(connectorKey("env-a", "slack", null))).toBeNull();
+    expect(visit.wire.prepares()).toEqual([]);
+  });
+
+  it("waits for Continue in browser without `reconnect`", async () => {
+    const visit = await mountSlackVisit({
+      connected: false,
+      reconnect: false,
+      prepare: null,
+    });
+    const button = await continueButton();
+    expect(returnView(connectorKey("env-a", "slack", null))).toBeNull();
+
+    await userEvent.click(button);
+
+    await waitFor(() =>
+      expect(visit.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
+    );
+  });
+
+  it("does not start again by itself after a failed start, and Continue in browser still does", async () => {
+    let prepares = 0;
+    const visit = await mountSlackVisit({
+      connected: true,
+      reconnect: true,
+      prepare: () => {
+        prepares += 1;
+        return prepares === 1 ? wireRefusal(409, "name_taken", null) : null;
+      },
+    });
+    await waitFor(() =>
+      expect(returnView(connectorKey("env-a", "slack", null))?.state.kind).toBe(
+        "failed",
+      ),
+    );
+    const button = await continueButton();
+    visit.renderAgain();
+    expect(visit.wire.prepares()).toHaveLength(1);
+    expect(visit.onReturn).not.toHaveBeenCalled();
+
+    await userEvent.click(button);
+
+    await waitFor(() =>
+      expect(visit.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
+    );
+    expect(visit.wire.prepares()).toHaveLength(2);
+  });
+
+  it("does not start again by itself after a cancelled attempt, and Continue in browser still does", async () => {
+    const visit = await mountSlackVisit({
+      connected: true,
+      reconnect: true,
+      prepare: null,
+    });
+    await waitFor(() =>
+      expect(visit.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
+    );
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(cancel.hasAttribute("disabled")).toBe(false));
+
+    await userEvent.click(cancel);
+
+    const button = await continueButton();
+    expect(returnView(connectorKey("env-a", "slack", null))).toBeNull();
+    expect(visit.wire.prepares()).toHaveLength(1);
+    expect(visit.onReturn).not.toHaveBeenCalled();
+
+    await userEvent.click(button);
+
+    await waitFor(() => expect(visit.runtime.opened).toHaveLength(2));
+    expect(visit.wire.prepares()).toHaveLength(2);
   });
 });

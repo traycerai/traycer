@@ -14,6 +14,7 @@ import { EnvironmentMcpServersPage } from "./environment-mcp-servers";
 
 interface VisitProps {
   readonly intent: ConnectorSettingsIntent;
+  readonly reconnect?: boolean;
   readonly onReturn: (connected: boolean) => void;
   readonly onConnected?: (
     eventsInstallKey: string | null,
@@ -113,6 +114,7 @@ function VisitEnvironment(
           visit={{
             catalogueId: props.intent.catalogueId,
             environmentId: entry.environmentId,
+            ...(props.reconnect === true ? { reconnect: true } : {}),
             onReturn: props.onReturn,
             ...(props.onConnected === undefined
               ? {}

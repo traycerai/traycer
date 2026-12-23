@@ -33,6 +33,7 @@ import { useConfigurationKey } from "@/components/settings/environment/use-confi
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -49,6 +50,8 @@ import {
 import {
   isManagedElsewhere,
   ownedCatalogueId,
+  reconnectConnectStep,
+  sameInstallSnapshot,
   unifiedConnectStep,
 } from "./connector-selection";
 import { connectFromSettings } from "./unified-connector-connect";
@@ -88,6 +91,7 @@ import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentConfigurationWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   GITHUB_ACCOUNT_COPY,
+  type ConnectorServiceActionSnapshot,
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
@@ -178,6 +182,7 @@ const UNCHANGED_CREDENTIAL = { kind: "unchanged" } as const;
 interface ConnectorVisit {
   readonly catalogueId: string;
   readonly environmentId: string;
+  readonly reconnect?: boolean;
   readonly onReturn: (connected: boolean) => void;
   readonly onConnected?: (
     eventsInstallKey: string | null,
@@ -1440,6 +1445,20 @@ function EnvironmentMcpServers({
       entry,
     );
   };
+  const reconnectService = (
+    service: EnvironmentConnectorSummary,
+    entry: ConnectorCatalogueEntry | undefined,
+  ): void => {
+    if (environmentId === null || service.catalogueId === "github") return;
+    if (reconnectConnectStep(service).kind !== "start") return;
+    begin(
+      { kind: "service", row: service, reconnect: true },
+      connectorCatalogueName(service.catalogueId) ??
+        entry?.name ??
+        service.catalogueId,
+      entry,
+    );
+  };
   const pressListedConnector = (
     server: ConfigurationConnectorServer,
     model: ListedConnectorModel,
@@ -1558,6 +1577,7 @@ function EnvironmentMcpServers({
           }}
           pageCurrent={pageCurrent}
           runService={runService}
+          reconnectService={reconnectService}
           pressListedConnector={pressListedConnector}
         />
         {writeDialogs}
@@ -3121,6 +3141,10 @@ function VisitTarget(props: {
     service: EnvironmentConnectorSummary,
     entry: ConnectorCatalogueEntry | undefined,
   ) => void;
+  readonly reconnectService: (
+    service: EnvironmentConnectorSummary,
+    entry: ConnectorCatalogueEntry | undefined,
+  ) => void;
   readonly pressListedConnector: (
     server: ConfigurationConnectorServer,
     model: ListedConnectorModel,
@@ -3161,9 +3185,13 @@ function VisitTarget(props: {
         if (
           service === undefined ||
           !props.pageCurrent() ||
-          unifiedConnectStep(service).kind === "done"
+          (!visit.reconnect && unifiedConnectStep(service).kind === "done")
         )
           return;
+        if (visit.reconnect) {
+          props.reconnectService(service, entry);
+          return;
+        }
         if (server === undefined) props.runService(service, entry);
         else {
           const model = listedConnectorModel(server, rows, false, listed);
@@ -3192,13 +3220,15 @@ function connectorVisitState(input: {
   readonly connection: ReturnView | null;
   readonly service: EnvironmentConnectorSummary | undefined;
   readonly ready: boolean;
+  readonly reconnected: boolean;
   readonly pending: boolean;
   readonly disabled: boolean;
 }) {
-  const { connection, service, ready, pending, disabled } = input;
+  const { connection, service, ready, reconnected, pending, disabled } = input;
   const complete =
     !connection &&
     ready &&
+    reconnected &&
     service !== undefined &&
     connectorServiceConnected(service);
   return {
@@ -3208,6 +3238,49 @@ function connectorVisitState(input: {
     showRefresh: !ready || service === undefined,
     continueDisabled: !ready || disabled || pending || complete,
   };
+}
+
+/** Whether the install changed since a `reconnect` began; true without one. */
+function useReconnected(
+  visit: ConnectorVisit,
+  ready: boolean,
+  service: EnvironmentConnectorSummary | undefined,
+): boolean {
+  const [before, setBefore] = useState<
+    ConnectorServiceActionSnapshot["install"] | "unconnected" | "unset"
+  >("unset");
+  if (ready && before === "unset") {
+    setBefore(
+      service !== undefined && connectorServiceConnected(service)
+        ? service.actionSnapshot.install
+        : "unconnected",
+    );
+  }
+  if (visit.reconnect !== true || before === "unconnected") return true;
+  return (
+    before !== "unset" &&
+    !sameInstallSnapshot(service?.actionSnapshot.install, before)
+  );
+}
+
+/**
+ * The press that asked for a `reconnect` opens the service's page itself, once;
+ * the visit's own button is for opening it again.
+ */
+function useOpenedByReconnect(
+  visit: ConnectorVisit,
+  state: { readonly active: boolean; readonly continueDisabled: boolean },
+  open: () => void,
+): void {
+  const opened = useRef(false);
+  const mayOpen =
+    visit.reconnect === true && !state.active && !state.continueDisabled;
+  const openPage = useEffectEvent(open);
+  useEffect(() => {
+    if (!mayOpen || opened.current) return;
+    opened.current = true;
+    openPage();
+  }, [mayOpen]);
 }
 
 /** A focused Connect visit must never run the row's Disconnect action. */
@@ -3222,6 +3295,7 @@ function ConnectorVisitStep(props: {
   readonly onRetry: () => void;
 }): ReactNode {
   const { visit, ready, service, pending } = props;
+  const reconnected = useReconnected(visit, ready, service);
   const connection = useConnectorReturn(
     visit.environmentId,
     visit.catalogueId,
@@ -3231,6 +3305,7 @@ function ConnectorVisitStep(props: {
     connection,
     service,
     ready,
+    reconnected,
     pending,
     disabled: props.disabled,
   });
@@ -3267,6 +3342,10 @@ function ConnectorVisitStep(props: {
     if (!ready) return;
     button.current?.focus();
   }, [complete, ready, queries]);
+  useOpenedByReconnect(visit, state, () => {
+    held.current = true;
+    props.onPress();
+  });
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-ring/50 bg-foreground/5 p-3">
       <div className="flex items-center gap-3">

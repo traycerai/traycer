@@ -21,6 +21,10 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import {
+  slackAppRefusalSchema,
+  type SlackAppState,
+} from "@traycer/protocol/environment/connector-slack-app";
 import type {
   ConnectedBotChannel,
   ConnectorBindingDetails,
@@ -819,6 +823,12 @@ const WITH_SETTINGS_DIALOG = new URLSearchParams(window.location.search).has(
   "settings-dialog",
 );
 const SETTINGS_CHANNELS = PARAMS.get("settings-channels");
+/**
+ * `&settings-slack-app=<state>` gives the bot its own Slack app in that state;
+ * a refusal's name gives a bot without one, refused for that reason.
+ * `&settings-slack-app-name=<name>` is what a connected app is called.
+ */
+const SETTINGS_SLACK_APP = PARAMS.get("settings-slack-app");
 const SETTINGS_NAME_TAKEN = PARAMS.has("settings-name-taken");
 const SETTINGS_NAME_UPDATE_TAKEN = PARAMS.has("settings-name-update-taken");
 const SLACK_INSTALL_KEY = "11111111-1111-4111-8111-111111111111";
@@ -916,6 +926,34 @@ const SLACK_CHANNEL_OPTIONS = Array.from(
     label: slackChannelLabel(index),
   }),
 );
+const SLACK_APP_KEY = "44444444-4444-4444-8444-444444444444";
+const SLACK_APP_STATES: readonly SlackAppState[] = [
+  { state: "unavailable" },
+  { state: "sign_in" },
+  { state: "none", refusal: null },
+  { state: "creating", installKey: SLACK_APP_KEY },
+  { state: "waiting", installKey: SLACK_APP_KEY },
+  {
+    state: "install",
+    installKey: SLACK_APP_KEY,
+    url: "https://slack.com/oauth/v2/authorize",
+  },
+  {
+    state: "connected",
+    installKey: SLACK_APP_KEY,
+    name: PARAMS.get("settings-slack-app-name") ?? "Relay Check",
+    openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
+  },
+];
+function slackAppOf(name: string | null): SlackAppState {
+  const refusal = slackAppRefusalSchema.safeParse(name);
+  if (refusal.success) return { state: "none", refusal: refusal.data };
+  return (
+    SLACK_APP_STATES.find(({ state }) => state === name) ?? {
+      state: "unavailable",
+    }
+  );
+}
 const SLACK_CONNECTED: SlackConnectedChannel = {
   provider: "slack",
   state: "connected",
@@ -1092,6 +1130,11 @@ function connectorAnswer(
       return { kind: "not_found" };
     case "webhook.get":
       return { kind: "ok", answer: { op: request.op, webhook: null } };
+    case "slack-app.get":
+      return {
+        kind: "ok",
+        answer: { op: request.op, slackApp: slackAppOf(SETTINGS_SLACK_APP) },
+      };
     case "descriptors.list":
       return connectorDescriptorAnswer(request);
     case "mentions.list":
