@@ -9,7 +9,7 @@
  * surface reimplementing this would agree with the first only until one of
  * them was edited.
  */
-import { useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type {
   SearchArtifactHit,
   SearchArtifactsResponse,
@@ -17,6 +17,12 @@ import type {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSearchArtifacts } from "@/hooks/epic/use-epic-search-artifacts-query";
+import { useEpicIndexConfirmation } from "@/hooks/epic/use-epic-index-question";
+import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
+import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactTypeFilter } from "@/stores/epics/left-panel-store";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
@@ -54,53 +60,55 @@ export function useArtifactSearchResults(args: {
   // panel stays interactive while only the canvas goes inert - this searched one
   // machine and opened the results as tiles bound to another. One source makes
   // them incapable of disagreeing.
-  const client = useEpicSessionHostClient();
-  const activeHostId = useEpicSessionHostId();
+  const kinds = useArtifactTypeFilter(epicId);
+  const {
+    client,
+    hostId: activeHostId,
+    scopeSignature,
+  } = useArtifactSearchScope(epicId, kinds.length > 0);
 
   const searchActive = debouncedQuery.trim().length > 0;
-
+  const version = useHostNegotiatedMethodVersion(
+    kinds.length === 0 ? null : client,
+    "epic.searchArtifacts",
+  );
+  const wireKinds = useMemo(
+    () =>
+      version !== null &&
+      version !== false &&
+      version.major === 1 &&
+      version.minor === 0
+        ? kinds.filter(isMarkdownArtifactKind)
+        : kinds,
+    [kinds, version],
+  );
+  const kindFilter =
+    kinds.length === 0
+      ? null
+      : { kinds: wireKinds, cacheKeyIdentity: [scopeSignature, version] };
+  const selectionUnsupported =
+    kindFilter !== null && (version === false || wireKinds.length === 0);
   const query = useEpicSearchArtifacts({
     client,
     epicId,
     query: debouncedQuery,
     subtreePath: null,
-    enabled: searchActive,
+    enabled: searchActive && !selectionUnsupported,
+    ...(kindFilter === null ? {} : { kindFilter }),
   });
 
-  // The fetch key isolates late responses. The retention key also drops a
-  // previous result when the task or host changes.
-  const scopeSignature = JSON.stringify([epicId, activeHostId]);
-
-  // `useEpicSearchArtifacts` intentionally omits `keepPreviousData`, so
-  // `query.data` is only ever the current key's result. Retain the last
-  // *same-scope* success so the list doesn't blank between keystrokes, but drop
-  // it the instant the scope changes. The setState-during-render idiom keeps
-  // the retained value in sync without an effect and never leaks a prior scope.
-  const [retained, setRetained] = useState<{
-    readonly signature: string;
-    readonly response: SearchArtifactsResponse;
-  } | null>(null);
-  if (
-    query.isSuccess &&
-    (retained === null ||
-      retained.response !== query.data ||
-      retained.signature !== scopeSignature)
-  ) {
-    setRetained({ signature: scopeSignature, response: query.data });
-  }
-  const sameScopeRetained =
-    retained !== null && retained.signature === scopeSignature
-      ? retained.response
-      : null;
-  const response: SearchArtifactsResponse | null = query.isSuccess
-    ? query.data
-    : sameScopeRetained;
+  const retentionKey = JSON.stringify([scopeSignature, kinds, version]);
+  const response = useRetainedArtifactSearchResponse({
+    retentionKey,
+    freshResponse: query.isSuccess ? query.data : null,
+    enabled: !selectionUnsupported,
+  });
 
   const { computerNeeded } = query;
   const isUnsupported =
     !computerNeeded &&
-    query.error !== null &&
-    isUnservedMethodCode(query.error.code);
+    (selectionUnsupported ||
+      (query.error !== null && isUnservedMethodCode(query.error.code)));
   const isError = query.isError && !computerNeeded && !isUnsupported;
 
   return {
@@ -112,9 +120,74 @@ export function useArtifactSearchResults(args: {
     isError,
     isFetching: query.isFetching,
     refetch: () => {
+      if (selectionUnsupported) return;
       if (activeHostId !== null) redialHostForRetry(activeHostId);
       void query.refetch();
     },
+  };
+}
+
+/**
+ * Keep the last success across text edits in the same scope. A kind,
+ * negotiated version, or authority change cannot retain that answer.
+ */
+function useRetainedArtifactSearchResponse({
+  retentionKey,
+  freshResponse,
+  enabled,
+}: {
+  readonly retentionKey: string;
+  readonly freshResponse: SearchArtifactsResponse | null;
+  readonly enabled: boolean;
+}): SearchArtifactsResponse | null {
+  const [retained, setRetained] = useState<{
+    readonly signature: string;
+    readonly response: SearchArtifactsResponse;
+  } | null>(null);
+  const sameScope = retained?.signature === retentionKey;
+  if (enabled && freshResponse !== null) {
+    if (!sameScope || retained.response !== freshResponse) {
+      setRetained({ signature: retentionKey, response: freshResponse });
+    }
+    return freshResponse;
+  }
+  if (!enabled || !sameScope) {
+    if (retained !== null) setRetained(null);
+    return null;
+  }
+  return retained.response;
+}
+
+function useArtifactSearchScope(epicId: string, filtered: boolean) {
+  const client = useEpicSessionHostClient();
+  const hostId = useEpicSessionHostId();
+  const session = useArtifactIndexSession();
+  const confirmation = useEpicIndexConfirmation(session);
+  const { requestContextUserId } = useReactiveHostReadiness(client);
+  const viewId = useId();
+  const binding = useMemo(
+    () => ({
+      epicId,
+      client,
+      hostId,
+      session,
+      confirmation,
+      requestContextUserId,
+    }),
+    [epicId, client, hostId, session, confirmation, requestContextUserId],
+  );
+  const [scope, setScope] = useState({ binding, revision: 0 });
+  const current =
+    scope.binding === binding
+      ? scope
+      : { binding, revision: scope.revision + 1 };
+  if (current !== scope) setScope(current);
+  return {
+    client,
+    hostId,
+    scopeSignature: filtered
+      ? `${viewId}:${current.revision}`
+      : JSON.stringify([epicId, hostId]),
   };
 }
 

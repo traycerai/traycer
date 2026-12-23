@@ -14,9 +14,11 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import type { EpicIndexPosition } from "@traycer/protocol/host/epic/index-subscribe";
 import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import type { ArtifactSearchResults } from "@/components/epic-canvas/sidebar/use-artifact-search-results";
 import {
@@ -76,9 +78,10 @@ vi.mock(
 );
 vi.mock("@/components/epic-canvas/mobile/use-switcher-activate", () => ({
   useSwitcherActivate:
-    () =>
+    (_tabId: string, onClose: () => void) =>
     (buildRef: () => EpicCanvasTileRef): void => {
       holder.activations.push(buildRef());
+      onClose();
     },
 }));
 vi.mock(
@@ -115,8 +118,15 @@ vi.mock("@/lib/host", () => ({
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
   }),
 }));
+const hostClientFor = vi.hoisted(() => ({
+  current: null as
+    | import("@traycer-clients/shared/host-client/host-client").HostClient<
+        import("@/lib/host").HostRpcRegistry
+      >
+    | null,
+}));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => null,
+  useHostClientForHostId: () => hostClientFor.current,
 }));
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
@@ -200,18 +210,22 @@ let rig: IndexLaneRig;
 let handle: OpenedStoreForTest | null = null;
 let servingHostId: string;
 
-function mountList(): void {
+function mountListWith(onClose: () => void): void {
   if (handle === null) throw new Error("no store");
   render(
     <EpicSessionContext.Provider value={handle}>
       <SwitcherArtifactsList
         epicId={EPIC_ID}
         tabId={TAB_ID}
-        onClose={() => undefined}
+        onClose={onClose}
       />
     </EpicSessionContext.Provider>,
     { wrapper: rig.Wrapper },
   );
+}
+
+function mountList(): void {
+  mountListWith(() => undefined);
 }
 
 function watchedLevels() {
@@ -756,5 +770,133 @@ describe("the phone artifact category on the index lane", () => {
         false,
       ),
     );
+  });
+});
+
+/**
+ * A type-only page of the phone list: flat rows for the chosen types, a page
+ * at a time, through the real `useArtifactTypeResults` and the fake computer's
+ * `epic.index.searchTitles`. A row opens through the index lane's row pin.
+ */
+describe("the phone artifact category's type-only pages on the index lane", () => {
+  const PAGE_TWO_CURSOR = "page-2";
+
+  function page(ids: readonly string[], nextCursor: string | null) {
+    return {
+      kind: "answer" as const,
+      hits: ids.map((id) => ({
+        artifact: entryOf(id, { kind: "ticket", title: `Ticket ${id}` })
+          .artifact,
+        ancestors: [],
+      })),
+      nextCursor,
+    };
+  }
+
+  beforeEach(() => {
+    if (handle === null) throw new Error("no store");
+    // The serving computer is the fake directory's own, not the rig's.
+    handleHostIds.set(handle, mockLocalHostEntry.hostId);
+    hostClientFor.current = rig.questions.hostClient;
+    rig.lane.upsert(
+      ["p1-a", "p1-b", "p2-a"].map((id) =>
+        entryOf(id, { kind: "ticket", title: `Ticket ${id}` }),
+      ),
+    );
+    rig.questions.answer("searchTitles", (request) =>
+      request.cursor === PAGE_TWO_CURSOR
+        ? page(["p2-a"], null)
+        : page(["p1-a", "p1-b"], PAGE_TWO_CURSOR),
+    );
+    act(() => {
+      useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "ticket");
+    });
+  });
+
+  afterEach(() => {
+    useLeftPanelStore.getState().clearArtifactTypeFilter(EPIC_ID);
+    hostClientFor.current = null;
+  });
+
+  function pinnedIds(): string[] {
+    return rig.lane.sessions.flatMap((session) =>
+      session
+        .sentOfKind("pin")
+        .flatMap((frame) => frame.pins.map((pin) => pin.artifactId)),
+    );
+  }
+
+  /** What the computer still holds interest in, as the fake lane serves it. */
+  function servedPinIds(): string[] {
+    return rig.lane.sessions.flatMap((session) => [
+      ...(session.connection?.pins.keys() ?? []),
+    ]);
+  }
+
+  /** The pins the computer has answered to the client. */
+  function answeredPinIds(): string[] {
+    return rig.lane.sessions.flatMap((session) =>
+      session
+        .deliveredOfKind("pins")
+        .flatMap((frame) => frame.answers.map((answer) => answer.artifactId)),
+    );
+  }
+
+  function unpinnedIds(): string[] {
+    return rig.lane.sessions.flatMap((session) =>
+      session.sentOfKind("unpin").flatMap((frame) => frame.artifactIds),
+    );
+  }
+
+  it("releases a row pin that was still waiting when the person went to the next page, without waiting for the computer, and neither opens nor closes for it", async () => {
+    const onClose = vi.fn();
+    mountListWith(onClose);
+    const held = await screen.findByTestId("switcher-artifact-row-p1-a");
+    await waitFor(() => expect(isDisabled(held)).toBe(false));
+
+    // The row's pin waits at the computer.
+    rig.lane.mode = "queued";
+    fireEvent.click(held);
+    expect(holder.activations).toEqual([]);
+
+    await waitFor(() => expect(pinnedIds()).toContain("p1-a"));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+    await screen.findByTestId("switcher-artifact-row-p2-a");
+    expect(screen.queryByTestId("switcher-artifact-row-p1-a")).toBeNull();
+
+    // The page moved on, so the pin is let go before the computer has said
+    // anything about it.
+    await waitFor(() => expect(unpinnedIds()).toContain("p1-a"));
+
+    // The computer then works through what was sent, pin and release in order,
+    // and answers the pin the person no longer wants: the client has to be
+    // seen receiving that answer before it is shown to have ignored it.
+    act(() => rig.lane.flush());
+    await waitFor(() => expect(answeredPinIds()).toContain("p1-a"));
+    await act(() => Promise.resolve());
+
+    expect(servedPinIds()).not.toContain("p1-a");
+    expect(holder.activations).toEqual([]);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("opens a row of the page it moved to, and closes the switcher once", async () => {
+    const onClose = vi.fn();
+    mountListWith(onClose);
+    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+    const fresh = await screen.findByTestId("switcher-artifact-row-p2-a");
+    await waitFor(() => expect(isDisabled(fresh)).toBe(false));
+
+    fireEvent.click(fresh);
+
+    await waitFor(() => expect(holder.activations).toHaveLength(1));
+    expect(holder.activations[0]).toMatchObject({
+      id: "p2-a",
+      type: "ticket",
+      hostId: mockLocalHostEntry.hostId,
+    });
+    expect(pinnedIds()).toContain("p2-a");
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

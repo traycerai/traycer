@@ -1,0 +1,412 @@
+import { useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import type { EpicIndexSearchTitlesResponse } from "@traycer/protocol/host/epic/index-questions";
+import type { EpicIndexAncestor } from "@traycer/protocol/host/epic/index-subscribe";
+import {
+  useEpicIndexConfirmation,
+  useEpicIndexQuestion,
+  type UseEpicIndexQuestionArgs,
+} from "@/hooks/epic/use-epic-index-question";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import {
+  useReactiveHostReadiness,
+  type ReactiveHostReadiness,
+} from "@/hooks/host/use-reactive-host-readiness";
+import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { displayTitle } from "@/lib/display-title";
+import type { HostRpcRegistry } from "@/lib/host";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactTypeFilter } from "@/stores/epics/left-panel-store";
+import type {
+  ArtifactProjection,
+  ArtifactsSlice,
+} from "@/stores/epics/open-epic/types";
+
+const PAGE_SIZE = 50;
+const MAX_PREVIOUS_CURSORS = 32;
+const EMPTY_HITS: readonly ArtifactTypeHit[] = [];
+
+export interface ArtifactTypeHit {
+  readonly artifactId: string;
+  readonly kind: EpicArtifactKind;
+  readonly title: string;
+  readonly breadcrumb: readonly string[];
+  readonly ancestors: readonly EpicIndexAncestor[] | null;
+  readonly status: number | null;
+}
+
+export interface ArtifactTypeResults {
+  readonly state: "idle" | "loading" | "ready" | "unavailable" | "error";
+  readonly results: readonly ArtifactTypeHit[];
+  readonly isFetching: boolean;
+  readonly hasPreviousPage: boolean;
+  readonly hasNextPage: boolean;
+  readonly previousPage: () => void;
+  readonly nextPage: () => void;
+  readonly retry: () => void;
+}
+
+interface TypePage {
+  readonly scope: object;
+  readonly projectedPage: number;
+  readonly cursor: string | null;
+  readonly previous: readonly (string | null)[];
+}
+
+function firstPage(scope: object): TypePage {
+  return { scope, projectedPage: 0, cursor: null, previous: [] };
+}
+
+function useTypePage(scope: object) {
+  const [saved, setPage] = useState(() => firstPage(scope));
+  const page = saved.scope === scope ? saved : firstPage(scope);
+  if (page !== saved) setPage(page);
+  return { page, setPage };
+}
+
+/** Browse one bounded page of the selected types without a text search. */
+export function useArtifactTypeResults({
+  epicId,
+  enabled,
+}: {
+  readonly epicId: string;
+  readonly enabled: boolean;
+}): ArtifactTypeResults {
+  const kinds = useArtifactTypeFilter(epicId);
+  const session = useArtifactIndexSession();
+  const client = useEpicSessionHostClient();
+  const hostId = useEpicSessionHostId();
+  const readiness = useReactiveHostReadiness(client);
+  const confirmation = useEpicIndexConfirmation(session);
+  const active = enabled && kinds.length > 0;
+  const indexed = session !== null;
+  const { requestContextUserId } = readiness;
+  const kindsKey = kinds.join(",");
+  const scope = useMemo(
+    () => ({
+      active,
+      epicId,
+      kindsKey,
+      session,
+      client,
+      hostId,
+      requestContextUserId,
+      confirmation,
+    }),
+    [
+      active,
+      epicId,
+      kindsKey,
+      session,
+      client,
+      hostId,
+      requestContextUserId,
+      confirmation,
+    ],
+  );
+  const { page, setPage } = useTypePage(scope);
+
+  const canShowIndexAnswer =
+    active &&
+    indexPageIsReadable({
+      sameTask: session?.epicId === epicId,
+      confirmation,
+      readiness,
+      hostId,
+    });
+  const queryInput: UseEpicIndexQuestionArgs<"epic.index.searchTitles"> = {
+    session,
+    client,
+    method: "epic.index.searchTitles",
+    params: {
+      epicId,
+      query: "",
+      kinds: [...kinds],
+      limit: PAGE_SIZE,
+      cursor: page.cursor,
+    },
+    enabled: canShowIndexAnswer,
+    keepPreviousAnswer: false,
+  };
+  const query = useEpicIndexQuestion(queryInput);
+  const projection = useMaybeEpicStore(
+    (state) =>
+      active &&
+      !indexed &&
+      state.epicId === epicId &&
+      projectionHasArtifactRecords(state)
+        ? state.artifacts
+        : null,
+    null,
+  );
+  const projected = useMemo(
+    () =>
+      projectPage(projection, new Set(kindsKey.split(",")), page.projectedPage),
+    [projection, kindsKey, page.projectedPage],
+  );
+  const answer = canShowIndexAnswer ? query.data : undefined;
+  const expired = answer?.kind === "cursorExpired" && page.cursor !== null;
+  useRestartExpiredPage({
+    page,
+    setPage,
+    queryInput,
+    confirmation,
+    expired: expired && !query.isFetching,
+  });
+  const nextCursor = answer?.kind === "answer" ? answer.nextCursor : null;
+  const scopeError = canShowIndexAnswer && query.isError;
+  const indexedHits = useMemo(
+    (): readonly ArtifactTypeHit[] =>
+      answer?.kind === "answer" && !scopeError
+        ? answer.hits.map(({ artifact, ancestors }) => ({
+            artifactId: artifact.id,
+            kind: artifact.kind,
+            title: artifact.title,
+            breadcrumb: ancestors.map((step) =>
+              step.step === "folder"
+                ? step.name
+                : displayTitle(step.title, step.kind),
+            ),
+            ancestors,
+            status: "status" in artifact ? artifact.status : null,
+          }))
+        : EMPTY_HITS,
+    [answer, scopeError],
+  );
+  const state = typeResultsState({
+    active,
+    indexed,
+    projected: projection !== null,
+    error: scopeError,
+    answerKind: answer?.kind,
+    refreshing: expired,
+  });
+
+  const navigation = typePageNavigation({
+    active,
+    indexed,
+    page,
+    projected,
+    nextCursor,
+    state,
+    setPage,
+  });
+  let results = EMPTY_HITS;
+  if (state === "ready") results = indexed ? indexedHits : projected.hits;
+  return {
+    state,
+    results,
+    isFetching: canShowIndexAnswer && query.isFetching,
+    ...navigation,
+    retry: () => {
+      if (!canShowIndexAnswer) return;
+      if (hostId !== null) redialHostForRetry(hostId);
+      void query.refetch({ cancelRefetch: false });
+    },
+  };
+}
+
+function useRestartExpiredPage({
+  page,
+  setPage,
+  queryInput,
+  confirmation,
+  expired,
+}: {
+  readonly page: TypePage;
+  readonly setPage: (update: (current: TypePage) => TypePage) => void;
+  readonly queryInput: UseEpicIndexQuestionArgs<"epic.index.searchTitles">;
+  readonly confirmation: string | null;
+  readonly expired: boolean;
+}): void {
+  const queryClient = useQueryClient();
+  const key = {
+    client: queryInput.client,
+    method: queryInput.method,
+    params: queryInput.params,
+    cacheKeyIdentity: [confirmation],
+  };
+  const firstHash = useHostQueryEntryHash<
+    HostRpcRegistry,
+    "epic.index.searchTitles"
+  >({
+    ...key,
+    params: { ...key.params, cursor: null },
+  });
+  const currentHash = useHostQueryEntryHash<
+    HostRpcRegistry,
+    "epic.index.searchTitles"
+  >(key);
+  useEffect(() => {
+    if (!expired) return;
+    const cache = queryClient.getQueryCache();
+    const cursor = cache.get<EpicIndexSearchTitlesResponse>(currentHash);
+    if (cursor?.state.data?.kind !== "cursorExpired") return;
+    // A fresh first page may issue this same cursor again.
+    cursor.invalidate();
+
+    // Clear stale success before changing pages. Cancellation or remount can
+    // then restore only an empty entry, and a recovery fetch can fill it.
+    // An unavailable answer owns a separate, single recovery allowance.
+    const first = cache.get<EpicIndexSearchTitlesResponse>(firstHash);
+    const reset =
+      first?.state.status === "success" && first.state.data?.kind === "answer"
+        ? queryClient.resetQueries({ queryKey: first.queryKey, exact: true })
+        : Promise.resolve();
+    let current = true;
+    void reset.then(() => {
+      if (!current) return;
+      setPage((latest) => (latest === page ? firstPage(page.scope) : latest));
+    });
+    return () => {
+      current = false;
+    };
+  }, [currentHash, expired, firstHash, page, queryClient, setPage]);
+}
+
+function indexPageIsReadable(input: {
+  readonly sameTask: boolean;
+  readonly confirmation: string | null;
+  readonly readiness: ReactiveHostReadiness;
+  readonly hostId: string | null;
+}): boolean {
+  return (
+    input.sameTask &&
+    input.confirmation !== null &&
+    input.readiness.canExecute &&
+    input.readiness.hostId === input.hostId
+  );
+}
+
+function typePageNavigation({
+  active,
+  indexed,
+  page,
+  projected,
+  nextCursor,
+  state,
+  setPage,
+}: {
+  readonly active: boolean;
+  readonly indexed: boolean;
+  readonly page: TypePage;
+  readonly projected: { readonly page: number; readonly hasNext: boolean };
+  readonly nextCursor: string | null;
+  readonly state: ArtifactTypeResults["state"];
+  readonly setPage: (update: (current: TypePage) => TypePage) => void;
+}): Pick<
+  ArtifactTypeResults,
+  "hasPreviousPage" | "hasNextPage" | "previousPage" | "nextPage"
+> {
+  return {
+    hasPreviousPage:
+      active && (indexed ? page.previous.length > 0 : projected.page > 0),
+    hasNextPage:
+      state === "ready" && (indexed ? nextCursor !== null : projected.hasNext),
+    previousPage: () => {
+      if (!active) return;
+      setPage((current) => {
+        if (current !== page) return current;
+        if (!indexed)
+          return { ...page, projectedPage: Math.max(0, projected.page - 1) };
+        const cursor = page.previous.at(-1);
+        return cursor === undefined
+          ? current
+          : { ...page, cursor, previous: page.previous.slice(0, -1) };
+      });
+    },
+    nextPage: () => {
+      if (state !== "ready") return;
+      setPage((current) => {
+        if (current !== page) return current;
+        if (!indexed)
+          return projected.hasNext
+            ? { ...page, projectedPage: projected.page + 1 }
+            : current;
+        return nextCursor === null
+          ? current
+          : {
+              ...page,
+              cursor: nextCursor,
+              previous: [...page.previous, page.cursor].slice(
+                -MAX_PREVIOUS_CURSORS,
+              ),
+            };
+      });
+    },
+  };
+}
+
+function typeResultsState(input: {
+  readonly active: boolean;
+  readonly indexed: boolean;
+  readonly projected: boolean;
+  readonly error: boolean;
+  readonly answerKind: "answer" | "cursorExpired" | "unavailable" | undefined;
+  readonly refreshing: boolean;
+}): ArtifactTypeResults["state"] {
+  if (!input.active) return "idle";
+  if (!input.indexed) return input.projected ? "ready" : "loading";
+  if (input.refreshing) return "loading";
+  if (input.error || input.answerKind === "cursorExpired") return "error";
+  if (input.answerKind === "unavailable") return "unavailable";
+  return input.answerKind === "answer" ? "ready" : "loading";
+}
+
+function projectPage(
+  artifacts: ArtifactsSlice | null,
+  kinds: ReadonlySet<string>,
+  requestedPage: number,
+) {
+  if (artifacts === null) return { hits: EMPTY_HITS, page: 0, hasNext: false };
+  const matches = artifacts.allIds.filter(
+    (id) =>
+      Object.hasOwn(artifacts.byId, id) && kinds.has(artifacts.byId[id].kind),
+  );
+  const page = Math.min(
+    requestedPage,
+    Math.max(0, Math.ceil(matches.length / PAGE_SIZE) - 1),
+  );
+  const start = page * PAGE_SIZE;
+  const hits = matches
+    .slice(start, start + PAGE_SIZE)
+    .map((id): ArtifactTypeHit => {
+      const artifact = artifacts.byId[id];
+      return {
+        artifactId: id,
+        kind: artifact.kind,
+        title: artifact.title,
+        breadcrumb: projectedBreadcrumb(artifact, artifacts),
+        ancestors: null,
+        status: artifact.status,
+      };
+    });
+  return { hits, page, hasNext: start + PAGE_SIZE < matches.length };
+}
+
+function projectedBreadcrumb(
+  artifact: ArtifactProjection,
+  artifacts: ArtifactsSlice,
+): readonly string[] {
+  const foldersOf = (row: ArtifactProjection): string[] =>
+    row.relativePath?.split("/").slice(0, -1) ?? [];
+  const seen = new Set([artifact.id]);
+  const path = foldersOf(artifact);
+  let ancestorId = artifact.parentId;
+  while (ancestorId !== null && !seen.has(ancestorId)) {
+    if (!Object.hasOwn(artifacts.byId, ancestorId)) break;
+    const ancestor = artifacts.byId[ancestorId];
+    seen.add(ancestorId);
+    path.unshift(
+      ...foldersOf(ancestor),
+      displayTitle(ancestor.title, ancestor.kind),
+    );
+    ancestorId = ancestor.parentId;
+  }
+  return path;
+}

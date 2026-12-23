@@ -59,9 +59,15 @@ export function sortSummary(sort: SortMode): string {
 }
 
 /** Announces the field and direction when the artifact sort changes. */
-export function artifactSortTriggerLabel(sort: SortMode): string {
-  if (!isSortModeActive(sort)) return "Sort artifacts";
+export function artifactViewTriggerLabel(
+  sort: SortMode,
+  count: number,
+  fixedOrder: boolean,
+): string {
+  if (count > 0)
+    return `Filter artifacts, ${count} ${count === 1 ? "filter" : "filters"} active`;
+  if (fixedOrder || !isSortModeActive(sort)) return "Filter artifacts";
   const direction =
     sort.direction === SORT_DIRECTION.Asc ? "ascending" : "descending";
-  return `Sort artifacts, ordered by ${SORT_FIELD_LABELS[sort.field]} ${direction}`;
+  return `Filter artifacts, ordered by ${SORT_FIELD_LABELS[sort.field]} ${direction}`;
 }

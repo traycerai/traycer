@@ -64,8 +64,16 @@ import {
   useArtifactIndexTree,
   type ArtifactIndexTree,
 } from "@/stores/epics/artifact-index/use-artifact-index-tree";
+import { ArtifactTypePage } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-type-results";
 import { useArtifactPinRequest } from "@/stores/epics/artifact-index/use-artifact-pin-request";
-import { useArtifactSort } from "@/stores/epics/left-panel-store";
+import {
+  useArtifactTypeResults,
+  type ArtifactTypeHit,
+} from "@/components/epic-canvas/sidebar/use-artifact-type-results";
+import {
+  useArtifactSort,
+  useArtifactTypeFilter,
+} from "@/stores/epics/left-panel-store";
 import {
   epicNodeRefForIndexArtifact,
   useEpicArtifactRecords,
@@ -173,7 +181,13 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
             />
           ) : null
         }
-        viewMenu={<SwitcherArtifactsViewMenu epicId={epicId} />}
+        viewMenu={
+          <SwitcherArtifactsViewMenu
+            epicId={epicId}
+            searching={search.searchActive}
+            indexed={session !== null}
+          />
+        }
       />
       {list}
     </div>
@@ -184,11 +198,17 @@ function ProjectedSwitcherArtifacts(
   props: SwitcherListProps & { readonly search: ArtifactSearchResults },
 ) {
   const { epicId, search } = props;
+  const kinds = useArtifactTypeFilter(epicId);
   const records = useEpicArtifactRecords();
-  const artifactRecords = useMemo(
-    () => records.filter((record) => record.type !== "chat"),
-    [records],
-  );
+  const artifactRecords = useMemo(() => {
+    if (kinds.length === 0) {
+      return records.filter((record) => record.type !== "chat");
+    }
+    const selected = new Set(kinds);
+    return records.filter(
+      (record) => isEpicArtifactKind(record.type) && selected.has(record.type),
+    );
+  }, [records, kinds]);
   const artifacts = useOrderedSwitcherRecords(
     artifactRecords,
     useArtifactSort(epicId),
@@ -204,6 +224,9 @@ function ProjectedSwitcherArtifacts(
     });
   }, [artifactRecords, search.results, search.searchActive]);
 
+  if (!search.searchActive && kinds.length > 0 && artifacts.length === 0) {
+    return <NoArtifactsOfType />;
+  }
   return search.searchActive ? (
     <SwitcherArtifactSearchResults
       search={search}
@@ -234,7 +257,18 @@ function IndexedSwitcherArtifacts(
     () => new Set(),
   );
   const handle = useOpenEpicHandle();
-  const openArtifact = useOpenSwitcherIndexArtifact(props, handle);
+  const kinds = useArtifactTypeFilter(props.epicId);
+  const typeActive = !search.searchActive && kinds.length > 0;
+  const page = useArtifactTypeResults({
+    epicId: props.epicId,
+    enabled: typeActive,
+  });
+  const openArtifact = useOpenSwitcherIndexArtifact(
+    props,
+    handle,
+    kinds,
+    page.results,
+  );
   const confirmed = useStore(session.store, (state) => state.indexConfirmed);
   const openDisabled =
     !confirmed || getEpicSessionHandleHostId(handle) === null;
@@ -247,6 +281,34 @@ function IndexedSwitcherArtifacts(
     });
   };
 
+  const renderHit = (
+    hit: Pick<ArtifactTypeHit, "artifactId" | "kind" | "title" | "status">,
+  ) => (
+    <IndexedSwitcherArtifactRow
+      key={hit.artifactId}
+      epicId={props.epicId}
+      tabId={tabId}
+      depth={0}
+      record={{
+        id: hit.artifactId,
+        type: hit.kind,
+        name: displayTitle(hit.title, hit.kind),
+        status: hit.status,
+      }}
+      disclosure={null}
+      openArtifact={openArtifact}
+      openDisabled={openDisabled || searchQuery !== debouncedQuery}
+    />
+  );
+  if (typeActive) {
+    return (
+      <ArtifactTypePage page={page}>
+        <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1 pb-safe-bottom">
+          {page.results.map(renderHit)}
+        </div>
+      </ArtifactTypePage>
+    );
+  }
   if (!search.searchActive) {
     return (
       <IndexedSwitcherBrowse
@@ -262,24 +324,20 @@ function IndexedSwitcherArtifacts(
   const hits = search.results;
   return (
     <SwitcherArtifactSearchResults search={search} resultCount={hits.length}>
-      {hits.map((hit) => (
-        <IndexedSwitcherArtifactRow
-          key={hit.artifactId}
-          epicId={props.epicId}
-          tabId={tabId}
-          depth={0}
-          record={{
-            id: hit.artifactId,
-            type: hit.kind,
-            name: displayTitle(hit.title, hit.kind),
-            status: hit.status,
-          }}
-          disclosure={null}
-          openArtifact={openArtifact}
-          openDisabled={openDisabled || searchQuery !== debouncedQuery}
-        />
-      ))}
+      {hits.map(renderHit)}
     </SwitcherArtifactSearchResults>
+  );
+}
+
+function NoArtifactsOfType() {
+  return (
+    <SidebarPanelEmptyState
+      icon={FileText}
+      title="No artifacts match this filter."
+      description={null}
+      action={null}
+      testId={undefined}
+    />
   );
 }
 
@@ -293,25 +351,35 @@ function useOpenSwitcherIndexArtifact(
     readonly searchQuery: string;
   },
   handle: OpenEpicStoreHandle,
+  kinds: readonly ArtifactTypeHit["kind"][],
+  typeHits: readonly ArtifactTypeHit[],
 ) {
   const activate = useSwitcherActivate(tabId, onClose);
-  const requestPin = useArtifactPinRequest(session);
-  const mountedScope = useRef<symbol | null>(null);
+  const actionScope = useMemo(
+    () => ({ handle, kinds, searchQuery, session, tabId, typeHits }),
+    [handle, kinds, searchQuery, session, tabId, typeHits],
+  );
+  const requestPin = useArtifactPinRequest(session, actionScope);
+  const mountedScope = useRef<typeof actionScope | null>(null);
   useLayoutEffect(() => {
-    mountedScope.current = Symbol();
+    mountedScope.current = actionScope;
     return () => {
       mountedScope.current = null;
     };
-  }, [handle, searchQuery, session, tabId]);
+  }, [actionScope]);
 
   return (artifactId: string): void => {
     const hostId = getEpicSessionHandleHostId(handle);
     const confirmation = epicIndexConfirmationOf(session);
-    const scope = mountedScope.current;
-    if (hostId === null || confirmation === null || scope === null) return;
+    if (
+      hostId === null ||
+      confirmation === null ||
+      mountedScope.current !== actionScope
+    )
+      return;
     void requestPin(artifactId).then((pin) => {
       if (
-        mountedScope.current !== scope ||
+        mountedScope.current !== actionScope ||
         getEpicSessionHandleHostId(handle) !== hostId ||
         epicIndexConfirmationOf(session) !== confirmation ||
         pin.state === "cancelled"

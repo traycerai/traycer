@@ -1,3 +1,4 @@
+import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { create } from "zustand";
 import {
@@ -82,6 +83,7 @@ export function matchesChatOwnershipFilter(
 // persist; a default ("Last updated", descending) restores as the shared
 // DEFAULT_SORT_MODE so a reload shows the projector's canonical order.
 export const EMPTY_CHAT_SORT: SortMode = DEFAULT_SORT_MODE;
+const NO_ARTIFACT_KINDS: readonly EpicArtifactKind[] = [];
 export const EMPTY_ARTIFACT_SORT: SortMode = DEFAULT_SORT_MODE;
 
 export function isSortModeActive(mode: SortMode): boolean {
@@ -197,6 +199,10 @@ interface LeftPanelStore {
     Record<string, ChatArchiveVisibility>
   >;
   readonly chatSortByEpicId: Readonly<Record<string, SortMode>>;
+  // Type narrows the current session's results. Only the tree order persists.
+  readonly artifactKindsByEpicId: Readonly<
+    Record<string, readonly EpicArtifactKind[]>
+  >;
   readonly artifactSortByEpicId: Readonly<Record<string, SortMode>>;
 
   readonly getActivePanelId: (tabId: string) => RailPanelId;
@@ -261,6 +267,8 @@ interface LeftPanelStore {
   readonly resetChatView: (epicId: string) => void;
   readonly setArtifactSortField: (epicId: string, field: SortField) => void;
   readonly toggleArtifactSortDirection: (epicId: string) => void;
+  readonly toggleArtifactKind: (epicId: string, kind: EpicArtifactKind) => void;
+  readonly clearArtifactTypeFilter: (epicId: string) => void;
   readonly resetArtifactView: (epicId: string) => void;
 }
 
@@ -310,6 +318,7 @@ function mergeLeftPanelPersistedState(
   const merged: LeftPanelStore = { ...currentState, ...persistedState };
   return {
     ...merged,
+    artifactKindsByEpicId: currentState.artifactKindsByEpicId,
     activePanelIdByTabId: storedActivePanelIds(merged.activePanelIdByTabId),
     panelSectionCollapsedByPanelId: retiredThreadsOpen(
       merged.activePanelIdByTabId,
@@ -501,6 +510,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       chatArchiveVisibilityByEpicId: {},
       chatSortByEpicId: {},
       artifactSortByEpicId: {},
+      artifactKindsByEpicId: {},
 
       getActivePanelId: (tabId) => activePanel(get(), tabId),
 
@@ -941,13 +951,48 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
         });
       },
 
+      toggleArtifactKind: (epicId, kind) => {
+        set((state) => {
+          const current = getFilterOrEmpty(
+            state.artifactKindsByEpicId,
+            epicId,
+            NO_ARTIFACT_KINDS,
+          );
+          // The index accepts a strictly ascending set of kinds.
+          const kinds = current.includes(kind)
+            ? current.filter((value) => value !== kind)
+            : [...current, kind].sort();
+          const artifactKindsByEpicId = {
+            ...state.artifactKindsByEpicId,
+            [epicId]: kinds,
+          };
+          if (kinds.length === 0) delete artifactKindsByEpicId[epicId];
+          return { artifactKindsByEpicId };
+        });
+      },
+
+      clearArtifactTypeFilter: (epicId) => {
+        set((state) => {
+          if (!Object.hasOwn(state.artifactKindsByEpicId, epicId)) return state;
+          const artifactKindsByEpicId = { ...state.artifactKindsByEpicId };
+          delete artifactKindsByEpicId[epicId];
+          return { artifactKindsByEpicId };
+        });
+      },
+
       resetArtifactView: (epicId) => {
         set((state) => {
-          if (!Object.hasOwn(state.artifactSortByEpicId, epicId)) return state;
+          if (
+            !Object.hasOwn(state.artifactSortByEpicId, epicId) &&
+            !Object.hasOwn(state.artifactKindsByEpicId, epicId)
+          )
+            return state;
 
           const artifactSortByEpicId = { ...state.artifactSortByEpicId };
           delete artifactSortByEpicId[epicId];
-          return { artifactSortByEpicId };
+          const artifactKindsByEpicId = { ...state.artifactKindsByEpicId };
+          delete artifactKindsByEpicId[epicId];
+          return { artifactSortByEpicId, artifactKindsByEpicId };
         });
       },
     }),
@@ -1022,6 +1067,14 @@ export function useChatArchiveVisibility(
 export function useChatSort(epicId: string): SortMode {
   return useLeftPanelStore((s) =>
     getFilterOrEmpty(s.chatSortByEpicId, epicId, EMPTY_CHAT_SORT),
+  );
+}
+
+export function useArtifactTypeFilter(
+  epicId: string,
+): readonly EpicArtifactKind[] {
+  return useLeftPanelStore((s) =>
+    getFilterOrEmpty(s.artifactKindsByEpicId, epicId, NO_ARTIFACT_KINDS),
   );
 }
 

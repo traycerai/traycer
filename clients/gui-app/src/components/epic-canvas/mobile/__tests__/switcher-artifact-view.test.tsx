@@ -112,7 +112,7 @@ vi.mock("@/lib/epic-selectors", () => ({
           title: record.name,
           type: record.type,
           createdAt: index,
-          updatedAt: index,
+          updatedAt: holder.artifacts.byId[record.id].updatedAt,
         },
       ]),
     ),
@@ -197,6 +197,7 @@ beforeEach(() => {
   // Start each case from the default sort.
   useLeftPanelStore.setState({
     artifactSortByEpicId: {},
+    artifactKindsByEpicId: {},
   });
 });
 
@@ -220,7 +221,7 @@ describe("switcher Artifacts browsing", () => {
     const view = render(<SwitcherArtifactsList {...PROPS} />);
     expect(renderedArtifactNames()).toEqual(["Bravo", "Alpha"]);
     expect(
-      screen.getByRole("button", { name: "Sort artifacts" }),
+      screen.getByRole("button", { name: "Filter artifacts" }),
     ).toBeDefined();
 
     useLeftPanelStore.getState().setArtifactSortField(EPIC_ID, SORT_FIELD.Name);
@@ -229,7 +230,58 @@ describe("switcher Artifacts browsing", () => {
     expect(renderedArtifactNames()).toEqual(["Alpha", "Bravo"]);
     expect(
       screen.getByRole("button", {
-        name: "Sort artifacts, ordered by Name ascending",
+        name: "Filter artifacts, ordered by Name ascending",
+      }),
+    ).toBeDefined();
+  });
+
+  it("keeps the epic's sort on a type-only list of projected artifacts", () => {
+    holder.records = [
+      artifactRecord("t-1", "Zulu ticket", "ticket", 0),
+      artifactRecord("t-2", "Alpha ticket", "ticket", 0),
+      artifactRecord("s-1", "Mid spec", "spec", null),
+    ];
+    seedArtifacts([
+      { id: "t-1", kind: "ticket", status: 0, updatedAt: 2 },
+      { id: "t-2", kind: "ticket", status: 0, updatedAt: 1 },
+      { id: "s-1", kind: "spec", status: null, updatedAt: 3 },
+    ]);
+    useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "ticket");
+    const view = render(<SwitcherArtifactsList {...PROPS} />);
+    expect(renderedArtifactNames()).toEqual(["Zulu ticket", "Alpha ticket"]);
+
+    useLeftPanelStore.getState().setArtifactSortField(EPIC_ID, SORT_FIELD.Name);
+    useLeftPanelStore.getState().toggleArtifactSortDirection(EPIC_ID);
+    view.rerender(<SwitcherArtifactsList {...PROPS} />);
+
+    expect(renderedArtifactNames()).toEqual(["Alpha ticket", "Zulu ticket"]);
+    // Ordering is not announced while the types fix what the menu names.
+    expect(
+      screen.getByRole("button", {
+        name: "Filter artifacts, 1 filter active",
+      }),
+    ).toBeDefined();
+  });
+
+  it("lists only the epic's selected types, and names the filter on the menu", () => {
+    holder.records = [
+      artifactRecord("a-1", "Alpha spec", "spec", null),
+      artifactRecord("a-2", "Bravo ticket", "ticket", 0),
+    ];
+    seedArtifacts([
+      { id: "a-1", kind: "spec", status: null, updatedAt: 1 },
+      { id: "a-2", kind: "ticket", status: 0, updatedAt: 2 },
+    ]);
+    const view = render(<SwitcherArtifactsList {...PROPS} />);
+    expect(renderedArtifactNames()).toEqual(["Bravo ticket", "Alpha spec"]);
+
+    useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "ticket");
+    view.rerender(<SwitcherArtifactsList {...PROPS} />);
+
+    expect(renderedArtifactNames()).toEqual(["Bravo ticket"]);
+    expect(
+      screen.getByRole("button", {
+        name: "Filter artifacts, 1 filter active",
       }),
     ).toBeDefined();
   });

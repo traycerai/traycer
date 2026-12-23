@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import type {
   ArtifactIndexSession,
   ArtifactPinOutcome,
@@ -8,19 +8,20 @@ import type {
  * Asks `session` for one artifact's answer at the row grade, for an action a
  * person started on an artifact nothing on screen may hold (opening a search
  * hit, a chip, a reference): latest wins, so a newer request or the caller
- * unmounting ends the one before as `cancelled`. Otherwise it ends only on an
- * answer or the session closing.
+ * leaving the scope that initiated the action ends the previous pin as
+ * `cancelled`, even when the computer never answers.
  */
 export function useArtifactPinRequest(
   session: ArtifactIndexSession | null,
+  scope: object | null,
 ): (artifactId: string) => Promise<ArtifactPinOutcome> {
   const pending = useRef<AbortController | null>(null);
-  useEffect(
+  useLayoutEffect(
     () => () => {
       pending.current?.abort();
       pending.current = null;
     },
-    [],
+    [session, scope],
   );
   return useCallback(
     (artifactId: string): Promise<ArtifactPinOutcome> => {

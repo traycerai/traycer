@@ -1,24 +1,37 @@
-import { ArrowDownWideNarrow, RotateCcw } from "lucide-react";
+import { ListFilter, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { OrderingDetail } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-details";
-import { artifactSortTriggerLabel } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-shared";
+import {
+  ArtifactTypeDetail,
+  OrderingDetail,
+  ViewMenuBadge,
+} from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-details";
+import { artifactViewTriggerLabel } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-shared";
 import { ARTIFACT_SORT_FIELDS } from "@/lib/epic-sort";
 import {
   isSortModeActive,
   useArtifactSort,
+  useArtifactTypeFilter,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 
-export function SwitcherArtifactsViewMenu(props: { readonly epicId: string }) {
+export function SwitcherArtifactsViewMenu(props: {
+  readonly epicId: string;
+  readonly searching: boolean;
+  readonly indexed: boolean;
+}) {
   const { epicId } = props;
   const sort = useArtifactSort(epicId);
+  const kinds = useArtifactTypeFilter(epicId);
+  const fixedOrder = props.searching || (props.indexed && kinds.length > 0);
   const setArtifactSortField = useLeftPanelStore(
     (state) => state.setArtifactSortField,
   );
@@ -36,10 +49,12 @@ export function SwitcherArtifactsViewMenu(props: { readonly epicId: string }) {
           type="button"
           variant="muted"
           size="icon-sm"
-          aria-label={artifactSortTriggerLabel(sort)}
+          className="relative"
+          aria-label={artifactViewTriggerLabel(sort, kinds.length, fixedOrder)}
           data-testid="switcher-artifacts-view-menu"
         >
-          <ArrowDownWideNarrow className="size-4" />
+          <ListFilter className="size-4" />
+          <ViewMenuBadge filterCount={kinds.length} />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
@@ -48,13 +63,25 @@ export function SwitcherArtifactsViewMenu(props: { readonly epicId: string }) {
         style={{ maxHeight: "min(50dvh, 20rem)" }}
         data-testid="switcher-artifacts-view-menu-content"
       >
-        <OrderingDetail
-          fields={ARTIFACT_SORT_FIELDS}
-          sort={sort}
-          onFieldChange={(field) => setArtifactSortField(epicId, field)}
-          onToggleDirection={() => toggleArtifactSortDirection(epicId)}
-        />
-        {isSortModeActive(sort) ? (
+        {fixedOrder ? (
+          <DropdownMenuItem disabled>
+            Ordering
+            <DropdownMenuShortcut>
+              {props.searching ? "Relevance" : "Results order"}
+            </DropdownMenuShortcut>
+          </DropdownMenuItem>
+        ) : (
+          <OrderingDetail
+            fields={ARTIFACT_SORT_FIELDS}
+            sort={sort}
+            onFieldChange={(field) => setArtifactSortField(epicId, field)}
+            onToggleDirection={() => toggleArtifactSortDirection(epicId)}
+          />
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>Type</DropdownMenuLabel>
+        <ArtifactTypeDetail epicId={epicId} />
+        {kinds.length > 0 || isSortModeActive(sort) ? (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem

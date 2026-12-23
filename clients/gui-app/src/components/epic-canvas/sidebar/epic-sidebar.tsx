@@ -130,6 +130,7 @@ import {
   DEFAULT_LEFT_PANEL_ID,
   useActiveLeftPanelId,
   useAcknowledgedRootCreatePending,
+  useArtifactTypeFilter,
   useCommentsPanelRevealed,
   useEpicLeftPanelStore,
   useLocalRootCreatePending,
@@ -2446,6 +2447,7 @@ function ArtifactHeaderMoreMenu(props: {
   readonly enterSelection: () => void;
 }) {
   const searchAvailable = useArtifactSearchAvailable();
+  const filtered = useArtifactTypeFilter(props.epicId).length > 0;
   const menu = useHeaderMenu(props.tabId, "artifacts");
   const placement = useHeaderMenuPlacement();
 
@@ -2475,12 +2477,12 @@ function ArtifactHeaderMoreMenu(props: {
           </DropdownMenuItem>
         ) : null}
         <DeletedArtifactsOpenMenuItem epicId={props.epicId} />
-        <DropdownMenuItem onSelect={props.onCollapseAll}>
+        <DropdownMenuItem disabled={filtered} onSelect={props.onCollapseAll}>
           <CopyMinus className="size-4" />
           Collapse all
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={!props.canSelect}
+          disabled={filtered || !props.canSelect}
           onSelect={props.enterSelection}
         >
           <ListChecks className="size-4" />
