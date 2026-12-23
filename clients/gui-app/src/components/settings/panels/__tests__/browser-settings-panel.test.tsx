@@ -2,14 +2,19 @@ import "../../../../../__tests__/test-browser-apis";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserSettingsPanel } from "@/components/settings/panels/browser-settings-panel";
+import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 /**
  * Settings > Browser, rendered the same way as
  * `browser-settings-section-no-host-runtime.test.tsx` (no `<HostRuntimeProvider>`
- * above it): only the `tileBrowser` row's placement-preservation logic is under
- * test here, which has nothing to do with the host-gated website-sessions group.
+ * above it): the rows under test have nothing to do with the host-gated
+ * website-sessions group.
  */
+
+vi.mock("@/lib/settings-navigation", () => ({
+  navigateToSettingsSection: vi.fn(),
+}));
 
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHostOrNull: () => ({ browserView: {} }),
@@ -38,50 +43,26 @@ function choose(control: string, option: string): void {
 }
 
 describe("<BrowserSettingsPanel /> browser placement", () => {
-  it("seeds the other categories from the old shared default when switching to per-category", () => {
-    useSettingsStore.setState({
-      tilePlacement: {
-        default: "split",
-        content: "split",
-        conversation: "split",
-        browser: "split",
-        sideChat: "split",
-      },
-    });
-    render(<BrowserSettingsPanel />);
-
-    choose("Open browser tabs", "Picture in picture");
-
-    expect(useSettingsStore.getState().tilePlacement).toEqual({
-      default: "per-category",
-      browser: "pip",
-      content: "split",
-      conversation: "split",
-      sideChat: "split",
-    });
-  });
-
-  it("writes only the browser field once already per-category, leaving the rest alone", () => {
+  it("states where browser tabs open and links to the page that sets it", () => {
     useSettingsStore.setState({
       tilePlacement: {
         default: "per-category",
         content: "tab",
-        conversation: "split",
-        browser: "tab",
-        sideChat: "split",
+        conversation: "tab",
+        browser: "pip",
+        sideChat: "tab",
       },
     });
     render(<BrowserSettingsPanel />);
 
-    choose("Open browser tabs", "In a new split");
+    expect(
+      screen.getByText("Picture in picture. Set in Opening behavior."),
+    ).not.toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change where browser tabs open" }),
+    );
 
-    expect(useSettingsStore.getState().tilePlacement).toEqual({
-      default: "per-category",
-      content: "tab",
-      conversation: "split",
-      browser: "split",
-      sideChat: "split",
-    });
+    expect(navigateToSettingsSection).toHaveBeenCalledWith("opening-behavior");
   });
 });
 

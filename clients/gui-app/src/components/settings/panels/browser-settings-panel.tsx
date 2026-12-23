@@ -7,36 +7,29 @@ import { BROWSER } from "@/components/settings/panels/browser-settings.definitio
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SettingsRow } from "@/components/settings/settings-row";
+import { Button } from "@/components/ui/button";
+import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import {
+  BROWSER_TILE_PLACEMENT_LABELS,
+  effectiveBrowserPlacement,
+} from "@/lib/settings/browser-tile-placement";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
-import { shiftLabel } from "@/lib/keybindings/platform";
 import { trackSettingChanged, type AnalyticsSetting } from "@/lib/analytics";
 import {
   isAgentTabSurfacing,
-  isBrowserTilePlacement,
   useSettingsStore,
   type AgentTabSurfacing,
-  type BrowserTilePlacement,
 } from "@/stores/settings/settings-store";
 
 import { BrowserSettingsSection } from "@/components/settings/browser-settings-section";
 import { EnumSelect } from "@/components/settings/settings-enum-select";
 
-const BROWSER_TILE_PLACEMENT_LABELS: Record<BrowserTilePlacement, string> = {
-  tab: "In this pane",
-  split: "In a new split",
-  pip: "Picture in picture",
-};
 const AGENT_TAB_SURFACING_LABELS: Record<AgentTabSurfacing, string> = {
   surface: "Like any browser tile",
   off: "Leave in the sidebar",
 };
-
-const SINGLE_TILE_VIEWPORT_NOTE =
-  "Narrow windows show one tile at a time, so everything opens in this pane.";
-
-const MODIFIER_LEGEND = `${shiftLabel()}-click opens a tile in a split · middle-click opens it in the background`;
 
 function trackBrowserSetting(setting: AnalyticsSetting): void {
   trackSettingChanged("browser", setting);
@@ -46,10 +39,10 @@ export function BrowserSettingsPanel(): ReactNode {
   const searchEngine = useSettingsStore((s) => s.browserSearchEngine);
   const setSearchEngine = useSettingsStore((s) => s.setBrowserSearchEngine);
   const tilePlacement = useSettingsStore((s) => s.tilePlacement);
-  const setTilePlacement = useSettingsStore((s) => s.setTilePlacement);
   const agentTabSurfacing = useSettingsStore((s) => s.agentTabSurfacing);
   const setAgentTabSurfacing = useSettingsStore((s) => s.setAgentTabSurfacing);
   const compact = useSettingsDensity() === "compact";
+  const browserPlacement = effectiveBrowserPlacement(tilePlacement);
   const singleTileViewport = useIsMobileViewport();
 
   return (
@@ -83,41 +76,25 @@ export function BrowserSettingsPanel(): ReactNode {
           />
           <SettingsRow
             row={BROWSER.definitions.tileBrowser}
-            status={singleTileViewport ? SINGLE_TILE_VIEWPORT_NOTE : undefined}
+            // A narrow window shows one tile at a time, so no placement holds.
+            status={
+              singleTileViewport
+                ? "Set in Opening behavior."
+                : `${BROWSER_TILE_PLACEMENT_LABELS[browserPlacement]}. Set in Opening behavior.`
+            }
             control={
-              <EnumSelect
-                labels={BROWSER_TILE_PLACEMENT_LABELS}
-                isValue={isBrowserTilePlacement}
-                value={
-                  tilePlacement.default === "per-category"
-                    ? tilePlacement.browser
-                    : tilePlacement.default
-                }
-                onValueChange={(browser) => {
-                  trackBrowserSetting("tilePlacement");
-                  // Preserve other categories' effective placement when enabling overrides.
-                  setTilePlacement(
-                    tilePlacement.default === "per-category"
-                      ? { browser }
-                      : {
-                          default: "per-category",
-                          browser,
-                          content: tilePlacement.default,
-                          conversation: tilePlacement.default,
-                          sideChat: tilePlacement.default,
-                        },
-                  );
-                }}
-                ariaLabel="Open browser tabs"
-              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label="Change where browser tabs open"
+                onClick={() => navigateToSettingsSection("opening-behavior")}
+              >
+                Change
+              </Button>
             }
           />
         </SettingsGroup>
-
-        {/* Under the placement row it is about, not at the foot of the page. */}
-        <p className="px-1 text-ui-sm text-muted-foreground">
-          {MODIFIER_LEGEND}
-        </p>
 
         <BrowserSettingsSection
           agentOpenedTabsRow={

@@ -431,15 +431,15 @@ describe("<SettingsSidebar /> leader hints", () => {
     expect(section?.label).toBe("Agents");
   });
 
-  it("labels application sounds and alerts apart", () => {
-    const sounds = SETTINGS_SECTIONS.find(
+  it("labels application music and alerts apart", () => {
+    const music = SETTINGS_SECTIONS.find(
       (section) => section.id === "app-notifications",
     );
     const alerts = SETTINGS_SECTIONS.find((section) => section.id === "alerts");
-    expect(sounds?.label).toBe("Sounds");
+    expect(music?.label).toBe("Music");
     expect(alerts?.label).toBe("Alerts");
     // Different controls, so different icons too (the rail-table rule).
-    expect(sounds?.icon).not.toBe(alerts?.icon);
+    expect(music?.icon).not.toBe(alerts?.icon);
   });
 
   it("puts Getting started before General in the application settings order", () => {

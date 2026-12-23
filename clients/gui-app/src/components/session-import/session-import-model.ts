@@ -216,6 +216,7 @@ export type SessionImportWizardAction =
       readonly selectionKeys: ReadonlyArray<string>;
       readonly selected: boolean;
     }
+  | { readonly kind: "selectionCleared" }
   | { readonly kind: "queryChanged"; readonly query: string }
   | {
       readonly kind: "providerScopeToggled";
@@ -430,6 +431,9 @@ function applyUserAction(
         else selected.delete(key);
       }
       return { ...state, selected };
+    }
+    case "selectionCleared": {
+      return { ...state, selected: new Set() };
     }
     case "queryChanged": {
       return { ...state, query: action.query };

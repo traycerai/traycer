@@ -1,3 +1,4 @@
+import { shortMachineName } from "@/lib/host/short-machine-name";
 import {
   HOST_FROZEN_WORD,
   HOST_SANDBOX_STATE_WORDS,
@@ -427,8 +428,10 @@ function qualifyCompactGroup(
 function qualifiedChoices(choices: readonly HostChoice[]): HostChoice[] {
   const details = new Map<HostChoice, string>();
   const replacements = new Map<HostChoice, HostChoice>();
+  // Grouped by the name a row draws, so two full names that shorten to the
+  // same words still get their cues.
   for (const group of Map.groupBy(choices, (row) =>
-    normalize(row.name),
+    normalize(shortMachineName(row.name)),
   ).values()) {
     if (group.length < 2) continue;
     qualifyCompactGroup(group, replacements);

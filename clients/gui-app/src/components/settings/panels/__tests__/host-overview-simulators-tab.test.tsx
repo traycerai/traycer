@@ -40,7 +40,7 @@ import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 
 /**
  * The Host panel's Mobile simulators tab: one switch that gates the rest.
- * Off: the switch with the platform status folded into its description, and
+ * Off: the switch with each platform listed under it, and
  * the tools row only while the tools are still downloaded; on: Platforms and
  * the tools row. Never an agent row. Every host-facing hook is a fake, so
  * each case is one published state.
@@ -296,6 +296,13 @@ function switchRow(): HTMLElement {
   return screen.getByTestId("settings-simulators-enabled");
 }
 
+/** The platforms listed under the switch or on their own row. */
+function platformLines(): ReadonlyArray<string> {
+  return within(screen.getByRole("list", { name: "Platforms" }))
+    .getAllByRole("listitem")
+    .map((item) => item.textContent);
+}
+
 describe("HostOverviewSimulatorsTab", () => {
   it("offers no simulator controls and starts no reads for an unusable host with retained capabilities and status", () => {
     fakes.config = { enabled: true, idleMinutes: 15 };
@@ -332,17 +339,14 @@ describe("HostOverviewSimulatorsTab", () => {
     expect(screen.queryByTestId("settings-simulators-agent-access")).toBeNull();
   });
 
-  it("off: shows the switch with the platform status folded in, no Platforms row, and no tools row when nothing is downloaded", () => {
+  it("off: lists the platforms under the switch, with no Platforms row, and no tools row when nothing is downloaded", () => {
     fakes.config = { enabled: false };
     fakes.status = { ...withPack(OFF, null), installed: null };
     renderTab();
     const card = screen.getByTestId("host-overview-mobile-simulators");
     expect(card.textContent).toContain("Use mobile simulators");
     expect(card.textContent).toContain("let agents drive them");
-    expect(card.textContent).toContain(
-      "iOS available. Android: No Android SDK.",
-    );
-    expect(screen.queryByTestId("settings-simulator-platform-ios")).toBeNull();
+    expect(platformLines()).toEqual(["iOSAvailable", "AndroidNo Android SDK."]);
     expect(screen.queryByTestId("settings-simulator-tools-off")).toBeNull();
     expect(screen.queryByTestId("settings-simulators-agent-access")).toBeNull();
     fireEvent.click(switchRow());
@@ -353,7 +357,6 @@ describe("HostOverviewSimulatorsTab", () => {
     fakes.config = { enabled: false };
     fakes.status = withPack(OFF, null);
     renderTab();
-    expect(screen.queryByTestId("settings-simulator-platform-ios")).toBeNull();
     expect(
       screen.getByTestId("settings-simulator-tools-downloaded").textContent,
     ).toBe("Downloaded, 216 MB. Mobile simulators are off.");
@@ -421,11 +424,9 @@ describe("HostOverviewSimulatorsTab", () => {
     expect(ready.textContent).toContain("Installed.");
     expect(ready.textContent).toContain("0.15.3-0.21.25.22.23.3");
     expect(screen.queryByTestId("settings-simulators-remove-tools")).toBeNull();
-    // The switch's description carries no platform status while on: the
-    // Platforms row says it.
-    expect(
-      screen.getByTestId("host-overview-mobile-simulators").textContent,
-    ).not.toContain("iOS available.");
+    // The switch's own row lists no platforms while on: the Platforms row
+    // does, so there is one list.
+    expect(screen.getAllByRole("list", { name: "Platforms" })).toHaveLength(1);
     fireEvent.click(switchRow());
     expect(fakes.write).toHaveBeenCalledWith({ enabled: false });
   });
@@ -472,9 +473,7 @@ describe("HostOverviewSimulatorsTab", () => {
     };
     renderTab();
     expect(switchRow().hasAttribute("disabled")).toBe(true);
-    expect(
-      screen.getByTestId("host-overview-mobile-simulators").textContent,
-    ).toContain("iOS: No Xcode. Android: No Android SDK.");
+    expect(platformLines()).toEqual(["iOSNo Xcode.", "AndroidNo Android SDK."]);
   });
 
   describe("setting up with an agent", () => {
@@ -792,9 +791,7 @@ describe("HostOverviewSimulatorsTab", () => {
       await waitFor(() => {
         expect(switchRow().hasAttribute("disabled")).toBe(false);
       });
-      expect(
-        screen.getByTestId("host-overview-mobile-simulators").textContent,
-      ).toContain("iOS available. Android available.");
+      expect(platformLines()).toEqual(["iOSAvailable", "AndroidAvailable"]);
       // Nothing is unavailable any more, so there is nothing to check.
       expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
     });

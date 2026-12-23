@@ -665,7 +665,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       providerOption("Droid").getAttribute("data-settings-provider-enabled"),
     ).toBe("true");
     expect(providerPieces("Droid").subtitle).not.toBe("off");
-    expect(droidSwitch.parentElement?.textContent).toContain("Enabled");
     expect(screen.queryByText(/Changed by/)).toBeNull();
     expect(droidPuts(harness)).toEqual([
       expect.objectContaining({

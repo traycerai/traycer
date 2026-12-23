@@ -192,7 +192,17 @@ function NameColorFields(props: {
         />
       </div>
       <div className="space-y-1.5">
-        <Label>Color</Label>
+        <div className="flex min-w-0 items-center justify-between gap-3">
+          <Label>Color</Label>
+          {/* How the label reads on a task, with the name and color so far. */}
+          <span
+            aria-hidden
+            className="flex min-w-0 items-center gap-1 rounded border border-border px-1.5 py-0.5 text-ui-xs text-muted-foreground"
+          >
+            <OrganizationDot color={props.color} />
+            <span className="truncate">{props.name.trim() || "Label"}</span>
+          </span>
+        </div>
         {props.colorReadOnly ? (
           <OrganizationDot color={props.color} />
         ) : (

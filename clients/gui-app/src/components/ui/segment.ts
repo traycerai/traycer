@@ -14,9 +14,10 @@ export const SEGMENT_TRACK_CLASS =
 
 export function segmentClass(active: boolean): string {
   return cn(
-    "inline-flex h-6 items-center justify-center gap-1.5 rounded-sm border px-2.5 text-ui-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+    "inline-flex h-6 items-center justify-center gap-1.5 rounded-sm border px-2.5 text-ui-xs whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50",
     active
-      ? "border-control-border bg-background text-foreground dark:bg-foreground/15"
+      ? // `segment-picked` restates the pick for a forced palette (`index.css`).
+        "segment-picked border-control-border bg-background text-foreground dark:bg-foreground/15"
       : "border-transparent text-muted-foreground enabled:hover:bg-foreground/5",
   );
 }

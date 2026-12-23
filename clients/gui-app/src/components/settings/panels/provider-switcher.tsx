@@ -19,6 +19,7 @@ import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import {
   DEFAULT_PROVIDER_RAIL_VIEW,
   filterProviderRail,
+  isProviderRailViewActive,
   PROVIDER_RAIL_STATUS,
   PROVIDER_RAIL_STATUS_OPTIONS,
   type ProviderRailStatus,
@@ -59,6 +60,7 @@ export function ProviderSwitcher(props: {
   const [view, setView] = useState<ProviderRailView>(
     DEFAULT_PROVIDER_RAIL_VIEW,
   );
+  const listed = filterProviderRail(rows, view);
   const name = PROVIDER_DISPLAY_NAMES[providerId];
   const state =
     rows.find((row) => row.providerId === providerId)?.subtitle ?? null;
@@ -106,7 +108,12 @@ export function ProviderSwitcher(props: {
             data-testid="provider-rail-search-input"
           />
           {props.statusFilter ? (
-            <div className="shrink-0 px-1 pt-1">
+            <div
+              role="presentation"
+              className="shrink-0 px-1 pt-1"
+              // The list would take the Enter for its highlighted provider.
+              onKeyDown={(event) => event.stopPropagation()}
+            >
               <SettingsSegmentedControl
                 value={view.status}
                 options={PROVIDER_RAIL_STATUS_OPTIONS}
@@ -119,13 +126,19 @@ export function ProviderSwitcher(props: {
               />
             </div>
           ) : null}
+          {/* An empty list says so itself. */}
+          <p role="status" className="sr-only">
+            {isProviderRailViewActive(view) && listed.length > 0
+              ? `${String(listed.length)} ${listed.length === 1 ? "provider" : "providers"}`
+              : null}
+          </p>
           <CommandList label="Providers">
             <CommandNoMatch
               things="providers"
               empty={NONE_WITH_STATUS[view.status]}
             />
             <CommandGroup>
-              {filterProviderRail(rows, view).map((row) => (
+              {listed.map((row) => (
                 <CommandItem
                   key={row.providerId}
                   value={row.providerId}

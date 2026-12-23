@@ -85,14 +85,6 @@ function colorFor(theme: ThemeDefinition, token: ThemeToken): string {
   return setColor(theme, token) ?? followedColor(theme, token);
 }
 
-/** The colors a theme may leave unset. */
-const FOLLOWING_TOKENS: ReadonlySet<ThemeToken> = new Set<ThemeToken>([
-  "term-foreground",
-  "term-background",
-  "term-cursor",
-  "term-selection",
-]);
-
 /** The two alpha digits are said only where the color is see-through. */
 function colorText(color: string): string {
   return color.length === 9 && color.endsWith("ff") ? color.slice(0, 7) : color;
@@ -180,7 +172,7 @@ function ColorField({
         aria-invalid={invalid}
         aria-describedby={invalid ? errorId : undefined}
         value={text}
-        placeholder={FOLLOWING_TOKENS.has(token) ? "Automatic" : undefined}
+        placeholder={automatic ? "Automatic" : undefined}
         className="h-7 min-w-0 bg-transparent text-xs"
         onChange={(event) => {
           const value = event.target.value;
@@ -189,9 +181,8 @@ function ColorField({
             rendered: normalized === null ? saved : colorText(normalized),
             text: value,
           });
-          // Emptying a color that can follow another one gives it back.
-          if (normalized || (value === "" && FOLLOWING_TOKENS.has(token)))
-            onChange(token, value);
+          // Blank or unfinished text leaves the last color in the theme.
+          if (normalized) onChange(token, value);
         }}
         font="mono"
       />
@@ -321,12 +312,6 @@ export function ThemeEditorPanel({ draft }: { draft: ThemeDefinition }) {
   const stopInspecting = useCallback(() => setInspecting(false), []);
 
   const updateColor = (token: ThemeToken, value: string) => {
-    if (value === "") {
-      const colors = { ...draft.colors };
-      delete colors[token];
-      setDraft({ ...draft, colors });
-      return;
-    }
     const normalized = normalizeThemeColor(value);
     if (!normalized) return;
     const colors =

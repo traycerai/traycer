@@ -68,8 +68,12 @@ export function OpenEpicInNewWindowDialog(
     isError,
     isFetching,
     isLoading,
+    isPlaceholderData,
     refetch,
   } = tasksQuery;
+  // A row can be picked only while it answers what is typed now: the text waits
+  // out a debounce, and the last search's rows stand in while the next loads.
+  const answersSearch = search.trim() === query && !isPlaceholderData;
   const rows = buildOpenEpicRows(tasks);
   const refreshEpics = useCallback(async () => {
     await refetch();
@@ -114,6 +118,8 @@ export function OpenEpicInNewWindowDialog(
               aria-label="Refresh tasks"
               disabled={refresh.refreshing || hostId === null}
               onClick={refresh.trigger}
+              // The list would take the Enter for its highlighted task.
+              onKeyDown={(event) => event.stopPropagation()}
             >
               <RefreshIcon refreshing={refresh.refreshing} />
             </Button>
@@ -121,8 +127,11 @@ export function OpenEpicInNewWindowDialog(
           <OpenEpicPickerBody
             state={openEpicPickerBodyState({
               rows,
-              isLoading: isLoading || (isFetching && queryData === undefined),
-              isError,
+              isLoading:
+                !answersSearch ||
+                isLoading ||
+                (isFetching && queryData === undefined),
+              isError: isError && answersSearch,
               isAvailable: props.flow.isAvailable,
               initialLegRefused,
               hasNextPage,
@@ -312,6 +321,7 @@ function OpenEpicPickerBody(props: OpenEpicPickerBodyProps): ReactNode {
           size="sm"
           disabled={props.state.pagination.isFetchingNextPage}
           onClick={props.onLoadMore}
+          onKeyDown={(event) => event.stopPropagation()}
           className="mt-2 w-full justify-center"
         >
           {props.state.pagination.isFetchingNextPage ? (

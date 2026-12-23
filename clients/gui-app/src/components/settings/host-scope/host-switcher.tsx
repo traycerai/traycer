@@ -768,7 +768,11 @@ function HostSwitcherMenu(
         renderRow={(choice) => {
           const row = byId.get(choice.hostId);
           return row ? (
-            <HostOptionRow host={row.host} choiceName={choice.name} />
+            <HostOptionRow
+              host={row.host}
+              choiceName={shortMachineName(choice.name)}
+              fullName={choice.name}
+            />
           ) : null;
         }}
         renderAction={(choice) => {

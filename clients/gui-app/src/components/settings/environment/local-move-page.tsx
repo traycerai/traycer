@@ -23,6 +23,8 @@ interface LocalMovePageCopy {
   readonly description: string;
   /** What the page gives, in one line. */
   readonly gain: string;
+  /** Names the move where the page's gain does not need it; else `null`. */
+  readonly offer: string | null;
   /** What moving the computer adds on it. */
   readonly afterMove: (hostName: string) => string;
 }
@@ -41,8 +43,9 @@ const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
         title: SANDBOXES.page.label,
         description: SANDBOXES.page.description,
         gain: "You can start a sandbox from any task now.",
-        afterMove: (hostName) =>
-          `Move ${hostName} to Personal and your sandboxes get the settings you set up here, and agents on ${hostName} can start sandboxes too.`,
+        offer: "Share settings with sandboxes",
+        afterMove: () =>
+          "After the move, your sandboxes get the settings you set up here, and agents on this computer can start sandboxes too.",
       },
     ],
     [
@@ -51,6 +54,7 @@ const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
         title: STORAGE.page.label,
         description: STORAGE.page.description,
         gain: "Keep agents in the cloud instead of on disk, and clear out tasks nobody has used.",
+        offer: null,
         afterMove: (hostName) =>
           `Move ${hostName} to Personal to choose this once for every computer you use.`,
       },
@@ -110,12 +114,19 @@ function LocalMovePage(props: {
         <p className="max-w-[64ch] font-medium">{copy.gain}</p>
         {progress ?? (
           <>
-            <p className="max-w-[64ch] text-muted-foreground">
-              {copy.afterMove(hostName)}
-            </p>
+            <div className="max-w-[64ch] space-y-0.5">
+              {copy.offer === null ? null : (
+                <h2 className="text-foreground">{copy.offer}</h2>
+              )}
+              <p className="text-muted-foreground">
+                {copy.afterMove(hostName)}
+              </p>
+            </div>
             <Button
               type="button"
               size="sm"
+              // The page already gives what it is for without the move.
+              variant={copy.offer === null ? "default" : "outline"}
               data-testid="local-move-page-move"
               onClick={() =>
                 openMoveDialog({
@@ -125,7 +136,7 @@ function LocalMovePage(props: {
                 })
               }
             >
-              Move to Personal
+              Move to Personal…
             </Button>
           </>
         )}

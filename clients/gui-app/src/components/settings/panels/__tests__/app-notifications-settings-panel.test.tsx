@@ -22,7 +22,7 @@ describe("<AppNotificationsSettingsPanel />", () => {
       </QueryClientProvider>,
     );
 
-    expect(screen.getByRole("heading", { name: "Sounds" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Music" })).toBeTruthy();
     expect(screen.getByText("Music while you work.")).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Music" })).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: /sound$/ })).toBeNull();

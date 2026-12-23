@@ -5,7 +5,8 @@ export const BROWSER = defineSettingsSection("browser", {
   page: {
     availableWhen: alwaysAvailable,
     label: "Browser",
-    description: "Search, tab placement, and saved website sessions.",
+    description:
+      "Search, tab placement, and saved website sessions. Changes save automatically.",
     keywords: [
       "cookies",
       "logins",
@@ -46,10 +47,10 @@ export const BROWSER = defineSettingsSection("browser", {
   tileBrowser: {
     kind: "row",
     group: "browsing",
-    search: { anchor: "browser-tile-placement" },
+    search: { contributesTo: "browsing" },
     label: "Open browser tabs",
-    description:
-      "Choose where browser tabs appear. Changing this sets a browser-specific placement.",
+    // Drawn as its current value and the way to the page that sets it.
+    description: null,
     availableWhen: alwaysAvailable,
     keywords: ["canvas", "pip", "picture in picture", "split", "pane"],
   },

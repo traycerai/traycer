@@ -215,12 +215,15 @@ function buildDetailRows(
 function DetailsGrid(props: DetailsGridProps): ReactNode {
   return (
     <dl className="grid gap-2">
-      {buildDetailRows(props.snapshot).map(([label, value]) => (
-        <div key={label} className="grid grid-cols-[7rem_1fr] gap-3">
-          <dt className="text-ui-sm text-muted-foreground">{label}</dt>
-          <dd className="min-w-0 truncate text-ui-sm">{value}</dd>
-        </div>
-      ))}
+      {buildDetailRows(props.snapshot)
+        // Contact support, below, is the same address as a button.
+        .filter(([label]) => label !== "Support")
+        .map(([label, value]) => (
+          <div key={label} className="grid grid-cols-[7rem_1fr] gap-3">
+            <dt className="text-ui-sm text-muted-foreground">{label}</dt>
+            <dd className="min-w-0 truncate text-ui-sm">{value}</dd>
+          </div>
+        ))}
     </dl>
   );
 }

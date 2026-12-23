@@ -28,59 +28,24 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("ModesTab", () => {
-  it("renders the default-mode row and writes 'auto' when Auto is chosen", () => {
+  it("writes 'auto' when the Auto radio is picked", () => {
     renderTab();
 
-    // Radix opens the dropdown on pointerdown, not click.
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Full access" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
+    const group = screen.getByRole("radiogroup", {
+      name: "New conversations start in",
     });
-    // Matched on the option's own description, spelled out, not imported: this
-    // is the sentence a user reads before turning the mode on.
-    fireEvent.click(
-      screen.getByRole("menuitemradio", {
-        name: /Runs routine commands\. Asks you about risky ones\./,
-      }),
-    );
+    expect(
+      within(group).getByRole("radio", { name: "Full access", checked: true }),
+    ).not.toBeNull();
+    fireEvent.click(within(group).getByRole("radio", { name: "Auto" }));
 
     expect(useSettingsStore.getState().defaultPermission).toBe("auto");
   });
 
-  // A Settings surface must not open Settings: the row's picker passes
-  // `onOpenPermissionSettings={null}`, so it renders no trailing item.
-  it("renders no trailing 'Permission settings…' item on the default-mode row", () => {
+  it("says the default applies to this app only", () => {
     renderTab();
 
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Full access" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-
-    expect(
-      screen.queryByRole("menuitem", { name: "Permission settings…" }),
-    ).toBeNull();
-  });
-
-  it("captions the row as this app only", () => {
-    renderTab();
-
-    expect(
-      screen.getByTestId("permissions-default-permission-scope").textContent,
-    ).toBe("This app only");
-    expect(screen.queryByText("All machines")).toBeNull();
-    expect(screen.getByText(/New conversations start in/)).not.toBeNull();
-  });
-
-  it("carries no note about the host picker; its caption says this app only", () => {
-    renderTab();
-
-    expect(screen.queryByText(/picker above/)).toBeNull();
-    expect(
-      screen.getByTestId("permissions-default-permission-scope").textContent,
-    ).toBe("This app only");
+    expect(screen.getByText(/Applies to this app only\./)).not.toBeNull();
   });
 
   it("renders one card per mode, each listing what it runs without asking", () => {

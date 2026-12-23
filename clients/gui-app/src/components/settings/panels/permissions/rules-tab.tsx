@@ -931,7 +931,7 @@ function RulesFooter(props: {
     props.openingRead !== "settled" ||
     props.unrepresentable;
   return (
-    <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 bg-background py-3">
+    <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 bg-background in-data-[slot=dialog-content]:bg-popover py-3">
       {overCap ? (
         <span className="text-ui-xs text-destructive">
           {`Too long by ${(bytes - AUTO_POLICY_MAX_BYTES).toLocaleString()} bytes - the limit is ${AUTO_POLICY_MAX_BYTES.toLocaleString()}.`}

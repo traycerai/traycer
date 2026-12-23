@@ -809,6 +809,35 @@ describe("saving", () => {
   });
 });
 
+describe("the reset question", () => {
+  it("starts on Cancel, and Escape or Cancel keeps the draft and returns focus", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = editable(policyWith({ maxWaitMinutes: 60 }));
+    mount(store, NO_COMPUTER);
+    await user.click(screen.getByRole("tab", { name: "When to switch" }));
+    const reset = screen.getByRole("button", { name: "Reset model routing…" });
+    const question = () =>
+      screen.queryByRole("dialog", { name: "Reset model routing?" });
+
+    for (const answer of ["{Escape}", "{Enter}"]) {
+      reset.focus();
+      await user.keyboard("{Enter}");
+      const dialog = await screen.findByRole("dialog", {
+        name: "Reset model routing?",
+      });
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          within(dialog).getByRole("button", { name: "Cancel" }),
+        ),
+      );
+      await user.keyboard(answer);
+      await waitFor(() => expect(question()).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(reset));
+    }
+    expect(writes).toHaveLength(0);
+  });
+});
+
 describe("tiers", () => {
   it("keeps a new tier off the store until it has both a name and a model", async () => {
     const user = userEvent.setup();

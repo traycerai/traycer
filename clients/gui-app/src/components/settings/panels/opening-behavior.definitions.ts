@@ -10,7 +10,8 @@ export const OPENING_BEHAVIOR = defineSettingsSection("opening-behavior", {
   page: {
     availableWhen: alwaysAvailable,
     label: "Opening behavior",
-    description: "Where links and tiles land when you open them.",
+    description:
+      "Where links and tiles land when you open them. Changes save automatically.",
     keywords: ["open", "click", "navigate", "placement", "target"],
   },
   links: {
@@ -108,6 +109,22 @@ export const OPENING_BEHAVIOR = defineSettingsSection("opening-behavior", {
       "artifacts",
       "agents",
       "terminals",
+    ],
+  },
+  tileBrowser: {
+    kind: "row",
+    group: "tilePlacement",
+    search: { anchor: "opening-tiles-browser" },
+    label: "Browser tabs",
+    description: "Can differ from the other tiles.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "open browser tabs",
+      "canvas",
+      "pip",
+      "picture in picture",
+      "split",
+      "pane",
     ],
   },
   tileContent: {

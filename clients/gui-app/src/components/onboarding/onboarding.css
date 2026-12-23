@@ -165,10 +165,6 @@
 .onboarding-progress-segment[data-state="done"] .onboarding-progress-fill {
   clip-path: inset(0 0 0 100%);
 }
-.onboarding-progress-label {
-  min-width: 10ch;
-  animation: onboarding-fade-in 160ms ease both;
-}
 @keyframes onboarding-fade-in {
   from {
     opacity: 0;
@@ -188,13 +184,7 @@
 .onboarding-copy {
   text-align: center;
 }
-.onboarding-eyebrow {
-  font-size: 0.875rem;
-  font-weight: 600;
-  line-height: 1.4;
-}
 .onboarding-title {
-  margin-top: 0.5rem;
   font-size: clamp(2rem, 2.6vw, 2.5rem);
   font-weight: 600;
   line-height: 1.1;
@@ -475,9 +465,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .onboarding-progress-label {
-    animation: none;
-  }
   .onboarding-title-word {
     animation-name: onboarding-fade-in;
   }

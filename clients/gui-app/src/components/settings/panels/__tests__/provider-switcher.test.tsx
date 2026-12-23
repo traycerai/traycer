@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import {
   ProviderSwitcher,
   type ProviderSwitcherRow,
@@ -101,5 +102,51 @@ describe("<ProviderSwitcher />", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
     expect(listedProviderNames()).toHaveLength(ROWS.length);
+  });
+
+  it("keeps Enter and Space on a status button away from the list", async () => {
+    const user = userEvent.setup();
+    const { onSelect } = renderSwitcher(true);
+    await user.click(screen.getByTestId("provider-switcher"));
+    await user.keyboard("c");
+
+    const disabled = screen.getByRole("button", { name: "Disabled" });
+    await user.tab();
+    await user.tab();
+    await user.tab();
+    expect(document.activeElement).toBe(disabled);
+    await user.keyboard("{Enter}");
+
+    expect(disabled.getAttribute("aria-pressed")).toBe("true");
+    expect(listedProviderNames()).toEqual(["Cursor off"]);
+
+    await user.tab({ shift: true });
+    await user.keyboard(" ");
+
+    expect(listedProviderNames()).toEqual(["Codex", "Claude Code key"]);
+    expect(screen.getByRole("listbox", { name: "Providers" })).toBeTruthy();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("counts what a search or a status filter left, and nothing otherwise", () => {
+    renderSwitcher(true);
+    openProviderSwitcher();
+    const count = () =>
+      screen
+        .getAllByRole("status")
+        .map((status) => status.textContent)
+        .join("");
+    expect(count()).toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: "Enabled" }));
+    expect(count()).toBe("2 providers");
+
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    const input = screen.getByTestId("provider-rail-search-input");
+    fireEvent.change(input, { target: { value: "cur" } });
+    expect(count()).toBe("1 provider");
+
+    fireEvent.change(input, { target: { value: "zzz" } });
+    expect(count()).not.toMatch(/\d/);
   });
 });

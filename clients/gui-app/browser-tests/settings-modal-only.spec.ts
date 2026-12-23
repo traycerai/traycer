@@ -295,3 +295,42 @@ test.describe("phone window", () => {
     ).toHaveCount(0);
   });
 });
+
+test.describe("a short window", () => {
+  test.use({ viewport: { width: 1280, height: 330 }, deviceScaleFactor: 1 });
+
+  test("the open section's row is scrolled clear of the Environment switcher", async ({
+    page,
+  }) => {
+    await open(page, "kind=settings&section=layout");
+    const row = page.getByTestId("settings-sidebar-item-layout");
+    const switcher = page.locator("[data-settings-environment-switcher]");
+
+    await expect(async () => {
+      const rowBox = await boxOf(row);
+      expect(rowBox.y + rowBox.height).toBeLessThanOrEqual(
+        (await boxOf(switcher)).y,
+      );
+    }).toPass();
+  });
+});
+
+test.describe("the Appearance areas", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+
+  test("keep the keyboard's focus as the tab row turns into a menu and back", async ({
+    page,
+  }) => {
+    await open(page, "kind=settings&section=appearance");
+    const tabs = page.getByRole("tablist", { name: "Appearance areas" });
+    const selected = tabs.getByRole("tab", { selected: true });
+    const menu = page.getByRole("combobox", { name: "Appearance area" });
+    await selected.focus();
+
+    await page.setViewportSize({ width: 780, height: 800 });
+    await expect(menu).toBeFocused();
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(selected).toBeFocused();
+  });
+});

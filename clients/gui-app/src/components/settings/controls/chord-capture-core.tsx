@@ -197,7 +197,7 @@ export function ChordCaptureCore(props: ChordCaptureCoreProps) {
         aria-label={
           captureState.capturing
             ? `Recording a new shortcut for ${label}`
-            : `Change ${label}`
+            : `${value === null ? "Add shortcut for" : "Change"} ${label}`
         }
         className={cn(
           "group/chord inline-flex min-w-[5rem] items-center justify-end rounded-md outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50",

@@ -7,15 +7,11 @@ import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 
 /**
- * The Done menu's shortcut is the user's CURRENT close-tab binding, the chord
+ * Done's shortcut is the user's CURRENT close-tab binding, the chord
  * `closeLayoutEditorForCloseTabChord` actually answers to, not a fixed ⌘W.
  */
-async function openDoneMenu(): Promise<HTMLElement> {
+function renderShell(): void {
   render(<InspectorShell onExit={() => {}}>{null}</InspectorShell>);
-  await userEvent.click(
-    screen.getByRole("button", { name: "Finish or discard layout changes" }),
-  );
-  return screen.getByRole("menuitem", { name: /^Done/ });
 }
 
 beforeEach(() => {
@@ -30,25 +26,28 @@ afterEach(() => {
   useLayoutEditorStore.getState().endSession();
 });
 
-describe("inspector Done menu shortcut", () => {
+describe("inspector Done shortcut", () => {
   it("shows the chord tab.close is currently bound to", async () => {
     act(() => {
       useKeybindingStore.getState().setBinding("tab.close", "mod+shift+q");
     });
+    renderShell();
 
-    const item = await openDoneMenu();
+    await userEvent.hover(screen.getByRole("button", { name: "Done" }));
 
-    expect(item.textContent).toContain(formatChordForDisplay("mod+shift+q"));
-    expect(item.textContent).not.toContain(formatChordForDisplay("mod+w"));
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      `Done ${formatChordForDisplay("mod+shift+q")}`,
+    );
   });
 
   it("shows no shortcut when tab.close is unbound", async () => {
     act(() => {
       useKeybindingStore.getState().clearBinding("tab.close");
     });
+    renderShell();
 
-    const item = await openDoneMenu();
+    await userEvent.hover(screen.getByRole("button", { name: "Done" }));
 
-    expect(item.textContent).toBe("Done");
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });

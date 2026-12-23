@@ -67,10 +67,12 @@ function errorHeadline(error: Error): string {
   return USAGE_ERROR_HEADLINE;
 }
 
-/** The host's own sentence, without the request name it may lead with. */
+/**
+ * What the person can use of the cause. A message that opens with the name of
+ * its request is written for the host's log, so it gives the way on instead.
+ */
 function errorCause(error: Error): string {
-  const cause = error.message.replace(/^host(\.\w+)+: /, "");
-  return cause === error.message
-    ? cause
-    : `${cause.charAt(0).toUpperCase()}${cause.slice(1).replace(/\.$/, "")}.`;
+  return /^host(\.\w+)+: /.test(error.message)
+    ? "Try again in a moment."
+    : error.message;
 }

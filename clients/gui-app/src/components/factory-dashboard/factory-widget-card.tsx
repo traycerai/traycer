@@ -20,21 +20,24 @@ export function FactoryWidgetCard(props: {
   return (
     <section
       className={cn(
-        "flex min-w-0 flex-col gap-2 rounded-lg border border-border/60 bg-card/40 p-3",
+        "group/widget flex min-w-0 flex-col gap-2 rounded-lg border border-border/60 bg-card/40 p-3",
         factoryWidgetSpanClass(props.span),
       )}
       aria-label={props.title}
       data-testid={`factory-widget-${props.widgetId}`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="min-w-0 truncate text-ui-sm font-medium text-foreground">
+      <div className="flex items-start justify-between gap-2">
+        <h3 className="min-w-0 flex-1 py-1 text-ui-sm font-medium text-pretty text-foreground">
           {props.title}
         </h3>
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {props.controls}
-          <DashboardRequest
-            widget={{ widgetId: props.widgetId, title: props.title }}
-          />
+          {/* Quiet until the card is pointed at: every card has one. */}
+          <span className="opacity-0 transition-opacity group-focus-within/widget:opacity-100 group-hover/widget:opacity-100 has-data-[state=open]:opacity-100 pointer-coarse:opacity-100">
+            <DashboardRequest
+              widget={{ widgetId: props.widgetId, title: props.title }}
+            />
+          </span>
         </div>
       </div>
       {props.children}

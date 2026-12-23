@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
 
@@ -25,6 +25,7 @@ export function useOneRowFit() {
     observer.observe(row);
     return () => observer.disconnect();
   }, [slot]);
+  useFocusFollowsPicker(slot, overflow);
   return {
     overflow,
     slotProps: {
@@ -37,6 +38,54 @@ export function useOneRowFit() {
       "aria-hidden": overflow,
     },
   };
+}
+
+const MENU_TRIGGER = '[data-slot="select-trigger"]';
+
+/**
+ * The tabs and the menu that stands in for them are one picker in two shapes,
+ * so a keyboard that was in one is in the other after the change. The menu's
+ * trigger is drawn beside the slot, somewhere in the slot's own parent.
+ */
+function useFocusFollowsPicker(
+  slot: HTMLDivElement | null,
+  overflow: boolean,
+): void {
+  const heldFocus = useRef(false);
+  useLayoutEffect(() => {
+    const picker = slot?.parentElement ?? null;
+    if (slot === null || picker === null) return;
+    // A picker that goes inert or unmounts reports no new holder, so only a
+    // focus that lands somewhere else ends the hold.
+    const track = (event: FocusEvent): void => {
+      const target = event.target;
+      heldFocus.current =
+        target instanceof Element &&
+        (slot.contains(target) || target === menuTrigger(picker, slot));
+    };
+    const { ownerDocument } = slot;
+    ownerDocument.addEventListener("focusin", track);
+    return () => ownerDocument.removeEventListener("focusin", track);
+  }, [slot]);
+  useLayoutEffect(() => {
+    const picker = slot?.parentElement ?? null;
+    if (!heldFocus.current || slot === null || picker === null) return;
+    const next = overflow
+      ? menuTrigger(picker, slot)
+      : slot.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    next?.focus({ preventScroll: true });
+  }, [slot, overflow]);
+}
+
+/** The menu's trigger: drawn beside the tabs, never inside the picked pane. */
+function menuTrigger(picker: Element, slot: Element): HTMLElement | null {
+  return (
+    [...picker.querySelectorAll<HTMLElement>(MENU_TRIGGER)].find(
+      (trigger) =>
+        !slot.contains(trigger) &&
+        trigger.closest('[role="tabpanel"]') === null,
+    ) ?? null
+  );
 }
 
 /**

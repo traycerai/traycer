@@ -51,6 +51,7 @@ function NotifyKinds(): ReactNode {
   return (
     <KindsTable
       switchHeader="Notify"
+      interrupts={(kind) => notify[kind]}
       renderSwitch={(entry) => (
         <Switch
           checked={notify[entry.kind]}
@@ -69,6 +70,7 @@ function PushKinds(): ReactNode {
   return (
     <KindsTable
       switchHeader="Push"
+      interrupts={push.delivers}
       renderSwitch={(entry) => (
         <Switch
           checked={push.delivers(entry.kind)}
@@ -93,6 +95,7 @@ const ROW = "col-span-full grid grid-cols-subgrid";
 
 function KindsTable(props: {
   readonly switchHeader: string;
+  readonly interrupts: (kind: NotificationChimeEventType) => boolean;
   readonly renderSwitch: (entry: KindRow) => ReactNode;
 }): ReactNode {
   const compact = useSettingsDensity() === "compact";
@@ -123,7 +126,7 @@ function KindsTable(props: {
         >
           <span>Kind</span>
           <span className="text-center">{props.switchHeader}</span>
-          <span>Chime</span>
+          <span>Sound</span>
         </div>
         {KIND_ROWS.map((entry) => (
           <div
@@ -150,6 +153,7 @@ function KindsTable(props: {
                 label={entry.row.label}
                 eventType={entry.kind}
                 sound={sounds[entry.kind]}
+                silent={!props.interrupts(entry.kind)}
                 setSoundForEvent={setSoundForEvent}
               />
             </div>

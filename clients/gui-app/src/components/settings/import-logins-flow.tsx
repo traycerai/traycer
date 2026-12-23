@@ -1,5 +1,11 @@
 import { createContext, use, useState, type ReactNode } from "react";
-import { AlertTriangle, FileUp, Search } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronRight,
+  FileUp,
+  Globe,
+  Search,
+} from "lucide-react";
 import {
   PLAIN_IMPORT_LOGINS_FRAME,
   type ImportLoginsFrame,
@@ -119,6 +125,7 @@ export function ImportLoginsFlow(props: {
           onPick={(source) => {
             setStep({ kind: "choose", source, previousChoice: null });
           }}
+          onCancel={finish}
         />
       );
     }
@@ -178,6 +185,8 @@ function PickStep(props: {
   readonly browserView: BrowserViewBridge;
   readonly enabled: boolean;
   readonly onPick: (source: LoginImportSource) => void;
+  /** `null` on a surface with nowhere to go back to. */
+  readonly onCancel: (() => void) | null;
 }): ReactNode {
   const Frame = use(FrameContext);
   const sources = useLoginImportSourcesQuery({
@@ -238,19 +247,27 @@ function PickStep(props: {
                 // The heading carries the browser visually; the row's own
                 // name keeps it so a screen reader does not hear "Default".
                 aria-label={`${BROWSER_LABELS[group.browser]} · ${source.profileLabel}`}
-                className="flex w-full min-w-0 items-center justify-between gap-3 rounded-md px-3 py-2 text-left hover:bg-foreground/8 focus-visible:bg-foreground/8 focus-visible:outline-none"
+                className="flex w-full min-w-0 items-center gap-2.5 rounded-md px-3 py-2 text-left hover:bg-foreground/8 focus-visible:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
                 onClick={() => {
                   props.onPick(source);
                 }}
               >
+                <Globe
+                  aria-hidden
+                  className="size-4 shrink-0 text-muted-foreground"
+                />
                 <span className="min-w-0 flex-1 truncate text-foreground">
                   {source.profileLabel}
                 </span>
                 {source.lastUsedAt !== null ? (
                   <span className="shrink-0 text-ui-xs text-muted-foreground">
-                    {formatRelativeTimestamp(source.lastUsedAt, now)}
+                    Last used {formatRelativeTimestamp(source.lastUsedAt, now)}
                   </span>
                 ) : null}
+                <ChevronRight
+                  aria-hidden
+                  className="size-4 shrink-0 text-muted-foreground"
+                />
               </button>
             ))}
           </section>
@@ -261,6 +278,7 @@ function PickStep(props: {
           type="button"
           variant="outline"
           size="sm"
+          className="sm:me-auto"
           disabled={pickFile.isPending}
           onClick={() => {
             pickFile.mutate(undefined, {
@@ -281,6 +299,16 @@ function PickStep(props: {
           )}
           Import from a file…
         </Button>
+        {props.onCancel === null ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={props.onCancel}
+          >
+            Cancel
+          </Button>
+        )}
       </Frame.Footer>
     </>
   );

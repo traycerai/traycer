@@ -127,7 +127,7 @@ export function MarkdownEditPreview({
       }}
       className="h-full min-h-0"
     >
-      <TabsList aria-label="Editor view" className="self-end">
+      <TabsList aria-label="Editor view" className="m-1.5 self-end">
         <TabsTrigger value="edit">Edit</TabsTrigger>
         <TabsTrigger value="preview">Preview</TabsTrigger>
       </TabsList>

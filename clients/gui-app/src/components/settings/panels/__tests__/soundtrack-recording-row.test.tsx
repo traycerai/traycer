@@ -164,7 +164,7 @@ describe("the Record session row", () => {
     expect(screen.getByRole("combobox", { name: "Stop after" })).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "Quality" })).toBeTruthy();
     expect(disabledOf("Record session", "switch")).toBe(true);
-    expect(screen.getByText("Turn on Music to record.")).toBeTruthy();
+    expect(screen.getByText("Turn on Play music to record.")).toBeTruthy();
 
     await openSession();
 

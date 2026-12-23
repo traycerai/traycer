@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { useMutation, type UseMutationResult } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { MatchedText } from "@/components/matched-text";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { KEYBINDINGS } from "@/components/settings/panels/keybindings-settings.definitions";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
@@ -254,7 +255,7 @@ function ShortcutSearch(props: {
         type="search"
         value={props.query}
         onChange={(event) => props.onQueryChange(event.target.value)}
-        placeholder="Search by name or keys, such as ctrl k"
+        placeholder={`Search by name or keys, such as ${formatChordForDisplay("mod+k")}`}
         aria-label="Search shortcuts"
         autoComplete="off"
         spellCheck={false}

@@ -1021,7 +1021,7 @@ computer it sits under the host picker; if it follows you it sits under
 Personal; if it is about your account rather than your settings it sits under
 Account; the rest is the app itself.
 
-- **Application** - General, Appearance, Browser, Opening behavior, Sounds
+- **Application** - General, Appearance, Browser, Opening behavior, Music
   (only in a build with a soundtrack), Alerts, Keybindings, Layout,
   Diagnostics.
 - **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
@@ -1705,8 +1705,8 @@ account's rules are read through it, and the decision log is the host's own -
 so the page sits in the Host group and `HostScopeGate` wraps those three tab
 BODIES. The Modes tab is not per machine: "New conversations start in" is one
 preference for this app (`settingsStore.defaultPermission`), so it renders
-outside the gate, works with no host in scope at all, and says so with the
-caption "This app only" under the row's control. The tab bar sits above the gate too, which is
+outside the gate, works with no host in scope at all, and says so in the
+description above its cards. The tab bar sits above the gate too, which is
 what lets each tab trigger carry a search anchor (see Search, "Gated on the
 SELECTED HOST"). This amends, rather than contradicts, the rule above: the row
 used to live on General precisely because it is application scope, and the
@@ -1963,11 +1963,12 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       and encodes other input as a query in native and streamed tabs. The
       preference is persisted and invalid or missing values fall back to
       Google.
-    - **Open browser tabs** shows the effective browser destination. Selecting
-      one enables per-category placement while preserving other categories'
-      current effective values. No preference keys or defaults are migrated.
-      The click-modifier legend sits directly under this group, because it is
-      about where a tile opens.
+    - **Open browser tabs** names the effective browser destination, with
+      **Change**, which opens the **Browser tabs** row on Opening behavior
+      (anchor `opening-tiles-browser`). That row is the only writer
+      (`lib/settings/browser-tile-placement.ts`): selecting a destination
+      enables per-category placement while preserving other categories' current
+      effective values.
   - **Agents** (anchor `browser-agents`, drawn by `BrowserSettingsSection`):
     what agents may do with the browser. **Agent-opened tabs** is drawn in
     every shell, so the group is never empty; the panel owns that row and
@@ -2104,21 +2105,21 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       again instead of hiding it for the session. **Remove all** calls the
       bridge's `forgetLogins()` directly and therefore speaks for every host
       with a live browser stream; main owns both native destructive confirms.
-- `Sounds` (`panels/app-notifications-settings-panel.tsx`,
+- `Music` (`panels/app-notifications-settings-panel.tsx`,
   `/settings/app-notifications`): **Soundtrack**
   (`panels/soundtrack-settings-section.tsx`) and nothing else, so the page is
   offered only in a build with something to play (`isSoundtrackRowAvailable`;
   `visibleSettingsSections` withholds the section otherwise, and the mobile
   app never offers it). Where it is withheld, its route and a remembered
   section open Alerts (`RETIRED_SECTION_REPLACEMENTS`), where its chimes went;
-  the id is not retired. **Music** is the soundtrack's only on and off switch
+  the id is not retired. **Play music** is the soundtrack's only on and off switch
   (the palette's Soundtrack action flips the same setting); **Playback
-  controls**, drawn only while Music is on and off by default, puts play or
+  controls**, drawn only while Play music is on and off by default, puts play or
   pause, next and previous in a task's menu and on the home, draft and
   Settings surfaces (`soundtrack/soundtrack-playback-controls.tsx`); then its volume and what it follows, which stay
   editable while it is off. Pause is a setting (`soundtrackPaused`), so it holds
   across windows and restarts. Music cannot be left silent with no way back:
-  turning Music on, or these controls off, clears it. Last, on a dev or staging
+  turning Play music on, or these controls off, clears it. Last, on a dev or staging
   desktop build (its bridge carries `soundtrackRecording`), **Record session**
   (`panels/soundtrack-recording-row.tsx`): a switch that saves this window's
   music and a log of what the engine decided into the desktop's own folder, with
@@ -2133,7 +2134,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   interrupts the person on THIS device. One table
   (`alerts-notification-kinds-section.tsx`, anchor `alerts-notifications`),
   a row per kind - Needs action, Failure, Done, Info, each with its own
-  anchor - and columns Kind / Notify / Chime. **Notify** is
+  anchor - and columns Kind / Notify / Sound. **Notify** is
   `notificationNotify` in the settings store, kept by this app and never by a
   host (on by default except Info). It governs the in-app toast, the OS
   notification request and the chime together: the display path asks
@@ -2152,9 +2153,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   through the desktop's foreground relay, so a refused one is still sent,
   marked `inboxOnly`: main relays it to a focused window, raises no OS
   notification with none focused, and the receiving window merges the row
-  without a toast or chime. **Chime** is the per-kind picker that was on
-  Sounds (`notification-chime-select.tsx`), same stored value
-  (`notificationChimeSounds`). In the phone app the switch column is **Push**:
+  without a toast or chime. **Sound** is the per-kind picker
+  (`notification-chime-select.tsx`, stored in `notificationChimeSounds`):
+  **None** first, then the sounds, and disabled while the row's switch is off. In the phone app the switch column is **Push**:
   the per-phone push mute (`usePushSeveritySwitches`), and there is no
   separate in-app switch - the same muted set also gates the toast while the
   app is in front, except while push is not on or the set has not loaded, when
@@ -2240,8 +2241,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     - **Curated wallpapers.** A small set we host, catalogued by a remote
       manifest (`lib/appearance/curated-wallpapers.ts`) so adding one needs no
       app release.
-      The row's control is a fluid tile grid plus a `RefreshCw` ghost icon
-      button; the manifest is a `useQuery` held at `staleTime: Infinity` and
+      The tiles run the full width under the row, one line of six (two of three
+      where the pane is narrow), and the row's control is a `RefreshCw` ghost
+      icon button; the manifest is a `useQuery` held at `staleTime: Infinity` and
       refetched only by that button, and nothing about it is persisted.
       Tiles show the manifest's thumbnails through a plain `<img>`; only an
       apply downloads the full image, verifies its SHA-256, and stores it in
@@ -4696,24 +4698,18 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     `permissions-default-permission-mode`; General's search vocabulary came
     with it and General keeps no alias). It is the only writer of
     `settingsStore.defaultPermission`.
-    - It renders the composer's own `PermissionsPicker` with
-      `supportedPermissionModes={null}` and `harnessLabel={null}` (no harness
-      scope, so every mode stays enabled), `hostKnowsAutoMode={null}` (no host
-      was asked, which is not "a host that cannot spell `auto`"),
-      `onOpenPermissionSettings={null}` (a Settings surface must not open
-      Settings) and `closeFocus="trigger"`. That last prop exists because the
-      picker's composer-focus return is app-global and can name an editor on a
-      canvas BEHIND Settings.
-    - The row's control is captioned "This app only".
+    - It is a radio group of cards, one per mode in `PERMISSION_PICKER_OPTIONS`.
+      Every mode is offered: no harness or host was asked, so neither can rule
+      one out. The description says it applies to this app only.
     - A new chat does not read only this row: a composer prefers the last mode
       that HOST ran with (`composer-run-settings-store`, bucketed per host),
       and session import reads the same ladder (`newChatPermissionModeFor`).
       See `session-import-wizard.tsx` for why its gate reads
       `sessionImport.run`'s own negotiated line.
-    - Below the row, one card per mode lists what it runs without asking, from
+    - Each card lists what its mode runs without asking, from
       `PERMISSION_MODE_DETAILS`, the same data as the picker's descriptions.
-    - **Auto is experimental.** Its picker option, expanded selected control,
-      and mode card carry a muted xs **Experimental** badge. A compact picker
+    - **Auto is experimental.** Its picker option, expanded selected control
+      in the composer, and mode card carry a muted xs **Experimental** badge. A compact picker
       includes the status in its tooltip and accessible name. The mode card
       adds: "Auto mode is experimental. We’re still improving its reliability
       and speed."

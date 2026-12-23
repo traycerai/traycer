@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import {
@@ -476,14 +477,17 @@ describe("OnboardingPage", () => {
   });
 
   // The desktop shell is not what the phone rework changed, and this is the
-  // guard that says so: the eyebrow, the wordmark and a footer Back are all
+  // guard that says so: the named steps, the wordmark and a footer Back are all
   // things the phone branch removes, and all three still belong here.
-  it("keeps the desktop shell: the eyebrow, the wordmark, and Back in the footer", async () => {
+  it("keeps the desktop shell: the named steps, the wordmark, and Back in the footer", async () => {
     const { container } = renderPage();
 
-    expect(container.querySelector(".onboarding-eyebrow")?.textContent).toBe(
-      "Workspace · 1 of 3",
-    );
+    const steps = screen.getByRole("list", { name: "Your introduction" });
+    expect(
+      within(steps)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["1 Workspace", "2 Providers", "3 Import"]);
     expect(container.querySelector(".onboarding-wordmark")).not.toBeNull();
     expect(screen.getByTestId("onboarding-skip").textContent).toBe(
       "Skip intro",
@@ -498,6 +502,9 @@ describe("OnboardingPage", () => {
     expect(back.closest("footer")).not.toBeNull();
     expect(back.closest("header")).toBeNull();
     expect(back.textContent).toBe("Back");
+
+    fireEvent.click(within(steps).getByRole("button", { name: "1 Workspace" }));
+    expect(useOnboardingStore.getState().step).toBe(0);
   });
 
   it("shows the welcome first, prefetches provider data, then reveals the tour after both transitions", () => {

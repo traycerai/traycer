@@ -6,6 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { UNKNOWN_FLEET_UPDATE_VIEW } from "@/lib/host/fleet-update/fleet-update-view";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
@@ -1380,5 +1381,57 @@ describe("<HostSwitcher /> rail introduction", () => {
     expect(
       screen.getByTestId("settings-host-switcher-option-host-a"),
     ).not.toBeNull();
+  });
+});
+
+describe("<HostSwitcher /> row names", () => {
+  it("draws short names, with a cue on the ones that would read alike", async () => {
+    const user = userEvent.setup();
+    const selected = hostScopeOptionFixture({
+      hostId: "aaaa1111",
+      name: "studio.lan",
+    });
+    const twin = hostScopeOptionFixture({
+      hostId: "bbbb2222",
+      name: "studio.internal",
+    });
+    render(
+      <TooltipProvider delayDuration={0}>
+        <HostSwitcher
+          hosts={[selected, twin]}
+          selected={selected}
+          onSelect={() => undefined}
+          action={null}
+          surface="rail"
+          intent="view"
+          consequence={null}
+          refusalByHostId={NO_HOST_OPTION_REFUSALS}
+          inertExceptHostId={null}
+          disabled={false}
+          isLoading={false}
+          listsFailed={false}
+          accountHasHost
+          onRetryLists={() => undefined}
+          updateViewForHost={null}
+          composer={null}
+          environmentLabelForHost={null}
+        />
+      </TooltipProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: /studio/ }));
+    const rowNames = screen.getAllByText("studio", {
+      selector: '[data-slot="host-choice-name"]',
+    });
+    expect(rowNames).toHaveLength(2);
+    const cues = [
+      ...document.querySelectorAll('[data-slot="host-choice-cue"]'),
+    ].map((cue) => cue.textContent);
+    expect(new Set(cues).size).toBe(2);
+
+    await user.hover(rowNames[1]);
+    expect((await screen.findByRole("tooltip")).textContent).toMatch(
+      /^studio\.(lan|internal)$/,
+    );
   });
 });

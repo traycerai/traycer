@@ -842,7 +842,7 @@ function CloudProviderEnabledAction(props: {
     <div className="flex items-center gap-2">
       {putItem.isPending ? <MutedAgentSpinner /> : null}
       <span className="text-ui-xs text-muted-foreground">
-        {enabled ? "Enabled" : "Disabled"}
+        Enable {providerName}
       </span>
       <Switch
         checked={enabled}

@@ -1,4 +1,7 @@
-import type { ChordString } from "@/lib/keybindings/chord";
+import {
+  formatChordForDisplay,
+  type ChordString,
+} from "@/lib/keybindings/chord";
 import { isMac } from "@/lib/keybindings/platform";
 
 /** What a person types for a modifier, which the stored chord names once. */
@@ -15,6 +18,10 @@ function modifierNames(part: string): ReadonlyArray<string> {
     default:
       return [part];
   }
+}
+
+function keysOnly(text: string): string {
+  return text.toLowerCase().replace(/[\s+]/g, "");
 }
 
 /**
@@ -34,6 +41,13 @@ export function shortcutMatches(
   const name = label.toLowerCase();
   if (terms.every((term) => name.includes(term))) return true;
   if (chord === null) return false;
+  // As the row shows them, which on a Mac runs the keys together: "⌘⇧K".
+  const typed = keysOnly(query);
+  if (
+    typed.length > 1 &&
+    keysOnly(formatChordForDisplay(chord)).startsWith(typed)
+  )
+    return true;
   const keys = chord.toLowerCase().split("+").flatMap(modifierNames);
   return terms.every((term) =>
     keys.some(

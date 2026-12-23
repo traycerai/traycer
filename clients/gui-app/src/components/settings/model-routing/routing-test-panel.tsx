@@ -335,6 +335,7 @@ export function RoutingTestPanel(props: {
   const labels =
     list === undefined ? NO_LABELS : buildFallbackProfileLabels(list);
   const [account, setAccount] = useState<string | null>(null);
+  const [showSkipped, setShowSkipped] = useState(false);
   const [problem, setProblem] = useState<RoutingProblem>("rate_limit");
 
   const catalogs = useRoutingCatalogs();
@@ -359,6 +360,7 @@ export function RoutingTestPanel(props: {
     providerNotice: props.providerNotice,
   });
   const goes = rows.find((row) => row.goesHere);
+  const skipped = rows.filter((row) => row.number === null).length;
 
   return (
     <section
@@ -410,20 +412,35 @@ export function RoutingTestPanel(props: {
           <X aria-hidden />
         </Button>
       </div>
-      {lead === "" ? null : (
-        <p className="text-ui-sm text-muted-foreground">{lead}</p>
-      )}
-      <p role="status" className="sr-only">
-        {goes === undefined ? null : `Goes here: ${goes.name}`}
-      </p>
+      <div className="flex flex-col gap-0.5 text-ui-sm">
+        {/* The answer, before the order that led to it. */}
+        <p role="status" className="font-medium text-foreground empty:hidden">
+          {goes === undefined ? null : `Goes to ${goes.name}`}
+        </p>
+        {lead === "" ? null : <p className="text-muted-foreground">{lead}</p>}
+      </div>
       <ol
         aria-label="Order tried"
         className="flex flex-col overflow-y-auto max-md:max-h-[40dvh] md:min-h-0"
       >
-        {rows.map((row) => (
-          <TestRowLine key={row.key} row={row} />
-        ))}
+        {rows
+          .filter((row) => showSkipped || row.number !== null)
+          .map((row) => (
+            <TestRowLine key={row.key} row={row} />
+          ))}
       </ol>
+      {skipped === 0 ? null : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="self-start"
+          aria-expanded={showSkipped}
+          onClick={() => setShowSkipped(!showSkipped)}
+        >
+          {showSkipped ? "Hide skipped" : `Show ${String(skipped)} skipped`}
+        </Button>
+      )}
     </section>
   );
 }

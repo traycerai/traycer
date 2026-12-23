@@ -10,6 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeybindingsSettingsPanel } from "@/components/settings/panels/keybindings-settings-panel";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
@@ -603,3 +604,29 @@ function renderPanel(): void {
     </QueryClientProvider>,
   );
 }
+
+describe("KeybindingsSettingsPanel - an unbound row", () => {
+  beforeEach(() => {
+    platformMock.isMac = false;
+    useKeybindingStore.setState({ bindings: getDefaultBindings() });
+    summonHotkeyMock.current = { bridge: null, status: null };
+  });
+
+  afterEach(() => cleanup());
+
+  it("offers to add a shortcut, and records from the keyboard", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+
+    screen
+      .getByRole("button", { name: "Add shortcut for Go to next unread" })
+      .focus();
+    await user.keyboard("{Enter}");
+
+    expect(
+      screen.getByRole("button", {
+        name: "Recording a new shortcut for Go to next unread",
+      }),
+    ).toBeTruthy();
+  });
+});

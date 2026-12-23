@@ -364,15 +364,17 @@ function SettingsSearchResultRow(props: {
           </Badge>
         )}
       </span>
-      <span className="flex w-full min-w-0 items-center gap-1 text-ui-xs text-muted-foreground">
-        {phrase === null ? (
+      {/* A page's own result has no path besides its name. */}
+      {result.entry.kind === "section" ? null : (
+        <span className="flex w-full min-w-0 items-center gap-1 text-ui-xs text-muted-foreground">
           <Breadcrumb result={result} query={query} />
-        ) : (
-          <span className="truncate">
-            <MatchedText text={phrase} query={query} part={null} />
-          </span>
-        )}
-      </span>
+        </span>
+      )}
+      {phrase === null ? null : (
+        <span className="w-full truncate text-ui-xs text-muted-foreground">
+          <MatchedText text={phrase} query={query} part={null} />
+        </span>
+      )}
     </button>
   );
 }

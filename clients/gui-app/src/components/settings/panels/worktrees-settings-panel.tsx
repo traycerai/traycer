@@ -294,7 +294,7 @@ export function HostWorktreesTab(props: {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="min-h-0 flex-1 overflow-hidden rounded-lg border border-border/60 bg-card/40">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border/60 bg-card/40">
         {cleanupView === "cleanupHistory" ? (
           <WorktreeCleanupHistory scope={scope} onBack={closeCleanupHistory} />
         ) : (
@@ -523,7 +523,7 @@ function WorktreeFilterMenu(props: {
           aria-label={`Filter: ${label}`}
         >
           <ListFilter className="size-4" />
-          <span className="grid min-w-0">
+          <span className="grid min-w-0 text-start">
             {/* Reserve every label's intrinsic width without fixed sizing. */}
             {WORKTREE_TIER_ORDER.map((tier) => (
               <span
@@ -798,7 +798,7 @@ function WorktreesBody(props: {
   const showStandaloneToolbar = scope.hosts.length > 0 && !listOwnsToolbar;
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       {showStandaloneToolbar ? (
         <WorktreesToolbar
           {...toolbarProps}
@@ -1843,7 +1843,7 @@ export function WorktreesList(props: {
         {/* The Hosts card sizes to its contents. The absolute scroller
             contributes no height, so give its wrapper a starting height
             that can still grow or shrink in a bounded panel. */}
-        <div className="relative h-[40svh] min-h-0 grow">
+        <div className="relative h-[40svh] min-h-40 grow">
           <div
             ref={scrollParentRef}
             data-testid="worktrees-virtual-scroll"

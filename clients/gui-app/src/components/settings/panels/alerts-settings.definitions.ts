@@ -12,7 +12,7 @@ export const ALERTS = defineSettingsSection("alerts", {
     availableWhen: alwaysAvailable,
     label: "Alerts",
     description:
-      "What interrupts you on this computer or phone. Every notification still appears in the bell.",
+      "What interrupts you on this computer or phone. Every notification still appears in the bell. Changes save automatically.",
     keywords: [
       "notifications",
       "alerts",

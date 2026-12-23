@@ -8,7 +8,8 @@ export const APPEARANCE = defineSettingsSection("appearance", {
   page: {
     availableWhen: alwaysAvailable,
     label: "Appearance",
-    description: "Themes, fonts, and display preferences.",
+    description:
+      "Themes, fonts, and display preferences. Changes save automatically.",
     keywords: [
       "look",
       "style",

@@ -31,7 +31,7 @@ import {
   TerminalSquare,
   Users,
   UserX,
-  Volume2,
+  Music,
   Waypoints,
 } from "lucide-react";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -223,8 +223,8 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
   // build with a soundtrack offers it (`visibleSettingsSections`).
   {
     id: "app-notifications",
-    label: "Sounds",
-    icon: Volume2,
+    label: "Music",
+    icon: Music,
     group: "app",
   },
   // Which kinds of notification interrupt you on this device and how each

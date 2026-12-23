@@ -484,7 +484,7 @@ function ProfileTriggerContents(props: {
       <span
         className={cn(
           "flex min-w-0 flex-1 items-center gap-2",
-          props.besideSwitch && "pe-12",
+          props.besideSwitch && "pe-34",
         )}
       >
         <span className="min-w-0 flex-1 truncate text-left font-medium">
@@ -889,18 +889,25 @@ function TriggerEnablementSwitch(props: {
 }): ReactNode {
   const { controls, profile } = props;
   if (controls === null || profile === null) return null;
+  if (!controls.offered(profile)) return null;
   const commitId = profileCommitId(profile);
   return (
-    <ProfileEnablementSwitch
-      controls={controls}
-      profile={profile}
-      commitId={commitId}
-      label={profileDisplayLabel(profile)}
-      selectionId={props.selectionId}
-      pending={controls.pending(commitId)}
-      disabledReason={controls.disabledReason(profile)}
-      className="absolute end-10 top-1/2 z-10 -translate-y-1/2"
-    />
+    <span className="pointer-events-none absolute end-10 top-1/2 z-10 flex -translate-y-1/2 items-center gap-2 text-ui-xs text-muted-foreground">
+      {/* For the eye: the switch's own name says the same with the profile's. */}
+      {controls.onSetEnabled === null ? null : (
+        <span aria-hidden>Allow agents</span>
+      )}
+      <ProfileEnablementSwitch
+        controls={controls}
+        profile={profile}
+        commitId={commitId}
+        label={profileDisplayLabel(profile)}
+        selectionId={props.selectionId}
+        pending={controls.pending(commitId)}
+        disabledReason={controls.disabledReason(profile)}
+        className="pointer-events-auto"
+      />
+    </span>
   );
 }
 

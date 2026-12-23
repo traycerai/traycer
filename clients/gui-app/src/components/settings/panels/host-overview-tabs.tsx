@@ -154,7 +154,7 @@ export function HostOverviewTabs(props: {
         )}
       </div>
       <div
-        className="md:min-h-0 md:overflow-y-auto"
+        className="md:flex md:min-h-0 md:flex-col md:overflow-y-auto"
         data-testid="host-overview-tab-body"
       >
         {tabs.map((value) => (
@@ -163,7 +163,13 @@ export function HostOverviewTabs(props: {
             value={value}
             // Radix leaves a force-mounted pane visible, hence the class.
             forceMount={visited.has(value) ? true : undefined}
-            className="data-[state=inactive]:hidden"
+            className={cn(
+              "data-[state=inactive]:hidden",
+              // Its list scrolls on its own, so it gives way to the card rather
+              // than making the card scroll around it.
+              value === "worktrees" &&
+                "md:data-[state=active]:flex md:min-h-0 md:flex-col",
+            )}
             data-testid={`host-overview-tab-panel-${value}`}
             {...contentLabel(value)}
           >
@@ -213,7 +219,7 @@ export function HostOverviewTabSections(props: {
   return (
     <div
       className={cn(
-        "flex flex-col",
+        "flex min-h-0 flex-col",
         compact ? "gap-3.5 px-5 py-4" : "gap-5 p-5",
       )}
     >

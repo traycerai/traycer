@@ -214,7 +214,7 @@ describe("customRefusalCopy", () => {
     expect(refusal("E_FACTORY_METRICS_NOT_OFFERED")).toBe(
       "Not available here yet.",
     );
-    expect(refusal("E_HOST_UNSUPPORTED")).toBe("Not available here yet.");
+    expect(refusal("E_HOST_UNSUPPORTED")).toBe("Update this host to see this.");
     expect(refusal("E_FACTORY_METRIC_NOT_FOUND")).toBe(
       "No metric tickets v2 in this task.",
     );

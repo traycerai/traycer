@@ -386,6 +386,9 @@ export function SessionImportWizard(props: {
             dispatch({ kind: "showImportedChanged", showImported: true })
           }
           onClearQuery={() => dispatch({ kind: "queryChanged", query: "" })}
+          onSearchAllTime={() =>
+            dispatch({ kind: "windowChanged", window: null })
+          }
         />
       </div>
 
@@ -416,6 +419,7 @@ export function SessionImportWizard(props: {
         canSubmit={canSubmit}
         checkingStatus={checkingStatus}
         secondaryAction={secondaryAction}
+        onClearSelection={() => dispatch({ kind: "selectionCleared" })}
         onSubmit={submit}
       />
     </div>
@@ -428,6 +432,7 @@ function SessionImportEmptyState(props: {
   readonly tone: SessionImportTone;
   readonly onShowImported: () => void;
   readonly onClearQuery: () => void;
+  readonly onSearchAllTime: () => void;
 }) {
   const { state, view, tone, onShowImported } = props;
   const onboarding = tone.surface === "onboarding";
@@ -464,6 +469,16 @@ function SessionImportEmptyState(props: {
       ) : (
         <p>{message}</p>
       )}
+      {state.scanWindow !== null && state.phase !== "failed" ? (
+        <Button
+          variant="outline"
+          size="sm"
+          className="mt-2"
+          onClick={props.onSearchAllTime}
+        >
+          Look in all time
+        </Button>
+      ) : null}
       {view.hiddenImportedCount > 0 && state.importedSupport === "supported" ? (
         <Button
           variant="link"
@@ -1027,6 +1042,7 @@ function SessionImportFooter(props: {
   readonly canSubmit: boolean;
   readonly checkingStatus: boolean;
   readonly secondaryAction: SessionImportSecondaryAction | null;
+  readonly onClearSelection: () => void;
   readonly onSubmit: () => void;
 }) {
   const { tone, view, canSubmit, checkingStatus, secondaryAction, onSubmit } =
@@ -1059,7 +1075,12 @@ function SessionImportFooter(props: {
             : ""}
         </p>
       ) : null}
-      <HiddenSelectionNote view={view} tone={tone} phone={props.phone} />
+      <HiddenSelectionNote
+        view={view}
+        tone={tone}
+        phone={props.phone}
+        onClear={props.onClearSelection}
+      />
       {secondaryAction !== null ? (
         <Button
           type="button"
@@ -1121,25 +1142,35 @@ function HiddenSelectionNote(props: {
   readonly view: SessionImportWizardView;
   readonly tone: SessionImportTone;
   readonly phone: boolean;
+  readonly onClear: () => void;
 }) {
   const { view, tone, phone } = props;
   const hidden = view.selectedCount - view.visibleSelectedCount;
   if (hidden <= 0) return null;
   return (
-    <p
-      role="status"
-      data-testid="session-import-hidden-selection"
+    <div
       className={cn(
-        "flex min-w-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-ui-xs tabular-nums",
-        tone.warningSurface,
+        "flex min-w-0 items-center gap-1",
         phone ? "justify-center" : "mr-auto",
       )}
     >
-      <EyeOff aria-hidden className="size-3.5 shrink-0" />
-      {hidden === view.selectedCount
-        ? `None of the ${hidden.toLocaleString()} selected are in this list`
-        : `Includes ${hidden.toLocaleString()} not in this list`}
-    </p>
+      <p
+        role="status"
+        data-testid="session-import-hidden-selection"
+        className={cn(
+          "flex min-w-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-ui-xs tabular-nums",
+          tone.warningSurface,
+        )}
+      >
+        <EyeOff aria-hidden className="size-3.5 shrink-0" />
+        {hidden === view.selectedCount
+          ? `None of the ${hidden.toLocaleString()} selected are in this list`
+          : `Includes ${hidden.toLocaleString()} not in this list`}
+      </p>
+      <Button type="button" variant="ghost" size="sm" onClick={props.onClear}>
+        Clear selection
+      </Button>
+    </div>
   );
 }
 
@@ -1155,6 +1186,10 @@ function ProviderPill(props: {
   // "not yet", not "nothing". Once the scan settles, 0 is the honest answer;
   // the old "—" placeholder read as a minus control inside a clickable pill.
   const count = pillCountLabel(provider.count, pending);
+  // A finished scan found nothing of this one. A pill already off stays
+  // pressable: it is the only way to turn the provider back on.
+  const nothingToHide =
+    !pending && provider.enabled && provider.scannedCount === 0;
   return (
     <button
       type="button"
@@ -1162,9 +1197,10 @@ function ProviderPill(props: {
       aria-checked={provider.enabled}
       data-testid="session-import-provider-pill"
       data-harness={provider.harness}
+      disabled={nothingToHide}
       onClick={() => onToggle(provider.harness)}
       className={cn(
-        "inline-flex min-w-0 items-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "inline-flex min-w-0 items-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
         SCOPE_PILL_SHAPE,
         provider.enabled ? tone.pillOn : tone.pillOff,
       )}

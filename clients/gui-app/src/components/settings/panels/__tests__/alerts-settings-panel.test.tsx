@@ -47,7 +47,7 @@ describe("<AlertsSettingsPanel />", () => {
     expect(screen.getByRole("heading", { name: "Alerts" })).toBeTruthy();
     expect(
       screen.getByText(
-        "What interrupts you on this computer. Every notification still appears in the bell.",
+        "What interrupts you on this computer. Every notification still appears in the bell. Changes save automatically.",
       ),
     ).toBeTruthy();
     const table = screen.getByTestId("alerts-notification-kinds");
@@ -158,7 +158,7 @@ describe("<AlertsSettingsPanel />", () => {
     expect(screen.queryByText("OS notifications")).toBeNull();
     expect(
       screen.getByText(
-        "What interrupts you on this device. Every notification still appears in the bell.",
+        "What interrupts you on this device. Every notification still appears in the bell. Changes save automatically.",
       ),
     ).toBeTruthy();
     const table = screen.getByTestId("alerts-notification-kinds");

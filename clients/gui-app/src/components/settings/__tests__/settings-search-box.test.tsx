@@ -192,6 +192,21 @@ describe("<SettingsSearch /> shrink behaviour in the rail", () => {
   });
 });
 
+describe("<SettingsSearch /> result lines", () => {
+  it("shows the path and the matching line of a row found by its description", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.type(combobox(), "vertical strip");
+
+    const row = screen.getByRole("option", { name: /Placement/ });
+    expect(row.textContent).toContain("Layout");
+    expect(row.textContent).toContain("Task tabs");
+    expect(row.textContent).toContain(
+      "Across the top, or as a vertical strip at either edge.",
+    );
+  });
+});
+
 describe("<SettingsSearch /> selection", () => {
   it("arms a page-top reveal for a page result, not just a navigation", () => {
     // Navigating to the section already on screen moves nothing, so a page

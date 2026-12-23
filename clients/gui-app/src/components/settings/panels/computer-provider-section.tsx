@@ -67,7 +67,7 @@ export function ProviderEnabledAction(props: {
   return (
     <div className="flex shrink-0 items-center gap-2 text-ui-sm">
       <label htmlFor={id} className="text-muted-foreground">
-        {state.enabled ? "Enabled" : "Disabled"}
+        Enable {PROVIDER_DISPLAY_NAMES[state.providerId]}
       </label>
       <TooltipWrapper
         label={disabledReason}

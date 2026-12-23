@@ -280,7 +280,9 @@ function DioramaChapterStrip(props: {
                 className="diorama-chapter-fill"
               />
             </span>
-            <span className="diorama-chapter-label">{entry.label}</span>
+            <span className="diorama-chapter-label">
+              {index + 1} {entry.label}
+            </span>
             <span className="diorama-chapter-caption">{entry.caption}</span>
           </button>
         );
@@ -1328,8 +1330,7 @@ function DioramaComposer() {
           <div className="px-4 pt-3">
             <p className="min-h-9 text-ui leading-relaxed text-muted-foreground">
               <span className="@max-lg:hidden">
-                Ask anything, @tag files/folder, or use / to show available
-                commands
+                Ask anything. @ for context, / for commands
               </span>
               <span className="hidden @max-lg:inline">Ask anything…</span>
             </p>

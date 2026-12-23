@@ -22,7 +22,8 @@ export const GENERAL = defineSettingsSection("general", {
   page: {
     availableWhen: alwaysAvailable,
     label: "General",
-    description: "App behavior, agent activity, and local data controls.",
+    description:
+      "App behavior, agent activity, and local data controls. Changes save automatically.",
     keywords: ["preferences", "options", "misc"],
   },
   desktopApp: {

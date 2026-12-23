@@ -37,8 +37,9 @@ export function customRefusalCopy(
   const { name, version } = widget.query;
   switch (error.code) {
     case "E_FACTORY_METRICS_NOT_OFFERED":
-    case "E_HOST_UNSUPPORTED":
       return "Not available here yet.";
+    case "E_HOST_UNSUPPORTED":
+      return "Update this host to see this.";
     case "E_FACTORY_METRIC_NOT_FOUND":
       return `No metric ${name} v${String(version)} in this task.`;
     case "E_INVALID_ARGUMENT":

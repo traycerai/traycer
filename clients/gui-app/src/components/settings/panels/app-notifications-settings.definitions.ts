@@ -6,14 +6,14 @@ import {
 } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
-// The Sounds page. Its id still says notifications because ids are a
+// The Music page. Its id still says notifications because ids are a
 // compatibility surface (see the section table in `lib/settings-sections.ts`).
 // It holds only the soundtrack - the chimes are on Alerts - so the page exists
 // only where the soundtrack does.
 export const APP_NOTIFICATIONS = defineSettingsSection("app-notifications", {
   page: {
     availableWhen: isSoundtrackRowAvailable,
-    label: "Sounds",
+    label: "Music",
     description: "Music while you work.",
     keywords: ["sound", "audio", "volume", "music"],
   },
@@ -30,7 +30,7 @@ export const APP_NOTIFICATIONS = defineSettingsSection("app-notifications", {
     kind: "row",
     group: "soundtrack",
     search: { anchor: "sounds-soundtrack-music" },
-    label: "Music",
+    label: "Play music",
     description: "Plays music while you work.",
     availableWhen: isSoundtrackRowAvailable,
     keywords: ["soundtrack", "play"],
@@ -66,7 +66,7 @@ export const APP_NOTIFICATIONS = defineSettingsSection("app-notifications", {
     kind: "row",
     group: "soundtrack",
     search: { anchor: "sounds-soundtrack-director" },
-    label: "Follows",
+    label: "Music follows",
     description: "What the music changes with.",
     availableWhen: isSoundtrackRowAvailable,
     keywords: ["music", "activity"],

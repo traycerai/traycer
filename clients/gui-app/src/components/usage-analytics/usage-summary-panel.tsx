@@ -492,20 +492,12 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
         model={props.model}
         onSelect={null}
       />
-      {resourceOwner !== null && !isMobileApp() ? (
-        <SandboxResourcesSummary
-          key={ownerScope}
-          client={props.client}
-          owner={resourceOwner}
-          windowDays={props.windowDays}
-          timezone={query.timezone}
-        />
-      ) : null}
       {query.isEnabled && (retryable || retrying) ? (
         <Button
           type="button"
           variant="outline"
           size="sm"
+          className="self-start"
           aria-label="Retry sandbox usage"
           disabled={query.isFetching}
           aria-busy={query.isFetching}
@@ -527,6 +519,15 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
           ) : null}
           Retry
         </Button>
+      ) : null}
+      {resourceOwner !== null && !isMobileApp() ? (
+        <SandboxResourcesSummary
+          key={ownerScope}
+          client={props.client}
+          owner={resourceOwner}
+          windowDays={props.windowDays}
+          timezone={query.timezone}
+        />
       ) : null}
     </>
   );

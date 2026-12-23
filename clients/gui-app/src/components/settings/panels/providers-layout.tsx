@@ -375,9 +375,10 @@ export function ProviderSections(props: {
   const { providerId, tabs, activeTab, onActiveTabChange } = props;
   const inertTabs = new Set(props.inertTabs);
   const layout = useProviderSectionLayout();
-  // The Skills and Connectors pages draw one section, which their title names.
-  const single = tabs.length === 1;
   const { mobile, slotProps } = layout;
+  // The Skills and Connectors pages draw one section, which their title names,
+  // so a window has no row of one tab.
+  const single = !mobile && tabs.length === 1;
   const dropdown = layout.dropdown && !single;
   const tabLabel = (tab: ProviderTabKey): string =>
     tab === "usage" && providerId === "antigravity"

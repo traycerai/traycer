@@ -98,13 +98,14 @@ export const PERMISSIONS = defineSettingsSection("permissions", {
   // vocabulary: nothing stores an anchor token, so General keeps no alias and
   // "default permission" lands on this row by its keywords alone. Application
   // scope inside a host-scoped page - the one exception the page makes, which
-  // is why its tab is not gated and the row is captioned "This app only".
+  // is why its tab is not gated and the row says it applies to this app only.
   defaultPermission: {
     kind: "row",
     group: "startingMode",
     search: { anchor: "permissions-default-permission-mode" },
     label: "New conversations start in",
-    description: "Any conversation can change its own mode from the composer.",
+    description:
+      "Applies to this app only. Any conversation can change its own mode from the composer.",
     availableWhen: alwaysAvailable,
     keywords: [
       "default permission",

@@ -48,7 +48,6 @@ import {
 } from "@/lib/settings-environment-pages";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
-import { scrollPaneToCenter } from "@/components/settings/use-settings-anchor-reveal";
 
 export type SettingsSidebarMode =
   | { readonly kind: "route" }
@@ -98,7 +97,9 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
       className={cn(
         "flex shrink-0 flex-col gap-1 overflow-y-auto bg-background p-4 [scrollbar-gutter:stable]",
         props.variant === "rail"
-          ? "w-[clamp(13rem,20vw,17rem)] border-r border-border/60"
+          ? // The environment switcher is held over the bottom edge, so a row
+            // that takes the keyboard stops above it.
+            "w-[clamp(13rem,20vw,17rem)] scroll-pb-36 border-r border-border/60"
           : "w-full",
       )}
     >
@@ -178,7 +179,10 @@ function useActiveRowInView(
       ? switcher.getBoundingClientRect().top
       : paneBox.bottom;
     if (rowBox.top >= paneBox.top && rowBox.bottom <= bottom) return;
-    scrollPaneToCenter(row, "auto");
+    // Centered in what is left uncovered.
+    pane.scrollBy({
+      top: (rowBox.top + rowBox.bottom - paneBox.top - bottom) / 2,
+    });
   }, [rowRef, active]);
 }
 

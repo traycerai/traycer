@@ -18,6 +18,8 @@ import { SECRETS } from "@/components/settings/panels/secrets.definitions";
 import { isListedSecret } from "@/components/settings/secrets/listed-secrets";
 import { SecretsPage } from "@/components/settings/secrets/secrets-page";
 import { SecretsHeaderDetailsScope } from "@/components/settings/secrets/secrets-header-details";
+import { Button } from "@/components/ui/button";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -208,6 +210,7 @@ function HostSecretsBody(props: {
   readonly hasStatus: boolean | null;
 }): ReactNode {
   const { scope, pick } = props;
+  const { openSettings } = useSystemTabModalActions();
   if (props.teamName !== null) {
     return <TeamSecretsView teamName={props.teamName} />;
   }
@@ -241,12 +244,30 @@ function HostSecretsBody(props: {
     return <SecretsNotOnHost host={scope.host} />;
   }
   return (
-    <p
-      className="text-ui-sm text-muted-foreground"
-      data-testid="secrets-update-host"
-    >
-      Update this host to use your secrets here.
-    </p>
+    <HostScopeNotice
+      tone="idle"
+      title="Update this host to use your secrets here."
+      detail={null}
+      action={
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() =>
+            openSettings({
+              section: "host",
+              resetToGeneral: false,
+              tab: "updates",
+              draft: null,
+              hostId: null,
+            })
+          }
+        >
+          Open host updates
+        </Button>
+      }
+      testId="secrets-update-host"
+    />
   );
 }
 

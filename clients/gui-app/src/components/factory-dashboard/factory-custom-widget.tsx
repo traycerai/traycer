@@ -148,7 +148,7 @@ function CustomWidgetState(props: {
 }): ReactNode {
   const { query } = props;
   if (!props.supported) {
-    return <p className={MUTED_TEXT}>Not available here yet.</p>;
+    return <p className={MUTED_TEXT}>Update this host to see this.</p>;
   }
   if (query.data === undefined && query.error !== null) {
     return (
