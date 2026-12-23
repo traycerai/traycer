@@ -352,7 +352,7 @@ function chatFindUnitsForMessage(
 
   // Every message Traycer sends the agent draws as a line that is
   // `data-find-skip`: a person's answer as the request's settled line, any
-  // other as "Told the agent".
+  // other in `TraycerNotices`.
   if (
     message.role === "user" &&
     message.agentSenderInfo?.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID

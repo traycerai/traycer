@@ -69,7 +69,9 @@ describe("Team Providers sign-in preflight", () => {
       const held = deferTeamProfileRecordAnswer();
       teamProfileRecordHttpBoundary.nextListAnswer = held;
       await userEvent.click(entry);
-      const dialog = await screen.findByRole("dialog", { name: entryName });
+      const dialog = await screen.findByRole("dialog", {
+        name: flow === "add" ? "Add a profile" : /^Sign in to /,
+      });
       await waitFor(() => {
         expect(teamProfileRecordReadCount()).toBe(2);
       });
@@ -190,7 +192,7 @@ describe("Team Providers sign-in preflight", () => {
       body: teamProfileRecordsBody([]),
     };
     await userEvent.click(entry);
-    const dialog = await screen.findByRole("dialog", { name: "Sign in again" });
+    const dialog = await screen.findByRole("dialog", { name: /^Sign in to / });
 
     expect(await within(dialog).findByText("Was removed")).toBeTruthy();
     expect(teamProfileRecordReadCount()).toBe(2);

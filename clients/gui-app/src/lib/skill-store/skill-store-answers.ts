@@ -515,10 +515,20 @@ export type SkillWritten = z.infer<typeof skillWrittenSchema>;
 /** The answer to a write that came too late (409): nothing was written. */
 export const skillStaleSchema = z.object({ outcome: z.literal("stale") });
 
+/**
+ * A removed skill was not restored: another skill here has its name for the
+ * same agents. `repository` is there when that one follows a repository.
+ */
+export const skillNameTakenSchema = z.object({
+  code: z.literal("skill_name_taken"),
+  details: z.object({ name: z.string(), repository: z.string().optional() }),
+});
+
 /** One change that took effect here: never a decline, nor one still waiting. */
 const activityChangeSchema = z.object({
   /**
-   * The version it made: for a removal, the removal itself. Null from a server
+   * The version it made; null when it left nothing of the skill here (a
+   * removal, or a move to where this environment is not), and from a server
    * from before it was sent.
    */
   version: z.string().nullable().default(null),

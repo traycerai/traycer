@@ -32,6 +32,7 @@
  * Deliberately not keyed on the URL: `crashed_url` is page-controlled text.
  */
 
+import { cutHostErrorTextInPlace } from "@traycer-clients/shared/platform/host-error-report";
 import {
   type ClientSentryEvent,
   scrubSentryEventInPlace,
@@ -39,6 +40,7 @@ import {
 
 /** The slice of the event hint this module reads. The dump rides here. */
 export interface DesktopSentryEventHint {
+  originalException?: unknown;
   attachments?: readonly { readonly filename?: unknown }[] | undefined;
 }
 
@@ -83,7 +85,8 @@ export function shouldDropNativeCrashEvent(
 }
 
 /**
- * `beforeSend` for the desktop main process: the minidump drop, then the
+ * `beforeSend` for the desktop main process: the minidump drop, then the cut
+ * of a host's error text (this process runs remote sessions too), then the
  * shared Sentry scrub (`@traycer-clients/shared/platform/sentry-scrub.ts`),
  * which the app-shell renderer and the mobile shell run too and which detects
  * through the same `@traycer/protocol/utils/text/redaction` leaf the services
@@ -94,6 +97,7 @@ export function desktopSentryBeforeSend<TEvent extends ClientSentryEvent>(
   hint: DesktopSentryEventHint,
 ): TEvent | null {
   if (shouldDropNativeCrashEvent(event, hint)) return null;
+  cutHostErrorTextInPlace(event, hint.originalException);
   scrubSentryEventInPlace(event);
   return event;
 }

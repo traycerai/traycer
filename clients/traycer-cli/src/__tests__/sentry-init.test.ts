@@ -13,6 +13,7 @@ import {
 } from "vitest";
 import { dataLocationRecordPath } from "@traycer/protocol/config/data-root";
 import type { ClientSentryEvent } from "@traycer-clients/shared/platform/sentry-scrub";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { config } from "../config";
 import type { Environment } from "../runner/environment";
 import { hostHomeDir } from "../store/paths";
@@ -22,7 +23,10 @@ import {
 } from "./support/sentry-local-ingest";
 
 interface CapturedInitOptions {
-  beforeSend?: (event: ClientSentryEvent) => ClientSentryEvent | null;
+  beforeSend?: (
+    event: ClientSentryEvent,
+    hint: { originalException?: unknown },
+  ) => ClientSentryEvent | null;
   transport?: NodeOptions["transport"];
   tracesSampleRate?: number;
   profilesSampleRate?: number;
@@ -166,7 +170,7 @@ describe("CLI Sentry init", () => {
         ],
       },
     };
-    const result = beforeSend?.(event);
+    const result = beforeSend?.(event, {});
     expect(result?.breadcrumbs?.[0]?.message).toBe(
       "Worker thread errored with 'Cannot find module '/home/<redacted>/.traycer/x.cjs''",
     );
@@ -184,21 +188,47 @@ describe("CLI Sentry init", () => {
     await import("../sentry");
 
     const path = "C:\\Users\\Syn (Work Account)\\.traycer\\cli\\main.js";
-    const result = captured[0]?.beforeSend?.({
-      exception: {
-        values: [
-          {
-            value: `Cannot find module '${path}'`,
-            stacktrace: { frames: [{ filename: path, abs_path: path }] },
-          },
-        ],
+    const result = captured[0]?.beforeSend?.(
+      {
+        exception: {
+          values: [
+            {
+              value: `Cannot find module '${path}'`,
+              stacktrace: { frames: [{ filename: path, abs_path: path }] },
+            },
+          ],
+        },
       },
-    });
+      {},
+    );
     const redacted = "C:\\Users\\<redacted>\\.traycer\\cli\\main.js";
     expect(result?.exception?.values?.[0]).toEqual({
       value: `Cannot find module '${redacted}'`,
       stacktrace: { frames: [{ filename: redacted, abs_path: redacted }] },
     });
+  });
+
+  it("uploads a host's error by its code and length, never its text", async () => {
+    vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", "https://public@sentry.invalid/1");
+    await import("../sentry");
+    const failure = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "could not open the secret plan for the launch",
+      requestId: "req-77",
+      method: "epic.get",
+      fatalDetails: null,
+    });
+
+    const result = captured[0]?.beforeSend?.(
+      { exception: { values: [{ value: failure.message }] } },
+      { originalException: failure },
+    );
+
+    expect(result?.exception?.values).toEqual([
+      {
+        value: `code=RPC_ERROR method=epic.get requestId=req-77 <${failure.message.length} chars>`,
+      },
+    ]);
   });
 
   it.each([

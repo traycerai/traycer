@@ -5703,6 +5703,15 @@ export function createOpenEpicStore(
     { records: SessionRecords; changes: number }
   >();
 
+  /** Notes a placing in `docGuid`. Null when there is nothing to wait for. */
+  function noteWithin(
+    artifactId: string,
+    docGuid: string,
+    waitMs: number,
+  ): Promise<void> | null {
+    return notePlacing?.(artifactId, docGuid, Math.max(0, waitMs)) ?? null;
+  }
+
   /** What arrived of the held edits a document is about to be installed with. */
   async function readOpeningRecords(
     question: RecordsQuestion,
@@ -5710,14 +5719,13 @@ export function createOpenEpicStore(
     const { artifactId, docGuid } = question;
     const opening = { answered: false };
     openings.set(artifactId, opening);
-    const note = (waitMs: number) =>
-      notePlacing?.(artifactId, docGuid, Math.max(0, waitMs)) ?? null;
     const late = lateRecords.get(docGuid);
     if (late !== undefined) {
       lateRecords.delete(docGuid);
       opening.answered = true;
-      await note(HELD_BODY_RESTORE_HOLD_MS);
-      // The body takes no typing now, so it does not wait for another answer.
+      // The body takes no typing now, so it does not wait for another answer,
+      // nor for the device, which had its time while the body was open.
+      await noteWithin(artifactId, docGuid, 0);
       return namedBodies.changes(artifactId) === late.changes
         ? late.records
         : outdatedRecords(late.records);
@@ -5730,7 +5738,9 @@ export function createOpenEpicStore(
       question,
       isShown ? SESSION_RECORDS_WAIT_MS : HELD_BODY_RESTORE_HOLD_MS,
       () =>
-        note(
+        noteWithin(
+          artifactId,
+          docGuid,
           isShown ? HELD_BODY_RESTORE_HOLD_MS : end - bodyClock.monotonicNow(),
         ),
     );
@@ -5769,7 +5779,7 @@ export function createOpenEpicStore(
       const records = await readSettledRecords(
         { artifactId, docGuid, sessions },
         Math.max(0, end - bodyClock.monotonicNow()),
-        () => null,
+        () => noteWithin(artifactId, docGuid, HELD_BODY_RESTORE_HOLD_MS),
       );
       // A lost connection cuts the answer off, so the document that is shown
       // after it is asked about again.

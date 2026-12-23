@@ -153,8 +153,9 @@ export interface TaskListGroupInput {
   readonly itemId?: string;
 }
 
-/** How the person asked the list to be grouped, "kind" (Task / Factory) being the default. */
+/** How the person asked the list to be grouped; "none", the default, is one flat list. */
 export const TASK_LIST_GROUPINGS = [
+  "none",
   "kind",
   "ownership",
   "environment",
@@ -162,7 +163,7 @@ export const TASK_LIST_GROUPINGS = [
 
 export type TaskListGroupBy = (typeof TASK_LIST_GROUPINGS)[number];
 
-export const DEFAULT_TASK_LIST_GROUP_BY: TaskListGroupBy = "kind";
+export const DEFAULT_TASK_LIST_GROUP_BY: TaskListGroupBy = "none";
 
 /** What a heading names, which picks its icon. */
 export type TaskListHeadingKind =
@@ -222,6 +223,9 @@ export interface TaskListModel<
 
 /** The key of the draft's run below the environments' headings. */
 const DRAFT_KEY = "draft";
+/** The key of the flat list's one run of rows. */
+const FLAT_KEY = "all";
+const TABS_TITLE = "Tabs";
 const MINE_KEY = "mine";
 const OTHERS_KEY = "others";
 
@@ -450,7 +454,8 @@ export function reorderGlobalCloudPinsForSection(
 /**
  * The list's sections for `groupBy`:
  *
- * - "kind" (default): "Factories" (`kind === "factory"`), then "Tasks"
+ * - "none" (default): one run of every row, under no heading.
+ * - "kind": "Factories" (`kind === "factory"`), then "Tasks"
  *   (everything else).
  * - "ownership": "Mine" (rows the viewer created, drafts and syncing tasks),
  *   then "By others".
@@ -531,6 +536,10 @@ function drawnSectionsFor<
   },
 ): readonly TaskListSection<Row, Pinned>[] {
   switch (groupBy) {
+    case "none":
+      return grouped.rows.length === 0 && grouped.pinnedEntries.length === 0
+        ? []
+        : [sectionOf(FLAT_KEY, null, grouped.pinnedEntries, grouped.rows)];
     case "kind":
       return sectionsByKind(grouped.rows, grouped.pinnedEntries);
     case "environment": {
@@ -557,6 +566,27 @@ function drawnSectionsFor<
         grouped.viewerId,
       );
   }
+}
+
+/**
+ * Whether the line over the list stands for its only section, which then draws
+ * no header of its own: a lone kind's name and count would repeat that line.
+ */
+export function listTitleNamesSection(
+  groupBy: TaskListGroupBy,
+  sections: readonly TaskListSection[],
+): boolean {
+  return groupBy === "kind" && sections.length === 1;
+}
+
+/** What the line over the list calls it: the lone kind's name, else "Tabs". */
+export function taskListTitle(
+  groupBy: TaskListGroupBy,
+  sections: readonly TaskListSection[],
+): string {
+  return listTitleNamesSection(groupBy, sections)
+    ? (sections[0].heading?.title ?? TABS_TITLE)
+    : TABS_TITLE;
 }
 
 /** "Factories", then "Tasks", each only while it holds a pinned or open row. */

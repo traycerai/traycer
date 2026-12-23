@@ -31,6 +31,7 @@ import {
   type TaskRepoIdentifier,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host/worktree-schemas";
+import { SANDBOX_DISK_FULL_LINE } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { RunHistoryOverride } from "@/stores/composer/composer-toolbar-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -274,6 +275,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { toast } from "sonner";
+import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
 import { returnedSandboxMessageLine } from "@/lib/sandboxes/sandbox-strings";
 import {
   readLandingWorkspaceContext,
@@ -2531,7 +2533,11 @@ export function useLandingComposerActions(
                   return;
                 }
                 if (error instanceof HostRpcError && !createLeftNoAnswer(error))
-                  runtime.pendingTask.refused(attempt, error.code, null);
+                  runtime.pendingTask.refused(
+                    attempt,
+                    error.code,
+                    fullDiskLine(error, activeHostId),
+                  );
                 if (
                   args.stagedIssueCurrent !== undefined &&
                   error instanceof HostRpcError &&
@@ -4053,6 +4059,17 @@ export function useLandingComposerActions(
       submit,
     ],
   );
+}
+
+/**
+ * What the notice on an unsent task says when the host's disk is full, or
+ * `null` for any other refusal. The toast that says it too is soon gone.
+ */
+function fullDiskLine(error: HostRpcError, hostId: string): string | null {
+  if (error.code !== "E_HOST_STORAGE_FULL") return null;
+  if (isSandboxHostId(hostId)) return SANDBOX_DISK_FULL_LINE;
+  const refusal = classifySendRefusal(error);
+  return refusal.kind === "actionable" ? refusal.message : null;
 }
 
 /**

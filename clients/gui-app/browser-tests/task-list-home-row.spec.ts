@@ -120,7 +120,7 @@ test.describe("desktop 1280", () => {
   test("the only section draws no line under its last task, and one once it is folded", async ({
     page,
   }) => {
-    await openStrip(page, true, 3, "host=1&listing=1");
+    await openStrip(page, true, 3, "host=1&listing=1&group=environment");
     const section = page.locator("[data-task-list-section]");
     await expect(section).toHaveCount(1);
     await expect(page.locator("[data-task-list-row]")).toHaveCount(3);

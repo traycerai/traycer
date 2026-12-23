@@ -25,6 +25,7 @@ import {
   type ProfilePinResolution,
 } from "@/components/providers/provider-profile-model";
 import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
+import { ProfileEligibilityEditor } from "@/components/settings/panels/profile-edit-dialog-sections";
 import {
   ProfileIdentity,
   ProfilePlanBadge,
@@ -64,6 +65,7 @@ export function TeamSyncedProviderProfiles(props: {
   readonly onSignInHandled: () => void;
   readonly matchedHostProfile: (profileId: string) => ProviderProfile | null;
   readonly renderProfileLimits: (profileId: string) => ReactNode;
+  readonly renderLaunchCommand: (profileId: string) => ReactNode;
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
@@ -138,8 +140,6 @@ export function TeamSyncedProviderProfiles(props: {
     editingId,
   );
   if (source.kind !== "pool") return null;
-  const editedRow =
-    edited?.target.kind === "row" ? edited.target.profile : null;
   const requestedLogin = resolveRequestedTeamLogin({
     request: signInRequest,
     providerId,
@@ -196,16 +196,13 @@ export function TeamSyncedProviderProfiles(props: {
           profiles={profiles}
           onClose={() => setEditingId(null)}
           onOutcome={props.onOutcome}
-          onSwitch={() => {
-            if (editedRow === null) return;
-            startLogin(null, editedRow.profileId, null);
+          onSwitch={(profileId) => {
+            startLogin(null, profileId, null);
             setEditingId(null);
           }}
-          onSignIn={() => {
-            if (editedRow === null) return;
-            startLogin(editedRow, null, null);
-            setEditingId(null);
-          }}
+          enablementPending={put.isPending}
+          onSetEnabled={setEnabled}
+          renderLaunchCommand={props.renderLaunchCommand}
         />
       ) : null}
       {activeLogin !== null ? (
@@ -226,6 +223,15 @@ export function TeamSyncedProviderProfiles(props: {
             }
           }}
           onSelect={setPickedId}
+          eligibility={
+            <TeamLoginEligibility
+              profile={activeLogin.profile}
+              profiles={profiles}
+              pending={put.isPending}
+              canEdit={canEdit}
+              onSetEnabled={setEnabled}
+            />
+          }
           onAddAsNew={() => {
             startLogin(
               null,
@@ -236,6 +242,28 @@ export function TeamSyncedProviderProfiles(props: {
         />
       ) : null}
     </>
+  );
+}
+
+/** The switch follows the list, not the row the sign-in opened with. */
+function TeamLoginEligibility(props: {
+  readonly profile: ProviderProfile | null;
+  readonly profiles: readonly ProviderProfile[];
+  readonly pending: boolean;
+  readonly canEdit: boolean;
+  readonly onSetEnabled: (profileId: string, enabled: boolean) => void;
+}): ReactNode {
+  if (props.profile === null) return null;
+  const row = resolvedProfileRow(props.profiles, [], props.profile.profileId);
+  if (row === null) return null;
+  return (
+    <ProfileEligibilityEditor
+      profile={row}
+      available
+      pending={props.pending}
+      disabledReason={props.canEdit ? null : "You have view-only access."}
+      onSetEnabled={(enabled) => props.onSetEnabled(row.profileId, enabled)}
+    />
   );
 }
 

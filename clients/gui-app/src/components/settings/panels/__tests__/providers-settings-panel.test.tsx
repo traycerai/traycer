@@ -3656,7 +3656,7 @@ describe("<ProvidersSettingsPanel />", () => {
         </TooltipProvider>
       </QueryClientProvider>,
     );
-    await screen.findByRole("dialog", { name: "Sign in again" });
+    await screen.findByRole("dialog", { name: /^Sign in to / });
     await waitFor(() => {
       expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
       expect(awaitCalls).toBe(1);
@@ -3671,7 +3671,7 @@ describe("<ProvidersSettingsPanel />", () => {
       expect(listCalls).toBe(3);
     });
     const editor = await screen.findByRole("dialog", {
-      name: "Sign in again",
+      name: /^Sign in to /,
     });
     const retry = await within(editor).findByRole("button", { name: "Retry" });
     expect(

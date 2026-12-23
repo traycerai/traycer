@@ -52,9 +52,10 @@ function firsthandHost(host: HostScopeOption): FirsthandHost {
  * decides membership: a computer the cloud calls offline still runs the
  * configuration. For Personal, a host with a Local row is left out, by its
  * own status, by what it last reported, or because it never reported; this
- * computer is named only once its own status has answered; and a computer
- * that runs Personal by its own status is added when the list does not name
- * it (`hostsRunningConfiguration`).
+ * computer is named only once its own status has answered, or has no route
+ * to answer on (`awaitsOwnStatus`); and a computer that runs Personal by its
+ * own status is added when the list does not name it
+ * (`hostsRunningConfiguration`).
  *
  * Every surface that names or counts these hosts reads this: Personal's
  * dropdown row, Getting started, the move sheet's reach line.
@@ -135,10 +136,11 @@ export function useHostsRunningConfigurationRead(
   // it may still hold a Local row.
   const unreadHostIds = new Set(
     computers.computers
-      .filter(
-        (host) =>
-          host.isLocalMachine &&
-          (computers.statuses.get(host.hostId) ?? null) === null,
+      .filter((host) =>
+        awaitsOwnStatus(
+          host,
+          (computers.statuses.get(host.hostId) ?? null) !== null,
+        ),
       )
       .map((host) => host.hostId),
   );
@@ -223,6 +225,16 @@ export function useHostsRunningConfigurationRead(
   };
 }
 
+/**
+ * This computer's own status is still to come. With no route to its host
+ * there is nothing to ask, so it is not waited for: the list decides, as it
+ * does for every other computer that is away. A read that failed is still
+ * waited for, since the page offers to try it again.
+ */
+function awaitsOwnStatus(host: HostScopeOption, answered: boolean): boolean {
+  return host.isLocalMachine && !answered && host.connectable;
+}
+
 /** Personal lists this computer while its first status still gates membership. */
 function unreadPersonalListedHostId(input: {
   readonly personal: boolean;
@@ -258,7 +270,7 @@ function personalComputerStillIncluded(
   const status = client.getQueryData(key) ?? null;
   const version = readNegotiatedMethodVersion(hostId, "environment.status");
   if (
-    (host.isLocalMachine && status === null) ||
+    awaitsOwnStatus(host, status !== null) ||
     localPickerRow(host, status, version) !== null
   )
     return false;
