@@ -57,6 +57,7 @@ export function useDraftTaskBots(
   }, [unread, userId]);
   return useMemo(() => {
     const listed = new Set(bots.map((bot) => bot.chat.id));
+    const sent = new Set(sentIds);
     const seen = new Set<string>();
     return tiles.flatMap((tile, index): DraftTaskBot[] => {
       const draft = drafts[index];
@@ -72,7 +73,7 @@ export function useDraftTaskBots(
         {
           tile,
           chatId: draft.chatId,
-          sent: draft.destination !== null || sentIds.includes(draft.id),
+          sent: draft.destination !== null || sent.has(draft.id),
         },
       ];
     });

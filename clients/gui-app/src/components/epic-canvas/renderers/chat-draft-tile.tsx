@@ -1603,7 +1603,7 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
     // A send this window no longer has left text apart from its message.
     if (sentBoxText(initial.id) !== null || (initial.later ?? null) === null)
       return;
-    dirty.current ??= openedText(initial);
+    if (dirty.current === null) dirty.current = openedText(initial);
     save();
   }, [initial, save]);
   return {
