@@ -241,6 +241,32 @@ export type ConnectorMentionProject = z.infer<
   typeof connectorMentionProjectSchema
 >;
 
+/** A project connected to the environment's GitLab, whichever bot uses it. */
+export const connectorGitlabConnectedSchema = lazySchema(() =>
+  z.object({
+    installKey: identifier,
+    scopeKey: projectScope,
+    label: z.string().optional(),
+    state: z.enum(["ready", "unavailable", "plan", "setting-up"]),
+  }),
+);
+export type ConnectorGitlabConnected = z.infer<
+  typeof connectorGitlabConnectedSchema
+>;
+
+const gitlabConnectedEntry = lazySchema(() =>
+  z.union([
+    connectorGitlabConnectedSchema,
+    z
+      .object({ state: z.string() })
+      .refine(
+        ({ state }) =>
+          !connectorGitlabConnectedSchema.shape.state.safeParse(state).success,
+      )
+      .transform(() => null),
+  ]),
+);
+
 const chatMentionEntry = lazySchema(() =>
   z.union([
     connectorChatMentionSchema,
@@ -254,16 +280,20 @@ const chatMentionEntry = lazySchema(() =>
   ]),
 );
 
-/** `gitlabProjects` and `chatMentions` sit beside the choices because released
- * apps reject an unknown field or provider on a choice. The absence of either
- * means the server cannot do it. A chat provider this reader does not know is
- * dropped. */
+/** The other lists sit beside the choices because released apps reject an
+ * unknown field or provider on a choice. The absence of one means the server
+ * cannot do it. An entry of a chat provider or a GitLab state this reader does
+ * not know is dropped. */
 export const connectorMentionsResponseSchema = lazySchema(() =>
   z.object({
     mentions: z.array(connectorMentionChoiceSchema).max(4),
     gitlabProjects: z.array(connectorMentionProjectSchema).max(128).optional(),
     chatMentions: z
       .array(chatMentionEntry)
+      .transform((entries) => entries.filter((entry) => entry !== null))
+      .optional(),
+    gitlabConnected: z
+      .array(gitlabConnectedEntry)
       .transform((entries) => entries.filter((entry) => entry !== null))
       .optional(),
   }),

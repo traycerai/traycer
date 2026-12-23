@@ -977,6 +977,7 @@ function connectorMentionAnswer(
           mentions,
           gitlabProjects: null,
           chatMentions: null,
+          gitlabConnected: null,
         },
       };
     }

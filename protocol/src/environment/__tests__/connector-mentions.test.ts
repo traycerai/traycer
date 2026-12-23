@@ -133,21 +133,34 @@ describe("connector mention choices", () => {
     ).toBe(false);
   });
 
-  it("drops only an unknown chat provider from the chat choices", () => {
+  it("drops only what it does not know from the lists beside the choices", () => {
     const chat = {
       provider: "discord",
       installKey: "guild-1",
       state: "everywhere",
       names: [],
     };
+    const connected = {
+      installKey: "install-1",
+      scopeKey: "project:42",
+      state: "setting-up",
+    };
+    const labelled = { ...connected, label: "acme/one", state: "ready" };
     const listing = {
       mentions: [],
       chatMentions: [chat, { provider: "matrix", rooms: 2 }],
+      gitlabConnected: [
+        connected,
+        { ...connected, state: "archived" },
+        labelled,
+        { ...labelled, state: "archived" },
+      ],
     };
 
     expect(connectorMentionsResponseSchema.parse(listing)).toStrictEqual({
       mentions: [],
       chatMentions: [chat],
+      gitlabConnected: [connected, labelled],
     });
     expect(
       connectorMentionsResponseSchema.safeParse({
@@ -155,6 +168,18 @@ describe("connector mention choices", () => {
         chatMentions: [{ ...chat, state: "narrowed" }],
       }).success,
     ).toBe(false);
+    expect(
+      connectorMentionsResponseSchema.safeParse({
+        mentions: [],
+        gitlabConnected: [{ ...connected, scopeKey: "group:1" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      connectorMentionsResponseSchema.parse({
+        mentions: [],
+        gitlabConnected: Array.from({ length: 1_000 }, () => connected),
+      }).gitlabConnected,
+    ).toHaveLength(1_000);
     expect(
       connectorMentionsResponseSchema.parse({ mentions: [] }),
     ).toStrictEqual({ mentions: [] });
@@ -238,6 +263,9 @@ describe("connector mention choices", () => {
           state: "removed",
           names: [],
         },
+      ],
+      gitlabConnected: [
+        { installKey: "install-1", scopeKey: "project:44", state: "ready" },
       ],
     };
 

@@ -787,6 +787,7 @@ function answerMentions(
             mentions: state.mentions,
             gitlabProjects: state.gitlabProjects,
             chatMentions: null,
+            gitlabConnected: null,
           },
         }
       );
