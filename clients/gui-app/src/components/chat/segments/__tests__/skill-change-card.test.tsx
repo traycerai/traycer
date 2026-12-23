@@ -1440,7 +1440,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
   ): Promise<HTMLElement> {
     // The page has opened on Personal, as it does before any pick: a card
     // pressed in the same instant would race that first pick.
-    await screen.findByRole("button", { name: "Personal" });
+    await screen.findByRole("table", { name: "Skills" });
     await user.click(
       await within(region(label)).findByRole("button", { name: /^Open / }),
     );
@@ -1641,7 +1641,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
       "admin",
       card("edit", change({ skillId: "notes", version: "n2" })),
     );
-    await screen.findByRole("button", { name: "Personal" });
+    await screen.findByRole("table", { name: "Skills" });
     act(() => {
       useSettingsEnvironmentPickStore
         .getState()
