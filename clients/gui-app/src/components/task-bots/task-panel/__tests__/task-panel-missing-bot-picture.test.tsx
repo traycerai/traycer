@@ -1,13 +1,5 @@
 import { act, waitFor } from "@testing-library/react";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import {
@@ -27,7 +19,11 @@ import {
   closeBotSettings,
   openBotSettings,
 } from "@/components/task-bots/bot-settings-dialog-store";
-import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import {
+  installFakeWebLocks,
+  type FakeWebLocks,
+} from "@/lib/persist/test-support/fake-web-locks";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { chatMascot, savedChatAppearance } from "@/lib/task-bots/mascot-mark";
 import { mascotPng } from "@/lib/task-bots/mascot-png";
 import {
@@ -50,8 +46,12 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
 
 const KEY = { taskId: EPIC_ID, botOwnerKey: OWNER, botChatId: "b1" } as const;
 const LOOK = savedChatAppearance("b1", null);
+const NEW_LOOK = { ...LOOK, color: "#123456" };
+
+let locks: FakeWebLocks;
 
 beforeEach(() => {
+  locks = installFakeWebLocks();
   resetBotsListBeforeEach();
   signIn(OWNER);
 });
@@ -59,6 +59,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanupBotsListAfterEach();
   signOut();
+  locks.restore();
 });
 
 /** The panel over one bot of the person's, whose settings `server` answers. */
@@ -80,10 +81,26 @@ function opsSent(server: Server): string[] {
   return server.requests.map((request) => request.op);
 }
 
-/** Lets every request a first showing could still make go out. */
+/** The ask a showing began holds its lock until its last request is answered. */
 async function settle(): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  await waitFor(() => {
+    expect(locks.heldNames()).toEqual([]);
+  });
+}
+
+function saveNewLook(): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  act(() => {
+    handle.store.setState(({ chats }) => ({
+      chats: {
+        ...chats,
+        byId: {
+          ...chats.byId,
+          b1: { ...chats.byId.b1, appearance: NEW_LOOK },
+        },
+      },
+    }));
   });
 }
 
@@ -115,6 +132,55 @@ describe("the picture of a bot already on Slack that has none stored", () => {
     showAgain(mounted);
     await settle();
     expect(opsSent(server)).toHaveLength(4);
+  });
+
+  it("is sent where the shell has no Web Locks", async () => {
+    locks.remove();
+    const server = createServer({ channels: [ENABLED_SLACK] });
+    mountPanel(server);
+
+    await waitFor(() => {
+      expect(server.state.picture.pictureId).toBe("picture-1");
+    });
+  });
+
+  it("is drawn from the look the bot has when its turn comes", async () => {
+    const grant = locks.holdGrants();
+    const server = createServer({ channels: [ENABLED_SLACK] });
+    mountPanel(server);
+    saveNewLook();
+
+    grant();
+    await waitFor(() => {
+      expect(server.state.picture.source).not.toBeNull();
+    });
+    expect(server.state.picture.source).toBe(
+      await botPictureSourceOf(NEW_LOOK),
+    );
+  });
+
+  it("is not named when another look is saved while it uploads, and is sent for that look when the row next shows", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      pictureStageGate: gate.promise,
+    });
+    const mounted = mountPanel(server);
+    await waitFor(() => {
+      expect(opsOf(server, "picture.stage")).toHaveLength(1);
+    });
+    saveNewLook();
+    gate.resolve();
+    await settle();
+    expect(opsOf(server, "picture.update")).toEqual([]);
+
+    showAgain(mounted);
+    await waitFor(() => {
+      expect(server.state.picture.source).not.toBeNull();
+    });
+    expect(server.state.picture.source).toBe(
+      await botPictureSourceOf(NEW_LOOK),
+    );
   });
 
   it("is left alone when one is stored, whatever look it was drawn from", async () => {
@@ -188,8 +254,6 @@ describe("the picture of a bot already on Slack that has none stored", () => {
   });
 
   it("is sent by one of two open windows: the other waits its turn and finds it stored", async () => {
-    const locks = installFakeWebLocks();
-    onTestFinished(locks.restore);
     const gate = Promise.withResolvers<void>();
     const server = createServer({
       channels: [ENABLED_SLACK],
@@ -202,7 +266,7 @@ describe("the picture of a bot already on Slack that has none stored", () => {
     // Another window's client has asked about no bot yet.
     botsListState.connectors = server.newClient();
     mounted.view.rerender(mounted.panelTree("visible"));
-    await settle();
+    expect((await navigator.locks.query()).pending).toHaveLength(1);
     expect(opsOf(server, "picture.get")).toHaveLength(1);
 
     gate.resolve();
@@ -230,7 +294,7 @@ describe("the picture of a bot already on Slack that has none stored", () => {
     });
   });
 
-  it("is not named when the bot's settings open while it uploads", async () => {
+  it("is not named when the bot's settings open while it uploads, and is sent once they close", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({
       channels: [ENABLED_SLACK],
@@ -245,5 +309,10 @@ describe("the picture of a bot already on Slack that has none stored", () => {
     gate.resolve();
     await settle();
     expect(opsOf(server, "picture.update")).toEqual([]);
+
+    act(() => closeBotSettings());
+    await waitFor(() => {
+      expect(server.state.picture.pictureId).toBe("picture-2");
+    });
   });
 });

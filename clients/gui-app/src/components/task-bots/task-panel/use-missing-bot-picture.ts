@@ -13,19 +13,21 @@ import type {
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendMissingPicture } from "@/hooks/bot-connectors/bot-picture-upload";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
-import { chatMascot } from "@/lib/task-bots/mascot-mark";
 
 const MISSING_PICTURE_LOCK = "traycer-missing-bot-picture";
 
 /** The bots each client has asked about, by sign-in: each is asked once. */
 const asked = new WeakMap<BotConnectorSettingsClient, Set<string>>();
 
-/** Whether this is the bot's first ask under `signIn`; it no longer is after. */
+/**
+ * Claims the bot's one ask under `signIn` and answers how to give it back, or
+ * null when it is taken.
+ */
 function claimAsk(
   client: BotConnectorSettingsClient,
   signIn: BotConnectorSignIn,
   bot: ConnectorBotKey,
-): boolean {
+): (() => void) | null {
   const bots = asked.get(client) ?? new Set<string>();
   asked.set(client, bots);
   const key = JSON.stringify([
@@ -34,9 +36,11 @@ function claimAsk(
     bot.botOwnerKey,
     bot.botChatId,
   ]);
-  if (bots.has(key)) return false;
+  if (bots.has(key)) return null;
   bots.add(key);
-  return true;
+  return () => {
+    bots.delete(key);
+  };
 }
 
 /**
@@ -68,7 +72,8 @@ function showsSettings(
  * Gives a bot that was put on Slack before pictures were sent its picture,
  * once per sign-in, when its row first shows. While the bot's settings are
  * open their Save sends it, and a picture named under them would move the
- * version they save against, so this waits for them to close.
+ * version they save against, so this waits for them to close, and asks again
+ * then when they opened while it was being sent.
  */
 export function useMissingBotPicture(
   epicId: string,
@@ -83,22 +88,22 @@ export function useMissingBotPicture(
   const send = useEffectEvent((): void => {
     const bot = connectorBotKeyOf(epicId, chat);
     if (bot === null || viewer.signIn === null) return;
-    if (!claimAsk(viewer.client, viewer.signIn, bot)) return;
-    const appearance = chat.appearance ?? null;
-    void inTurn(() =>
-      sendMissingPicture({
+    const giveBack = claimAsk(viewer.client, viewer.signIn, bot);
+    if (giveBack === null) return;
+    void inTurn(async () => {
+      const spent = await sendMissingPicture({
         queryClient,
         viewer,
         bot,
-        saved: { appearance, look: chatMascot(chat.id, appearance) },
         wanted: () =>
           !showsSettings(
             useBotSettingsDialogStore.getState().target,
             epicId,
             chat.id,
           ),
-      }),
-    );
+      });
+      if (!spent) giveBack();
+    });
   });
   const { client } = viewer;
   const session = viewer.signIn?.session ?? null;
