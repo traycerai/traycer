@@ -109,7 +109,7 @@ function useSkillStoreWrite<TVariables>(
   skillId: string,
   mutationKey: MutationKey,
   options: {
-    readonly failure: (variables: TVariables, error: Error) => string;
+    readonly failure: (variables: TVariables) => string;
     readonly prepare: (variables: TVariables) => SkillWrite;
   },
 ): UseMutationResult<SkillWriteResult, Error, TVariables> {
@@ -159,7 +159,7 @@ function useSkillStoreWrite<TVariables>(
       // The account changed before an answer. Nothing here is this write's
       // failure, and the write is not sent again.
       if (error instanceof SupersededAuthEraError) return;
-      toastFromAuthError(error, failure(variables, error));
+      toastFromAuthError(error, failure(variables));
     },
     onSettled: async (result) => {
       const isList = (query: Query): boolean =>
@@ -813,14 +813,8 @@ export interface SkillAdd {
   readonly skill: DroppedSkill;
   readonly appliesTo: AppliesTo;
   readonly mode: SkillMode | null;
-}
-
-/** Where new skills go to a repository, the pull request for one was not opened, and `message` says why. */
-class PullRequestNotOpenedError extends Error {
-  constructor(cause: string) {
-    super(cause);
-    this.name = "PullRequestNotOpenedError";
-  }
+  /** New skills here become pull requests, so a failure is one that was not opened. */
+  readonly becomesPullRequest: boolean;
 }
 
 /**
@@ -838,8 +832,8 @@ export function useSkillAdd(
     adding,
     skillStoreMutationKeys.write(adding, "add"),
     {
-      failure: ({ skill }: SkillAdd, error) =>
-        error instanceof PullRequestNotOpenedError
+      failure: ({ skill, becomesPullRequest }: SkillAdd) =>
+        becomesPullRequest
           ? "Couldn't open the pull request."
           : `Couldn't add ${skill.name}.`,
       prepare: ({ skill, appliesTo, mode }: SkillAdd) => ({
@@ -857,9 +851,7 @@ export function useSkillAdd(
           if (answer.outcome === "raised")
             return `Pull request #${String(answer.number)} opened.`;
           if (answer.outcome === "not_raised")
-            throw new PullRequestNotOpenedError(
-              whyNotRaised(answer, skill.name),
-            );
+            throw new Error(whyNotRaised(answer, skill.name));
           return liveOrSentNotice("Added")(answer);
         },
       }),

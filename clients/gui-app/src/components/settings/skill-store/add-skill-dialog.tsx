@@ -186,8 +186,13 @@ export function AddSkillDialog(props: {
               setDrop(null);
             }}
             onCancel={props.onClose}
-            onAdd={(mode) =>
-              addSkill({ skill, appliesTo, mode: reviewer ? mode : null })
+            onAdd={(mode, becomesPullRequest) =>
+              addSkill({
+                skill,
+                appliesTo,
+                mode: reviewer ? mode : null,
+                becomesPullRequest,
+              })
             }
           />
         )}
@@ -651,7 +656,7 @@ function ReadSkillForm(props: {
   readonly onAppliesTo: (appliesTo: AppliesTo) => void;
   readonly onReplace: () => void;
   readonly onCancel: () => void;
-  readonly onAdd: (mode: SkillMode) => void;
+  readonly onAdd: (mode: SkillMode, becomesPullRequest: boolean) => void;
 }): ReactNode {
   const { skill, list, pending } = props;
   const count = skill.files.length;
@@ -733,7 +738,7 @@ function ReadSkillForm(props: {
         }
         pending={pending}
         onCancel={props.onCancel}
-        onSubmit={() => props.onAdd(mode)}
+        onSubmit={() => props.onAdd(mode, proposes)}
       />
     </>
   );
