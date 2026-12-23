@@ -1,4 +1,3 @@
-import { spliceIdSlice } from "./epic-projector";
 import {
   sessionKeyOf,
   sessionKeyPartsOf,
@@ -42,6 +41,7 @@ import {
   chatRecordsSlice,
   chatSlicesEq,
   isChatVisibleToUser,
+  spliceIdSlice,
 } from "../projection-helpers";
 import {
   unionPendingChatCreations,
@@ -1038,8 +1038,8 @@ export function createChatRecordTable(
           currentUserId !== null &&
           currentUserId === answeredForViewer
         )
-          return keepingUnchangedRows(next);
-        return keepingUnchangedRows({
+          return keepPublishedRows(next);
+        return keepPublishedRows({
           ...next,
           byId: Object.fromEntries(
             next.allIds.map((id) => [
@@ -1066,11 +1066,10 @@ export function createChatRecordTable(
   );
 
   /**
-   * Every rebuild makes every row anew. The rows that say the same keep the
-   * reference they were published under, which is how the worker bridge tells
-   * the few to send (`projection-list-changes.ts`).
+   * Every recompute builds all rows afresh. A row that says what it said before
+   * keeps its object, since only rows whose reference changed are sent to main.
    */
-  function keepingUnchangedRows(next: ChatsSlice): ChatsSlice {
+  function keepPublishedRows(next: ChatsSlice): ChatsSlice {
     return spliceIdSlice(next, table.current(), chatProjectionsEq);
   }
 

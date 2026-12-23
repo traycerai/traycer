@@ -25,12 +25,15 @@ import {
   WHOLE_ENVIRONMENT,
   answered,
   botRow,
+  chooseMode,
   dropFiles,
   environmentRow,
   findListRow,
   findNotice,
+  labeledModeSelectOf,
   listedSkill,
   minutesAgo,
+  modeValue,
   mountSkillsPage,
   mountSkillsPageInApp,
   mountSkillsPageWithHandlers,
@@ -184,6 +187,7 @@ describe("Add skill dialog", () => {
         ],
         files: [{ path: "SKILL.md", content: btoa(md) }],
         reason: "Added",
+        mode: "self_evolving",
       },
     ]);
   });
@@ -335,12 +339,15 @@ describe("Add skill dialog", () => {
         places: [{ kind: "environment", environmentId: ENVIRONMENT_ID }],
         files: [{ path: "SKILL.md", content: btoa(md) }],
         reason: "Added",
+        mode: "self_evolving",
       },
     ]);
   });
 
-  it("says Sent for approval on waiting and closes", async () => {
+  it("shows a member how new skills start, locked, sends no mode of theirs, and says Sent for approval on waiting", async () => {
     const shell = new SkillStoreShell();
+    shell.reviewer = false;
+    shell.newSkillsMode = "supervised";
     shell.onWrite = () => answered({ outcome: "waiting", skillId: "w-1" });
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
@@ -353,13 +360,59 @@ describe("Add skill dialog", () => {
       ),
     ]);
     await within(dialog).findByText("deploy-notes");
+    await waitFor(() => {
+      expect(modeValue(labeledModeSelectOf(dialog, "Changes"))).toBe(
+        "Supervised",
+      );
+    });
+    expect(
+      labeledModeSelectOf(dialog, "Changes").hasAttribute("disabled"),
+    ).toBe(true);
 
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
     expect(await findNotice("Sent for approval")).toBeTruthy();
+    expect(shell.writes()).toMatchObject([{ kind: "create", mode: null }]);
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
     });
+  });
+
+  it("offers an admin Self-evolving, Supervised and Frozen for a skill added by hand, starting on how new skills start here", async () => {
+    const shell = new SkillStoreShell();
+    shell.newSkillsMode = "supervised";
+    shell.onWrite = () => answered({ outcome: "live", skillId: "by-hand" });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openAddDialog(user);
+    dropFiles(dialog, [
+      makeFile(
+        "SKILL.md",
+        encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
+      ),
+    ]);
+    await within(dialog).findByText("deploy-notes");
+    await waitFor(() => {
+      expect(modeValue(labeledModeSelectOf(dialog, "Changes"))).toBe(
+        "Supervised",
+      );
+    });
+
+    await user.click(labeledModeSelectOf(dialog, "Changes"));
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual([
+      expect.stringMatching(/^Self-evolving/),
+      expect.stringMatching(/^Supervised/),
+      expect.stringMatching(/^Frozen/),
+    ]);
+    await user.keyboard("{Escape}");
+    await chooseMode(user, dialog, "Changes", "Frozen");
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+    expect(await findNotice("Added")).toBeTruthy();
+    expect(shell.writes()).toMatchObject([{ kind: "create", mode: "frozen" }]);
   });
 
   it("disables Replace and Cancel while Add is on its way", async () => {
@@ -484,6 +537,7 @@ describe("Add skill dialog", () => {
           { path: "references/guide.md", content: btoa("Extra guide.\n") },
         ],
         reason: "Added",
+        mode: "self_evolving",
       },
     ]);
   });
@@ -515,6 +569,7 @@ describe("Add skill dialog", () => {
         places: [{ kind: "environment", environmentId: ENVIRONMENT_ID }],
         files: [{ path: "SKILL.md", content: btoa(md) }],
         reason: "Added",
+        mode: "self_evolving",
       },
     ]);
   });

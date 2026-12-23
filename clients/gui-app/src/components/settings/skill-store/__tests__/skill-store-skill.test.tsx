@@ -283,9 +283,11 @@ describe("one skill", () => {
     ).toBeTruthy();
   });
 
-  it("shows a person who cannot decide the skill's files, and the lock as it stands but not theirs to change", async () => {
+  it("shows a person who cannot decide the skill's files, and the setting as it stands but not theirs to change", async () => {
     const shell = shellWithFiles({ "SKILL.md": SKILL_MD });
-    shell.skills = [{ ...shell.skills[0], reviewer: false, frozen: true }];
+    shell.skills = [
+      { ...shell.skills[0], reviewer: false, mode: "supervised" },
+    ];
     mountSkillsPage(shell, "team", "viewer");
     const user = userEvent.setup();
 
@@ -296,7 +298,7 @@ describe("one skill", () => {
       await within(dialog).findByRole("heading", { name: "Writing notes" }),
     ).toBeTruthy();
     const select = modeSelectOf(dialog);
-    expect(modeLabelOf(dialog)).toBe("Frozen");
+    expect(modeLabelOf(dialog)).toBe("Supervised");
     expect(select.hasAttribute("disabled")).toBe(true);
   });
 });

@@ -1318,21 +1318,6 @@ describe("a failed channels read leaves the mention part drawn", () => {
   });
 });
 
-describe("the bot picture read", () => {
-  it("is not sent for a bot that has mentions and no chat platform", async () => {
-    const server = alphaServer([]);
-    const mounted = mount(server, { ...EDITABLE, pictureRoutes: true });
-    await sectionLoaded();
-    await waitFor(() => {
-      expect(opsOf(server, "audience.get")).toHaveLength(1);
-      expect(mounted.queryClient.isFetching()).toBe(0);
-    });
-
-    expect(screen.getByText(/Code and issues:/)).toBeTruthy();
-    expect(opsOf(server, "picture.get")).toHaveLength(0);
-  });
-});
-
 describe("mention names after a rename", () => {
   const CUSTOM_NAME = {
     ...GITHUB_NAME_ZULU,

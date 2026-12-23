@@ -196,7 +196,7 @@ describe("built-ins on the Skills tab", () => {
         skillId: "copy-removed",
         builtIn: { name: "traycer-removed", settled: "marker-v1" },
         shared: "gone-v1",
-        frozen: true,
+        mode: "auto_update",
         inUse: null,
         waiting: [waitingRestore],
       }),
@@ -285,7 +285,7 @@ describe("built-ins on the Skills tab", () => {
       skillId: "copy-removed",
       builtIn: { name: "traycer-removed", settled: "marker-v1" },
       shared: "gone-v1",
-      frozen: true,
+      mode: "auto_update",
       inUse: null,
       waiting: [first, second],
     });
@@ -628,7 +628,7 @@ describe("built-ins on the Skills tab", () => {
         skillId: "copy-removed",
         builtIn: { name: "traycer-removed", settled: "marker-v1" },
         shared: "gone-v1",
-        frozen: true,
+        mode: "auto_update",
         inUse: null,
         waiting: [waiting],
       }),
@@ -657,7 +657,7 @@ describe("built-ins on the Skills tab", () => {
           skillId: "copy-removed",
           builtIn: { name: "traycer-removed", settled: "marker-v1" },
           shared: "gone-v1",
-          frozen: true,
+          mode: "auto_update",
           reviewer: false,
           inUse: null,
           waiting: [restore],
@@ -972,7 +972,7 @@ describe("built-ins on the Skills tab", () => {
   });
 
   it("keeps ordinary Deleted rows beside Retry and omits a stale built-in that conflicts with the cached live list", async () => {
-    const shell = shellWith(changedSkill({ frozen: true }));
+    const shell = shellWith(changedSkill({ mode: "supervised" }));
     shell.deleted = [
       deletedBuiltIn({
         skillId: "copy-changed",
@@ -1076,7 +1076,7 @@ describe("built-ins on the Skills tab", () => {
   });
 
   it("disables an open Remove confirmation while the list refreshes", async () => {
-    const shell = shellWith(changedSkill({ frozen: true }));
+    const shell = shellWith(changedSkill({ mode: "supervised" }));
     const waiting = waitingChange({
       version: "traycer-next-v1",
       name: "traycer-changed",
@@ -1091,7 +1091,7 @@ describe("built-ins on the Skills tab", () => {
       name: "Remove traycer-changed?",
     });
 
-    shell.skills = [changedSkill({ frozen: true, waiting: [waiting] })];
+    shell.skills = [changedSkill({ mode: "supervised", waiting: [waiting] })];
     const releaseList = shell.hold("list");
     act(() => {
       window.dispatchEvent(new Event("focus"));
@@ -1212,7 +1212,7 @@ describe("built-ins on the Skills tab", () => {
       ).toBe("success"),
     );
 
-    shell.skills = [changedSkill({ frozen: true })];
+    shell.skills = [changedSkill({ mode: "supervised" })];
     shell.failing.set("deleted", { kind: "no_response" });
     act(() => {
       window.dispatchEvent(new Event("focus"));
@@ -1361,7 +1361,7 @@ describe("built-ins on the Skills tab", () => {
     });
     const shell = shellWith(
       changedSkill({
-        frozen: true,
+        mode: "supervised",
         shared: "ours-v1",
         inUse: {
           version: "ours-v1",
@@ -1430,7 +1430,7 @@ describe("built-ins on the Skills tab", () => {
         ]);
         shell.skills = [
           changedSkill({
-            frozen: true,
+            mode: "supervised",
             shared: "decline-v2",
             inUse: {
               version: "decline-v2",

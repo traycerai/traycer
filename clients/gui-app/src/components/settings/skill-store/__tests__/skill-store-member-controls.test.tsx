@@ -56,7 +56,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 afterEach(unmountSkillsPage);
 
-const FROZEN_REMOVAL = "Sends the removal to an admin for approval.";
+const WAITING_REMOVAL = "Sends the removal to an admin for approval.";
 const STOPS_HERE = "Stops on these computers. An admin decides for the rest.";
 const ORDINARY_REMOVAL = "Agents stop using it. It stays under Deleted.";
 const SEE_LINE = "You can see Acme's settings but not change them.";
@@ -182,7 +182,6 @@ function shellWithChangedBuiltIn(): SkillStoreShell {
       builtIn: { name: "traycer-notes", settled: "marker-v1" },
       reviewer: false,
       shared: "copy-v2",
-      frozen: false,
       inUse: {
         version: "copy-v2",
         name: "traycer-notes",
@@ -197,75 +196,86 @@ function shellWithChangedBuiltIn(): SkillStoreShell {
 }
 
 describe("what Remove tells a member, and what the store's answer says afterwards", () => {
-  it("sends a frozen removal for approval, and the skill stays with View", async () => {
-    const shell = shellOf(everywhere({ frozen: true }));
-    shell.addVersion(
-      "w-gone",
-      { "SKILL.md": "old line\n" },
-      { name: "notes", gone: true },
-    );
-    shell.onWrite = () => {
-      shell.skills = [
-        everywhere({
-          frozen: true,
-          waiting: [
-            waitingChange({
-              version: "w-gone",
-              name: "notes",
-              gone: true,
-              reason: "Removed",
-              by: byPerson("Me"),
-            }),
-          ],
-        }),
-      ];
-      return answered({
-        outcome: "waiting",
-        skillId: "notes",
-        version: "w-gone",
+  it.each(["supervised", "frozen"] as const)(
+    "sends a member's removal of a %s skill for approval, and the skill stays with View",
+    async (mode) => {
+      const shell = shellOf(everywhere({ mode }));
+      shell.addVersion(
+        "w-gone",
+        { "SKILL.md": "old line\n" },
+        { name: "notes", gone: true },
+      );
+      shell.onWrite = () => {
+        shell.skills = [
+          everywhere({
+            mode,
+            waiting: [
+              waitingChange({
+                version: "w-gone",
+                name: "notes",
+                gone: true,
+                reason: "Removed",
+                by: byPerson("Me"),
+              }),
+            ],
+          }),
+        ];
+        return answered({
+          outcome: "waiting",
+          skillId: "notes",
+          version: "w-gone",
+        });
+      };
+      mountSkillsPage(shell, "team", "editor");
+      const user = userEvent.setup();
+      const dialog = await openNotes(user);
+      const question = await askToRemove(user, dialog);
+
+      expect(within(question).getByText(WAITING_REMOVAL)).toBeTruthy();
+      expect(within(question).queryByText(STOPS_HERE)).toBeNull();
+      expect(within(question).queryByText(ORDINARY_REMOVAL)).toBeNull();
+
+      await user.click(
+        within(question).getByRole("button", { name: "Remove" }),
+      );
+
+      await findNotice("Sent for approval");
+      expect(noticeIsShown("Removed")).toBe(false);
+      expect(noticeIsShown("Removed. Sent for approval.")).toBe(false);
+      expect(shell.writes()).toEqual([
+        {
+          kind: "delete",
+          skillId: "notes",
+          base: "v1",
+          reason: "Removed",
+        },
+      ]);
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
       });
-    };
-    mountSkillsPage(shell, "team", "editor");
-    const user = userEvent.setup();
-    const dialog = await openNotes(user);
-    const question = await askToRemove(user, dialog);
+      expect(await findListRow("notes")).toBeTruthy();
+      const strip = await screen.findByRole("region", {
+        name: "Needs approval",
+      });
+      expect(within(strip).queryAllByRole("checkbox")).toEqual([]);
+      expect(
+        within(strip).queryByRole("button", { name: "Accept" }),
+      ).toBeNull();
+      expect(
+        within(strip).getByRole("button", { name: "An admin decides." }),
+      ).toBeTruthy();
 
-    expect(within(question).getByText(FROZEN_REMOVAL)).toBeTruthy();
-    expect(within(question).queryByText(STOPS_HERE)).toBeNull();
-    expect(within(question).queryByText(ORDINARY_REMOVAL)).toBeNull();
-
-    await user.click(within(question).getByRole("button", { name: "Remove" }));
-
-    await findNotice("Sent for approval");
-    expect(noticeIsShown("Removed")).toBe(false);
-    expect(noticeIsShown("Removed. Sent for approval.")).toBe(false);
-    expect(shell.writes()).toEqual([
-      {
-        kind: "delete",
-        skillId: "notes",
-        base: "v1",
-        reason: "Removed",
-      },
-    ]);
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
-    });
-    expect(await findListRow("notes")).toBeTruthy();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-    expect(within(strip).queryAllByRole("checkbox")).toEqual([]);
-    expect(within(strip).queryByRole("button", { name: "Accept" })).toBeNull();
-    expect(
-      within(strip).getByRole("button", { name: "An admin decides." }),
-    ).toBeTruthy();
-
-    await user.click(needsApprovalRowButton(strip, "notes", false));
-    const review = await screen.findByRole("dialog");
-    expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
-    expect(await within(review).findByText("Removes this skill.")).toBeTruthy();
-  });
+      await user.click(needsApprovalRowButton(strip, "notes", false));
+      const review = await screen.findByRole("dialog");
+      expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
+      expect(
+        await within(review).findByText("Removes this skill."),
+      ).toBeTruthy();
+    },
+  );
 
   it("stops an Everywhere skill here and says both, and Deleted does not list it", async () => {
-    const shell = shellOf(everywhere({ frozen: false }));
+    const shell = shellOf(everywhere({}));
     shell.onWrite = () => {
       shell.skills = [
         everywhere({
@@ -293,7 +303,7 @@ describe("what Remove tells a member, and what the store's answer says afterward
     const question = await askToRemove(user, dialog);
 
     expect(within(question).getByText(STOPS_HERE)).toBeTruthy();
-    expect(within(question).queryByText(FROZEN_REMOVAL)).toBeNull();
+    expect(within(question).queryByText(WAITING_REMOVAL)).toBeNull();
     expect(within(question).queryByText(ORDINARY_REMOVAL)).toBeNull();
 
     await user.click(within(question).getByRole("button", { name: "Remove" }));
@@ -313,23 +323,35 @@ describe("what Remove tells a member, and what the store's answer says afterward
     expect(await screen.findByText("Nothing removed.")).toBeTruthy();
   });
 
-  it("tells a reviewer the ordinary consequence on a frozen Everywhere skill, and Cancel writes nothing", async () => {
-    const shell = shellOf(everywhere({ reviewer: true, frozen: true }));
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await openNotes(user);
-    const question = await askToRemove(user, dialog);
+  it.each(["supervised", "frozen"] as const)(
+    "offers a reviewer Applies to and an ordinary removal on a %s Everywhere skill, and Cancel writes nothing",
+    async (mode) => {
+      const shell = shellOf(everywhere({ reviewer: true, mode }));
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await openNotes(user);
+      expect(
+        within(dialog)
+          .getByRole("button", { name: /^Applies to/ })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+      const question = await askToRemove(user, dialog);
 
-    expect(within(question).getByText(ORDINARY_REMOVAL)).toBeTruthy();
-    expect(within(question).queryByText(FROZEN_REMOVAL)).toBeNull();
-    expect(within(question).queryByText(STOPS_HERE)).toBeNull();
+      expect(within(question).getByText(ORDINARY_REMOVAL)).toBeTruthy();
+      expect(within(question).queryByText(WAITING_REMOVAL)).toBeNull();
+      expect(within(question).queryByText(STOPS_HERE)).toBeNull();
 
-    await user.click(within(question).getByRole("button", { name: "Cancel" }));
+      await user.click(
+        within(question).getByRole("button", { name: "Cancel" }),
+      );
 
-    expect(screen.queryByRole("dialog", { name: "Remove notes?" })).toBeNull();
-    expect(screen.getByRole("dialog", { name: "notes" })).toBeTruthy();
-    expect(shell.writes()).toEqual([]);
-  });
+      expect(
+        screen.queryByRole("dialog", { name: "Remove notes?" }),
+      ).toBeNull();
+      expect(screen.getByRole("dialog", { name: "notes" })).toBeTruthy();
+      expect(shell.writes()).toEqual([]);
+    },
+  );
 });
 
 describe("a restore's notice follows the store, and a waiting one leaves no Restore", () => {
@@ -353,7 +375,7 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
       shell.skills = [
         listedSkill({
           skillId: "notes",
-          frozen: true,
+          mode: "supervised",
           reviewer: false,
           shared: removed.version,
           inUse: null,
@@ -527,12 +549,11 @@ describe("Built-in controls follow the store on the Skills page", () => {
   });
 });
 
-/** An unfrozen skill whose held version is not the shared one. */
+/** A self-evolving skill whose held version is not the shared one. */
 function heldApart(reviewer: boolean): ListedSkill {
   return listedSkill({
     skillId: "notes",
     reviewer,
-    frozen: false,
     shared: "shared-v",
     waiting: [],
     inUse: {
@@ -638,7 +659,6 @@ function settled(version: string): ListedSkill {
   return listedSkill({
     skillId: "notes",
     reviewer: true,
-    frozen: false,
     shared: version,
     waiting: [],
     inUse: {
@@ -687,7 +707,10 @@ describe("an open Remove question keeps the base it was asked about", () => {
     act(() => {
       harness.queryClient.setQueryData(
         list[0].queryKey,
-        skillListSchema.parse({ skills: [later] }),
+        skillListSchema.parse({
+          newSkillsMode: "self_evolving",
+          skills: [later],
+        }),
       );
     });
     const question = await screen.findByRole("dialog", {

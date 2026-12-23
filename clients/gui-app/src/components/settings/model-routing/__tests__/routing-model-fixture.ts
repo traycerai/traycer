@@ -50,6 +50,8 @@ interface RoutingTestComputer {
   readonly queryClient: QueryClient;
   readonly calls: string[];
   accountsPending: number;
+  /** The account the walk answers with, as the computer names it. */
+  walkAccount: string | null;
   /** Providers whose local sign-in's list fails. */
   readonly unreadable: Set<string>;
 }
@@ -67,6 +69,7 @@ export function routingComputer(input: {
   const calls: string[] = [];
   const state = {
     accountsPending: input.accountsPending,
+    walkAccount: null as string | null,
     unreadable: new Set<string>(),
   };
   let requestCounter = 0;
@@ -130,7 +133,7 @@ export function routingComputer(input: {
                 matches: [
                   {
                     model: candidate.modelFamily,
-                    profileId: null,
+                    profileId: state.walkAccount,
                     skipReason: null,
                     skipLabel: null,
                   },

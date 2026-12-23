@@ -348,14 +348,55 @@ export function useSandboxRow(
   return useQuery({ ...useSignedInSandboxList(active), select }).data;
 }
 
-const orderedRows = (list: SandboxListResponse | null) =>
-  list === null ? null : list.sandboxes;
+interface SharedSandboxRows {
+  readonly auth: AuthService | null;
+  readonly userId: string | null;
+  readonly viewer: number;
+  readonly list: SandboxListResponse | null;
+  readonly rows: readonly SandboxSummary[] | null;
+}
+
+let sharedRows: SharedSandboxRows | null = null;
+
+/**
+ * Every answer is a new list, and most rows in it are equal to the last ones.
+ * The comparison that keeps their identity walks every row, so it runs once
+ * for each answer and all readers of one account's list take its result.
+ */
+function sandboxRowsOf(
+  auth: AuthService | null,
+  userId: string | null,
+  viewer: number,
+  list: SandboxListResponse | null,
+): readonly SandboxSummary[] | null {
+  const last =
+    sharedRows !== null &&
+    sharedRows.auth === auth &&
+    sharedRows.userId === userId &&
+    sharedRows.viewer === viewer
+      ? sharedRows
+      : null;
+  if (last !== null && last.list === list) return last.rows;
+  const rows =
+    list === null ? null : replaceEqualDeep(last?.rows, list.sandboxes);
+  sharedRows = { auth, userId, viewer, list, rows };
+  return rows;
+}
 
 export function useSandboxRows(): UseQueryResult<
   readonly SandboxSummary[] | null
 > {
-  const scope = useSignedInListScope(true);
-  const select = useSandboxListProjection(scope, orderedRows);
+  const { auth, userId } = useSignedInListScope(true);
+  const viewer = useSyncExternalStore(
+    subscribeViewerGeneration,
+    currentViewerGeneration,
+    currentViewerGeneration,
+  );
+  const select = useCallback(
+    (list: SandboxListResponse | null) =>
+      sandboxRowsOf(auth, userId, viewer, list),
+    [auth, userId, viewer],
+  );
   return useQuery({ ...useSignedInSandboxList(true), select });
 }
 

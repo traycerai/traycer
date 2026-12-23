@@ -62,7 +62,6 @@ export function waitingSkillRequest(
     skill: {
       skillId,
       owner: { kind: "team", name: "Acme", environmentId: null },
-      frozen: false,
       mode: "self_evolving",
       source: null,
       reviewer: true,

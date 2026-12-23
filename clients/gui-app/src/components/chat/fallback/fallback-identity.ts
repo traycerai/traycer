@@ -49,18 +49,26 @@ import type { HostRpcRegistry } from "@/lib/host";
  */
 const PROFILE_ID_PREFIX_LENGTH = 8;
 
+type ProvidersList = ResponseOfMethod<HostRpcRegistry, "providers.list">;
+
 /**
  * The label map for one providers read, as a pure function.
  *
  * Split out of {@link useFallbackProfileLabels} so a surface that ALREADY holds
  * a providers read can apply this rule without taking a second one - Settings ▸
- * Fallback's per-row preview is the case (D190). Pulling it out rather than
+ * Model routing's Test a model is the case. Pulling it out rather than
  * restating it in the other tree is the whole point: two implementations of the
  * disambiguation would be two ways to name one account, and two truncations of
  * one id read as two different accounts.
  */
 export function buildFallbackProfileLabels(
-  providers: ResponseOfMethod<HostRpcRegistry, "providers.list">["providers"],
+  list: ProvidersList,
+): ReadonlyMap<string, string> {
+  return withAliasLabels(list, rowLabels(list.providers));
+}
+
+function rowLabels(
+  providers: ProvidersList["providers"],
 ): ReadonlyMap<string, string> {
   const labels = new Map<string, string>();
   for (const provider of providers) {
@@ -243,7 +251,7 @@ export function useFallbackProfileLabels(
     () =>
       data === undefined
         ? new Map<string, string>()
-        : withAliasLabels(data, buildFallbackProfileLabels(data.providers)),
+        : buildFallbackProfileLabels(data),
     [data],
   );
 
@@ -262,7 +270,7 @@ export function useFallbackProfileLabels(
  * resolves to no row and keeps the prefix.
  */
 function withAliasLabels(
-  list: ResponseOfMethod<HostRpcRegistry, "providers.list">,
+  list: ProvidersList,
   labels: ReadonlyMap<string, string>,
 ): ReadonlyMap<string, string> {
   const named = new Map(labels);
