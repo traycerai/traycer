@@ -49,6 +49,7 @@ export function useCloseTabFlow(): CloseTabFlow {
         return;
       }
       finishCanvasTyping(document);
+      if (isTabCloseLocked(tab)) return;
       const captured = picker.capture(tab);
       closeTab(tab);
       if (tab.kind === "epic") {

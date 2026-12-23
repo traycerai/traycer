@@ -2210,34 +2210,40 @@ export class OpenEpicSessionRegistry {
   }
 
   /**
-   * Give the original writer a bounded chance to finish. The transport owns
-   * replay and deduplication. A close never submits a second copy of an edit.
+   * Give body edits a grace period before detaching. Commands live only on
+   * the original handle, so keep that handle warm until they settle or the
+   * person dismisses their failure. Closing never initiates a retry.
    */
   releaseAfterTabClose(
     epicId: string,
     identity: RetainedHandleIdentity | null,
     mounted: boolean,
   ): void {
+    // A second tab may close before acquiring its own handle. Preserve the
+    // first close's timer and retention identity in that case.
+    if (this.closing.has(epicId)) return;
     const handle = this.peek(epicId);
     if (
       handle === null ||
       identity === null ||
-      !liveUnsyncedWork(handle).dirty
+      holdsNothingToLose(handle.store.getState())
     ) {
       this.release(epicId, "keep", identity);
       return;
     }
     if (mounted) this.releaseMounted(epicId);
     const entry = this.sessions.peekEntry(epicId);
-    if (
-      entry?.session.handle !== handle ||
-      entry.demand > 0 ||
-      this.closing.has(epicId)
-    )
-      return;
+    if (entry?.session.handle !== handle || entry.demand > 0) return;
 
+    let graceExpired = false;
+    const canRelease = () => {
+      const state = handle.store.getState();
+      return graceExpired
+        ? !state.writeCommands.some(commandOwesWork)
+        : holdsNothingToLose(state);
+    };
     const finish = () => {
-      if (this.closing.get(epicId) !== cancel) return;
+      if (this.closing.get(epicId) !== cancel || !canRelease()) return;
       cancel();
       const current = this.sessions.peekEntry(epicId);
       if (current?.session.handle === handle && current.demand === 0)
@@ -2246,16 +2252,12 @@ export class OpenEpicSessionRegistry {
           keepsBodyCarrySource: true,
         });
     };
-    const timer = window.setTimeout(finish, 30_000);
+    const timer = window.setTimeout(() => {
+      graceExpired = true;
+      finish();
+    }, 30_000);
     const unsubscribe = handle.store.subscribe(() => {
-      if (!liveUnsyncedWork(handle).dirty)
-        queueMicrotask(() => {
-          if (
-            this.closing.get(epicId) === cancel &&
-            !liveUnsyncedWork(handle).dirty
-          )
-            finish();
-        });
+      if (canRelease()) queueMicrotask(finish);
     });
     const cancel = () => {
       window.clearTimeout(timer);
@@ -2263,7 +2265,7 @@ export class OpenEpicSessionRegistry {
       this.closing.delete(epicId);
     };
     this.closing.set(epicId, cancel);
-    if (!liveUnsyncedWork(handle).dirty) finish();
+    finish();
   }
 
   releaseMounted(epicId: string): void {

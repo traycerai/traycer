@@ -39,6 +39,7 @@ import { executeTabSplitCommand } from "@/stores/tabs/tab-split-commands";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import * as TabNav from "@/lib/tab-navigation";
+import * as TabRegistry from "@/stores/tabs/registry";
 import type { HeaderTab } from "@/stores/tabs/types";
 
 installTabSyncCoordinator({ readyPromise: Promise.resolve() });
@@ -790,6 +791,24 @@ describe("useCloseTabFlow", () => {
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([b, c]);
     expect(useTabsStore.getState().stripOrder).toEqual([refB, refC]);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("neither closes, captures a neighbor nor navigates on a single close of the close-locked active tab", () => {
+    const { a, b, c } = seedThreeTabs();
+    registerTabCloseLockPredicate((ref) => ref.id === a);
+    const navigate = vi.spyOn(TabNav, "navigateToTabIntent").mockReturnValue();
+    // The neighbor capture is what asks whether the closing tab is on screen.
+    const capture = vi.spyOn(TabRegistry, "tabMatchesPath");
+    const { result } = renderHook(() => useCloseTabFlow());
+
+    act(() => {
+      result.current.requestCloseTab(epicHeaderTab("epic-a", a, "Alpha"));
+    });
+
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([a, b, c]);
+    expect(capture).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(navigateSpy).not.toHaveBeenCalled();
   });
 
   it("keeps a close-locked tab with unsynced edits when closing the other tabs, and closes the rest", () => {

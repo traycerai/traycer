@@ -23,7 +23,7 @@ import {
   typeAndNeverConfirm,
   installHeldBodyJournalSuiteHooks,
 } from "@/lib/registries/test-support/held-body-journal-suite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { installFaultyIndexedDb } from "@/lib/persist/test-support/faulty-indexed-db";
 import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
 import { waitFor } from "@testing-library/react";
@@ -85,8 +85,16 @@ describe("the person's discard and the release of a task", () => {
     expect(first.registry.epicHasUnsyncedEdits(first.epicId)).toBe(true);
     const recordsBefore = (await journalKeys()).length;
 
-    // No prompt and no discard: the tab just closes.
-    first.closeTab();
+    // No prompt and no discard: the tab just closes. Only timeouts are faked,
+    // so the journal's IndexedDB keeps running.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      first.closeTab();
+      await vi.advanceTimersByTimeAsync(30_001);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(first.peekHandle()).toBeNull();
     expect(recordsBefore).toBeGreaterThan(0);
     expect((await journalKeys()).length).toBe(recordsBefore);
     endProcess();

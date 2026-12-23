@@ -3228,6 +3228,80 @@ describe("releaseAfterTabClose keeps a dirty session warm, then retains its unsy
     expect(registry.getUnsyncedEdits()).toMatchObject([{ queueSize: 4 }]);
   });
 
+  it("a second close with no identity mid-grace keeps the first close's timer and retention", () => {
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    const live = mountedDirty(registry, 2);
+    registry.releaseAfterTabClose(CLOSED, IDENTITY_A, true);
+    vi.advanceTimersByTime(GRACE_MS - 10_000);
+
+    registry.releaseAfterTabClose(CLOSED, null, false);
+    vi.advanceTimersByTime(9_999);
+
+    expect(registry.get(CLOSED)).not.toBeNull();
+    expect(live.closed()).toBe(false);
+
+    vi.advanceTimersByTime(1);
+
+    expect(registry.get(CLOSED)).toBeNull();
+    expect(registry.retainedCountForTests(CLOSED)).toBe(1);
+    expect(registry.bodyCarrySources(CLOSED)).toEqual([live.handle]);
+  });
+
+  it.each([
+    { label: "only a command", dirty: false, queueSize: 0, retained: 0 },
+    {
+      label: "a command and body edits",
+      dirty: true,
+      queueSize: 2,
+      retained: 1,
+    },
+  ])(
+    "keeps the live session past 30 seconds while it owes $label, and releases it once the command settles",
+    async ({ dirty, queueSize, retained }) => {
+      const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+      const live = buildRetentionHandle(CLOSED, dirty, queueSize);
+      const pending: CommandRecord<EpicWriteCommandIntent> = {
+        commandId: "cmd-close",
+        intent: { kind: "update-epic-title", title: "Closing", updatedAt: 0 },
+        state: "pending",
+        delivery: "queued",
+        issuedAtMs: 0,
+        attempts: 0,
+        expectedEntityVersion: null,
+        resolution: null,
+      };
+      live.handle.store.setState({ writeCommands: [pending] });
+      registry.acquireMounted(CLOSED, () => live.handle);
+
+      registry.releaseAfterTabClose(CLOSED, IDENTITY_A, true);
+      await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
+
+      expect(registry.peek(CLOSED)).toBe(live.handle);
+      expect(live.closed()).toBe(false);
+      expect(registry.retainedCountForTests(CLOSED)).toBe(0);
+
+      live.handle.store.setState({
+        writeCommands: [
+          {
+            ...pending,
+            state: "committed",
+            delivery: "settled",
+            resolution: {
+              kind: "committed",
+              hostId: "pool",
+              entityVersion: null,
+            },
+          },
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(registry.peek(CLOSED)).toBeNull();
+      expect(live.closed()).toBe(true);
+      expect(registry.retainedCountForTests(CLOSED)).toBe(retained);
+    },
+  );
+
   it("reacquiring through acquireMounted before 30 seconds cancels the timer and keeps the same live session", () => {
     const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
     const live = mountedDirty(registry, 2);
