@@ -30,6 +30,7 @@ import { useCanvasEditComputerNeeded } from "./use-artboard-edit";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { canvasRetypeTarget } from "./canvas-inline-text-edit";
 import { CANVAS_SCRIPT_TEXT_NOTE } from "./canvas-text-validation";
+import { CanvasSavingPreview } from "./canvas-saving-preview";
 import { CanvasStructureOverlay } from "./canvas-structure-overlay";
 import { selectCanvasParentElement } from "./canvas-select-parent";
 
@@ -181,13 +182,16 @@ export function CanvasEditingOverlay(
   const field = retypeField(request, selection, document.data);
   const opened = !computerNeeded && showsSourceText(field) ? field : null;
   // Beside the selection's own controls, which go with the selection.
-  const fields = (
-    <CanvasRetypeFields
-      opened={commenting ? null : opened}
-      artifactId={props.scope.artifactId}
-      boardPath={boardPath}
-      registry={registry}
-    />
+  const unsaved = (
+    <>
+      <CanvasRetypeFields
+        opened={commenting ? null : opened}
+        artifactId={props.scope.artifactId}
+        boardPath={boardPath}
+        registry={registry}
+      />
+      <CanvasSavingPreview boardPath={boardPath} registry={registry} />
+    </>
   );
   if (commenting)
     return (
@@ -199,7 +203,7 @@ export function CanvasEditingOverlay(
           hideHandles
           onSelectParent={null}
         />
-        {fields}
+        {unsaved}
       </>
     );
   const selectParent = selectParentAction(selection, request, props.registry);
@@ -243,7 +247,7 @@ export function CanvasEditingOverlay(
         concealAction={draftOpen}
         hideHandles
       />
-      {fields}
+      {unsaved}
     </>
   );
 }

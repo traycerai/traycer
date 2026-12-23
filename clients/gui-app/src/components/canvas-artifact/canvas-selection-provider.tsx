@@ -561,7 +561,10 @@ export function CanvasSelectionProvider(
       },
       onStatus: (path, status) => {
         parent?.onStatus(path, status);
-        const bridge = registry.get(path).bridge;
+        const { bridge, saving } = registry.get(path);
+        // Only now does the person see the new page, or that there is none.
+        if (saving !== null && (status === "ready" || status === "crashed"))
+          registry.clearSaving(path, saving.id);
         const current = useCanvasSelectionStore.getState().selection;
         if (
           status !== "ready" ||

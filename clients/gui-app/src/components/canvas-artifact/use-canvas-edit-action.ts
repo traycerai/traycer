@@ -26,6 +26,12 @@ export function canvasSelectionIsCurrent(target: CanvasSelection): boolean {
 
 type SavedCanvasEdit = Extract<EpicEditArtboardResponse, { ok: true }>;
 
+/**
+ * The host's answer once it saved the edit, `null` when it did not, and
+ * `"unknown"` when the edit was sent and may be in the file.
+ */
+export type CanvasEditResult = SavedCanvasEdit | "unknown" | null;
+
 /** What to say when an edit was sent and nobody knows whether it was saved. */
 const EDIT_MAY_BE_SAVED =
   "The change may have been saved. Check the page before making another edit.";
@@ -42,14 +48,10 @@ export function useCanvasEditAction(artifactId: string) {
   // unmount; only its message is then moot.
   const mutation = useArtboardEdit(artifactId);
   const [message, setMessage] = useState<string | null>(null);
-  /**
-   * The host's answer once it saved the edit, `null` when it did not, and
-   * `"unknown"` when the edit was sent and may be in the file.
-   */
   const attempt = async (
     selection: CanvasSelection,
     edit: ArtboardEdit,
-  ): Promise<SavedCanvasEdit | "unknown" | null> => {
+  ): Promise<CanvasEditResult> => {
     // The surfaces draw disabled while a computer is needed; a path that
     // still reaches here sends nothing and claims no failure.
     if (mutation.computerNeeded) return null;
