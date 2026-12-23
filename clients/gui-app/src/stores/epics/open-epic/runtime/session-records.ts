@@ -97,8 +97,9 @@ function broughtIn(update: Uint8Array): Map<number, ClockRange[]> {
 
 /** Which of a pass's held edits the document it places them in already has. */
 export class ArrivedEdits {
-  /** What the held edits themselves deleted, by the document they are of. */
-  private readonly deleted = new Map<string, Y.Snapshot["ds"][]>();
+  /** What the held edits themselves hold, by the document they are of. */
+  private readonly held = new Map<string, (() => BodyBatchProof)[]>();
+  private readonly unanswered = new Map<string, Y.Snapshot["ds"]>();
 
   constructor(
     private readonly records: SessionRecords,
@@ -110,12 +111,35 @@ export class ArrivedEdits {
     return this.records.has(docGuid) || this.served?.docGuid === docGuid;
   }
 
-  /** Every held edit's deletions are told before the first question. */
-  hold(docGuid: string, readDeletes: () => Y.Snapshot["ds"]): void {
-    if (!this.records.has(docGuid)) return;
-    const deleted = this.deleted.get(docGuid) ?? [];
-    deleted.push(readDeletes());
-    this.deleted.set(docGuid, deleted);
+  /** Every held edit is told before the first question. */
+  hold(docGuid: string, read: () => BodyBatchProof): void {
+    const held = this.held.get(docGuid) ?? [];
+    held.push(read);
+    this.held.set(docGuid, held);
+    this.unanswered.delete(docGuid);
+  }
+
+  /**
+   * What the held edits of `docGuid` typed and deleted again. Undefined where
+   * the server said which of them arrived.
+   */
+  takenBack(docGuid: string): Y.Snapshot["ds"] | undefined {
+    if (this.knows(docGuid)) return undefined;
+    const known = this.unanswered.get(docGuid);
+    if (known !== undefined) return known;
+    const held = this.heldEdits(docGuid);
+    const deleted = Y.mergeDeleteSets(held.map(({ deletes }) => deletes));
+    const takenBack = Y.createDeleteSet();
+    for (const [client, ranges] of deleted.clients) {
+      const typed = held
+        .flatMap(({ structs }) => structs.get(client) ?? [])
+        .map(({ clock, end }) => ({ clock, len: end - clock }))
+        .toSorted((left, right) => left.clock - right.clock);
+      const both = intersectRanges(typed, ranges);
+      if (both.length > 0) takenBack.clients.set(client, both);
+    }
+    this.unanswered.set(docGuid, takenBack);
+    return takenBack;
   }
 
   /**
@@ -141,6 +165,10 @@ export class ArrivedEdits {
     );
   }
 
+  private heldEdits(docGuid: string): BodyBatchProof[] {
+    return (this.held.get(docGuid) ?? []).map((read) => read());
+  }
+
   private keepsContent(
     docGuid: string,
     record: Y.Snapshot,
@@ -154,9 +182,12 @@ export class ArrivedEdits {
     }
     return (
       gone.size === 0 ||
-      containsDeleteRanges(Y.mergeDeleteSets(this.deleted.get(docGuid) ?? []), {
-        clients: gone,
-      })
+      containsDeleteRanges(
+        Y.mergeDeleteSets(
+          this.heldEdits(docGuid).map(({ deletes }) => deletes),
+        ),
+        { clients: gone },
+      )
     );
   }
 }

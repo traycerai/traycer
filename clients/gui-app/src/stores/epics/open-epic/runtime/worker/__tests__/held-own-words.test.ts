@@ -218,10 +218,14 @@ type Path = (typeof paths)[number];
 
 /** What the server says once it took in the first `arrived` of the edits. */
 function recordOf(held: readonly Held[], arrived: number): SessionRecords {
-  if (arrived === 0) return NO_SESSION_RECORDS;
   const session = new Y.Doc();
   onTestFinished(() => session.destroy());
-  Y.applyUpdate(session, held[arrived - 1].capture.localUpdate);
+  Y.applyUpdate(
+    session,
+    arrived === 0
+      ? held[0].capture.baseUpdate
+      : held[arrived - 1].capture.localUpdate,
+  );
   return new Map([[history, [Y.snapshot(session)]]]);
 }
 
@@ -364,7 +368,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
     const { after, update } = stage(
       path,
       head,
-      writer.held,
+      named(writer.held, 0),
       new OwedBodyWork(),
     );
     expect(shape(after)).toEqual([html(P(base + typed + " theirs"))]);
@@ -376,7 +380,12 @@ describe.each(paths)("held own words on the %s path", (path) => {
     const writer = writerOf([P("0123 <end>")]);
     writer.type([0], " abcd efghi jk");
     const head = replica(201, [P("0123 <end> ABCD EFGHI")]);
-    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 0),
+      new OwedBodyWork(),
+    );
     expect(shape(after)).toEqual([
       html(P("0123 <end> ABCD EFGHI abcd efghi jk")),
     ]);
@@ -386,7 +395,12 @@ describe.each(paths)("held own words on the %s path", (path) => {
     const writer = writerOf([P("the cat")]);
     writer.type([0], " sat");
     const head = replica(201, [P("the cat sits")]);
-    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 0),
+      new OwedBodyWork(),
+    );
     expect(shape(after)).toEqual([html(P("the cat sits sat"))]);
   });
 
@@ -429,7 +443,12 @@ describe.each(paths)("held own words on the %s path", (path) => {
     const writer = writerOf([P("published")]);
     writer.type([0], " preview today");
     const head = replica(201, [P("published press")]);
-    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 0),
+      new OwedBodyWork(),
+    );
     expect(shape(after)).toEqual([html(P("published press preview today"))]);
   });
 
@@ -473,7 +492,12 @@ describe.each(paths)("held own words on the %s path", (path) => {
       }),
     );
     const head = replica(201, [P("published words vz")]);
-    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 0),
+      new OwedBodyWork(),
+    );
     expect(shape(after)).toEqual([html(P("published  vz"))]);
   });
 
@@ -494,7 +518,12 @@ describe.each(paths)("held own words on the %s path", (path) => {
       }),
     );
     const head = replica(201, [P("a wordab here")]);
-    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 0),
+      new OwedBodyWork(),
+    );
     expect(shape(after)).toEqual([html(P("a wordabx here"))]);
   });
 
@@ -535,7 +564,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
       const { after } = stage(
         path,
         replica(201, [P(saved)]),
-        writer.held,
+        named(writer.held, 0),
         new OwedBodyWork(),
       );
       const letters = (text: string): string =>
@@ -559,7 +588,12 @@ describe.each(paths)("held own words on the %s path", (path) => {
     writer.type([0], typed);
     const head = replica(201, [P(base + " theirs")]);
     hardBreakAt(head, [0]);
-    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 0),
+      new OwedBodyWork(),
+    );
     expect(shape(after)).toEqual([
       `<paragraph>${base}${typed} theirs<hardbreak></hardbreak></paragraph>`,
     ]);
@@ -589,7 +623,12 @@ describe.each(paths)("held own words on the %s path", (path) => {
         }),
       );
       const head = lines(201, "", "bravo peer");
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      const { after } = stage(
+        path,
+        head,
+        named(writer.held, 0),
+        new OwedBodyWork(),
+      );
       expect(shape(after)).toEqual([
         `<paragraph>${kept}<hardbreak></hardbreak>bravo peer</paragraph>`,
       ]);
@@ -652,7 +691,9 @@ describe.each(paths)("held own words on the %s path", (path) => {
         writer.held,
         new OwedBodyWork(),
       );
-      expect(countOf("l", text(after))).toBe(5);
+      expect(shape(after)).toEqual(
+        [P("alpha local"), P("alpha local")].map(html),
+      );
     });
 
     it("are written again where another version of the words won over them", () => {
@@ -735,6 +776,27 @@ describe.each(paths)("held own words on the %s path", (path) => {
       );
       expect(text(after)).toBe("alpha local");
       expect(update).toBeNull();
+    });
+
+    it("are written again where a second document had them already but no longer keeps them", () => {
+      const writer = writerOf([P("alpha")]);
+      const older = Y.snapshot(writer.doc);
+      writer.type([0], " local");
+      const work = new OwedBodyWork();
+      const placed = stage(path, writer.doc, writer.held, work);
+      placed.attempt?.offered();
+      expect(placed.update).toBeNull();
+      const records = new Map([
+        [history, [older]],
+        [placedGuid, [older]],
+      ]);
+      const { after } = stage(
+        path,
+        replica(301, [P("alpha")]),
+        { held: writer.held, records },
+        work,
+      );
+      expect(text(after)).toBe("alpha local");
     });
   });
 
@@ -1036,6 +1098,120 @@ describe.each(paths)(
   },
 );
 
+describe.each(paths)(
+  "edits of which the server does not say whether they arrived, on the %s path",
+  (path) => {
+    /** `lines` after the writer's edits are placed there without an answer. */
+    function place(writer: Writer, lines: readonly Node[]): string[] {
+      const head = replica(201, lines);
+      return shape(stage(path, head, writer.held, new OwedBodyWork()).after);
+    }
+
+    /** The writer selects their line and types `keys` in its place. */
+    function retyped(keys: string): Writer {
+      const writer = writerOf([P("ship it"), P("Last")]);
+      writer.edit(() =>
+        withLeaf(writer.doc, [0], (leaf) => {
+          leaf.delete(0, leaf.length);
+          leaf.insert(0, keys[0]);
+        }),
+      );
+      writer.type([0], keys.slice(1));
+      return writer;
+    }
+
+    function withLeaf(
+      doc: Y.Doc,
+      at: readonly number[],
+      visit: (leaf: Y.XmlText) => void,
+    ): void {
+      withParagraph(doc, at, (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        visit(leaf);
+      });
+    }
+
+    it.each([
+      ["a copy of the old one", "ship it"],
+      ["a copy written on", "ship it now"],
+      ["a copy with words in front", "please ship it"],
+      ["one that resembles it", "ship this"],
+    ])("leave %s alone below a line the writer retyped", (_name, theirs) => {
+      const lines = [P("ask first"), P(theirs), P("Last")];
+      const placed = place(retyped("ask first"), lines);
+      expect(placed).toContain(html(P(theirs)));
+      expect(placed).toContain(html(P("ask first")));
+      expect(placed.at(-1)).toBe(html(P("Last")));
+    });
+
+    it("put a retyped line below the old one where it had not arrived", () => {
+      expect(place(retyped("ask first"), [P("ship it"), P("Last")])).toEqual(
+        [P("ship it"), P("ask first"), P("Last")].map(html),
+      );
+    });
+
+    it.each<readonly [string, (writer: Writer) => void]>([
+      ["letters", (writer) => writer.backspace([0])],
+      [
+        "a word",
+        (writer) =>
+          writer.edit(() =>
+            withLeaf(writer.doc, [0], (leaf) => leaf.delete(0, 5)),
+          ),
+      ],
+      [
+        "the line",
+        (writer) =>
+          writer.edit(() => writer.doc.getXmlFragment(bodyName).delete(0, 1)),
+      ],
+    ])("delete nothing again where the writer deleted %s", (_name, change) => {
+      const lines = [P("ship it"), P("Last")];
+      const writer = writerOf(lines);
+      change(writer);
+      expect(place(writer, lines)).toEqual(lines.map(html));
+    });
+
+    it("leave a list alone from which the writer deleted an item", () => {
+      const lines = [list("alpha", "bravo"), P("Last")];
+      const writer = writerOf(lines);
+      writer.edit(() =>
+        withParagraph(writer.doc, [0], (items) => items.delete(1, 1)),
+      );
+      expect(place(writer, lines)).toEqual(lines.map(html));
+    });
+
+    it("type on at the end of a line as the writer knew it", () => {
+      const writer = writerOf([P("ship it"), P("Last")]);
+      writer.type([0], " now");
+      expect(place(writer, [P("ship it"), P("Last")])).toEqual(
+        [P("ship it now"), P("Last")].map(html),
+      );
+    });
+
+    it("put typing inside a line into a line of the writer's own", () => {
+      const writer = writerOf([P("ship it"), P("Last")]);
+      for (const [index, key] of [..."all "].entries())
+        writer.edit(() =>
+          withLeaf(writer.doc, [0], (leaf) => leaf.insert(5 + index, key)),
+        );
+      expect(place(writer, [P("ship it"), P("Last")])).toEqual(
+        [P("ship it"), P("ship all it"), P("Last")].map(html),
+      );
+    });
+
+    it("do not type again what the writer typed and deleted", () => {
+      const writer = writerOf([P("ship it"), P("Last")]);
+      writer.type([0], " nwo");
+      for (let count = 0; count < 2; count++) writer.backspace([0]);
+      writer.type([0], "ow");
+      expect(place(writer, [P("ship it"), P("Last")])).toEqual(
+        [P("ship it now"), P("Last")].map(html),
+      );
+    });
+  },
+);
+
 describe("a carry from an empty document", () => {
   /** The writer's carry onto `head`, with the server's copy known or not. */
   function carryOnto(
@@ -1243,7 +1419,7 @@ describe.each(paths)(
         const { after } = stage(
           path,
           replica(201, body([above, single[from]("alpha")])),
-          change("").held,
+          named(change("").held, 0),
           new OwedBodyWork(),
         );
         expect(shape(after)).toEqual(body([above, above]).map(html));
@@ -1266,7 +1442,7 @@ describe.each(paths)(
         const { after } = stage(
           path,
           replica(201, body([single[from]("alpha"), below])),
-          change(" local").held,
+          named(change(" local").held, 0),
           new OwedBodyWork(),
         );
         expect(shape(after)).toEqual(

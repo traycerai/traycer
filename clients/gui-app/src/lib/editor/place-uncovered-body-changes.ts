@@ -20,6 +20,8 @@ type PlacementKind = "write" | "peer-match";
 export interface BodyBlockTarget {
   readonly id: string;
   readonly kind: PlacementKind;
+  /** The whole block was put there for the writer: nobody else's text is in it. */
+  readonly own?: true;
 }
 
 export type BodyBlockTargets = ReadonlyMap<string, BodyBlockTarget>;
@@ -114,6 +116,11 @@ export type ServedBlock = (seed: {
 interface Placing {
   readonly previous: BodyBlockTargets | undefined;
   readonly served: ServedBlock | undefined;
+  /**
+   * False where the server does not say which of the writer's edits arrived.
+   * The seed's lines can be someone else's there, whatever they read like.
+   */
+  readonly answered: boolean;
 }
 
 type Match = readonly [number, number];
@@ -597,12 +604,74 @@ function sameOnBothSides(
   return authored && typesIn(base, authored) ? null : coalesce(authored, seed);
 }
 
+/** Whether the writer took text, an image or the like out of the block. */
+function deletesIn(base: Block, authored: Block): boolean {
+  if (authored.id !== base.id) return true;
+  const left = new Set(inlineElements(authored));
+  return (
+    inlineElements(base).some((id) => !left.has(id)) ||
+    textChanges(
+      Array.from(contentText(base)),
+      Array.from(contentText(authored)),
+    ).some(({ baseFrom, baseTo }) => baseFrom < baseTo)
+  );
+}
+
+function inlineElements({ child }: Block): string[] {
+  return child instanceof Y.XmlElement
+    ? inlineRuns(children(child)).elements.map(bodyChildIdentity)
+    : [];
+}
+
+/** Whether the writer only typed on at the end of the block. */
+function typesOn(base: Block, authored: Block): boolean {
+  const before = Array.from(contentText(base));
+  return (
+    !deletesIn(base, authored) &&
+    textChanges(before, Array.from(contentText(authored))).every(
+      ({ baseFrom }) => baseFrom === before.length,
+    )
+  );
+}
+
+/**
+ * The seed's block as it is, where the server does not say what arrived. What
+ * the writer typed goes to its end if the block is as they knew it, and else
+ * into a block of their own below it. What they deleted stays.
+ * Null where that is no question: the block is theirs, or keeps its text.
+ */
+function keepUnanswered(
+  base: Block | undefined,
+  authored: Block | undefined,
+  seed: Block | undefined,
+  placing: Placing,
+): Block[] | null {
+  if (
+    placing.answered ||
+    base === undefined ||
+    seed === undefined ||
+    authored?.key === base.key ||
+    placing.previous?.get(base.id)?.own === true
+  )
+    return null;
+  if (authored === undefined) return [seed];
+  const merged = mergeContainer(base, authored, seed, placing);
+  if (merged) return [merged];
+  if (authored.id === base.id && !typesIn(base, authored))
+    return deletesIn(base, authored) ? [seed] : null;
+  return seed.key === base.key && typesOn(base, authored)
+    ? null
+    : [seed, authored];
+}
+
 function mergeSlot(
   base: Block | undefined,
   authored: Block | undefined,
   seed: Block | undefined,
   placing: Placing,
 ): Block[] {
+  const kept = keepUnanswered(base, authored, seed, placing);
+  if (kept !== null) return kept;
   const theirs = asBlocks(seed);
   const ours = asBlocks(authored);
   const theirKey = seed?.key;

@@ -126,7 +126,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       for (const carry of offered) this.unplacedCarries.push(carry);
       return;
     }
-    this.holdDeletions(offered);
+    this.holdEdits(offered);
     const carries: Placement[] = [];
     for (const carry of offered)
       (this.hasArrived(carry) ? this.arrivedCarries : carries).push(carry);
@@ -151,13 +151,10 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
     };
   }
 
-  private holdDeletions(offered: readonly Placement[]): void {
+  private holdEdits(offered: readonly Placement[]): void {
     for (const carry of offered)
-      this.arrived.hold(
-        carry.source.sourceDocGuid,
-        () =>
-          readBodyBatchProof(authoredUpdate(carry.source, carriedUpdate(carry)))
-            .deletes,
+      this.arrived.hold(carry.source.sourceDocGuid, () =>
+        readBodyBatchProof(authoredUpdate(carry.source, carriedUpdate(carry))),
       );
     for (const work of new Set(offered.map((carry) => carry.work)))
       work.holdPlaced(this.arrived);
@@ -181,6 +178,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       staging: this.staging,
       output: this.output,
       served: this.served,
+      takenBack: this.arrived.takenBack(carry.source.sourceDocGuid),
     });
     if (placed.kind === "unplaced") {
       this.unplacedCarries.push(carry);
@@ -299,6 +297,9 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
     const { authority, attempt } = this.target;
     const first = carries[at];
     if (!authority || !attempt) return 0;
+    // A run is appended as it was typed, with what was deleted again after it.
+    if (this.arrived.takenBack(first.source.sourceDocGuid)?.clients.size)
+      return 0;
     const bytes = first.work.placeTranslatedSequence(
       this.artifactId,
       run,
@@ -396,11 +397,20 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
       unplacedCarries: [...carries],
     };
   // A bare document is a destination only. It never stands in for the
-  // server's copy, so it cannot show that the writer's words already landed.
+  // server's copy, and it is stated here that it took in none of the carries.
   const candidate: CarryCandidate =
     "candidate" in target
       ? target
-      : { candidate: doc, authority: Y.snapshot(doc) };
+      : {
+          candidate: doc,
+          authority: Y.snapshot(doc),
+          records: new Map(
+            carries.map(({ source }) => [
+              source.sourceDocGuid,
+              [Y.emptySnapshot],
+            ]),
+          ),
+        };
   const batch = new BodyCarryBatch<Placement>(
     artifactId,
     candidate,
@@ -471,10 +481,12 @@ function stageCarry(
     staging,
     output,
     served,
+    takenBack,
   }: {
     staging: BodyCarryStaging;
     output: PassOutput;
     served: ServedBody;
+    takenBack: Y.Snapshot["ds"] | undefined;
   },
 ) {
   return carry.work.place(
@@ -490,6 +502,7 @@ function stageCarry(
       staging,
       output,
       served,
+      takenBack,
       authority,
       binding: carry.sourceBinding,
     },

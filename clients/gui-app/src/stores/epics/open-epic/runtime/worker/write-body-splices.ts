@@ -297,6 +297,7 @@ function recordClone(
   translated.set(bodyChildIdentity(source), {
     id: bodyChildIdentity(clone),
     kind: "write",
+    own: true,
   });
   for (const [i, child] of source.toArray().entries()) {
     const inserted = clone.get(i);

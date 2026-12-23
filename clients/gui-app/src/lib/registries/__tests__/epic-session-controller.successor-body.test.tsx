@@ -340,7 +340,7 @@ describe("the successor holds what the old server confirmed", () => {
       await scenario.settle();
 
       expect(scenario.shownBy()).toBe(POOL_HOST_ID);
-      expect(scenario.shown()).toEqual([`${SEED} vq vb vc`]);
+      expect(scenario.shown()).toEqual([`${SEED} vq`, `${SEED} vb vc`]);
       expect(textOf(next.doc, artifactId)).toEqual(scenario.shown());
       expect(next.received()).toHaveLength(1);
       expect(scenario.unsynced()).toBe(false);
@@ -501,7 +501,7 @@ describe("the successor holds what the old server confirmed", () => {
       });
 
       it.each(["named", "not named"] as const)(
-        "tells a deletion that was %s from one another writer's change lists",
+        "repeats no deletion that was %s where the pool does not say what arrived",
         async (answer) => {
           const scenario = await open(
             `named-delete-${answer === "named"}`,
@@ -526,9 +526,8 @@ describe("the successor holds what the old server confirmed", () => {
             seedPosition: 12,
           });
           await scenario.settle();
-          if (answer === "named")
-            expect(scenario.shown()).toEqual(["published words vz"]);
-          expect(next.received()).toHaveLength(answer === "named" ? 0 : 1);
+          expect(scenario.shown()).toEqual(["published words vz"]);
+          expect(next.received()).toHaveLength(0);
         },
       );
     });

@@ -82,7 +82,7 @@ export function proveAcknowledgedArchive(
     }));
     const arrived = new ArrivedEdits(withReceipt(records, seed.receipt), null);
     for (const { source, edit } of edits)
-      arrived.hold(source.sourceDocGuid, () => edit.deletes);
+      arrived.hold(source.sourceDocGuid, () => edit);
     const cuts = new Map(
       edits.map(({ cutId, source, publishedSeq, edit }) => [
         cutId,

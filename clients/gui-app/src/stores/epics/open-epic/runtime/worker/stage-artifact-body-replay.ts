@@ -11,7 +11,7 @@ import {
   type BodyReplayBlocks,
   type OwedBodyWork,
 } from "./owed-body-work";
-import { readBodyBatchProof } from "../body-update-coverage";
+import { intersectRanges, readBodyBatchProof } from "../body-update-coverage";
 import {
   ArrivedEdits,
   NO_SESSION_RECORDS,
@@ -55,6 +55,36 @@ type ArtifactBodyReplayPlacement =
   | { readonly kind: "placed"; readonly update: Uint8Array | null }
   | { readonly kind: "unplaced" };
 
+/** Reads `update` into `doc`, with what is in `takenBack` deleted. */
+function readWithout(
+  doc: Y.Doc,
+  update: Uint8Array,
+  takenBack: Y.Snapshot["ds"] | undefined,
+): void {
+  if (!takenBack?.clients.size) {
+    Y.applyUpdate(doc, update);
+    return;
+  }
+  const whole = new Y.Doc({ gc: false });
+  try {
+    Y.applyUpdate(whole, update);
+    const { sv, ds } = Y.snapshot(whole);
+    const gone = Y.createDeleteSet();
+    for (const [client, ranges] of takenBack.clients) {
+      const there = [{ clock: 0, len: sv.get(client) ?? 0 }];
+      const deleted = intersectRanges(ranges, there);
+      if (deleted.length > 0) gone.clients.set(client, deleted);
+    }
+    Y.createDocFromSnapshot(
+      whole,
+      Y.createSnapshot(Y.mergeDeleteSets([ds, gone]), sv),
+      doc,
+    );
+  } finally {
+    whole.destroy();
+  }
+}
+
 /** Stage a new-lineage edit without rebroadcasting old-lineage update bytes. */
 export function stageArtifactBodyReplay(
   artifactId: string,
@@ -62,12 +92,13 @@ export function stageArtifactBodyReplay(
   source: ArtifactBodyReplaySource,
   replay: readonly Uint8Array[] | BodyReplayBlocks,
 ): ArtifactBodyReplayPlacement {
+  const takenBack = "translated" in replay ? replay.takenBack : undefined;
   const base = new Y.Doc();
   const local = new Y.Doc();
   try {
     try {
-      Y.applyUpdate(base, source.baseUpdate);
-      Y.applyUpdate(local, source.localUpdate);
+      readWithout(base, source.baseUpdate, takenBack);
+      readWithout(local, source.localUpdate, takenBack);
       if (!("translated" in replay))
         for (const update of replay) Y.applyUpdate(local, update);
     } catch {
@@ -218,6 +249,7 @@ function stageSingleCut(
     raw: Uint8Array | undefined;
     binding: string | undefined;
     served: ServedBody;
+    takenBack: Y.Snapshot["ds"] | undefined;
   },
 ) {
   if (input.work === null) {
@@ -260,12 +292,11 @@ function readArrivedEdits(
     holds: head,
   });
   for (const source of sources)
-    arrived.hold(
-      source.sourceDocGuid,
-      () => readBodyBatchProof(updateOf(source)).deletes,
+    arrived.hold(source.sourceDocGuid, () =>
+      readBodyBatchProof(updateOf(source)),
     );
   for (const { source, update } of edits)
-    arrived.hold(source.docGuid, () => readBodyBatchProof(update).deletes);
+    arrived.hold(source.docGuid, () => readBodyBatchProof(update));
   work?.holdPlaced(arrived);
   return arrived;
 }
@@ -331,6 +362,7 @@ export function stageBodyObligation(
         raw,
         binding: input.binding,
         served,
+        takenBack: arrived.takenBack(source.sourceDocGuid),
       }).wrote;
     for (const [index, edit] of tail.entries()) {
       rendererUpdates.push({
@@ -359,6 +391,7 @@ export function stageBodyObligation(
       raw: edit.update,
       binding,
       served,
+      takenBack: arrived.takenBack(edit.source.docGuid),
     });
     editsPlaced.wrote ||= staged.wrote;
   }
@@ -599,12 +632,11 @@ function prepareMarkdownPlacement({
       removeReplayedBlank(shadow.getXmlFragment(bodyName), priorBlank.id);
     const seed = readReplayBody(shadow, bodyName, artifactReplaySchema);
     if (seed === null) return null;
-    const placement = placeAuthoredBodyChanges(
-      original,
-      edited,
-      seed,
-      blocks ?? { previous: undefined, served: undefined },
-    );
+    const placement = placeAuthoredBodyChanges(original, edited, seed, {
+      previous: blocks?.previous,
+      served: blocks?.served,
+      answered: blocks?.takenBack === undefined,
+    });
     shadow.transact(() => {
       writeBodyChildren(
         artifactReplaySchema,

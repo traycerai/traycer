@@ -379,8 +379,12 @@ function placedBlocks(input: {
       (proof.kind === "write" && context.includes(proof))) &&
     containsPlacement(seed, proof);
   const remember = (source: string, target: BodyBlockTarget) => {
-    if (blocks.get(source)?.kind !== "write" || target.kind === "write")
-      blocks.set(source, target);
+    const known = blocks.get(source);
+    if (known?.kind === "write" && target.kind !== "write") return;
+    blocks.set(
+      source,
+      known?.id === target.id ? { ...known, ...target } : target,
+    );
   };
   for (const [source, entries] of owner?.correspondence ?? [])
     for (const { target, proof } of entries)
@@ -406,6 +410,8 @@ interface PlacementTarget {
   readonly output: PassOutput;
   readonly attempt?: BodyCarryAttempt | undefined;
   readonly served?: ServedBody | undefined;
+  /** Undefined where the server said which edits of the source arrived. */
+  readonly takenBack?: Y.Snapshot["ds"] | undefined;
   readonly readSource: ReadSnapshot;
   readonly raw: Uint8Array | undefined;
   readonly authority: Y.Snapshot | null;
@@ -417,6 +423,11 @@ export interface BodyReplayBlocks {
   readonly translated: Map<string, BodyBlockTarget>;
   readonly served: ServedBlock | undefined;
   readonly client: number | undefined;
+  /**
+   * What the writer typed and deleted again, where the server does not say
+   * which of their edits arrived. It is not typed again.
+   */
+  readonly takenBack: Y.Snapshot["ds"] | undefined;
 }
 
 type Translate = (
@@ -837,7 +848,6 @@ export class BodyCarryStaging {
   }
 }
 
-/** Owned by the body's registry custody record while its sources can be reoffered. */
 /** The bytes of one edit: as it was captured, or what `source` adds. */
 export function authoredUpdate(
   { baseUpdate, localUpdate }: ArtifactBodyReplaySource,
@@ -848,6 +858,12 @@ export function authoredUpdate(
   );
 }
 
+/** A write that added nothing is in every record, whatever that one holds. */
+function namesContent({ structs, deletes }: BodyBatchProof): boolean {
+  return structs.size > 0 || deletes.clients.size > 0;
+}
+
+/** Owned by the body's registry custody record while its sources can be reoffered. */
 export class OwedBodyWork {
   pendingApplication: Promise<void> | null = null;
   private readonly bindings = new Map<string | undefined, BindingWork>();
@@ -894,7 +910,7 @@ export class OwedBodyWork {
   holdPlaced(arrived: ArrivedEdits): void {
     for (const { writes } of this.bindings.values())
       for (const { placedIn, proof } of writes)
-        arrived.hold(placedIn, () => proof.deletes);
+        arrived.hold(placedIn, () => proof);
   }
 
   /**
@@ -919,6 +935,7 @@ export class OwedBodyWork {
       (write) =>
         write.sequence === source.includedLocalSequence &&
         write.sourceGuid === sourceDocGuid &&
+        namesContent(write.proof) &&
         arrived.has(write.placedIn, write.proof, () => write.bytes),
     );
     if (placed.length === 0) return false;
@@ -1252,6 +1269,7 @@ export class OwedBodyWork {
             }),
             translated,
             ...servedBlocks(plan.target.served),
+            takenBack: plan.target.takenBack,
           },
         );
         if (result.kind === "unplaced") return false;

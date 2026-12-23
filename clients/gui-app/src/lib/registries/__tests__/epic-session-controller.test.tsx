@@ -4980,7 +4980,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         artifactParagraphTexts(
           result.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
         ),
-      ).toEqual(["New Peer Alpha X"]);
+      ).toEqual(["New Peer Alpha", "Alpha X"]);
       deliverArtifactDocAck(
         destinationLane,
         targetEpoch,
@@ -9289,8 +9289,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceEditedParagraphs: ["left myword1 center right"],
       successorSeedParagraphs: ["left center right otherword1"],
       expectedFinalParagraphs: [
-        // The person's text was deleted and typed anew.
-        " otherword1",
+        // The server does not say whether the word arrived.
+        "left center right otherword1",
         "left myword1 center right",
       ],
       sourceDocGuid: "changed-source-guid-3",
@@ -9448,6 +9448,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
             sourceSeedStateVector,
           );
           sourceAfterEdit.destroy();
+          // The servers say that the deletion never arrived.
+          spy.sessionRecords.set(sourceDocGuid, Y.snapshot(sourceSeedDoc));
         }
       }
       await publishSourceEdit();

@@ -135,7 +135,8 @@ it("retries placement when discovery adds a second retained source", async () =>
   ).toBe(0);
   await waitFor(() => expect(rig.computerWriteUpdates()).toHaveLength(1));
   await rig.answerCurrentServer();
-  expect(rig.computerSaved()).toEqual(["base first second"]);
+  // No server says what arrived, so each source keeps a line of its own.
+  expect(rig.computerSaved()).toEqual(["base first", "base second"]);
   await waitFor(() =>
     expect(registry.bodyProgressForTests(epicId, artifactId)).toBeNull(),
   );
