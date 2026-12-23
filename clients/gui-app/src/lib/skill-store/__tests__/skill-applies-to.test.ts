@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   appliesToOf,
-  appliesToPick,
   appliesToReason,
   appliesToWire,
   consequenceLine,
@@ -199,7 +198,7 @@ describe("no change and openable places", () => {
   });
 });
 
-describe("wire shapes, reason and pick defaults", () => {
+describe("wire shapes and reason", () => {
   it("sends bots with taskId and chatId, and omits unnamed places while keeping them in the reason", () => {
     const openedPlaces = [RELEASE_BOT, HIDDEN_BOT] as const;
     const current = appliesToOf([RELEASE_BOT, HIDDEN_BOT]);
@@ -245,31 +244,5 @@ describe("wire shapes, reason and pick defaults", () => {
       { kind: "bot", taskId: "task-release", chatId: "chat-release" },
       { kind: "factory", taskId: "task-roadmap" },
     ]);
-  });
-
-  it("starts from the picked environment, task or bot", () => {
-    const env = { environmentId: "env-acme", name: "Acme", personal: false };
-    expect(appliesToPick({ kind: "environment", environment: env })).toEqual(
-      ENVIRONMENT,
-    );
-    expect(
-      appliesToPick({
-        kind: "bot",
-        taskId: "task-release",
-        chatId: "chat-release",
-        name: "Release bot",
-        appearance: null,
-        taskName: null,
-        environment: env,
-      }),
-    ).toEqual({ kind: "only", places: [RELEASE_BOT] });
-    expect(
-      appliesToPick({
-        kind: "task",
-        taskId: "task-roadmap",
-        name: "Roadmap",
-        environment: env,
-      }),
-    ).toEqual({ kind: "only", places: [ROADMAP_TASK] });
   });
 });

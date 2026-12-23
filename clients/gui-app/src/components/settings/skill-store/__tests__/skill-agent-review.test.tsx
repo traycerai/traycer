@@ -27,6 +27,7 @@ import {
   waitingChange,
   type ListedSkill,
   type SkillSource,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
@@ -352,7 +353,7 @@ describe("Review with an agent and Merge with an agent", () => {
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(
       within(strip).getByRole("button", { name: "Review with an agent" }),
@@ -374,7 +375,7 @@ describe("Review with an agent and Merge with an agent", () => {
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await tickSkill(user, strip, "deploy");
     await tickSkill(user, strip, "triage");
@@ -399,7 +400,7 @@ describe("Review with an agent and Merge with an agent", () => {
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await tickSkill(user, strip, "deploy");
     await tickSkill(user, strip, "triage");
@@ -427,7 +428,7 @@ describe("Review with an agent and Merge with an agent", () => {
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(needsApprovalRowButton(strip, "triage", false));
     const dialog = await screen.findByRole("dialog", { name: "triage" });
@@ -450,7 +451,7 @@ describe("Review with an agent and Merge with an agent", () => {
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const dialog = await screen.findByRole("dialog", {
@@ -475,7 +476,7 @@ describe("Review with an agent and Merge with an agent", () => {
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(needsApprovalRowButton(strip, "imported-notes", false));
     const dialog = await screen.findByRole("dialog", {
@@ -502,7 +503,7 @@ describe("Review with an agent and Merge with an agent", () => {
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     // Header button: aria-disabled="true", tooltip shown, clicking starts no draft.
     const headerReview = within(strip).getByRole("button", {
@@ -554,7 +555,7 @@ describe("Review with an agent and Merge with an agent", () => {
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     expect(
       within(strip).queryByRole("button", { name: "Review with an agent" }),
@@ -664,7 +665,7 @@ describe("Review with an agent and Merge with an agent", () => {
 
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     const reviewButton = within(strip).getByRole("button", {
       name: "Review with an agent",
@@ -778,7 +779,7 @@ describe("Review with an agent and Merge with an agent", () => {
     seedUnavailablePersonalFleet(false);
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     const disabledButton = within(strip).getByRole("button", {
       name: "Review with an agent",
@@ -794,7 +795,7 @@ describe("Review with an agent and Merge with an agent", () => {
     seedUnavailablePersonalFleet(true);
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     const enabledButton = within(strip).getByRole("button", {
       name: "Review with an agent",

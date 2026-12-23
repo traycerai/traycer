@@ -36,6 +36,7 @@ import {
   type ListedSkill,
   type ShellAnswer,
   type WaitingChange,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -115,9 +116,7 @@ async function openSkill(user: UserEvent): Promise<HTMLElement> {
 }
 
 async function openReview(user: UserEvent): Promise<HTMLElement> {
-  const approval = await screen.findByRole("region", {
-    name: "Needs approval",
-  });
+  const approval = await openNeedsApproval();
   await user.click(needsApprovalRowButtons(approval, false)[0]);
   const review = await screen.findByRole("dialog");
   await waitFor(() => {
@@ -672,7 +671,7 @@ describe("while a write is on its way", () => {
     ).toBe(true);
 
     await user.click(within(review).getByRole("button", { name: "Close" }));
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     await user.click(needsApprovalRowButtons(strip, false)[0]);
     const reopened = await screen.findByRole("dialog");
 
@@ -843,9 +842,7 @@ describe("the page keeps itself true", () => {
 
     refocus();
 
-    expect(
-      await screen.findByRole("region", { name: "Needs approval" }),
-    ).toBeTruthy();
+    expect(await openNeedsApproval()).toBeTruthy();
   });
 
   it("keeps the list and the search when a read fails with no network, says so with Retry beside them, and Retry reads the list again", async () => {

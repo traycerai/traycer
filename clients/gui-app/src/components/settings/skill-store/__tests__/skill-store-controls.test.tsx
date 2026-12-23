@@ -22,6 +22,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type SkillMode,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -278,9 +279,7 @@ describe("a waiting change on the Needs approval strip", () => {
       });
       mountSkillsPage(shell, "team", "editor");
 
-      const strip = await screen.findByRole("region", {
-        name: "Needs approval",
-      });
+      const strip = await openNeedsApproval();
 
       expect(
         needsApprovalRowButton(strip, "release-notes", false),
@@ -322,7 +321,7 @@ describe("a waiting change on the Needs approval strip", () => {
     }));
     mountSkillsPage(shell, "personal", "owner");
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     expect(
       within(strip).getByRole("checkbox", { name: "Select release-notes" }),
@@ -348,7 +347,7 @@ describe("the review of a waiting change", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     await user.click(needsApprovalRowButton(strip, "release-notes", false));
     const review = await screen.findByRole("dialog");
 
@@ -380,7 +379,7 @@ describe("the review of a waiting change", () => {
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     await user.click(needsApprovalRowButton(strip, "release-notes", false));
     const review = await screen.findByRole("dialog");
 
