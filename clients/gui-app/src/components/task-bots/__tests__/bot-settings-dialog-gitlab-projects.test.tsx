@@ -15,7 +15,10 @@ import {
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import {
+  openService,
+  stored,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
@@ -294,7 +297,7 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
   });
 
-  it("keeps the project to connect when GitLab refuses it, and offers Save again", async () => {
+  it("keeps the narrowed project when GitLab refuses it, and offers Save again", async () => {
     const server = createServer({
       channels: [NOT_CONNECTED_SLACK],
       descriptors: [
@@ -311,10 +314,8 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
         },
       ],
       mentions: [{ provider: "gitlab", state: "everywhere", scopes: [] }],
-      gitlabProjects: [],
       optionsByScopeKind: {
-        "mention-project": [],
-        project: [{ key: "project:43", label: "acme/two" }],
+        "mention-project": [{ key: "project:43", label: "acme/two" }],
       },
       mentionsUpdateFailure: { kind: "not_found" },
     });
@@ -329,9 +330,6 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     };
     const menu = await openGitlab();
     await user.click(
-      within(menu).getByRole("button", { name: "Connect a project" }),
-    );
-    await user.click(
       await within(menu).findByRole("button", { name: "acme/two" }),
     );
     await user.keyboard("{Escape}");
@@ -345,6 +343,65 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
         .getAttribute("aria-pressed"),
     ).toBe("true");
     expect(saveButton().disabled).toBe(false);
+  });
+
+  it("reads a stored trigger's unlisted project as its number", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_DESCRIPTOR],
+      bindings: [
+        {
+          ...stored({
+            id: "b1",
+            provider: "gitlab",
+            installKey: "GL1",
+            scopeKey: "project:42",
+            triggers: [{ kind: "issue.opened", parameters: {} }],
+          }),
+          ...KEY,
+        },
+      ],
+      options: [],
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false);
+    await openHandAuthoredTrigger(
+      user,
+      await screen.findByRole("dialog"),
+      "GitLab",
+    );
+    const card = within(await screen.findByRole("group", { name: "GitLab" }));
+
+    expect(await card.findByText("Project 42")).toBeTruthy();
+    expect(card.queryByText("project:42")).toBeNull();
+  });
+
+  it("reads a new trigger's nameless project as its number, one that left the list included", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_DESCRIPTOR],
+      options: [
+        { key: "project:43", label: "" },
+        { key: "project:44", label: "acme/web" },
+      ],
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false);
+    await openHandAuthoredTrigger(
+      user,
+      await screen.findByRole("dialog"),
+      "GitLab",
+    );
+    const card = within(await screen.findByRole("group", { name: "GitLab" }));
+    const scope = await card.findByRole("combobox", { name: "Scope" });
+    await chooseScope(user, scope, "Project 43");
+    await chooseScope(user, scope, "acme/web");
+    await user.click(card.getByRole("checkbox", { name: "Issue opened" }));
+
+    server.state.options = [{ key: "project:43", label: "" }];
+    await dialogState.queryClient.invalidateQueries();
+
+    await waitFor(() => expect(scope.textContent).toBe("Project 44"));
   });
 
   it("offers More instead of an empty notice when the first project is on the next page", async () => {

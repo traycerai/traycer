@@ -7,6 +7,8 @@ import {
   gitlabProjectsResponseReaderSchema,
   gitlabProjectsResponseSchema,
   gitlabProjectsSaveBodySchema,
+  gitlabProjectsSaveResponseReaderSchema,
+  gitlabProjectsSaveResponseSchema,
 } from "@traycer/protocol/environment/gitlab-projects";
 
 const HANDLE = "aZ09_-".padEnd(43, "b");
@@ -118,6 +120,11 @@ describe("the GitLab projects save", () => {
     { title: "one project", body: picked(["42"]) },
     { title: "an id of 20 digits", body: picked(["1".repeat(20)]) },
     { title: "the most projects", body: picked(ids(GITLAB_PROJECT_LIMIT)) },
+    { title: "nothing agreed to", body: { ...picked(["42"]), agreed: [] } },
+    {
+      title: "the most projects agreed to",
+      body: { ...picked(["42"]), agreed: ids(GITLAB_PROJECT_CHOICES_LIMIT) },
+    },
   ])("accepts $title", ({ body }) => {
     expect(gitlabProjectsSaveBodySchema.parse(body)).toEqual(body);
   });
@@ -148,7 +155,53 @@ describe("the GitLab projects save", () => {
       title: "a handle that is not URL-safe",
       body: { ...picked(["42"]), handle: HANDLE.replace("_", "/") },
     },
+    {
+      title: "an agreed id that is not a project's",
+      body: { ...picked(["42"]), agreed: ["042"] },
+    },
+    {
+      title: "more agreed to than a list holds",
+      body: {
+        ...picked(["42"]),
+        agreed: ids(GITLAB_PROJECT_CHOICES_LIMIT + 1),
+      },
+    },
   ])("refuses $title", ({ body }) => {
     expect(gitlabProjectsSaveBodySchema.safeParse(body).success).toBe(false);
+  });
+});
+
+describe("the answer to a GitLab projects save", () => {
+  const inUse = { projectIds: ["42"], bots: 1 };
+
+  it.each([
+    { title: "the count", answer: summary },
+    { title: "the projects in use", answer: { inUse } },
+  ])("accepts $title, as the reader does", ({ answer }) => {
+    expect(gitlabProjectsSaveResponseSchema.parse(answer)).toEqual(answer);
+    expect(gitlabProjectsSaveResponseReaderSchema.parse(answer)).toEqual(
+      answer,
+    );
+  });
+
+  it.each([
+    { place: "the answer", newer: { inUse, extra: true } },
+    { place: "the use", newer: { inUse: { ...inUse, extra: true } } },
+  ])("refuses an unknown field in $place, which the reader drops", (row) => {
+    expect(gitlabProjectsSaveResponseSchema.safeParse(row.newer).success).toBe(
+      false,
+    );
+    expect(gitlabProjectsSaveResponseReaderSchema.parse(row.newer)).toEqual({
+      inUse,
+    });
+  });
+
+  it.each([
+    { title: "no project", answer: { inUse: { ...inUse, projectIds: [] } } },
+    { title: "no bot", answer: { inUse: { ...inUse, bots: 0 } } },
+  ])("refuses a use that names $title", ({ answer }) => {
+    expect(
+      gitlabProjectsSaveResponseReaderSchema.safeParse(answer).success,
+    ).toBe(false);
   });
 });

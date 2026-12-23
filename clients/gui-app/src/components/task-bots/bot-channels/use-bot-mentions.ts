@@ -66,7 +66,6 @@ export interface BotMentionsForm {
     service: MentionService,
     state: MentionDraft["state"],
     scopes: MentionDraft["scopes"],
-    connecting: MentionScope | null,
   ) => void;
 }
 
@@ -180,8 +179,6 @@ function useMentionDraft(
     const change = pending?.identity === row.identity ? pending : row.choice;
     return {
       ...row,
-      connecting:
-        pending?.identity === row.identity ? pending.connecting : null,
       choice: {
         ...row.choice,
         state: change.state,
@@ -285,7 +282,6 @@ export function useBotMentions(
     service: MentionService,
     state: MentionDraft["state"],
     scopes: MentionDraft["scopes"],
-    connecting: MentionScope | null,
   ) {
     const { provider, identity } = service;
     const original = live.find((item) => item.identity === identity)?.choice;
@@ -295,12 +291,12 @@ export function useBotMentions(
       .map((item) => item.installKey)
       .sort()[0];
     if (!original || !installKey || !mayEdit(identity)) return;
-    const change = { identity, state, scopes, installKey, connecting };
+    const change = { identity, state, scopes, installKey };
     if (state === "removed") names.discardProvider(provider);
     update((current) => {
       const changes = new Map(current.changes);
       const labels = new Map(current.labels);
-      for (const scope of connecting ? [...scopes, connecting] : scopes)
+      for (const scope of scopes)
         if (scope.label) labels.set(labelKey(service, scope), scope.label);
       if (sameChoice(original, change)) changes.delete(provider);
       else changes.set(provider, change);
@@ -314,8 +310,8 @@ export function useBotMentions(
     )?.choice;
     const next = () => {
       if (on && stored && stored.state !== "removed")
-        choose(service, stored.state, stored.scopes, null);
-      else choose(service, on ? "everywhere" : "removed", [], null);
+        choose(service, stored.state, stored.scopes);
+      else choose(service, on ? "everywhere" : "removed", []);
     };
     // Going off drops this service's name edit, refused or not. The check is
     // still awaited: its answer would bring the edit back.

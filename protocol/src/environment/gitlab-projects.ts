@@ -23,6 +23,11 @@ export type GitlabProjectsResponse = z.infer<
   typeof gitlabProjectsResponseSchema
 >;
 
+/** What a project is called where nobody can read its name. Never stored as one. */
+export function unnamedGitlabProject(id: string): string {
+  return `Project ${id}`;
+}
+
 /** `name` is the project's full path, such as `acme/web`. */
 const gitlabProjectChoiceSchema = lazySchema(() =>
   z.strictObject({
@@ -69,13 +74,45 @@ const gitlabProjectSelectionSchema = lazySchema(() =>
   ]),
 );
 
-/** Saves the ticks of the list `handle` names. The answer is `gitlabProjectsResponseSchema`. */
+/**
+ * Saves the ticks of the list `handle` names. `agreed` holds the unticked
+ * projects a person agreed to take from the bots that use them, none at first.
+ * A client that leaves it out can't ask, so a project in use stays on.
+ */
 export const gitlabProjectsSaveBodySchema = lazySchema(() =>
   z.strictObject({
     handle,
     projects: gitlabProjectSelectionSchema,
+    agreed: z.array(projectId).max(GITLAB_PROJECT_CHOICES_LIMIT).optional(),
   }),
 );
 export type GitlabProjectsSaveBody = z.infer<
   typeof gitlabProjectsSaveBodySchema
+>;
+
+/** The unticked projects that bots still use, and how many bots do. */
+const gitlabProjectsInUseSchema = lazySchema(() =>
+  z.strictObject({
+    projectIds: z.array(projectId).min(1),
+    bots: z.number().int().positive(),
+  }),
+);
+export type GitlabProjectsInUse = z.infer<typeof gitlabProjectsInUseSchema>;
+
+/** With `inUse` nothing was saved: a project the save takes off is in use, and
+ * `agreed` doesn't name it. */
+export const gitlabProjectsSaveResponseSchema = lazySchema(() =>
+  z.union([
+    gitlabProjectsResponseSchema,
+    z.strictObject({ inUse: gitlabProjectsInUseSchema }),
+  ]),
+);
+export const gitlabProjectsSaveResponseReaderSchema = lazySchema(() =>
+  z.union([
+    gitlabProjectsResponseReaderSchema,
+    z.object({ inUse: gitlabProjectsInUseSchema.strip() }),
+  ]),
+);
+export type GitlabProjectsSaveResponse = z.infer<
+  typeof gitlabProjectsSaveResponseSchema
 >;

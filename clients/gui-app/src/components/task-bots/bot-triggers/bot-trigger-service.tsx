@@ -30,6 +30,7 @@ import {
   canPauseBinding,
   shownLabel,
   triggerParameterLabel,
+  unnamedPlace,
   withParameter,
   withTriggerToggled,
   type BotTriggerServiceAdvertisement,
@@ -266,7 +267,7 @@ function ExistingTrigger(props: {
   const [editing, setEditing] = useState(false);
   const { binding, draft, descriptor } = props;
   const webhook = binding.provider === "webhook";
-  const label = scopeLabel(webhook, props.options, draft.scopeKey);
+  const label = scopeLabel(binding.provider, props.options, draft.scopeKey);
   const mentions = mixedMentions(descriptor, binding);
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/60 p-3">
@@ -432,7 +433,10 @@ function ScopePicker(props: {
     scopeKey !== null &&
     scopeKey !== ALL_SCOPE &&
     !known
-      ? [{ key: scopeKey, label: scopeKey }, ...places]
+      ? [
+          { key: scopeKey, label: unnamedPlace(props.provider, scopeKey) },
+          ...places,
+        ]
       : places;
   // A place whose name could not be read shows the prompt, not a blank.
   const shown = options.find((option) => option.key === scopeKey);
@@ -456,7 +460,10 @@ function ScopePicker(props: {
           <SelectContent>
             {options.map((option) => (
               <SelectItem key={option.key} value={option.key}>
-                {shownLabel(option.label, option.key)}
+                {shownLabel(
+                  option.label,
+                  unnamedPlace(props.provider, option.key),
+                )}
               </SelectItem>
             ))}
           </SelectContent>
@@ -828,13 +835,13 @@ function mixedMentions(
 }
 
 function scopeLabel(
-  webhook: boolean,
+  provider: ConnectorProviderId,
   options: BotTriggerScopeOptions["options"],
   key: string,
 ): string {
-  if (webhook) return "Incoming webhook";
+  if (provider === "webhook") return "Incoming webhook";
   const match = options.find((option) => option.key === key);
-  return shownLabel(match?.label ?? key, key);
+  return shownLabel(match?.label ?? "", unnamedPlace(provider, key));
 }
 
 function TriggerSummary({

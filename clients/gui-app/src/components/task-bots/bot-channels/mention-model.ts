@@ -57,16 +57,11 @@ export interface MentionService {
   readonly workspaces: readonly MentionWorkspace[];
   /** The connected GitLab projects. */
   readonly projects: readonly ConnectorGitlabConnected[];
-  /** Whether this bot can connect a project of its own. */
-  readonly connectsProjects: boolean;
-  /** The project the next save connects. */
-  readonly connecting: MentionScope | null;
 }
 export interface MentionDraft {
   readonly identity: string;
   readonly state: ConnectorMentionChoice["state"];
   readonly scopes: readonly MentionScope[];
-  readonly connecting: MentionScope | null;
   readonly installKey: string;
 }
 
@@ -173,9 +168,6 @@ export function mentionServices(
       workspaces,
       where: { allLabel: scope.label, optionsKind },
       projects: provider === "gitlab" ? connectedProjects(listing) : [],
-      connectsProjects:
-        provider === "gitlab" && listing.gitlabProjects !== null,
-      connecting: null,
     });
     byProvider.delete(provider);
   }
@@ -201,8 +193,6 @@ function withChats(
       workspaces,
       where: null,
       projects: [],
-      connectsProjects: false,
-      connecting: null,
     });
   }
   return rows;
@@ -264,7 +254,6 @@ export function sameChoice(
   draft: MentionDraft,
 ): boolean {
   return (
-    draft.connecting === null &&
     choice.state === draft.state &&
     choice.scopes.length === draft.scopes.length &&
     draft.scopes.every((scope) =>
@@ -285,13 +274,7 @@ export function mentionWrite(
 ): ConnectorMentionUpdate | null {
   const input = { ...bot, provider, installKey: draft.installKey };
   if (draft.state === "removed") return { ...input, scopeKeys: [] };
-  if (draft.state === "everywhere")
-    return {
-      ...input,
-      scopeKeys: draft.connecting
-        ? ["all", draft.connecting.scopeKey]
-        : ["all"],
-    };
+  if (draft.state === "everywhere") return { ...input, scopeKeys: ["all"] };
   const grouped = new Map<string, string[]>();
   for (const scope of draft.scopes) {
     const keys = grouped.get(scope.installKey) ?? [];

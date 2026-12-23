@@ -564,18 +564,6 @@ describe("GitLab's connected projects", () => {
     expect(projectNameReads(server)).toBe(1);
   });
 
-  it("lists them, with nothing to connect, when the bot cannot connect a project", async () => {
-    const { panel } = await openProjects(
-      [project("project:43", "unavailable")],
-      null,
-    );
-
-    await within(panel).findByRole("button", { name: /^acme\/two/ });
-    expect(
-      within(panel).queryByRole("button", { name: "Connect a project" }),
-    ).toBeNull();
-  });
-
   it("leaves another account's project out of this one", async () => {
     const { panel } = await openProjects(
       [
@@ -607,5 +595,90 @@ describe("GitLab's connected projects", () => {
     expect(
       within(panel).queryByRole("button", { name: /^acme\/three/ }),
     ).toBeNull();
+  });
+});
+
+describe("a GitLab project the bot names that is not connected", () => {
+  const PLACE_ONE = { key: "project:42", label: "acme/one" };
+  const narrowedTo = (ids: readonly number[]): ConnectorMentionChoice => ({
+    provider: "gitlab",
+    state: "narrowed",
+    scopes: ids.map((id) => ({
+      installKey: GITLAB_INSTALL,
+      scopeKey: `project:${id}`,
+    })),
+  });
+
+  it("is listed ticked without a note, read as Project 99 when it has no name, and can be unticked", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_DESCRIPTOR],
+      mentions: [narrowedTo([43, 99])],
+      gitlabConnected: [],
+      optionsByScopeKind: {
+        "mention-project": [PLACE_ONE],
+        project: [PLACE_ONE, { key: "project:43", label: "acme/two" }],
+      },
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await sectionLoaded();
+    await user.click(await screen.findByRole("button", { name: "GitLab" }));
+    const panel = screen.getByRole("dialog", { name: "GitLab" });
+
+    for (const name of ["acme/two", "Project 99"]) {
+      const row = await within(panel).findByRole("button", { name });
+      expect(row.getAttribute("aria-pressed")).toBe("true");
+      expect(row).toHaveProperty("disabled", false);
+      // The badge under the bot's name reads the same.
+      await waitFor(() =>
+        expect(
+          screen
+            .getAllByText(name)
+            .filter((text) => text.closest("button") === null),
+        ).toHaveLength(1),
+      );
+    }
+
+    expect(
+      within(panel).queryByRole("button", { name: "Connect a project" }),
+    ).toBeNull();
+
+    await user.click(within(panel).getByRole("button", { name: "Project 99" }));
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(
+        opsOf(server, "mentions.update").map(({ write }) => write.scopeKeys),
+      ).toEqual([["project:43"]]),
+    );
+  });
+
+  it("heads each mention name by its project number when GitLab names no workspace", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_DESCRIPTOR],
+      mentions: [
+        {
+          provider: "gitlab",
+          state: "everywhere",
+          scopes: [],
+          names: [42, 43].map((id) => ({
+            installKey: GITLAB_INSTALL,
+            scopeKey: `project:${id}`,
+            mentionName: "Triage Bot",
+          })),
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await sectionLoaded();
+    await user.click(await screen.findByRole("button", { name: "GitLab" }));
+    const panel = screen.getByRole("dialog", { name: "GitLab" });
+
+    expect(within(panel).getByText("Project 42")).toBeTruthy();
+    expect(within(panel).getByText("Project 43")).toBeTruthy();
   });
 });

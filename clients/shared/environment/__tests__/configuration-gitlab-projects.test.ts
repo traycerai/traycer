@@ -96,6 +96,15 @@ describe("saving the GitLab projects", () => {
     ).toEqual([{ method: "POST", url: PROJECTS_URL, body: SAVE }]);
   });
 
+  it("answers which projects are in use when the server saved nothing", async () => {
+    const inUse = { projectIds: ["42"], bots: 2 };
+    const { cloud } = cloudAnswering(200, { inUse, extra: 1 });
+
+    await expect(saveGitlabProjects(cloud, "team-a", SAVE)).resolves.toEqual({
+      inUse,
+    });
+  });
+
   it.each(["revision_conflict", "connector_sign_in_required"])(
     "names the refusal %s",
     async (code) => {
