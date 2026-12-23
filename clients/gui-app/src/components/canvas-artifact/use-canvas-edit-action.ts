@@ -24,11 +24,17 @@ export function canvasSelectionIsCurrent(target: CanvasSelection): boolean {
   );
 }
 
+const MAY_BE_IN_FILE: ReadonlySet<string> = new Set([
+  "outcome-unknown",
+  "accepted-pending",
+]);
+
 type SavedCanvasEdit = Extract<EpicEditArtboardResponse, { ok: true }>;
 
 /**
  * The host's answer once it saved the edit, `null` when it did not, and
- * `"unknown"` when the edit was sent and may be in the file.
+ * `"unknown"` when the edit was sent and may be in the file, or is in it and
+ * only its page is late.
  */
 export type CanvasEditResult = SavedCanvasEdit | "unknown" | null;
 
@@ -73,7 +79,7 @@ export function useCanvasEditAction(artifactId: string) {
       });
       if (result.ok) return result;
       setMessage(result.detail);
-      return result.reason === "outcome-unknown" ? "unknown" : null;
+      return MAY_BE_IN_FILE.has(result.reason) ? "unknown" : null;
     } catch (error) {
       const mayBeSaved = mutation.mayBeSaved(error);
       setMessage(canvasEditFailureMessage(mayBeSaved));

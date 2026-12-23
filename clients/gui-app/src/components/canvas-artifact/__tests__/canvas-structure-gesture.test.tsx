@@ -605,6 +605,15 @@ describe("the preview after letting go", () => {
     );
   });
 
+  it("stays when the change was saved and only the page is late", async () => {
+    const { container } = await resizes();
+    await startedSaves(1);
+    const detail = "The change was saved. Wait for this page to sync.";
+    await settleSave(0, { ok: false, reason: "accepted-pending", detail });
+    expect(shown(container)?.style).toMatchObject(RESIZED);
+    expect(screen.getByRole("status").textContent).toBe(detail);
+  });
+
   it("gives way to the next drag", async () => {
     const { container, corner } = await resizes();
     await startedSaves(1);

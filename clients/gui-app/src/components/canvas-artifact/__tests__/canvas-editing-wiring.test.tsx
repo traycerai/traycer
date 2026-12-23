@@ -821,7 +821,7 @@ describe("the editing stack over a real canvas document", () => {
           expect(screen.getByTestId("board-read").textContent).toBe(sha256),
         );
       const unanswered = async (
-        how: "no answer" | "the pool's word",
+        how: "no answer" | "the pool's word" | "the word that it was saved",
         element: CanvasElement,
         text: string,
       ) => {
@@ -833,7 +833,10 @@ describe("the editing stack over a real canvas document", () => {
         else
           await settleSave(0, {
             ok: false,
-            reason: "outcome-unknown",
+            reason:
+              how === "the pool's word"
+                ? "outcome-unknown"
+                : "accepted-pending",
             detail: MAY_BE_SAVED,
           });
         expect(screen.getByText(MAY_BE_SAVED)).toBeDefined();
@@ -841,15 +844,16 @@ describe("the editing stack over a real canvas document", () => {
         return { view, field };
       };
 
-      it.each(["no answer", "the pool's word"] as const)(
-        "goes once the board has the text, after %s",
-        async (how) => {
-          const { view } = await unanswered(how, headline(), TEXT);
-          boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
-          await view.replaceBoard(NEXT);
-          await waitFor(() => expect(texts()).toEqual([]));
-        },
-      );
+      it.each([
+        "no answer",
+        "the pool's word",
+        "the word that it was saved",
+      ] as const)("goes once the board has the text, after %s", async (how) => {
+        const { view } = await unanswered(how, headline(), TEXT);
+        boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
+        await view.replaceBoard(NEXT);
+        await waitFor(() => expect(texts()).toEqual([]));
+      });
 
       it("goes once the board has no text left, when it was emptied", async () => {
         const { view } = await unanswered("no answer", headline(), "");
