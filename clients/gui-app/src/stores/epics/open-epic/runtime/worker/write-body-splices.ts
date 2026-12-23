@@ -384,15 +384,17 @@ export function writeBodyChildren(
         recordClone(part.local, clone, translated);
         break;
       }
-      case "element":
+      case "element": {
+        const content = contentOf(part.seed);
         writeAttributes(part.base, part.local, part.seed);
         writeBodyChildren(schema, part.seed, part.children, translated);
         translated?.set(bodyChildIdentity(part.local), {
           id: bodyChildIdentity(part.seed),
           kind: "write",
-          text: contentOf(part.base) === contentOf(part.local) ? null : "write",
+          text: contentOf(part.seed) === content ? null : "write",
         });
         break;
+      }
       case "text":
         writeText(schema, [part.base], [part.local], [part.seed]);
         break;
