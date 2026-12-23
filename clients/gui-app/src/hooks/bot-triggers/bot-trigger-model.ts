@@ -11,7 +11,10 @@ import {
   type ConnectorProviderId,
 } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
-import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import {
+  connectorHeaderLabel,
+  connectorProviderLabel,
+} from "@traycer/protocol/environment/connector-provider-labels";
 
 const CHANNEL_PROVIDERS: ReadonlySet<string> = new Set([
   "slack",
@@ -19,6 +22,9 @@ const CHANNEL_PROVIDERS: ReadonlySet<string> = new Set([
   "teams",
   "discord",
 ]);
+
+/** The scope key, and the scope kind, of every place a service has. */
+export const ALL_SCOPE = "all";
 
 export type BotTriggerServiceAdvertisement = {
   readonly provider: ConnectorProviderId;
@@ -117,6 +123,16 @@ export function bindingBelongsToCard(
     return binding.installKey === service.installKey;
   }
   return true;
+}
+
+export function serviceLabels(service: BotTriggerServiceAdvertisement) {
+  const provider = connectorProviderLabel(service.provider);
+  const account =
+    service.provider === "github"
+      ? connectorHeaderLabel(service.accountName ?? "")
+      : "";
+  const serviceName = account === "" ? provider : `${provider} (${account})`;
+  return { provider, account, serviceName };
 }
 
 /** Webhook has no Connectors row. Every other unconnected trigger service does. */

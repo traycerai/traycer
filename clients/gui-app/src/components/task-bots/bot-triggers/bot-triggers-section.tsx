@@ -1,7 +1,9 @@
+import { useRef } from "react";
 import { MessageSquare, Plus } from "lucide-react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
+import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -24,6 +26,7 @@ export function BotTriggersSection(props: {
   const { controller } = props;
   const { adding, setAdding } = controller;
   const bot = props.bot;
+  const justPicked = useRef(false);
   const viewer = useBotConnectorViewer();
   const showSave = props.saveMode === "button" && controller.phase === "ready";
   const listKey = controller.bindings
@@ -39,8 +42,8 @@ export function BotTriggersSection(props: {
       <TriggerHeading
         onAsk={props.onAsk}
         controller={controller}
-        adding={adding}
-        onToggle={() => setAdding(!adding)}
+        choosing={adding === "choose"}
+        onToggle={() => setAdding(adding === "choose" ? null : "choose")}
       />
       {props.sandboxRemoved === true ? <SandboxRemovedLine /> : null}
       {controller.loadFailed ? (
@@ -57,21 +60,17 @@ export function BotTriggersSection(props: {
           tone="muted"
         />
       ) : null}
-      {controller.discardUnavailableEdits !== null ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-ui-xs text-muted-foreground">
-            Some trigger edits can’t be saved right now.
-          </span>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={controller.saving || !controller.canEdit}
-            onClick={controller.discardUnavailableEdits}
-          >
-            Discard unavailable edits
-          </Button>
-        </div>
+      <UnavailableEdits controller={controller} />
+      {adding === "choose" && controller.canEdit ? (
+        <TriggerServiceList
+          services={controller.services}
+          disabled={controller.saving}
+          onPick={(picked) => {
+            justPicked.current = true;
+            setAdding(picked);
+          }}
+          onConnect={props.onConnectors}
+        />
       ) : null}
       {bot !== null
         ? controller.services.map((service) => (
@@ -86,11 +85,16 @@ export function BotTriggersSection(props: {
                       service.installKey ?? service.provider,
                     )
               }
-              adding={adding}
               service={service}
               bot={bot}
               controller={controller}
               listKey={listKey}
+              // The pressed service leaves with the list, so focus moves on.
+              newTriggerRef={(node) => {
+                if (node === null || !justPicked.current) return;
+                justPicked.current = false;
+                node.focus();
+              }}
               onConnectors={props.onConnectors}
             />
           ))
@@ -122,6 +126,29 @@ export function BotTriggersSection(props: {
         </Button>
       ) : null}
     </section>
+  );
+}
+
+function UnavailableEdits(props: {
+  readonly controller: BotTriggersController;
+}) {
+  const { controller } = props;
+  if (controller.discardUnavailableEdits === null) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="text-ui-xs text-muted-foreground">
+        Some trigger edits can’t be saved right now.
+      </span>
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        disabled={controller.saving || !controller.canEdit}
+        onClick={controller.discardUnavailableEdits}
+      >
+        Discard unavailable edits
+      </Button>
+    </div>
   );
 }
 
@@ -157,12 +184,12 @@ function LoadFailed(props: {
 function TriggerHeading({
   onAsk,
   controller,
-  adding,
+  choosing,
   onToggle,
 }: {
   readonly onAsk: (() => void) | null | undefined;
   readonly controller: BotTriggersController;
-  readonly adding: boolean;
+  readonly choosing: boolean;
   readonly onToggle: () => void;
 }) {
   return (
@@ -192,11 +219,10 @@ function TriggerHeading({
             type="button"
             size="sm"
             variant="outline"
-            aria-expanded={adding}
+            aria-expanded={choosing}
             onClick={onToggle}
           >
-            {!adding ? <Plus aria-hidden /> : null}
-            {adding ? "Done" : "Add by hand"}
+            <Plus aria-hidden /> Add by hand
           </Button>
         </div>
       ) : null}
