@@ -572,17 +572,17 @@ describe("botConnectorSettingsViaHttp routes", () => {
   });
 
   it("reads the audience by the bot's key and writes it with the read version", async () => {
-    const answer = { audience: "environment", updatedAt: STAMP };
+    const answer = {
+      audience: "environment",
+      whoCanMessage: "anyone",
+      updatedAt: STAMP,
+    };
     const read = transportAnswering(json(200, { ...answer, extra: 1 }));
     const readResult = await call(read.transport, {
       op: "audience.get",
       bot: BOT,
     });
-    const write = {
-      ...BOT,
-      audience: "environment",
-      updatedAt: null,
-    } as const;
+    const write = { ...BOT, audience: "anyone", updatedAt: null } as const;
     const put = transportAnswering(json(200, answer));
     const putResult = await call(put.transport, {
       op: "audience.update",
