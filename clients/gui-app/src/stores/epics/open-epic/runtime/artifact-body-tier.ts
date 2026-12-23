@@ -272,19 +272,19 @@ interface BodyPlacing {
 
 /**
  * Two placings that go out in one batch. The later statement of a document
- * replaces the earlier one. The position is that of the older copy.
+ * replaces the earlier one and counts as the newer of the two, so the limit
+ * drops the oldest. The position is that of the older copy.
  */
 function joinPlacings(
   earlier: BodyPlacing | null,
   later: BodyPlacing | null,
 ): BodyPlacing | null {
   if (earlier === null || later === null) return later ?? earlier;
-  const sessions = new Map(
-    [...earlier.placed.sessions, ...later.placed.sessions].map((session) => [
-      session.docGuid,
-      session,
-    ]),
-  );
+  const restated = new Set(later.placed.sessions.map(({ docGuid }) => docGuid));
+  const sessions = [
+    ...earlier.placed.sessions.filter(({ docGuid }) => !restated.has(docGuid)),
+    ...later.placed.sessions,
+  ];
   return {
     placed: {
       placedId: later.placed.placedId,
@@ -292,7 +292,7 @@ function joinPlacings(
         earlier.placed.onPublishedSeq,
         later.placed.onPublishedSeq,
       ),
-      sessions: [...sessions.values()].slice(-MAX_ARTIFACT_SESSION_RECORDS),
+      sessions: sessions.slice(-MAX_ARTIFACT_SESSION_RECORDS),
     },
     update: Y.mergeUpdates([earlier.update, later.update]),
   };
