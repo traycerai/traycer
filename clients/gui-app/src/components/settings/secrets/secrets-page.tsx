@@ -12,6 +12,7 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
+import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { AddSecretDialog } from "@/components/settings/secrets/add-secret-dialog";
 import { RemovedSecretRow } from "@/components/settings/secrets/removed-secret-row";
@@ -37,7 +38,6 @@ import {
   useConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { TeamSecretNames } from "@/components/settings/environment/team-secret-names";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
@@ -50,11 +50,6 @@ import {
   SECRETS_ADD_LABEL,
 } from "@/lib/sandboxes/secrets-page-copy";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
-
-type SecretsList = ResponseOfMethod<
-  HostRpcRegistry,
-  "environment.secrets.list"
->;
 
 /**
  * The list's rows: the live secrets, `null` until read, and the removed ones

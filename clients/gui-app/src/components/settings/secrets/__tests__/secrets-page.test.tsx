@@ -849,6 +849,65 @@ describe("saving a secret", () => {
   });
 });
 
+/** authn applies `change` to the next request of `key` and its answer is lost. */
+function loseAnswer(host: SecretsHost, key: string, change: () => void): void {
+  host.harness.cloudResponses.set(key, () => {
+    change();
+    throw new Error("The answer was lost.");
+  });
+}
+
+describe("a released form's write whose answer is lost", () => {
+  const SECRETS_PATH = `/api/v3/environments/${PERSONAL_ENV}/secrets`;
+
+  it("closes Add once the list names the key", async () => {
+    const host = buildSecretsHost({ secrets: [] });
+    renderPage(host);
+    await openApiKeyForm();
+    fillApiKeyForm();
+    loseAnswer(host, `POST ${SECRETS_PATH}`, () => {
+      host.state.secrets = [secretFixture({ secretId: "sec-new" })];
+    });
+
+    fireEvent.click(buttonOf("secret-form-continue"));
+    fireEvent.click(await screen.findByTestId("secret-save"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("add-secret-dialog")).toBeNull();
+    });
+    expect(
+      (await screen.findByTestId("secret-row")).getAttribute(
+        "data-secret-name",
+      ),
+    ).toBe("STRIPE_KEY");
+  });
+
+  it("closes Remove's dialog and drops the row once the list no longer names the key", async () => {
+    const host = buildSecretsHost({ secrets: [secretFixture({})] });
+    renderPage(host);
+    fireEvent.click(await screen.findByTestId("secret-row-remove"));
+    const dialog = await screen.findByTestId("confirm-destructive-dialog");
+    const remove = within(dialog).getByRole("button", { name: "Remove" });
+    await waitFor(() => {
+      expect(remove.hasAttribute("disabled")).toBe(false);
+    });
+    loseAnswer(
+      host,
+      `POST ${SECRETS_PATH}/sec-1/versions/ver-1/destroy`,
+      () => {
+        host.state.secrets = [];
+      },
+    );
+
+    fireEvent.click(remove);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+      expect(screen.queryByTestId("secret-row")).toBeNull();
+    });
+  });
+});
+
 describe("the add form's words", () => {
   it("labels the host field Server address with where the key is sent", async () => {
     renderPage(buildSecretsHost({ secrets: [] }));

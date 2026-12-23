@@ -1,11 +1,16 @@
 import { useState, type ReactNode } from "react";
+import type { ListedSecretRemoval } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { EnvironmentSecretRemovalV12 } from "@traycer/protocol/host/environment-schemas";
+import { DETAILS_LOAD_FAILED } from "@/components/settings/details/details-copy";
+import type { DetailsItemRetry } from "@/components/settings/details/details-drawer";
 import { useDetailsEnvironmentId } from "@/components/settings/details/use-details-environment-id";
 import { useSecretRemovalRetry } from "@/components/settings/details/use-secret-removal-retry";
 import {
   failedHostsText,
+  namedWaitingHosts,
+  removalHostCounts,
   removalWithFailures,
+  type RemovalTarget,
 } from "@/components/settings/secrets/secret-removal-lines";
 import {
   SecretsListRow,
@@ -32,15 +37,88 @@ import { cn } from "@/lib/utils";
 interface RemovedEntry {
   readonly id: string;
   readonly name: string;
-  readonly removal: EnvironmentSecretRemovalV12;
+  readonly removal: ListedSecretRemoval;
 }
 
-type RemovalTarget = EnvironmentSecretRemovalV12["targets"][number];
+/**
+ * The sandboxes still holding a copy, by name. The list may count more than it
+ * names, so the names then wait for the opened row's versions read.
+ */
+function CopyHolders(props: {
+  readonly names: readonly string[];
+  readonly count: number;
+  /** The versions read answered nothing and its first try failed. */
+  readonly failed: boolean;
+}): ReactNode {
+  if (props.names.length === props.count) return props.names.join(" · ");
+  if (props.failed) return DETAILS_LOAD_FAILED;
+  return (
+    <AgentSpinningDots
+      className={undefined}
+      testId="removed-secret-names-loading"
+      variant={undefined}
+      tone="muted"
+    />
+  );
+}
+
+/** Under an opened removed key: who still holds a copy, and Retry cleanup. */
+function OpenedRemovedKey(props: {
+  readonly name: string;
+  readonly names: ReactNode;
+  readonly retry: DetailsItemRetry;
+  /** Null for a viewer who cannot change the list. */
+  readonly onRetry: (() => void) | null;
+  readonly retryDisabled: boolean;
+}): ReactNode {
+  const { retry } = props;
+  return (
+    <SecretsListRowUnder testId="removed-secret-row-opened" panel={false}>
+      <div className="-mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <p className="min-w-0 font-mono text-ui-xs wrap-anywhere text-foreground">
+          {props.names}
+        </p>
+        {props.onRetry === null ? null : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="ml-auto"
+            disabled={props.retryDisabled || retry.pending}
+            onKeyDown={ignoreHeldEnter}
+            aria-label={`${REMOVED_SECRET_RETRY_LABEL} of ${props.name}`}
+            onClick={props.onRetry}
+            data-testid="removed-secret-retry"
+          >
+            {REMOVED_SECRET_RETRY_LABEL}
+            {retry.pending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+                tone="muted"
+              />
+            ) : null}
+          </Button>
+        )}
+        {retry.error === null ? null : (
+          <p
+            role="alert"
+            className="basis-full text-ui-xs text-warning-foreground"
+          >
+            {retry.error}
+          </p>
+        )}
+      </div>
+    </SecretsListRowUnder>
+  );
+}
 
 /**
- * One removed key on its way to Destroyed: which sandboxes still hold a copy
- * beside its name, their names and Retry cleanup when opened, and gone at
- * Destroyed, which its versions read may report before the list does.
+ * One removed key on its way to Destroyed: how many sandboxes still hold a
+ * copy beside its name, their names and Retry cleanup when opened, and gone at
+ * Destroyed. Closed it is drawn from the list alone; its versions are read
+ * while it is open, and may report Destroyed before the list does.
  * Retry uses the same removal action as Details.
  */
 function RemovedKeyRow(props: {
@@ -55,25 +133,26 @@ function RemovedKeyRow(props: {
     client: props.client,
     secret: { secretId: removed.id, currentVersionId: null },
     removing: true,
+    reads: open,
   });
   const environmentId = useDetailsEnvironmentId();
   const retry = useSecretRemovalRetry();
-  // The versions read is the newer fact: it follows a Retry the list has not.
-  // Only the list carries a host's failure.
-  const removal = removalWithFailures(
-    actions.versions.data?.removal ?? removed.removal,
-    removed.removal,
-  );
+  // Open, the versions read is the newer fact: it follows a Retry the list has
+  // not. Only the list carries a host's failure.
+  const read = open ? (actions.versions.data?.removal ?? null) : null;
+  const removal = removalWithFailures(read ?? removed.removal, removed.removal);
   // The list never draws its own Destroyed entries: this is the versions answer.
   if (removal.outcome === "destroyed") return null;
   const nameOf = (target: RemovalTarget): string =>
     target.hostName ??
     (target.hostId === null ? null : props.hostName(target.hostId)) ??
     "your host";
-  const holders = removal.targets.filter(
-    (target) => target.target === "host" && target.state === "requested",
-  );
+  const { waiting } = removalHostCounts(removal);
   const failed = failedHostsText(removal, nameOf);
+  const retryCleanup = (): void => {
+    if (environmentId === null) return;
+    retry.onRetry({ environmentId, kind: "secret", key: removed.id });
+  };
   return (
     <SecretsListRow
       tinted
@@ -92,7 +171,11 @@ function RemovedKeyRow(props: {
         ariaLabel={`Details for ${removed.name}`}
         pendingFocus={retry.pending}
         testId="removed-secret-row-name"
-        onToggle={() => setOpen((prior) => !prior)}
+        onToggle={() => {
+          // An answer kept from an earlier opening may be old.
+          if (!open) void actions.versions.refetch();
+          setOpen(!open);
+        }}
       />
       <SecretsListRowDetail>
         <span
@@ -100,60 +183,28 @@ function RemovedKeyRow(props: {
           data-testid="secret-removal-status"
         >
           {failed ??
-            (holders.length === 0
+            (waiting === 0
               ? REMOVED_SECRETS_CLEANUP
-              : removedSecretCopiesLine(holders.length))}
+              : removedSecretCopiesLine(waiting))}
         </span>
       </SecretsListRowDetail>
       <SecretsListRowDate>
         {formatSecretUpdatedDate(removal.revokedAt)}
       </SecretsListRowDate>
       {open ? (
-        <SecretsListRowUnder testId="removed-secret-row-opened" panel={false}>
-          <div className="-mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-            <p className="min-w-0 font-mono text-ui-xs wrap-anywhere text-foreground">
-              {holders.map(nameOf).join(" · ")}
-            </p>
-            {props.readOnly ? null : (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="ml-auto"
-                disabled={environmentId === null || retry.pending}
-                onKeyDown={ignoreHeldEnter}
-                aria-label={`${REMOVED_SECRET_RETRY_LABEL} of ${removed.name}`}
-                onClick={() => {
-                  if (environmentId === null) return;
-                  retry.onRetry({
-                    environmentId,
-                    kind: "secret",
-                    key: removed.id,
-                  });
-                }}
-                data-testid="removed-secret-retry"
-              >
-                {REMOVED_SECRET_RETRY_LABEL}
-                {retry.pending ? (
-                  <AgentSpinningDots
-                    className={undefined}
-                    testId={undefined}
-                    variant={undefined}
-                    tone="muted"
-                  />
-                ) : null}
-              </Button>
-            )}
-            {retry.error === null ? null : (
-              <p
-                role="alert"
-                className="basis-full text-ui-xs text-warning-foreground"
-              >
-                {retry.error}
-              </p>
-            )}
-          </div>
-        </SecretsListRowUnder>
+        <OpenedRemovedKey
+          name={removed.name}
+          names={
+            <CopyHolders
+              names={namedWaitingHosts(removal).map(nameOf)}
+              count={waiting}
+              failed={actions.versions.errorUpdateCount > 0}
+            />
+          }
+          retry={retry}
+          onRetry={props.readOnly ? null : retryCleanup}
+          retryDisabled={environmentId === null}
+        />
       ) : null}
     </SecretsListRow>
   );

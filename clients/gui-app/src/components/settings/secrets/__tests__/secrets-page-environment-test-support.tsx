@@ -112,6 +112,8 @@ export const VERSION_2_ID = "40000000-0000-4000-8000-000000000002";
 export const VERSION_NEW_ID = "40000000-0000-4000-8000-000000000099";
 export const VERSION_REPLACED_ID = "40000000-0000-4000-8000-0000000000aa";
 export const ADDED_AT = Date.UTC(2026, 9, 24, 9, 30);
+/** When a server that dates values says each current value was saved. */
+export const VALUE_SAVED_AT = Date.UTC(2026, 10, 3, 9, 30);
 export const TYPED_SECRET = "sk_live_ENVIRONMENT_VALUE_8831=pad==";
 export const BASE_PATH = `/api/v3/environments/${ENV}/secrets`;
 export const LIST_KEY = `GET ${BASE_PATH}`;
@@ -155,6 +157,8 @@ interface StaleAnswer {
 }
 
 export interface HarnessState {
+  /** The server trims the list as asked; off, it is an older server. */
+  trimsList: boolean;
   capabilities: SandboxSecretsCapabilitiesResponse;
   secrets: FixtureSecret[];
   removed: EnvironmentSecretsListResponseV12["removed"];
@@ -284,6 +288,51 @@ export function toListRow(secret: FixtureSecret, includeAccess: boolean) {
   };
 }
 
+type ListedRemoved = EnvironmentSecretsListResponseV12["removed"][number];
+
+/**
+ * A removed key as a server that trims the list sends it: its hosts counted,
+ * and only those that failed or the one still waited on among the targets.
+ */
+function trimmedRemoved(entry: ListedRemoved) {
+  const hosts = entry.removal.targets.filter(
+    (target) => target.target === "host",
+  );
+  const requested = hosts.filter((target) => target.state === "requested");
+  return {
+    ...entry,
+    removal: {
+      ...entry.removal,
+      targetCounts: {
+        requested: requested.length,
+        confirmed: hosts.filter((target) => target.state === "confirmed")
+          .length,
+      },
+      targets: requested.filter(
+        (target) => target.failedAt !== null || requested.length === 1,
+      ),
+    },
+  };
+}
+
+/** The page's list, holding only what `url` asked for from a server that trims. */
+function pageList(state: HarnessState, url: URL) {
+  const asked = (param: string, name: string): boolean =>
+    state.trimsList &&
+    (url.searchParams.get(param)?.split(",").includes(name) ?? false);
+  return {
+    secrets: state.secrets.map((secret) => ({
+      ...toListRow(secret, false),
+      ...(asked("include", "version_dates")
+        ? { currentVersionCreatedAt: VALUE_SAVED_AT }
+        : {}),
+    })),
+    removed: asked("omit", "removal_targets")
+      ? state.removed.map(trimmedRemoved)
+      : state.removed,
+  };
+}
+
 /** A team's source, which can hold a role below owner; Personal never does. */
 export function teamSource(role: "editor" | "viewer"): ConfigurationSource {
   const team = poolSource(role);
@@ -324,6 +373,7 @@ export function mountSecretsPage(options: {
   readonly roleStore?: RoleStore;
 }): MountedPage {
   const state: HarnessState = {
+    trimsList: false,
     capabilities: {
       environmentSecretsWrite: true,
       networkPolicy: { mode: "enforce", allow: [...EXAMPLE_NETWORK_ALLOW] },
@@ -461,17 +511,14 @@ export function mountSecretsPage(options: {
   });
 
   harness.cloudResponses.set(LIST_KEY, async (request) => {
-    const includeAccess =
-      new URL(request.url).searchParams.get("include") === "access";
+    const url = new URL(request.url);
+    const includeAccess = url.searchParams.get("include") === "access";
     if (!includeAccess) {
       if (state.plainListGate !== null) await state.plainListGate;
       if (state.plainListFailing) {
         return authnAnswer(500, { code: "unavailable", error: "Unavailable" });
       }
-      return authnAnswer(200, {
-        secrets: state.secrets.map((secret) => toListRow(secret, false)),
-        removed: state.removed,
-      });
+      return authnAnswer(200, pageList(state, url));
     }
     const empty = state.emptyNextAccessRead;
     state.emptyNextAccessRead = false;

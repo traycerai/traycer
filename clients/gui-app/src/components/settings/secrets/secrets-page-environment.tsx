@@ -8,8 +8,8 @@ import {
   type RefObject,
 } from "react";
 import { Plus } from "lucide-react";
+import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { SandboxSecretDelivery } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import { SecretEnvironmentRow } from "@/components/settings/secrets/secret-environment-row";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
@@ -47,11 +47,6 @@ import {
   secretNameTakenByRowMessage,
   secretNameTakenMessage,
 } from "@/lib/sandboxes/secrets-page-copy";
-
-type SecretsList = ResponseOfMethod<
-  HostRpcRegistry,
-  "environment.secrets.list"
->;
 
 const SUBMITTED_VALUE_GONE = "The value was cleared before it was sent.";
 
@@ -402,8 +397,9 @@ export function EnvironmentSecretsPage(props: {
         destinationPatterns: input.destinationPatterns,
       });
     } catch {
-      // The create may have landed. A retry then answers that the name is
-      // taken, and the form offers Replace instead of saving a second copy.
+      // The create may still have landed: the list didn't name the key, or
+      // couldn't be read. A retry then answers that the name is taken, and
+      // the form offers Replace instead of saving a second copy.
       if (addLife.current === life) {
         setResult({
           kind: "problem",
@@ -420,7 +416,7 @@ export function EnvironmentSecretsPage(props: {
       submittedValue.clear();
     }
     release();
-    if (outcome.kind === "created")
+    if (outcome.kind === "created" && outcome.delivery !== null)
       recordDelivery(outcome.secretId, outcome.delivery);
     if (addLife.current !== life) return;
     if (outcome.kind === "created") closeInlineAdd();

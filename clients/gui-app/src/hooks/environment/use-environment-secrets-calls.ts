@@ -7,10 +7,10 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type {
   HostRpcError,
   RequestOfMethod,
-  ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   beginEnvironmentCloudOperation,
+  beginFollowedEnvironmentCloudOperation,
   onPressedSignIn,
   useCloudSavePress,
   useEnvironmentCloudQuery,
@@ -27,7 +27,9 @@ import {
 } from "@/hooks/environment/use-host-own-environment";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type {
+  EnvironmentCloudFollowedSend,
   EnvironmentCloudMethod,
+  EnvironmentCloudResponse,
   EnvironmentCloudSend,
 } from "@/lib/environment/environment-cloud-calls";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -70,7 +72,7 @@ export function useSecretsRead<Method extends SecretsMethod>(args: {
   readonly params: RequestOfMethod<HostRpcRegistry, Method>;
   readonly enabled: boolean;
   readonly poll: boolean;
-}): UseQueryResult<ResponseOfMethod<HostRpcRegistry, Method>, HostRpcError> {
+}): UseQueryResult<EnvironmentCloudResponse<Method>, HostRpcError> {
   return useEnvironmentCloudQuery({
     method: args.method,
     params: args.params,
@@ -82,8 +84,10 @@ export function useSecretsRead<Method extends SecretsMethod>(args: {
 }
 
 /**
- * A Secrets press keeps its own sender; typed values remain dispatch-time
- * reads. Once its sign-in has ended it fails with the page's `failedText`.
+ * A Secrets press keeps its own senders; typed values remain dispatch-time
+ * reads. A write the page reads again after goes through `sendFollowed`, so
+ * that read starts at authn's answer. Once its sign-in has ended it fails
+ * with the page's `failedText`.
  */
 export function useSecretsOperationMutation<
   TData,
@@ -97,6 +101,7 @@ export function useSecretsOperationMutation<
     readonly mutationFn: (
       variables: TVariables,
       send: EnvironmentCloudSend,
+      sendFollowed: EnvironmentCloudFollowedSend,
     ) => Promise<TData>;
     readonly failedText: string;
   },
@@ -113,22 +118,18 @@ export function useSecretsOperationMutation<
   >(() => press(null), {
     ...options,
     mutationFn: (variables, pressed) =>
-      onPressedSignIn(pressed, "environment.secrets", failedText, (cloud) =>
-        mutationFn(
+      onPressedSignIn(pressed, "environment.secrets", failedText, (cloud) => {
+        const source = cloud === null ? null : () => cloud;
+        return mutationFn(
           variables,
-          beginEnvironmentCloudOperation(
-            cloud === null ? null : () => cloud,
-            handOver,
-          ),
-        ),
-      ),
+          beginEnvironmentCloudOperation(source, handOver),
+          beginFollowedEnvironmentCloudOperation(source, handOver),
+        );
+      }),
   });
 }
 
-export function useSecretsWrite<
-  Method extends SecretsMethod,
-  TContext = unknown,
->(args: {
+export function useSecretsWrite<Method extends SecretsMethod>(args: {
   readonly method: Method;
   readonly mutationKey: ReadonlyArray<unknown>;
   readonly failedText: string;
@@ -136,33 +137,25 @@ export function useSecretsWrite<
   readonly mayWrite: (
     request: RequestOfMethod<HostRpcRegistry, Method>,
   ) => boolean;
-  readonly onMutate?: (() => TContext) | undefined;
-  readonly onSuccess?:
-    | ((
-        data: ResponseOfMethod<HostRpcRegistry, Method>,
-        variables: RequestOfMethod<HostRpcRegistry, Method>,
-        context: TContext,
-      ) => Promise<void> | void)
-    | undefined;
+  /** Starts at authn's answer; the write settles once it and the hand-over have. */
+  readonly onAnswer: (
+    answer: EnvironmentCloudResponse<Method>,
+  ) => Promise<void> | void;
 }): UseMutationResult<
-  ResponseOfMethod<HostRpcRegistry, Method>,
+  EnvironmentCloudResponse<Method>,
   HostRpcError,
-  RequestOfMethod<HostRpcRegistry, Method>,
-  TContext
+  RequestOfMethod<HostRpcRegistry, Method>
 > {
-  const { method, mayWrite, failedText } = args;
+  const { method, mayWrite, failedText, onAnswer } = args;
   return useSecretsOperationMutation<
-    ResponseOfMethod<HostRpcRegistry, Method>,
-    RequestOfMethod<HostRpcRegistry, Method>,
-    TContext
+    EnvironmentCloudResponse<Method>,
+    RequestOfMethod<HostRpcRegistry, Method>
   >({
     mutationKey: args.mutationKey,
-    mutationFn: async (request, send) => {
+    mutationFn: async (request, _send, sendFollowed) => {
       if (!mayWrite(request)) throw new Error(failedText);
-      return send(method, request);
+      return sendFollowed(method, request, onAnswer);
     },
     failedText: args.failedText,
-    onMutate: args.onMutate,
-    onSuccess: args.onSuccess,
   });
 }

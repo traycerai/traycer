@@ -20,7 +20,6 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type {
   HostRpcError,
   RequestOfMethod,
-  ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   readConfigurationHistory,
@@ -48,6 +47,7 @@ import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   callEnvironmentCloud,
   environmentCloudHostError,
+  type EnvironmentCloudFollowedSend,
   type EnvironmentCloudMethod,
   type EnvironmentCloudResponse,
   type EnvironmentCloudSend,
@@ -281,10 +281,19 @@ export function beginEnvironmentCloudOperation(
   source: EnvironmentCloudSource | null,
   handOver: EnvironmentHandOver,
 ): EnvironmentCloudSend {
+  const send = beginFollowedEnvironmentCloudOperation(source, handOver);
+  return (method, request) => send(method, request, () => undefined);
+}
+
+/** {@link beginEnvironmentCloudOperation}, telling each send's answer as authn gives it. */
+export function beginFollowedEnvironmentCloudOperation(
+  source: EnvironmentCloudSource | null,
+  handOver: EnvironmentHandOver,
+): EnvironmentCloudFollowedSend {
   const cloud = source === null ? null : source();
-  return (method, request) =>
+  return (method, request, onAnswer) =>
     readOnOperation(cloud, method, (bound) =>
-      callEnvironmentCloud(bound, method, request, handOver),
+      callEnvironmentCloud(bound, method, request, { handOver, onAnswer }),
     );
 }
 
@@ -378,9 +387,7 @@ interface UseEnvironmentCloudQueryArgs<
   readonly method: Method;
   readonly params: RequestOfMethod<HostRpcRegistry, Method>;
   readonly cacheKeyIdentity: ReadonlyArray<unknown>;
-  readonly mapResponse: (
-    response: ResponseOfMethod<HostRpcRegistry, Method>,
-  ) => TData;
+  readonly mapResponse: (response: EnvironmentCloudResponse<Method>) => TData;
   readonly enabled: boolean;
   readonly poll: boolean;
 }

@@ -248,6 +248,11 @@ export function secretRemoveImpactLine(
     : "Sandboxes using this key will lose access, and this can’t be undone.";
 }
 
+/** A Remove whose answer never arrived, for a key the list still names. */
+export function secretRemoveUnconfirmedMessage(name: string): string {
+  return `Couldn't confirm ${name} was removed. Try again.`;
+}
+
 /** Remove reached an older value, not the current one; the key stays. */
 export const SECRET_REMOVE_NOT_CURRENT =
   "Only an older value was deleted. This key is still saved; remove it again.";

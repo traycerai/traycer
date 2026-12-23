@@ -1,10 +1,10 @@
 import { isManagedGithubSecret } from "@/components/settings/secrets/listed-secrets";
 import { useState, type ReactNode } from "react";
+import type { ListedSecretRemoval } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   EnvironmentSecretsVerifyResponse,
-  EnvironmentSecretRemovalV12,
   EnvironmentSecret,
 } from "@traycer/protocol/host/environment-schemas";
 import { ReplaceSecretValueDialog } from "@/components/settings/secrets/replace-secret-value-dialog";
@@ -15,7 +15,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useSecretRemovalRetry } from "@/components/settings/details/use-secret-removal-retry";
-import { useSecretRowActions } from "@/components/settings/secrets/use-secret-row-actions";
+import {
+  secretRemoveErrorLine,
+  useSecretRowActions,
+} from "@/components/settings/secrets/use-secret-row-actions";
 import { removalWithFailures } from "@/components/settings/secrets/secret-removal-lines";
 import { SecretRemovalStatus } from "@/components/settings/secrets/secret-removal-status";
 import { SettingsDetailsButton } from "@/components/settings/details/settings-details-button";
@@ -95,8 +98,9 @@ function removalFailure(
     | ResponseOfMethod<HostRpcRegistry, "environment.secrets.destroy">
     | undefined,
   error: Error | null,
+  secretName: string,
 ): string | null {
-  if (error !== null) return error.message;
+  if (error !== null) return secretRemoveErrorLine(error, secretName);
   if (answer?.outcome === "refused")
     return (
       secretChangeRefusalLine("destroy", answer.code) ??
@@ -328,7 +332,11 @@ export function SecretRow(props: {
     actions.verify.error,
     secret.protocol,
   );
-  const removeError = removalFailure(actions.remove.data, actions.remove.error);
+  const removeError = removalFailure(
+    actions.remove.data,
+    actions.remove.error,
+    secret.name,
+  );
   const remove = (): void => {
     if (!writable || actions.currentVersionId === null) return;
     actions.remove.mutate(
@@ -488,7 +496,7 @@ export function SecretRow(props: {
 function SecretRowRemoval(props: {
   readonly environmentId: string | null;
   readonly secretId: string;
-  readonly removal: EnvironmentSecretRemovalV12;
+  readonly removal: ListedSecretRemoval;
   readonly hostName: (hostId: string) => string;
   readonly pending: boolean;
 }): ReactNode {

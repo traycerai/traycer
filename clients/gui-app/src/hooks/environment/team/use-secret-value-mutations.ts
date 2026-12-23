@@ -9,14 +9,21 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { secretSavedSince } from "@/components/settings/secrets/listed-secrets";
 import { useSecretsMayWriteNow } from "@/hooks/environment/team/use-environment-secret-access";
-import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
+import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
+import {
+  invalidateEnvironmentReads,
+  useEnvironmentHandOver,
+} from "@/hooks/environment/use-environment-cloud";
 import {
   useSecretsEnvironment,
   useSecretsOperationMutation,
 } from "@/hooks/environment/use-environment-secrets-calls";
 import type { HostRpcRegistry } from "@/lib/host";
+import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
+import { mayHaveLanded } from "@/lib/environment/environment-cloud-calls";
 import { settingsDetailsMutationKeys } from "@/lib/query-keys/settings-details-query-keys";
 import { replaceOutcome } from "@/lib/sandboxes/secret-replace-outcome";
 
@@ -36,6 +43,10 @@ interface CapturedHost {
   readonly hostId: string | null;
 }
 
+/**
+ * A create. When its answer is lost the list decides: a key it names now by
+ * the name sent, and did not before, was saved.
+ */
 export function useEnvironmentSecretsCreateMutation(
   client: HostClient<HostRpcRegistry>,
   readRequest: () => RequestOfMethod<
@@ -51,6 +62,8 @@ export function useEnvironmentSecretsCreateMutation(
   const { environmentId } = useSecretsEnvironment(client);
   const queryClient = useQueryClient();
   const mayWriteNow = useSecretsMayWriteNow();
+  const listNow = useSecretsListNow();
+  const handOver = useEnvironmentHandOver();
   return useSecretsOperationMutation<
     AuthnSecretsCreateResponse,
     void,
@@ -58,21 +71,37 @@ export function useEnvironmentSecretsCreateMutation(
   >({
     mutationKey: settingsDetailsMutationKeys.secretCreate(),
     failedText: "Couldn't save this secret.",
-    mutationFn: async (_variables, send) => {
+    mutationFn: async (_variables, send, sendFollowed) => {
       if (!mayWriteNow(environmentId)) {
         throw new Error("Couldn't save this secret.");
       }
-      return send("environment.secrets.create", {
-        ...readRequest(),
-        environmentId,
-      });
-    },
-    onMutate: () => ({ hostId: null }),
-    onSuccess: (outcome) => {
-      if (outcome.outcome !== "refused") {
-        void invalidateEnvironmentReads(queryClient, SECRET_READS);
+      const request = { ...readRequest(), environmentId };
+      const before = listNow.lastRead(environmentId);
+      try {
+        return await sendFollowed(
+          "environment.secrets.create",
+          request,
+          (outcome) => {
+            if (outcome.outcome !== "refused") {
+              void invalidateEnvironmentReads(queryClient, SECRET_READS);
+            }
+          },
+        );
+      } catch (error) {
+        if (!mayHaveLanded(error)) throw error;
+        const list = await listNow.readNow(environmentId, () =>
+          send("environment.secrets.list", { environmentId }),
+        );
+        const saved =
+          list === null ? null : secretSavedSince(before, list, request.name);
+        if (saved === null) throw error;
+        if (environmentId !== null) {
+          void handOver(environmentId).catch(ignoreError);
+        }
+        return { outcome: "created", secret: saved };
       }
     },
+    onMutate: () => ({ hostId: null }),
   });
 }
 
@@ -130,23 +159,22 @@ export function useEnvironmentSecretsReplaceValueMutation(
   >({
     mutationKey: settingsDetailsMutationKeys.secretReplaceValue(),
     failedText: "Couldn't replace the value.",
-    mutationFn: async (target, send) => {
+    mutationFn: async (target, _send, sendFollowed) => {
       if (!mayWriteNow(environmentId)) {
         throw new Error("Couldn't replace the value.");
       }
-      return send("environment.secrets.replaceValue", {
-        ...target,
-        value: readValue(),
-        environmentId,
-      });
+      return sendFollowed(
+        "environment.secrets.replaceValue",
+        { ...target, value: readValue(), environmentId },
+        (answer) => {
+          // Accepted, or changed elsewhere: either way the list moved.
+          const outcome = replaceOutcome(answer);
+          if (outcome.kind === "accepted" || outcome.reread) {
+            void invalidateEnvironmentReads(queryClient, SECRET_READS);
+          }
+        },
+      );
     },
     onMutate: () => ({ hostId: null }),
-    onSuccess: (answer) => {
-      // Accepted, or changed elsewhere: either way the list moved.
-      const outcome = replaceOutcome(answer);
-      if (outcome.kind === "accepted" || outcome.reread) {
-        void invalidateEnvironmentReads(queryClient, SECRET_READS);
-      }
-    },
   });
 }
