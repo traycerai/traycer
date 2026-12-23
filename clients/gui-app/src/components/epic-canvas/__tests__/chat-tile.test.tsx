@@ -18277,6 +18277,69 @@ describe("<ChatTile />", () => {
     ).toBeUndefined();
   });
 
+  it("lands a request jump on the card of the open request it names", async () => {
+    useToolOpenStore.getState().reset(CHAT_ARTIFACT.instanceId);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+
+    act(() => {
+      useChatTranscriptJumpStore
+        .getState()
+        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+          kind: "request",
+          requestId: "request-1",
+        });
+    });
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // The card's row is here, but nothing says yet that it is the request's.
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[key],
+    ).not.toBeUndefined();
+
+    act(() => {
+      chatHarness.callbacks().onRequestFrame({
+        kind: "requestOpened",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        request: {
+          kind: "secret",
+          id: "request-1",
+          blockId: "next-steps-block",
+          responders: "owner",
+          settlement: null,
+          payload: { name: "API_TOKEN" },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        useToolOpenStore
+          .getState()
+          .openIds.has(
+            scopedChatOpenId(CHAT_ARTIFACT.instanceId, "next-steps-block"),
+          ),
+      ).toBe(true);
+    });
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[key],
+    ).toBeUndefined();
+  });
+
   it("routes a cold block jump through the pool and scrolls when its row arrives", async () => {
     poolChatRoutingTestState.enabled = true;
     harness.teardown();

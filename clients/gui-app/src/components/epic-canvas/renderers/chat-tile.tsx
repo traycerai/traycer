@@ -417,6 +417,7 @@ import {
   isStreamingInterviewBlock,
   landingBlockIdForJumpTarget,
   resolveApprovalJumpLanding,
+  resolveRequestJumpTarget,
   messageIdForTranscriptTarget,
   sentMessageAnchorId,
   TRANSCRIPT_JUMP_TTL_MS,
@@ -3168,6 +3169,25 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
       requestTranscriptOrdinal(null);
     },
   );
+  const openRequestBlockId = useStore(viewHandle.store, (s) => {
+    const target = transcriptJump?.target;
+    if (target?.kind !== "request") return null;
+    return (
+      s.pendingRequests.find((request) => request.id === target.requestId)
+        ?.blockId ?? null
+    );
+  });
+  const transcriptJumpTarget = useMemo(
+    () =>
+      transcriptJump === undefined
+        ? null
+        : resolveRequestJumpTarget(
+            view.messages,
+            transcriptJump.target,
+            openRequestBlockId,
+          ),
+    [openRequestBlockId, transcriptJump, view.messages],
+  );
   /** The parked jump last held back for its row to be fetched. */
   const heldTranscriptJumpIdRef = useRef<number | null>(null);
   // The ordinal a jump named stays REQUIRED (protected from window eviction)
@@ -3229,10 +3249,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // jump is blocked on" - so the host is asked where the row is. The per-kind
   // rule is {@link hostLocatorForJumpTarget}'s.
   const hostLocatorTarget = useMemo<TranscriptRowLocator | null>(() => {
-    if (transcriptJump === undefined) return null;
+    if (transcriptJumpTarget === null) return null;
     if (!view.transcriptLoaded) return null;
     return hostLocatorForJumpTarget({
-      target: transcriptJump.target,
+      target: transcriptJumpTarget,
       transcriptWindow: view.transcriptWindow,
       messages: view.messages,
       pendingInterviewBlockId: pendingComposerInterviewBlockId,
@@ -3241,7 +3261,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     });
   }, [
     pendingComposerInterviewBlockId,
-    transcriptJump,
+    transcriptJumpTarget,
     view.lower.approvals.pendingApprovals,
     view.lower.approvals.pendingFileEditApprovals,
     view.messages,
@@ -3264,13 +3284,13 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // parked. So the request stays in the store until the row is actually
   // present; `view.messages` changing re-runs this, which is the retry.
   useEffect(() => {
-    if (transcriptJump === undefined) return;
+    if (transcriptJump === undefined || transcriptJumpTarget === null) return;
     if (!view.transcriptLoaded) return;
     const locatedOrdinal = checkedHostLocatedOrdinal(
       hostLocatedOrdinal,
       poolStream,
     );
-    const target = transcriptJump.target;
+    const target = transcriptJumpTarget;
     if (
       target.kind === "block" &&
       (pendingComposerInterviewBlockId === target.blockId ||
@@ -3436,6 +3456,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     scrollToMessage,
     scrollToTranscriptEnd,
     transcriptJump,
+    transcriptJumpTarget,
     view.lower.approvals.pendingApprovals,
     view.lower.approvals.pendingFileEditApprovals,
     view.lower.backgroundItems,
