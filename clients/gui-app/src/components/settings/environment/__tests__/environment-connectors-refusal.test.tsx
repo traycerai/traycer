@@ -25,6 +25,7 @@ import {
   GITHUB_PATHS,
   GITHUB_RETURN_PATHS,
   MCP_SERVERS_PATH,
+  confirmDisconnect,
   githubAccount,
   withHeldConnectorNotifications,
 } from "./environment-connectors-support";
@@ -464,6 +465,7 @@ describe("a GitHub removal on a list that was replaced", () => {
     await withHeldConnectorNotifications(async () => {
       await landReread(harness, reread);
       fireEvent.click(within(scope).getByRole("button", { name: button }));
+      confirmDisconnect();
     });
 
     expect(await screen.findByText(CHANGED_LINE)).toBeTruthy();

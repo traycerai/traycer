@@ -161,9 +161,11 @@ import {
   useConfigurationName,
   useMcpProviders,
 } from "./mcp-servers-model";
+import { dropSecondPress } from "./drop-second-press";
 import {
   DISABLED_SERVER_PHRASE,
   REMOVE_SERVER_LABEL,
+  disconnectReach,
   disconnectTitle,
   mcpReadFailed,
   providersPhrase,
@@ -620,7 +622,10 @@ function catalogueServerControls(
   held: boolean,
   page: {
     readonly disconnectingId: string | null;
-    readonly onDisconnect: (service: EnvironmentConnectorSummary) => void;
+    readonly onDisconnect: (
+      service: EnvironmentConnectorSummary,
+      opener: HTMLElement,
+    ) => void;
     readonly onRemoving: (catalogueId: string) => void;
   },
 ): CatalogueServerControls | null {
@@ -633,7 +638,7 @@ function catalogueServerControls(
     disconnecting: page.disconnectingId === service.catalogueId,
     onDisconnect: disconnectRemovesServer(server, service)
       ? null
-      : () => page.onDisconnect(service),
+      : (opener) => page.onDisconnect(service, opener),
     onRemoving: () => page.onRemoving(service.catalogueId),
   };
 }
@@ -729,7 +734,7 @@ function ListedConnectorButtons(props: {
   readonly canEdit: boolean;
   readonly pool: boolean;
   readonly held: boolean;
-  readonly onPress: () => void;
+  readonly onPress: (opener: HTMLElement) => void;
   readonly onClearCredential: () => void;
 }): ReactNode {
   const show =
@@ -746,7 +751,7 @@ function ListedConnectorButtons(props: {
         disabled={
           props.held || serviceActionUnavailable(props.service, props.server)
         }
-        onClick={props.onPress}
+        onClick={(event) => props.onPress(event.currentTarget)}
       >
         {serviceActionLabel(props.owned, props.server, props.connected)}
       </Button>
@@ -800,11 +805,15 @@ function ListedConnectorRow(props: {
   readonly onPress: (
     server: ConfigurationConnectorServer,
     model: ListedConnectorModel,
+    opener: HTMLElement,
   ) => void;
   readonly onClearCredential: (server: ConfigurationConnectorServer) => void;
   /** The service whose disconnect is running. */
   readonly disconnectingId: string | null;
-  readonly onDisconnect: (service: EnvironmentConnectorSummary) => void;
+  readonly onDisconnect: (
+    service: EnvironmentConnectorSummary,
+    opener: HTMLElement,
+  ) => void;
   readonly onRemoving: (catalogueId: string) => void;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly overrideHosts: ReadonlyMap<string, EnvironmentOverrideHost>;
@@ -887,7 +896,7 @@ function ListedConnectorRow(props: {
               canEdit={props.canEdit}
               pool={props.pool}
               held={row.held}
-              onPress={() => props.onPress(props.server, model)}
+              onPress={(opener) => props.onPress(props.server, model, opener)}
               onClearCredential={() => props.onClearCredential(props.server)}
             />
           ) : null}
@@ -953,10 +962,13 @@ function inlineConnectFeedback(
   return connectRefusalFeedback(refusal);
 }
 
-/** A whole-service disconnect waiting on its confirm. */
+/** A service's disconnect waiting on its answer, as the row stood at the press. */
 interface ServiceDisconnect {
-  readonly server: ConfigurationConnectorServer;
-  readonly catalogueId: string;
+  /** The tools server whose pasted credential the question also speaks of. */
+  readonly server: ConfigurationConnectorServer | null;
+  readonly name: string;
+  /** The button pressed, where focus returns. Null: the press had none. */
+  readonly opener: HTMLElement | null;
   readonly send: () => void;
 }
 
@@ -1032,22 +1044,71 @@ function ConnectorWriteDialogs(props: {
         />
       ) : null}
       {disconnect !== null ? (
-        <RemoveServerDialog
-          server={disconnect.server}
-          displayName={
-            connectorCatalogueName(disconnect.catalogueId) ??
-            connectorDisplayName(disconnect.server)
-          }
-          disconnects
-          pending={false}
-          onOpenChange={props.onCloseDisconnect}
-          onConfirm={() => {
-            props.onCloseDisconnect();
-            disconnect.send();
-          }}
+        <DisconnectServiceDialog
+          disconnect={disconnect}
+          onClose={props.onCloseDisconnect}
         />
       ) : null}
     </>
+  );
+}
+
+/** The open question. Only a press asks: one that closed under the person stays closed. */
+function useServiceDisconnect(answerable: boolean) {
+  const question = useState<ServiceDisconnect | null>(null);
+  const [disconnect, setDisconnect] = question;
+  if (disconnect !== null && !answerable) setDisconnect(null);
+  return question;
+}
+
+/** The service as its Disconnect question names it. */
+function disconnectName(
+  catalogueId: string,
+  server: ConfigurationConnectorServer | undefined,
+): string {
+  return (
+    connectorCatalogueName(catalogueId) ??
+    (server === undefined ? catalogueId : connectorDisplayName(server))
+  );
+}
+
+function DisconnectServiceDialog(props: {
+  readonly disconnect: ServiceDisconnect;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { disconnect } = props;
+  const personal = useConfigurationIsPersonal();
+  const name = useConfigurationName();
+  const confirm = (): void => {
+    dropSecondPress();
+    props.onClose();
+    disconnect.send();
+  };
+  if (disconnect.server !== null)
+    return (
+      <RemoveServerDialog
+        server={disconnect.server}
+        displayName={disconnect.name}
+        disconnects
+        pending={false}
+        returnFocusTo={disconnect.opener}
+        onOpenChange={props.onClose}
+        onConfirm={confirm}
+      />
+    );
+  return (
+    <ConfirmDestructiveDialog
+      open
+      onOpenChange={props.onClose}
+      title={disconnectTitle(disconnect.name)}
+      description={disconnectReach(personal, name, disconnect.name)}
+      cascadeSummary={null}
+      actionLabel="Disconnect"
+      isPending={false}
+      blockedReason={null}
+      returnFocusTo={disconnect.opener}
+      onConfirm={confirm}
+    />
   );
 }
 
@@ -1299,7 +1360,6 @@ function EnvironmentMcpServers({
   const [fallback, setFallback] = useState<NewTokenConnector | null>(null);
   const [editingToken, setEditingToken] =
     useState<ExistingTokenConnector | null>(null);
-  const [disconnect, setDisconnect] = useState<ServiceDisconnect | null>(null);
   const { section, disconnecting } = useConnectFocusAfterDisconnect();
   const disconnectSlot = useWriteSlot<"disconnect">();
   const [search, setSearch] = useState("");
@@ -1403,6 +1463,11 @@ function EnvironmentMcpServers({
     canEdit,
     onIssue: setIssue,
   });
+  const [disconnect, setDisconnect] = useServiceDisconnect(
+    canEdit &&
+      query.isSuccess &&
+      !isServiceGateClosed(environmentId, viewAllowed, services),
+  );
   if (
     query.isPending ||
     query.isError ||
@@ -1566,10 +1631,14 @@ function EnvironmentMcpServers({
       },
     });
   };
-  /** Every connected part of a service: the atomic action, or the guarded tools row. */
+  /**
+   * Every connected part of a service: the atomic action, or the guarded
+   * tools row. Either asks first, and sends the row as it stood at the press.
+   */
   const disconnectService = (
     service: EnvironmentConnectorSummary,
     environmentId: string,
+    opener: HTMLElement | null,
   ): void => {
     const catalogueId = ownedCatalogueId(service.catalogueId);
     const managedWithoutTools =
@@ -1579,11 +1648,11 @@ function EnvironmentMcpServers({
       !managedWithoutTools &&
       service.events !== null
     ) {
-      startPress();
       const toolsId = service.actionSnapshot.tools?.serverId;
       const server = query.data.find((item) => item.serverId === toolsId);
       if (toolsId !== undefined && server === undefined) {
-        // Its credential is unknown, so whether to ask first is too.
+        startPress();
+        // Its credential is unknown, so what the question says is too.
         setIssue({ kind: "refused", line: DISCONNECT_FAILED });
         // Either read may be the older one.
         void query.refetch();
@@ -1593,6 +1662,7 @@ function EnvironmentMcpServers({
       const send = (): void => {
         const release = disconnectSlot.take("disconnect");
         if (release === null) return;
+        startPress();
         disconnecting(catalogueId);
         void direct
           .mutateAsync({
@@ -1610,48 +1680,60 @@ function EnvironmentMcpServers({
           .finally(release);
       };
       // No sign-in brings back a token someone pasted.
-      if (
+      const pasted =
         server !== undefined &&
-        (server.authType !== "OAUTH" || server.ownCredential)
-      )
-        setDisconnect({ server, catalogueId, send });
-      else send();
+        (server.authType !== "OAUTH" || server.ownCredential);
+      setDisconnect({
+        server: pasted ? server : null,
+        name: disconnectName(catalogueId, server),
+        opener,
+        send,
+      });
       return;
     }
     const toolsServerId = service.tools?.serverId ?? null;
     if (toolsServerId === null) return;
-    const release = disconnectSlot.take("disconnect");
-    if (release === null) return;
-    setIssue(null);
-    startPress();
-    disconnecting(service.catalogueId);
-    void action
-      .mutateAsync({
-        kind: "disconnect",
-        environmentId,
-        serverId: toolsServerId,
-        fence: {
-          stamp: {
-            catalogueId: service.catalogueId,
-            actionSnapshot: service.actionSnapshot,
-          },
-          read: renderedRead,
-        },
-      })
-      .then(() => {
-        if (pageCurrent()) void refetchConnectorServices();
-      })
-      .catch(() => disconnecting(null))
-      .finally(release);
+    const tools = query.data.find((item) => item.serverId === toolsServerId);
+    setDisconnect({
+      server: null,
+      name: disconnectName(service.catalogueId, tools),
+      opener,
+      send: () => {
+        const release = disconnectSlot.take("disconnect");
+        if (release === null) return;
+        setIssue(null);
+        startPress();
+        disconnecting(service.catalogueId);
+        void action
+          .mutateAsync({
+            kind: "disconnect",
+            environmentId,
+            serverId: toolsServerId,
+            fence: {
+              stamp: {
+                catalogueId: service.catalogueId,
+                actionSnapshot: service.actionSnapshot,
+              },
+              read: renderedRead,
+            },
+          })
+          .then(() => {
+            if (pageCurrent()) void refetchConnectorServices();
+          })
+          .catch(() => disconnecting(null))
+          .finally(release);
+      },
+    });
   };
   const runService = (
     service: EnvironmentConnectorSummary,
     entry: ConnectorCatalogueEntry | undefined,
+    opener: HTMLElement | null,
   ): void => {
     if (environmentId === null || service.catalogueId === "github") return;
     const step = unifiedConnectStep(service);
     if (step.kind === "done") {
-      disconnectService(service, environmentId);
+      disconnectService(service, environmentId, opener);
       return;
     }
     if (step.kind === "unavailable") return;
@@ -1700,6 +1782,7 @@ function EnvironmentMcpServers({
   const pressListedConnector = (
     server: ConfigurationConnectorServer,
     model: ListedConnectorModel,
+    opener: HTMLElement | null,
   ): void => {
     const service = model.service;
     if (service !== undefined && service.tools !== null) {
@@ -1717,7 +1800,7 @@ function EnvironmentMcpServers({
         setEditingToken({ server, enableAfterSave: true, failed: null });
         return;
       }
-      runService(service, entry);
+      runService(service, entry, opener);
       return;
     }
     if (source.kind !== "pool") return;
@@ -1731,11 +1814,29 @@ function EnvironmentMcpServers({
       return;
     }
     if (model.connected) {
-      run({
-        kind: "disconnect",
-        environmentId: source.environmentId,
-        serverId: server.serverId,
-        fence: null,
+      const { environmentId } = source;
+      setDisconnect({
+        server: null,
+        name: connectorDisplayName(server),
+        opener,
+        send: () => {
+          const release = disconnectSlot.take("disconnect");
+          if (release === null) return;
+          setIssue(null);
+          startPress();
+          void action
+            .mutateAsync({
+              kind: "disconnect",
+              environmentId,
+              serverId: server.serverId,
+              fence: null,
+            })
+            .then(() => {
+              if (pageCurrent()) void refetchConnectorServices();
+            })
+            .catch(() => undefined)
+            .finally(release);
+        },
       });
       return;
     }
@@ -1771,7 +1872,7 @@ function EnvironmentMcpServers({
   };
   const writeDialogs = (
     <ConnectorWriteDialogs
-      disconnect={canEdit ? disconnect : null}
+      disconnect={disconnect}
       onCloseDisconnect={() => setDisconnect(null)}
       adding={adding}
       onCloseAdding={() => setAdding(false)}
@@ -1874,9 +1975,9 @@ function EnvironmentMcpServers({
                     providers={providers}
                     onPress={pressListedConnector}
                     onClearCredential={clearListedCredential}
-                    onDisconnect={(service) => {
+                    onDisconnect={(service, opener) => {
                       if (environmentId !== null)
-                        disconnectService(service, environmentId);
+                        disconnectService(service, environmentId, opener);
                     }}
                     disconnectingId={disconnectingId}
                     onRemoving={disconnecting}
@@ -1963,7 +2064,7 @@ function EnvironmentMcpServers({
                                     }),
                                 )
                               }
-                              onClick={() => {
+                              onClick={(event) => {
                                 const name = availableConnectorName(
                                   entry.id,
                                   query.data.map((server) => server.name),
@@ -1974,7 +2075,11 @@ function EnvironmentMcpServers({
                                   return;
                                 }
                                 if (service !== undefined) {
-                                  runService(service, entry);
+                                  runService(
+                                    service,
+                                    entry,
+                                    event.currentTarget,
+                                  );
                                   return;
                                 }
                               }}
@@ -2040,7 +2145,9 @@ function EnvironmentMcpServers({
                             environmentId={environmentId}
                             disconnecting={disconnectingId === entry.id}
                             held={actionsHeld}
-                            onRun={() => runService(service, undefined)}
+                            onRun={(opener) =>
+                              runService(service, undefined, opener)
+                            }
                             onAddToTeam={openedAddToTeam}
                             onDisconnect={disconnectService}
                           />
@@ -2064,11 +2171,12 @@ function ServiceOnlyActions(props: {
   readonly environmentId: string;
   readonly disconnecting: boolean;
   readonly held: boolean;
-  readonly onRun: () => void;
+  readonly onRun: (opener: HTMLElement) => void;
   readonly onAddToTeam: () => void;
   readonly onDisconnect: (
     service: EnvironmentConnectorSummary,
     environmentId: string,
+    opener: HTMLElement,
   ) => void;
 }): ReactNode {
   const { service, disconnecting, held } = props;
@@ -2092,7 +2200,7 @@ function ServiceOnlyActions(props: {
         data-connects={connectsMark(service.catalogueId, service, connected)}
         variant={connected || addUrl !== undefined ? "outline" : "default"}
         disabled={held || unifiedConnectStep(service).kind === "unavailable"}
-        onClick={props.onRun}
+        onClick={(event) => props.onRun(event.currentTarget)}
       >
         <ServiceActionLabel
           connected={connected}
@@ -2120,6 +2228,7 @@ function DisconnectEventsButton(props: {
   readonly onPress: (
     service: EnvironmentConnectorSummary,
     environmentId: string,
+    opener: HTMLElement,
   ) => void;
 }): ReactNode {
   const { service, environmentId } = props;
@@ -2136,7 +2245,9 @@ function DisconnectEventsButton(props: {
       size="sm"
       variant="outline"
       disabled={props.disabled}
-      onClick={() => props.onPress(service, environmentId)}
+      onClick={(event) =>
+        props.onPress(service, environmentId, event.currentTarget)
+      }
     >
       {props.pending ? <MutedAgentSpinner /> : null}
       Disconnect
@@ -2363,8 +2474,8 @@ interface CatalogueServerControls {
   readonly held: boolean;
   /** Its own service disconnect is running. */
   readonly disconnecting: boolean;
-  /** Null where disconnecting removes the server, which asks first. */
-  readonly onDisconnect: (() => void) | null;
+  /** Null where disconnecting removes the server, which asks its own question. */
+  readonly onDisconnect: ((opener: HTMLElement) => void) | null;
   /** The confirmed removal is on its way. */
   readonly onRemoving: () => void;
 }
@@ -2506,6 +2617,7 @@ function McpServerRow(props: {
           displayName={props.displayName}
           disconnects={catalogue !== null}
           pending={removing}
+          returnFocusTo={null}
           onOpenChange={setConfirming}
           onConfirm={() => {
             if (source.kind !== "pool" || !props.canEdit) return;
@@ -2632,7 +2744,10 @@ function ServerControls(props: {
         size="sm"
         variant="outline"
         disabled={busy}
-        onClick={catalogue.onDisconnect ?? props.onRemove}
+        onClick={(event) => {
+          if (catalogue.onDisconnect === null) props.onRemove();
+          else catalogue.onDisconnect(event.currentTarget);
+        }}
       >
         {removing || catalogue.disconnecting ? <MutedAgentSpinner /> : null}
         Disconnect
@@ -2691,6 +2806,8 @@ function RemoveServerDialog(props: {
   /** Whether the press that opened it was a catalogue service's Disconnect. */
   readonly disconnects: boolean;
   readonly pending: boolean;
+  /** The button pressed, where its caller knows it. */
+  readonly returnFocusTo: HTMLElement | null;
   readonly onOpenChange: (open: boolean) => void;
   readonly onConfirm: () => void;
 }): ReactNode {
@@ -2709,11 +2826,16 @@ function RemoveServerDialog(props: {
           ? disconnectTitle(props.displayName)
           : removeTitle(props.displayName)
       }
-      description={removeReach(personal, name, props.displayName)}
+      description={(props.disconnects ? disconnectReach : removeReach)(
+        personal,
+        name,
+        props.displayName,
+      )}
       cascadeSummary={null}
       actionLabel={props.disconnects ? "Disconnect" : REMOVE_SERVER_LABEL}
       isPending={props.pending}
       blockedReason={waiting ? "" : null}
+      returnFocusTo={props.returnFocusTo}
       onConfirm={props.onConfirm}
     >
       {waiting && preview.isError ? (
@@ -3625,6 +3747,7 @@ function VisitTarget(props: {
   readonly runService: (
     service: EnvironmentConnectorSummary,
     entry: ConnectorCatalogueEntry | undefined,
+    opener: HTMLElement | null,
   ) => void;
   readonly reconnectService: (
     service: EnvironmentConnectorSummary,
@@ -3633,6 +3756,7 @@ function VisitTarget(props: {
   readonly pressListedConnector: (
     server: ConfigurationConnectorServer,
     model: ListedConnectorModel,
+    opener: HTMLElement | null,
   ) => void;
 }): ReactNode {
   const { visit, services, rows, listed } = props;
@@ -3677,11 +3801,12 @@ function VisitTarget(props: {
           props.reconnectService(service, entry);
           return;
         }
-        if (server === undefined) props.runService(service, entry);
+        // A visit never disconnects, so its press has no button to return to.
+        if (server === undefined) props.runService(service, entry, null);
         else {
           const model = listedConnectorModel(server, rows, false, listed);
           if (model.service === service)
-            props.pressListedConnector(server, model);
+            props.pressListedConnector(server, model, null);
         }
       }}
     />
