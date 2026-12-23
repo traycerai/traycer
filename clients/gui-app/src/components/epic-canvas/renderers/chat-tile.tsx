@@ -678,7 +678,10 @@ import {
 } from "./chat-pre-content";
 import { useChatTileLoadWait } from "./use-chat-tile-load-wait";
 import { useChatOriginalComputerRetryAction } from "./use-chat-original-computer-retry";
-import { useReopenRefusedChat } from "./use-reopen-refused-chat";
+import {
+  useChatRefusalUnsettled,
+  useReopenRefusedChat,
+} from "./use-reopen-refused-chat";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { chatTileCatalogActivity } from "./chat-tile-surface-activity";
@@ -1757,7 +1760,7 @@ function LiveChatTile(props: ChatTileProps) {
     handle,
     epicId,
     chatId: node.id,
-    hostId: tabHostId,
+    snapshotLoaded,
     fatalClose,
   });
   const ownerRetryAction = useChatOriginalComputerRetryAction(
@@ -4939,8 +4942,14 @@ function useChatTileSessionViewModel(
   const opening = useChatTileOpening(openingChat, !isCopy);
   // A writable chat can arrive before the task projects its first bot.
   // Until dispatch, an empty snapshot cannot take over the opening turn.
+  // A refusal the task contradicts is a wait too: the first message stays.
+  const refusalUnsettled = useChatRefusalUnsettled(state.fatalClose);
   const drawsOpening =
-    opening !== null && sessionDrawsOpening(state, opening.awaitingDispatch);
+    opening !== null &&
+    sessionDrawsOpening(
+      refusalUnsettled ? { ...state, fatalClose: null } : state,
+      opening.awaitingDispatch,
+    );
   const sessionTranscript = useStore(
     surfaceView.store,
     useShallow(selectTranscriptFields),

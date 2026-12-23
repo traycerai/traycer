@@ -8114,6 +8114,12 @@ describe("<ChatTile />", () => {
     });
 
     it("waits while the task grants access, and shows the chat once its computer has it open", async () => {
+      const filed: string[] = [];
+      onTestFinished(
+        useAppLocalNotificationsStore.subscribe((state) => {
+          filed.push(...state.orderedIds);
+        }),
+      );
       renderChatTile();
       await advanceLegendListTime(0);
       refuseChat();
@@ -8122,7 +8128,8 @@ describe("<ChatTile />", () => {
       expect(
         screen.queryByText("You don't have access to this task."),
       ).toBeNull();
-      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+      // Not even for a moment: a filed one is shown at once.
+      expect(filed).toEqual([]);
       expect(chatHarness.streamCreations()).toBe(1);
 
       reportWorking([CHAT_ARTIFACT.id]);
@@ -8147,6 +8154,63 @@ describe("<ChatTile />", () => {
       reportWorking([]);
       reportWorking([CHAT_ARTIFACT.id]);
       expect(chatHarness.streamCreations()).toBe(3);
+    });
+
+    it("keeps a loaded chat's transcript and its notification", async () => {
+      renderChatTile();
+      await advanceLegendListTime(0);
+      act(() => {
+        const callbacks = chatHarness.callbacks();
+        callbacks.onConnectionStatus("open", null, null, null);
+        emitChatSnapshot(callbacks, "owner", [], null);
+      });
+      refuseChat();
+      reportWorking([CHAT_ARTIFACT.id]);
+
+      expect(screen.getByText("Host chat content")).toBeTruthy();
+      expect(chatHarness.streamCreations()).toBe(1);
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toHaveLength(
+        1,
+      );
+    });
+
+    it("goes on waiting when opening it again fails", async () => {
+      renderChatTile();
+      await advanceLegendListTime(0);
+      refuseChat();
+      const retry = vi.fn(() => {
+        throw new Error("no stream");
+      });
+      act(() => {
+        for (const handle of __getChatSessionRegistryForTests().listHandles())
+          handle.store.setState({ retry });
+      });
+      reportWorking([CHAT_ARTIFACT.id]);
+
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(body().dataset.arm).not.toBe("failed");
+    });
+
+    it("keeps a new task's first message on screen while it waits", async () => {
+      registerInitialChatHandoff({
+        hostId: HOST_ID,
+        userId: "owner-1",
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        content: INITIAL_HANDOFF_CONTENT,
+        settings: INITIAL_HANDOFF_SETTINGS,
+        worktreeIntent: null,
+        placement: null,
+        opensNewTask: true,
+        messageId: "msg-test",
+        clientActionId: "cai-test",
+        createdAt: 1,
+      });
+      renderChatTile();
+      await screen.findByTestId("chat-stop-button");
+      refuseChat();
+
+      expect(screen.getByTestId("chat-stop-button")).toBeTruthy();
     });
 
     it("says so at once, and does not ask again, when the task refuses too", async () => {
