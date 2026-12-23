@@ -121,7 +121,10 @@ export function SkillChangeReviewDialog(props: {
     ordered.length === 0 ? [props.change] : [ordered[0], ...ordered.slice(1)];
   const competing = waitingChanges.length > 1;
   const environmentName = ownerEnvironmentName(props.skill.owner);
-  const changeKey = `${props.skill.skillId}:${props.change.version}`;
+  // Afresh once the shared version moves: a waiting request can be given its
+  // source's new text under the id it has.
+  const overShared = `${skillKey}:${props.skill.shared}`;
+  const changeKey = `${overShared}:${props.change.version}`;
   const body = {
     environmentId: props.environmentId,
     environmentName,
@@ -135,7 +138,7 @@ export function SkillChangeReviewDialog(props: {
   if (competing) {
     reviewBody = (
       <CompetingReview
-        key={skillKey}
+        key={overShared}
         environmentId={props.environmentId}
         environmentName={environmentName}
         skill={props.skill}

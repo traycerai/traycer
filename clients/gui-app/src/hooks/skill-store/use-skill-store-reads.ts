@@ -59,8 +59,9 @@ export function useSkillStoreViewer(): SkillStoreViewer {
  * - `changing`: the list, Deleted, a history change under the person, so each
  *   is read again whenever it is shown and when the window regains focus
  *   ({@link useRereadSkillStoreOnFocus}).
- * - `opened`: a version never changes, but which of its places and names this
- *   person may see can, so it is read again each time a dialog shows it.
+ * - `opened`: a version changes only while it waits, but which of its places
+ *   and names this person may see can at any time, so it is read again each
+ *   time a dialog shows it.
  * - `fixed`: a file's text never changes under its fingerprint.
  */
 type SkillStoreFreshness = "changing" | "opened" | "fixed";
