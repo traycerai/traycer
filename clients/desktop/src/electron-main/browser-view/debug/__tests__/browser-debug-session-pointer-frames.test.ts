@@ -148,6 +148,7 @@ class FrameTreeHarness {
       webContents: this.webContents,
       onDetached: () => undefined,
       interceptFileChooser: () => false,
+      isPageChanging: () => false,
     });
     const fakeDebugger = this.webContents.debugger;
     fakeDebugger.sendCommand = (

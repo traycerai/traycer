@@ -965,6 +965,11 @@ export class DesktopTouchGestures {
   private unlistenBinding: (() => void) | null = null;
   private unlistenRenewed: (() => void) | null = null;
   private contextId: number | null = null;
+  /**
+   * Whose glide reports count. The page glides on until the next one
+   * commits, while everything asked of its world ends at the start.
+   */
+  private glideContextId: number | null = null;
   private scriptId: string | null = null;
   private installing: Promise<void> | null = null;
   private awaitingContact = false;
@@ -1040,12 +1045,17 @@ export class DesktopTouchGestures {
     this.cancelLongPressHold();
     this.contact = null;
     this.longPressConsumedHold = false;
-    this.setGliding(false);
     this.dismissMenu();
     this.opening = null;
     this.dropHandleDrag();
     this.invalidatePendingSelection();
     this.hideHandles();
+  }
+
+  /** The page that could still glide is gone. */
+  documentCommitted(): void {
+    this.glideContextId = null;
+    this.setGliding(false);
   }
 
   navigationSettled(): void {
@@ -1208,7 +1218,11 @@ export class DesktopTouchGestures {
     plan: DesktopTouchPlan,
     issuedAt: number,
   ): void {
-    if (!this.port.isTouchApplied() || plan.recipient.kind !== "top") {
+    if (
+      !this.port.isTouchApplied() ||
+      plan.recipient.kind !== "top" ||
+      plan.isPlain
+    ) {
       this.cancelLongPressHold();
       return;
     }
@@ -1721,6 +1735,7 @@ export class DesktopTouchGestures {
   resetAttachment(): void {
     this.documentGeneration += 1;
     this.contextId = null;
+    this.glideContextId = null;
     this.scriptId = null;
     this.installing = null;
     this.cancelLongPressHold();
@@ -1917,7 +1932,12 @@ export class DesktopTouchGestures {
     // A navigation while this ran left the world it made behind; the new
     // document's own script reports its world.
     if (this.documentGeneration !== documentGeneration) return;
-    this.contextId = executionContextId;
+    this.adoptContext(executionContextId);
+  }
+
+  private adoptContext(contextId: number): void {
+    this.contextId = contextId;
+    this.glideContextId = contextId;
     if (this.watching) void this.sendWatch(true);
   }
 
@@ -1941,18 +1961,18 @@ export class DesktopTouchGestures {
     if (!parsed.success) return;
     const executionContextId = params["executionContextId"];
     if (parsed.data.type === "ready") {
-      this.contextId = executionContextId;
-      if (this.watching) void this.sendWatch(true);
+      this.adoptContext(executionContextId);
+      return;
+    }
+    if (parsed.data.type === "glide") {
+      if (executionContextId === this.glideContextId)
+        this.setGliding(parsed.data.active);
       return;
     }
     if (executionContextId !== this.contextId) return;
     if (parsed.data.type === "contact") {
       this.awaitingContact = false;
       this.dismissMenu();
-      return;
-    }
-    if (parsed.data.type === "glide") {
-      this.setGliding(parsed.data.active);
       return;
     }
     if (parsed.data.type === "menu") {

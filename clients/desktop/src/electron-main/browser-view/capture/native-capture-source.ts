@@ -116,6 +116,11 @@ export interface NativeCaptureSource {
    */
   settledNavigationGeneration(): number | null;
   /**
+   * The same, but only `null` from a commit on: until then the document on
+   * screen is still the one in use.
+   */
+  documentGeneration(): number | null;
+  /**
    * The newest frame's view generation; `null` before one, while the page may
    * have moved since it (a zoom, a scroll), and once stopped.
    */

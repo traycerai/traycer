@@ -8,11 +8,15 @@ import {
   vi,
 } from "vitest";
 
-const ipc = vi.hoisted(() => ({ send: vi.fn() }));
+const ipc = vi.hoisted(() => ({ send: vi.fn(), on: vi.fn() }));
 
 vi.mock("electron", () => ({ ipcRenderer: ipc }));
 
 import { GUEST_FRAME_PRESS_CHANNEL } from "../../ipc-contracts/guest-frame-press-channel";
+import {
+  GUEST_EMBED_ANSWER_CHANNEL,
+  GUEST_EMBED_QUESTION_CHANNEL,
+} from "../../ipc-contracts/guest-embed-channel";
 import {
   GUEST_FRAMES_KEY,
   type GuestFrames,
@@ -21,7 +25,11 @@ import {
   findAt,
   layOutFrame,
 } from "../../ipc-contracts/__tests__/guest-frame-layout";
-import { claimFramePresses, offerGuestFrames } from "../guest-frame-presses";
+import {
+  answerEmbedQuestions,
+  claimFramePresses,
+  offerGuestFrames,
+} from "../guest-frame-presses";
 
 type Pointer = "mouse" | "touch" | "pen";
 
@@ -575,5 +583,47 @@ describe("a press the tab's page gets on an embedded page", () => {
     findAt(document, frame, 200, 150);
 
     expect(guestFrames().isFrameAt(340, 260)).toBe(true);
+  });
+});
+
+describe("what the preload tells main a finger would land on", () => {
+  /** The page as the person's zoom has it, moved inside its layout. */
+  const VIEW = { offsetLeft: 100, offsetTop: 40, scale: 2 };
+  /** In the visual viewport; on the frame only with its offset counted. */
+  const AT = { x: 50, y: 50 };
+
+  let ask: (event: unknown, question: unknown) => void;
+
+  beforeAll(() => {
+    answerEmbedQuestions();
+    const listened = ipc.on.mock.calls.find(
+      ([channel]) => channel === GUEST_EMBED_QUESTION_CHANNEL,
+    );
+    ask = listened?.[1];
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, "elementFromPoint");
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { what: "an iframe it can read", isReadable: true, isEmbed: false },
+    { what: "an iframe it cannot read", isReadable: false, isEmbed: true },
+  ])("says that $what is an embed: $isEmbed", ({ isReadable, isEmbed }) => {
+    document.body.replaceChildren();
+    const frame = frameIn(document.body, 1);
+    if (!isReadable)
+      Object.defineProperty(frame, "contentDocument", { value: null });
+    findAt(document, frame, AT.x + VIEW.offsetLeft, AT.y + VIEW.offsetTop);
+    vi.stubGlobal("visualViewport", VIEW);
+    ipc.send.mockClear();
+
+    ask({}, { id: "question-1", ...AT });
+
+    expect(ipc.send.mock.calls).toEqual([
+      [GUEST_EMBED_ANSWER_CHANNEL, { id: "question-1", isEmbed }],
+    ]);
   });
 });

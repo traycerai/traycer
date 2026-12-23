@@ -1,5 +1,11 @@
 import { ipcRenderer } from "electron";
 import {
+  GUEST_EMBED_ANSWER_CHANNEL,
+  GUEST_EMBED_QUESTION_CHANNEL,
+  type GuestEmbedAnswer,
+  type GuestEmbedQuestion,
+} from "../ipc-contracts/guest-embed-channel";
+import {
   GUEST_FRAME_PRESS_CHANNEL,
   type GuestFramePress,
 } from "../ipc-contracts/guest-frame-press-channel";
@@ -58,6 +64,33 @@ export function offerGuestFrames(): void {
     },
   };
   Object.assign(globalThis, { [GUEST_FRAMES_KEY]: frames });
+}
+
+/** Tells main, also while the next page loads, what a finger would land on. */
+export function answerEmbedQuestions(): void {
+  ipcRenderer.on(
+    GUEST_EMBED_QUESTION_CHANNEL,
+    (_event, { id, ...point }: GuestEmbedQuestion) => {
+      const view = window.visualViewport;
+      const x = point.x + (view?.offsetLeft ?? 0);
+      const y = point.y + (view?.offsetTop ?? 0);
+      const target = elementAt(x, y);
+      const answer: GuestEmbedAnswer = {
+        id,
+        isEmbed: !isInThisProcess(target) && isFrameUnder(target, x, y),
+      };
+      ipcRenderer.send(GUEST_EMBED_ANSWER_CHANNEL, answer);
+    },
+  );
+}
+
+/** Whether `target` holds a page this one can read, which shares its process. */
+function isInThisProcess(target: Element | null): boolean {
+  return (
+    (target instanceof HTMLIFrameElement ||
+      target instanceof HTMLFrameElement) &&
+    target.contentDocument !== null
+  );
 }
 
 const question = Array.from(

@@ -90,6 +90,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
   const debugSessions = new BrowserViewDebugSessions({
     onDetached: () => undefined,
     isOnScreen: () => false,
+    isPageChanging: () => false,
   });
   const agentFocus = new BrowserViewAgentFocus({
     entries,
@@ -516,6 +517,7 @@ describe("BrowserViewEntryFactory", () => {
     const debugSessions = new BrowserViewDebugSessions({
       onDetached: () => undefined,
       isOnScreen: () => false,
+      isPageChanging: () => false,
     });
     const agentFocus = new BrowserViewAgentFocus({
       entries,

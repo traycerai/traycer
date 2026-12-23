@@ -1982,7 +1982,7 @@ describe("CdpScreencastSource", () => {
     expect(h.failures).toEqual([]);
   });
 
-  it("gives every frame its own navigation generation until one is captured after the new document's first paint", async () => {
+  it("keeps one navigation generation from a navigation's start to its commit, then gives every frame its own until one is captured after the new document's first paint", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));
     const h = setup({});
@@ -1994,12 +1994,18 @@ describe("CdpScreencastSource", () => {
     h.navigate("start");
     h.frame(9.996);
     h.frame(9.997);
+    // The old document is still the one in use; a question to it has to wait.
+    expect(h.source.documentGeneration()).toBe(0);
+    expect(h.source.settledNavigationGeneration()).toBeNull();
     h.debuggerPort.frameTrees.push(frameTree("next"));
     h.navigate("commit");
     await vi.advanceTimersByTimeAsync(0);
     // Paint holding: the previous document's picture, after the commit.
     h.frame(9.998);
-    expect(h.generations).toEqual([0, 0, 1, 2, 3]);
+    h.frame(9.999);
+    expect(h.generations).toEqual([0, 0, 0, 0, 1, 2]);
+    expect(h.source.documentGeneration()).toBeNull();
+    expect(h.source.settledNavigationGeneration()).toBeNull();
 
     vi.setSystemTime(new Date(10_100));
     h.painted("next", "firstPaint");
@@ -2022,7 +2028,8 @@ describe("CdpScreencastSource", () => {
     vi.setSystemTime(new Date(10_200));
     h.frame(10.15);
     h.frame(10.16);
-    expect(h.generations).toEqual([0, 0, 1, 2, 3, 4, 4]);
+    expect(h.generations).toEqual([0, 0, 0, 0, 1, 2, 3, 3]);
+    expect(h.source.settledNavigationGeneration()).toBe(3);
     h.source.stop();
   });
 
@@ -2092,6 +2099,51 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
+  it("settles at once on a first paint the guest told before the commit", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.navigate("start");
+    h.painted("next", "firstPaint");
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    // No time passes, so the paint-holding limit settles nothing here.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.debuggerPort.startsSent()).toBe(2);
+
+    vi.setSystemTime(new Date(10_100));
+    h.frame(10.05);
+    h.frame(10.06);
+    expect(h.generations).toEqual([1, 1]);
+    expect(h.source.settledNavigationGeneration()).toBe(1);
+    h.source.stop();
+  });
+
+  it("keeps a paint told before its commit through a frame that settles the document before it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.debuggerPort.frameTrees.push(frameTree("first"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    h.painted("first", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+    h.navigate("start");
+    h.painted("second", "firstPaint");
+    vi.setSystemTime(new Date(10_100));
+    h.frame(10.05);
+
+    h.debuggerPort.frameTrees.push(frameTree("second"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.debuggerPort.startsSent()).toBe(3);
+    h.source.stop();
+  });
+
   it("names the document from the latest commit's query, not an earlier one", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));
@@ -2143,7 +2195,7 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
-  it("stays unstable after an earlier navigation's commit and paint while a later one is outstanding", async () => {
+  it("holds one number after an earlier navigation's first paint while a later one is outstanding, unsettled until that one ends", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));
     const h = setup({});
@@ -2160,7 +2212,9 @@ describe("CdpScreencastSource", () => {
     vi.setSystemTime(new Date(10_200));
     h.frame(10.15);
     h.frame(10.16);
-    expect(h.generations).toEqual([1, 2]);
+    expect(h.generations).toEqual([1, 1]);
+    expect(h.source.documentGeneration()).toBe(1);
+    expect(h.source.settledNavigationGeneration()).toBeNull();
 
     h.debuggerPort.frameTrees.push(frameTree("second"));
     h.navigate("commit");
@@ -2172,7 +2226,36 @@ describe("CdpScreencastSource", () => {
     vi.setSystemTime(new Date(10_400));
     h.frame(10.35);
     h.frame(10.36);
-    expect(h.generations).toEqual([1, 2, 3, 4, 4]);
+    expect(h.generations).toEqual([1, 1, 2, 3, 3]);
+    expect(h.source.settledNavigationGeneration()).toBe(3);
+    h.source.stop();
+  });
+
+  it("gives every frame its own number through a second navigation that starts before the first document has painted, then shares one", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.navigate("start");
+    h.debuggerPort.frameTrees.push(frameTree("first"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    h.frame(9.99);
+    h.navigate("start");
+    h.frame(9.995);
+    expect(h.generations).toEqual([1, 2]);
+    expect(h.source.documentGeneration()).toBeNull();
+
+    vi.setSystemTime(new Date(10_100));
+    h.painted("first", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+    vi.setSystemTime(new Date(10_200));
+    h.frame(10.15);
+    h.frame(10.16);
+    expect(h.generations).toEqual([1, 2, 3, 3]);
+    expect(h.source.documentGeneration()).toBe(3);
+    expect(h.source.settledNavigationGeneration()).toBeNull();
     h.source.stop();
   });
 
@@ -2265,52 +2348,24 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
-  it("ends a navigation that stops without committing", async () => {
+  it("ends a navigation that stops without committing, such as a 204, under the number it had and with nothing restarted", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));
     const h = setup({});
     await h.debuggerPort.waitForStarts(1);
     await h.settle();
-    h.navigate("start");
-    h.frame(9.99);
-    h.navigate("stop");
-    // The stop restarts the screencast, whose start sends the next picture.
-    await h.debuggerPort.waitForStarts(2);
-    h.frame(9.995);
-    h.frame(9.996);
-
-    expect(h.generations).toEqual([1, 2, 2]);
-    h.source.stop();
-  });
-
-  it("restarts an unsettled navigation when a 204 stop has no repaint", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(10_000));
-    const h = setup({});
-    await h.debuggerPort.waitForStarts(1);
-    await h.settle();
-    const cast = h.debuggerPort.cast();
     h.frame(10);
-    expect(h.source.settledNavigationGeneration()).toBe(h.generations[0]);
-
     const commandsBeforeNavigation = h.debuggerPort.commands.length;
+
     h.navigate("start");
+    h.frame(10.001);
+    expect(h.source.documentGeneration()).toBe(0);
     expect(h.source.settledNavigationGeneration()).toBeNull();
     h.navigate("stop");
+    // Settled by the stop itself: a page that does not repaint sends no frame.
+    expect(h.source.settledNavigationGeneration()).toBe(0);
 
-    const commandsAfterStop = h.debuggerPort.commands.slice(
-      commandsBeforeNavigation,
-    );
-    expect(
-      commandsAfterStop
-        .filter(
-          ({ method }) =>
-            method === "Page.stopScreencast" ||
-            method === "Page.startScreencast",
-        )
-        .map(({ method }) => method),
-    ).toEqual(["Page.stopScreencast"]);
-    await h.debuggerPort.waitForStarts(2);
+    await vi.advanceTimersByTimeAsync(PAINT_HOLDING_LIMIT_MS);
     expect(
       h.debuggerPort.commands
         .slice(commandsBeforeNavigation)
@@ -2318,13 +2373,10 @@ describe("CdpScreencastSource", () => {
           ({ method }) =>
             method === "Page.stopScreencast" ||
             method === "Page.startScreencast",
-        )
-        .map(({ method }) => method),
-    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
-    expect(h.debuggerPort.cast()).toBe(cast);
-
-    h.frame(10.001);
-    expect(h.source.settledNavigationGeneration()).toBe(h.generations.at(-1));
+        ),
+    ).toEqual([]);
+    h.frame(10.002);
+    expect(h.generations).toEqual([0, 0, 0]);
     h.source.stop();
   });
 
@@ -2367,13 +2419,42 @@ describe("CdpScreencastSource", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(h.frames).toEqual([]);
     expect(h.debuggerPort.startsSent()).toBe(1);
+    expect(h.source.settledNavigationGeneration()).toBeNull();
 
     h.navigate("stop");
     await h.debuggerPort.waitForStarts(2);
     h.frame(9.99);
     h.frame(9.995);
 
+    expect(h.generations).toEqual([0, 0]);
+    expect(h.source.settledNavigationGeneration()).toBe(0);
+    h.source.stop();
+  });
+
+  it("holds a capture that starts during a navigation in flight through its commit, naming the old document until then", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({ navigation: { outstanding: 1, committedAtMs: null } });
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(9.98);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.frames).toEqual([]);
+    expect(h.source.documentGeneration()).toBe(0);
+    expect(h.source.settledNavigationGeneration()).toBeNull();
+
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.source.documentGeneration()).toBeNull();
+    expect(h.debuggerPort.startsSent()).toBe(1);
+
+    vi.setSystemTime(new Date(10_100));
+    h.painted("next", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+    h.frame(10.05);
+    h.frame(10.06);
     expect(h.generations).toEqual([1, 1]);
+    expect(h.source.settledNavigationGeneration()).toBe(1);
     h.source.stop();
   });
 
@@ -2981,9 +3062,12 @@ describe("CdpScreencastSource", () => {
     expect(h.views).toEqual([0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 7, 8, 9]);
     expect(h.source.newestViewGeneration()).toBe(9);
 
-    // A navigation moves it even where the picture is the same.
+    // A navigation moves it from its commit, even where the picture is the same.
     h.navigate("start");
     h.frameShowing(9.993, { deviceWidth: 700.4, deviceHeight: 500.2 });
+    expect(h.views.at(-1)).toBe(9);
+    h.navigate("commit");
+    h.frameShowing(9.994, { deviceWidth: 700.4, deviceHeight: 500.2 });
     expect(h.views.at(-1)).toBe(10);
     expect(h.source.newestViewGeneration()).toBe(10);
 
