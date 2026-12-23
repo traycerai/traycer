@@ -55,6 +55,25 @@ describe("reduceConsoleBreadcrumbInPlace", () => {
     ]);
   });
 
+  it("drops an error nested deeper than the scrub walks", () => {
+    let nested: unknown = new Error("a whole sentence");
+    for (let level = 0; level < 8; level += 1) {
+      nested = [nested];
+    }
+    const breadcrumb: ConsoleBreadcrumb = {
+      category: "console",
+      data: { arguments: ["label", nested] },
+    };
+
+    reduceConsoleBreadcrumbInPlace(breadcrumb);
+
+    expect(breadcrumb.message).toBe("label <depth-limit>");
+    expect(breadcrumb.data?.arguments).toEqual([
+      "label",
+      [[[[[["<depth-limit>"]]]]]],
+    ]);
+  });
+
   it("leaves a breadcrumb that is not a console one as it is", () => {
     const line = `[traycer-gui] {"fields":{"error":"a whole sentence"}}`;
     const failure = new Error("a whole sentence");

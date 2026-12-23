@@ -13,15 +13,27 @@ const HOST_WORDS = "could not open the secret plan for the launch in";
 const HOST_TEXT = `${HOST_WORDS} /Users/ann/notes`;
 const PROSE = "the second launch plan";
 const CREDENTIAL = "csrftoken=made-up-value";
+// A line of a message that the SDK's stack parser reads as a frame.
+const STACK_LINE = "    at secretPlan (/srv/secret/launch.ts:3:7)";
+const TWO_LINE_TEXT = `could not load\n${STACK_LINE}`;
+// A stack parser that reads the first line takes what follows "at " for a file.
+const PLACE_TEXT = "no space left at /srv/hidden/plan";
+// The first begins the second.
+const SHORT_TEXT = "the plan";
+const LONG_TEXT = `${SHORT_TEXT} for the hidden launch`;
 
 const envelopes: Envelope[] = [];
 const scopes: string[] = [];
 const warned: unknown[][] = [];
 
-function hostFailure(): HostRpcError {
+function summaryOf(message: string): string {
+  return `code=RPC_ERROR method=epic.get requestId=req-77 <${message.length} chars>`;
+}
+
+function hostFailure(message: string): HostRpcError {
   return new HostRpcError({
     code: "RPC_ERROR",
-    message: HOST_TEXT,
+    message,
     requestId: "req-77",
     method: "epic.get",
     fatalDetails: null,
@@ -85,11 +97,11 @@ describe("the app window's crash reports", () => {
     await expect(
       client.fetchQuery({
         queryKey: ["host", "failing"],
-        queryFn: () => Promise.reject(hostFailure()),
+        queryFn: () => Promise.reject(hostFailure(HOST_TEXT)),
         retry: false,
       }),
     ).rejects.toThrow(HOST_TEXT);
-    console.error("label for a bare error", hostFailure());
+    console.error("label for a bare error", hostFailure(HOST_TEXT));
     console.warn(
       `[traycer-gui] ${JSON.stringify({
         source: "gui-app",
@@ -132,43 +144,100 @@ describe("the app window's crash reports", () => {
       name: "an unhandled rejection",
       report: (): void => {
         const rejection = new Event("unhandledrejection");
-        Object.defineProperty(rejection, "reason", { value: hostFailure() });
+        Object.defineProperty(rejection, "reason", {
+          value: hostFailure(HOST_TEXT),
+        });
         window.dispatchEvent(rejection);
       },
+      hidden: ["secret plan", "/Users/ann"],
+      messages: [HOST_TEXT],
       appWords: [],
     },
     {
       name: "an error screen's capture",
       report: (): void => {
         captureReportIssueError({
-          error: hostFailure(),
+          error: hostFailure(HOST_TEXT),
           componentStack: null,
           errorCode: null,
           sourceAction: null,
         });
       },
+      hidden: ["secret plan", "/Users/ann"],
+      messages: [HOST_TEXT],
       appWords: [],
     },
     {
       name: "an app error that has it as its cause",
       report: (): void => {
-        captureException(new Error("app words", { cause: hostFailure() }));
+        captureException(
+          new Error("app words", { cause: hostFailure(HOST_TEXT) }),
+        );
       },
+      hidden: ["secret plan", "/Users/ann"],
+      messages: [HOST_TEXT],
       appWords: ["app words"],
+    },
+    {
+      name: "a message whose later line reads as a stack line",
+      report: (): void => {
+        captureException(hostFailure(TWO_LINE_TEXT));
+      },
+      hidden: ["secretPlan", "launch.ts"],
+      messages: [TWO_LINE_TEXT],
+      appWords: [],
+    },
+    {
+      name: "an app error that quotes a message reading as a stack line",
+      report: (): void => {
+        const cause = hostFailure(STACK_LINE);
+        captureException(
+          new Error(`load failed:\n${cause.message}`, { cause }),
+        );
+      },
+      hidden: ["secretPlan", "launch.ts"],
+      messages: [STACK_LINE],
+      appWords: ["load failed:"],
+    },
+    {
+      name: "a one-line message with a place in it",
+      report: (): void => {
+        captureException(hostFailure(PLACE_TEXT));
+      },
+      hidden: ["hidden/plan"],
+      messages: [PLACE_TEXT],
+      appWords: [],
+    },
+    {
+      name: "grouped errors where one message begins another",
+      report: (): void => {
+        // The longer one first: the walk takes the last of a group first.
+        captureException(
+          new AggregateError(
+            [hostFailure(LONG_TEXT), hostFailure(SHORT_TEXT)],
+            "two calls failed",
+          ),
+        );
+      },
+      hidden: ["for the hidden launch"],
+      messages: [LONG_TEXT, SHORT_TEXT],
+      appWords: ["two calls failed"],
     },
   ])(
     "reports $name without the computer's text",
-    async ({ report, appWords }) => {
+    async ({ report, hidden, messages, appWords }) => {
       scopes.length = 0;
-      const summary = `code=RPC_ERROR method=epic.get requestId=req-77 <${HOST_TEXT.length} chars>`;
-
       const event = await sentEvent(report);
 
       const mainProcess = scopes.join("\n");
       for (const left of [event, mainProcess]) {
-        expect(left).not.toContain("secret plan");
-        expect(left).not.toContain("/Users/ann");
-        expect(left).toContain(summary);
+        for (const words of hidden) {
+          expect(left).not.toContain(words);
+        }
+        expect(left).toContain("code=RPC_ERROR method=epic.get");
+      }
+      for (const message of messages) {
+        expect(event).toContain(summaryOf(message));
       }
       // The SDK's own breadcrumb for the report did reach the main process.
       expect(mainProcess).toContain('"category":"sentry.event"');

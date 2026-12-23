@@ -66,7 +66,8 @@ function reduceArgument(argument: unknown): unknown {
 /** The value with every `Error` in its arrays and plain objects named. */
 function nameErrors(value: unknown, depth: number): unknown {
   if (value instanceof Error) return errorNameOf(value);
-  if (depth >= MAX_SCRUB_DEPTH) return value;
+  if (typeof value !== "object" || value === null) return value;
+  if (depth >= MAX_SCRUB_DEPTH) return "<depth-limit>";
   if (Array.isArray(value)) {
     return value.map((entry: unknown) => nameErrors(entry, depth + 1));
   }

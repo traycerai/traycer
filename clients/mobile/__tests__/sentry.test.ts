@@ -33,6 +33,10 @@ import { type Envelope } from "@sentry/core";
 import { scrubSentryEventInPlace } from "@traycer-clients/shared/platform/sentry-scrub";
 import { appLogger } from "@traycer-clients/gui-app/src/lib/logger";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { hostRpcRegistry } from "@traycer/protocol/host/index";
+import { dispatchEpicLaneUnary } from "@/stores/epics/open-epic/runtime/epic-lane-unary-dispatch";
 import { reportRuntimeWorkerFatal } from "@/stores/epics/open-epic/runtime/worker/worker-error-reports";
 import { maskReportText } from "../src/report-text-mask";
 import {
@@ -1991,6 +1995,55 @@ describe("what leaves the phone", () => {
 
     expect(fieldOf(exceptionOf(eventsFrom(sent)[0]), "value")).toBe(
       `code=RPC_ERROR method=epic.get requestId=req-77 <${failure.message.length} chars>`,
+    );
+    expect(eventWire(sent)).not.toContain("secret plan");
+  });
+
+  it("keeps a computer's text out of what the worker makes of a failed call", async () => {
+    const sent = startClientWith([
+      breadcrumbsIntegration({
+        console: true,
+        dom: false,
+        fetch: false,
+        history: false,
+        sentry: false,
+        xhr: false,
+      }),
+    ]);
+    const requester = new HostClient<typeof hostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: { invalidateHostScope: () => undefined },
+      messenger: new MockHostMessenger<typeof hostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "req-77",
+        handlers: {},
+      }),
+    });
+    vi.spyOn(requester, "request").mockRejectedValue(
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message: "could not open the secret plan for the launch",
+        requestId: "req-77",
+        method: "epic.retryMigration",
+        fatalDetails: null,
+      }),
+    );
+    const outcome = await dispatchEpicLaneUnary(
+      { epicId: "epic-1", requester: () => requester },
+      { kind: "retry-migration" },
+    );
+    if (outcome.ok) throw new Error("expected the call to fail");
+
+    // As the worker does with the reason it is handed.
+    const failure = new Error(outcome.reason);
+    console.warn("lane call failed", failure);
+    captureException(failure);
+    await flushed();
+
+    const event = eventsFrom(sent)[0];
+    expect(fieldOf(exceptionOf(event), "value")).toContain("code=RPC_ERROR");
+    expect(JSON.stringify(crumbOf(breadcrumbsOf(event), "console"))).toContain(
+      "code=RPC_ERROR",
     );
     expect(eventWire(sent)).not.toContain("secret plan");
   });

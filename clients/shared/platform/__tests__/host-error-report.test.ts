@@ -64,6 +64,20 @@ describe("cutHostErrorTextInPlace", () => {
     ]);
   });
 
+  it("keeps the stack of an error whose message is one line", () => {
+    const failure = hostFailure("the secret plan");
+    const stacktrace = { frames: [{ filename: "app.js" }] };
+    const event = {
+      exception: { values: [{ value: failure.message, stacktrace }] },
+    };
+
+    cutHostErrorTextInPlace(event, failure);
+
+    expect(event.exception.values).toEqual([
+      { value: summaryOf(failure.message), stacktrace },
+    ]);
+  });
+
   it("keeps an ordinary app error's message and its cause's", () => {
     const cause = new Error("the disk is full");
     const failure = new Error("could not save", { cause });

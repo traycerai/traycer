@@ -1,4 +1,4 @@
-import type { BrowserOptions } from "@sentry/browser";
+import { defaultStackParser, type BrowserOptions } from "@sentry/browser";
 import { reduceConsoleBreadcrumbInPlace } from "@traycer-clients/shared/platform/console-breadcrumb";
 import { cutHostErrorTextInPlace } from "@traycer-clients/shared/platform/host-error-report";
 import {
@@ -20,6 +20,10 @@ export function rendererSentryOptions(
     tracesSampleRate: sampleRate,
     profilesSampleRate: sampleRate,
     attachStacktrace: true,
+    // Not the Electron SDK's own: that one looks for a frame in the stack's
+    // first line too, which is the error's message, so any text after an "at "
+    // there became a frame's file name.
+    stackParser: defaultStackParser,
     // Stated, not inherited - see `electron-main/app/crash-reporter.ts`.
     sendDefaultPii: false,
     // The renderer's own egress filter, and not just a URL rewrite: an

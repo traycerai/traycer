@@ -63,16 +63,41 @@ export function cutHostErrorTextInPlace(
   event: ClientSentryEvent,
   originalException: unknown,
 ): void {
+  const hostErrors = hostErrorsLongestFirst(originalException);
+  for (const exception of event.exception?.values ?? []) {
+    const said = exception.value;
+    if (said === undefined) continue;
+    for (const { message, summary } of hostErrors) {
+      exception.value = exception.value?.replaceAll(message, () => summary);
+    }
+    // The SDK reads frames from the stack's text, which starts with the
+    // message, and skips only its first line. A later line of the message can
+    // pass for a frame, and nothing marks it as one that isn't.
+    if (exception.value !== said && said.includes("\n")) {
+      delete exception.stacktrace;
+    }
+  }
+}
+
+interface HostErrorText {
+  readonly message: string;
+  readonly summary: string;
+}
+
+/**
+ * Longest first: a message can be a part of another one, and replacing the
+ * part first would leave the rest of the longer one behind.
+ */
+function hostErrorsLongestFirst(
+  originalException: unknown,
+): readonly HostErrorText[] {
+  const found: HostErrorText[] = [];
   for (const error of linkedErrorsOf(originalException)) {
     const summary = hostErrorSummary(error);
     if (summary === null || error.message === "") continue;
-    for (const exception of event.exception?.values ?? []) {
-      exception.value = exception.value?.replaceAll(
-        error.message,
-        () => summary,
-      );
-    }
+    found.push({ message: error.message, summary });
   }
+  return found.sort((a, b) => b.message.length - a.message.length);
 }
 
 /** The error and all it links to, each once. */
