@@ -55,6 +55,10 @@ export function notASkillLine(label: string): string {
 /** Beside the name Add skill read, when the environment already has a skill of that name. */
 export const NAME_ALREADY_HERE = "Already here. Rename it in the file.";
 
+/** In the same place, for a name only Traycer's skills may have. */
+export const NAME_IS_TRAYCERS =
+  "Names that start with traycer- are Traycer's. Rename it in the file.";
+
 /** The setting's tooltip for a member, who cannot change it. */
 export const LOCK_TOOLTIP_MEMBER = "Only admins change this.";
 
