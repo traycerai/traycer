@@ -13,7 +13,6 @@ export interface CanvasElement {
   readonly elementId: string | null;
   readonly classNames: readonly string[];
   readonly textPreview: string;
-  readonly inlineStyle: string;
   /** Complete description only; null when larger than 64 KiB. Never truncated. */
   readonly outerHtml?: string | null;
   /** Complete live text for retyping; null when the bounded snapshot cannot fit. */
@@ -209,20 +208,15 @@ function snapshotFields(
 }
 function parseCanvasMarkup(
   value: Record<string, unknown>,
-): Pick<
-  CanvasElement,
-  "inlineStyle" | "textPreview" | "outerHtml" | "textSnapshot"
-> | null {
-  const { inlineStyle, textPreview, outerHtml, textSnapshot } = value;
+): Pick<CanvasElement, "textPreview" | "outerHtml" | "textSnapshot"> | null {
+  const { textPreview, outerHtml, textSnapshot } = value;
   if (
-    !text(inlineStyle, 16_000) ||
     !text(textPreview, 200) ||
     !optionalOuterHtml(outerHtml) ||
     !optionalTextSnapshot(textSnapshot)
   )
     return null;
   return {
-    inlineStyle,
     textPreview,
     ...(outerHtml === undefined ? {} : { outerHtml }),
     ...snapshotFields(textSnapshot),

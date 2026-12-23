@@ -97,7 +97,6 @@ export function canvasElement(
     elementId: null,
     classNames: [],
     textPreview: "Hello",
-    inlineStyle: "",
     ariaRole: null,
     accessibleName: null,
     box: { x: 40, y: 100, width: 200, height: 24 },

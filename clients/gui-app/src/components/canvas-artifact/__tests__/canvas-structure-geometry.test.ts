@@ -1029,7 +1029,6 @@ describe("structureFacts", () => {
       elementId: null,
       classNames: [],
       textPreview: "",
-      inlineStyle: "",
       ariaRole: null,
       accessibleName: null,
       box: BOX_ZERO,
