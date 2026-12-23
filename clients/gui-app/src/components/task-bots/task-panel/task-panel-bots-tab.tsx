@@ -4,6 +4,7 @@ import { useMissingBotPicture } from "./use-missing-bot-picture";
 import { BotAttentionBell } from "./bot-attention-bell";
 import {
   AttentionContext,
+  AttentionPreviewContext,
   nextAttention,
   matchesAttention,
   type AttentionItem,
@@ -409,7 +410,7 @@ function TaskBotsList(
         !matchesAttention(chats.get(bot.chat.id), filter)
       )
         return [];
-      return [{ ...bot, threads }];
+      return [withShownThreads(bot, threads)];
     });
   }, [chats, filter, props.bots]);
   const live = liveBotSection({
@@ -889,6 +890,8 @@ const liveBlocks = new WeakMap<
   TaskBotSummary,
   { readonly inputs: readonly unknown[]; readonly section: LiveBotBlock }
 >();
+/** Each bot as the attention filter last listed it. */
+const filteredBots = new WeakMap<TaskBotSummary, TaskBotSummary>();
 const rowsWithDropLines = new WeakMap<
   ReadonlyArray<PanelVirtualRow>,
   {
@@ -978,6 +981,23 @@ function pushArchivedThreads(
       ),
     });
   });
+}
+
+/** `bot` with only `threads`, the same object while both stay the same. */
+function withShownThreads(
+  bot: TaskBotSummary,
+  threads: ReadonlyArray<TaskThreadSummary>,
+): TaskBotSummary {
+  const held = filteredBots.get(bot);
+  if (
+    held !== undefined &&
+    held.threads.length === threads.length &&
+    held.threads.every((thread, index) => thread === threads[index])
+  )
+    return held;
+  const filtered = { ...bot, threads };
+  filteredBots.set(bot, filtered);
+  return filtered;
 }
 
 /** What a live bot's rows are drawn from, beside the bot itself. */
@@ -1625,7 +1645,7 @@ function TaskBotRow(props: {
   readonly filled: boolean;
   readonly revealed: boolean;
 }): ReactNode {
-  const preview = useFilteredPreview(props.bot.chat.id);
+  const preview = use(AttentionPreviewContext);
   const nameTone = props.unread
     ? UNREAD_NAME_CLASS
     : cn(
@@ -1765,7 +1785,7 @@ function TaskBotRow(props: {
                       cursorClass,
                     )}
                     onClick={() => {
-                      if (!preview())
+                      if (!preview(bot.chat.id))
                         openBotTab(
                           epicId,
                           bot.chat,
@@ -1988,7 +2008,7 @@ function TaskThreadRow(props: {
 }): ReactNode {
   const mobileTarget = use(MobileTileOpenTargetContext);
   const { thread } = props;
-  const preview = useFilteredPreview(thread.chat.id);
+  const preview = use(AttentionPreviewContext);
   const title = useThreadDisplayTitle(thread.chat);
   const inFront = useChatInFrontOnCanvas([
     taskChatIdentity(thread.chat, props.sessionHostId),
@@ -2081,7 +2101,7 @@ function TaskThreadRow(props: {
           isDragging && "opacity-60",
         )}
         onClick={() => {
-          if (!preview())
+          if (!preview(thread.chat.id))
             openThread(props.epicId, thread.chat.id, mobileTarget);
         }}
       >
@@ -2515,14 +2535,4 @@ function ChatPowersLine(props: {
       <span className="truncate">{CHAT_POWERS_ROW_LINE[props.powers]}</span>
     </span>
   );
-}
-
-function useFilteredPreview(chatId: string) {
-  const { chats, filter, open } = use(AttentionContext);
-  return () => {
-    const item = chats.get(chatId);
-    if (!item || !matchesAttention(item, filter)) return false;
-    open(item);
-    return true;
-  };
 }

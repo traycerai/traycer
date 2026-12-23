@@ -37,7 +37,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { closeBotSettings } from "../../bot-settings-dialog-store";
 import { drawnByTestId } from "./bot-marks-queries";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
-import * as notificationIndicators from "@/components/notifications/notification-indicator-context";
+import * as chatPowers from "@/lib/bots-in-tasks/use-chat-powers";
 import * as relativeTime from "@/lib/relative-time";
 import * as taskThreadState from "../task-thread-state";
 import type { VirtualRowPinStore } from "../task-panel-virtual-row-pins";
@@ -199,6 +199,19 @@ function approvalOf(chatId: string): HostNotificationEntryV23 {
       approvalId: `approval-${chatId}`,
     },
   };
+}
+
+function askApprovalOf(chatIds: readonly string[]): void {
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries: [], nextCursor: null },
+    recent: { entries: chatIds.map(approvalOf), nextCursor: null },
+    summary: { unreadCount: chatIds.length, attentionCount: 0 },
+  });
+}
+
+/** Called with the chat's id each time a bot's or a thread's own row draws. */
+function spyOnDrawnRows() {
+  return vi.spyOn(chatPowers, "useChatRowPowers");
 }
 
 function settingsBots(): ChatProjection[] {
@@ -647,8 +660,7 @@ describe("virtual Bots rows", () => {
   });
 
   it("draws only the rows of the bot whose chat was renamed", () => {
-    // Read once each time a bot's or a thread's row is drawn.
-    const drawn = vi.spyOn(notificationIndicators, "useUnreadReply");
+    const drawn = spyOnDrawnRows();
     try {
       const renamed = thread("renamed-thread", "one", 90);
       mountBotsList([
@@ -676,9 +688,9 @@ describe("virtual Bots rows", () => {
       });
 
       expect(screen.getByText("New name")).toBeTruthy();
-      expect(
-        new Set(drawn.mock.calls.map(([entity]) => entity.chatId)),
-      ).toEqual(new Set(["one", "renamed-thread"]));
+      expect(new Set(drawn.mock.calls.map(([chatId]) => chatId))).toEqual(
+        new Set(["one", "renamed-thread"]),
+      );
     } finally {
       drawn.mockRestore();
     }
@@ -687,7 +699,7 @@ describe("virtual Bots rows", () => {
   it.each(["mine", "all"] as const)(
     "draws only the rows of the bot whose thread needs attention under the filter %s",
     (filter) => {
-      const drawn = vi.spyOn(notificationIndicators, "useUnreadReply");
+      const drawn = spyOnDrawnRows();
       try {
         const chats = [
           bot("one", 100),
@@ -712,23 +724,52 @@ describe("virtual Bots rows", () => {
         drawn.mockClear();
 
         act(() => {
-          useHostNotificationsStore.getState().applySnapshot({
-            attention: { entries: [], nextCursor: null },
-            recent: { entries: [approvalOf("asking")], nextCursor: null },
-            summary: { unreadCount: 1, attentionCount: 0 },
-          });
+          askApprovalOf(["asking"]);
         });
 
         expect(screen.getByText("Thread asking")).toBeTruthy();
-        expect(
-          new Set(drawn.mock.calls.map(([entity]) => entity.chatId)),
-        ).toEqual(new Set(["one", "asking"]));
+        expect(new Set(drawn.mock.calls.map(([chatId]) => chatId))).toEqual(
+          new Set(["one", "asking"]),
+        );
       } finally {
         drawn.mockRestore();
         __resetHostNotificationsStoreForTests();
       }
     },
   );
+
+  it("draws only the added bot's rows when one more chat matches the attention filter", () => {
+    const drawn = spyOnDrawnRows();
+    try {
+      mountBotsList([
+        bot("one", 100),
+        thread("asking", "one", 90),
+        bot("two", 80),
+        thread("asks-later", "two", 70),
+        bot("quiet", 60),
+      ]);
+      act(() => {
+        askApprovalOf(["asking"]);
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: /^Show pending chats/ }),
+      );
+      expect(botRowIds()).toEqual(["one"]);
+      drawn.mockClear();
+
+      act(() => {
+        askApprovalOf(["asking", "asks-later"]);
+      });
+
+      expect(botRowIds()).toEqual(["one", "two"]);
+      expect(new Set(drawn.mock.calls.map(([chatId]) => chatId))).toEqual(
+        new Set(["two", "asks-later"]),
+      );
+    } finally {
+      drawn.mockRestore();
+      __resetHostNotificationsStoreForTests();
+    }
+  });
 
   it("subscribes the bot activity, but not its mounted thread rows, to the clock", () => {
     const clock = vi.spyOn(relativeTime, "useSampledNow");

@@ -9,6 +9,7 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   use,
   useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -43,6 +44,7 @@ import { useOpenTaskChatRows, useTaskNeedsYou } from "./use-task-bots";
 import { revealListedChat } from "./task-panel-reveal";
 import {
   AttentionContext,
+  AttentionPreviewContext,
   ChooserAttentionItems,
   orderAttention,
   nextAttention,
@@ -293,7 +295,25 @@ function ReadyAttention({
     () => ({ filter, setFilter, items, open, chats, counts }),
     [filter, items, open, chats, counts],
   );
-  return <AttentionContext value={value}>{children}</AttentionContext>;
+  const latest = useRef(value);
+  useLayoutEffect(() => {
+    latest.current = value;
+  }, [value]);
+  const preview = useCallback((chatId: string): boolean => {
+    const attention = latest.current;
+    const item = attention.chats.get(chatId);
+    if (item === undefined || !matchesAttention(item, attention.filter))
+      return false;
+    attention.open(item);
+    return true;
+  }, []);
+  return (
+    <AttentionContext value={value}>
+      <AttentionPreviewContext value={preview}>
+        {children}
+      </AttentionPreviewContext>
+    </AttentionContext>
+  );
 }
 
 // Both mobile choosers need the dots without registering a second set of shortcuts.
