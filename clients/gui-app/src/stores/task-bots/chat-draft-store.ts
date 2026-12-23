@@ -37,6 +37,7 @@ interface DraftBody {
 interface DraftTarget {
   userId: string;
   epicId: string;
+  /** The computer the chat is created on. A fork's is fixed; any other can change until Send. */
   hostId: string;
   thread: CreateChatThread | null;
   fork: ThreadFork | null;
@@ -46,9 +47,19 @@ interface DraftTarget {
    * names by their first message.
    */
   anchorTitle: string | null;
+  /**
+   * The text of the message a thread is from, for a thread moved to a computer
+   * that cannot read it. `undefined` in a draft saved by an earlier build.
+   */
+  anchorText: string | null | undefined;
 }
 
 export interface ChatDraft extends DraftTarget, DraftBody {
+  /**
+   * The computer a thread's bot was on when the draft first left it, for when
+   * the bot's row does not say. `undefined` until then.
+   */
+  botHostId: string | undefined;
   windowId: string;
   id: string;
   chatId: string;
@@ -94,6 +105,7 @@ export async function createChatDraft(
 ): Promise<ChatDraft> {
   const draft: ChatDraft = {
     ...target,
+    botHostId: undefined,
     windowId: getDesktopEpicOwnershipBridge()?.windowId ?? browserTabId(),
     id: `chat-draft:${uuid()}`,
     chatId: uuid(),
@@ -206,10 +218,52 @@ export async function recordDraftPick(
     return {
       ...current,
       revision: current.revision + 1,
+      // What the toolbar shows again when the bot has no settings to give.
+      settings,
       overrideMask,
       overrides: { ...current.overrides, ...pick },
     };
   });
+}
+
+/** An account is one computer's, so a pick of one is not kept across a move. */
+function withoutAccountPick(
+  draft: ChatDraft,
+): Pick<ChatDraft, "settings" | "overrides" | "overrideMask"> {
+  const settings =
+    draft.thread === null || draft.settings === null
+      ? draft.settings
+      : { ...draft.settings, profileId: null };
+  const overrides = { ...draft.overrides };
+  delete overrides.profileBinding;
+  // Another provider's thread cannot take the bot's account in its place.
+  if (draft.overrideMask.harnessId)
+    return {
+      settings,
+      overrides: { ...overrides, profileId: null },
+      overrideMask: { ...draft.overrideMask, profileId: true },
+    };
+  delete overrides.profileId;
+  return {
+    settings,
+    overrides,
+    overrideMask: { ...draft.overrideMask, profileId: false },
+  };
+}
+
+/**
+ * Whether the draft's computer and folders are the person's to choose. A fork
+ * stays with its source, and a thread saved without the text of the message it
+ * is from stays on the one computer that can read it.
+ */
+export function choosesPlace(
+  draft: Pick<ChatDraft, "thread" | "fork" | "anchorText">,
+): boolean {
+  if (draft.fork !== null) return false;
+  return (
+    draft.anchorText !== undefined ||
+    (draft.thread?.anchorMessageId ?? null) === null
+  );
 }
 
 export async function setChatDraftHost(
@@ -218,7 +272,7 @@ export async function setChatDraftHost(
 ): Promise<ChatDraft | undefined> {
   return changeChatDraft(draft, (current) => {
     if (
-      current.thread !== null ||
+      !choosesPlace(current) ||
       current.submission !== null ||
       current.destination !== null ||
       current.hostId === hostId
@@ -227,6 +281,11 @@ export async function setChatDraftHost(
     }
     return {
       ...current,
+      ...withoutAccountPick(current),
+      botHostId:
+        current.thread === null
+          ? undefined
+          : (current.botHostId ?? current.hostId),
       hostId,
       workspace: null,
       revision: current.revision + 1,
@@ -241,7 +300,7 @@ export async function setChatDraftWorkspace(
 ): Promise<ChatDraft | undefined> {
   return changeChatDraft(draft, (current) => {
     if (
-      current.thread !== null ||
+      !choosesPlace(current) ||
       current.submission !== null ||
       current.destination !== null ||
       current.hostId !== hostId
@@ -275,7 +334,7 @@ export async function closeChatDraft(
 }
 
 function clearDraftWorkspaceStaging(draft: ChatDraft): void {
-  if (draft.thread !== null) return;
+  if (draft.fork !== null) return;
   const key = {
     surface: "owner" as const,
     hostId: draft.hostId,

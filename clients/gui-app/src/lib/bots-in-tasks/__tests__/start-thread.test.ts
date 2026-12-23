@@ -348,6 +348,7 @@ describe("a thread's name", () => {
     expect(tab.ref.name).toBe("New thread");
     expect(await app.storedDraft(tab.ref.id)).toMatchObject({
       anchorTitle: null,
+      anchorText: null,
     });
   });
 

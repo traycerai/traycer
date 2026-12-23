@@ -277,6 +277,10 @@ export async function mountDraftTileRig(
     },
     handlers: {
       "worktree.listBindingsForEpic": () => ({ rows: [], folderlessCwd: null }),
+      "worktree.getBinding": () => ({
+        binding: null,
+        missingWorktreePaths: [],
+      }),
       "epic.getChatRunSettings": () => ({ settings: CLAUDE_SETTINGS }),
       "providers.list": () => ({ providers: [], native: null }),
       "agent.gui.listHarnesses": () => ({ harnesses: [] }),
@@ -312,7 +316,7 @@ export async function mountDraftTileRig(
   runtime.start();
   for (const host of hosts) {
     recordNegotiatedHostManifest(host.hostId, {
-      "epic.createChat": { major: 1, minor: 8, supportedMajors: [1] },
+      "epic.createChat": { major: 1, minor: 9, supportedMajors: [1] },
       "drafts.putBlob": { major: 1, minor: 2, supportedMajors: [1] },
     });
   }
@@ -332,6 +336,7 @@ export async function mountDraftTileRig(
       thread: setup.thread,
       fork: null,
       anchorTitle: null,
+      anchorText: null,
     },
     null,
   );

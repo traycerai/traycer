@@ -85,6 +85,7 @@ export const BOT_TARGET = {
   thread: null,
   fork: null,
   anchorTitle: null,
+  anchorText: null,
 } as const;
 export const THREAD_TARGET = {
   ...BOT_TARGET,
@@ -120,6 +121,7 @@ export function sendOf(rig: Rig, draft: ChatDraft, dispatch: Dispatch) {
   const bot = draft.thread === null;
   return rig.send.sendChatDraft(draft, {
     settings: bot ? SETTINGS : null,
+    threadIsAway: false,
     workspaceMode: bot ? deriveWorkspaceMode(1, null) : null,
     flushLocalDraft: null,
     readPendingEdit: null,

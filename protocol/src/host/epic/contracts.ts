@@ -2420,6 +2420,21 @@ export const epicCreateChatUpgradeV17ToV18 = defineUpgradePath<
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
+export const epicCreateChatV19 = defineRpcContract({
+  method: "epic.createChat",
+  schemaVersion: { major: 1, minor: 9 } as const,
+  requestSchema: createChatRequestSchemaV18,
+  responseSchema: createChatResponseSchemaV18,
+});
+export const epicCreateChatUpgradeV18ToV19 = defineUpgradePath<
+  typeof epicCreateChatV18,
+  typeof epicCreateChatV19
+>({
+  from: epicCreateChatV18.schemaVersion,
+  to: epicCreateChatV19.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
 
 // Optional (non-floor) capability: persists a chat's run settings without a
 // send. See the schema doc in `unary-schemas.ts`. The line starts at 1.3, the
