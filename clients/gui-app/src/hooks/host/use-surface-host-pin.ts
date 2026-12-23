@@ -14,7 +14,6 @@ import {
   isSurfacePinDeposed,
   surfacePinFleetMissing,
   isTaskPanelSurfaceKey,
-  resolvedSurfaceHostId,
   tabSurfaceKey,
   useSurfaceHostSelectionStore,
   type SurfaceHostSelection,
@@ -83,6 +82,15 @@ export interface SurfaceHostPin {
   readonly computerNeeded: boolean;
 }
 
+/** Whether a surface acts on the computer it is pinned to. */
+export type SurfacePinRule = (
+  pinnedHostId: string,
+  fleet: SurfacePinFleetView,
+) => boolean;
+
+const honorsWhileServing: SurfacePinRule = (pinnedHostId, fleet) =>
+  !isSurfacePinDeposed(pinnedHostId, fleet);
+
 /**
  * Which tier answered {@link SurfaceHostPin.resolvedHostId} for a pin that
  * carries a default (see {@link useSurfaceHostPinWithDefault}): the pin, the
@@ -101,10 +109,18 @@ export interface SurfaceHostPinWithDefault extends SurfaceHostPin {
  * multi-host tasks keep the existing fallback. This never persists a pin.
  *
  * A pinned surface follows its defaults while its host is down and
- * returns to the pin when the lease recovers. See {@link resolvedSurfaceHostId}.
+ * returns to the pin when the lease recovers. See {@link isSurfacePinDeposed}.
+ * The composer passes its own rule (`composerHonorsPin`).
  */
-export function useSurfaceHostPin(surfaceKey: string): SurfaceHostPin {
-  return useSurfaceHostPinResolved(surfaceKey, null);
+export function useSurfaceHostPin(
+  surfaceKey: string,
+  honors?: SurfacePinRule,
+): SurfaceHostPin {
+  return useSurfaceHostPinResolved(
+    surfaceKey,
+    null,
+    honors ?? honorsWhileServing,
+  );
 }
 
 /**
@@ -125,7 +141,11 @@ export function useSurfaceHostPinWithDefault(
   surfaceKey: string,
   defaultHostId: string | null,
 ): SurfaceHostPinWithDefault {
-  return useSurfaceHostPinResolved(surfaceKey, defaultHostId);
+  return useSurfaceHostPinResolved(
+    surfaceKey,
+    defaultHostId,
+    honorsWhileServing,
+  );
 }
 
 function resolvedTier(
@@ -152,6 +172,7 @@ function resolveDefault(
 function useSurfaceHostPinResolved(
   surfaceKey: string,
   defaultHostId: string | null,
+  honors: SurfacePinRule,
 ): SurfaceHostPinWithDefault {
   const nodeHostIds = useEpicNodeHostIds();
   const epic = useMaybeOpenEpicHandle();
@@ -192,9 +213,7 @@ function useSurfaceHostPinResolved(
     [authorityAttached, leases, membership, accountId],
   );
   const honoredSelection: SurfaceHostSelection =
-    selection !== null && isSurfacePinDeposed(selection, fleet)
-      ? null
-      : selection;
+    selection !== null && honors(selection, fleet) ? selection : null;
   // A task's sole agent host precedes the caller's own fallback. Apply the
   // pin's lease rule to both, so a dead task host falls through while an
   // expected restart holds its selection.
@@ -204,11 +223,7 @@ function useSurfaceHostPinResolved(
   // (`resolvedHostId !== followingHostId`). That question is only answerable
   // while both are the same expression, so they must not be able to drift.
   const followingHostId = honoredDefaultHostId ?? effectiveHostId;
-  const resolvedHostId = resolvedSurfaceHostId(
-    selection,
-    followingHostId,
-    fleet,
-  );
+  const resolvedHostId = honoredSelection ?? followingHostId;
   const resolvedFrom = resolvedTier(honoredSelection, honoredDefaultHostId);
   const accountLifetime = captureAccountWriteLifetime();
 
@@ -278,11 +293,12 @@ function useSurfaceHostPinResolved(
         isTaskPanel && epic !== null
           ? selectSoleEpicNodeHostId(epic.store.getState())
           : null;
-      return resolvedSurfaceHostId(
-        useSurfaceHostSelectionStore.getState().selections[surfaceKey] ?? null,
+      const pinned =
+        useSurfaceHostSelectionStore.getState().selections[surfaceKey];
+      if (pinned !== undefined && honors(pinned, fleet)) return pinned;
+      return (
         resolveDefault(taskHostId, defaultHostId, fleet) ??
-          servingComputerHostIdOf(state),
-        fleet,
+        servingComputerHostIdOf(state)
       );
     },
     followingHostId,

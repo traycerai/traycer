@@ -45,15 +45,10 @@ export interface LandingPlacementTarget {
   readonly hostLabel: string;
   readonly isPinned: boolean;
   /**
-   * A caller-NAMED host that is dead.
-   *
-   * Only the row-scoped `overrideHostId` path can set this, and the
-   * distinction is the whole reason the flag survived the auto-follow ruling.
-   * A PIN is a placement preference: when its host dies the composer
-   * re-resolves to `effective`, the chip says so, and the create lands there.
-   * An OVERRIDE is an instruction naming one machine ("start this here"), and
-   * silently landing it somewhere else is the behind-the-back class the
-   * ruling was protecting against, not an instance of it.
+   * The host the person asked for is dead: one the caller NAMED
+   * (`overrideHostId`), or the one picked on the landing composer. Landing the
+   * task on another machine would go behind their back, so Send is refused.
+   * The in-Epic modal's pin re-resolves instead and never sets this.
    */
   readonly namedHostDead: boolean;
 }
@@ -124,12 +119,9 @@ export function createWithoutCloudVerdictMessage(hostLabel: string): string {
  * bound to.
  *
  * Both refusable states are real and distinct:
- *  - a host the CALLER NAMED that went offline while the user typed - the
- *    row-scoped modal's `overrideHostId`, where the machine is the request,
- *    so the remedy is naming another one rather than a silent substitution.
- *    A PIN no longer reaches this arm: a pinned surface whose host dies
- *    re-resolves to `effective` before submit is ever reached, and the chip
- *    has been showing that host since the moment it moved;
+ *  - a host the person asked for that went offline while they typed - the
+ *    row-scoped modal's `overrideHostId`, or the landing composer's pick -
+ *    so the remedy is choosing another one rather than a silent substitution;
  *  - a resolved host the transport cannot address yet, which includes the
  *    window's own effective host during a switch (the authority names the new
  *    host before the directory row that makes it dialable arrives).
@@ -146,10 +138,8 @@ export function resolveLandingPlacement(
   if (target.namedHostDead) {
     return {
       kind: "refused",
-      // Deliberately offers no in-place remedy: this arm is reachable only
-      // from a request that NAMED this device, and that surface's picker is
-      // inert, so "pick another device" would point at a control the
-      // reader cannot use.
+      // Not "pick another device": the row-scoped modal's picker is inert, so
+      // that would point at a control its reader cannot use.
       message: `${target.hostLabel} is offline. Start this from another device, or try again once it's back.`,
     };
   }

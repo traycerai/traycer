@@ -12,13 +12,19 @@ import type {
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
 import { useTaskHostsView } from "@/hooks/epic/use-task-hosts-view";
+import { useHostLease } from "@/hooks/host/use-host-lease";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { readTerminalRequest } from "@/lib/sandboxes/pending-stage-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { isTaskTerminalSurface } from "@/stores/host/surface-host-selection-store";
+import {
+  isTaskTerminalSurface,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import {
   readStagedSandbox,
+  useStagedSandbox,
   useStagedSandboxStore,
+  type StagedSandbox,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 
@@ -106,6 +112,47 @@ function taskDefaultTarget(
   )
     return null;
   return restingTargetFor(host);
+}
+
+const restingPicks = new WeakSet<StagedSandboxTarget>();
+
+/** Whether `stage` is a picked sandbox {@link useStageRestingPick} staged, not a pick of a resting row. */
+export function stageIsRestingPick(stage: StagedSandbox): boolean {
+  return stage.phase === "staged" && restingPicks.has(stage.target);
+}
+
+/**
+ * The Start page's picked sandbox stays picked when it falls asleep: it is
+ * staged as picking its resting row stages it, so Send wakes it. A stage
+ * already there wins. Once the sandbox serves again, or another computer is
+ * picked, the stage put here goes.
+ */
+export function useStageRestingPick(input: {
+  readonly surfaceKey: string;
+  readonly hosts: readonly HostScopeOption[];
+  readonly active: boolean;
+}): void {
+  const { surfaceKey, hosts, active } = input;
+  const pickedHostId = useSurfaceHostSelectionStore(
+    (state) => state.selections[surfaceKey] ?? null,
+  );
+  const picked = hosts.find((host) => host.hostId === pickedHostId) ?? null;
+  const serves = useHostLease(pickedHostId)?.status === "ready";
+  const stage = useStagedSandbox(surfaceKey);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const target = picked === null ? null : restingTargetFor(picked);
+    const store = useStagedSandboxStore.getState();
+    if (stage === null) {
+      if (target === null) return;
+      restingPicks.add(target);
+      store.stage(surfaceKey, target);
+      return;
+    }
+    if (!stageIsRestingPick(stage) || stage.target.kind !== "existing") return;
+    if (stage.target.hostId !== pickedHostId || (target === null && serves))
+      store.clear(surfaceKey);
+  }, [active, picked, pickedHostId, serves, stage, surfaceKey]);
 }
 
 /**

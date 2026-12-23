@@ -130,6 +130,10 @@ import {
   requestSandboxesPageConfiguration,
   type SandboxesPageConfigurationId,
 } from "@/stores/sandboxes/sandboxes-page-store";
+import {
+  isWindowComposerSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
@@ -750,6 +754,14 @@ export function useSandboxStaging(input: {
     sheet,
     chooseAnotherHost: () => {
       supersedeReturnedSandbox(surfaceKey);
+      // This action names the host the Start page is on. A picked sandbox
+      // asleep behind the stage goes too, or it would be staged again.
+      const pins = useSurfaceHostSelectionStore.getState();
+      if (
+        isWindowComposerSurfaceKey(surfaceKey) &&
+        pins.selections[surfaceKey] !== memoryHostId
+      )
+        pins.setSelection(surfaceKey, null);
       void useStagedSandboxStore
         .getState()
         .pick(surfaceKey, null, memoryHostId);

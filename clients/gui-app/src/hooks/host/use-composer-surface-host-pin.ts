@@ -8,7 +8,10 @@ import {
 import {
   useSurfaceHostPin,
   type SurfaceHostPin,
+  type SurfacePinRule,
 } from "@/hooks/host/use-surface-host-pin";
+import { composerHonorsPin } from "@/lib/composer/composer-host-snapshot";
+import { useStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import {
   browserTabId,
@@ -94,10 +97,17 @@ export function useComposerSurfaceHostKey(): string {
  * host; `resolvedHostId` is what the chip renders and what every create the
  * composer performs must address (the composer is
  * placement, and its resolved host decides where a chat/epic lives for life).
+ * A picked computer is never swapped for another ({@link composerHonorsPin}).
  *
  * A pick affects only this window's composer.
  */
 export function useComposerSurfaceHostPin(): SurfaceHostPin {
   const surfaceKey = useComposerSurfaceHostKey();
-  return useSurfaceHostPin(surfaceKey);
+  // The rule reads the stage when it is asked; this renders its changes.
+  useStagedSandbox(surfaceKey);
+  const honors = useCallback<SurfacePinRule>(
+    (pinnedHostId, fleet) => composerHonorsPin(surfaceKey, pinnedHostId, fleet),
+    [surfaceKey],
+  );
+  return useSurfaceHostPin(surfaceKey, honors);
 }
