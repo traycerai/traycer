@@ -31,6 +31,7 @@ import {
   BrowserPointerFrames,
   sessionPoint,
   type PointerFrameInput,
+  type PointerFramePlan,
   type PointerFrameSend,
   type PointerFrameSession,
 } from "./browser-pointer-frames";
@@ -52,6 +53,7 @@ import {
 } from "./desktop-touch-gestures";
 import { registerClosedFrames } from "./browser-closed-frames";
 import { askGuestForEmbed, hasForeignFrame } from "./guest-embed-question";
+import { isViewerWheel } from "./viewer-wheel";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
 import { isNear } from "../manager/browser-view-mouse-aim";
@@ -142,6 +144,8 @@ export class BrowserDebugSession {
   private readonly fileChooser: FileChooserInterception;
   private readonly frameRoutes: BrowserFrameRoutes;
   private readonly pointerFrames: BrowserPointerFrames;
+  /** Looks up a viewer's wheel turn: its questions end with their page. */
+  private readonly wheelFrames: BrowserPointerFrames;
   /** The person's own, apart from the pages an agent presses in. */
   private readonly personFrames: BrowserPointerFrames;
   private readonly touchFrames: DesktopTouchFrames;
@@ -264,10 +268,14 @@ export class BrowserDebugSession {
     };
     this.pointerFrames = new BrowserPointerFrames(framePort);
     this.personFrames = new BrowserPointerFrames(framePort);
-    this.touchFrames = new DesktopTouchFrames({
+    const documentPort: typeof framePort = {
       ...framePort,
       send: (method, params, sessionId) =>
         this.askDocument(method, params, sessionId),
+    };
+    this.wheelFrames = new BrowserPointerFrames(documentPort);
+    this.touchFrames = new DesktopTouchFrames({
+      ...documentPort,
       isPageChanging: this.isPageChanging,
       isEmbedAt: (point) => this.isEmbedAt(point),
     });
@@ -946,12 +954,13 @@ export class BrowserDebugSession {
           if (issued !== null) this.forgetViewportDensityApplied();
           // Chromium divides scroll travel by the webview's display scale.
           // Agent and remote wheels are already in the guest's coordinates.
-          const wheelScaledParams =
+          const isWheel =
             (command.kind === "cdpDispatchPointerEvent" ||
               command.kind === "cdpDispatchMouseEvent") &&
-            command.type === "mouseWheel"
-              ? scaleWheelParams(command, params, guestScale)
-              : params;
+            command.type === "mouseWheel";
+          const wheelScaledParams = isWheel
+            ? scaleWheelParams(command, params, guestScale)
+            : params;
           const dispatchParams =
             route.sessionId === null && method === "Input.dispatchMouseEvent"
               ? scaleRootMouseParams(
@@ -959,11 +968,15 @@ export class BrowserDebugSession {
                   this.currentViewportDensityScale(),
                 )
               : wheelScaledParams;
-          const sent = await this.webContents.debugger.sendCommand(
+          const sessionId = route.sessionId ?? undefined;
+          const answer = this.webContents.debugger.sendCommand(
             method,
             dispatchParams,
-            route.sessionId ?? undefined,
+            sessionId,
           );
+          const sent = await (isWheel
+            ? this.untilDocumentEnds(answer, sessionId)
+            : answer);
           if (issued !== null && issued > this.deviceMetricsRecordAfter) {
             this.deviceMetricsOverride = dispatchParams;
             this.deviceMetricsRecordAfter = issued;
@@ -1147,6 +1160,22 @@ export class BrowserDebugSession {
     }
   }
 
+  /**
+   * While the page changes, what is under the wheel cannot be looked up. A turn
+   * over an embedded page of another process is dropped then, as it would
+   * scroll the page around it; the next one elsewhere is sent.
+   */
+  private async planViewerWheel(
+    aimed: PointerFrameInput,
+  ): Promise<PointerFramePlan> {
+    const plan = await this.wheelFrames.plan(aimed);
+    // Read last: a change that began meanwhile left the look unfinished.
+    if (!this.isPageChanging()) return plan;
+    if (plan.inputSession !== null || (await this.isEmbedAt(aimed)))
+      throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    return plan;
+  }
+
   private async dispatchAimedPointer(
     route: ResolvedTargetRoute,
     command: BrowserCdpCommand,
@@ -1166,8 +1195,11 @@ export class BrowserDebugSession {
       if (refused !== null) throw new Error(refused);
     };
 
+    const isWheel = aimed.type === "mouseWheel";
     for (let attempt = 0; ; attempt += 1) {
-      const plan = await this.pointerFrames.plan(aimed);
+      const plan = isViewerWheel(command)
+        ? await this.planViewerWheel(aimed)
+        : await this.pointerFrames.plan(aimed);
       ensureSendable();
       if (plan.inputSession !== null && !plan.inputSession.isLive()) {
         if (attempt > 0) {
@@ -1251,7 +1283,10 @@ export class BrowserDebugSession {
                     { ...dispatchParams, ...sessionPoint(targetPoint) },
                     targetPoint.sessionId,
                   );
-            return sent.catch((error: unknown) => {
+            const answered = isWheel
+              ? this.untilDocumentEnds(sent, targetPoint.sessionId)
+              : sent;
+            return answered.catch((error: unknown) => {
               if (aimed.type === "mousePressed") {
                 this.pointerFrames.rollbackPress(aimed.button);
               }
@@ -1264,6 +1299,9 @@ export class BrowserDebugSession {
       } catch (error) {
         if (
           attempt === 0 &&
+          // It went out and its page is gone: sent again, a wheel turn would
+          // scroll the page that came after.
+          !isDocumentChanged(error) &&
           (error instanceof StalePointerSessionError ||
             plan.inputSession?.isLive() === false)
         ) {

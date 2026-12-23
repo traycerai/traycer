@@ -20,6 +20,7 @@ import type {
   BrowserDebugLease,
   BrowserDebugSession,
 } from "../debug/browser-debug-session";
+import { isViewerWheel } from "../debug/viewer-wheel";
 import type {
   BrowserViewDebugger,
   BrowserViewFocusedFrame,
@@ -569,9 +570,12 @@ export class BrowserViewAgentFocus {
         session,
         refusal,
         beforeMove,
-        // The page would answer only once it is gone, and the finger waits.
+        // The page would answer only once it is gone, and the finger or the
+        // wheel waits.
         () =>
-          command.kind === "cdpDispatchTouchEvent" && session.isPageChanging(),
+          (command.kind === "cdpDispatchTouchEvent" ||
+            isViewerWheel(command)) &&
+          session.isPageChanging(),
       );
       const refusedAfterPrepare = beforeMove();
       if (refusedAfterPrepare !== null)
