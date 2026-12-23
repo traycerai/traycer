@@ -48,6 +48,7 @@ import {
   type SkillRepositoryScanAnswer,
   type SkillRepositorySource,
 } from "@/lib/skill-store/skill-store-answers";
+import { SkillRepositoryUnreadableError } from "@/lib/skill-store/skill-store-call";
 import type {
   SkillsPick,
   SkillsPickEnvironment,
@@ -179,10 +180,14 @@ export function AddSkillDialog(props: {
           setPickedMode(null);
         }
       },
-      onError: () => {
+      onError: (error) => {
         if (generation !== latestRead.current) return;
         setScanResult(null);
-        setScanError("Couldn't read this repository. Try again in a moment.");
+        setScanError(
+          error instanceof SkillRepositoryUnreadableError
+            ? error.message
+            : "Couldn't read this repository. Try again in a moment.",
+        );
       },
     });
   };
