@@ -488,6 +488,7 @@ describe("the Activity tab", () => {
       ],
     });
     const { harness } = mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const opened = vi.spyOn(harness.runnerHost, "openExternalLink");
     const user = userEvent.setup();
 
     await openActivity(user);
@@ -495,10 +496,9 @@ describe("the Activity tab", () => {
     expect(view.querySelector(".lucide-external-link")).not.toBeNull();
     await user.click(view);
 
-    await waitFor(() =>
-      expect(harness.runnerHost.openedExternalLinks).toEqual([
-        "https://github.com/acme/skills/pull/7",
-      ]),
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
+    expect(opened).toHaveBeenCalledWith(
+      "https://github.com/acme/skills/pull/7",
     );
   });
 
@@ -560,10 +560,11 @@ describe("the Activity tab", () => {
     });
     await closeDialog(user, edited);
 
+    // Nothing was here just before a creation: only what it made.
     const creation = await viewRow(user, rowSaying(table, "Created"));
     expect(within(creation).getByText("Created · Dana · 9m")).toBeTruthy();
-    expect(await within(creation).findByText("first steps")).toBeTruthy();
-    expect(within(creation).queryByText("the bot's steps")).toBeNull();
+    await within(creation).findByTestId("diff-patch");
+    expect(diffLines()).toEqual({ removed: [], added: ["first steps"] });
   });
 
   it("View of a removal shows what was removed, with nothing beside it", async () => {
