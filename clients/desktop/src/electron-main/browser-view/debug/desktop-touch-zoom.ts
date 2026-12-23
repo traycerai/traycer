@@ -604,7 +604,9 @@ export class DesktopTouchZoom {
         const midX = (x0 + x1) / 2;
         const midY = (y0 + y1) / 2;
 
-        if (input.type === "touchStart" || this.pinch === null) {
+        // Any change of fingers starts from the span the pair has now: the pair may
+        // be a different one, or have moved while a third finger was down.
+        if (input.type !== "touchMove" || this.pinch === null) {
           const gesture = this.gestureGeneration;
           const vp = plan.viewport ?? (await this.port.readViewportMetrics());
           if (!this.gestureCurrent(gesture)) return {};

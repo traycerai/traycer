@@ -54,19 +54,19 @@ export class BrowserViewMouseAim {
   /**
    * `hasLanded` when the page and its box have the new scale. After a failure
    * nothing says which scale the page has, and with no corner known no point
-   * can be told, so a press that was held is dropped. A release held alone
-   * still goes: the page has its press.
+   * can be told, so a press that was held is dropped. A release held before
+   * it still goes: the page has its press.
    */
   endScale(hasLanded: boolean): void {
     this.isChanging = false;
     const held = this.held.splice(0);
-    const isPressHeld = held.some((mouse) => mouse.type === "mouseDown");
-    if (isPressHeld && !(hasLanded && this.corner !== null)) {
-      this.hasDroppedPress = held.at(-1)?.type === "mouseDown";
-      this.onPressDropped();
-      return;
-    }
-    for (const mouse of held) this.sendAimed(mouse);
+    const press = held.findIndex((mouse) => mouse.type === "mouseDown");
+    const isDropped = press !== -1 && !(hasLanded && this.corner !== null);
+    for (const mouse of isDropped ? held.slice(0, press) : held)
+      this.sendAimed(mouse);
+    if (!isDropped) return;
+    this.hasDroppedPress = held.at(-1)?.type === "mouseDown";
+    this.onPressDropped();
   }
 
   /** The page's corner and squeeze, for telling where on the screen it is. */

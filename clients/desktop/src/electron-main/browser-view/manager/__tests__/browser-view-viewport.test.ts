@@ -2926,6 +2926,30 @@ describe("BrowserViewViewport phone density", () => {
     expect(await tab.after(1_500)).toBe(1);
   });
 
+  it("measures the tab by the phone's new shape once it turns under the mouse", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    const { viewport, entry } = tab.harness;
+    // The page's corner is at (410, 200).
+    tab.mouse("mouseMove", ON_POINTER);
+    tab.movePointer();
+    tab.mouseAt("mouseMove", { x: 100 * ENLARGED, y: 200 * ENLARGED });
+    await tab.settled();
+    await viewport.apply(entry, {
+      ...PHONE_INPUT,
+      revision: 2,
+      geometry: { width: 844, height: 390, dpr: PHONE_DENSITY_DPR },
+    });
+
+    // 600 across the turned page, where the upright box does not reach.
+    tab.pointTo({ x: 1_010, y: 400 });
+    tab.mouseAt("mouseMove", { x: 600, y: 200 });
+
+    expect(await tab.after(1_500)).toBe(1);
+    expect(await tab.after(8_999)).toBe(1);
+    expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
+  });
+
   it.each([
     { label: "on the tab", to: ON_THE_TAB, rest: 10_500 },
     { label: "off the tab", to: OFF_THE_TAB, rest: 1_500 },
@@ -3431,6 +3455,60 @@ describe("BrowserViewViewport phone density", () => {
 
     await viewport.apply(entry, { ...PHONE_INPUT, revision: 2 });
     expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+  });
+
+  it("tries a refused enlargement again, with no further event", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    const { viewport, presentations } = tab.harness;
+    tab.move();
+    await tab.settled();
+    const presentedBefore = presentations.length;
+    refuseBoxes(viewport, 1);
+
+    tab.pointTo(OFF_THE_TAB);
+    await tab.after(1_500);
+    await tab.settled();
+
+    expect(
+      presentations.slice(presentedBefore).map((box) => box.densityScale),
+    ).toEqual([ENLARGED, 1, ENLARGED]);
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+  });
+
+  it("stops after three refused enlargements, until the next event", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    const { viewport, presentations } = tab.harness;
+    tab.move();
+    await tab.settled();
+    const presentedBefore = presentations.length;
+    // The window takes the unenlarged box and refuses the enlarged one.
+    const report = viewport.reportPresentation.bind(viewport);
+    vi.spyOn(viewport, "reportPresentation").mockImplementation(
+      (windowId, result) => {
+        const applied = presentations.at(-1)?.densityScale === 1;
+        report(windowId, { ...result, applied });
+      },
+    );
+    const tries = (): number =>
+      presentations
+        .slice(presentedBefore)
+        .filter((box) => box.densityScale === ENLARGED).length;
+
+    tab.pointTo(OFF_THE_TAB);
+    await tab.after(1_500);
+    await tab.after(60_000);
+
+    expect(tries()).toBe(3);
+    expect(tab.scale()).toBe(1);
+    // The mouse visits the tab and leaves again.
+    tab.pointTo(ON_THE_TAB);
+    tab.move();
+    tab.pointTo(OFF_THE_TAB);
+    await tab.after(1_500);
+    await tab.after(60_000);
+    expect(tries()).toBe(4);
   });
 
   it("lets a newer request win over a switch still waiting its turn", async () => {
@@ -4136,6 +4214,33 @@ describe("BrowserViewViewport phone density", () => {
         expect(tab.observed).toEqual(["dropped press"]);
       },
     );
+
+    it("still sends the release held before a press it drops", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab({ ...PLAIN, moved: false });
+      const down = tab.press(tab.enlarged);
+      const asked = tab.keepAnswer(true);
+      // With the mouse in use, the phone's next request lands unenlarged.
+      const applied = tab.harness.viewport.apply(tab.harness.entry, {
+        ...PHONE_INPUT,
+        geometry: { width: 390, height: 844, dpr: PLAIN.dpr },
+        revision: 2,
+      });
+      const answer = await asked;
+
+      tab.release(tab.enlarged);
+      tab.press(tab.enlarged);
+      answer(false);
+      await expect(applied).rejects.toThrow();
+      // The dropped press's own release.
+      tab.release(1);
+
+      expect(tab.reached).toEqual([
+        down,
+        expect.objectContaining({ type: "mouseUp" }),
+      ]);
+      expect(tab.observed).toEqual(["press", "release", "dropped press"]);
+    });
 
     it.each(FAILURES)(
       "lets the next click pass untouched after a press dropped as $label, whose release never came",

@@ -994,6 +994,99 @@ describe("DesktopTouchZoom", () => {
     release();
   });
 
+  it.each([
+    {
+      change: "one of the first two lifts after a third lands",
+      // Finger 3 lands 400 from finger 1, then finger 2 lifts.
+      down: [1, 3],
+      apart: 400,
+      through: [[1, 2, 3]],
+    },
+    {
+      change: "the third lifts after the first two spread under it",
+      down: [1, 2],
+      apart: 200,
+      through: [[1, 2, 3]],
+    },
+    {
+      change: "one lifts and another lands further away",
+      down: [1, 3],
+      apart: 400,
+      through: [[1]],
+    },
+  ])(
+    "keeps the zoom when $change, before a pinch and during one",
+    async ({ down, apart, through }) => {
+      for (const zoomFirst of [false, true]) {
+        const body = makeElement({ localName: "body" });
+        const harness = new TouchZoomVmHarness({
+          guestWidth: 800,
+          guestHeight: 844,
+          contentWidth: 800,
+          contentHeight: 844,
+          viewportMeta: "width=device-width, initial-scale=1",
+          elementAt: () => body,
+        });
+        const release = await harness.ready();
+        // Where each finger is on the tile, which the page's scale divides.
+        const at = new Map([
+          [1, 100],
+          [2, 200],
+          [3, 500],
+        ]);
+        let seconds = 1;
+        const send = (
+          type: "touchStart" | "touchMove" | "touchEnd",
+          ids: readonly number[],
+        ) => {
+          seconds += 0.01;
+          const scale = harness.pageScaleFactor;
+          return dispatchTouch(
+            harness.session,
+            type,
+            ids.map((id) => ({
+              id,
+              x: (at.get(id) ?? 0) / scale,
+              y: 400 / scale,
+            })),
+            seconds,
+            1,
+          );
+        };
+
+        await send("touchStart", [1]);
+        await send("touchStart", [1, 2]);
+        if (zoomFirst) {
+          at.set(2, 250);
+          await send("touchMove", [1, 2]);
+          expect(harness.pageScaleFactor).toBe(1.5);
+        }
+        const before = harness.pageScaleFactor;
+        let held = [1, 2];
+        for (const next of through) {
+          await send(
+            next.length > held.length ? "touchStart" : "touchEnd",
+            next,
+          );
+          held = next;
+        }
+        if (down.includes(2)) {
+          at.set(2, 100 + apart);
+          await send("touchMove", held);
+        }
+        await send(down.length > held.length ? "touchStart" : "touchEnd", down);
+
+        const [, second] = down;
+        at.set(second ?? 0, 100 + apart * 1.1);
+        await send("touchMove", down);
+
+        expect(harness.pageScaleFactor).toBeCloseTo(before * 1.1, 5);
+        await send("touchEnd", []);
+        release();
+      }
+    },
+  );
+
   it("accumulates sub-pixel mouseWheel remainders across small pinch steps without drift", async () => {
     const { commands, port } = makeZoomPort();
     const zoom = new DesktopTouchZoom(port);

@@ -322,6 +322,11 @@ class TouchGesturesVmHarness {
     return contextId;
   }
 
+  /** The viewer this harness subscribed leaves; its session stays. */
+  unsubscribeGestures(): void {
+    this.unsubGestures?.();
+  }
+
   async ready(): Promise<() => void> {
     const lease = this.session.acquire();
     await lease.ready();
@@ -1209,6 +1214,52 @@ describe("DesktopTouchGestures", () => {
     release();
   });
 
+  it("sends no context click when the only viewer leaves under the finger", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(499);
+    harness.unsubscribeGestures();
+    await vi.advanceTimersByTimeAsync(2);
+
+    expect(harness.contextMenuClicks).toEqual([]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    release();
+  });
+
+  it("still opens the menu for a viewer who stays when another leaves", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    const reports: NativeCaptureTouchGestureReport[] = [];
+    const leave = harness.session.subscribeTouchGestures({
+      touchGesture: (report) => {
+        reports.push(report);
+      },
+      touchGlide: () => undefined,
+    });
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(499);
+    harness.unsubscribeGestures();
+    await vi.advanceTimersByTimeAsync(2);
+
+    expect(harness.contextMenuClicks).toHaveLength(1);
+    expect(reports).toContainEqual({
+      kind: "touchContextMenu",
+      menu: expect.objectContaining({ target: "link" }),
+    });
+    await dispatchTouch(harness.session, "touchEnd", []);
+    leave();
+    release();
+  });
+
   it("sends the context click under the reset count its finger went down with", async () => {
     vi.useFakeTimers();
     const harness = new TouchGesturesVmHarness();
@@ -1375,6 +1426,81 @@ describe("DesktopTouchGestures", () => {
         harness.input.selectionEnd,
       ]).toEqual([6, 10]);
       await dispatchTouch(harness.session, "touchEnd", []);
+      release();
+    },
+  );
+
+  it.each([
+    {
+      name: "selects the pressed word over a selection elsewhere in the input",
+      selected: { start: 0, end: 5 },
+      x: 84,
+      expected: [6, 10],
+    },
+    {
+      name: "keeps a selection that covers the pressed word",
+      selected: { start: 0, end: 10 },
+      x: 36,
+      expected: [0, 10],
+    },
+  ])("a long press $name", async ({ selected, x, expected }) => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    harness.input.focus();
+    harness.input.setSelectionRange(selected.start, selected.end, "forward");
+
+    await dispatchTouch(harness.session, "touchStart", [{ id: 1, x, y: 115 }]);
+    await vi.advanceTimersByTimeAsync(501);
+
+    expect([harness.input.selectionStart, harness.input.selectionEnd]).toEqual(
+      expected,
+    );
+    await dispatchTouch(harness.session, "touchEnd", []);
+    release();
+  });
+
+  it.each([
+    {
+      name: "were showing",
+      selected: null,
+      firstPress: { x: 40, y: 55 },
+    },
+    {
+      name: "were not showing for a link's menu",
+      selected: { start: 0, end: 5 },
+      firstPress: { x: 40, y: 170 },
+    },
+  ])(
+    "shows the handles for a still selected word after a hand-back when they $name",
+    async ({ selected, firstPress }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      const longPress = async (point: {
+        readonly x: number;
+        readonly y: number;
+      }) => {
+        await dispatchTouch(harness.session, "touchStart", [
+          { id: 1, ...point },
+        ]);
+        await vi.advanceTimersByTimeAsync(501);
+        await dispatchTouch(harness.session, "touchEnd", []);
+      };
+      if (selected !== null) {
+        harness.setRangeSelection(selected.start, selected.end);
+      }
+      await longPress(firstPress);
+
+      await harness.session.resetTouchViewport();
+      await harness.session.setTouchEmulation(true);
+      const afterHandBack = harness.gestureEvents.length;
+      await longPress({ x: 40, y: 55 });
+
+      expect(harness.gestureEvents.slice(afterHandBack)).toContainEqual({
+        kind: "touchSelection",
+        selection: expect.anything(),
+      });
       release();
     },
   );

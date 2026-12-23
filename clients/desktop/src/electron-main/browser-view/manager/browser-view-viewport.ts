@@ -38,6 +38,8 @@ const MOUSE_CHECK_MS = 1_500;
 /** How far, in DIPs, the pointer may be from an event of its own: a move lags behind it. */
 const MOUSE_MOVE_LAG = 64;
 const MOUSE_PRESS_LAG = 4;
+/** Refusals in a row after which a density change waits for the next event. */
+const MAX_REFUSED_CHANGES = 3;
 
 interface PersonMouse {
   buttonDown: boolean;
@@ -45,7 +47,7 @@ interface PersonMouse {
   pointer: Point;
   movedAt: number;
   /** Where the tab is on the screen. */
-  readonly box: Rectangle;
+  box: Rectangle;
 }
 
 export interface BrowserViewPhoneDensityOptions {
@@ -86,6 +88,8 @@ interface ViewportEntry {
   readonly mouseAim: BrowserViewMouseAim;
   /** Whether density lands without its enlargement, for the person's mouse. */
   unenlarged: boolean;
+  /** Density changes the window refused in a row. */
+  refusedChanges: number;
   /** What a density change waits for while the phone touches the page. */
   touchSettled: Promise<void> | null;
   /** The box and the page's metrics are changing in turn: no frame shows either. */
@@ -338,17 +342,19 @@ export class BrowserViewViewport {
       corner: pointer,
       squeeze: 1,
     };
+    const box = {
+      ...corner,
+      width: width * squeeze,
+      height: height * squeeze,
+    };
     const use = (state.personMouse ??= {
       buttonDown: false,
       timer: null,
       pointer,
       movedAt: 0,
-      box: {
-        ...corner,
-        width: width * squeeze,
-        height: height * squeeze,
-      },
+      box,
     });
+    use.box = box;
     use.pointer = pointer;
     use.movedAt = Date.now();
     if (mouse.type === "mouseDown") use.buttonDown = true;
@@ -452,15 +458,20 @@ export class BrowserViewViewport {
       state.rescaling = true;
       const landed = Promise.withResolvers<void>();
       debug?.holdTouchStart(landed.promise);
+      let shouldRetry = false;
       try {
         await this.landDensity(entry, state, requested);
+        state.refusedChanges = 0;
       } catch (error) {
         log.warn("[browser-view] phone density refresh failed", {
           error: describeLogError(error),
         });
+        state.refusedChanges += 1;
         state.unenlarged = previous;
         try {
           await this.landDensity(entry, state, requested);
+          // The window draws again, so the change may land now.
+          shouldRetry = state.refusedChanges < MAX_REFUSED_CHANGES;
         } catch {
           // No density, and the next request lands in full.
           await this.teardownDensityState(entry, state);
@@ -472,6 +483,7 @@ export class BrowserViewViewport {
         landed.resolve();
         this.phoneDensity?.onRescaled(entry);
       }
+      if (shouldRetry) this.refreshDensity(entry, state);
     });
     state.work = refreshWork.then(
       () => undefined,
@@ -520,6 +532,7 @@ export class BrowserViewViewport {
         },
       ),
       unenlarged: false,
+      refusedChanges: 0,
       touchSettled: null,
       rescaling: false,
       work: Promise.resolve(),

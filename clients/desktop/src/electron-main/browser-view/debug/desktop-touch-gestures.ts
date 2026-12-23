@@ -417,6 +417,9 @@ function desktopTouchGestureSource(): string {
         src: image ? url(image.currentSrc || image.src) : null,
         rect: toTile(box),
       });
+      // The reader may have dropped the last report since, so an unchanged
+      // selection is reported again for a new menu.
+      reported = null;
       reportSelection();
     }, 0);
   }), true);
@@ -491,8 +494,6 @@ function desktopTouchGestureSource(): string {
       try { control.setSelectionRange(val.length, val.length); } catch {}
       return;
     }
-    const curStart = control.selectionStart, curEnd = control.selectionEnd;
-    if (curStart !== null && curEnd !== null && curStart !== curEnd) return;
     const style = getComputedStyle(control);
     const bounds = control.getBoundingClientRect();
     const scale = control.offsetHeight > 0 ? bounds.height / control.offsetHeight : 1;
@@ -515,6 +516,8 @@ function desktopTouchGestureSource(): string {
         idx = i;
       }
     }
+    const curStart = control.selectionStart, curEnd = control.selectionEnd;
+    if (curStart !== null && curEnd !== null && curStart !== curEnd && idx >= curStart && idx <= curEnd) return;
     let wStart = idx, wEnd = idx;
     while (wStart > 0 && !/\s/.test(val[wStart - 1])) wStart -= 1;
     while (wEnd < val.length && !/\s/.test(val[wEnd])) wEnd += 1;
@@ -899,6 +902,8 @@ export class DesktopTouchGestures {
     }
     return () => {
       this.sinks.delete(sink);
+      // Nobody is left to be shown the menu.
+      if (this.sinks.size === 0) this.cancelLongPressHold();
     };
   }
 
@@ -1282,6 +1287,7 @@ export class DesktopTouchGestures {
     issuedAt: number,
   ): void {
     this.cancelLongPressHold();
+    if (this.sinks.size === 0) return;
     const token = (this.holdToken += 1);
     const hold: ActiveLongPressHold = {
       token,

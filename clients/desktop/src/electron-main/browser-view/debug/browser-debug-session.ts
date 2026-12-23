@@ -668,7 +668,7 @@ export class BrowserDebugSession {
         command.kind === "cdpRefreshTouchSelection" ||
         command.kind === "cdpTouchMenuAction"
       ) {
-        return this.dispatchTouchGestureCommand(
+        return await this.dispatchTouchGestureCommand(
           route,
           command,
           issuedAt,
@@ -1873,6 +1873,9 @@ export class BrowserDebugSession {
             // Another client's attachment outlives this release.
             this.viewportDensityClearOwed =
               this.viewportDensityOverride === null && this.isAttached();
+            // A lease taken meanwhile is already ready and sends none itself.
+            if (this.leases > 0 || this.bareLeases > 0)
+              this.sendOwedDensityClear();
           });
       }
       this.viewportDensityOverride = null;

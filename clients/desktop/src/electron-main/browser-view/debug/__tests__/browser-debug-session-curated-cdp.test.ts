@@ -150,6 +150,25 @@ function metricsSetSent(browserDebugger: FakeDebugger): Promise<void> {
 }
 
 describe("BrowserDebugSession curated CDP dispatch", () => {
+  it("resolves a refused gesture command with a failure", async () => {
+    const harness = createHarness();
+    await harness.session.acquire().ready();
+
+    await expect(
+      harness.session.dispatchAround(
+        ROOT_TARGET,
+        { kind: "cdpDropTouchSelectionHandle" },
+        harness.session.inputResetCount(),
+        (send) => send(1),
+        () => "the page changed",
+      ),
+    ).resolves.toEqual({
+      kind: "cdpDropTouchSelectionHandle",
+      ok: false,
+      error: { kind: "cdp_error", message: "the page changed", code: null },
+    });
+  });
+
   it("dispatches curated touch input through the leased debugger session", async () => {
     const harness = createHarness();
     const lease = harness.session.acquire();
@@ -903,9 +922,11 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
 
   /**
    * The last lease goes while another client holds the debugger. Returns once
-   * the clear that release sent has been answered.
+   * the clear that release sent has been answered, or with it still pending.
    */
-  async function densityReleasedOnAnotherClient(answer: "refused" | "cleared") {
+  async function densityReleasedOnAnotherClient(
+    answer: "refused" | "cleared" | "pending",
+  ) {
     const harness = createHarness();
     const browserDebugger = harness.webContents.debugger;
     browserDebugger.attached = true;
@@ -916,6 +937,12 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
       browserDebugger.failures.set(
         "Emulation.clearDeviceMetricsOverride",
         new Error("Clear refused"),
+      );
+    }
+    if (answer === "pending") {
+      browserDebugger.deferResponse(
+        "Emulation.clearDeviceMetricsOverride",
+        undefined,
       );
     }
     const sendCommand = browserDebugger.sendCommand.bind(browserDebugger);
@@ -933,10 +960,19 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     spy.mockRestore();
     browserDebugger.failures.delete("Emulation.clearDeviceMetricsOverride");
     // Waited on after the session's own handler was attached to it.
-    await Promise.allSettled([releaseClear]);
+    const answered = () => Promise.allSettled([releaseClear]);
+    if (answer !== "pending") await answered();
     const released = browserDebugger.commands.length;
     return {
       session: harness.session,
+      refusePendingClear: async () => {
+        browserDebugger.rejectResponse(
+          "Emulation.clearDeviceMetricsOverride",
+          undefined,
+          new Error("Clear refused"),
+        );
+        await answered();
+      },
       clearsSinceRelease: () =>
         browserDebugger.commands
           .slice(released)
@@ -968,6 +1004,25 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
       expect(released.clearsSinceRelease()).toBe(0);
     },
   );
+
+  it("sends a density clear again when it is refused after the next lease is ready", async () => {
+    const released = await densityReleasedOnAnotherClient("pending");
+    await released.session.acquire().ready();
+
+    await released.refusePendingClear();
+
+    expect(released.clearsSinceRelease()).toBe(1);
+  });
+
+  it("sends no further clear when an old one is refused after the next lease set its own density", async () => {
+    const released = await densityReleasedOnAnotherClient("pending");
+    await released.session.acquire().ready();
+    await released.session.setViewportDensityOverride(PHONE_DENSITY);
+
+    await released.refusePendingClear();
+
+    expect(released.clearsSinceRelease()).toBe(0);
+  });
 
   it("inherits a same-process frame route without attaching a child target", async () => {
     const harness = createHarness();
