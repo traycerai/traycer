@@ -45,6 +45,11 @@ export interface SkillListView {
   readonly folding: Folding;
 }
 
+/** Changes the view from how it stands, which can be newer than what the list shows. */
+export type ChangeSkillListView = (
+  change: (view: SkillListView) => SkillListView,
+) => void;
+
 export const OPENING_VIEW: SkillListView = {
   search: "",
   ticks: NO_TICKS,
