@@ -41,6 +41,9 @@ export function skillModeLabel(setting: SkillSetting): string {
   }
 }
 
+/** Why a skill cannot be set to Self-evolving while a removal, or several changes, wait on it. */
+export const DECIDE_FIRST = "Decide on what waits first.";
+
 /** Shown in a review dialog footer when the person is not the reviewer. */
 export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
 

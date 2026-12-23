@@ -519,6 +519,8 @@ export const skillWrittenSchema = z.discriminatedUnion("outcome", [
     mode: skillModeSchema,
     held: z.array(z.unknown()),
     released: z.array(z.unknown()),
+    /** Auto-update put the repository's version in place of edits made here. */
+    resetFromCustomized: z.boolean().default(false),
   }),
 ]);
 export type SkillWritten = z.infer<typeof skillWrittenSchema>;

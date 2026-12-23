@@ -23,6 +23,7 @@ import {
   type SkillRepositoryScanAnswer,
   type SkillWritten,
 } from "./skill-store-answers";
+import { DECIDE_FIRST } from "./skill-store-words";
 import {
   skillPlacesAnswerSchema,
   type SkillPlacesAnswer,
@@ -84,6 +85,7 @@ const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
     "skill_name_bots_and_tasks_only",
     "Under this name it can apply only to bots and tasks.",
   ],
+  ["skill_decide_first", DECIDE_FIRST],
 ]);
 
 interface SkillStoreAnswer {

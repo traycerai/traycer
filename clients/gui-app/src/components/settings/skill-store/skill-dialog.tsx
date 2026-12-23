@@ -6,7 +6,10 @@ import {
   useSkillVersionQuery,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import {
+  AgentSpinningDots,
+  MutedAgentSpinner,
+} from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -75,6 +78,7 @@ import {
   takeAgainDescription,
   takeAgainTitle,
   waitingLine,
+  whileWaiting,
   type SkillMark,
   type SkillSettingOption,
 } from "./skill-dialog-words";
@@ -211,8 +215,13 @@ function useSkillSettingOptions(
       ? (skill.owner.environmentId ?? pageEnvironmentId)
       : null,
   );
-  if (followed === null)
-    return skillModeOptions(source, skill.owner.kind === "user");
+  if (followed === null) {
+    const options = skillModeOptions(source, skill.owner.kind === "user");
+    // The setting a skill has already stays as it is offered.
+    return skill.mode === "self_evolving"
+      ? options
+      : whileWaiting(options, skill.waiting);
+  }
   const mayPropose =
     repositories.data?.some(
       (repository) =>
@@ -883,7 +892,14 @@ function TakeUpdateButton(props: {
       disabled={writing}
       onClick={() => take.mutate(props.update)}
     >
-      {take.isPending ? <MutedAgentSpinner /> : null}
+      {take.isPending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+          tone="inherit"
+        />
+      ) : null}
       Take update
     </Button>
   );
