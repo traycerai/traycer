@@ -24,7 +24,7 @@ export const LAYOUT = defineSettingsSection("layout", {
     availableWhen: alwaysAvailable,
     label: "Layout",
     description:
-      "Where the app's chrome sits and how much of it shows. Changes apply right away.",
+      "Choose where tabs, sidebars and controls appear. Changes apply immediately.",
     keywords: [
       "chrome",
       "customize",
@@ -49,8 +49,7 @@ export const LAYOUT = defineSettingsSection("layout", {
     // What pressing it actually does (L-87): the editor always opens a sample
     // workspace, so the user's own task is never rearranged under them. The old
     // copy said "where it lives", which read as "in your task".
-    description:
-      "Point at the app's own chrome in a sample workspace and change it there. The areas on this page are the same set of settings.",
+    description: "Select part of the sample workspace to customize it.",
     availableWhen: isLayoutEditorAvailable,
     keywords: [
       "customize",

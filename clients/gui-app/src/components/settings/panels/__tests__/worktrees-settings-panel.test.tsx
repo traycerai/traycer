@@ -149,7 +149,12 @@ vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
 // Render the Radix dropdown menus inline + always-open so tests can assert /
 // click the Select and Sort menu items without fighting pointer-open semantics
 // in jsdom (mirrors the established mock in folder-controls.test).
-vi.mock("@/components/ui/dropdown-menu", () => {
+vi.mock("@/components/ui/dropdown-menu", async () => {
+  const { createContext, useContext } = await import("react");
+  const RadioContext = createContext<{
+    readonly value: string;
+    readonly onValueChange: (value: string) => void;
+  } | null>(null);
   const passthrough = (props: { readonly children: ReactNode }): ReactNode =>
     props.children;
   const item = (props: {
@@ -191,6 +196,24 @@ vi.mock("@/components/ui/dropdown-menu", () => {
       {props.children}
     </button>
   );
+  function RadioItem(props: {
+    readonly value: string;
+    readonly children: ReactNode;
+    readonly "data-testid": string;
+  }): ReactNode {
+    const group = useContext(RadioContext);
+    return (
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={group?.value === props.value}
+        data-testid={props["data-testid"]}
+        onClick={() => group?.onValueChange(props.value)}
+      >
+        {props.children}
+      </button>
+    );
+  }
   return {
     DropdownMenu: passthrough,
     DropdownMenuTrigger: passthrough,
@@ -205,6 +228,16 @@ vi.mock("@/components/ui/dropdown-menu", () => {
     ),
     DropdownMenuItem: item,
     DropdownMenuCheckboxItem: checkboxItem,
+    DropdownMenuRadioGroup: (props: {
+      readonly value: string;
+      readonly onValueChange: (value: string) => void;
+      readonly children: ReactNode;
+    }) => (
+      <RadioContext.Provider value={props}>
+        {props.children}
+      </RadioContext.Provider>
+    ),
+    DropdownMenuRadioItem: RadioItem,
     DropdownMenuSeparator: () => <div role="separator" />,
     DropdownMenuLabel: (props: { readonly children: ReactNode }) => (
       <div>{props.children}</div>
@@ -1745,7 +1778,9 @@ describe("WorktreesList delete flow", () => {
     expect(menu.className).toContain("w-max");
     expect(menu.className).toContain("14rem");
     expect(
-      within(menu).getByRole("button", { name: "Manage script" }),
+      within(menu).getByRole("button", {
+        name: "Edit scripts for deletion…",
+      }),
     ).not.toBeNull();
     expect(within(menu).getByTestId("worktree-row-copy-path")).not.toBeNull();
     const deleteButton = within(menu).getByRole("button", {
@@ -1814,7 +1849,7 @@ describe("WorktreesList delete flow", () => {
     if (row === null) throw new Error("expected feat-clean row");
     fireEvent.click(
       within(row as HTMLElement).getByRole("button", {
-        name: "Manage script",
+        name: "Edit scripts for deletion…",
       }),
     );
 
@@ -4563,7 +4598,13 @@ describe("WorktreesList v1.2 signals", () => {
       "Delete worktree feat-unknown",
     ]);
 
+    expect(
+      screen.getByTestId("worktrees-sort-newest").getAttribute("aria-checked"),
+    ).toBe("true");
     fireEvent.click(screen.getByTestId("worktrees-sort-oldest"));
+    expect(
+      screen.getByTestId("worktrees-sort-oldest").getAttribute("aria-checked"),
+    ).toBe("true");
 
     // "Oldest": reverses the dated rows, null still last.
     expect(order()).toEqual([

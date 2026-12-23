@@ -364,6 +364,13 @@ function OpenStopSharingSession(
           onChange: accounts.change,
         })}
         onOpenChange={onOpenChange}
+        onRetry={
+          supported === true
+            ? () => {
+                void preview.refetch();
+              }
+            : null
+        }
         onStop={onStop}
       />
       {signingIn !== null && personalProfiles !== null ? (
@@ -391,7 +398,10 @@ function stopPreviewStatus(
   choicesChanged: boolean,
   refusalRefreshPending: boolean,
 ): StopPreviewStatus {
-  if (refusalRefreshPending || (choicesChanged && preview.isFetching))
+  if (
+    refusalRefreshPending ||
+    ((choicesChanged || preview.error !== null) && preview.isFetching)
+  )
     return "loading";
   if (supported === false) return "failed";
   if (preview.error !== null)

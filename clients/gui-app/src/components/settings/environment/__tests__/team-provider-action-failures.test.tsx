@@ -489,6 +489,7 @@ describe("Cloud provider writes", () => {
     overridesReady: true,
     focusKey: null,
     offlineNote: null,
+    nativeDiscovery: "ready",
     nativeProviders: [],
     liveClient: null,
     overrides: [],

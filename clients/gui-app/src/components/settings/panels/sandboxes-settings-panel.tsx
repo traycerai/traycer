@@ -554,6 +554,22 @@ function useTeamPodAccess(
   );
 }
 
+function SandboxNoMatches(props: {
+  readonly shownCount: number;
+  readonly unstartedShown: boolean;
+  readonly onClear: () => void;
+}): ReactNode {
+  if (props.shownCount > 0 || props.unstartedShown) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-5 py-4 text-ui-sm text-muted-foreground">
+      <span>No sandboxes match.</span>
+      <Button type="button" variant="outline" size="sm" onClick={props.onClear}>
+        Clear search and filters
+      </Button>
+    </div>
+  );
+}
+
 function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const { configuration, configurations } = props;
   const canEdit = useCanEditConfiguration();
@@ -723,6 +739,11 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
           )}
         </div>
       </div>
+      <SandboxNoMatches
+        shownCount={shown.length}
+        unstartedShown={unstartedShown}
+        onClear={() => setFilter(SANDBOX_ROW_FILTER_NONE)}
+      />
       <ul className="divide-y divide-border/60">
         {shown.map(({ row, pod }) => {
           const facts = rowFacts(row);

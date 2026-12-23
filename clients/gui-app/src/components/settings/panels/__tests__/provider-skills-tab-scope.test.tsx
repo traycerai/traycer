@@ -281,7 +281,7 @@ function confirmRemove(): void {
   fireEvent.click(
     within(screen.getByTestId("confirm-destructive-dialog")).getByRole(
       "button",
-      { name: "Remove" },
+      { name: "Delete skill" },
     ),
   );
 }
@@ -353,7 +353,9 @@ describe("<ProviderSkillsTab /> scope (F5)", () => {
 
     chooseScopeOption(/app/);
     fireEvent.click(screen.getByRole("button", { name: /Open find-skills/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete skill from disk…" }),
+    );
     confirmRemove();
 
     expect(skillMocks.mutateCalls).toEqual([

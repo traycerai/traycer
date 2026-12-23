@@ -104,6 +104,19 @@ function pageNumbers(
   };
 }
 
+describe("empty comment instructions", () => {
+  it.each([
+    ["html", "No open comments. Turn on Comments and select an element."],
+    [
+      "canvas",
+      "No open comments. Select an element and choose Comment, or turn on Comments to place a pin.",
+    ],
+  ] as const)("describes how to comment on %s", (artifactType, message) => {
+    renderSidebar(artifactType, [], new Map());
+    expect(screen.getByText(message)).toBeTruthy();
+  });
+});
+
 interface ExpectedCard {
   readonly quote: string;
   /** The number on the card's pin, or `null` for a card that has none. */

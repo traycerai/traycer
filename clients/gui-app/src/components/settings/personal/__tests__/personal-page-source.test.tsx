@@ -753,7 +753,9 @@ describe("PersonalPageFrame's source, one per pick", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Reset model routing" }),
     );
-    await userEvent.click(screen.getByRole("button", { name: "Reset" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Reset model routing" }),
+    );
 
     await waitFor(() => {
       expect(mounted.sent("environment.configuration.items.put")).toMatchObject(

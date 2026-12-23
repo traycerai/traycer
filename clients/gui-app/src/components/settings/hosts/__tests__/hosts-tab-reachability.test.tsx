@@ -14,6 +14,7 @@ import {
   hostOverviewTabForIntent,
   type HostOverviewTab,
 } from "@/components/settings/panels/host-overview.definitions";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HostOverviewTabs } from "@/components/settings/panels/host-overview-tabs";
 import {
   NO_HOST_OVERVIEW_TAB_BADGES,
@@ -172,6 +173,12 @@ describe("Host overview tabs and header", () => {
         <HostOverviewHeaderActions
           hostName="Studio"
           primaryAction={null}
+          menuItems={<DropdownMenuItem>Stop</DropdownMenuItem>}
+          destructiveMenuItems={
+            <DropdownMenuItem variant="destructive">
+              Destroy sandbox…
+            </DropdownMenuItem>
+          }
           restartDegrade={null}
           doctorDegrade={null}
           restartPending={false}
@@ -207,9 +214,18 @@ describe("Host overview tabs and header", () => {
     );
     expect(
       screen.getByTestId("host-overview-run-doctor").textContent,
-    ).toContain("Run doctor");
+    ).toContain("Run diagnostics");
     expect(
       screen.getByTestId("host-overview-copy-host-id").textContent,
     ).toContain("Copy host ID");
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual([
+      "Stop",
+      "Restart host",
+      "Run diagnostics",
+      "Copy host ID",
+      "Destroy sandbox…",
+    ]);
   });
 });

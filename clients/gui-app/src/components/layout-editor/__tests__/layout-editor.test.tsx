@@ -503,7 +503,7 @@ describe("the inspector chrome", () => {
 
   function openMoreWaysOut(): void {
     fireEvent.pointerDown(
-      screen.getByRole("button", { name: "More ways out" }),
+      screen.getByRole("button", { name: "Finish or discard layout changes" }),
       { button: 0 },
     );
   }

@@ -358,7 +358,7 @@ function buildHelpMenu(
         click: () => actions.openExternal(TRAYCER_RELEASE_NOTES_URL),
       },
       {
-        label: "Report issue",
+        label: "Report issue…",
         click: (_item, browserWindow) =>
           actions.command("app.reportIssue", browserWindow ?? null),
       },
@@ -457,7 +457,7 @@ function restartHostItems(
   if (!state.offerRestartHost) return [];
   return [
     {
-      label: "Restart host",
+      label: "Restart host…",
       click: (_item, browserWindow) =>
         actions.command("host.restart", browserWindow ?? null),
     },

@@ -99,7 +99,7 @@ it.each(["remote", "handoff"] as const)(
         editor.view.dom.dispatchEvent(new Event(ARTIFACT_LINK_CREATE_EVENT));
       });
       const url = await screen.findByRole<HTMLInputElement>("textbox", {
-        name: "Link URL",
+        name: "Page or URL",
       });
       fireEvent.change(url, { target: { value: "#synthetic-link" } });
       if (mode === "remote") {
@@ -397,15 +397,12 @@ it.each(["remote", "handoff"] as const)(
         editor.view.dom.dispatchEvent(new Event(ARTIFACT_LINK_CREATE_EVENT));
       });
       const url = await screen.findByRole<HTMLInputElement>("textbox", {
-        name: "Link URL",
+        name: "Page or URL",
       });
       expect(url.value).toBe("#old-href");
-      fireEvent.change(
-        screen.getByRole("textbox", { name: "Link display text" }),
-        {
-          target: { value: "Alpha revised" },
-        },
-      );
+      fireEvent.change(screen.getByRole("textbox", { name: "Text" }), {
+        target: { value: "Alpha revised" },
+      });
       if (mode === "remote") {
         Y.applyUpdate(peer, Y.encodeStateAsUpdate(first.doc));
         const basis = Y.encodeStateVector(first.doc);
@@ -417,7 +414,7 @@ it.each(["remote", "handoff"] as const)(
         act(() => prepared.install());
       }
       const input = screen.getByRole<HTMLInputElement>("textbox", {
-        name: "Link URL",
+        name: "Page or URL",
       });
       const form = input.closest("form");
       if (form === null) throw new Error("Missing form");

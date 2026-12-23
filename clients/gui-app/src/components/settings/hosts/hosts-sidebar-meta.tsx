@@ -55,7 +55,7 @@ function renderLocalHostSidebarMeta(
     localHost.health.state === "online" ||
     localHost.health.state === "reported-reachable";
   const canUpdate = isOnline && localHost.updateState === "available";
-  const meta = localHost.isLocalMachine ? "This Mac" : null;
+  const meta = localHost.isLocalMachine ? "This computer" : null;
   if (meta === null && !canUpdate) return null;
   return (
     <span className="inline-flex shrink-0 items-center gap-1.5">
@@ -73,7 +73,7 @@ function renderLocalHostSidebarMeta(
 }
 
 /**
- * Trailing count, "This Mac" tag, and update mark on the sidebar's `Hosts` /
+ * Trailing count, "This computer" tag, and update mark on the sidebar's `Hosts` /
  * `Host` row. Causes zero host dials (reads only `authn-v3` host inventory and
  * already-known scope state).
  */

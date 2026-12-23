@@ -1231,6 +1231,31 @@ describe("<ProviderMcpTab />", () => {
     );
   });
 
+  it("does not promise editing for a read-only server whose tools are unavailable", () => {
+    mcpMocks.listResult.data = {
+      servers: [
+        connectedServer({
+          stdioDegraded: true,
+          origin: {
+            scope: "global",
+            label: "Global settings",
+            path: null,
+            inherited: false,
+            editable: false,
+          },
+        }),
+      ],
+    };
+    renderTab(CURSOR_CAPS, "cursor");
+    fireEvent.click(screen.getByRole("button", { name: /Expand context7/ }));
+    expect(screen.getByText("read-only")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "This server’s tools are unavailable in Traycer chats for this provider.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("renders read-only tools grid for degraded-server-level backing", () => {
     mcpMocks.listResult.data = {
       servers: [
@@ -1570,7 +1595,7 @@ describe("<ProviderMcpTab />", () => {
     expect(screen.getByText("MCP servers give agents tools.")).toBeDefined();
     expect(screen.queryByTestId("provider-mcp-add-dialog")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Add a server" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add MCP server" }));
 
     expect(screen.getByTestId("provider-mcp-add-dialog")).toBeDefined();
   });
@@ -1585,7 +1610,7 @@ describe("<ProviderMcpTab />", () => {
 
     expect(screen.getByText("No MCP servers")).toBeDefined();
     expect(screen.getByText("MCP servers give agents tools.")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Add a server" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add MCP server" })).toBeNull();
   });
 
   it("distinguishes an unmatched query from a truly empty server list", () => {
@@ -1660,7 +1685,7 @@ describe("<ProviderMcpTab />", () => {
       const notice = screen.getByTestId("mcp-binary-absent-notice");
       expect(notice.textContent).toContain("couldn't find the codex CLI");
       expect(notice.textContent).toContain("adding and removing");
-      expect(notice.textContent).toContain("CLI & Args");
+      expect(notice.textContent).toContain("CLI and arguments");
     });
 
     it("stays silent when the host resolved a binary", () => {

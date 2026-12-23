@@ -221,7 +221,7 @@ const APPLIES = "Applies on every host in this environment.";
 const COMES_BACK = "An archived agent returns when it receives a message.";
 const SNAPSHOT_GROUP = "File edit snapshots";
 const SNAPSHOT_DESCRIPTION =
-  "Counted in the conversation's last activity. Older edits may lose Undo and diffs.";
+  "Time since the conversation was last active. Older edits may lose Undo and diffs.";
 const SWITCH_DESCRIPTION = "Keep them in the cloud instead of on disk.";
 const IDLE_GROUP = "Tasks you haven't used lately";
 const ARCHIVED_GROUP = "Archived agents";
@@ -244,11 +244,15 @@ function idleTasksSelect(): HTMLElement {
 }
 
 function archivedChatsSelect(): HTMLElement {
-  return screen.getByRole("combobox", { name: `${ARCHIVED_GROUP}: When` });
+  return screen.getByRole("combobox", {
+    name: `${ARCHIVED_GROUP}: Clean up archived agents`,
+  });
 }
 
 function snapshotsSelect(): HTMLElement {
-  return screen.getByRole("combobox", { name: `${SNAPSHOT_GROUP}: When` });
+  return screen.getByRole("combobox", {
+    name: `${SNAPSHOT_GROUP}: Delete file edit snapshots`,
+  });
 }
 
 /** Waits for the read to land: every control enabled for an owner. */
@@ -370,7 +374,7 @@ describe("<StoragePolicySection />", () => {
     fireEvent.keyDown(snapshotSelect, { key: "Enter" });
     expect(
       screen.getAllByRole("option").map((option) => option.textContent),
-    ).toEqual(["After 7 days", "After 30 days", "After 90 days", "Never"]);
+    ).toEqual(["Never", "After 7 days", "After 30 days", "After 90 days"]);
     fireEvent.keyDown(snapshotSelect, { key: "Escape" });
   });
 

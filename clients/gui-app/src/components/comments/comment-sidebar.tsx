@@ -569,10 +569,12 @@ function emptyMessageFor(
   artifactType: CommentArtifactKind,
 ): string {
   if (filter === "open") {
+    if (artifactType === "html")
+      return "No open comments. Turn on Comments and select an element.";
+    if (artifactType === "canvas")
+      return "No open comments. Select an element and choose Comment, or turn on Comments to place a pin.";
     const howTo =
-      artifactType === "canvas" || artifactType === "html"
-        ? "No open comments. Select an element or place a pin to start a thread"
-        : "No open comments. Select text and click Comment to start a thread";
+      "No open comments. Select text and click Comment to start a thread";
     return shortcutHintsVisible()
       ? `${howTo} (${formatChordForDisplay("mod+alt+m")}).`
       : `${howTo}.`;

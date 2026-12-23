@@ -506,7 +506,7 @@ describe("Secrets page reads on the window host's own environment", () => {
       "confirm-destructive-dialog",
     );
     fireEvent.click(
-      within(removeDialog).getByRole("button", { name: "Remove" }),
+      within(removeDialog).getByRole("button", { name: "Remove secret" }),
     );
     await waitFor(() => {
       expect(

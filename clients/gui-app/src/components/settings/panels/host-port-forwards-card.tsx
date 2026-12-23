@@ -342,14 +342,18 @@ function CutLeaseDialog(props: {
       onOpenChange={(open) => {
         if (!open) props.onClose();
       }}
-      title={lease === null ? "Cut this port?" : `Cut port ${lease.port}?`}
+      title={
+        lease === null
+          ? "Disconnect this port?"
+          : `Disconnect port ${lease.port} on ${props.hostName}?`
+      }
       description={
         lease === null
           ? ""
-          : `${owner} is using port ${lease.port} on ${props.hostName} for "${lease.description}". Cutting closes it here and its open connections; the forward on ${owner} is interrupted and its agent is told. It does not come back on its own.`
+          : `This closes open connections and interrupts forwarding on ${owner}. Forwarding won’t resume automatically. ${owner} is using it for “${lease.description}”; its agent is notified.`
       }
       cascadeSummary={null}
-      actionLabel="Cut"
+      actionLabel="Disconnect port"
       isPending={props.pending}
       onConfirm={() => {
         if (lease !== null) props.onConfirm(lease);
@@ -577,7 +581,7 @@ function HeldLeaseRow(props: {
         data-testid={`host-port-forward-cut-${lease.leaseId}`}
         onClick={props.onCut}
       >
-        Cut
+        Disconnect…
       </Button>
     </li>
   );

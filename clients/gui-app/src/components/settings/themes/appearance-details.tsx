@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { FontPicker } from "@/components/settings/controls/font-picker";
+import { fontLookupStatus } from "@/components/settings/controls/font-lookup-status";
 import { SettingsNumberInput } from "@/components/settings/controls/settings-number-input";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { Switch } from "@/components/ui/switch";
@@ -31,7 +32,11 @@ export function AppearanceFontRows() {
                 void preferences.setAppearancePreference({ promptFontFamily })
               }
               options={fonts.data ?? []}
-              defaultLabel="Same as interface"
+              status={fontLookupStatus(fonts)}
+              onRetry={() => {
+                void fonts.refetch();
+              }}
+              defaultLabel="Same as interface font"
               resetTooltip="Use interface font"
               ariaLabel="Prompt font"
             />

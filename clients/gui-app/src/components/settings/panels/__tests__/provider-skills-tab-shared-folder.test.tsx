@@ -140,7 +140,9 @@ describe("a shared folder's skill on a host that runs environments", () => {
     expect(
       dialog.queryByRole("button", { name: /Update from source/ }),
     ).toBeNull();
-    expect(dialog.queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(
+      dialog.queryByRole("button", { name: "Delete skill from disk…" }),
+    ).toBeNull();
     expect(dialog.getByText(/Traycer reads this folder/)).toBeDefined();
   });
 
@@ -152,7 +154,9 @@ describe("a shared folder's skill on a host that runs environments", () => {
     const dialog = within(openRow("Open own (Cursor)"));
     expect(dialog.getByText("Cursor")).toBeDefined();
     expect(dialog.getByRole("button", { name: "Edit" })).toBeDefined();
-    expect(dialog.getByRole("button", { name: "Remove" })).toBeDefined();
+    expect(
+      dialog.getByRole("button", { name: "Delete skill from disk…" }),
+    ).toBeDefined();
   });
 });
 
@@ -213,7 +217,9 @@ describe("a shared folder's skill on a host from before environments", () => {
 
     const dialog = within(openRow("Open hand-placed (Shared)"));
     expect(dialog.getByRole("button", { name: "Edit" })).toBeDefined();
-    expect(dialog.getByRole("button", { name: "Remove" })).toBeDefined();
+    expect(
+      dialog.getByRole("button", { name: "Delete skill from disk…" }),
+    ).toBeDefined();
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     fireEvent.click(screen.getByRole("button", { name: "Add skill" }));
 
@@ -247,7 +253,9 @@ describe("a shared folder's skill on a host not yet known", () => {
     expect(
       dialog.queryByRole("button", { name: /Update from source/ }),
     ).toBeNull();
-    expect(dialog.queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(
+      dialog.queryByRole("button", { name: "Delete skill from disk…" }),
+    ).toBeNull();
     expect(dialog.getByText("This host is still connecting.")).toBeDefined();
     expect(dialog.queryByText(/Traycer reads this folder/)).toBeNull();
   });

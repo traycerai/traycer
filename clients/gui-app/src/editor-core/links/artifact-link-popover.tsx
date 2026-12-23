@@ -1583,6 +1583,9 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
                 type="button"
                 size="sm"
                 variant="ghost"
+                onPointerDown={(event) => {
+                  if (event.button === 0) event.preventDefault();
+                }}
                 onClick={() => {
                   if (
                     target.mode === "edit" &&

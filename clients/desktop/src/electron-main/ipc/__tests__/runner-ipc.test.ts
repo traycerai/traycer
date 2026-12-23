@@ -6753,7 +6753,11 @@ exit 1
   });
 
   it.each([
-    { label: "Close anyway", answer: true, expected: "native-close" },
+    {
+      label: "Discard changes and close",
+      answer: true,
+      expected: "native-close",
+    },
     { label: "Keep open", answer: false, expected: "cancelled" },
   ])(
     "close-window: an unacknowledged dirty window asks only the close box ($label)",
@@ -7704,7 +7708,7 @@ exit 1
   // Field RCA 2026-07-28: the takeover fallback's host-busy denial resolves
   // `deferred`, and the invoke must RESOLVE it as `declined` rather than
   // reject - a rejected invoke lands on the renderer's reportable error
-  // toast, inviting "Report issue" for a self-recovering condition.
+  // toast, inviting "Report issue…" for a self-recovering condition.
   it.each([
     {
       kind: "deferred" as const,

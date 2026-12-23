@@ -228,7 +228,7 @@ describe("an environment's Providers page follows cloud items and the viewed com
       ).toBe(true);
     });
 
-    await openTab("CLI & Args");
+    await openTab("CLI and arguments");
 
     const managed = await screen.findByTestId("environment-cli-managed");
     expect(within(managed).getByText("Managed")).toBeTruthy();
@@ -246,14 +246,14 @@ describe("an environment's Providers page follows cloud items and the viewed com
   });
 
   describe("when provider_enabled is off in the environment", () => {
-    const INERT_CLAUDE_TABS = ["CLI & Args", "Env", "Permissions"];
+    const INERT_CLAUDE_TABS = ["CLI and arguments", "Variables", "Permissions"];
 
     it("reads off on the rail and dims every tab except Profiles & Limits", async () => {
       await mountEnvironment([claudeWithPack(true)], "editor", [
         providerEnabledItem("claude", false, 1),
       ]);
 
-      await screen.findByRole("tab", { name: "CLI & Args" });
+      await screen.findByRole("tab", { name: "CLI and arguments" });
       await waitFor(() => {
         expect(railPieces("Claude Code").subtitle).toBe("off");
       });
@@ -267,7 +267,7 @@ describe("an environment's Providers page follows cloud items and the viewed com
           name,
         ).toBeTruthy();
       }
-      const usagePane = await openTab("Profiles & Limits");
+      const usagePane = await openTab("Profiles & limits");
       expect(usagePane.hasAttribute("inert")).toBe(false);
     });
 
@@ -287,8 +287,8 @@ describe("an environment's Providers page follows cloud items and the viewed com
     it("leaves nothing inert while the provider is enabled and omits Plugins/Skills/MCP tabs", async () => {
       await mountEnvironment([claudeWithPack(true)], "editor", []);
 
-      await screen.findByRole("tab", { name: "CLI & Args" });
-      for (const name of ["Profiles & Limits", ...INERT_CLAUDE_TABS]) {
+      await screen.findByRole("tab", { name: "CLI and arguments" });
+      for (const name of ["Profiles & limits", ...INERT_CLAUDE_TABS]) {
         const pane = await openTab(name);
         expect(pane.hasAttribute("inert"), name).toBe(false);
       }
@@ -308,7 +308,7 @@ describe("an environment's Providers page follows cloud items and the viewed com
       expect(screen.getByText("Claude Code is off in Acme.")).toBeTruthy();
       expect(screen.queryByText(/Turn it on/)).toBeNull();
 
-      await openTab("CLI & Args");
+      await openTab("CLI and arguments");
       expect(screen.getByText("Claude Code is off in Acme.")).toBeTruthy();
       expect(screen.queryByText(/Turn it on/)).toBeNull();
     });
@@ -318,7 +318,7 @@ describe("an environment's Providers page follows cloud items and the viewed com
     it("lets a team viewer inspect static CLI policy and Permissions read-only without write controls or host tabs", async () => {
       await mountEnvironmentWith([claudeWithPack(true)], "viewer", {});
 
-      const cliPane = await openTab("CLI & Args");
+      const cliPane = await openTab("CLI and arguments");
       expect(cliPane.hasAttribute("inert")).toBe(false);
       const managed = await screen.findByTestId("environment-cli-managed");
       expect(within(managed).getByText("Managed")).toBeTruthy();
@@ -355,9 +355,11 @@ describe("an environment's Providers page follows cloud items and the viewed com
       await userEvent.click(
         await screen.findByRole("button", { name: /^Claude Code/ }),
       );
-      await openTab("Env");
+      await openTab("Variables");
       expect(
-        screen.getByRole("tab", { name: "Env" }).getAttribute("data-state"),
+        screen
+          .getByRole("tab", { name: "Variables" })
+          .getAttribute("data-state"),
       ).toBe("active");
 
       act(() => {
@@ -371,7 +373,7 @@ describe("an environment's Providers page follows cloud items and the viewed com
       await waitFor(() => {
         expect(
           screen
-            .getByRole("tab", { name: "CLI & Args" })
+            .getByRole("tab", { name: "CLI and arguments" })
             .getAttribute("data-state"),
         ).toBe("active");
       });

@@ -9,6 +9,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
 import { Popover, PopoverAnchor } from "@/components/ui/popover";
 import { RateLimitPopover } from "@/components/layout/header/rate-limit-popover";
 import { ResourceMonitorPopover } from "@/components/resources/resource-monitor-popover";
+import { StatusBarUsageRefreshProvider } from "@/components/layout/status-bar/status-bar-usage-refresh-slot";
 import { StatusBarRateLimitCluster } from "@/components/layout/status-bar/status-bar-rate-limit-cluster";
 import { StatusBarResourceSegment } from "@/components/layout/status-bar/status-bar-resource-segment";
 import {
@@ -312,10 +313,11 @@ function ScopedAppStatusBar(props: {
           when a user reaches for it - with usage switched off in Settings, or
           with a pick that cannot be reached.
         */}
-        <Popover open={usagePanelOpen} onOpenChange={setUsageOpen}>
-          <div className="flex h-6 items-center gap-2 px-2 text-ui-xs tabular-nums">
-            {cluster("left")}
-            {/*
+        <StatusBarUsageRefreshProvider>
+          <Popover open={usagePanelOpen} onOpenChange={setUsageOpen}>
+            <div className="flex h-6 items-center gap-2 px-2 text-ui-xs tabular-nums">
+              {cluster("left")}
+              {/*
               The row's one GROWER: the spare room has to be absorbed by
               exactly one box, and a box of its own is the one answer that
               works for all four placements - it holds each cluster against
@@ -324,23 +326,24 @@ function ScopedAppStatusBar(props: {
               exactly what the readout beside it leaves and never pushes it
               off the edge.
             */}
-            <span className="flex-1" />
-            {cluster("right")}
-          </div>
-          {/* Not while the cluster is in the header: the panel is the same
+              <span className="flex-1" />
+              {cluster("right")}
+            </div>
+            {/* Not while the cluster is in the header: the panel is the same
             panel, and the button up there mounts its own. Two of them is two
             subscriptions and two owners for one chord. */}
-          {usageInStrip ? (
-            <RateLimitPopover
-              side="top"
-              align={drawn.usageLimits.side === "left" ? "start" : "end"}
-              onClose={() => setUsageOpen(false)}
-              profileSelection={profileSelection}
-              scope={scope}
-              hasExplicitPick={props.hasExplicitPick}
-            />
-          ) : null}
-        </Popover>
+            {usageInStrip ? (
+              <RateLimitPopover
+                side="top"
+                align={drawn.usageLimits.side === "left" ? "start" : "end"}
+                onClose={() => setUsageOpen(false)}
+                profileSelection={profileSelection}
+                scope={scope}
+                hasExplicitPick={props.hasExplicitPick}
+              />
+            ) : null}
+          </Popover>
+        </StatusBarUsageRefreshProvider>
       </div>
     </StatusBarVisibilityMenu>
   );

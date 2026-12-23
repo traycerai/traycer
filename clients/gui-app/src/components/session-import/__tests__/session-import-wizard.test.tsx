@@ -931,6 +931,20 @@ describe("<SessionImportWizard />", () => {
       "Import 2 sessions",
     );
 
+    act(() => callbacks.onComplete(ZERO_TOTALS));
+    fireEvent.change(screen.getByTestId("session-import-search"), {
+      target: { value: "no matching session" },
+    });
+    expect(
+      screen.getByText("No matching sessions. Try another search."),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("session-import-selection-count").textContent,
+    ).toContain("2 outside this view");
+    expect(screen.getByTestId("session-import-submit").textContent).toBe(
+      "Import 2 sessions",
+    );
+
     fireEvent.change(screen.getByTestId("session-import-search"), {
       target: { value: "" },
     });
@@ -1806,6 +1820,31 @@ describe("<SessionImportWizard /> on a phone", () => {
     expect(screen.getByTestId("session-import-submit").textContent).toContain(
       "Import 2 sessions",
     );
+  });
+
+  it("keeps hidden selections visible and imports them when phone search has no matches", () => {
+    renderPhoneTour();
+    act(() => requireCallbacks().onComplete(ZERO_TOTALS));
+    fireEvent.click(screen.getByTestId("session-import-search-toggle"));
+    fireEvent.change(screen.getByTestId("session-import-search"), {
+      target: { value: "no matching session" },
+    });
+    expect(
+      screen.getByText("No matching sessions. Try another search."),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("session-import-selection-count").textContent,
+    ).toContain("2 outside this view");
+    expect(
+      screen.queryByRole("checkbox", {
+        name: "Select all available sessions shown",
+      }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Import 2 sessions" }));
+    expect(startSessionImportRunMock.mock.calls[0][0].selections).toEqual([
+      { harness: "claude", nativeSessionId: "s1" },
+      { harness: "claude", nativeSessionId: "s2" },
+    ]);
   });
 
   it("marks the filter control once any filter differs from its default", () => {

@@ -83,7 +83,7 @@ describe("a configuration's host-only content on Traycer cloud with no computer"
     });
 
     await userEvent.click(
-      await screen.findByRole("tab", { name: "Profiles & Limits" }),
+      await screen.findByRole("tab", { name: "Profiles & limits" }),
     );
     const panel = screen.getByRole("tabpanel");
     expect(
@@ -106,7 +106,7 @@ describe("a configuration's host-only content on Traycer cloud with no computer"
     });
 
     await userEvent.click(
-      await screen.findByRole("tab", { name: "Profiles & Limits" }),
+      await screen.findByRole("tab", { name: "Profiles & limits" }),
     );
     await waitFor(() => {
       expect(
@@ -132,7 +132,7 @@ describe("a configuration's host-only content on Traycer cloud with no computer"
       wrapper: withRunnerHost(harness.Wrapper),
     });
     await userEvent.click(
-      await screen.findByRole("tab", { name: "Profiles & Limits" }),
+      await screen.findByRole("tab", { name: "Profiles & limits" }),
     );
 
     expect(

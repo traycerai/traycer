@@ -1126,7 +1126,7 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
     ).toBe(true);
   });
 
-  it("an ACCEPTED install locks the rename pencil and Run doctor with the rest of the page — neither may dispatch against a host mid-swap", async () => {
+  it("an ACCEPTED install locks the rename pencil and Run diagnostics with the rest of the page — neither may dispatch against a host mid-swap", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,

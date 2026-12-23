@@ -95,7 +95,7 @@ export async function maybePromptRelocateToApplications(): Promise<void> {
 
   const { response } = await dialog.showMessageBox({
     type: "question",
-    buttons: ["Move to Applications Folder", "Not Now"],
+    buttons: ["Move to Applications", "Not now"],
     defaultId: 0,
     cancelId: 1,
     message: "Move Traycer to your Applications folder?",
@@ -139,8 +139,8 @@ export async function maybePromptRelocateToApplications(): Promise<void> {
         // user only agreed to "move", not to deleting an existing install.
         const replace = dialog.showMessageBoxSync({
           type: "question",
-          buttons: ["Replace", "Cancel"],
-          defaultId: 0,
+          buttons: ["Replace older copy", "Cancel"],
+          defaultId: 1,
           cancelId: 1,
           message: "Replace the existing Traycer in your Applications folder?",
           detail:

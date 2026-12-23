@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { LayoutFormHostContext } from "@/components/layout-editor/inspector/layout-form-host";
 import { SurfaceSection } from "@/components/layout-editor/inspector/surface-section";
+import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { writeArrangement } from "@/lib/layout/arrangement-gestures";
 import {
   DEFAULT_ARRANGEMENT,
@@ -202,6 +203,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setMobileApp(false);
+  setPhoneLayoutOnly(false);
   useLayoutEditorStore.getState().endSession();
 });
 
@@ -213,16 +216,18 @@ afterEach(() => {
 describe("the rows a Compact reading ignores are disabled, never removed", () => {
   const DETAILED_REASON = "Set Density to Detailed to use this.";
   const STATUS_BAR_REASON = "Set Location to the status bar to use this.";
+  const DESKTOP_REASON =
+    "The desktop status bar shows Usage. Open it to see readings.";
 
-  it("draws every row live while both readings sit in the status bar, where Auto is Detailed", () => {
+  it("disables usage reading controls in the desktop footer while keeping resource controls live", () => {
     render(<StatusBarSurface />);
 
     expect(drawn("usageLimits")).toEqual({
-      density: "live",
-      percentShows: "live",
-      resetTime: "live",
+      density: "disabled",
+      percentShows: "disabled",
+      resetTime: "disabled",
       metrics: "absent",
-      readingStyle: "live",
+      readingStyle: "disabled",
     });
     expect(drawn("resourceMonitor")).toEqual({
       density: "live",
@@ -233,7 +238,7 @@ describe("the rows a Compact reading ignores are disabled, never removed", () =>
     });
   });
 
-  it("disables Reading style, Percent shows and Reset time, each with the reason, once a pick of Compact resolves", () => {
+  it("keeps desktop footer controls disabled when Compact was saved", () => {
     act(() => {
       useLayoutStore.getState().setRegionValues("usageLimits", {
         density: "compact",
@@ -242,14 +247,14 @@ describe("the rows a Compact reading ignores are disabled, never removed", () =>
     render(<StatusBarSurface />);
 
     expect(drawn("usageLimits")).toEqual({
-      density: "live",
+      density: "disabled",
       percentShows: "disabled",
       resetTime: "disabled",
       metrics: "absent",
       readingStyle: "disabled",
     });
-    const reasons = reasonsIn("usageLimits", DETAILED_REASON);
-    expect(reasons).toHaveLength(3);
+    const reasons = reasonsIn("usageLimits", DESKTOP_REASON);
+    expect(reasons).toHaveLength(4);
     for (const reason of reasons) {
       expect(reason.getAttribute("data-row-availability")).toBe("disabled");
     }
@@ -361,29 +366,40 @@ describe("the rows a Compact reading ignores are disabled, never removed", () =>
     expect(drawn("usageLimits").readingStyle).toBe("disabled");
 
     setArrangement({ usageHost: "status-bar" });
-    expect(drawn("usageLimits").readingStyle).toBe("live");
+    expect(drawn("usageLimits").readingStyle).toBe("disabled");
     expect(reasonsIn("usageLimits", STATUS_BAR_REASON)).toHaveLength(0);
+    expect(reasonsIn("usageLimits", DESKTOP_REASON)).toHaveLength(4);
   });
 
-  it("writes the Reading style pick", () => {
+  it("preserves a saved Reading style when desktop footer controls are disabled", () => {
+    useLayoutStore
+      .getState()
+      .setRegionValues("usageLimits", { readingStyle: "full" });
     render(<StatusBarSurface />);
-
     const group = within(section("usageLimits")).getByRole("radiogroup", {
       name: "Reading style",
     });
     expect(
       within(group)
-        .getAllByRole("radio")
-        .map((radio) => radio.getAttribute("aria-label")),
-    ).toEqual(["Bar", "Percent", "Bar and percent", "Everything"]);
-    expect(
-      within(group)
-        .getByRole("radio", { name: "Bar" })
+        .getByRole("radio", { name: "Everything" })
         .getAttribute("aria-checked"),
     ).toBe("true");
+    expect(
+      within(group).getByRole("radio", { name: "Bar" }).matches(":disabled"),
+    ).toBe(true);
+  });
 
+  it("saves Reading style from the detailed phone footer", () => {
+    setMobileApp(true);
+    setPhoneLayoutOnly(true);
+    useLayoutStore
+      .getState()
+      .setRegionValues("usageLimits", { density: "detailed" });
+    render(<StatusBarSurface />);
+    const group = within(section("usageLimits")).getByRole("radiogroup", {
+      name: "Reading style",
+    });
     fireEvent.click(within(group).getByRole("radio", { name: "Everything" }));
-
     expect(useLayoutStore.getState().overrides.usageLimits?.readingStyle).toBe(
       "full",
     );
@@ -391,11 +407,7 @@ describe("the rows a Compact reading ignores are disabled, never removed", () =>
 
   it("names what Auto resolves to at the current spot", () => {
     render(<StatusBarSurface />);
-    expect(
-      within(section("usageLimits")).getByText(
-        /^Auto is detailed in the status bar/,
-      ),
-    ).toBeTruthy();
+    expect(reasonsIn("usageLimits", DESKTOP_REASON)).toHaveLength(4);
 
     setArrangement({ usageHost: "header", tabStripPlacement: "top" });
     expect(

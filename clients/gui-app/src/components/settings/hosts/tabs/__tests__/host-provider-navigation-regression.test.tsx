@@ -163,7 +163,7 @@ describe("HostProvidersTab navigation regressions", () => {
     render(<ControlledHostProvidersTab />, { wrapper: harness.Wrapper });
 
     const first = await screen.findByRole("tab", {
-      name: "CLI & Args",
+      name: "CLI and arguments",
       selected: true,
     });
     const tablist = screen.getByRole("tablist", { name: "Provider settings" });
@@ -183,8 +183,11 @@ describe("HostProvidersTab navigation regressions", () => {
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(tabs.at(-1));
     await user.keyboard("{ArrowRight}{ArrowRight}");
-    const envTab = screen.getByRole("tab", { name: "Env", selected: true });
-    const panel = screen.getByRole("tabpanel", { name: "Env" });
+    const envTab = screen.getByRole("tab", {
+      name: "Variables",
+      selected: true,
+    });
+    const panel = screen.getByRole("tabpanel", { name: "Variables" });
     expect(envTab.getAttribute("aria-controls")).toBe(panel.id);
     expect(panel.getAttribute("aria-labelledby")).toBe(envTab.id);
 
@@ -240,7 +243,7 @@ describe("HostProvidersTab navigation regressions", () => {
     await renderOfflineProviderTab();
 
     expect(
-      await screen.findByRole("tabpanel", { name: "CLI & Args" }),
+      await screen.findByRole("tabpanel", { name: "CLI and arguments" }),
     ).toBeTruthy();
     expect(
       screen.getByTestId("host-provider-menu-trigger").textContent,
@@ -253,7 +256,9 @@ describe("HostProvidersTab navigation regressions", () => {
 
     await renderOfflineProviderTab();
 
-    expect(await screen.findByRole("tabpanel", { name: "Env" })).toBeTruthy();
+    expect(
+      await screen.findByRole("tabpanel", { name: "Variables" }),
+    ).toBeTruthy();
     expect(
       screen.getByTestId("host-provider-menu-trigger").textContent,
     ).toContain("Claude Code");

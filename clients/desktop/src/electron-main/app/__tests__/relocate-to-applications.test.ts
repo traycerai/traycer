@@ -69,6 +69,31 @@ describe("maybePromptRelocateToApplications", () => {
     expect(app.moveToApplicationsFolder).toHaveBeenCalledTimes(1);
   });
 
+  it("focuses Cancel before replacing an older copy", async () => {
+    const { app, dialog, relocate } = await loadRelocate({
+      platform: "darwin",
+      isPackaged: true,
+      isInApplicationsFolder: false,
+      messageBoxResponse: 0,
+    });
+    dialog.showMessageBoxSync.mockReturnValue(1);
+    app.moveToApplicationsFolder.mockImplementation(
+      (options: { readonly conflictHandler: (kind: "exists") => boolean }) =>
+        options.conflictHandler("exists"),
+    );
+
+    await relocate.maybePromptRelocateToApplications();
+
+    expect(dialog.showMessageBoxSync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        buttons: ["Replace older copy", "Cancel"],
+        defaultId: 1,
+        cancelId: 1,
+      }),
+    );
+    expect(relocate.isRelocationRelaunchPending()).toBe(false);
+  });
+
   it("does nothing when the app is already in Applications", async () => {
     const { app, dialog, relocate } = await loadRelocate({
       platform: "darwin",

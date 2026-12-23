@@ -256,7 +256,7 @@ function renderTab(): void {
  * The confirmation's destructive button, by role.
  *
  * Scoped through the dialog rather than queried globally even though a bare
- * `getByRole("button", { name: "Remove" })` happens to work: the skill dialog
+ * `getByRole("button", { name: "Delete skill from disk…" })` happens to work: the skill dialog
  * behind it has its own "Remove", and the only reason that one is not also a
  * match is that Radix `aria-hidden`s the background while a modal is open. So
  * the global query returns the CONFIRM button here and the SKILL dialog's
@@ -266,14 +266,14 @@ function renderTab(): void {
 function confirmAction(): HTMLElement {
   return within(screen.getByTestId("confirm-destructive-dialog")).getByRole(
     "button",
-    { name: "Remove" },
+    { name: "Delete skill" },
   );
 }
 
 function confirmUpdateAction(): HTMLElement {
   return within(screen.getByTestId("confirm-destructive-dialog")).getByRole(
     "button",
-    { name: "Update" },
+    { name: "Overwrite edits" },
   );
 }
 
@@ -431,6 +431,38 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     ).toBeDefined();
   });
 
+  it("hides a one-type filter and lets an empty filtered list show all types", async () => {
+    const user = userEvent.setup();
+    skillMocks.skills = [FIND_SKILLS];
+    const view = render(<ProviderSkillsTab state={skillsState()} />);
+    expect(
+      screen.queryByRole("button", { name: "Filter skills by type" }),
+    ).toBeNull();
+    skillMocks.skills = [
+      FIND_SKILLS,
+      { ...FIND_SKILLS, path: "/provider/find-skills", source: "provider" },
+    ];
+    view.rerender(<ProviderSkillsTab state={skillsState()} />);
+    await user.click(
+      screen.getByRole("button", { name: "Filter skills by type" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitemcheckbox", { name: "Shared" }),
+    );
+    await user.click(screen.getByRole("menuitemcheckbox", { name: "Codex" }));
+    await user.keyboard("{Escape}");
+    expect(
+      screen.getByText("No skills match the current filter."),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Show all types" }));
+    expect(
+      screen.getByRole("button", { name: "Open find-skills (Shared)" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Open find-skills (Codex)" }),
+    ).toBeTruthy();
+  });
+
   it("does not mount the file read until a row is opened", () => {
     renderTab();
     expect(screen.getByText("find-skills")).toBeDefined();
@@ -564,7 +596,9 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     renderTab();
     fireEvent.click(screen.getByRole("button", { name: /^Open find-skills/ }));
 
-    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Delete skill from disk…" }),
+    ).toBeNull();
   });
 
   it("confirms, then removes with the name AND path the row was rendered from", () => {
@@ -572,7 +606,9 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     renderTab();
     fireEvent.click(screen.getByRole("button", { name: /^Open find-skills/ }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete skill from disk…" }),
+    );
     // Destructive and irreversible (the host `rm -rf`s the directory), so it
     // goes through the shared confirmation rather than firing on one click.
     expect(skillMocks.mutate).not.toHaveBeenCalled();
@@ -620,7 +656,9 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     // The native `disabled` property, not `toBeDisabled()`: jest-dom's
     // matchers are not wired into this suite, so the matcher would be
     // undefined rather than failing informatively.
-    const remove = screen.getByRole("button", { name: "Remove" });
+    const remove = screen.getByRole("button", {
+      name: "Delete skill from disk…",
+    });
     expect(remove instanceof HTMLButtonElement && remove.disabled).toBe(true);
     // Still the trash ICON, not the spinner: the pending operation is somebody
     // else's. The spinner renders a `<span>` of braille frames, so the lucide
@@ -636,7 +674,9 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     renderTab();
     fireEvent.click(screen.getByRole("button", { name: /^Open find-skills/ }));
 
-    const remove = screen.getByRole("button", { name: "Remove" });
+    const remove = screen.getByRole("button", {
+      name: "Delete skill from disk…",
+    });
     // Nothing pending yet, so it is live - otherwise the assertions below
     // would pass on a button that was disabled the whole time.
     expect(remove instanceof HTMLButtonElement && remove.disabled).toBe(false);
@@ -666,7 +706,9 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     renderTab();
     fireEvent.click(screen.getByRole("button", { name: /^Open find-skills/ }));
 
-    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Delete skill from disk…" }),
+    ).toBeNull();
     expect(screen.getByRole("dialog").textContent).toContain("Built-in skills");
   });
 
@@ -679,7 +721,9 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     );
     renderTab();
     fireEvent.click(screen.getByRole("button", { name: /^Open find-skills/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete skill from disk…" }),
+    );
     fireEvent.click(confirmAction());
 
     // The open skill no longer exists on disk; leaving its dialog up would
@@ -701,7 +745,9 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     );
     renderTab();
     fireEvent.click(screen.getByRole("button", { name: /^Open find-skills/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete skill from disk…" }),
+    );
     fireEvent.click(confirmAction());
 
     // The confirmation closes (re-confirming what just failed is not the next
@@ -795,7 +841,9 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     expect(save).toBeDefined();
     expect(save instanceof HTMLButtonElement && save.disabled).toBe(false);
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Delete skill from disk…" }),
+    ).toBeNull();
     expect(screen.getByText("Markdown")).toBeDefined();
     expect(screen.queryByRole("tablist", { name: "Editor view" })).toBeNull();
     expect(detail.textContent).toContain(
@@ -1177,7 +1225,9 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Open find-skills (Shared)" }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete skill from disk…" }),
+    );
 
     expect(
       screen.getByTestId("confirm-destructive-dialog").textContent,
@@ -1304,7 +1354,9 @@ describe("<ProviderSkillsTab /> skill detail", () => {
       }),
     );
 
-    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Delete skill from disk…" }),
+    ).toBeNull();
     expect(screen.getByRole("dialog").textContent).toMatch(
       /occupies the provider link/i,
     );

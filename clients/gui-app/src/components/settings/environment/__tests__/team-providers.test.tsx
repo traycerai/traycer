@@ -275,7 +275,9 @@ describe("Provider settings for an environment", () => {
     ).toBeTruthy();
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
 
-    await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Variables" }),
+    );
 
     await act(async () => {
       plans.resolve({ plans: [] });
@@ -289,7 +291,7 @@ describe("Provider settings for an environment", () => {
     ).toBeTruthy();
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
     expect(
-      screen.getByRole("tab", { name: "Env", selected: true }),
+      screen.getByRole("tab", { name: "Variables", selected: true }),
     ).toBeTruthy();
     expect(harness.paramsOf("environment.plans.list").length).toBeGreaterThan(
       0,
@@ -522,7 +524,9 @@ describe("Provider settings for an environment", () => {
 
     await screen.findByRole("navigation", { name: "Providers" });
     await userEvent.click(phoneProviderButton("claude-code"));
-    await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Variables" }),
+    );
     await userEvent.click(
       await screen.findByRole("textbox", {
         name: "Value for ANTHROPIC_BASE_URL",
@@ -564,7 +568,9 @@ describe("Provider settings for an environment", () => {
 
     await waitFor(() => expect(railButton("Claude Code")).toBeTruthy());
     await userEvent.click(railButton("Claude Code"));
-    await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Variables" }),
+    );
     await userEvent.click(
       await screen.findByRole("textbox", {
         name: "Value for ANTHROPIC_BASE_URL",
@@ -579,12 +585,16 @@ describe("Provider settings for an environment", () => {
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
 
     await userEvent.click(railButton("Cursor"));
-    await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Variables" }),
+    );
     expect(screen.queryByText(refreshed)).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 
     await userEvent.click(railButton("Claude Code"));
-    await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Variables" }),
+    );
     expect(screen.getByText(refreshed)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
@@ -600,7 +610,9 @@ describe("Provider settings for an environment", () => {
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Variables" }),
+    );
 
     const subtitle = await screen.findByTestId("team-provider-env-subtitle");
     expect(subtitle.textContent).toBe("Variables for the selected provider.");
@@ -613,7 +625,9 @@ describe("Provider settings for an environment", () => {
     );
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Variables" }),
+    );
 
     const subtitle = await screen.findByTestId("team-provider-env-subtitle");
     expect(subtitle.textContent).toBe("Variables for the selected provider.");
@@ -632,7 +646,9 @@ describe("Provider settings for an environment", () => {
 
     await screen.findByRole("navigation", { name: "Providers" });
     await userEvent.click(phoneProviderButton("cursor"));
-    await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Variables" }),
+    );
 
     const subtitle = await screen.findByTestId("team-provider-env-subtitle");
     expect(subtitle.textContent).toBe("Variables for the selected provider.");
@@ -704,7 +720,7 @@ describe("Provider settings for an environment", () => {
     });
 
     await userEvent.click(
-      await screen.findByRole("tab", { name: "CLI & Args" }),
+      await screen.findByRole("tab", { name: "CLI and arguments" }),
     );
     await userEvent.click(
       await screen.findByRole("button", { name: "claude-pack CLI version" }),
@@ -745,7 +761,7 @@ describe("Provider settings for an environment", () => {
     registerBorrowableRemoteSession(reachableHost.hostId);
     render(<EnvironmentProviderSource />, { wrapper: viewer.Wrapper });
     await userEvent.click(
-      await screen.findByRole("tab", { name: "CLI & Args" }),
+      await screen.findByRole("tab", { name: "CLI and arguments" }),
     );
     const managed = await screen.findByTestId("environment-cli-managed");
     expect(within(managed).getByText("Managed")).toBeTruthy();
@@ -786,7 +802,7 @@ describe("Provider settings for an environment", () => {
     await userEvent.click(enable);
     expect(viewer.paramsOf("providers.setEnabled")).toEqual([]);
     expect(viewer.paramsOf("environment.configuration.items.put")).toEqual([]);
-    await userEvent.click(screen.getByRole("tab", { name: "Env" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Variables" }));
     expect(
       await screen.findByText("Variables for the selected provider."),
     ).toBeTruthy();
@@ -878,7 +894,7 @@ describe("Provider settings for an environment", () => {
     render(<EnvironmentProviderSource />, { wrapper: editor.Wrapper });
 
     await userEvent.click(
-      await screen.findByRole("tab", { name: "CLI & Args" }),
+      await screen.findByRole("tab", { name: "CLI and arguments" }),
     );
     expect(screen.queryByText(/as reported by/i)).toBeNull();
     expect(
@@ -1075,7 +1091,7 @@ describe("Provider settings for an environment", () => {
       ).toBe(true);
 
       await userEvent.click(
-        await screen.findByRole("tab", { name: "CLI & Args" }),
+        await screen.findByRole("tab", { name: "CLI and arguments" }),
       );
       const trigger = await screen.findByRole("button", {
         name: "claude-pack CLI version",
@@ -1115,20 +1131,20 @@ describe("Provider settings for an environment", () => {
     await screen.findByRole("navigation", { name: "Providers" });
     await userEvent.click(phoneProviderButton("opencode"));
     await userEvent.click(
-      await screen.findByRole("tab", { name: "Model Providers" }),
+      await screen.findByRole("tab", { name: "Model providers" }),
     );
     expect(
       screen
-        .getByRole("tab", { name: "Model Providers" })
+        .getByRole("tab", { name: "Model providers" })
         .getAttribute("aria-selected"),
     ).toBe("true");
 
     await userEvent.click(railButton("Codex"));
 
     await waitFor(() => {
-      expect(screen.queryByRole("tab", { name: "Model Providers" })).toBeNull();
+      expect(screen.queryByRole("tab", { name: "Model providers" })).toBeNull();
     });
-    const plans = screen.getByRole("tab", { name: "Profiles & Limits" });
+    const plans = screen.getByRole("tab", { name: "Profiles & limits" });
     expect(plans.getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("tabpanel").getAttribute("id")).toBe(
       plans.getAttribute("aria-controls"),
@@ -1177,7 +1193,9 @@ describe("Provider settings for an environment", () => {
         screen.queryByRole("button", { name: "Manage profile" }),
       ).toBeNull();
 
-      await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+      await userEvent.click(
+        await screen.findByRole("tab", { name: "Variables" }),
+      );
       await userEvent.click(screen.getByRole("button", { name: "Details" }));
 
       const drawer = await screen.findByRole("dialog");
@@ -1232,7 +1250,9 @@ describe("Provider settings for an environment", () => {
       );
       render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-      await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+      await userEvent.click(
+        await screen.findByRole("tab", { name: "Variables" }),
+      );
       await userEvent.click(
         await screen.findByRole("button", { name: "Details" }),
       );

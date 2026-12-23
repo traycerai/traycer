@@ -103,7 +103,7 @@ describe("custom model provider dialog", () => {
       "My AI Provider",
       "https://api.myprovider.com/v1",
       "model-id",
-      "Display Name",
+      "Display name",
       "Header-Name",
       "value",
     ]) {
@@ -141,7 +141,9 @@ describe("custom model provider dialog", () => {
     type("API key", "sk-live-123");
     typeNth("Header", 0, "X-Org");
     typeNth("Value", 0, "acme");
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     expect(onSubmit).toHaveBeenCalledWith({
       modelProviderId: "myprovider",
       name: "My AI Provider",
@@ -164,7 +166,9 @@ describe("custom model provider dialog", () => {
     });
     fillValidForm();
     type("API key", "{env:MY_KEY}");
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
       key: null,
       env: ["MY_KEY"],
@@ -208,7 +212,9 @@ describe("custom model provider dialog", () => {
       onSubmit,
       submitError: null,
     });
-    const submit = screen.getByRole("button", { name: "Submit" });
+    const submit = screen.getByRole("button", {
+      name: /^(Add provider|Save changes)$/,
+    });
     expect(submit.hasAttribute("disabled")).toBe(false);
     expect(screen.queryByText("Provider ID is required")).toBeNull();
 
@@ -237,7 +243,9 @@ describe("custom model provider dialog", () => {
     });
     fillValidForm();
     typeNth("Name", 0, "");
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     expect(onSubmit).not.toHaveBeenCalled();
     expect(screen.getAllByText("Required").length).toBeGreaterThanOrEqual(1);
   });
@@ -251,7 +259,9 @@ describe("custom model provider dialog", () => {
       submitError: null,
     });
     type("Provider ID", "myprovider");
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     expect(screen.getByText("That provider ID already exists")).toBeTruthy();
     unmount();
 
@@ -264,7 +274,9 @@ describe("custom model provider dialog", () => {
       submitError: null,
     });
     type("Provider ID", "myprovider");
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     expect(screen.queryByText("That provider ID already exists")).toBeNull();
   });
 
@@ -300,7 +312,9 @@ describe("custom model provider dialog", () => {
         "Optional. Untouched keeps the saved key and env fallbacks; clearing a restored {env:VAR} removes it.",
       ),
     ).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     expect(onSubmit).toHaveBeenCalledWith({
       modelProviderId: "myprovider",
       name: "My AI Provider",
@@ -342,7 +356,9 @@ describe("custom model provider dialog", () => {
 
     typeNth("Name", 0, "A renamed");
     typeNth("Value", 0, "wonka");
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     expect(onSubmit).toHaveBeenCalledWith({
       modelProviderId: "myprovider",
       name: "My AI Provider",
@@ -451,7 +467,9 @@ describe("custom model provider dialog", () => {
     fireEvent.change(screen.getByLabelText("Display name"), {
       target: { value: "Wafer AI" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     expect(
       screen.queryByText(
         "Use lowercase letters, numbers, hyphens, or underscores",
@@ -480,7 +498,9 @@ describe("custom model provider dialog", () => {
       submitError: null,
     });
     type("Provider ID", "wafer.ai");
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     expect(
       screen.getByText(
         "Use lowercase letters, numbers, hyphens, or underscores",
@@ -501,7 +521,9 @@ describe("custom model provider dialog", () => {
       submitError: null,
       isPending: true,
     });
-    const submit = screen.getByRole("button", { name: "Submit" });
+    const submit = screen.getByRole("button", {
+      name: /^(Add provider|Save changes)$/,
+    });
     expect(submit.hasAttribute("disabled")).toBe(true);
     fillValidForm();
     fireEvent.click(submit);

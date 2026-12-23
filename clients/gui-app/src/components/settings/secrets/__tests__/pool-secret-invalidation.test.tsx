@@ -584,7 +584,9 @@ describe("secret writes on a build with a server pool", () => {
 
     fireEvent.click(await screen.findByTestId("secret-row-remove"));
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove secret" }),
+    );
 
     expect(await screen.findByTestId("removed-secret-row")).toBeTruthy();
     await expectAuthnReadsAfter(harness, before, 0, true);

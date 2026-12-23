@@ -830,7 +830,9 @@ describe("<HostPortForwardsCard />", () => {
       expect(row.textContent).toContain("To Owner box · 2 connections");
       expect(row.textContent).not.toContain("Listening");
       expect(row.querySelector("details")).toBeNull();
-      expect(within(row).getByRole("button", { name: "Cut" })).toBeTruthy();
+      expect(
+        within(row).getByRole("button", { name: "Disconnect…" }),
+      ).toBeTruthy();
     });
 
     it("labels a target-role lease as coming from the owner machine", async () => {

@@ -613,7 +613,7 @@ export class DesktopTrayController {
       ...(this.hostLifecycle.offerRestartHost
         ? [
             {
-              label: "Restart host",
+              label: "Restart host…",
               click: () => this.runCommand("host.restart", null),
             },
           ]

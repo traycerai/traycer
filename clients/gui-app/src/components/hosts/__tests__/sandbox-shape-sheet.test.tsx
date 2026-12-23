@@ -146,7 +146,7 @@ describe("<SandboxShapeSheet />", () => {
 
     fireEvent.click(screen.getByRole("button", { name: CHANGE_LABEL }));
     expect(
-      screen.getByText("Destroyed after suspended or stopped for"),
+      screen.getByText("Time until destruction after suspension or stop"),
     ).toBeDefined();
     fireEvent.change(screen.getByTestId("sandbox-shape-sheet-resting"), {
       target: { value: "" },

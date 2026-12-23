@@ -362,10 +362,12 @@ describe("a view-only canvas (the phone)", () => {
     mount({ viewOnly: false });
     for (const label of TOOL_LABELS)
       expect(screen.getByRole("button", { name: label })).toBeDefined();
+    for (const label of ["Undo", "Redo"])
+      expect(screen.getByRole("button", { name: label })).toBeDefined();
     await user.click(screen.getByRole("button", { name: /, zoom$/ }));
-    // The items carry their shortcut in the accessible name.
-    for (const label of [/^Undo/, /^Redo/])
-      expect(screen.getByRole("menuitem", { name: label })).toBeDefined();
+    expect(
+      screen.getByRole("menuitem", { name: "Fit to screen" }),
+    ).toBeDefined();
   });
 
   it("swaps the board's Play for its own stop control, for a reader too", () => {
@@ -723,7 +725,7 @@ async function chooseBoardInFullscreen(
   title: string,
 ): Promise<void> {
   await user.click(screen.getByRole("button", { name: "Choose board" }));
-  await user.click(screen.getByRole("menuitem", { name: title }));
+  await user.click(screen.getByRole("menuitemradio", { name: title }));
 }
 
 /**

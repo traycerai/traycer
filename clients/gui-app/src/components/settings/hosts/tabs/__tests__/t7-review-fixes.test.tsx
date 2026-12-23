@@ -844,7 +844,9 @@ describe("T7 review fixes", () => {
       />,
       { wrapper: harness.Wrapper },
     );
-    const panel = await screen.findByRole("tabpanel", { name: "CLI & Args" });
+    const panel = await screen.findByRole("tabpanel", {
+      name: "CLI and arguments",
+    });
     const user = userEvent.setup();
     await user.click(
       within(panel).getByRole("button", { name: "Add custom path" }),

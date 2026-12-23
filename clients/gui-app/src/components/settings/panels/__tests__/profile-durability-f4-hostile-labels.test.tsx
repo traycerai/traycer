@@ -265,9 +265,9 @@ function renderProvidersSettingsPanel() {
       </TooltipProvider>
     </QueryClientProvider>,
   );
-  // Profiles render on the `usage` tab - labelled "Profiles & Limits" - not on the CLI
+  // Profiles render on the `usage` tab - labelled "Profiles & limits" - not on the CLI
   // tab. Radix Tabs activate on mouseDown, not click.
-  fireEvent.mouseDown(screen.getByRole("tab", { name: "Profiles & Limits" }));
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Profiles & limits" }));
   return view;
 }
 

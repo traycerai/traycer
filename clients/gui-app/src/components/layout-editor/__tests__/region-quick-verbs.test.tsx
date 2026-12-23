@@ -258,7 +258,7 @@ describe("<LayoutRegionContextMenu />", () => {
     openMenu();
     fireEvent.click(screen.getByTestId("layout-quick-verb-minimap-hide"));
 
-    expect(toasts.at(-1)?.cancel.label).toBe("Customize layout...");
+    expect(toasts.at(-1)?.cancel.label).toBe("Customize layout");
     toasts.at(-1)?.cancel.onClick();
 
     expect(openLayoutEditorMock).toHaveBeenCalledWith(
@@ -459,7 +459,7 @@ describe("layout_quick_verb analytics (L-19, L-46)", () => {
     });
   });
 
-  it("sends undone: false when 'Customize layout...' is chosen instead of Undo", () => {
+  it("sends undone: false when 'Customize layout' is chosen instead of Undo", () => {
     const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
     render(<Harness regionId="minimap" />);
     openMenu();

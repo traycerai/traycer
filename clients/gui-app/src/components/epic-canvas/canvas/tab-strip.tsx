@@ -1354,6 +1354,8 @@ function TabItemBody(
         tab={tab}
         canCloseRight={canCloseRight}
         canCloseOthers={canCloseOthers}
+        shortcutTargetsTab={isGloballyActive}
+        shortcutTargetsGroup={isActivePane}
         {...menuHandlers}
         canRename={canRename}
         revealRow={revealedPanelRowOf(tab)}

@@ -1,3 +1,4 @@
+import { StatusBarUsageRefreshSlot } from "@/components/layout/status-bar/status-bar-usage-refresh-slot";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useAccountProfileSetEnabledForClient } from "@/hooks/providers/use-account-profile-set-enabled";
@@ -1460,6 +1461,7 @@ function RateLimitRail({
           );
         })}
       </div>
+      <StatusBarUsageRefreshSlot />
       {refreshAll === null ? null : (
         <RefreshIconButton
           onRefresh={refreshAll}

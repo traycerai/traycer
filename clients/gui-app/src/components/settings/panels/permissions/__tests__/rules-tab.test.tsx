@@ -269,8 +269,10 @@ describe("RulesTab", () => {
       render(tab({}));
 
       expect(screen.getByLabelText("Always allow")).toBe(input("allow"));
-      expect(screen.getByLabelText("Ask first")).toBe(input("softDeny"));
-      expect(screen.getByLabelText("Never allow")).toBe(input("hardDeny"));
+      expect(screen.getByLabelText("Ask unless explicitly requested")).toBe(
+        input("softDeny"),
+      );
+      expect(screen.getByLabelText("Always ask me")).toBe(input("hardDeny"));
     });
 
     it("labels the environment section 'Trusted context', while its stored heading stays 'Environment'", () => {
@@ -518,7 +520,7 @@ describe("RulesTab", () => {
   describe("text the split would move to another section", () => {
     const LINE_ID = "auto-policy-section-unrepresentable-hardDeny";
 
-    it("a top-level heading in Never allow disables Save and names the line, until it is a ## heading", async () => {
+    it("a top-level heading in Always ask me disables Save and names the line, until it is a ## heading", async () => {
       render(tab({}));
       fireEvent.change(input("hardDeny"), {
         target: { value: "# Production\nDeploying to production" },
@@ -574,7 +576,7 @@ describe("RulesTab", () => {
       expect((await settledSave()).disabled).toBe(false);
     });
 
-    it("CONTROL: a ## heading in Never allow shows no line", async () => {
+    it("CONTROL: a ## heading in Always ask me shows no line", async () => {
       render(tab({}));
       fireEvent.change(input("hardDeny"), {
         target: { value: "## Production" },
@@ -819,7 +821,7 @@ describe("RulesTab", () => {
       policy.current = record({ shippedDefaults: SHIPPED });
     });
 
-    it("counts each tier's rules, and says Never allow's are always on", () => {
+    it("counts each tier's rules, and says Always ask me's are always on", () => {
       render(tab({}));
 
       expect(
@@ -844,7 +846,7 @@ describe("RulesTab", () => {
       ).toBeNull();
     });
 
-    it("opens Never allow's list by default and leaves the others closed", () => {
+    it("opens Always ask me's list by default and leaves the others closed", () => {
       render(tab({}));
 
       const hard = screen.getByTestId("auto-policy-section-hardDeny");

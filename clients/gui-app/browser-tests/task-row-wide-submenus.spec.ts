@@ -85,13 +85,13 @@ test.describe("at a desktop width, in a task's own menu", () => {
     await expect(name).toBeFocused();
     await page.keyboard.type("Park");
 
-    // The pointer comes to rest on "Close Tab". Radix focuses each row the
+    // The pointer comes to rest on "Close tab". Radix focuses each row the
     // pointer rests on, which would take the keyboard: the typing would land
     // in the menu, and Enter would close the tab.
     const closeTab = await menu
-      .getByRole("menuitem", { name: "Close Tab" })
+      .getByRole("menuitem", { name: "Close tab" })
       .boundingBox();
-    if (closeTab === null) throw new Error("no Close Tab row");
+    if (closeTab === null) throw new Error("no Close tab row");
     await page.mouse.move(
       closeTab.x + closeTab.width / 2,
       closeTab.y + closeTab.height / 2,
@@ -154,10 +154,10 @@ test.describe("at a desktop width, in a task's own menu", () => {
     // that left it.
     const form = await name.boundingBox();
     const closeTab = await menu
-      .getByRole("menuitem", { name: "Close Tab" })
+      .getByRole("menuitem", { name: "Close tab" })
       .boundingBox();
     if (form === null || closeTab === null)
-      throw new Error("no name field or Close Tab row");
+      throw new Error("no name field or Close tab row");
     await page.mouse.move(form.x + form.width / 2, form.y + form.height / 2);
     await page.mouse.move(
       closeTab.x + closeTab.width / 2,

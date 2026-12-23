@@ -38,6 +38,13 @@ export function InviteSeatLine(props: {
       </p>
     );
   }
+  if (query.data === undefined && query.isFetching) {
+    return (
+      <p className="text-ui-sm text-muted-foreground">
+        Checking seat availability…
+      </p>
+    );
+  }
   const copy =
     query.data === undefined ? null : inviteSeatCopy(query.data.seats);
   if (copy === null) return null;

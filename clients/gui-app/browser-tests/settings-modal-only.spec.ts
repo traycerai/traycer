@@ -189,9 +189,9 @@ test.describe("desktop window", () => {
     expect(rows).toBe(1);
     const names = await tabs.getByRole("tab").allTextContents();
     expect(names).toHaveLength(8);
-    await modal.getByRole("tab", { name: "Env", exact: true }).click();
+    await modal.getByRole("tab", { name: "Variables", exact: true }).click();
     await page.setViewportSize({ width: 884, height: 940 });
-    await expect(section).toHaveText("Env");
+    await expect(section).toHaveText("Variables");
     await section.click();
     await expect(page.getByRole("option")).toHaveText(names);
     await page.getByRole("option", { name: "Account", exact: true }).click();

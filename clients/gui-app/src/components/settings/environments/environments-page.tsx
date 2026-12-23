@@ -136,9 +136,9 @@ function previewStatus(
 function formatPageSubtitle(thisMac: ThisMacEnvironmentInfo | null): string {
   if (thisMac === null) return ENVIRONMENTS.page.description;
   if (thisMac.pick.kind === "local") {
-    return `This Mac (${thisMac.hostName}) is a local environment`;
+    return `This computer (${thisMac.hostName}) is a local environment`;
   }
-  return `This Mac (${thisMac.hostName}) is in ${thisMac.envLabel}`;
+  return `This computer (${thisMac.hostName}) is in ${thisMac.envLabel}`;
 }
 
 function EnvironmentRowIcon(props: {
@@ -197,7 +197,7 @@ function previewDotClass(status: EnvironmentHostPreviewItem["status"]): string {
 function previewTrailingStateText(
   host: EnvironmentHostPreviewItem,
 ): string | null {
-  if (host.isThisMac) return "This Mac";
+  if (host.isThisMac) return "This computer";
   if (host.kind === "sandbox") return host.statusLabel;
   if (host.status === "offline") return "Offline";
   return null;
@@ -1596,7 +1596,7 @@ function EnvironmentListRow(props: {
         </span>
         {props.isThisMac ? (
           <Badge variant="secondary" size="xs" className="shrink-0">
-            This Mac
+            This computer
           </Badge>
         ) : null}
         {props.isActiveEnv ? (

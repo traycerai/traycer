@@ -51,14 +51,14 @@ Choose **Traycer's judge** or the provider's classifier for each provider here, 
 
 ## Rules
 
-Rules tell the judge what to trust and what to bring to you. Your rules add to Traycer's built-in ones, which you can expand under **Built-in** to read. They are saved to your account and apply on every machine.
+Rules tell the judge what to trust and what to bring to you. Your rules add to Traycer's built-in ones, which you can expand under **Built-in** to read. They are saved to your account and apply on every machine when Traycer reviews commands. A provider's own reviewer does not use these rules.
 
 | Section          | Use it for                                                                                                    |
 | ---------------- | ------------------------------------------------------------------------------------------------------------- |
-| **Environment**  | What the judge should trust: your repos, hosts, buckets, and internal services, in plain words.               |
+| **Trusted context**  | What the judge should trust: your repos, hosts, buckets, and internal services, in plain words.               |
 | **Always allow** | Actions to approve without asking.                                                                             |
-| **Ask first**    | Actions to send to you, unless you asked for exactly that action.                                             |
-| **Never allow**  | Security boundaries. These always come to you, whatever the conversation says. You can still approve them on the card; the judge never will. |
+| **Ask unless explicitly requested**    | Actions to send to you, unless you asked for exactly that action.                                             |
+| **Always ask me**  | Security boundaries. These always come to you, whatever the conversation says. You can still approve them on the card; the judge never will. |
 | **Notes**        | Anything else the judge should read.                                                                           |
 
 Click **Save rules** to apply your changes, or **Discard** to drop them.

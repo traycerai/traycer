@@ -36,7 +36,7 @@ import { createPageQueryClient } from "./page-query-client";
  * answer.
  *
  * The real `TaskOrganizationMenu` for a task the account may change, with the
- * command rows a task tab's menu has beside it ("Duplicate Tab", "Close Tab").
+ * command rows a task tab's menu has beside it ("Duplicate tab", "Close tab").
  * Those two are recorded, not performed: what a press on one of them would
  * have done is `ranCommands()`, and the organization commands the panel sent
  * are `organizationCommands()`. Only the host messenger is faked, and no
@@ -138,7 +138,7 @@ export function Page(): ReactNode {
               includeType={false}
               rightsUnknown={false}
             />
-            {["Duplicate Tab", "Close Tab"].map((name) => (
+            {["Duplicate tab", "Close tab"].map((name) => (
               <ContextMenuItem
                 key={name}
                 onSelect={() => {

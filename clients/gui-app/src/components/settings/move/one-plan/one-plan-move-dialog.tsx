@@ -1266,7 +1266,11 @@ function PlannedRouteSession(props: {
           hasActiveMove
         }
         confirmError={confirmError}
-        footerWarning={isIntoTeam(direction) ? <TeamTransferWarning /> : null}
+        footerWarning={
+          isIntoTeam(direction) && reviewDestination.kind === "team" ? (
+            <TeamTransferWarning teamName={reviewDestination.label} />
+          ) : null
+        }
         extraContent={
           <RouteExtraContent
             hostId={request.hostId}

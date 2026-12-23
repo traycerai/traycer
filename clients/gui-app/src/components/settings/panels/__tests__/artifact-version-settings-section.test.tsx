@@ -132,7 +132,7 @@ describe("<ArtifactVersionSettingsSection />", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Every saved version is removed from this host and, on a Sync plan, from the cloud. Undo for agent turns is unaffected. This cannot be undone.",
+        "Saved artifact versions for this host will be deleted. Undo for agent turns still works. This cannot be undone.",
       ),
     ).toBeTruthy();
     expect(state.mutationCalls).toEqual([]);
@@ -162,11 +162,13 @@ describe("<ArtifactVersionSettingsSection />", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Save retention" }));
     expect(
-      screen.getByRole("heading", { name: "Tighten retention?" }),
+      screen.getByRole("heading", {
+        name: "Delete versions beyond the new limits?",
+      }),
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Observations beyond the new age, version-count, or per-artifact byte limits will be pruned immediately. This cannot be undone.",
+        "Versions beyond the new limits will be deleted immediately. This cannot be undone.",
       ),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -179,7 +181,7 @@ describe("<ArtifactVersionSettingsSection />", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Every saved version is removed from this host and, on a Sync plan, from the cloud. Undo for agent turns is unaffected. This cannot be undone.",
+        "Saved artifact versions for this host will be deleted. Undo for agent turns still works. This cannot be undone.",
       ),
     ).toBeTruthy();
     expect(state.mutationCalls).toEqual([]);
@@ -200,7 +202,9 @@ describe("<ArtifactVersionSettingsSection />", () => {
       target: { value: "14" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save retention" }));
-    fireEvent.click(screen.getByRole("button", { name: "Prune and save" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete versions and save" }),
+    );
 
     expect(state.mutationCalls).toEqual([
       {
@@ -226,7 +230,9 @@ describe("<ArtifactVersionSettingsSection />", () => {
       target: { value: "7" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save retention" }));
-    fireEvent.click(screen.getByRole("button", { name: "Prune and save" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete versions and save" }),
+    );
 
     fireEvent.click(
       screen.getByRole("button", { name: "Clear version history…" }),
@@ -262,7 +268,9 @@ describe("<ArtifactVersionSettingsSection />", () => {
       target: { value: "7" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save retention" }));
-    fireEvent.click(screen.getByRole("button", { name: "Prune and save" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete versions and save" }),
+    );
 
     const onSuccess = state.mutationOnSuccessByMethod.get(
       "epic.artifactVersionSettings.setRetentionPolicy",

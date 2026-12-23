@@ -1790,6 +1790,7 @@ export function HostOverviewPanel(props: {
   const renderHeaderActions = (
     primaryAction: ReactNode,
     menuItems: ReactNode,
+    destructiveItems: ReactNode,
   ): ReactNode => (
     <HostOverviewHeaderActions
       hostName={displayName}
@@ -1800,6 +1801,7 @@ export function HostOverviewPanel(props: {
         </>
       }
       menuItems={menuItems}
+      destructiveMenuItems={destructiveItems}
       restartDegrade={restartDegrade}
       doctorDegrade={doctorDegrade}
       restartPending={restartDialogOwnDispatch}
@@ -1841,7 +1843,7 @@ export function HostOverviewPanel(props: {
       />
     );
   } else if (usable) {
-    headerActions = renderHeaderActions(null, null);
+    headerActions = renderHeaderActions(null, null, null);
   }
 
   // THE NOTICES STRIP, top to bottom: the offline notice, the update card, the
@@ -3028,7 +3030,7 @@ function LocalHostDownActions(props: {
         data-testid="host-overview-recovery-doctor"
         onClick={props.onOpenDoctor}
       >
-        Run doctor
+        Run diagnostics
       </Button>
     </div>
   );

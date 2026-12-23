@@ -185,7 +185,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
 
     render(<EnvironmentProviderSource />, { wrapper: zeroHostHarness.Wrapper });
     await selectProvider("Claude Code");
-    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    await userEvent.click(
+      screen.getByRole("tab", { name: "CLI and arguments" }),
+    );
 
     expect(screen.queryByText(/No CLI found/)).toBeNull();
     expect(hostIdsOf(zeroHostHarness, "providers.list")).toEqual([]);
@@ -332,7 +334,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
 
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await selectProvider("Claude Code");
-    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    await userEvent.click(
+      screen.getByRole("tab", { name: "CLI and arguments" }),
+    );
 
     const managed = await screen.findByTestId("environment-cli-managed");
     const updates = screen.getByTestId("environment-pack-updates-group");
@@ -545,7 +549,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     );
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await selectProvider("Claude Code");
-    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    await userEvent.click(
+      screen.getByRole("tab", { name: "CLI and arguments" }),
+    );
 
     expect(screen.getByTestId("cloud-provider-options")).toBeTruthy();
     expect(
@@ -636,7 +642,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     const selectClassifier = async () => {
       await userEvent.click(screen.getByTestId("provider-auto-judge-select"));
       await userEvent.click(
-        await screen.findByRole("option", { name: "Claude Code's classifier" }),
+        await screen.findByRole("option", {
+          name: "Claude Code review — No extra charge, ignores your Traycer rules",
+        }),
       );
     };
     await selectClassifier();
@@ -666,7 +674,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await userEvent.click(screen.getByRole("tab", { name: "Permissions" }));
     await userEvent.click(screen.getByTestId("provider-auto-judge-select"));
     await userEvent.click(
-      await screen.findByRole("option", { name: "Antigravity's classifier" }),
+      await screen.findByRole("option", {
+        name: "Antigravity review — No extra charge, ignores your Traycer rules",
+      }),
     );
     await waitFor(() => {
       expect(
@@ -722,7 +732,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     const select = screen.getByTestId("provider-auto-judge-select");
     await userEvent.click(select);
     await userEvent.click(
-      await screen.findByRole("option", { name: "Traycer's judge" }),
+      await screen.findByRole("option", {
+        name: "Traycer review — Uses your rules",
+      }),
     );
     await waitFor(() => {
       expect(
@@ -857,7 +869,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     }));
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await selectProvider("Claude Code");
-    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    await userEvent.click(
+      screen.getByRole("tab", { name: "CLI and arguments" }),
+    );
     const input = await screen.findByTestId("cloud-claude-session-name-input");
     if (!(input instanceof HTMLInputElement)) {
       throw new Error("expected the session name input");

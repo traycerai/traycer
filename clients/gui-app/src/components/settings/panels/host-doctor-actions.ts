@@ -20,7 +20,7 @@ export function copyTerminalCommand(command: string): void {
         title: "Could not copy command",
         message: null,
         code: null,
-        source: "Host Doctor",
+        source: "Host diagnostics",
       });
     },
   );
@@ -93,7 +93,7 @@ export function fixActionLabel(fixAction: string): string {
     case "host-logs":
       return "Show logs";
     case "host-free-port-and-restart":
-      return "Free port + restart";
+      return "Free port and restart";
     default:
       return "Fix";
   }

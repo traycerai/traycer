@@ -114,6 +114,20 @@ import { useSimulatorInstanceOpen } from "@/hooks/simulator/use-simulator-instan
 import { useSimulatorOpenMutation } from "@/hooks/simulator/use-simulator-mutations";
 import { useSimulatorTilePowerOff } from "@/components/simulator-tile/use-simulator-tile-session";
 import { SimulatorCreatePicker } from "../simulator-create-picker";
+import { SimulatorsPanelBody } from "../epic-simulators-panel";
+
+vi.mock("../use-simulator-list-model", () => ({
+  useSimulatorListModel: () => ({
+    status: "ready",
+    notReady: false,
+    groups: [],
+    rowCount: 0,
+    loading: false,
+    nowMs: 0,
+    refresh: vi.fn(),
+    readHostOffline: () => false,
+  }),
+}));
 
 const DEVICES: SimulatorState["simulators"] = [
   {
@@ -479,21 +493,19 @@ describe("SimulatorCreatePicker", () => {
   });
   afterEach(cleanup);
 
-  it("opens the labelled empty-state picker", async () => {
+  it("launches from the empty simulators panel", async () => {
     const user = userEvent.setup();
-    render(
-      wrap(
-        <SimulatorCreatePicker
-          epicId={EPIC}
-          tabId="tab-1"
-          onOpened={null}
-          testId="empty-add"
-          showLabel
-        />,
-      ),
-    );
+    render(wrap(<SimulatorsPanelBody epicId={EPIC} tabId="tab-1" />));
+    expect(screen.getByTestId("simulator-list-empty-state")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Add simulator" }));
-    expect(await screen.findByTestId("simulator-create-picker")).not.toBeNull();
+    const cold = await screen.findByTestId("simulator-picker-cold-udid-cold");
+    await user.click(within(cold).getByRole("button", { name: "Boot" }));
+    await waitFor(() => expect(opens).toHaveLength(1));
+    expect(opens[0]).toMatchObject({
+      epicId: EPIC,
+      simulatorId: "udid-cold",
+      instance: "auto",
+    });
   });
 
   it("sends every open with a requestId: Watch names the instance, Boot another says new, Boot says auto", async () => {

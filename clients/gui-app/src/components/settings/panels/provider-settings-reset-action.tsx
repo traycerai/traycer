@@ -9,13 +9,14 @@ import {
   providerRowResetLabel,
 } from "./provider-row-reset-copy";
 
-export const PROVIDER_SETTINGS_RESET_LABEL = "Reset provider settings";
+export const PROVIDER_SETTINGS_RESET_LABEL = "Reset all provider settings";
 
 /** Shown above the providers when the host reports its settings file unusable. */
 export const PROVIDER_SETTINGS_UNUSABLE_COPY =
   "Traycer can't read this host's provider settings, so every provider is back to its default and changes can't be saved.";
 
-export const PROVIDER_SETTINGS_RESET_TITLE = "Reset provider settings?";
+export const PROVIDER_SETTINGS_RESET_TITLE =
+  "Reset all provider settings on this host?";
 
 /**
  * The consent the reset asks for: what it does, what stops working, and that
@@ -62,7 +63,7 @@ export function ProviderSettingsResetAction(): ReactNode {
         title={PROVIDER_SETTINGS_RESET_TITLE}
         description={PROVIDER_SETTINGS_RESET_CONSENT}
         cascadeSummary={null}
-        actionLabel={PROVIDER_SETTINGS_RESET_LABEL}
+        actionLabel="Reset all providers"
         isPending={reset.isPending}
         blockedReason={null}
         onConfirm={() => {

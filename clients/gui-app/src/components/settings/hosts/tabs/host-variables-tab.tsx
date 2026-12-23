@@ -17,7 +17,10 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -363,6 +366,8 @@ type ShellSaveAction = "shell" | "preset" | "next";
 function ShellPresetMenu(props: {
   readonly label: string;
   readonly fallbackLabel: string;
+  readonly value: string;
+  readonly inherited: boolean;
   readonly overridden: boolean;
   readonly disabled: boolean;
   readonly onPick: (path: string) => void;
@@ -382,20 +387,30 @@ function ShellPresetMenu(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {SHELL_PRESETS.map((preset) => (
-          <DropdownMenuItem
-            key={preset.path}
-            onSelect={() => props.onPick(preset.path)}
-          >
-            <span className="font-mono text-ui-xs">{preset.label}</span>
-          </DropdownMenuItem>
-        ))}
-        {/* An overridden shell goes back through Use default and its preview. */}
-        {props.overridden ? null : (
-          <DropdownMenuItem onSelect={() => props.onPick("")}>
-            <span className="text-ui-xs">{props.fallbackLabel}</span>
-          </DropdownMenuItem>
-        )}
+        <DropdownMenuRadioGroup
+          value={props.inherited ? "__inherit" : props.value}
+          onValueChange={(value) =>
+            props.onPick(value === "__inherit" ? "" : value)
+          }
+        >
+          {/* An overridden shell goes back through Use default and its preview. */}
+          {props.overridden ? null : (
+            <>
+              <DropdownMenuRadioItem value="__inherit">
+                {props.fallbackLabel}
+              </DropdownMenuRadioItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
+          <DropdownMenuLabel>Common shell paths</DropdownMenuLabel>
+          {SHELL_PRESETS.map((preset) => (
+            <DropdownMenuRadioItem key={preset.path} value={preset.path}>
+              <span className="font-mono text-ui-xs">
+                {preset.label} · {preset.path}
+              </span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -471,6 +486,8 @@ function HostShellSection(props: {
             <ShellPresetMenu
               label={pickerLabel}
               fallbackLabel={fallbackLabel}
+              value={shownShellPath}
+              inherited={shellOverride === null && !shellChanged}
               overridden={shellOverride !== null}
               disabled={!canEdit || pending}
               onPick={(path) => {

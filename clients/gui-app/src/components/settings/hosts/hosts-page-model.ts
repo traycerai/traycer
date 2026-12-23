@@ -555,7 +555,7 @@ function resolveComputerDisplayStatus(
   const isOnline = isComputerOnline(scopeHost, record?.reachable ?? null);
   let statusWord: string | null = null;
   if (isThisMac) {
-    statusWord = "This Mac";
+    statusWord = "This computer";
   } else if (!isOnline) {
     statusWord = "Offline";
   }

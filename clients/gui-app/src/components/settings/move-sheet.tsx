@@ -692,6 +692,14 @@ function MovePlanDetails(props: {
   const storesASecret = planMovesASecret(plan, choices);
   return (
     <Collapsible open={props.open} onOpenChange={props.onOpenChange}>
+      {storesASecret ? (
+        <p
+          className="text-ui-sm text-muted-foreground"
+          data-testid="move-sheet-disclosure"
+        >
+          {`${MOVE_DISCLOSURE} ${moveRecipientSentence(props.reachedHostNames)}`}
+        </p>
+      ) : null}
       <CollapsibleTrigger asChild>
         <Button
           type="button"
@@ -700,7 +708,7 @@ function MovePlanDetails(props: {
           data-testid="move-sheet-details"
         >
           <ChevronRight className="size-3.5" aria-hidden />
-          Details
+          {storesASecret ? "Choose which keys to leave here" : "Details"}
         </Button>
       </CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col gap-4 pt-2">
@@ -742,14 +750,6 @@ function MovePlanDetails(props: {
         ) : null}
         {movesNothing ? null : (
           <div className="flex flex-col gap-1">
-            {storesASecret ? (
-              <p
-                className="text-ui-sm text-muted-foreground"
-                data-testid="move-sheet-disclosure"
-              >
-                {`${MOVE_DISCLOSURE} ${moveRecipientSentence(props.reachedHostNames)}`}
-              </p>
-            ) : null}
             <HowTraycerHandlesThis noticeText={dataHandlingNoticeText()} />
           </div>
         )}

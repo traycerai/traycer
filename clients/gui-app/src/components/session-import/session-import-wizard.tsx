@@ -540,8 +540,10 @@ function SessionImportToolbar(
 function selectedOfSelectableLabel(
   view: SessionImportWizardView,
 ): string | null {
-  if (view.selectableSessions === 0) return null;
-  return `${view.selectedCount.toLocaleString()} of ${view.selectableSessions.toLocaleString()} selected`;
+  if (view.selectableSessions === 0 && view.selectedCount === 0) return null;
+  const label = `${view.selectedCount.toLocaleString()} of ${view.selectableSessions.toLocaleString()} selected`;
+  const outside = view.selectedCount - view.visibleSelectedCount;
+  return outside > 0 ? `${label} · ${outside} outside this view` : label;
 }
 
 /**
@@ -1265,33 +1267,37 @@ function SessionImportSelectAll(props: {
   );
   return (
     <div className="flex items-center gap-1">
-      <button
-        type="button"
-        role="checkbox"
-        aria-checked={
-          visibleSelection === "partial" ? "mixed" : visibleSelection === "all"
-        }
-        aria-label="Select all available sessions shown"
-        data-testid="session-import-visible-selection"
-        disabled={view.visibleSelectionKeys.length === 0}
-        onClick={() =>
-          dispatch({
-            kind: "visibleSelectionSet",
-            selectionKeys: view.visibleSelectionKeys,
-            selected: visibleSelection !== "all",
-          })
-        }
-        className={cn(
-          "flex shrink-0 items-center rounded-md border-x border-transparent px-2.5 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          view.visibleSelectionKeys.length > 0 && tone.rowHover,
-        )}
-      >
-        <SelectionBox
-          state={visibleSelection}
+      {view.visibleSelectionKeys.length === 0 ? null : (
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={
+            visibleSelection === "partial"
+              ? "mixed"
+              : visibleSelection === "all"
+          }
+          aria-label="Select all available sessions shown"
+          data-testid="session-import-visible-selection"
           disabled={view.visibleSelectionKeys.length === 0}
-          tone={tone}
-        />
-      </button>
+          onClick={() =>
+            dispatch({
+              kind: "visibleSelectionSet",
+              selectionKeys: view.visibleSelectionKeys,
+              selected: visibleSelection !== "all",
+            })
+          }
+          className={cn(
+            "flex shrink-0 items-center rounded-md border-x border-transparent px-2.5 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            view.visibleSelectionKeys.length > 0 && tone.rowHover,
+          )}
+        >
+          <SelectionBox
+            state={visibleSelection}
+            disabled={view.visibleSelectionKeys.length === 0}
+            tone={tone}
+          />
+        </button>
+      )}
       {countLabel !== null ? (
         <span
           data-testid="session-import-selection-count"
@@ -1315,7 +1321,8 @@ function SessionImportSelectionToolbar(props: {
   readonly countLabel: string | null;
 }) {
   const { view, tone, dispatch } = props;
-  return view.groups.length > 0 && view.selectableSessions > 0 ? (
+  return (view.groups.length > 0 && view.selectableSessions > 0) ||
+    view.selectedCount > 0 ? (
     <div className="session-import-selection flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 pt-2">
       <SessionImportSelectAll
         view={view}

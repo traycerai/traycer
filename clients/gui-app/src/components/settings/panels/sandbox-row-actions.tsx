@@ -552,7 +552,7 @@ function SandboxRowMenu(props: {
               data-testid="sandbox-row-menu-destroy"
               onSelect={() => props.run("destroy")}
             >
-              {sandboxRowActionLabel("destroy")}
+              Destroy sandbox…
             </DropdownMenuItem>
           </>
         ) : null}

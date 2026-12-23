@@ -240,7 +240,7 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
     ).toBe(true);
     expect(
       screen.getByRole<HTMLButtonElement>("button", {
-        name: "Reset all to defaults",
+        name: "Reset all to defaults…",
       }).disabled,
     ).toBe(true);
     expect(screen.getByTestId("summon-hotkey-pending-indicator")).toBeTruthy();
@@ -262,13 +262,13 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
       ).toBe(false);
       expect(
         screen.getByRole<HTMLButtonElement>("button", {
-          name: "Reset all to defaults",
+          name: "Reset all to defaults…",
         }).disabled,
       ).toBe(false);
     });
   });
 
-  // The summon mutation is lifted so "Reset all to defaults" can share
+  // The summon mutation is lifted so "Reset all to defaults…" can share
   // it - a disabled/customized summon chord must reset alongside the
   // renderer bindings the button visually sits below.
   it("resets the summon shortcut to defaults alongside renderer bindings on 'Reset all to defaults'", async () => {
@@ -287,9 +287,21 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
 
     renderPanel();
     fireEvent.click(
-      screen.getByRole("button", { name: "Reset all to defaults" }),
+      screen.getByRole("button", { name: "Reset all to defaults…" }),
     );
 
+    expect(useKeybindingStore.getState().bindings["epic.new"]).toBe(
+      "mod+alt+z",
+    );
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Cancel" }),
+    );
+    expect(
+      screen.getByText(
+        "Your custom shortcuts will be lost. Traycer will try to turn on Summon Traycer with its default shortcut.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reset shortcuts" }));
     expect(useKeybindingStore.getState().bindings["epic.new"]).toBe(
       getDefaultBindings()["epic.new"],
     );
@@ -334,7 +346,7 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
       }),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Rebind epic.new" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rebind New task" }));
     fireEvent.keyDown(window, { code: "KeyB", key: "b" });
 
     expect(useKeybindingStore.getState().bindings["epic.new"]).toBe("b");
@@ -390,7 +402,7 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
     };
 
     renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: "Rebind epic.new" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rebind New task" }));
     fireEvent.keyDown(window, {
       code: "KeyH",
       key: "h",
@@ -534,7 +546,7 @@ describe("KeybindingsSettingsPanel - browser-reserved chords", () => {
     ).not.toBeNull();
     expect(within(newTaskRow).getByText(BROWSER_KEPT_NOTE)).not.toBeNull();
     const newTaskRebindButton = screen.getByRole("button", {
-      name: "Rebind epic.new",
+      name: "Rebind New task",
     });
     const noteId = newTaskRebindButton.getAttribute("aria-describedby");
     expect(noteId).not.toBeNull();
@@ -547,7 +559,7 @@ describe("KeybindingsSettingsPanel - browser-reserved chords", () => {
     expect(within(historyRow).queryByText(BROWSER_KEPT_NOTE)).toBeNull();
     expect(
       screen
-        .getByRole("button", { name: "Rebind app.history.open" })
+        .getByRole("button", { name: "Rebind Open history" })
         .getAttribute("aria-describedby"),
     ).toBeNull();
 

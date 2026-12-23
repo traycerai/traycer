@@ -130,6 +130,6 @@ describe("mcpBinaryAbsentNotice", () => {
     const caps = withEmptyScopes(baseMcpCaps(), ["add", "remove"]);
     const notice = mcpBinaryAbsentNotice(caps, false, "Amp");
     expect(notice).toContain("Amp");
-    expect(notice).toContain("CLI & Args");
+    expect(notice).toContain("CLI and arguments");
   });
 });

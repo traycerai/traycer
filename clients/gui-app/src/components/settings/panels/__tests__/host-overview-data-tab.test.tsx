@@ -207,7 +207,7 @@ describe("Host Overview · Data", () => {
     ).not.toBeNull();
     expect(
       within(dialog).getByText(
-        "Cleared snapshots on Office Linux cannot be restored. Conversation history and checkpoint records stay visible.",
+        "This removes saved file copies and cached long plans on Office Linux. You won’t be able to undo edits using those copies. Conversation history and checkpoint records stay visible.",
       ),
     ).toBeTruthy();
     expect(hostQueryHooks.mutate).not.toHaveBeenCalled();

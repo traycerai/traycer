@@ -109,7 +109,7 @@ describe("<AboutDetailsDialog />", () => {
     expect(writeText).toHaveBeenCalledWith(
       [
         "App version: 1.1.8",
-        "Signed In: Avery Morgan <avery.morgan@example.test>",
+        "Signed in: Avery Morgan <avery.morgan@example.test>",
         "Support: support@traycer.ai",
         "Platform: darwin arm64",
         "Electron: 42.7.1",
@@ -193,7 +193,9 @@ describe("<AboutDetailsDialog />", () => {
   it("gates the missing-support-bridge report action on capability", () => {
     render(<AboutDetailsDialog open onOpenChange={() => {}} support={null} />);
 
-    screen.getByText("Desktop support bridge unavailable.");
+    screen.getByText(
+      "Traycer couldn’t reach desktop diagnostics. Reopen this window and try again.",
+    );
     expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
 
     act(() => {

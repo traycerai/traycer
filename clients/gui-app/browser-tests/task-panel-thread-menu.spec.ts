@@ -28,7 +28,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 const SHOTS_DIR = process.env.THREAD_MENU_SHOTS_DIR;
 const THREAD = "task-panel-tabs-thread";
 const ARCHIVED_THREAD = "task-panel-tabs-archived-thread";
-const THREAD_ENTRIES = ["Rename", "Archive", "Share with task", "Delete"];
+const THREAD_ENTRIES = ["Rename", "Share with task", "Archive", "Delete"];
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
@@ -133,7 +133,7 @@ test.describe("desktop, 1280 wide", () => {
     await expect.poll(() => opacityOf(moreButton(page, THREAD))).toBe(1);
   });
 
-  test("Show archived lists an archived thread under its bot, muted, with Unarchive and Delete, beside the Restore line", async ({
+  test("Show archived lists an archived thread under its bot, muted, with Restore and Delete, beside the Restore line", async ({
     page,
   }, testInfo) => {
     await openPanel(page, "&view=bots&archived=1", false);
@@ -149,7 +149,7 @@ test.describe("desktop, 1280 wide", () => {
     ).toBeVisible();
     await threadRow(page, ARCHIVED_THREAD).click({ button: "right" });
     const labels = await menuLabels(page);
-    expect(labels).toContain("Unarchive");
+    expect(labels).toContain("Restore");
     expect(labels).toContain("Delete");
     await picture(page, testInfo, "show-archived-1280");
   });
@@ -213,7 +213,7 @@ test.describe("phone drawer, 390 wide", () => {
       .filter({ hasText: "Old review thread" });
     await longPress(archived);
     const labels = await menuLabels(page);
-    expect(labels).toContain("Unarchive");
+    expect(labels).toContain("Restore");
     await picture(page, testInfo, "show-archived-390");
   });
 

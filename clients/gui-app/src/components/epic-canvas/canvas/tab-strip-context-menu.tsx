@@ -35,6 +35,8 @@ export interface TabStripContextMenuProps {
   readonly tab: EpicCanvasTileRef;
   readonly canCloseRight: boolean;
   readonly canCloseOthers: boolean;
+  readonly shortcutTargetsTab: boolean;
+  readonly shortcutTargetsGroup: boolean;
   readonly onClose: (groupId: string, tabId: string) => void;
   readonly onCloseOthers: (groupId: string, tabId: string) => void;
   readonly onCloseRight: (groupId: string, tabId: string) => void;
@@ -137,8 +139,6 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
   const closeOthersChord = useShownChord("tab.close-others");
   const closeRightChord = useShownChord("tab.close-right");
   const closeAllChord = useShownChord("tab.close-all");
-  const splitHorizontalChord = useShownChord("group.split.horizontal");
-  const splitVerticalChord = useShownChord("group.split.vertical");
 
   return (
     <ContextMenuContent
@@ -165,7 +165,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
         onSelect={() => onSplit(groupId, tabId, "vertical", false)}
       >
         <ChevronDown className="size-4" />
-        Split down <MenuChord chord={splitVerticalChord} />
+        Split down
       </ContextMenuItem>
       <ContextMenuItem
         onSelect={() => onSplit(groupId, tabId, "horizontal", true)}
@@ -177,7 +177,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
         onSelect={() => onSplit(groupId, tabId, "horizontal", false)}
       >
         <ChevronRight className="size-4" />
-        Split right <MenuChord chord={splitHorizontalChord} />
+        Split right
       </ContextMenuItem>
       {onCopyFilePath === null ? null : (
         <ContextMenuItem onSelect={onCopyFilePath}>
@@ -202,20 +202,27 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
       )}
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={() => onClose(groupId, tabId)}>
-        Close <MenuChord chord={closeChord} />
+        Close <MenuChord chord={props.shortcutTargetsTab ? closeChord : null} />
       </ContextMenuItem>
       {canCloseOthers ? (
         <ContextMenuItem onSelect={() => onCloseOthers(groupId, tabId)}>
-          Close others <MenuChord chord={closeOthersChord} />
+          Close others{" "}
+          <MenuChord
+            chord={props.shortcutTargetsTab ? closeOthersChord : null}
+          />
         </ContextMenuItem>
       ) : null}
       {canCloseRight ? (
         <ContextMenuItem onSelect={() => onCloseRight(groupId, tabId)}>
-          Close to the right <MenuChord chord={closeRightChord} />
+          Close to the right{" "}
+          <MenuChord
+            chord={props.shortcutTargetsTab ? closeRightChord : null}
+          />
         </ContextMenuItem>
       ) : null}
       <ContextMenuItem onSelect={() => onCloseAll(groupId)}>
-        Close all <MenuChord chord={closeAllChord} />
+        Close all{" "}
+        <MenuChord chord={props.shortcutTargetsGroup ? closeAllChord : null} />
       </ContextMenuItem>
     </ContextMenuContent>
   );

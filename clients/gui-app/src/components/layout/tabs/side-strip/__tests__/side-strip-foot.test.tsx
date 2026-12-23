@@ -320,6 +320,9 @@ describe("SideStripFoot", () => {
     });
 
     const trigger = screen.getByTestId("user-menu-trigger");
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute("aria-label")).toContain("Ada's Mac");
     expect(trigger.textContent).toContain("Ada Lovelace");
     expect(screen.getByTestId("side-strip-host-line").textContent).toBe(
       "Ada's Mac",
@@ -399,6 +402,9 @@ describe("SideStripFoot", () => {
     expect(screen.getByTestId("side-strip-host-line").textContent).toBe(
       "Ada's Mac",
     );
+    expect(
+      screen.getByTestId("side-strip-host-line").classList.contains("truncate"),
+    ).toBe(true);
     const trigger = screen.getByTestId("user-menu-trigger");
     expect(trigger.textContent).not.toMatch(/running/i);
   });
@@ -578,7 +584,9 @@ describe("SideStripFoot", () => {
     await screen.findByTestId("side-tab-strip");
 
     const trigger = screen.getByTestId("user-menu-trigger");
-    expect(trigger.getAttribute("aria-label")).toBe("Open user menu");
+    expect(trigger.getAttribute("aria-label")).toContain(
+      "Open user menu · Ada's Mac",
+    );
     // Only the avatar fallback's initials remain - no name, no host line.
     expect(trigger.textContent).toBe("AL");
     expect(

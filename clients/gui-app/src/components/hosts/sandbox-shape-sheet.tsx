@@ -726,7 +726,7 @@ function ShapeSheetForm(props: {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <ShapeNumber
               id={`${ids}-idle`}
-              label="Suspends after (idle minutes)"
+              label="Idle minutes before suspension"
               value={form.idleMinutes}
               min={IDLE_FLOOR_MINUTES}
               max={null}
@@ -737,7 +737,7 @@ function ShapeSheetForm(props: {
             />
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={`${ids}-resting`}>
-                Destroyed after suspended or stopped for
+                Time until destruction after suspension or stop
               </Label>
               <div className="flex gap-2">
                 <Input
@@ -764,7 +764,7 @@ function ShapeSheetForm(props: {
                     }
                   }}
                 >
-                  <SelectTrigger aria-label="Idle period unit">
+                  <SelectTrigger aria-label="Unit for time until destruction">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -774,6 +774,9 @@ function ShapeSheetForm(props: {
                   </SelectContent>
                 </Select>
               </div>
+              <p className="text-ui-xs text-muted-foreground">
+                Leave blank to turn off automatic destruction.
+              </p>
             </div>
           </div>
         ) : null}

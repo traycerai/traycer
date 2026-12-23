@@ -151,6 +151,7 @@ export type CloudModelProvidersMode =
       readonly overridesReady: boolean;
       /** Live local-native OpenCode providers (OAuth / API / env vars) when host is online. */
       readonly nativeProviders: readonly HostNativeModelProvider[];
+      readonly nativeDiscovery: "loading" | "ready" | "unavailable";
       /** Live host client when online/awake; null when offline or suspended (never dials/wakes). */
       readonly liveClient: HostClient<HostRpcRegistry> | null;
       /** Non-null when the host is offline or suspended and native discovery is skipped. */
@@ -1041,6 +1042,35 @@ function useModelProviderWrites(harnessId: string) {
   };
 }
 
+function ModelProvidersEmptyFeedback(props: {
+  readonly ready: boolean;
+  readonly showConnected: boolean;
+  readonly showAvailable: boolean;
+  readonly filter: ModelProvidersFilterMode;
+  readonly query: string;
+  readonly mode: CloudModelProvidersMode;
+}): ReactNode {
+  if (!props.ready || props.showConnected || props.showAvailable) return null;
+  const nativeDiscovery =
+    props.mode.kind === "host" ? props.mode.nativeDiscovery : "ready";
+  let message: string;
+  if (nativeDiscovery === "loading")
+    message = "Checking this host’s connections…";
+  else if (nativeDiscovery === "unavailable")
+    message =
+      "No shared credentials match. This host’s connections couldn’t be checked.";
+  else
+    message =
+      props.filter === "connected" && props.query.length === 0
+        ? "No connected model providers."
+        : "No model providers match. Clear the search or change the filter.";
+  return (
+    <p className="text-ui-sm text-muted-foreground" role="status">
+      {message}
+    </p>
+  );
+}
+
 export function CloudModelProvidersSection(props: {
   readonly environmentId: string;
   readonly providerId: ProviderId;
@@ -1359,6 +1389,15 @@ export function CloudModelProvidersSection(props: {
         onFilterChange={setFilter}
       />
 
+      <ModelProvidersEmptyFeedback
+        ready={sharedKeysReady}
+        showConnected={showConnected}
+        showAvailable={showAvailable}
+        filter={filter}
+        query={normalizedQuery}
+        mode={mode}
+      />
+
       {showConnected ? (
         <section className="flex flex-col gap-2">
           <h3 className="flex items-center gap-1.5 text-ui-xs font-medium text-muted-foreground">
@@ -1431,7 +1470,7 @@ export function CloudModelProvidersSection(props: {
       {showAvailable ? (
         <section className="flex flex-col gap-2">
           <h3 className="text-ui-xs font-medium text-muted-foreground">
-            All providers
+            Available
           </h3>
           <ul className="divide-y divide-border/60 rounded-lg border border-border/60">
             {available.map((entry) => {

@@ -569,10 +569,10 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       expect(
         segmentTabs.map((tab) => tab.querySelector("span")?.textContent.trim()),
       ).toEqual([
-        "CLI & Args",
-        "Env",
+        "CLI and arguments",
+        "Variables",
         "Permissions",
-        "Model Providers",
+        "Model providers",
         "Connectors",
         "Plugins",
         "Skills",
@@ -688,7 +688,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     );
     await user.click(await screen.findByTestId("host-provider-menu-trigger"));
     await user.type(
-      await screen.findByLabelText("Search providers"),
+      await screen.findByLabelText("Search enabled providers"),
       "OpenCode",
     );
     expect(screen.getAllByRole("menuitem")).toEqual([
@@ -707,7 +707,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       });
     });
     await waitFor(() => {
-      expect(screen.queryByLabelText("Search providers")).toBeNull();
+      expect(screen.queryByLabelText("Search enabled providers")).toBeNull();
       expect(screen.getAllByRole("menuitem")).toHaveLength(8);
     });
   });
@@ -1009,10 +1009,10 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     expect(
       tabs.map((tab) => tab.querySelector("span")?.textContent.trim()),
     ).toEqual([
-      "CLI & Args",
-      "Env",
+      "CLI and arguments",
+      "Variables",
       "Permissions",
-      "Model Providers",
+      "Model providers",
       "Connectors",
       "Plugins",
       "Skills",
@@ -1025,7 +1025,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
 
     // Provider menu search appears when > 8 providers are enabled.
     await user.click(screen.getByTestId("host-provider-menu-trigger"));
-    const searchProviders = await screen.findByLabelText("Search providers");
+    const searchProviders = await screen.findByLabelText(
+      "Search enabled providers",
+    );
     await user.type(searchProviders, "Antigravity");
     await user.click(
       within(document.body).getByRole("menuitem", { name: /^Antigravity/ }),
@@ -1047,7 +1049,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     // Cloud OpenCode Model Providers combines cloud key ("openai") + native OAuth/Env discovery.
     await user.click(screen.getByTestId("host-provider-menu-trigger"));
     await user.type(
-      await screen.findByLabelText("Search providers"),
+      await screen.findByLabelText("Search enabled providers"),
       "OpenCode",
     );
     await user.click(
@@ -1119,7 +1121,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     // Switch to Claude Code -> Skills segment: combined env skill card + host-added skill + live local folder skill.
     await user.click(screen.getByTestId("host-provider-menu-trigger"));
     await user.type(
-      await screen.findByLabelText("Search providers"),
+      await screen.findByLabelText("Search enabled providers"),
       "Claude Code",
     );
     await user.click(
@@ -1196,7 +1198,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       ).getByText("Local"),
     ).toBeTruthy();
 
-    // Fewer than 9 enabled providers omits "Search providers" in the HostProvidersTab menu.
+    // Fewer than 9 enabled providers omits "Search enabled providers" in the HostProvidersTab menu.
     cleanup();
     const fewHarness = mountSignedInTeamPage(poolSource("editor"), {
       ...providerHandlers(() => []),
@@ -1222,7 +1224,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       { wrapper: fewHarness.Wrapper },
     );
     await user.click(await screen.findByTestId("host-provider-menu-trigger"));
-    expect(screen.queryByLabelText("Search providers")).toBeNull();
+    expect(screen.queryByLabelText("Search enabled providers")).toBeNull();
   });
 
   it("renders HostVariablesTab None shell, aligned override row, M4 locked names, and SaveAndNextButton integration", async () => {
@@ -1412,8 +1414,10 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     };
     await savePath("/usr/bin/zsh");
     await user.click(picker);
-    expect(screen.queryByRole("menuitem", { name: "Inherit bash" })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: "None" })).toBeNull();
+    expect(
+      screen.queryByRole("menuitemradio", { name: "Inherit bash" }),
+    ).toBeNull();
+    expect(screen.queryByRole("menuitemradio", { name: "None" })).toBeNull();
     await user.keyboard("{Escape}");
     await user.click(card.getByRole("button", { name: "Use default" }));
     expect(screen.getByText(/On Mock Mac now/)).toBeTruthy();
@@ -1425,6 +1429,19 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       expect(shellInput).toHaveProperty("value", "/bin/bash"),
     );
     expect(picker.textContent).toBe("Inherit bash");
+    await user.click(picker);
+    expect(
+      screen
+        .getByRole("menuitemradio", { name: "Inherit bash" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(screen.getByText("Common shell paths")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("menuitemradio", { name: "fish · /usr/local/bin/fish" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+    await user.keyboard("{Escape}");
     fireEvent.change(shellInput, { target: { value: "/bin/bash" } });
     expect(
       card.queryByRole("button", { name: "Save for Mock Mac" }),

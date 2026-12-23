@@ -174,12 +174,14 @@ vi.mock("@/components/ui/select", async () => {
     SelectItem: (props: {
       readonly children: ReactNode;
       readonly value: string;
+      readonly "aria-disabled"?: boolean;
     }) => {
       const onValueChange = useContext(ValueChangeContext);
       return (
         <button
           type="button"
           data-value={props.value}
+          aria-disabled={props["aria-disabled"]}
           onClick={() => onValueChange(props.value)}
         >
           {props.children}
@@ -688,6 +690,28 @@ describe("method picker", () => {
     expect(screen.getByText("Manually enter API Key")).toBeTruthy();
     // And no third, invented "API key" row beside the two it advertised.
     expect(screen.queryByText("API key")).toBeNull();
+  });
+
+  it("explains unavailable methods in the picker and leaves an available method usable", () => {
+    renderDialog({
+      entry: entry({
+        methods: [
+          { type: "oauth", label: "Browser sign-in", prompts: [] },
+          { type: "api", label: "API key", prompts: [] },
+        ],
+      }),
+      capabilities: { actions: ["connect", "disconnect"] },
+      onDone: vi.fn(),
+    });
+    const unavailable = screen.getByRole("button", { name: /Browser sign-in/ });
+    expect(unavailable.getAttribute("aria-disabled")).toBe("true");
+    expect(unavailable.textContent).toContain(
+      "Browser sign-in isn't available on this host.",
+    );
+    fireEvent.click(unavailable);
+    expect(screen.getByLabelText("API key").hasAttribute("disabled")).toBe(
+      false,
+    );
   });
 
   it("sends the picked method's own index, not the first one's", () => {

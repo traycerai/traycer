@@ -247,7 +247,7 @@ describe("<ProviderProfileScopedSection /> host gate", () => {
     expect(addProfileButton.disabled).toBe(true);
   });
 
-  it("shows the CLI & Args link when sign-in is blocked by a missing CLI, not by the provider being off", () => {
+  it("shows the CLI and arguments link when sign-in is blocked by a missing CLI, not by the provider being off", () => {
     renderSection(
       {
         canAddProfile: false,
@@ -260,7 +260,9 @@ describe("<ProviderProfileScopedSection /> host gate", () => {
       null,
     );
 
-    expect(screen.getByRole("button", { name: "CLI & Args" })).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "CLI and arguments" }),
+    ).toBeDefined();
     expect(
       screen.getByText("The OpenCode CLI is not installed on this host.", {
         exact: false,
@@ -268,7 +270,7 @@ describe("<ProviderProfileScopedSection /> host gate", () => {
     ).toBeDefined();
   });
 
-  it("shows the CLI & Args link when the host resolved no CLI although an unselected one is available", () => {
+  it("shows the CLI and arguments link when the host resolved no CLI although an unselected one is available", () => {
     renderSection(
       {
         canAddProfile: false,
@@ -298,7 +300,9 @@ describe("<ProviderProfileScopedSection /> host gate", () => {
       null,
     );
 
-    expect(screen.getByRole("button", { name: "CLI & Args" })).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "CLI and arguments" }),
+    ).toBeDefined();
     expect(
       screen.getByText(
         "The selected OpenCode CLI is not available on this host.",
@@ -307,7 +311,7 @@ describe("<ProviderProfileScopedSection /> host gate", () => {
     ).toBeDefined();
   });
 
-  it("does not show the CLI & Args link when sign-in is blocked because the provider is off", () => {
+  it("does not show the CLI and arguments link when sign-in is blocked because the provider is off", () => {
     renderSection(
       {
         canAddProfile: false,
@@ -327,7 +331,9 @@ describe("<ProviderProfileScopedSection /> host gate", () => {
         "OpenCode is turned off. Turn it on to sign in or manage its profiles.",
       ),
     ).toBeDefined();
-    expect(screen.queryByRole("button", { name: "CLI & Args" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "CLI and arguments" }),
+    ).toBeNull();
   });
 
   it("names the terminal login after its host, badges Signed in, and offers Manage profile with no sign-in verb", () => {

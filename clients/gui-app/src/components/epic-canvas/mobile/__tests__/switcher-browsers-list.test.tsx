@@ -830,7 +830,11 @@ describe("SwitcherBrowsersList over the task-wide catalog", () => {
     hostListState.hosts = [
       hostOption("host-1", "Home Mac", "online"),
       hostOption("host-2", "Work Mac", "online"),
-      hostOption("host-3", "NAS", "offline"),
+      hostOption(
+        "host-3",
+        "VeryLongUnbrokenComputerNameForTheOfflineDrawer",
+        "offline",
+      ),
     ];
     renderCatalog();
 
@@ -841,9 +845,13 @@ describe("SwitcherBrowsersList over the task-wide catalog", () => {
       }),
     );
 
+    const group = screen.getByTestId("browser-device-group-host-3");
+    expect(group.textContent).toContain("Offline");
     expect(
-      screen.getByTestId("browser-device-group-host-3").textContent,
-    ).toContain("Offline");
+      within(group)
+        .getByText("VeryLongUnbrokenComputerNameForTheOfflineDrawer")
+        .classList.contains("truncate"),
+    ).toBe(true);
   });
 
   it("closes a tab through its owning device", async () => {

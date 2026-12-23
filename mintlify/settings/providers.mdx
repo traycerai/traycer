@@ -45,13 +45,13 @@ Tabs depend on the provider. A provider opens on its first tab.
 | Tab                   | What it holds                                                                                          | Shown for                                                                     |
 | --------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
 | **Account**           | The provider's [API key](#account).                                                                    | Cursor, Kiro, Droid, OpenRouter, Hugging Face, Amp                            |
-| **Profiles & Limits** | [Managed profiles](#managed-profiles) and their usage limits.                                          | Claude Code, Codex, Grok                                                      |
+| **Profiles & limits** | [Managed profiles](#managed-profiles) and their usage limits.                                          | Claude Code, Codex, Grok                                                      |
 | **Profiles**          | [Managed profiles](#managed-profiles) and their usage limits.                                                                | Antigravity                                                                  |
 | **Usage limits**      | The provider's usage limits, or your Traycer subscription for Traycer Inference.                       | OpenCode, Traycer Inference, Cursor, OpenRouter, Kilo Code, Hugging Face, Kimi |
-| **CLI & Args**        | The [CLI binary and its versions](#cli-binary) and [native subagents](#native-subagents). | Every provider                                                                |
-| **Env**               | [Environment variables](#environment-variables) for that provider.                                     | Every provider                                                                |
+| **CLI and arguments**        | The [CLI binary and its versions](#cli-binary) and [native subagents](#native-subagents). | Every provider                                                                |
+| **Variables**               | [Environment variables](#environment-variables) for that provider.                                     | Every provider                                                                |
 | **Permissions**       | Who reviews that provider's commands in Auto mode.                                                     | Every provider                                                                |
-| **Model Providers**   | The [upstream model providers](#model-providers) OpenCode can reach.                                   | OpenCode                                                                      |
+| **Model providers**   | The [upstream model providers](#model-providers) OpenCode can reach.                                   | OpenCode                                                                      |
 | **MCP**               | [MCP servers](/settings/providers/mcp-servers).                                                        | Every provider except Devin, Pi, Reasonix, Antigravity, and Command Code      |
 | **Plugins**           | [Plugins](#plugins) installed from a source.                                                           | Every provider except Kiro, Hermes Agent, Oh My Pi, Devin, Pi, Reasonix, Antigravity, and Command Code |
 | **Skills**            | [Skills](/settings/providers/skills).                                                                  | Every provider except Hermes Agent, Oh My Pi, Devin, Pi, Reasonix, Antigravity, and Command Code |
@@ -85,7 +85,7 @@ Claude Code, Codex, Grok, and Antigravity can hold more than one account. The pr
 
 <Steps>
   <Step title="Add the profile">
-    Click **Add profile** on **Profiles** for Antigravity or **Profiles & Limits** for Claude Code, Codex, and Grok.
+    Click **Add profile** on **Profiles** for Antigravity or **Profiles & limits** for Claude Code, Codex, and Grok.
   </Step>
   <Step title="Name it">
     Give the profile a name and a color.
@@ -128,7 +128,7 @@ Browser sign-in runs on the machine the host is on. For a host on another machin
 
 ## CLI Binary
 
-The **CLI & Args** tab chooses which binary Traycer runs for the provider:
+The **CLI and arguments** tab chooses which binary Traycer runs for the provider:
 
 - the copy Traycer manages for you,
 - a copy found on your `PATH`, or
@@ -144,13 +144,13 @@ Traycer does not manage the Amp, Hermes Agent, or Command Code CLIs; install the
 
 ### OpenCode Versions
 
-In **Providers → OpenCode → CLI & Args**, choose **Managed 2.x** to use OpenCode 2, or **Managed 1.x** to use OpenCode 1. The same OpenCode binary choice is shared by Traycer Inference, OpenRouter, and Hugging Face.
+In **Providers → OpenCode → CLI and arguments**, choose **Managed 2.x** to use OpenCode 2, or **Managed 1.x** to use OpenCode 1. The same OpenCode binary choice is shared by Traycer Inference, OpenRouter, and Hugging Face.
 
 Your choice also applies to existing agents from their next message, not to a turn already running. An agent keeps its current version while background work is running, the selected binary is not ready, or the other version cannot run that message with its selected model, attachments, or commands. The composer explains why it has stayed on its current version.
 
 ### Native Subagents
 
-On **CLI & Args**, **Allow native subagents** is on by default. Turn it off to direct this provider's agents to delegate to [Traycer workers](/panels/agents) instead of the provider's built-in subagents. Each provider has its own setting on the host selected in Settings. If the switch is missing, update that host to a version that supports it.
+On **CLI and arguments**, **Allow native subagents** is on by default. Turn it off to direct this provider's agents to delegate to [Traycer workers](/panels/agents) instead of the provider's built-in subagents. Each provider has its own setting on the host selected in Settings. If the switch is missing, update that host to a version that supports it.
 
 Traycer disables the built-in subagent tools where the provider supports it. For other providers, the agent receives instructions to delegate to Traycer workers instead; this is not a tool-level restriction.
 
@@ -158,7 +158,7 @@ Agents pick up the change on their next turn.
 
 ### Model List Timeout
 
-The **Model list** group on the **CLI & Args** tab sets how long Traycer waits for the provider to list its models: when you open the model picker, and when an agent starts a worker. **Timeout** offers **60 s** (the default), **90 s**, **120 s**, and **180 s**. Pick a longer one on a slow or heavily loaded machine, where a provider can take more than a minute to answer.
+The **Model list** group on the **CLI and arguments** tab sets how long Traycer waits for the provider to list its models: when you open the model picker, and when an agent starts a worker. **Timeout** offers **60 s** (the default), **90 s**, **120 s**, and **180 s**. Pick a longer one on a slow or heavily loaded machine, where a provider can take more than a minute to answer.
 
 With **Same for all providers** on, the timeout is shared: changing it changes every provider whose switch is also on. Turn the switch off to give this provider its own timeout, which starts at the shared value; turn it back on to follow the shared value again.
 
@@ -166,7 +166,7 @@ A change applies from the next model list the host reads, and a model list that 
 
 ## Environment Variables
 
-The **Env** tab sets environment variables for one provider. Each row has a name and either **Set** with a value, or **Unset** to drop a variable inherited from your shell. They apply when Traycer starts that provider.
+The **Variables** tab sets environment variables for one provider. Each row has a name and either **Set** with a value, or **Unset** to drop a variable inherited from your shell. They apply when Traycer starts that provider.
 
 For Cursor, these variables reach only its configuration commands, such as MCP setup, and not agent turns.
 
@@ -178,7 +178,7 @@ The **Permissions** tab shows who reviews this provider's commands in Auto mode.
 
 ## Model Providers
 
-OpenCode reaches models through upstream providers, which you manage on its **Model Providers** tab.
+OpenCode reaches models through upstream providers, which you manage on its **Model providers** tab.
 
 - **Connect** a provider by signing in or with an API key. The dialog lists the sign-in methods that provider offers.
 - **Disconnect** removes a provider's credential.

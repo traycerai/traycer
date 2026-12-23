@@ -21,7 +21,7 @@ const RETURN_OPTIONS: readonly {
 }[] = [
   { value: "prompt", label: "Ask me" },
   { value: "auto", label: "Switch back" },
-  { value: "stay", label: "Stay where it is" },
+  { value: "stay", label: "Keep using the new profile or model" },
 ];
 
 function returnValue(value: string): FallbackPolicy["returnToPreferred"] {
@@ -186,7 +186,7 @@ export function RoutingStepsTab(props: {
                   );
                 }}
               >
-                Reset
+                Reset model routing
               </Button>
             </>
           ) : (

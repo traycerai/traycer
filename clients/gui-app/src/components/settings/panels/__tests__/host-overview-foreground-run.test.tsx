@@ -273,7 +273,7 @@ describe("the header menu's Restart during a foreground run", () => {
     await openHostOverviewMenu();
     const item = await screen.findByTestId("host-overview-restart");
     // No positive signal to settle on here (the remote host never degrades),
-    // so wait for the menu's OTHER item (Run doctor) to be present, which
+    // so wait for the menu's OTHER item (Run diagnostics) to be present, which
     // mounts from the same render pass, before reading the negative.
     await screen.findByTestId("host-overview-run-doctor");
     expect(item.getAttribute("data-degraded")).toBeNull();

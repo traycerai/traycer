@@ -28,7 +28,7 @@ description: "Apply a Default, Compact or Detailed preset, and set up the status
 
 ## Status Bar
 
-The status bar shows your usage limits and the [resource monitor](/concepts/hosts/resource-monitor). A preview at the top of the group shows the result as you change it.
+The status bar shows **Usage** and the [resource monitor](/concepts/hosts/resource-monitor). Choose **Usage** in the desktop status bar to see provider readings and reset times. A preview at the top of the group shows the result as you change it.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -40,19 +40,20 @@ The rest of this group configures the status bar, so in the mobile app it appear
 
 ### Usage Limits
 
-The **Usage limits** switch (on by default) shows one segment per provider that reports a usage limit.
+The **Usage limits** switch (on by default) shows usage in the selected placement.
 
-| Setting | Default | What it does |
-| --- | --- | --- |
-| **Percentage** | Used | Show how much of each limit is **Used**, or how much is **Remaining**. |
-| **Show used / remaining label** | On | Spells out "used" or "remaining" after each percentage. |
-| **Show reset timer** | On | Counts down to each limit's reset. Off shows the limit's name instead, such as `5h` or `wk`. |
-| **Show mini bar** | On | Draws a small fill bar ahead of each limit. |
+For placements that show detailed readings, set **Density** to **Detailed** to use these controls. The desktop status bar uses the single Usage button, so these controls apply to its other placements and to the phone footer.
+
+| Setting | What it does |
+| --- | --- |
+| **Percent shows** | Shows how much of each limit is **Used** or **Remaining**. |
+| **Reset time** | Shows each profile's time until reset. |
+| **Reading style** | On the phone footer, chooses what a calm profile shows: **Bar**, **Percent**, **Bar and percent**, or **Everything**. Profiles near or at a limit always show their name and percent. |
 
 Below these, **Providers on …** lists each provider that reports limits on the host the status bar is watching:
 
-- Its switch hides or shows that provider's segment.
-- **Limits** chooses what the segment shows: **Tightest limit (automatic)**, which is whichever limit is closest to running out, plus any specific limits you check. At least one stays checked; use the provider's switch to hide it.
+- Its switch hides or shows that provider in the reading.
+- **Limits** chooses what the reading shows: **Tightest limit (automatic)**, which is whichever limit is closest to running out, plus any specific limits you check. At least one stays checked; use the provider's switch to hide it.
 
 For what these readings mean and what happens when a limit runs out, see [Usage limits and model routing](/agents-and-models/usage-limits-and-routing).
 

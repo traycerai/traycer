@@ -201,7 +201,7 @@ function usageChartCaption(groupBy: UsageChartSeries): string {
   if (typeof groupBy === "object") return groupBy.caption;
   if (groupBy === "sandbox") return "Settled sandbox charges";
   return groupBy === "harness"
-    ? "Daily usage by harness"
+    ? "Daily usage by provider"
     : "Daily usage by model";
 }
 

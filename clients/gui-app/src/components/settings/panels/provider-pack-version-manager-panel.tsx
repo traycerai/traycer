@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type JSX,
+  type KeyboardEvent,
 } from "react";
 import {
   Check,
@@ -357,28 +358,8 @@ function ProviderPackVersionManagerPanelInner(
     null,
   );
   const [pendingVersion, setPendingVersion] = useState<string | null>(null);
-  // The version whose Delete is ARMED — its icon has been clicked once and is
-  // now showing a labelled "Delete?" awaiting the second click.
-  //
-  // Delete used to be a word-labelled button that fired on its only click. It
-  // is now a 28px unlabelled trash icon sitting one gap away from the other
-  // row actions, which makes a mis-click both likelier and less obviously a
-  // mistake while it is happening. Re-downloading is usually the whole cost of
-  // one, but not always: an `uncertified` version is still installed, still
-  // usable, and NOT re-downloadable, so for that row a slip is irreversible.
-  //
-  // Deliberately not a timeout — a self-disarming control is untestable
-  // without fake timers and, worse, can disarm between a user deciding and
-  // clicking. It disarms on any other action in the panel (via `clearNotice`)
-  // and on unmount, which closing the popover does.
-  //
-  // Keyed by host and pack as well as version, because this panel is mounted
-  // unkeyed under a settings scope whose host can AUTO-FOLLOW to another
-  // machine while the popover is open. A bare version string would survive
-  // that move, and if the new host also carries `1.5.0` its row would mount
-  // already armed — one press from deleting something on a machine the user
-  // never armed anything on. Matching the full key makes the move disarm for
-  // free, with no effect and no remount.
+  // Arming belongs to one version on one pack and host. A scope change
+  // therefore cannot carry a destructive confirmation to another computer.
   const [armedDelete, setArmedDelete] = useState<ArmedDelete | null>(null);
   const armedVersion = armedVersionWithin(armedDelete, hostId, packId);
 
@@ -803,6 +784,7 @@ function ProviderPackVersionManagerPanelInner(
             onDownload={onDownload}
             onUse={onUse}
             onArmDelete={onArmDelete}
+            onCancelDelete={clearNotice}
             onDelete={onDelete}
           />
         ))}
@@ -1315,6 +1297,7 @@ type VersionRowProps = {
   readonly onDownload: (version: string) => void;
   readonly onUse: (version: string) => void;
   readonly onArmDelete: (version: string) => void;
+  readonly onCancelDelete: () => void;
   readonly onDelete: (version: string) => void;
 };
 
@@ -1362,6 +1345,7 @@ function VersionRow(props: VersionRowProps): JSX.Element {
     onDownload,
     onUse,
     onArmDelete,
+    onCancelDelete,
     onDelete,
   } = props;
 
@@ -1422,6 +1406,7 @@ function VersionRow(props: VersionRowProps): JSX.Element {
           onDownload={onDownload}
           onUse={onUse}
           onArmDelete={onArmDelete}
+          onCancelDelete={onCancelDelete}
           onDelete={onDelete}
         />
       </div>
@@ -1534,6 +1519,7 @@ function VersionRowActions(props: {
   readonly onDownload: (version: string) => void;
   readonly onUse: (version: string) => void;
   readonly onArmDelete: (version: string) => void;
+  readonly onCancelDelete: () => void;
   readonly onDelete: (version: string) => void;
 }): JSX.Element {
   const {
@@ -1553,6 +1539,7 @@ function VersionRowActions(props: {
     onDownload,
     onUse,
     onArmDelete,
+    onCancelDelete,
     onDelete,
   } = props;
 
@@ -1609,6 +1596,7 @@ function VersionRowActions(props: {
           pending={deletePending}
           actionsDisabled={actionsDisabled}
           onArm={onArmDelete}
+          onCancel={onCancelDelete}
           onConfirm={onDelete}
         />
       ) : null}
@@ -1681,75 +1669,92 @@ function DeleteAction(props: {
   readonly pending: boolean;
   readonly actionsDisabled: boolean;
   readonly onArm: (version: string) => void;
+  readonly onCancel: () => void;
   readonly onConfirm: (version: string) => void;
 }): JSX.Element {
-  if (props.armed && props.eligibility.allowed) {
-    return (
-      <ArmedDeleteButton
-        version={props.version}
-        pending={props.pending}
-        disabled={props.actionsDisabled}
-        onConfirm={props.onConfirm}
-      />
-    );
-  }
-
-  return (
-    <ActionButton
-      label="Delete"
-      version={props.version}
-      icon={Trash2}
-      destructive
-      disabled={props.actionsDisabled || !props.eligibility.allowed}
-      tooltip={props.eligibility.allowed ? null : props.eligibility.reason}
-      pending={props.pending}
-      testId={props.eligibility.allowed ? undefined : "delete-disabled-blocked"}
-      onClick={() => props.onArm(props.version)}
-    />
-  );
-}
-
-/**
- * The armed half of the two-step delete, split out for the focus effect.
- *
- * Arming REPLACES a DOM node rather than restyling one: the trash
- * `ActionButton` (tooltip → span → button) unmounts and this button mounts in
- * its place. Whatever the pointer does, that drops a keyboard user's focus to
- * `<body>`, so the second press of a two-press flow has nothing to land on and
- * the state change is never announced — the confirmation step becomes a
- * mouse-only affordance. Focusing on mount is what keeps the two presses on one
- * control, and it is imperative because `jsx-a11y` forbids the `autoFocus` prop.
- *
- * The visible word can't carry the version the way the icon buttons' labels do
- * ("Delete?" has to stay short), so the accessible name restates it: in a
- * five-row list an unqualified "Delete?" names no version at all.
- */
-function ArmedDeleteButton(props: {
-  readonly version: string;
-  readonly pending: boolean;
-  readonly disabled: boolean;
-  readonly onConfirm: (version: string) => void;
-}): JSX.Element {
-  const confirmRef = useRef<HTMLButtonElement | null>(null);
+  const wrapperRef = useRef<HTMLSpanElement | null>(null);
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const returningFocus = useRef(false);
+  const suppressReturnedFocusTooltip = useRef(false);
+  const [deleteTooltipOpen, setDeleteTooltipOpen] = useState(false);
 
   useEffect(() => {
-    confirmRef.current?.focus();
-  }, []);
+    if (props.armed) cancelRef.current?.focus();
+    else if (returningFocus.current) {
+      returningFocus.current = false;
+      wrapperRef.current?.querySelector("button")?.focus();
+    }
+  }, [props.armed]);
+
+  const cancel = (): void => {
+    returningFocus.current = true;
+    // A tooltip opened by the restored focus would consume the next Escape
+    // before the enclosing picker can close.
+    suppressReturnedFocusTooltip.current = true;
+    setDeleteTooltipOpen(false);
+    props.onCancel();
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancel();
+  };
 
   return (
-    <Button
-      ref={confirmRef}
-      type="button"
-      size="xs"
-      variant="destructive"
-      data-testid={`version-delete-confirm-${props.version}`}
-      disabled={props.disabled}
-      aria-label={`Confirm delete ${props.version}`}
-      onClick={() => props.onConfirm(props.version)}
-    >
-      Delete?
-      {props.pending ? <MutedAgentSpinner /> : null}
-    </Button>
+    <span ref={wrapperRef} className="flex items-center gap-1">
+      {props.armed && props.eligibility.allowed ? (
+        <>
+          <span className="text-ui-xs">Delete version {props.version}?</span>
+          <Button
+            ref={cancelRef}
+            data-pack-version-delete-cancel=""
+            onKeyDown={onKeyDown}
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={cancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="destructive"
+            data-testid={`version-delete-confirm-${props.version}`}
+            onKeyDown={onKeyDown}
+            disabled={props.actionsDisabled}
+            onClick={() => props.onConfirm(props.version)}
+          >
+            Delete version
+            {props.pending ? <MutedAgentSpinner /> : null}
+          </Button>
+        </>
+      ) : (
+        <ActionButton
+          label="Delete"
+          version={props.version}
+          icon={Trash2}
+          destructive
+          disabled={props.actionsDisabled || !props.eligibility.allowed}
+          tooltip={props.eligibility.allowed ? null : props.eligibility.reason}
+          pending={props.pending}
+          tooltipOpen={deleteTooltipOpen}
+          onTooltipOpenChange={(open) => {
+            if (!open || !suppressReturnedFocusTooltip.current)
+              setDeleteTooltipOpen(open);
+          }}
+          onTooltipResume={() => {
+            suppressReturnedFocusTooltip.current = false;
+          }}
+          testId={
+            props.eligibility.allowed ? undefined : "delete-disabled-blocked"
+          }
+          onClick={() => props.onArm(props.version)}
+        />
+      )}
+    </span>
   );
 }
 
@@ -1773,6 +1778,9 @@ function ActionButton(props: {
   readonly destructive?: boolean;
   readonly testId?: string;
   readonly onClick: () => void;
+  readonly tooltipOpen?: boolean;
+  readonly onTooltipOpenChange?: (open: boolean) => void;
+  readonly onTooltipResume?: () => void;
 }): JSX.Element {
   const Icon = props.icon;
   const accessibleName = `${props.label} ${props.version}`;
@@ -1785,6 +1793,8 @@ function ActionButton(props: {
       disabled={props.disabled}
       data-testid={props.testId}
       aria-label={accessibleName}
+      onBlur={props.onTooltipResume}
+      onPointerMove={props.onTooltipResume}
       onClick={props.onClick}
     >
       {props.pending ? <MutedAgentSpinner /> : <Icon aria-hidden="true" />}
@@ -1797,6 +1807,8 @@ function ActionButton(props: {
       side="top"
       sideOffset={4}
       align="center"
+      open={props.tooltipOpen}
+      onOpenChange={props.onTooltipOpenChange}
     >
       {/*
         The span is load-bearing on the disabled path: `disabled` buttons emit

@@ -331,7 +331,9 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
     // aria-label uses install `name` ("pdf"), not displayName ("PDF").
     fireEvent.click(screen.getByRole("button", { name: /Remove pdf/ }));
     const confirm = screen.getByTestId("confirm-destructive-dialog");
-    fireEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Remove plugin" }),
+    );
 
     expect(pluginMocks.mutateCalls).toEqual([
       {
@@ -412,10 +414,10 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
       target: { value: "demo@marketplace" },
     });
     fireEvent.click(screen.getByRole("button", { name: /^Install$/ }));
-    expect(screen.getByText(/Restart the provider agent/)).toBeDefined();
+    expect(screen.getByText(/Open agents may need a restart/)).toBeDefined();
   });
 
-  it("shows the restart notice after a successful mutation when an older host omits the next-message field", () => {
+  it("qualifies the restart notice when an older host omits the next-message field", () => {
     pluginMocks.mutate.mockImplementation(
       (_variables: unknown, callbacks: { onSuccess: () => void }) => {
         callbacks.onSuccess();
@@ -446,7 +448,7 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
       target: { value: "demo@marketplace" },
     });
     fireEvent.click(screen.getByRole("button", { name: /^Install$/ }));
-    expect(screen.getByText(/Restart the provider agent/)).toBeDefined();
+    expect(screen.getByText(/Open agents may need a restart/)).toBeDefined();
     expect(
       screen.queryByText(/Open agents that use this plugin setup/),
     ).toBeNull();

@@ -1,5 +1,5 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import { SHIPPED_DEFAULT_VALUES } from "@/lib/layout/layout-presets";
 import {
@@ -22,6 +22,8 @@ import type { RegionId } from "@/lib/layout/region-id";
  * ask for, and it draws at all whether or not the region is shown. Whether it
  * looks the same is the parity regression's question (L-53), in real Chrome.
  */
+
+const initialViewportWidth = window.innerWidth;
 
 function frameOf(regionId: RegionId, container: HTMLElement): HTMLElement {
   const frame = container.querySelector("[data-layout-depiction]");
@@ -119,7 +121,35 @@ describe("the host context a depiction is drawn in", () => {
 });
 
 describe("what a depiction draws", () => {
-  afterEach(cleanup);
+  beforeEach(() =>
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 390,
+    }),
+  );
+  afterEach(() => {
+    cleanup();
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: initialViewportWidth,
+    });
+  });
+
+  it("shows Usage for the desktop footer regardless of density", () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 1280,
+    });
+    const { container } = render(
+      depictRegion(
+        "usageLimits",
+        { ...SHIPPED_DEFAULT_VALUES.usageLimits, density: "detailed" },
+        DEFAULT_ARRANGEMENT,
+      ),
+    );
+    expect(frameOf("usageLimits", container).textContent).toBe("Usage");
+    expect(container.querySelector("[data-provider-id]")).toBeNull();
+  });
 
   // The Message queue no longer has a picture here at all (G1-G2): it is not
   // a `RegionId`, so it is not one of the layout editor's depictable regions

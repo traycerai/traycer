@@ -253,7 +253,7 @@ describe("SideTabHoverCardBody", () => {
   });
 
   it.each([
-    ["approval", "Needs approval"],
+    ["approval", "Needs permission"],
     ["reply", "Needs a reply"],
     ["failed", "Failed"],
     ["unread", "Done, unread"],
@@ -381,7 +381,7 @@ describe("SideTabHoverCardBody under unserved/indeterminate coverage (F8 round 2
       />,
     );
     const state = screen.getByTestId("side-tab-hover-card-state");
-    expect(state.textContent).toContain("Needs approval");
+    expect(state.textContent).toContain("Needs permission");
     expect(screen.queryByTestId("side-tab-hover-card-unknown")).toBeNull();
     expect(screen.getByTestId("side-tab-hover-card-partial").textContent).toBe(
       PARTIAL_ACTIVITY_NOTICE,

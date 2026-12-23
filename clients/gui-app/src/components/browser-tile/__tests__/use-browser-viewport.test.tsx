@@ -2401,7 +2401,9 @@ describe("useBrowserViewport", () => {
       screen.getByRole("button", { name: "Viewport dimensions" }),
       { button: 0 },
     );
-    const desktopPreset = screen.getByRole("menuitem", { name: /Desktop/ });
+    const desktopPreset = screen.getByRole("menuitemradio", {
+      name: /Desktop/,
+    });
     expect(desktopPreset.hasAttribute("data-disabled")).toBe(true);
     fireEvent.click(desktopPreset);
     expect(setViewport).not.toHaveBeenCalled();
@@ -2435,7 +2437,9 @@ describe("useBrowserViewport", () => {
       screen.getByRole("button", { name: "Viewport dimensions" }),
       { button: 0 },
     );
-    const desktopPreset = screen.getByRole("menuitem", { name: /Desktop/ });
+    const desktopPreset = screen.getByRole("menuitemradio", {
+      name: /Desktop/,
+    });
     expect(desktopPreset.hasAttribute("data-disabled")).toBe(false);
     fireEvent.click(desktopPreset);
 
@@ -3815,7 +3819,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
       );
     });
     act(() => {
-      fireEvent.click(screen.getByRole("menuitem", { name: item }));
+      fireEvent.click(screen.getByRole("menuitemradio", { name: item }));
     });
   }
 

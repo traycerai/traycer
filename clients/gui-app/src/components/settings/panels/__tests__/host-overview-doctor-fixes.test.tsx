@@ -452,7 +452,7 @@ describe("Overview doctor — the three local-only repairs", () => {
 
   it("offers a re-run when the Doctor request itself fails", async () => {
     // The failure path only toasted, and the toast is gone in seconds. `report`
-    // stayed null, so the card sat on "Running Doctor…" for the life of the
+    // stayed null, so the card sat on "Running diagnostics…" for the life of the
     // sheet - spinning at a request that had already finished, with no way to
     // try again from inside the card.
     renderDoctor({
@@ -466,7 +466,7 @@ describe("Overview doctor — the three local-only repairs", () => {
     fireEvent.click(screen.getByTestId("host-overview-run-doctor"));
 
     expect(await screen.findByTestId("host-doctor-run-failed")).toBeTruthy();
-    expect(screen.queryByText("Running Doctor…")).toBeNull();
+    expect(screen.queryByText("Running diagnostics…")).toBeNull();
     expect(screen.getByTestId("host-doctor-rerun")).toBeTruthy();
   });
 
@@ -541,7 +541,7 @@ describe("Overview doctor — a local fix re-runs Doctor only when applied", () 
   // Before the fix, `onLocalFix` took no
   // `onApplied` callback, so the card never re-read the report after a local
   // repair — the fixed issue's row, and its still-enabled fix button, stayed
-  // on screen until someone clicked "Re-run Doctor" by hand. The four tests
+  // on screen until someone clicked "Run again" by hand. The four tests
   // below pin the re-run to exactly the APPLIED outcome, at both call sites
   // (`onLocalFix(issue, run)` and the free-port confirm's `onLocalFix(freePortIssue, run)`).
 

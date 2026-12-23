@@ -11,6 +11,7 @@ import {
   OnePlanMoveDialogFrame,
   OnePlanMoveReviewView,
 } from "@/components/settings/move/one-plan/one-plan-move-review";
+import { TeamTransferWarning } from "@/components/settings/move/one-plan/team-transfer-warning";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -172,9 +173,17 @@ const longReview: MoveReview = {
   confirmLabel: "Move to Personal",
 };
 
-const review = new URLSearchParams(window.location.search).has("skills")
-  ? manySkillsReview()
-  : longReview;
+const query = new URLSearchParams(window.location.search);
+const team = query.has("team");
+let review = longReview;
+if (query.has("skills")) review = manySkillsReview();
+else if (team) {
+  review = {
+    ...longReview,
+    title: "Move Studio to Acme",
+    confirmLabel: "Move to Acme",
+  };
+}
 
 const root = document.querySelector("#root");
 if (root === null) throw new Error("fixture root missing");
@@ -182,13 +191,15 @@ createRoot(root).render(
   <OnePlanMoveDialogFrame onClose={() => undefined}>
     <OnePlanMoveReviewView
       review={review}
-      destination={{ kind: "personal" }}
+      destination={
+        team ? { kind: "team", label: "Acme" } : { kind: "personal" }
+      }
       staleNotice={false}
       confirmPending={false}
       confirmDisabled={false}
       confirmError={null}
       extraContent={null}
-      footerWarning={null}
+      footerWarning={team ? <TeamTransferWarning teamName="Acme" /> : null}
       onBack={null}
       onClose={() => undefined}
       onConfirm={() => undefined}

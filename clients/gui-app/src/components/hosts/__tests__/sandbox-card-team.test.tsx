@@ -615,7 +615,7 @@ describe("team destroy", () => {
       screen.getByRole("button", { name: "More actions for Host name" }),
       { key: "ArrowDown" },
     );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy sandbox…" }));
   }
 
   it("asks for the typed name on a team card, naming no other members it has no list for", async () => {
@@ -785,7 +785,7 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
       screen.getByRole("button", { name: "More actions for Host name" }),
       { key: "ArrowDown" },
     );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy sandbox…" }));
     await screen.findByTestId("confirm-destructive-dialog");
     typeName(NAME);
     fireEvent.click(screen.getByTestId("confirm-action"));
@@ -871,7 +871,7 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
       screen.getByRole("button", { name: "More actions for Host name" }),
       { key: "ArrowDown" },
     );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy sandbox…" }));
     return screen.findByTestId("confirm-destructive-dialog");
   }
 
@@ -906,7 +906,9 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
         screen.getByRole("button", { name: "More actions for Host name" }),
         { key: "ArrowDown" },
       );
-      fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Destroy sandbox…" }),
+      );
       await screen.findByTestId("confirm-destructive-dialog");
 
       header.show(sandboxOf("resuming", false, overrides));

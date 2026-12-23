@@ -225,7 +225,9 @@ describe("settings font picker", () => {
         value={null}
         onChange={() => undefined}
         options={[{ family: "Inter" }]}
-        defaultLabel="System Default"
+        status="ready"
+        onRetry={() => undefined}
+        defaultLabel="System default"
         resetTooltip="Reset font"
         ariaLabel="UI font"
       />,
@@ -235,6 +237,37 @@ describe("settings font picker", () => {
     fireEvent.click(trigger);
     return { trigger };
   }
+
+  it("distinguishes loading, failure and a completed font lookup", () => {
+    const retry = vi.fn();
+    const picker = (status: "loading" | "failed" | "ready") => (
+      <FontPicker
+        value={null}
+        onChange={() => undefined}
+        options={[]}
+        status={status}
+        onRetry={retry}
+        defaultLabel="System default"
+        resetTooltip="Reset font"
+        ariaLabel="UI font"
+      />
+    );
+    const view = render(picker("loading"));
+    fireEvent.click(screen.getByLabelText("UI font"));
+    fireEvent.change(screen.getByLabelText("Search ui font"), {
+      target: { value: "My Font" },
+    });
+    expect(screen.getByText("Loading fonts…")).toBeTruthy();
+    expect(screen.queryByText('Use "My Font"')).toBeNull();
+    view.rerender(picker("failed"));
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Couldn’t load fonts.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    view.rerender(picker("ready"));
+    expect(screen.getByText('Use "My Font"')).toBeTruthy();
+  });
 
   it("focuses the font search when a fine pointer is driving", () => {
     openPicker(true);

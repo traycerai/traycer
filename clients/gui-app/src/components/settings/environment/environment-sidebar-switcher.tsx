@@ -233,7 +233,7 @@ function EnvironmentGroup(
         >
           <ArrowLeft className="size-3 shrink-0" aria-hidden />
           <TruncatedTextWithTooltip
-            text={`${returnTarget.envLabel} · This Mac`}
+            text={`${returnTarget.envLabel} · This computer`}
             className="min-w-0 truncate"
           />
         </button>

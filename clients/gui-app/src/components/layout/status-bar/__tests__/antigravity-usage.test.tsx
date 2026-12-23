@@ -55,6 +55,8 @@ import {
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
+const initialViewportWidth = window.innerWidth;
+
 let harnessClient: HostRequester<
   typeof import("@/lib/host").hostRpcRegistry
 > | null = null;
@@ -370,6 +372,10 @@ describe("Antigravity GUI usage capability", () => {
 
   afterEach(() => {
     cleanup();
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: initialViewportWidth,
+    });
     focusManager.setFocused(undefined);
     vi.useRealTimers();
     harnessClient = null;
@@ -380,6 +386,10 @@ describe("Antigravity GUI usage capability", () => {
   });
 
   it("requests Antigravity usage and polls OpenCode on the table's fixed cadence", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 390,
+    });
     vi.useFakeTimers();
     focusManager.setFocused(true);
     negotiateUsageVersion(1);

@@ -241,7 +241,7 @@ describe("<BrowserAgentAccessGroup />", () => {
       expect(row().getAttribute("data-state")).toBe("checked");
     });
     expect(screen.queryByText(UPDATE_HOST_STATUS)).toBeNull();
-    expect(screen.queryByText("Detected dev origins")).toBeNull();
+    expect(screen.queryByText("Detected development sites")).toBeNull();
     expect(
       screen.getByText(/ Running agents pick this up on their next turn\.$/)
         .textContent,

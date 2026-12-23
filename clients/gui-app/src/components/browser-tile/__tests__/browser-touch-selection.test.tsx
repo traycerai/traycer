@@ -1188,7 +1188,7 @@ describe("BrowserTouchLayer iOS link and image menu", () => {
     mount(menuOpen(LINK_MENU), "ios");
 
     expect(screen.getByRole("menu", { name: HREF })).not.toBeNull();
-    expect(menuLabels()).toEqual(["Open", "Open in New Tab", "Copy Link"]);
+    expect(menuLabels()).toEqual(["Open", "Open in New Tab", "Copy link"]);
   });
 
   it("takes focus when it opens, and moves it through its items with the arrow keys", () => {
@@ -1237,7 +1237,7 @@ describe("BrowserTouchLayer iOS link and image menu", () => {
     const { calls } = mount(menuOpen(LINK_MENU), "ios");
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Open in New Tab" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Link" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy link" }));
 
     expect(calls.onAction.mock.calls).toEqual([
       ["openInNewTab"],

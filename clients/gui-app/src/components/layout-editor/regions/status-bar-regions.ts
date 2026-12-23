@@ -11,6 +11,7 @@ import {
   READING_LOCATION,
   READING_STYLE,
   RESET_TIME,
+  USAGE_DENSITY,
 } from "@/components/layout-editor/regions/reading-placement";
 import {
   alwaysLive,
@@ -91,7 +92,7 @@ export const USAGE_LIMITS_REGION: LayoutRegion<"usageLimits"> = {
           label: "Density",
           description: null,
           pinsTransient: false,
-          depends: INDEPENDENT,
+          depends: USAGE_DENSITY,
           control: {
             kind: "segment",
             key: "density",

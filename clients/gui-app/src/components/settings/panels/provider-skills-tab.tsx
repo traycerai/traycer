@@ -216,6 +216,13 @@ function ProviderSkillsTabBody({
     ReadonlySet<ProviderSkillSourceBadge>
   >(() => new Set());
 
+  const filterScope = `${providerId}:${source.kind}:${source.kind === "pool" ? source.environmentId : ""}:${effectiveScope}:${listWorkspaceRoot ?? ""}`;
+  const [previousFilterScope, setPreviousFilterScope] = useState(filterScope);
+  if (filterScope !== previousFilterScope) {
+    setPreviousFilterScope(filterScope);
+    setHiddenSources(new Set());
+  }
+
   const skills = listQuery.data?.skills ?? EMPTY_SKILLS;
   const sourceFilterActive = hiddenSources.size > 0;
   const filteredSkills = useMemo(
@@ -581,6 +588,9 @@ function ProviderSkillsTabBody({
                     conflict: openSkill.conflict === true,
                   })
             }
+            removeLabel={
+              openSkillPersonal ? "Remove" : "Delete skill from disk…"
+            }
             removePending={removePending}
             removeDisabled={isMutating}
             actionError={detailError}
@@ -730,6 +740,7 @@ function ProviderSkillsTabBody({
         searchQuery={searchQuery}
         searchActive={skillSearchActive}
         sourceFilterActive={sourceFilterActive}
+        onShowAllTypes={() => setHiddenSources(new Set())}
         canAuthor={canAuthorHere}
         disabled={isMutating}
         onOpenComposer={openComposer}
@@ -840,8 +851,8 @@ function SkillSourceFilterMenu({
     skills.some((skill) => skill.source === source),
   );
   const localEnvironment = useEnvironmentPick().kind === "local";
-  if (present.length === 0) return null;
   const active = hiddenSources.size > 0;
+  if (present.length === 0 || (present.length === 1 && !active)) return null;
   const label = active
     ? "Filter skills by type, some types hidden"
     : "Filter skills by type";
@@ -918,7 +929,11 @@ function SkillRemoveConfirm({
       onOpenChange={(open) => {
         if (!open) onCancel();
       }}
-      title="Remove skill"
+      title={
+        personal
+          ? "Remove skill?"
+          : `Delete ${target?.name ?? "skill"} from disk?`
+      }
       // Names the PATH, not just the skill: removal deletes a directory, and
       // which of the four skill roots it sits in is the part the name alone
       // cannot tell you. A Personal skill leaves every host instead.
@@ -928,7 +943,7 @@ function SkillRemoveConfirm({
           : removeDescription(target)
       }
       cascadeSummary={null}
-      actionLabel="Remove"
+      actionLabel={personal ? "Remove skill" : "Delete skill"}
       isPending={pending}
       onConfirm={() => {
         if (target === null) return;
@@ -971,7 +986,7 @@ function SkillUpdateConfirm({
           : `“${target.name}” has local edits that will be overwritten by the source.`
       }
       cascadeSummary={null}
-      actionLabel="Update"
+      actionLabel="Overwrite edits"
       isPending={pending}
       onConfirm={() => {
         if (target === null) return;
@@ -997,6 +1012,7 @@ function SkillsListBody({
   searchQuery,
   searchActive,
   sourceFilterActive,
+  onShowAllTypes,
   canAuthor,
   disabled,
   onOpenComposer,
@@ -1019,6 +1035,7 @@ function SkillsListBody({
   readonly searchQuery: string;
   readonly searchActive: boolean;
   readonly sourceFilterActive: boolean;
+  readonly onShowAllTypes: () => void;
   readonly canAuthor: boolean;
   readonly disabled: boolean;
   readonly onOpenComposer: () => void;
@@ -1076,22 +1093,32 @@ function SkillsListBody({
       />
     );
   }
+  if (sourceFilterActive && skills.length === 0) {
+    return (
+      <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border/60 px-4 py-8 text-center">
+        <ListFilter className="size-5 text-muted-foreground" aria-hidden />
+        <p className="text-ui-xs text-muted-foreground">
+          {searchActive
+            ? "No skills match your search and filters."
+            : "No skills match the current filter."}
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onShowAllTypes}
+        >
+          Show all types
+        </Button>
+      </div>
+    );
+  }
   if (searchActive && skills.length === 0) {
     return (
       <ProviderListSearchEmptyState
         query={searchQuery}
         resourceLabel="skills"
       />
-    );
-  }
-  if (sourceFilterActive && skills.length === 0) {
-    return (
-      <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border/60 px-4 py-8 text-center">
-        <ListFilter className="size-5 text-muted-foreground" aria-hidden />
-        <p className="text-ui-xs text-muted-foreground">
-          No skills match the current filter.
-        </p>
-      </div>
     );
   }
   return (

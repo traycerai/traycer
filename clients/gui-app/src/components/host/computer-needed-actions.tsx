@@ -463,47 +463,59 @@ function StartSandbox(props: {
   ) : (
     startButton
   );
-  if (placement === null) return personalButton;
+  const personalOffer = newRowPresentation(personal, catalogueState).subLine;
+  if (placement === null)
+    return (
+      <div className="flex flex-col items-start gap-1">
+        {personalButton}
+        <span className="text-ui-xs text-muted-foreground">
+          {personalOffer}
+        </span>
+      </div>
+    );
 
   return (
-    <div className="inline-flex">
-      {personalButton}
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            size="icon"
-            className="rounded-l-none"
-            aria-label="Host: none selected"
-            disabled={pending}
+    <div className="flex flex-col items-start gap-1">
+      <div className="inline-flex">
+        {personalButton}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              size="icon"
+              className="rounded-l-none"
+              aria-label="Host: none selected"
+              disabled={pending}
+            >
+              <ChevronDown aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="start"
+            className="w-max min-w-0 max-w-[var(--radix-dropdown-menu-content-available-width)]"
           >
-            <ChevronDown aria-hidden />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="start"
-          className="w-max min-w-0 max-w-[var(--radix-dropdown-menu-content-available-width)]"
-        >
-          {rows.map((row) => {
-            const presentation = newRowPresentation(row, catalogueState);
-            return (
-              <DropdownMenuItem
-                key={presentation.configurationKey}
-                disabled={presentation.disabled}
-                onSelect={() => void pressStart(row)}
-              >
-                <Plus aria-hidden />
-                <span className="flex min-w-0 flex-col whitespace-normal">
-                  <span>{presentation.label}</span>
-                  <span className="text-ui-xs text-muted-foreground">
-                    {presentation.subLine}
+            {rows.map((row) => {
+              const presentation = newRowPresentation(row, catalogueState);
+              return (
+                <DropdownMenuItem
+                  key={presentation.configurationKey}
+                  disabled={presentation.disabled}
+                  onSelect={() => void pressStart(row)}
+                >
+                  <Plus aria-hidden />
+                  <span className="flex min-w-0 flex-col whitespace-normal">
+                    <span>{presentation.label}</span>
+                    <span className="text-ui-xs text-muted-foreground">
+                      {presentation.subLine}
+                    </span>
                   </span>
-                </span>
-              </DropdownMenuItem>
-            );
-          })}
-        </DropdownMenuContent>
-      </DropdownMenu>
+                </DropdownMenuItem>
+              );
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+      <span className="text-ui-xs text-muted-foreground">{personalOffer}</span>
     </div>
   );
 }

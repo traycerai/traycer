@@ -182,7 +182,11 @@ export function HostOverviewTabs(props: {
                       )
                     }
                   >
-                    {value === "variables" ? "Providers" : "Variables & shells"}{" "}
+                    {
+                      HOST_OVERVIEW_TAB_GROUPS[
+                        value === "variables" ? "providers" : "variables"
+                      ].label
+                    }{" "}
                     <ArrowRight className="size-3.5" aria-hidden />
                   </button>
                 </div>

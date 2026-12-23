@@ -1621,7 +1621,7 @@ describe("<HostSettingsPanel /> Overview permission demotion", () => {
     expect(fixture.identitySetCalls()).toBe(0);
   });
 
-  it("closes an open cooperative restart confirm on editor -> viewer demotion and keeps Run doctor enabled", async () => {
+  it("closes an open cooperative restart confirm on editor -> viewer demotion and keeps Run diagnostics enabled", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-local",
       isLocalMachine: true,
@@ -1939,7 +1939,7 @@ describe("<HostSettingsPanel /> Overview permission demotion", () => {
     },
   );
 
-  it("closes an open bridge Doctor Free port + restart prompt and disables bridge repairs on editor -> viewer demotion", async () => {
+  it("closes an open bridge Doctor Free port and restart prompt and disables bridge repairs on editor -> viewer demotion", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-local",
       isLocalMachine: true,
@@ -2019,7 +2019,7 @@ describe("<HostSettingsPanel /> Overview permission demotion", () => {
     const view = render(tree("editor"));
     fireEvent.click(await screen.findByTestId("host-overview-recovery-doctor"));
     const freePortBtn = await screen.findByRole("button", {
-      name: "Free port + restart",
+      name: "Free port and restart",
     });
     expect(freePortBtn.hasAttribute("disabled")).toBe(false);
     fireEvent.click(freePortBtn);
@@ -2032,7 +2032,7 @@ describe("<HostSettingsPanel /> Overview permission demotion", () => {
       expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
     });
     const viewerFreePort = screen.getByRole("button", {
-      name: "Free port + restart",
+      name: "Free port and restart",
     });
     const viewerRestart = screen.getByRole("button", {
       name: "Restart host",
@@ -2045,7 +2045,7 @@ describe("<HostSettingsPanel /> Overview permission demotion", () => {
     expect(runDoctorRepairQueued).not.toHaveBeenCalled();
   });
 
-  it("lets an already-dispatched bridge Doctor Free port + restart settle normally after editor -> viewer demotion", async () => {
+  it("lets an already-dispatched bridge Doctor Free port and restart settle normally after editor -> viewer demotion", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-local",
       isLocalMachine: true,
@@ -2108,7 +2108,7 @@ describe("<HostSettingsPanel /> Overview permission demotion", () => {
     const view = render(tree("editor"));
     fireEvent.click(await screen.findByTestId("host-overview-recovery-doctor"));
     fireEvent.click(
-      await screen.findByRole("button", { name: "Free port + restart" }),
+      await screen.findByRole("button", { name: "Free port and restart" }),
     );
     const confirmButton = await screen.findByTestId("confirm-action");
     fireEvent.click(confirmButton);

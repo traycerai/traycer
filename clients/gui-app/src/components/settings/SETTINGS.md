@@ -417,13 +417,13 @@ different answers:
   asked for is always the one drawn.
   A subgroup IS indexed, anchored on its inset card, so a result for one of
   its rows lands on the switch that reveals the row.
-- **Gated on DATA** ("Detected dev origins" and its Browser card, which render
+- **Gated on DATA** ("Detected development sites" and its Browser card, which render
   only once a terminal has printed a local URL; the start page's Wallpaper
   effect, Effect strength and Tint rows, which render only once a wallpaper is
   chosen, and Tint only for the effect it adjusts; Layout's per-provider rows,
   which exist only for providers the watched host has reported) —
   `contributesTo: "page"`, or the row that stands in for the set. No shell can
-  promise the row, so no shell offers it. "Detected dev origins" shipped as a
+  promise the row, so no shell offers it. "Detected development sites" shipped as a
   result that navigated to General and lit nothing.
 - **Gated on the SHELL** (Zoom, Agent feedback and OS notifications need a
   desktop bridge; Push notifications needs `pushPermission`; Voice input, Prevent
@@ -937,7 +937,7 @@ Local, Personal and teams. A filter only changes which rows the rail shows.
 The selected computer supplies enablement and supported sections, plus the
 header's global refresh (`All providers · Checked …` + Refresh). An unknown
 enablement state appears under All only. Environment profiles, keys, variables
-and MCP remain available without a connected computer. **CLI & Args** uses the
+and MCP remain available without a connected computer. **CLI and arguments** uses the
 same candidate table and **Managed** row version-manager popover across Local,
 Personal and teams (no separate text-input pack policy box); on Personal and
 teams, version pins and auto-download changes save to the environment's
@@ -962,12 +962,12 @@ environment or default value remove that override, except variables: a host
 variable saved equal to the environment's value stays the host's own. **Use default** previews
 the host's current value and the environment value before confirming.
 The rail reads **off** when the provider is off on the selected computer, and
-that computer's own sections (CLI & Args, Permissions, Plugins, Skills, Model
+that computer's own sections (CLI and arguments, Permissions, Plugins, Skills, Model
 Providers) are dimmed and inert until it is turned on. Otherwise a subtitle
 reads **key** when a live key is set, and with no profiles or linked plan
 **local sign-in** or **not signed in** from the computers' answers.
 Admins and editors change the selected computer's own sections (including
-Skills, Plugins, Permissions, Model Providers and CLI & Args); the computer
+Skills, Plugins, Permissions, Model providers and CLI and arguments); the computer
 refuses a person once it no longer serves that team. Antigravity's Plugins and
 Skills tabs carry the selected computer's account picker so they list and act
 on the chosen account.
@@ -986,8 +986,8 @@ metadata proves the address.
 
 The profile picker and the selected profile's config, actions and embedded rate
 limits (with its own Refresh usage limits control) share one **Profiles** card
-(matching the host panel), scoped only to the chosen profile. **Profiles & Limits** omits
-the next-run executable line (which lives on **CLI & Args**) and neither it nor the
+(matching the host panel), scoped only to the chosen profile. **Profiles & limits** omits
+the next-run executable line (which lives on **CLI and arguments**) and neither it nor the
 provider header renders a separate reporting-host selector or `as reported by` suffix. The picker lists environment profiles first, with the names of the
 computers that use each account as their local sign-in. Other local sign-ins
 appear below. A confirmed signed-out computer shows **Sign in on <computer>**
@@ -1420,7 +1420,7 @@ empty map as "no differences". A host whose last difference just cleared stays
 visible for the open visit and is not counted, so the heading can read
 **No differences**. **Update N hosts** writes through `useHostPolicyWriteRoute`
 (`hosts-batch-update.ts`): a `denied` route is left out, the target is
-`latestAvailableVersion`, and one press is one batch. **Remove N offline
+`latestAvailableVersion`, and one press is one batch. **Destroy N offline
 sandboxes** offers only stopped or failed sandboxes. It excludes automation
 and frozen sandboxes. The server rechecks the freeze under the transition
 lock for both offline and idle batches. A target with sessions requires
@@ -1959,7 +1959,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     rules, and controls explicit REPL opens; page-created tabs keep their
     existing popup/link behavior. **Let agents use the in-app browser** sits
     above it when the active host advertises both `config.browser.*` methods,
-    and **Detected dev origins** below it once a terminal has printed one.
+    and **Detected development sites** below it once a terminal has printed one.
   - **Website sessions** (`browser-settings-section.tsx`'s second group,
     `data-testid="settings-saved-logins"`): where session data from the in-app
     browser is kept, and the only place it can be turned off, removed, or
@@ -3386,7 +3386,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     `supportedTabsFor` (`provider-settings-tabs.ts` - pure, so the rule is
     tested without rendering the panel). `viewTabs` keeps `account` whenever
     the provider takes a key, including when `usage` is also supported: the
-    key has one place, Account. Profiles & Limits stays the profiles and usage
+    key has one place, Account. Profiles & limits stays the profiles and usage
     tab and does not take the key.
     - **The provider header and the rail are PINNED rows; only the active tab's
       body scrolls.** `ProvidersRailLayout`'s detail column used to carry
@@ -3423,7 +3423,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       `.catch(DEFAULT_PROVIDER_NATIVE_CAPABILITIES)` over the WHOLE object - an
       id an older client cannot parse fails the enum and drops that entire
       object, silently taking MCP/Plugins/Skills with it. `general` displays
-      as **"CLI & Args"**. `usage` displays as **"Profiles & Limits"**
+      as **"CLI and arguments"**. `usage` displays as **"Profiles & limits"**
       (`PROVIDER_TAB_LABELS`). Antigravity uses the same `usage` ID with the
       label **"Profiles"** and shows usage when the host supports it.
     - **`account` is CLIENT-ONLY and deliberately not in the wire enum.** It is
@@ -3434,7 +3434,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       a key but advertises no `usage` tab at all, claude-code has profiles and
       limits but no key field. When both would show, both stay: Account holds
       the key (still replaced by the account-managed line on a sandbox host)
-      and Profiles & Limits holds profiles and usage. Amp still shows Account
+      and Profiles & limits holds profiles and usage. Amp still shows Account
       as the key's whole body. Nothing about "does this take a key?" needs the host to say
       so, and adding an id to the enum would risk the whole-object `.catch`
       above for zero gain.
@@ -3474,7 +3474,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       the provider rail spends on "disabled". A future signal must split those
       meanings: a muted count on the list tabs, a warning tone reserved for
       real attention.
-  - **The Fallback cross-link sits at the foot of `usage`** (Profiles & Limits),
+  - **The Fallback cross-link sits at the foot of `usage`** (Profiles & limits),
     which is where someone lands when a provider has stopped working for them
     and is therefore where "can it just carry on somewhere else?" gets asked.
     It is a POINTER, not a control: it reads no policy and prints no state, so
@@ -3568,7 +3568,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     turns so the next one relaunches with the new config. Holds a local echo
     of a flip until the host's read-back lands, like the switch above.
 
-  - **Claude artifacts** (`claude-artifacts-group.tsx`), in CLI & Args, Claude
+  - **Claude artifacts** (`claude-artifacts-group.tsx`), in CLI and arguments, Claude
     Code only: one switch, "Allow Claude artifacts", off by default. On gives
     agents Claude's own artifacts on top of Traycer's, never in place of them;
     off leaves them Traycer artifacts only. Traycer launches Claude with the
@@ -3616,7 +3616,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     again retries it, and its draft stays (no read-back replaces it) until the
     next commit, Reset or edit.
   - **Model list** (`provider-catalog-timeout-group.tsx`), the last group on
-    CLI & Args: how long the scoped host waits for this provider's model and
+    CLI and arguments: how long the scoped host waits for this provider's model and
     command lists (`~/.traycer/cli/config.json` on that machine: the shared
     value in `catalog.probeTimeoutSeconds`, each provider's own in the
     top-level `catalogOverrides` block, over `config.catalog.get` / `set` at
@@ -3653,7 +3653,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     the Timeout row's description with the repair sentence; a failed RE-read
     behind a known value keeps that value. Search: the `modelList` region group
     (anchor `null`, like every Providers region) with both rows contributing
-    to it. Every provider that advertises CLI & Args (all of them today, amp
+    to it. Every provider that advertises CLI and arguments (all of them today, amp
     and cursor included) has the rows. The host reads the value at every
     catalog probe, so a change applies to the next read without a restart.
   - **Who reviews &lt;provider&gt;'s commands**
@@ -3668,7 +3668,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     Two earlier gates were retired here: `autoJudge.get`, which names the
     HOST-WIDE judge rather than this tab's per-provider classifier, and the
     catalog's mode UNION, which an unconstrained row contributes nothing to. After Env
-    rather than after CLI & Args so it cannot become a provider's default tab:
+    rather than after CLI and arguments so it cannot become a provider's default tab:
     amp and cursor advertise `env` without `general`, and a tab every provider
     gets must not displace the one the provider asked for.
     The body is one card: the heading "Who reviews {provider}'s commands"
@@ -4066,7 +4066,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       row directly in a `.agents/skills` folder (`isSharedFolderSkill`) keeps its
       Shared badge without Edit or Remove. A folder under the served root the
       room has not captured remains editable.
-  - **Model Providers is the visual layer of `opencode auth login`**
+  - **Model providers is the visual layer of `opencode auth login`**
     (`provider-model-providers-tab.tsx` +
     `provider-model-provider-connect-dialog.tsx`): the UPSTREAM LLM credentials
     a provider calls with, not a Traycer account and not a CLI binary. Backed by
@@ -4372,7 +4372,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       renders only when `isHostScopeUsable(scope.status)`. The heading row
       carries STATUS ONLY: a setting is a row in the tab it belongs to. The
       Model list timeout sat there as a chip for one staging build
-      (traycer#2450) and was moved to each provider's CLI & Args tab, below,
+      (traycer#2450) and was moved to each provider's CLI and arguments tab, below,
       because a knob on a status line has no label hierarchy around it.
       `latestProviderCheckedAt` is a max over every provider and Refresh
       re-probes all of them; at the card's top-right it sat inches from the
@@ -5063,7 +5063,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     over `autoPolicy.get` / `autoPolicy.set`. Its **Auto mode rules** heading
     carries the muted xs **Experimental** badge, including on direct navigation.
     It shows four sections in
-    Traycer's order (Environment, Always allow, Ask first, Never allow), plus
+    Traycer's order (Environment, Always allow, Ask unless explicitly requested, Always ask me), plus
     **Notes** for text under none of them. Each section has its tagline,
     description, a monospace textarea, and the built-in rules it extends.
     - **One document, split and joined.** `auto-policy-document.ts` splits the
@@ -5201,7 +5201,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       twice. A draft waits while a save is in flight (the save's own re-seed
       would swallow it) and while the record is unreadable.
     - **Built-in rules**: a "Built-in: N rules" disclosure per tier, from the
-      host's `shippedDefaults`. It is open by default for Never allow, where it
+      host's `shippedDefaults`. It is open by default for Always ask me, where it
       reads "Built-in: N rules, always on". Each rule is a chip that expands to
       its text (`parseShippedAutoPolicyRules`). Built-in rules come with each
       machine's Traycer version, and the tab says so once.
@@ -5408,7 +5408,7 @@ min`): "Auto mode ran out of time on this, so it's asking you instead."
         Options "When the disk is getting full" (no window), "After 7 days",
         "After 14 days", "After 30 days", "After 90 days". Disabled while
         Chats is off, since the window cleans only chats.
-    - **Archived chats**, a card of one row, two on a team:
+    - **Archived agents**, a card of one row, two on a team:
       - On a team only, first: **Archive idle agents automatically**
         (`environment/team-chat-auto-archive-row.tsx`, definition
         `STORAGE.chatAutoArchive`): "Tidy up chats
@@ -5427,23 +5427,22 @@ use-team-chat-auto-archive.ts`). The same controls as the account
         with the controls greyed out. A failed read adds "Couldn't read this
         setting." under the description, naming no host, since no computer is
         in the path; a failed save shows the account row's save toast.
-      - **When**, a select: "Counted from the chat's last activity." Options
+      - **Clean up archived agents**, a select: "Time since the conversation was last active." Options
         "Never", "After 4 hours", "After 1 day", "After 7 days", "After 30
         days". It is independent of Chats, so the switch never disables it.
         Under the card, while Chats is on: "A chat comes back when an agent
         continues it."
     - **File edit snapshots**, a card of one row:
-      - **When**, a select: "Counted from the chat's last activity. Older
-        edits may lose Undo and diffs." Options "After 7 days", "After 30
-        days", "After 90 days", "Never", in that order. It is independent of
+      - **Delete file edit snapshots**, a select: "Time since the conversation was last active. Older
+        edits may lose Undo and diffs." Options "Never", "After 7 days", "After 30
+        days", "After 90 days", in that order. It is independent of
         Chats, so the switch never disables it.
     - A stored window that is not one of the options is listed too, so the
       select shows what is in force: "After N days" for idle tasks, and for
       archived chats "After N hours" below 24 or when it is not a whole
       number of days, else "After N days" ("After 1 hour", "After 1 day"
       for one).
-    - Each select's accessible name adds its group ("Archived chats: When"),
-      since every window row reads "When".
+    - Each select's accessible name adds its group, for example "Archived agents: Clean up archived agents".
     - A line under the groups says what applies: "Applies on every host in
       this environment." It always shows, Chats on or off.
   - The first two groups are the configuration's `storage_policy` item (key `storage`, value

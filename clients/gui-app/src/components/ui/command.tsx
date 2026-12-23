@@ -104,7 +104,7 @@ function CommandInput({
           value={value ?? held.search}
           onValueChange={changeSearch}
           className={cn(
-            "w-full text-ui-sm outline-hidden disabled:cursor-not-allowed disabled:opacity-50 group-data-[variant=opener]/command:pr-2 placeholder:text-muted-foreground placeholder:opacity-100",
+            "w-full text-ui-sm outline-hidden disabled:cursor-not-allowed disabled:opacity-50 group-data-[variant=opener]/command:pr-2 group-data-[variant=opener]/command:placeholder:text-muted-foreground group-data-[variant=opener]/command:placeholder:opacity-100",
             className,
           )}
           {...props}

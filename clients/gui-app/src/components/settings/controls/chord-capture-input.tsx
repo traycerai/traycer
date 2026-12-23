@@ -76,7 +76,7 @@ export function ChordCaptureInput(props: ChordCaptureInputProps) {
       requireModifier={false}
       disabled={false}
       clearResolvesTo={null}
-      label={actionId}
+      label={ACTION_META[actionId].label}
       describedBy={describedBy}
       onCapture={onChange}
       onClear={onClear}

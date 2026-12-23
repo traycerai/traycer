@@ -115,7 +115,7 @@ See [data folder commands](/cli/commands#data-folder). Do not delete or edit the
 
 ## Doctor
 
-Doctor checks a host's installation, service, port and credentials. Run it from **Settings › Host › Overview › ⋯ › Run doctor**, or with `traycer host doctor` on the host's machine. The fix buttons are described in [Overview](/settings/host#doctor).
+Doctor checks a host's installation, service, port and credentials. Run it from **Settings › Host › Overview › ⋯ › Run diagnostics**, or with `traycer host doctor` on the host's machine. The fix buttons are described in [Overview](/settings/host#doctor).
 
 Common issues:
 
@@ -124,7 +124,7 @@ Common issues:
 | **Host not installed** | **Install host**, or run `traycer host install`. |
 | **Service not registered** | **Register service**, or run `traycer host service install`. |
 | **Service registered but host stopped** | **Start host**, or run `traycer host restart`. |
-| **Host port held by another process** | **Free port + restart** asks that process to exit and restarts the host. |
+| **Host port held by another process** | **Free port and restart** asks that process to exit and restarts the host. |
 | **Host endpoint unreachable** | **Restart host**. |
 | **systemd user manager unreachable** | Linux only. The host needs a systemd user session. In WSL, enable systemd (see [Windows via WSL](/install#windows-via-wsl)). On a headless machine, log in through a systemd session or enable lingering. |
 | **Host stops at logout (lingering disabled)** | Linux only. Run `loginctl enable-linger <user>` so the host keeps running after you log out. |
@@ -143,8 +143,8 @@ Before you reproduce a problem, raise the log level to **Debug**, then set it ba
 
 To open the logs:
 
-1. Choose **Help › Open Logs**, or **Open Logs** in the Traycer tray menu.
-2. In the **Open Logs** dialog, expand **Desktop Log** or **Host Log** to preview recent output. In-app browser logs are listed too when there are any.
+1. Choose **Help › Open logs**, or **Open logs** in the Traycer tray menu.
+2. In the **Open logs** dialog, expand **Desktop Log** or **Host Log** to preview recent output. In-app browser logs are listed too when there are any.
 3. Click **Reveal** to show the file in your file manager.
 
 From a terminal on the host's machine:
@@ -157,7 +157,7 @@ Use `traycer host logs --follow` to stream new lines. The host log is `~/.trayce
 
 ## Report An Issue
 
-Open **Report an issue** from **Help › Report Issue**, **Report issue** in the command palette, or the **Report issue** button on an error card or toast.
+Open **Report an issue** from **Help › Report issue…**, **Report issue** in the command palette, or the **Report issue** button on an error card or toast.
 
 <Steps>
   <Step title="Choose a type">
@@ -167,18 +167,18 @@ Open **Report an issue** from **Help › Report Issue**, **Report issue** in the
     Answer the main question, such as "What were you trying to do, and what went wrong?" for a bug, and set **Where did this happen?** if the dialog asks. For a bug, also choose **How often?**: **Once**, **Sometimes**, **Every time** or **Not sure**. Paste or drop screenshots if they help; they stay private.
   </Step>
   <Step title="Choose what to attach">
-    **App log tail** and **Host log tail** attach the end of each log. They start on for a bug and off for other types; you can change either. **Other computers' log tails** appears when other computers are connected, attaches the end of each one's host log, and starts on or off the same way. **Browser diagnostics** appears when in-app browser logs exist.
+    **Recent app logs** and **Recent host logs** attach the end of each log. They start on for a bug and off for other types; you can change either. **Recent logs from other computers** appears when other computers are connected, attaches the end of each one's host log, and starts on or off the same way. **Browser diagnostics** appears when in-app browser logs exist.
   </Step>
   <Step title="Send it">
     Click **Send report**. The report goes privately to the Traycer team, and you get a report ID to copy. New reports get a first look within 1 business day.
   </Step>
 </Steps>
 
-**Post it on GitHub too.** After sending, click **Also post publicly on GitHub**, then review **Preview the public issue**. Logs, stack traces and identifiers stay in the private report. **Open GitHub draft** opens the issue in your browser; nothing is posted from the app.
+**Post it on GitHub too.** After sending, click **Preview public GitHub issue**, then review **Preview the public issue**. Logs, stack traces and identifiers stay in the private report. **Open GitHub draft** opens the issue in your browser; nothing is posted from the app.
 
 **Offline.** "You're offline, so your report is saved on this machine - it will be sent automatically when the connection returns."
 
-**When private reporting isn't available**, the dialog offers **Save diagnostic bundle** and **Open a GitHub issue**. The bundle contains scrubbed logs; review it before you share it publicly.
+**When private reporting isn't available**, the dialog offers **Save diagnostic bundle** and **Preview public GitHub issue**. The bundle contains scrubbed logs; review it before you share it publicly.
 
 ## Host-Bound Tabs
 
@@ -211,7 +211,7 @@ This is different from a file Traycer can't preview, which still offers **Open E
 | **System clock is incorrect** | A banner reads "Your system clock appears to be …". If your clock is ahead, Traycer can't connect until it's corrected; if it is behind, times in the app are wrong. Set your system clock to update automatically. |
 | **Authorize background work** | "Enter the code sent to your email so &lt;machine&gt; can keep running your work after you disconnect." Enter the 6-digit code from your email and click **Verify**. **Resend code** sends a new one. |
 | **Finish updating Traycer** | Linux only. The update was downloaded but this install can't apply it automatically. Run the command shown, then restart Traycer. See [Updates](/install#updates). |
-| **Rebind local store** | Creating a Task failed because the host's local store isn't available. **Rebind local store** claims the data folder for this host; first make sure no other Traycer host uses it. If the host can't repair it from here, follow the steps in the dialog on that machine. |
+| **Use this folder on this host** | Creating a Task failed because the host's local store isn't available. **Use this folder on this host** claims the data folder for this host; first make sure no other Traycer host uses it. If the host can't repair it from here, follow the steps in the dialog on that machine. |
 
 ## Worktree Setup
 
@@ -275,8 +275,8 @@ Traycer keeps trusting its normal certificates. Traycer, and the agents it runs,
 
 ## App Menus
 
-**Help menu:** **Documentation**, **Release Notes**, **Report Issue**, **Open Logs**, **Restart Host**, **Check for Updates** and **About Traycer**.
+**Help menu:** **Documentation**, **Release Notes**, **Report Issue**, **Open logs**, **Restart Host**, **Check for Updates** and **About Traycer**.
 
-**Tray menu:** **Open Traycer**, your recent Tasks, **Settings…**, **Update to &lt;version&gt;** (when a host update is available), **Check for Updates**, **Restart Host**, **Open Logs**, your account with **Sign In** or **Sign Out**, and **Quit Traycer**.
+**Tray menu:** **Open Traycer**, your recent Tasks, **Settings…**, **Update to &lt;version&gt;** (when a host update is available), **Check for Updates**, **Restart Host**, **Open logs**, your account with **Sign In** or **Sign Out**, and **Quit Traycer**.
 
 On macOS, the **Traycer** menu also holds **Settings…**, **Sign In** / **Sign Out**, **Restart Host** and **Check for Updates**. On Windows and Linux, **Settings…** and **Sign In** / **Sign Out** are in the **File** menu.

@@ -9,6 +9,7 @@ import {
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Collapsible,
@@ -556,6 +557,7 @@ function SettingsWaitingRow(props: {
   readonly onReview: () => void;
 }) {
   const { entry, environmentId, turnOnCount } = props;
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const action = useSandboxSetupVersionAction(
     environmentId,
     entry.versionId,
@@ -589,18 +591,34 @@ function SettingsWaitingRow(props: {
         variant="ghost"
         disabled={locked}
         aria-busy={action.pendingAction === "discard"}
-        onClick={() =>
+        onClick={() => setConfirmDiscard(true)}
+      >
+        Discard…
+        {action.pendingAction === "discard" ? <SandboxSetupWorking /> : null}
+      </Button>
+      <ConfirmDestructiveDialog
+        open={confirmDiscard}
+        onOpenChange={setConfirmDiscard}
+        title={`Discard the proposed setup for ${repositoryNames(entry.repositories)}?`}
+        description={
+          authorName === null
+            ? "Discard this proposal?"
+            : `Proposed by ${authorName}.`
+        }
+        cascadeSummary={null}
+        actionLabel="Discard proposal"
+        isPending={false}
+        blockedReason={null}
+        onConfirm={() => {
+          setConfirmDiscard(false);
           action.mutate({
             action: "discard",
             versionId: entry.versionId,
             turnOnCount,
             expectedState: "sent",
-          })
-        }
-      >
-        Discard
-        {action.pendingAction === "discard" ? <SandboxSetupWorking /> : null}
-      </Button>
+          });
+        }}
+      />
       {action.isError ? <SandboxSetupError operation="save" /> : null}
     </li>
   );

@@ -83,3 +83,35 @@ test("a host with many skills lists each once, folded until opened", async ({
   await stay.getByRole("button", { name: "Hide list" }).click();
   await expect(last).toHaveCount(0);
 });
+
+test("team grants remain beside the action throughout a long review in a short window", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 640, height: 480 });
+  await page.goto(`${fixture("one-plan-move")}?team=1`);
+  const dialog = page.getByRole("dialog", { name: "Move Studio to Acme" });
+  const summary = dialog.getByText(
+    "Team members can run work, access files, and use sign-ins on this computer. Admins and Editors can claim it.",
+    { exact: false },
+  );
+  const confirm = dialog.getByRole("button", { name: "Move to Acme" });
+  const body = dialog.getByTestId("one-plan-move-review-body");
+  await expect(summary).toBeInViewport({ ratio: 1 });
+  await expect(confirm).toBeInViewport({ ratio: 1 });
+  const description = dialog.locator('[data-slot="dialog-description"]');
+  expect(await dialog.getAttribute("aria-describedby")).toBe(
+    await description.getAttribute("id"),
+  );
+  await expect(description).toContainText(await summary.innerText());
+  const warning = body.getByTestId("one-plan-move-team-warning");
+  expect(
+    await warning.evaluate(
+      (node) => node === node.parentElement?.firstElementChild,
+    ),
+  ).toBe(true);
+  await body.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await expect(summary).toBeInViewport({ ratio: 1 });
+  await expect(confirm).toBeInViewport({ ratio: 1 });
+});

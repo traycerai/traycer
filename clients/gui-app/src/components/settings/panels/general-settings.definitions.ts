@@ -112,7 +112,7 @@ export const GENERAL = defineSettingsSection("general", {
     group: "chatComposer",
     search: { anchor: "general-steer-on-mod-enter" },
     label: `Steer with ${MOD_ENTER_LABEL}`,
-    description: `While a turn is running on a supported harness, ${MOD_ENTER_LABEL} sends the composer text as a same-turn steering message that jumps the queue. Plain Enter keeps queueing, except in a bot's or a thread's chat outside Detailed view, where Enter steers too.`,
+    description: `Press ${MOD_ENTER_LABEL} to steer a running turn at its next safe point when supported. In bot and thread chats outside Detailed view, Enter also tries to steer.`,
     availableWhen: alwaysAvailable,
     keywords: [
       "steer",
@@ -259,7 +259,7 @@ export const GENERAL = defineSettingsSection("general", {
     search: { anchor: "general-local-app-state" },
     label: "Local app state",
     description:
-      "Reset this device's app state - open tabs, layout, drafts, settings, and view preferences - then reload. You stay signed in. File edit snapshots are cleared from the host's own Overview page.",
+      "Reset this device's app state - open tabs, layout, drafts, settings, and view preferences - then reload. You stay signed in. For a local computer, open Host → Data to clear file edit snapshots. In Hosts, select the computer and open Data.",
     availableWhen: alwaysAvailable,
     keywords: ["clear", "reset", "cache", "storage", "wipe", "tabs", "layout"],
   },

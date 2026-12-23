@@ -7,6 +7,8 @@
  *   active pane, the newer request wins, and a canceled mount (StrictMode)
  *   never steals focus.
  * - A pane that is not the active group never takes focus.
+ * - The global palette is untouched: its search placeholder carries none of the
+ *   opener's styling.
  *
  * The categorized grid is in `pane-opener-grid.test.tsx`; the keyboard, filter
  * and legacy-query repros are in `pane-opener-chat-filters.test.tsx`.
@@ -21,6 +23,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { Command, CommandInput } from "@/components/ui/command";
 import type {
   CommandContext,
   CommandItem,
@@ -809,5 +812,24 @@ describe("PaneOpener", () => {
       .getByText("Inner Leaf")
       .closest('[data-slot="command-item"]');
     expect(innerLeafRow?.textContent).not.toContain("Remote Box");
+  });
+});
+
+describe("the global palette stays unchanged", () => {
+  it("gives the standalone search input no unconditional placeholder color", () => {
+    const { container } = render(
+      <Command>
+        <CommandInput placeholder="Search" />
+      </Command>,
+    );
+
+    const input = container.querySelector('[data-slot="command-input"]');
+    expect(input).not.toBeNull();
+    expect((input?.getAttribute("class") ?? "").split(/\s+/)).not.toContain(
+      "placeholder:text-muted-foreground",
+    );
+    expect((input?.getAttribute("class") ?? "").split(/\s+/)).toContain(
+      "group-data-[variant=opener]/command:placeholder:text-muted-foreground",
+    );
   });
 });

@@ -1,3 +1,4 @@
+import { cancelArmedVersionDelete } from "@/components/settings/panels/provider-pack-version-escape";
 import { useCallback, useId, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, Info, Plus, TriangleAlert, Trash2 } from "lucide-react";
 import {
@@ -1493,6 +1494,7 @@ function VersionMenuTrigger({
   readonly hostId: string | null;
 }): ReactNode {
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const [dialogContainer, setDialogContainer] = useState<HTMLElement | null>(
     null,
   );
@@ -1520,6 +1522,10 @@ function VersionMenuTrigger({
         </button>
       </PopoverTrigger>
       <PopoverContent
+        ref={contentRef}
+        onEscapeKeyDown={(event) =>
+          cancelArmedVersionDelete(event, contentRef.current)
+        }
         layout="bare"
         align="end"
         container={dialogContainer ?? undefined}

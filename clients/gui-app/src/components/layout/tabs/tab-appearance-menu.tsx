@@ -189,7 +189,7 @@ function OrganizationContextRetryMenu(props: {
           variant="dots"
         />
       ) : null}
-      Couldn’t load task organization · Retry
+      Retry loading task labels
     </ContextMenuItem>
   );
 }

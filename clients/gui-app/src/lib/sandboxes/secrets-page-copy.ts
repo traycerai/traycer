@@ -250,7 +250,7 @@ export function secretRemoveImpactLine(
 
 /** Remove reached an older value, not the current one; the key stays. */
 export const SECRET_REMOVE_NOT_CURRENT =
-  "Only an older value was deleted. This key is still saved; remove it again.";
+  "Only an older value was deleted. The current value is still active; remove it again.";
 
 /** A limits save answered by a newer state of the key, by its code. */
 export const SECRET_ACCESS_CONFLICT_MESSAGE: Readonly<

@@ -144,7 +144,8 @@ function useSupportSnapshot(
   if (support === null) {
     return {
       status: "unavailable",
-      message: "Desktop support bridge unavailable.",
+      message:
+        "Traycer couldn’t reach desktop diagnostics. Reopen this window and try again.",
     };
   }
   if (resource?.support === support) {
@@ -184,7 +185,7 @@ function CopyDetailsButton(props: {
       }
     >
       {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-      Copy Details
+      Copy details
     </Button>
   );
 }
@@ -194,7 +195,7 @@ function buildDetailRows(
 ): readonly (readonly [string, string])[] {
   return [
     ["App version", snapshot.appVersion],
-    ["Signed In", formatSignedInUser(snapshot)],
+    ["Signed in", formatSignedInUser(snapshot)],
     ["Support", snapshot.supportEmail],
     ["Platform", `${snapshot.platform} ${snapshot.arch}`],
     ["Electron", snapshot.versions.electron],

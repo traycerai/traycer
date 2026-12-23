@@ -1014,7 +1014,7 @@ describe("<DesktopDialogHost />", () => {
 
     expect(
       await screen.findByText(
-        "Add a sentence, a screenshot, or pick where it happened - we need at least one to act on the report.",
+        "Add a description or screenshot, or choose where the bug happened.",
       ),
     ).not.toBeNull();
     expect(
@@ -1107,7 +1107,7 @@ describe("<DesktopDialogHost />", () => {
 
     expect(
       await screen.findByText(
-        "Add a sentence, a screenshot, or pick where it happened - we need at least one to act on the report.",
+        "Add a description or screenshot, or choose where the bug happened.",
       ),
     ).not.toBeNull();
     const intent = screen.getByRole("textbox", {
@@ -1142,7 +1142,7 @@ describe("<DesktopDialogHost />", () => {
     ).not.toBeNull();
     expect(screen.getByText(/rpt_confirmed/)).not.toBeNull();
     expect(
-      screen.getByRole("button", { name: "Also post publicly on GitHub" }),
+      screen.getByRole("button", { name: "Preview public GitHub issue" }),
     ).not.toBeNull();
   });
 
@@ -1176,7 +1176,7 @@ describe("<DesktopDialogHost />", () => {
     ).not.toBeNull();
     expect(useDesktopDialogStore.getState().activeDialog).toBe("report-issue");
     expect(
-      screen.getByRole("button", { name: "Report on GitHub instead" }),
+      screen.getByRole("button", { name: "Preview public GitHub issue" }),
     ).not.toBeNull();
     expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
   });
@@ -1208,13 +1208,13 @@ describe("<DesktopDialogHost />", () => {
     );
     expect(
       await screen.findByText(
-        "Add a sentence, a screenshot, or pick where it happened - we need at least one to act on the report.",
+        "Add a description or screenshot, or choose where the bug happened.",
       ),
     ).not.toBeNull();
     expect(saveDiagnosticBundle).not.toHaveBeenCalled();
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Open a GitHub issue" }),
+      screen.getByRole("button", { name: "Preview public GitHub issue" }),
     );
     await flushDialogEffects();
     expect(openedLinks).toEqual([]);
@@ -1237,7 +1237,7 @@ describe("<DesktopDialogHost />", () => {
     });
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Open a GitHub issue" }),
+      screen.getByRole("button", { name: "Preview public GitHub issue" }),
     );
     await waitFor(() => {
       expect(

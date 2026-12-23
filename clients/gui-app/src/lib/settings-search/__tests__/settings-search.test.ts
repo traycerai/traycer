@@ -625,10 +625,10 @@ describe("settings search", () => {
     });
 
     it("never offers the data-gated Browser rows, but still offers the page itself", () => {
-      // "Detected dev origins" renders only once a terminal has printed a
+      // "Detected development sites" renders only once a terminal has printed a
       // local URL. No shell can promise that, so no shell offers it.
       expect(labelsFor("dev origins", DESKTOP)).not.toContain(
-        "Detected dev origins",
+        "Detected development sites",
       );
       // The Browser PAGE is unconditional - only its dev-origins/website-
       // sessions rows are data/host-gated - so "browser" now surfaces it.

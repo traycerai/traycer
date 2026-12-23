@@ -77,7 +77,7 @@ export function SkillChangeLineItem(props: {
       <div className="flex shrink-0 flex-col items-end gap-1 pt-0.5">
         <NotificationTimestamp createdAt={line.at} />
         <NotificationRowControlButton
-          label="Mark as read"
+          label="Mark read"
           testId="skill-change-line-mark-read"
           onClick={onMarkRead}
           isPending={props.isMarkingRead}

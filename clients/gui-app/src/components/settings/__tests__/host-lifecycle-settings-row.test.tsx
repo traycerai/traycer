@@ -100,7 +100,6 @@ import {
   HOST_LIFECYCLE_PENDING_RESTART_HOST,
   HOST_LIFECYCLE_TASK_NOT_OWNED_REASON,
   hostLifecycleCardSubtitle,
-  hostLifecycleModeName,
   hostLifecycleOptionCopy,
   hostMachineNoun,
 } from "@/lib/host/host-lifecycle-copy";
@@ -291,7 +290,7 @@ describe("<HostLifecycleSettingsRow />", () => {
     expect(screen.queryByTestId("host-lifecycle-select")).toBeNull();
   });
 
-  it("shows Loading then the short name, and the description is the chosen mode's sentence", async () => {
+  it("shows Loading then the chosen option label and its description", async () => {
     const initial = view({});
     const deferred = createDeferred<HostLifecycleView>();
     const host: IHostLifecycleHost = {
@@ -312,7 +311,7 @@ describe("<HostLifecycleSettingsRow />", () => {
     deferred.resolve(initial);
 
     await waitForReady();
-    expect(trigger.textContent).toContain(hostLifecycleModeName("background"));
+    expect(trigger.textContent).toContain(OPTION_COPY[0].label);
     expect(trigger.textContent).not.toContain("Loading");
     expect(
       screen.getByTestId("host-lifecycle-row-description").textContent,

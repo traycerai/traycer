@@ -237,7 +237,7 @@ describe("HostDoctorCard pending CLI upgrade", () => {
     expect(screen.getByRole("button", { name: /Restart host/i })).toBeTruthy();
   });
 
-  it("opens the Free Port + Restart confirmation when PORT_CONFLICT carries process identity", async () => {
+  it("opens the Free port and restart confirmation when PORT_CONFLICT carries process identity", async () => {
     const freePortAndRestart = vi.fn(
       (input: FreePortAndRestartInput & { readonly expectedHostId: string }) =>
         Promise.resolve({ kind: "applied" as const, ...input }),
@@ -270,7 +270,7 @@ describe("HostDoctorCard pending CLI upgrade", () => {
     renderCard(makeHostWithManagement(management), undefined);
 
     const fixButton = await screen.findByRole("button", {
-      name: /Free port \+ restart/i,
+      name: /Free port and restart/i,
     });
     fireEvent.click(fixButton);
     // The confirmation dialog renders the conflicting PID + process name.
@@ -288,7 +288,7 @@ describe("HostDoctorCard pending CLI upgrade", () => {
     // the dialog opens, so role queries return only the dialog's
     // footer buttons. Find by destructive variant - the one styled red.
     const confirmButton = await screen.findByRole("button", {
-      name: /Free port \+ restart/i,
+      name: /Free port and restart/i,
     });
     fireEvent.click(confirmButton);
     await waitFor(() => {
@@ -306,7 +306,7 @@ describe("HostDoctorCard pending CLI upgrade", () => {
     expect(management.freePortAndRestartIfIdle).not.toHaveBeenCalled();
   });
 
-  it("allows Free Port + Restart when PID and process name are unknown", async () => {
+  it("allows Free port and restart when PID and process name are unknown", async () => {
     const freePortAndRestart = vi.fn(
       (input: FreePortAndRestartInput & { readonly expectedHostId: string }) =>
         Promise.resolve({ kind: "applied" as const, ...input }),
@@ -336,12 +336,12 @@ describe("HostDoctorCard pending CLI upgrade", () => {
     renderCard(makeHostWithManagement(management), undefined);
 
     const fixButton = await screen.findByRole("button", {
-      name: /Free port \+ restart/i,
+      name: /Free port and restart/i,
     });
     fireEvent.click(fixButton);
     await screen.findByRole("dialog");
     const confirmButton = await screen.findByRole("button", {
-      name: /Free port \+ restart/i,
+      name: /Free port and restart/i,
     });
     fireEvent.click(confirmButton);
 
@@ -357,7 +357,7 @@ describe("HostDoctorCard pending CLI upgrade", () => {
     expect(management.freePortAndRestartIfIdle).not.toHaveBeenCalled();
   });
 
-  it("never presents Free Port + Restart with port 0", async () => {
+  it("never presents Free port and restart with port 0", async () => {
     const freePortAndRestart = vi.fn(
       (input: FreePortAndRestartInput & { readonly expectedHostId: string }) =>
         Promise.resolve({ kind: "applied" as const, ...input }),
@@ -392,7 +392,7 @@ describe("HostDoctorCard pending CLI upgrade", () => {
     renderCard(makeHostWithManagement(management), undefined);
 
     const button = await screen.findByRole("button", {
-      name: /Free port \+ restart/i,
+      name: /Free port and restart/i,
     });
     fireEvent.click(button);
     // No dialog should appear.
@@ -431,7 +431,7 @@ describe("HostDoctorCard pending CLI upgrade", () => {
     renderCard(makeHostWithManagement(management), undefined);
     expect(await screen.findByText(/Host endpoint unreachable/)).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: /Free port \+ restart/i }),
+      screen.queryByRole("button", { name: /Free port and restart/i }),
     ).toBeNull();
     expect(screen.getByRole("button", { name: /Restart host/i })).toBeTruthy();
   });
@@ -478,9 +478,11 @@ describe("HostDoctorCard pending CLI upgrade", () => {
     renderCard(makeHostWithManagement(management), undefined);
 
     expect(
-      await screen.findByText(`Doctor could not run: ${HOST_CHANGED_MESSAGE}`),
+      await screen.findByText(
+        `Diagnostics could not run: ${HOST_CHANGED_MESSAGE}`,
+      ),
     ).toBeTruthy();
-    expect(screen.queryByText("Doctor: no issues detected.")).toBeNull();
+    expect(screen.queryByText("Diagnostics: no issues detected.")).toBeNull();
   });
 
   it("hostDoctor query keys discriminate two host ids even when the bridge hashes to {}", () => {
@@ -492,7 +494,7 @@ describe("HostDoctorCard pending CLI upgrade", () => {
     );
   });
 
-  it("Re-run Doctor on the error arm refetches, swapping the arm for the spinner", async () => {
+  it("Run again on the error arm refetches, swapping the arm for the spinner", async () => {
     // Held in an object rather than a `let`: TS narrows a captured `let` to
     // `null` at the call site because it cannot prove the executor ran, and
     // the `?.()` that placates it then types as `never`.
@@ -516,7 +518,9 @@ describe("HostDoctorCard pending CLI upgrade", () => {
     renderCard(makeHostWithManagement(management), undefined);
 
     expect(
-      await screen.findByText(`Doctor could not run: ${HOST_CHANGED_MESSAGE}`),
+      await screen.findByText(
+        `Diagnostics could not run: ${HOST_CHANGED_MESSAGE}`,
+      ),
     ).toBeTruthy();
     const idleRerun = screen.getByTestId("host-doctor-rerun");
     if (!(idleRerun instanceof HTMLButtonElement)) {
@@ -536,12 +540,14 @@ describe("HostDoctorCard pending CLI upgrade", () => {
     // tolerance: it is the reason the button carries no `disabled` prop, and
     // if a later change keeps the arm mounted that prop has to come back.
     expect(screen.queryByTestId("host-doctor-rerun")).toBeNull();
-    expect(screen.queryByText(/Doctor could not run:/)).toBeNull();
-    expect(screen.getByText("Running Doctor…")).toBeTruthy();
+    expect(screen.queryByText(/Diagnostics could not run:/)).toBeNull();
+    expect(screen.getByText("Running diagnostics…")).toBeTruthy();
 
     second.release();
-    expect(await screen.findByText("Doctor: no issues detected.")).toBeTruthy();
-    expect(screen.queryByText(/Doctor could not run:/)).toBeNull();
+    expect(
+      await screen.findByText("Diagnostics: no issues detected."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Diagnostics could not run:/)).toBeNull();
   });
 });
 
@@ -586,7 +592,9 @@ describe("HostDoctorCard re-queries the report only on an applied fix", () => {
       expect(runDoctor).toHaveBeenCalledTimes(2);
     });
     expect(toast.success).toHaveBeenCalledWith("Fix applied");
-    expect(await screen.findByText("Doctor: no issues detected.")).toBeTruthy();
+    expect(
+      await screen.findByText("Diagnostics: no issues detected."),
+    ).toBeTruthy();
   });
 
   it("a declined fix does not invalidate the report query", async () => {
@@ -791,7 +799,7 @@ describe("HostDoctorCard host-logs fix", () => {
     });
     await screen.findByTestId("host-doctor-log-tail");
     // The locked-recurrence guard shows its own reportable toast
-    // ("Doctor paused after 3 failed fixes…") for every other fix action;
+    // ("Diagnostics paused after 3 failed fixes…") for every other fix action;
     // Show logs must never route through it.
     expect(toast.error).not.toHaveBeenCalled();
     expect(onRecurrenceChange).not.toHaveBeenCalled();

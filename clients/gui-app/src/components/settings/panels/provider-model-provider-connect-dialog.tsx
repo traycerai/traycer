@@ -771,14 +771,36 @@ function MethodPicker(props: {
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={fieldId}>Sign-in method</Label>
-      <Select value={props.selectedId} onValueChange={props.onChoiceChange}>
+      <Select
+        value={props.selectedId}
+        onValueChange={(id) => {
+          const option = props.choices.find((choice) => choice.id === id);
+          if (option?.unavailableReason === null) props.onChoiceChange(id);
+        }}
+      >
         <SelectTrigger id={fieldId} className="w-full">
-          <SelectValue placeholder="Choose a method" />
+          <SelectValue placeholder="Choose a method">
+            {
+              props.choices.find((option) => option.id === props.selectedId)
+                ?.label
+            }
+          </SelectValue>
         </SelectTrigger>
         <SelectContent>
           {props.choices.map((option) => (
-            <SelectItem key={option.id} value={option.id}>
-              {option.label}
+            <SelectItem
+              key={option.id}
+              value={option.id}
+              aria-disabled={option.unavailableReason !== null || undefined}
+            >
+              <span className="flex flex-col">
+                <span>{option.label}</span>
+                {option.unavailableReason === null ? null : (
+                  <span className="text-ui-xs text-muted-foreground">
+                    {option.unavailableReason}
+                  </span>
+                )}
+              </span>
             </SelectItem>
           ))}
         </SelectContent>

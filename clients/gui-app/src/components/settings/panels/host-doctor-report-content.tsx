@@ -78,8 +78,8 @@ export function HostDoctorReportContent(props: HostDoctorReportContentProps) {
       <div className="flex flex-wrap items-center gap-2">
         {recurrence.locked ? (
           <span className="min-w-0 flex-1 text-ui-sm text-destructive">
-            Doctor paused after {RECURRENCE_THRESHOLD} failed fixes - re-run to
-            retry.
+            Diagnostics paused after {RECURRENCE_THRESHOLD} failed fixes -
+            re-run to retry.
           </span>
         ) : (
           <span className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
@@ -100,7 +100,7 @@ export function HostDoctorReportContent(props: HostDoctorReportContentProps) {
               variant={undefined}
             />
           ) : null}
-          Re-run Doctor
+          Run again
         </Button>
       </div>
 
@@ -117,7 +117,7 @@ export function HostDoctorReportContent(props: HostDoctorReportContentProps) {
         title="Free port and restart?"
         description={describeFreePortPrompt(freePortPrompt)}
         cascadeSummary={null}
-        actionLabel="Free port + restart"
+        actionLabel="Free port and restart"
         isPending={freePortPending}
         onConfirm={onConfirmFreePort}
       />

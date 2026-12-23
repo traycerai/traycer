@@ -658,7 +658,9 @@ describe("A Personal skill", () => {
 
     const confirm = await screen.findByTestId("confirm-destructive-dialog");
     expect(rig.sent).toEqual([]);
-    fireEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Remove skill" }),
+    );
 
     await waitFor(() => {
       expect(rig.sent).toHaveLength(1);
@@ -711,7 +713,9 @@ describe("A local skill", () => {
     expect(
       within(dialog).getByRole("button", { name: "Update from source" }),
     ).toBeTruthy();
-    expect(within(dialog).getByRole("button", { name: "Remove" })).toBeTruthy();
+    expect(
+      within(dialog).getByRole("button", { name: "Delete skill from disk…" }),
+    ).toBeTruthy();
   });
 
   it("is not locked by an MCP server of the same name", async () => {
@@ -739,7 +743,9 @@ describe("A local skill", () => {
     );
     const skillDialog = await screen.findByRole("dialog");
     fireEvent.click(
-      within(skillDialog).getByRole("button", { name: "Remove" }),
+      within(skillDialog).getByRole("button", {
+        name: "Delete skill from disk…",
+      }),
     );
 
     const confirm = await screen.findByTestId("confirm-destructive-dialog");

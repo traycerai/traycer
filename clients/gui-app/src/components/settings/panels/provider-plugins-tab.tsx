@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import type {
-  ProviderCliState,
-  ProviderId,
+import {
+  PROVIDER_DISPLAY_NAMES,
+  type ProviderCliState,
+  type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import type {
   ProviderNativeAccountSelector,
@@ -140,8 +141,8 @@ function PluginsNotices(props: {
       {props.reloadHint ? (
         <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-ui-xs text-muted-foreground">
           {props.openChatsApplyNextMessage
-            ? "Plugin changes applied. Open agents that use this plugin setup pick them up with their next message. An agent that has to restart for a change stops its background work."
-            : "Plugin changes applied. Restart the provider agent for them to take effect in active sessions."}
+            ? "Plugin changes applied. Open agents that use this plugin setup pick them up with their next message."
+            : "Plugin changes applied. Open agents may need a restart to pick up this change. Restarting stops their background work."}
         </div>
       ) : null}
       {props.localError !== null ? (
@@ -452,14 +453,17 @@ function ProviderPluginsTabBody({
         onOpenChange={(open) => {
           if (!open) setRemoveTarget(null);
         }}
-        title="Remove plugin"
-        description={
+        title={
           removeTarget === null
-            ? ""
-            : `Remove “${removeTarget.name}” from this provider?`
+            ? "Remove plugin?"
+            : `Remove “${removeTarget.name}” from ${PROVIDER_DISPLAY_NAMES[providerId]}?`
         }
+        description={pluginRemoveDescription(
+          removeTarget,
+          caps.openChatsApplyNextMessage === true,
+        )}
         cascadeSummary={null}
-        actionLabel="Remove"
+        actionLabel="Remove plugin"
         isPending={removeDialogPending}
         onConfirm={() => {
           if (removeTarget === null) return;
@@ -471,6 +475,17 @@ function ProviderPluginsTabBody({
       />
     </div>
   );
+}
+
+function pluginRemoveDescription(
+  target: ProviderPlugin | null,
+  appliesNextMessage: boolean,
+): string {
+  if (target === null) return "";
+  const impact = appliesNextMessage
+    ? "Open agents that use this setup pick up the removal with their next message."
+    : "Open agents may need a restart to pick up this change. Restarting stops their background work.";
+  return impact;
 }
 
 function sessionNoticeFor(caps: ProviderPluginsCapabilities): string | null {

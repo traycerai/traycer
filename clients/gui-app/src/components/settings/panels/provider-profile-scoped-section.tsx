@@ -258,7 +258,7 @@ function ProfileScopedSectionMessages(props: {
                 size="inline-xs"
                 onClick={props.onOpenCliSettings}
               >
-                CLI &amp; Args
+                CLI and arguments
               </Button>
             </>
           ) : null}

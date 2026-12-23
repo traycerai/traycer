@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import {
   SANDBOX_SECRET_SWAP_SITES,
   isSandboxDatabaseEngine,
@@ -244,44 +244,56 @@ function SwapSiteFields(props: {
 
 function VariableRow(props: {
   readonly variable: SecretFormVariable;
+  readonly index: number;
   readonly dialects: readonly SandboxConnectionDialect[];
   readonly onChange: (next: SecretFormVariable | null) => void;
 }): ReactNode {
   const { variable, dialects, onChange } = props;
+  const id = useId();
+  const variableLabel =
+    variable.name.trim() || `variable ${String(props.index + 1)}`;
   return (
-    <li className="flex flex-wrap items-center gap-2">
-      <Input
-        aria-label="Variable name"
-        font="mono"
-        className="min-w-0 flex-1"
-        value={variable.name}
-        onChange={(event) =>
-          onChange({ ...variable, name: event.currentTarget.value })
-        }
-        data-testid="secret-form-variable-name"
-      />
-      <Select
-        value={variable.dialect}
-        onValueChange={(value) => {
-          const dialect = dialects.find((entry) => entry === value);
-          if (dialect !== undefined) onChange({ ...variable, dialect });
-        }}
-      >
-        <SelectTrigger
-          size="sm"
-          aria-label="Format"
-          className="w-full sm:w-auto sm:min-w-48"
+    <li className="flex flex-wrap items-end gap-2">
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <Label htmlFor={`${id}-name`}>Variable name</Label>
+        <Input
+          id={`${id}-name`}
+          aria-label={`Variable name ${String(props.index + 1)}`}
+          font="mono"
+          className="min-w-0"
+          value={variable.name}
+          onChange={(event) =>
+            onChange({ ...variable, name: event.currentTarget.value })
+          }
+          data-testid="secret-form-variable-name"
+        />
+      </div>
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <Label htmlFor={`${id}-format`}>Format</Label>
+        <Select
+          value={variable.dialect}
+          onValueChange={(value) => {
+            const dialect = dialects.find((entry) => entry === value);
+            if (dialect !== undefined) onChange({ ...variable, dialect });
+          }}
         >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {dialects.map((dialect) => (
-            <SelectItem key={dialect} value={dialect}>
-              {SECRET_DIALECT_LABEL[dialect]}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+          <SelectTrigger
+            id={`${id}-format`}
+            size="sm"
+            aria-label={`Format for ${variableLabel}`}
+            className="w-full sm:w-auto sm:min-w-48"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {dialects.map((dialect) => (
+              <SelectItem key={dialect} value={dialect}>
+                {SECRET_DIALECT_LABEL[dialect]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
       <Button
         type="button"
         size="sm"
@@ -317,6 +329,7 @@ function VariableFields(props: {
           <VariableRow
             key={variable.id}
             variable={variable}
+            index={index}
             dialects={dialects}
             onChange={(next) => replaceAt(index, next)}
           />

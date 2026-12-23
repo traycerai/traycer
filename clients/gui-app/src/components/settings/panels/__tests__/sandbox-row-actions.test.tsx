@@ -1510,7 +1510,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
       ]) {
         expect(screen.getAllByRole("button", { name })).toHaveLength(1);
       }
-      expect(await menuItems()).toEqual(["Rename", "Destroy"]);
+      expect(await menuItems()).toEqual(["Rename", "Destroy sandbox…"]);
     });
 
     it("offers Retry applying for an environment-only failure on a configured sandbox", () => {
@@ -1535,7 +1535,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
         expect(
           screen.getAllByRole("button", { name: "Choose another host" }),
         ).toHaveLength(1);
-        expect(await menuItems()).toEqual(["Rename", "Destroy"]);
+        expect(await menuItems()).toEqual(["Rename", "Destroy sandbox…"]);
         await userEvent.keyboard("{Escape}");
         await userEvent.click(screen.getByRole("button", { name: "Details" }));
         expect(useSandboxDetailsStore.getState().sandboxId).toBe("sbx-failed");
@@ -1628,7 +1628,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
       expect(screen.queryByRole("button", { name: SETUP_RETRY })).toBeNull();
       const items = await menuItems();
       expect(items).not.toContain("Stop");
-      expect(items).toContain("Destroy");
+      expect(items).toContain("Destroy sandbox…");
     });
 
     it("offers neither Stop nor Open terminal on a sandbox being destroyed", () => {
@@ -1683,7 +1683,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
 
       expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-      expect(await menuItems()).toContain("Destroy");
+      expect(await menuItems()).toContain("Destroy sandbox…");
     });
 
     it("shows Give it another period inline on a stopped sandbox near its destroy time", async () => {
@@ -1721,7 +1721,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
         "Rename",
         "Idle settings…",
         "Stop",
-        "Destroy",
+        "Destroy sandbox…",
       ]);
       expect(screen.queryByRole("button", { name: SETUP_RETRY })).toBeNull();
     });
@@ -1804,7 +1804,11 @@ describe("<SandboxRowActions /> a team pod's row", () => {
       name: LABEL,
       lifecycle: true,
     });
-    expect(await menuItems(LABEL)).toEqual(["Rename", "Stop", "Destroy"]);
+    expect(await menuItems(LABEL)).toEqual([
+      "Rename",
+      "Stop",
+      "Destroy sandbox…",
+    ]);
     expect(
       within(screen.getByTestId("sandbox-row-menu-content")).getByText(LABEL),
     ).toBeTruthy();
@@ -1831,7 +1835,11 @@ describe("<SandboxRowActions /> a team pod's row", () => {
       );
 
       const inlineStop = screen.queryByRole("button", { name: "Stop" });
-      expect(await menuItems(LABEL)).toEqual(["Rename", "Stop", "Destroy"]);
+      expect(await menuItems(LABEL)).toEqual([
+        "Rename",
+        "Stop",
+        "Destroy sandbox…",
+      ]);
       expect(inlineStop).toBeNull();
       await userEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
 
@@ -1857,7 +1865,11 @@ describe("<SandboxRowActions /> a team pod's row", () => {
       name: LABEL,
       lifecycle: true,
     });
-    expect(await menuItems(LABEL)).toEqual(["Rename", "Start", "Destroy"]);
+    expect(await menuItems(LABEL)).toEqual([
+      "Rename",
+      "Start",
+      "Destroy sandbox…",
+    ]);
   });
 
   it("offers a pod only Rename without lifecycle access", () => {
@@ -1909,7 +1921,9 @@ describe("<SandboxRowActions /> a team pod's row", () => {
       lifecycle: true,
     });
     await menuItems(LABEL);
-    await userEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: "Destroy sandbox…" }),
+    );
     expect(screen.getByRole("alertdialog").textContent).toBe(
       "Destroy Auto (Pod 2)?",
     );

@@ -242,7 +242,9 @@ describe("the provider Skills tab for a viewer", () => {
     expect(
       screen.queryByRole("button", { name: "Update from source" }),
     ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Delete skill from disk…" }),
+    ).toBeNull();
   });
 
   it("says nothing about adding skills when the list is empty", () => {
@@ -292,7 +294,9 @@ describe("the provider Skills tab for an editable computer or environment", () =
       expect(
         screen.getByRole("button", { name: "Update from source" }),
       ).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Delete skill from disk…" }),
+      ).toBeTruthy();
     },
   );
 

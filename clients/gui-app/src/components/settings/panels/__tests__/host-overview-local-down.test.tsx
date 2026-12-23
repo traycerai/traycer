@@ -10,7 +10,7 @@ vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
 // for THIS machine's own host when it is unreachable and the shell has a CLI
 // bridge. There is no Start verb (decision 2026-08-19): the local host's
 // lifecycle is automatic and target-independent, so all that remains is a
-// "Run doctor" button (disabled while this machine's lifecycle lane is busy)
+// "Run diagnostics" button (disabled while this machine's lifecycle lane is busy)
 // and, only after the user has removed Traycer, a "Reinstall Traycer" escape
 // hatch that clears the removal sentinel and converges.
 
@@ -256,7 +256,9 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
     });
 
     expect(await screen.findByTestId("settings-remove-traycer")).not.toBeNull();
-    expect(screen.queryByRole("button", { name: "Run doctor" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Run diagnostics" }),
+    ).toBeNull();
     expect(screen.queryByTestId("host-overview-reinstall-local")).toBeNull();
     expect(screen.queryByRole("button", { name: /restart/i })).toBeNull();
   });
@@ -294,7 +296,9 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
       screen.queryByRole("button", { name: "More actions for This Mac" }),
     ).toBeNull();
     expect(screen.queryByRole("button", { name: /restart/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Run doctor" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Run diagnostics" }),
+    ).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Reinstall Traycer" }),
     ).toBeNull();
@@ -339,7 +343,7 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
     ).not.toBeNull();
   });
 
-  it("a down local host offers Run doctor and no Start verb", async () => {
+  it("a down local host offers Run diagnostics and no Start verb", async () => {
     const management = buildOverviewManagement({
       getRemovalState: vi.fn(() => Promise.resolve({ removedByUser: false })),
     });
@@ -352,7 +356,7 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
     });
 
     const doctorButton = await screen.findByRole<HTMLButtonElement>("button", {
-      name: "Run doctor",
+      name: "Run diagnostics",
     });
     expect(doctorButton.disabled).toBe(false);
     expect(screen.queryByTestId("host-overview-start-local")).toBeNull();
@@ -362,7 +366,7 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
     expect(screen.queryByText("Start host")).toBeNull();
   });
 
-  it("Run doctor is locked while this machine's lifecycle lane is busy", async () => {
+  it("Run diagnostics is locked while this machine's lifecycle lane is busy", async () => {
     const management = buildOverviewManagement({
       getRemovalState: vi.fn(() => Promise.resolve({ removedByUser: false })),
     });
@@ -375,12 +379,12 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
     });
 
     const doctorButton = await screen.findByRole<HTMLButtonElement>("button", {
-      name: "Run doctor",
+      name: "Run diagnostics",
     });
     expect(doctorButton.disabled).toBe(true);
   });
 
-  it("keeps Run doctor available to a viewer while Reinstall stays blocked", async () => {
+  it("keeps Run diagnostics available to a viewer while Reinstall stays blocked", async () => {
     const management = buildOverviewManagement({
       getRemovalState: vi.fn(() => Promise.resolve({ removedByUser: true })),
     });
@@ -394,7 +398,7 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
     });
 
     const doctorButton = await screen.findByRole<HTMLButtonElement>("button", {
-      name: "Run doctor",
+      name: "Run diagnostics",
     });
     expect(doctorButton.disabled).toBe(false);
     const reinstallButton = await screen.findByRole<HTMLButtonElement>(
@@ -477,7 +481,7 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
       updateRequired: false,
     });
 
-    await screen.findByRole("button", { name: "Run doctor" });
+    await screen.findByRole("button", { name: "Run diagnostics" });
     // Let the removal-state query actually settle before trusting the
     // absence below — otherwise a still-pending query would pass this
     // assertion for the wrong reason.

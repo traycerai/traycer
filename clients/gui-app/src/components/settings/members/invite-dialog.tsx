@@ -36,6 +36,7 @@ import { Label } from "@/components/ui/label";
 
 /** The role line, which the Role picker names as its description. */
 const ROLE_LINE_ID = "members-invite-role-line";
+const ROLE_COMMON_LINE_ID = "members-invite-role-common-line";
 
 type InviteDialogPhase =
   | { readonly kind: "form"; readonly email: string; readonly role: TeamRole }
@@ -105,7 +106,10 @@ export function InviteDialog(props: {
     role: "editor",
   });
 
+  const [sendFailed, setSendFailed] = useState(false);
+
   const reset = (): void => {
+    setSendFailed(false);
     setPhase({ kind: "form", email: "", role: "editor" });
   };
 
@@ -119,9 +123,14 @@ export function InviteDialog(props: {
     const email = phase.email.trim();
     if (!emailLooksValid(email)) return;
     const role = phase.role;
+    setSendFailed(false);
     void props.onInvite({ email, role }).then((outcome) => {
       if (outcome.outcome === "sent") {
         setPhase({ kind: "sent", email, role });
+        return;
+      }
+      if (outcome.outcome === "failed") {
+        setSendFailed(true);
         return;
       }
       setPhase({
@@ -169,7 +178,9 @@ export function InviteDialog(props: {
             </div>
             <div className="flex flex-col gap-1.5">
               <Label>{inviteRoleLabel()}</Label>
-              <SettingsRowDescriptionContext.Provider value={ROLE_LINE_ID}>
+              <SettingsRowDescriptionContext.Provider
+                value={`${ROLE_LINE_ID} ${ROLE_COMMON_LINE_ID}`}
+              >
                 <EnumSelect
                   labels={ROLE_LABELS}
                   value={phase.role}
@@ -187,16 +198,23 @@ export function InviteDialog(props: {
               >
                 {inviteRoleLine(phase.role)}
               </p>
+              <p
+                id={ROLE_COMMON_LINE_ID}
+                className="max-w-[72ch] text-ui-xs text-muted-foreground"
+              >
+                All members can use team credits and connected services, and
+                stop or permanently delete team sandboxes.
+              </p>
             </div>
           </div>
         ) : null}
-        {phase.kind === "refused" ? (
+        {phase.kind === "refused" || (phase.kind === "form" && sendFailed) ? (
           <p
             className="max-w-[72ch] text-ui-sm text-destructive"
             data-testid="members-invite-refusal"
             role="status"
           >
-            {phase.message}
+            {phase.kind === "refused" ? phase.message : INVITE_FAILED}
           </p>
         ) : null}
         <DialogFooter>
@@ -223,7 +241,7 @@ export function InviteDialog(props: {
                     tone="inherit"
                   />
                 ) : null}
-                {INVITE_LABEL}
+                {sendFailed ? "Retry" : INVITE_LABEL}
               </Button>
             </>
           ) : (

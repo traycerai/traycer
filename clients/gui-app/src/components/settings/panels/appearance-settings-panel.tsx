@@ -3,7 +3,7 @@ import {
   AppearanceMotionRows,
 } from "@/components/settings/themes/appearance-details";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import {
   AppWindow,
   FileDiff,
@@ -37,6 +37,7 @@ import { EpicNodeIconColorPicker } from "@/components/settings/controls/node-ico
 import { SettingsNumberInput } from "@/components/settings/controls/settings-number-input";
 import { NullableFontSizeInput } from "@/components/settings/controls/nullable-font-size-input";
 import { FontPicker } from "@/components/settings/controls/font-picker";
+import { fontLookupStatus } from "@/components/settings/controls/font-lookup-status";
 import { ThemeGallery } from "@/components/settings/themes/theme-gallery";
 import { TerminalCursorStylePicker } from "@/components/settings/controls/terminal-cursor-style-picker";
 import { Button } from "@/components/ui/button";
@@ -74,7 +75,6 @@ import {
 } from "@/lib/comm-graph/office/office-view-vocabulary";
 import { useEffectiveTerminalFont } from "@/hooks/settings/use-effective-terminal-font";
 import { useRunnerInstalledFontsQuery } from "@/hooks/runner/use-runner-installed-fonts-query";
-import type { InstalledFont } from "@/lib/desktop-installed-fonts";
 import {
   trackedSettingSetter,
   trackSettingChanged,
@@ -363,7 +363,7 @@ function TypographyArea(): ReactNode {
   const setCodeFontFamily = useSettingsStore(
     (state) => state.setCodeFontFamily,
   );
-  const installedFonts = useInstalledFonts();
+  const installedFonts = useRunnerInstalledFontsQuery();
   return (
     <SettingsGroup
       group={APPEARANCE.definitions.typography}
@@ -382,8 +382,12 @@ function TypographyArea(): ReactNode {
                 "uiFontFamily",
                 setUiFontFamily,
               )}
-              options={installedFonts}
-              defaultLabel="Figtree (Default)"
+              options={installedFonts.data ?? []}
+              status={fontLookupStatus(installedFonts)}
+              onRetry={() => {
+                void installedFonts.refetch();
+              }}
+              defaultLabel="Figtree (default)"
               resetTooltip="Reset to default"
               ariaLabel="Interface font"
             />
@@ -410,8 +414,12 @@ function TypographyArea(): ReactNode {
                 "codeFontFamily",
                 setCodeFontFamily,
               )}
-              options={installedFonts}
-              defaultLabel="System Default"
+              options={installedFonts.data ?? []}
+              status={fontLookupStatus(installedFonts)}
+              onRetry={() => {
+                void installedFonts.refetch();
+              }}
+              defaultLabel="System default"
               resetTooltip="Reset to default"
               ariaLabel="Code font"
             />
@@ -460,7 +468,7 @@ function TerminalArea(): ReactNode {
   const setTerminalCursorBlink = useSettingsStore(
     (state) => state.setTerminalCursorBlink,
   );
-  const installedFonts = useInstalledFonts();
+  const installedFonts = useRunnerInstalledFontsQuery();
   const compact = useSettingsDensity() === "compact";
   return (
     <SettingsGroup
@@ -483,7 +491,11 @@ function TerminalArea(): ReactNode {
                       "terminalFontFamily",
                       setTerminalFontFamily,
                     )}
-                    options={installedFonts}
+                    options={installedFonts.data ?? []}
+                    status={fontLookupStatus(installedFonts)}
+                    onRetry={() => {
+                      void installedFonts.refetch();
+                    }}
                     defaultLabel="Same as code font"
                     resetTooltip="Use code font"
                     ariaLabel="Terminal font"
@@ -623,15 +635,6 @@ function TasksArea(): ReactNode {
         }
       />
     </SettingsGroup>
-  );
-}
-
-/** The fonts installed on this machine, `[]` until the desktop answers. */
-function useInstalledFonts(): readonly InstalledFont[] {
-  const installedFontsQuery = useRunnerInstalledFontsQuery();
-  return useMemo(
-    () => installedFontsQuery.data ?? [],
-    [installedFontsQuery.data],
   );
 }
 

@@ -305,9 +305,13 @@ async function openSkill(): Promise<void> {
 }
 
 async function confirmRemove(): Promise<void> {
-  await userEvent.click(await screen.findByRole("button", { name: "Remove" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Delete skill from disk…" }),
+  );
   const dialog = await screen.findByTestId("confirm-destructive-dialog");
-  await userEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Delete skill" }),
+  );
 }
 
 describe("ProviderSkillsTab on a team", () => {
@@ -371,7 +375,9 @@ describe("ProviderSkillsTab on a team", () => {
 
     await openSkill();
     await screen.findByTestId("skill-detail-instructions").catch(() => null);
-    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Delete skill from disk…" }),
+    ).toBeNull();
     expect(screen.queryByRole("button", { name: /^Edit/ })).toBeNull();
     expect(harness.paramsOf("providers.nativeMutate")).toHaveLength(0);
   });
