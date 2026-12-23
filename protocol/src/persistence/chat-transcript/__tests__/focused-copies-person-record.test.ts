@@ -792,10 +792,11 @@ describe("focused-copies external person records", () => {
       message: {
         kind: "external",
         content: externalContent,
-        sender: { displayName: "Ana", provider: "linear" },
+        sender: { displayName: "Ana", provider: "linear", standing: "member" },
         replyable: true,
         late: true,
         fromCreator: true,
+        textAuthor: { displayName: "Mallory", standing: "outside" },
         ...(withOccurredAt ? { occurredAt: 1700000000000 } : {}),
       },
     });

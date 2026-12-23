@@ -114,6 +114,8 @@ export interface App {
   readonly taskChatIds: () => string[];
   /** Every draft tab in the task's canvas, in the order the panes hold them. */
   readonly draftTabs: () => DraftTab[];
+  /** The instance id of the tab the task's focused pane shows. */
+  readonly focusedInstanceId: () => string | null;
   /** Whether any tab of the task's canvas is a chat. */
   readonly hasChatTab: () => boolean;
   /** The stored draft a tab's id names, or `undefined` once it is gone. */
@@ -275,6 +277,14 @@ async function bootApp(): Promise<App> {
     },
     taskChatIds: () => epic.store.getState().chats.allIds.slice(),
     draftTabs,
+    focusedInstanceId: () => {
+      const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (tabCanvas === undefined || tabCanvas.root === null) return null;
+      const pane = collectPanes(tabCanvas.root).find(
+        (candidate) => candidate.id === tabCanvas.activePaneId,
+      );
+      return pane?.activeTabId ?? null;
+    },
     hasChatTab: () => {
       const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
       return (

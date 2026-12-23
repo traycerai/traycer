@@ -18,17 +18,18 @@ import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { recordWaits } from "./fixtures/fake-command.mjs";
 
 const REPO_ROOT = join(fileURLToPath(new URL("..", import.meta.url)), "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "ci-last-green-sha.sh");
 
 // Reads the canned workflow-runs JSON from $GH_STUB_RUNS, applies the `--jq`
-// expression it was given, and logs its argv. GH_STUB_FAIL makes it fail the
-// way an API outage does.
+// expression it was given, and logs its argv. Its first GH_STUB_FAILURES calls
+// fail the way an API outage does.
 const GH_STUB = [
   "#!/bin/sh",
   'printf "%s\\n" "$*" >> "$GH_STUB_LOG"',
-  '[ -z "${GH_STUB_FAIL:-}" ] || { echo "gh: HTTP 502" >&2; exit 1; }',
+  'if [ "$(wc -l < "$GH_STUB_LOG")" -le "$GH_STUB_FAILURES" ]; then echo "gh: HTTP 502" >&2; exit 1; fi',
   'expression=""',
   'while [ "$#" -gt 0 ]; do',
   '  if [ "$1" = "--jq" ]; then expression=$2; fi',
@@ -62,11 +63,13 @@ const git = (...args) => {
 const runsJson = (shas) =>
   JSON.stringify({ workflow_runs: shas.map((head_sha) => ({ head_sha })) });
 
-const run = (args, { runs = [], fail = false } = {}) => {
+const run = (args, { runs = [], failures = 0 } = {}) => {
   const runsFile = join(sandbox, "runs.json");
   const logFile = join(sandbox, "gh.log");
   writeFileSync(runsFile, runsJson(runs));
   writeFileSync(logFile, "");
+  // The helper the script runs `gh` through records its waits.
+  const waits = recordWaits(sandbox);
   const result = spawnSync("bash", [SCRIPT, ...args], {
     cwd: repo,
     encoding: "utf8",
@@ -77,10 +80,15 @@ const run = (args, { runs = [], fail = false } = {}) => {
       GH_TOKEN: "stub",
       GH_STUB_RUNS: runsFile,
       GH_STUB_LOG: logFile,
-      GH_STUB_FAIL: fail ? "1" : "",
+      GH_STUB_FAILURES: String(failures),
+      NODE_OPTIONS: `--require "${waits.preload}"`,
     },
   });
-  return { ...result, ghCalls: readFileSync(logFile, "utf8") };
+  return {
+    ...result,
+    ghCalls: readFileSync(logFile, "utf8"),
+    waits: waits.seconds(),
+  };
 };
 
 beforeAll(() => {
@@ -143,8 +151,9 @@ describe("ci-last-green-sha.sh", () => {
 
   it("prints the all-zero SHA, never <before>, and warns when gh fails", () => {
     const [, , c3] = commits;
-    const result = run(["test.yml", "main", c3], { fail: true });
+    const result = run(["test.yml", "main", c3], { failures: 4 });
     expect(result.status).toBe(0);
+    expect(result.waits).toEqual([2, 5, 10]);
     expect(result.stdout.trim()).toBe(ALL_ZERO);
     expect(result.stdout).not.toContain(c3);
     expect(result.stderr).toContain("::warning::");
@@ -152,6 +161,17 @@ describe("ci-last-green-sha.sh", () => {
       "could not read the successful push runs of test.yml on main; comparing everything.",
     );
     expect(result.stderr).not.toContain("previous push");
+  });
+
+  it("reads the runs again after a 502 and prints the green SHA", () => {
+    const [, c2, c3] = commits;
+    const result = run(["test.yml", "main", c3], {
+      runs: [c3, c2],
+      failures: 1,
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe(c3);
+    expect(result.waits).toEqual([2]);
   });
 
   it("prints the all-zero SHA, never <before>, and warns when no successful run is an ancestor", () => {

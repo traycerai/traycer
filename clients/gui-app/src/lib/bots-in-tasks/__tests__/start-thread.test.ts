@@ -48,18 +48,6 @@ async function typeInto(app: App, id: string, text: string): Promise<void> {
   });
 }
 
-/** The instance id of the tab the task's focused pane shows. */
-async function focusedInstanceId(app: App): Promise<string | null> {
-  const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
-  const { collectPanes } = await import("@/stores/epics/canvas/tile-tree");
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[app.tabId];
-  if (canvas === undefined || canvas.root === null) return null;
-  const pane = collectPanes(canvas.root).find(
-    (candidate) => candidate.id === canvas.activePaneId,
-  );
-  return pane?.activeTabId ?? null;
-}
-
 describe("Add a bot", () => {
   it("opens a draft tab in the bots pane and creates nothing: no chat tab and no chat row", async () => {
     const app = await boot();
@@ -96,12 +84,12 @@ describe("Add a bot", () => {
     const [bot] = await app.draftTabsOpen(1);
     app.startFreshThread();
     await app.draftTabsOpen(2);
-    expect(await focusedInstanceId(app)).not.toBe(bot.ref.instanceId);
+    expect(app.focusedInstanceId()).not.toBe(bot.ref.instanceId);
 
     app.createTaskBot();
 
-    await vi.waitFor(async () => {
-      expect(await focusedInstanceId(app)).toBe(bot.ref.instanceId);
+    await vi.waitFor(() => {
+      expect(app.focusedInstanceId()).toBe(bot.ref.instanceId);
     });
     expect(app.draftTabs()).toHaveLength(2);
   });
@@ -231,12 +219,12 @@ describe("the thread plus", () => {
     const [thread] = await app.draftTabsOpen(1);
     app.createTaskBot();
     await app.draftTabsOpen(2);
-    expect(await focusedInstanceId(app)).not.toBe(thread.ref.instanceId);
+    expect(app.focusedInstanceId()).not.toBe(thread.ref.instanceId);
 
     app.startFreshThread();
 
-    await vi.waitFor(async () => {
-      expect(await focusedInstanceId(app)).toBe(thread.ref.instanceId);
+    await vi.waitFor(() => {
+      expect(app.focusedInstanceId()).toBe(thread.ref.instanceId);
     });
     expect(app.draftTabs()).toHaveLength(2);
   });
