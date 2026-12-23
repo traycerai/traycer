@@ -634,12 +634,19 @@ export function CanvasSelectionProvider(
         registry.selectBoard(path);
         const state = useCanvasSelectionStore.getState();
         const selection = state.selection;
+        const picking =
+          state.pendingPick?.owner === selectionOwner
+            ? state.pendingPick
+            : null;
+        // The click that picks an element also selects its board. The pick
+        // replaces an older selection itself, once the page has answered.
+        const pickedHere = picking !== null && picking.boardPath === path;
         if (
-          path === null ||
-          (selection?.artifactId === artifactId &&
-            selection.boardPath !== path) ||
-          (state.pendingPick?.owner === selectionOwner &&
-            state.pendingPick.boardPath !== path)
+          !pickedHere &&
+          (path === null ||
+            picking !== null ||
+            (selection?.artifactId === artifactId &&
+              selection.boardPath !== path))
         ) {
           requestSequence.current += 1;
           state.retire(selectionOwner, null);
