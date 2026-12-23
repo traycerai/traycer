@@ -1,3 +1,4 @@
+import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
 import { ThreadMovePending } from "./inline-thread-move";
 import { useThreadDrop } from "./use-thread-drop";
 import { useMissingBotPicture } from "./use-missing-bot-picture";
@@ -1749,32 +1750,40 @@ function TaskBotRow(props: {
                   {props.unread ? <UnreadWord /> : null}
                 </span>
               ) : (
-                <NeedsYouRowTooltip label={needsYouLabel(bot.state, powers)}>
-                  <button
-                    type="button"
-                    // Its own slot, not the tooltip's: the phone's touch CSS
-                    // positions every `tooltip-trigger` button, which would
-                    // shrink the row-wide `::before` to the name.
-                    data-slot="task-panel-bot-open"
-                    className={cn(
-                      "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
-                      nameTone,
-                      cursorClass,
-                    )}
-                    onClick={() => {
-                      if (!preview(bot.chat.id))
-                        openBotTab(
-                          epicId,
-                          bot.chat,
-                          props.sessionHostId,
-                          mobileTarget,
-                        );
-                    }}
-                  >
-                    {title}
-                    {props.unread ? <UnreadWord /> : null}
-                  </button>
-                </NeedsYouRowTooltip>
+                <>
+                  <NeedsYouRowTooltip label={needsYouLabel(bot.state, powers)}>
+                    <button
+                      type="button"
+                      // Its own slot, not the tooltip's: the phone's touch CSS
+                      // positions every `tooltip-trigger` button, which would
+                      // shrink the row-wide `::before` to the name.
+                      data-slot="task-panel-bot-open"
+                      className={cn(
+                        "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
+                        nameTone,
+                        cursorClass,
+                      )}
+                      onClick={() => {
+                        if (!preview(bot.chat.id))
+                          openBotTab(
+                            epicId,
+                            bot.chat,
+                            props.sessionHostId,
+                            mobileTarget,
+                          );
+                      }}
+                    >
+                      {title}
+                      {props.unread ? <UnreadWord /> : null}
+                    </button>
+                  </NeedsYouRowTooltip>
+                  <NotificationWatch
+                    surface="indicator"
+                    epicId={epicId}
+                    chatId={bot.chat.id}
+                    hostId={bot.chat.hostId}
+                  />
+                </>
               )}
               <PrivateChatMark chatId={bot.chat.id} rowKind="bot" />
             </div>
@@ -2090,6 +2099,12 @@ function TaskThreadRow(props: {
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         <PrivateChatMark chatId={thread.chat.id} rowKind="thread" />
         {props.unread ? <UnreadWord /> : null}
+        <NotificationWatch
+          surface="indicator"
+          epicId={props.epicId}
+          chatId={thread.chat.id}
+          hostId={thread.chat.hostId}
+        />
         {powers === "full" ? <ThreadRowStateMarks thread={thread} /> : null}
       </button>
     </ManagedThreadRow>
@@ -2277,6 +2292,12 @@ function ArchivedThreadRow(props: {
       >
         <ThreadMark className="size-3.5" />
         <span className="min-w-0 flex-1 wrap-anywhere">{title}</span>
+        <NotificationWatch
+          surface="indicator"
+          epicId={props.epicId}
+          chatId={thread.id}
+          hostId={thread.hostId}
+        />
       </div>
     </ManagedThreadRow>
   );
