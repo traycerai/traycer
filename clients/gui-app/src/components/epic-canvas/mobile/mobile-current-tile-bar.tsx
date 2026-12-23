@@ -48,9 +48,8 @@ interface MobileCurrentTileBarProps {
   readonly onSwitch: (() => void) | null;
   /** What the pane's header carries past the tile's own controls. */
   readonly trailing: ReactNode;
-  readonly railPane?:
-    | { readonly split: boolean; readonly engaged: boolean }
-    | undefined;
+  /** Only the engaged pane contributes navigation to the shared rail. */
+  readonly railEngaged?: boolean | undefined;
 }
 
 /**
@@ -218,20 +217,17 @@ function MobileCurrentTileBarBody(
           </Button>
         )}
         <MobileTileActions {...props} />
+        {props.trailing}
       </div>
     </div>
   );
 }
 
 function MobileTileActions(props: MobileCurrentTileBarProps): ReactNode {
-  const { tabId, tile, onSwitch, trailing, railPane } = props;
+  const { tabId, tile, onSwitch, railEngaged } = props;
   const rail = useMobileHeaderStore((state) =>
     state.railSlot?.dataset.tabId === tabId ? state.railSlot : null,
   );
-  const target = onSwitch !== null && railPane !== undefined ? rail : null;
-  const moveSplit = target !== null && railPane?.split === false;
-  // Keep each close button beside the pane it closes. Only the engaged
-  // pane supplies navigation, so changing focus cannot move a close target.
   const actions = (
     <>
       <ContentMinimapButton tileInstanceId={tile.instanceId} />
@@ -248,25 +244,12 @@ function MobileTileActions(props: MobileCurrentTileBarProps): ReactNode {
           <SquareStack aria-hidden="true" />
         </Button>
       )}
-      {moveSplit ? trailing : null}
     </>
   );
 
-  if (target === null)
-    return (
-      <>
-        {actions}
-        {trailing}
-      </>
-    );
-  return (
-    <>
-      {railPane?.engaged
-        ? createPortal(actions, target, tile.instanceId)
-        : null}
-      {moveSplit ? null : trailing}
-    </>
-  );
+  if (rail === null || railEngaged === undefined || onSwitch === null)
+    return actions;
+  return railEngaged ? createPortal(actions, rail, tile.instanceId) : null;
 }
 
 /**

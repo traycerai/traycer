@@ -155,7 +155,7 @@ function RailFixture() {
         tabId="fixture-tab"
         tile={TILE}
         inHeader={false}
-        railPane={{ split, engaged: !second }}
+        railEngaged={!second}
         onSwitch={() => setSelected("first")}
         trailing={
           split ? null : (
@@ -169,7 +169,7 @@ function RailFixture() {
           tabId="fixture-tab"
           tile={{ ...TILE, instanceId: "other", id: "other", name: "Other" }}
           inHeader={false}
-          railPane={{ split, engaged: second }}
+          railEngaged={second}
           onSwitch={() => setSelected("second")}
           trailing={null}
         />

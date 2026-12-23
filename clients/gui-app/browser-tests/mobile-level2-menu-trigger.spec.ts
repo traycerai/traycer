@@ -62,7 +62,7 @@ test("Duo actions follow the engaged pane and return to the header when the keyb
   await page.goto(`${fixture("mobile-level2-menu-trigger")}?duo`);
   const rail = page.locator("[data-mobile-status-rail]");
   const buttons = rail.getByRole("button");
-  await expect(buttons).toHaveCount(6);
+  await expect(buttons).toHaveCount(5);
   const bell = page.getByTestId("notifications-bell");
   await expect(bell).toHaveCount(1);
   await expect(bell).toHaveAccessibleName(/Notifications, 2 need you/);
@@ -84,7 +84,8 @@ test("Duo actions follow the engaged pane and return to the header when the keyb
     page.locator("nav").getByTestId("notifications-bell"),
   ).toBeVisible();
   await page.setViewportSize({ width: 952, height: 669 });
-  await rail.getByTestId("mobile-tile-split").click();
+  await expect(rail.getByTestId("mobile-tile-switch-button")).toBeVisible();
+  await page.locator(ROW).getByTestId("mobile-tile-split").click();
   await page.getByText("Focus other pane").click();
   await expect(rail.locator(MINIMAP)).toHaveCount(0);
   await expect(rail.getByTestId("notifications-bell")).toBeVisible();

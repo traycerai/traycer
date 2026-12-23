@@ -210,7 +210,6 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
       <MobileTilePane
         epicId={epicId}
         tabId={tabId}
-        split={secondary !== null}
         slot="primary"
         selection={selection}
         form={form}
@@ -243,7 +242,6 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
         <MobileTilePane
           epicId={epicId}
           tabId={tabId}
-          split
           slot="secondary"
           selection={secondary}
           form={form}
@@ -419,7 +417,6 @@ function MobileTilePane(props: {
   readonly keyboardOpen: boolean;
   readonly engaged: boolean;
   readonly onEngage: (slot: MobileTileSlot) => void;
-  readonly split: boolean;
   readonly trailing: ReactNode;
   readonly children: ReactNode;
 }) {
@@ -476,15 +473,10 @@ function MobileTilePane(props: {
           epicId={epicId}
           tabId={tabId}
           tile={selection.ref}
-          // The phone's header names the task; this bar names the tile under
-          // it, with the tile's minimap at its end.
           inHeader={false}
           onSwitch={form === "pane" ? openTaskPanel : null}
-          railPane={
-            paneVisible && !readOnly
-              ? { split: props.split, engaged }
-              : undefined
-          }
+          railEngaged={paneVisible && !readOnly ? engaged : undefined}
+          // Split and close stay with the tile they affect.
           trailing={trailing}
         />
       </div>
