@@ -425,7 +425,6 @@ describe("the canvas bootstrap in a running page", () => {
       marker: 0,
       tagName: "p",
       textPreview: "hello",
-      inlineStyle: "color: red",
       generated: false,
     });
   });
@@ -519,7 +518,7 @@ describe("the canvas bootstrap in a running page", () => {
       const before = parseCanvasElement(
         describeElement(page, 1, { tid: "hero" })?.result?.element,
       );
-      expect(before).toMatchObject({ inlineStyle: "color: red", tid: "hero" });
+      expect(before).toMatchObject({ tid: "hero" });
       expect(before?.computedStyles).not.toContainEqual({
         property: "display",
         value: "none",
@@ -534,7 +533,6 @@ describe("the canvas bootstrap in a running page", () => {
         describeElement(page, 2, { tid: "hero" })?.result?.element,
       );
       expect(after).toMatchObject({
-        inlineStyle: "display: none",
         tid: "hero",
         tagName: "p",
       });

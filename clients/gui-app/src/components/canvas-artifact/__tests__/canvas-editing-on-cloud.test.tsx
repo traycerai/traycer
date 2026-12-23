@@ -12,7 +12,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Fragment, type ComponentType, type ReactNode } from "react";
@@ -88,17 +87,6 @@ vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => {
     >()),
     useOpenEpicHandle: () => handle,
   };
-});
-// The inspector, which holds the properties panel, the code tab and the tweaks,
-// is parked behind a constant; this suite is about what it does on the cloud,
-// so it switches the constant on, as the editor's own suite does for its one
-// describe that exercises it.
-vi.mock("../canvas-model", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../canvas-model")>();
-  return Object.defineProperty({ ...actual }, "CANVAS_INSPECTOR_ENABLED", {
-    enumerable: true,
-    get: () => true,
-  });
 });
 vi.mock("../canvas-annotation-action", () => ({
   CanvasAnnotationAction: () => null,
@@ -399,8 +387,6 @@ async function openTileOn(hostId: string) {
   const bridge = mountEditing();
   select(selectionOf(headline()));
   await loadPage(bridge);
-  // Picking the board opens the inspector on it, over the selected element.
-  fireEvent.click(screen.getByRole("button", { name: `Pick board:${HOME}` }));
 }
 
 function pasteMarkup(): void {
@@ -440,34 +426,6 @@ describe.each([
   { peer: "Traycer cloud", hostId: POOL_HOST_ID },
   { peer: "a computer", hostId: COMPUTER.hostId },
 ])("the canvas editor on a tile whose task $peer holds", ({ hostId }) => {
-  it("enables the properties controls and sends an edit there", async () => {
-    await openTileOn(hostId);
-
-    const panel = await screen.findByRole("region", {
-      name: "Element properties",
-    });
-    expect(
-      screen.queryByTestId("canvas-properties-computer-needed"),
-    ).toBeNull();
-    const fields = within(panel).getAllByRole("textbox");
-    expect(fields.some((field) => !field.hasAttribute("disabled"))).toBe(true);
-    const field = fields.find(
-      (candidate) => !candidate.hasAttribute("disabled"),
-    );
-    if (field === undefined) throw new Error("no enabled field");
-
-    fireEvent.change(field, { target: { value: "20px" } });
-    fireEvent.blur(field);
-
-    await waitFor(() => {
-      expect(editFrames()).toEqual(["epic.editArtboard"]);
-    });
-    expect(
-      messenger.calls.find((call) => call.method === "epic.editArtboard")
-        ?.authority.endpoint.hostId,
-    ).toBe(hostId);
-  });
-
   it("sends a pasted element there as an edit", async () => {
     await openTileOn(hostId);
 

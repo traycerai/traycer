@@ -1,5 +1,4 @@
 import type { CanvasCommentView } from "./canvas-frame-registry";
-import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 import { CanvasNodeContext } from "./canvas-node-context";
 import {
   useCallback,
@@ -27,9 +26,6 @@ import type {
   CanvasTextSelection,
 } from "@/lib/sandbox/canvas-bridge";
 
-export interface CanvasPanelControls {
-  readonly onClose: () => void;
-}
 /** Selection and editing compose through these seams outside the opaque frame. */
 export interface CanvasFrameEvents {
   readonly onZoom?: (
@@ -78,7 +74,6 @@ export interface CanvasFrameEvents {
     nextSha256: string,
   ) => boolean;
   readonly onFrame?: (path: string, iframe: HTMLIFrameElement | null) => void;
-  readonly onSize?: (path: string, size: SandboxSize) => void;
   readonly onTextSelection?: (
     path: string,
     selection: CanvasTextSelection | null,
@@ -90,11 +85,6 @@ export interface CanvasFrameEvents {
   readonly renderOverlay?: (path: string, editing: boolean) => ReactNode;
   /** Lies over a board that is not played, whatever tool is in use. */
   readonly renderSavingPreview?: (path: string) => ReactNode;
-  /** The inspector; the editor shows it only while the person has it open. */
-  readonly renderPanel?: (
-    store: CanvasLayoutStorePort,
-    panel: CanvasPanelControls,
-  ) => ReactNode;
   readonly renderCommentDraft?: () => ReactNode;
   /**
    * The independent commenting-mode control, for the canvas or for the board
@@ -296,7 +286,6 @@ export function CanvasBoardFrame({
   );
   const onSize = useCallback(
     (size: SandboxSize) => {
-      events?.onSize?.(path, size);
       if (
         fullscreen ||
         actions === null ||
@@ -316,7 +305,7 @@ export function CanvasBoardFrame({
       fittedPathRef.current = path;
       actions.fitBoardHeight(path, Math.max(60, height));
     },
-    [actions, events, fullscreen, path],
+    [actions, fullscreen, path],
   );
   useEffect(() => {
     void bridgeRef.current?.setMode(mode);

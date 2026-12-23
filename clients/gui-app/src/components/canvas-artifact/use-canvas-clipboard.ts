@@ -1,6 +1,4 @@
 import type { ClipboardEvent } from "react";
-import { canvasSourceOuterHtml } from "./canvas-board-document";
-import type { CanvasBoardDocument } from "./canvas-board-document";
 import type { CanvasFrameRegistry } from "./canvas-frame-registry";
 import { canvasImageBase64, canvasImageRefusal } from "./canvas-image-transfer";
 import {
@@ -71,7 +69,7 @@ export function useCanvasClipboard(
     if (canvasSelectionIsCurrent(selection))
       await action.apply(selection, { kind: "insert-html-after", html });
   };
-  const copy = async (document: CanvasBoardDocument | null): Promise<void> => {
+  const copy = async (): Promise<void> => {
     const selection = selected();
     if (selection === null) return;
     if (selection.element.generated) {
@@ -94,11 +92,7 @@ export function useCanvasClipboard(
         registry.get(selection.boardPath).bridge !== mounted.bridge
       )
         return;
-      const html =
-        described?.outerHtml ??
-        (document?.sha256 === selection.servedSha256
-          ? canvasSourceOuterHtml(document, selection.element)
-          : null);
+      const html = described?.outerHtml ?? null;
       if (html === null) {
         action.setMessage("This element is too large or unavailable to copy.");
         return;
@@ -114,43 +108,6 @@ export function useCanvasClipboard(
       action.setMessage("The element could not be copied. Try again.");
     }
   };
-  const readClipboard = async (imagesOnly: boolean): Promise<void> => {
-    const selection = selected();
-    try {
-      const items = await navigator.clipboard.read();
-      const image = items
-        .flatMap((item) => {
-          const type = item.types.find((value) => value.startsWith("image/"));
-          return type === undefined ? [] : [{ item, type }];
-        })
-        .at(0);
-      if (image !== undefined) {
-        const blob = await image.item.getType(image.type);
-        await writeImage(
-          new File([blob], `pasted-image.${image.type.split("/")[1]}`, {
-            type: image.type,
-          }),
-          selection,
-        );
-        return;
-      }
-      const markup = items.find((item) => item.types.includes("text/html"));
-      if (!imagesOnly && markup !== undefined) {
-        await insert(
-          await (await markup.getType("text/html")).text(),
-          selection,
-        );
-        return;
-      }
-      action.setMessage("Copy an element or image first.");
-    } catch {
-      action.setMessage(
-        "The clipboard could not be read. Use the Paste keyboard shortcut.",
-      );
-    }
-  };
-  const paste = (): Promise<void> => readClipboard(false);
-  const pasteImage = (): Promise<void> => readClipboard(true);
   const onPaste = (event: ClipboardEvent<HTMLElement>): void => {
     const target = event.target;
     if (
@@ -172,5 +129,10 @@ export function useCanvasClipboard(
       void insert(html, selected());
     }
   };
-  return { ...action, replaceImage, copy, paste, pasteImage, onPaste };
+  return {
+    message: action.message,
+    setMessage: action.setMessage,
+    copy,
+    onPaste,
+  };
 }

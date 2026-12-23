@@ -240,7 +240,6 @@ const probeWindow: ProbeWindow = window;
 
 const edits: EpicEditArtboardRequest[] = [];
 const registry = new CanvasFrameRegistry();
-registry.selectBoard(BOARD_PATH);
 
 const queryClient = createAppQueryClient();
 const runnerHost = new MockRunnerHost({

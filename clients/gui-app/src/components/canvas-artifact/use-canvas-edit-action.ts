@@ -43,7 +43,7 @@ const EDIT_MAY_BE_SAVED =
   "The change may have been saved. Check the page before making another edit.";
 
 /** The message for an edit that failed without the host's refusal. */
-export function canvasEditFailureMessage(mayBeSaved: boolean): string {
+function canvasEditFailureMessage(mayBeSaved: boolean): string {
   return mayBeSaved
     ? EDIT_MAY_BE_SAVED
     : "The change could not be saved. Try again.";

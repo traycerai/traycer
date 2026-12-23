@@ -8,13 +8,13 @@ import {
   useCanvasEditAction,
 } from "./use-canvas-edit-action";
 import {
+  CANVAS_SCRIPT_TEXT_NOTE,
   canvasRetypeEdit,
   canvasRetypeReversal,
   type CanvasRetypeChange,
   type CanvasRetypeTarget,
 } from "./canvas-inline-text-edit";
 import { CanvasInlineTextField } from "./canvas-inline-text-field";
-import { CANVAS_SCRIPT_TEXT_NOTE } from "./canvas-text-validation";
 
 /** Whether `field` has the keyboard, in the app's page or in a canvas page. */
 function hasKeyboard(field: HTMLTextAreaElement): boolean {

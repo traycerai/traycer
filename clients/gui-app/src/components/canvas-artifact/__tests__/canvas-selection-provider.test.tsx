@@ -1,10 +1,4 @@
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   useContext,
@@ -33,7 +27,6 @@ import {
 } from "./canvas-edit-test-support";
 import { CanvasSelectionOverlay } from "../canvas-selection-overlay";
 import { CanvasFrameEventsContext } from "../canvas-surface-context";
-import { RecordsCanvasLayoutStore } from "../records-canvas-layout-store";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
@@ -64,26 +57,9 @@ vi.mock("../canvas-clipboard-controls", () => ({
   CanvasClipboardBoundary: (props: { readonly children: ReactNode }) =>
     props.children,
 }));
-vi.mock("../canvas-editing-panel", () => ({
-  CanvasEditingPanel: (props: {
-    readonly boardPath: string;
-    readonly children: ReactNode;
-  }) => (
-    <div data-testid="editing-panel" data-board-path={props.boardPath}>
-      {props.children}
-    </div>
-  ),
-  CanvasElementEditingPanel: () => <div data-testid="element-panel" />,
-}));
 vi.mock("../canvas-annotation-action", () => ({
   CanvasAnnotationAction: () => null,
   CanvasSelectionAction: () => null,
-}));
-vi.mock("../canvas-properties-panel", () => ({
-  CanvasPropertiesPanel: () => null,
-}));
-vi.mock("../canvas-board-panel", () => ({
-  CanvasBoardPanel: () => <div data-testid="board-panel" />,
 }));
 // Comments are a separate surface; these tests exercise ownership of frame picks.
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -143,7 +119,6 @@ function element(selector: string): CanvasElement {
     elementId: null,
     classNames: [],
     textPreview: "",
-    inlineStyle: "",
     ariaRole: null,
     accessibleName: null,
     box: { x: 0, y: 0, width: 10, height: 10 },
@@ -226,7 +201,6 @@ function mountProviderInPane(
   const pending: Deferred[] = [];
   const boardSelects: (string | null)[] = [];
   let reportedView: CanvasCommentView | null = null;
-  const layoutStore = new RecordsCanvasLayoutStore("epic-1", artifactId);
   const nodeKeyDowns = vi.fn<(event: unknown) => void>();
   // The overlay keeps the selection alive by asking the page where it is.
   vi.spyOn(host, "elementBox").mockResolvedValue(element("").box);
@@ -243,12 +217,9 @@ function mountProviderInPane(
     const [shown, setShown] = useState(true);
     showOverlay = setShown;
     return (
-      <>
-        <div role="presentation" onKeyDown={nodeKeyDowns}>
-          {shown ? (events?.renderOverlay?.(BOARD, true) ?? null) : null}
-        </div>
-        {events?.renderPanel?.(layoutStore, { onClose: () => undefined })}
-      </>
+      <div role="presentation" onKeyDown={nodeKeyDowns}>
+        {shown ? (events?.renderOverlay?.(BOARD, true) ?? null) : null}
+      </div>
     );
   }
 
@@ -415,11 +386,6 @@ function pressEscape(): void {
   });
 }
 
-const boardPanel = (): HTMLElement | null =>
-  screen.queryByTestId("board-panel");
-const elementPanel = (): HTMLElement | null =>
-  screen.queryByTestId("element-panel");
-
 describe("CanvasSelectionProvider board picks", () => {
   it.each(["html", "body"] as const)(
     "treats a click that lands on <%s> as picking the board, not an element",
@@ -429,21 +395,17 @@ describe("CanvasSelectionProvider board picks", () => {
       await answer(provider.pick(), rootElement(tagName));
 
       expect(selectedSelector()).toBeNull();
-      expect(elementPanel()).toBeNull();
-      expect(boardPanel()).not.toBeNull();
     },
   );
 
   it("drops the element that was selected when the next click lands on the page background", async () => {
     const provider = mountProvider("artifact-a");
     await answer(provider.pick(), element("div.a"));
-    expect(elementPanel()).not.toBeNull();
+    expect(selectedSelector()).toBe("div.a");
 
     await answer(provider.pick(), rootElement("body"));
 
     expect(selectedSelector()).toBeNull();
-    expect(elementPanel()).toBeNull();
-    expect(boardPanel()).not.toBeNull();
   });
 
   it("still selects an ordinary element after a board pick", async () => {
@@ -476,7 +438,6 @@ describe("CanvasSelectionProvider board selection", () => {
     act(() => provider.events().onBoardSelect?.(null));
 
     expect(selectedSelector()).toBeNull();
-    expect(elementPanel()).toBeNull();
   });
 
   it("clears an element selected on a different board", async () => {
@@ -637,12 +598,11 @@ describe("CanvasSelectionProvider turning Comments off", () => {
     const setCommenting = vi.fn<(enabled: boolean) => void>();
     const provider = commentingProvider(setCommenting);
     await answer(provider.pick(), element("div.a"));
-    expect(elementPanel()).not.toBeNull();
+    expect(selectedSelector()).toBe("div.a");
 
     turnCommentsOff(provider);
 
     expect(selectedSelector()).toBeNull();
-    expect(elementPanel()).toBeNull();
     expect(setCommenting).toHaveBeenCalledWith(false);
   });
 
@@ -657,7 +617,6 @@ describe("CanvasSelectionProvider turning Comments off", () => {
     turnCommentsOff(provider);
 
     expect(selectedSelector()).toBeNull();
-    expect(elementPanel()).toBeNull();
   });
 
   it("keeps what was selected before Comments was turned on", async () => {
@@ -732,10 +691,9 @@ describe("CanvasSelectionProvider Escape", () => {
 
     pressEscape();
     expect(selectedSelector()).toBeNull();
-    expect(boardPanel()).not.toBeNull();
+    expect(provider.boardSelects).toEqual([]);
 
     pressEscape();
-    expect(boardPanel()).toBeNull();
     expect(provider.boardSelects).toEqual([null]);
   });
 
@@ -789,11 +747,10 @@ describe("CanvasSelectionProvider Escape", () => {
 
     fireEvent.keyDown(shield, { key: "Escape", code: "Escape" });
     expect(selectedSelector()).toBeNull();
-    expect(boardPanel()).not.toBeNull();
+    expect(provider.boardSelects).toEqual([]);
     expect(clearNodeSelection).not.toHaveBeenCalled();
 
     fireEvent.keyDown(shield, { key: "Escape", code: "Escape" });
-    expect(boardPanel()).toBeNull();
     expect(clearNodeSelection).toHaveBeenCalledOnce();
     expect(provider.boardSelects).toEqual([null]);
     expect(provider.nodeKeyDowns).not.toHaveBeenCalled();
@@ -819,7 +776,6 @@ describe("CanvasSelectionProvider double click", () => {
       act(() => provider.events().onDoubleClick?.(BOARD, rootElement(tagName)));
 
       expect(selectedSelector()).toBeNull();
-      expect(elementPanel()).toBeNull();
     },
   );
 
@@ -830,7 +786,6 @@ describe("CanvasSelectionProvider double click", () => {
     act(() => provider.events().onDoubleClick?.(BOARD, element("p.block")));
 
     expect(selectedSelector()).toBe("p.block");
-    expect(elementPanel()).not.toBeNull();
   });
 
   it("replaces a different selected element with the double-clicked block", async () => {
@@ -840,35 +795,6 @@ describe("CanvasSelectionProvider double click", () => {
     act(() => provider.events().onDoubleClick?.(BOARD, element("p.block")));
 
     expect(selectedSelector()).toBe("p.block");
-  });
-});
-
-describe("CanvasSelectionProvider inspector board", () => {
-  it("follows the picked board, not the board a leftover element selection belongs to", async () => {
-    const provider = mountProvider("artifact-a");
-    await answer(provider.pick(), element("div.a"));
-    expect(
-      screen.getByTestId("editing-panel").getAttribute("data-board-path"),
-    ).toBe(BOARD);
-
-    act(() => provider.events().onBoardSelect?.("boards/other.html"));
-    // A selection that outlived the board change, still naming the first board.
-    act(() => {
-      useCanvasSelectionStore.getState().select({
-        artifactId: "artifact-a",
-        boardPath: BOARD,
-        page: null,
-        servedSha256: SHA,
-        element: element("div.a"),
-        textRange: null,
-      });
-    });
-
-    expect(
-      screen.getByTestId("editing-panel").getAttribute("data-board-path"),
-    ).toBe("boards/other.html");
-    expect(boardPanel()).not.toBeNull();
-    expect(elementPanel()).toBeNull();
   });
 });
 
