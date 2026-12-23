@@ -274,12 +274,10 @@ function modeSetNotice(
   const set = answer.resetFromCustomized
     ? `Set to ${label}. The edits made here stay in History.`
     : `Set to ${label}.`;
-  if (setting === "self_evolving") {
-    const released = answer.released.length;
-    if (released === 0) return set;
-    if (released === 1) return `${set} The waiting change is now in use.`;
-    return `${set} ${String(released)} waiting changes are now in use.`;
-  }
+  if (setting === "self_evolving")
+    return answer.released.length === 0
+      ? set
+      : `${set} The waiting change is now in use.`;
   const held = answer.held.length;
   if (held === 0) return set;
   if (held === 1) return `${set} A change that was in use now waits.`;

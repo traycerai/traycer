@@ -66,7 +66,7 @@ export const NAME_IS_TRAYCERS =
 /** The tooltip on what a member sees and only an admin changes. */
 export const LOCK_TOOLTIP_MEMBER = "Only admins change this.";
 
-/** One choice of a skill's dropdown, and the line under its name, which also says why it is off. */
+/** One choice of a skill's dropdown, and the line under its name: what it means, or why it is off. */
 export interface SkillSettingOption<Setting extends SkillSetting> {
   readonly setting: Setting;
   readonly description: string;
@@ -125,13 +125,16 @@ export function whileWaiting(
   const change = waiting.at(0);
   if (change === undefined) return options;
   const off = waiting.length > 1 || change.gone;
-  let consequence = "";
-  if (off) consequence = ` ${DECIDE_FIRST}`;
-  else if (sourceUpdateName(change) === null)
-    consequence = " The change that waits is then in use.";
+  if (!off && sourceUpdateName(change) !== null) return options;
   return options.map((each) =>
     each.setting === "self_evolving"
-      ? { ...each, off, description: `${each.description}${consequence}` }
+      ? {
+          ...each,
+          off,
+          description: off
+            ? DECIDE_FIRST
+            : `${each.description} The change that waits is then in use.`,
+        }
       : each,
   );
 }

@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ExternalLink, MoreHorizontal, XIcon } from "lucide-react";
 import {
   useSkillHistoryQuery,
@@ -878,6 +884,12 @@ function SkillWaitingLine(props: {
   );
 }
 
+/**
+ * The update's line goes once it is taken, and its button with it. While the
+ * write is out it is `aria-disabled`, not `disabled`, which would drop the
+ * focus: the button keeps it, and as it goes hands it to the skill's dialog.
+ * Otherwise the Settings dialog behind would take it.
+ */
 function TakeUpdateButton(props: {
   readonly environmentId: string;
   readonly skill: SkillWithCopy;
@@ -885,12 +897,24 @@ function TakeUpdateButton(props: {
 }): ReactNode {
   const take = useSkillTakeUpdate(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const node = button.current;
+    return () => {
+      if (node === document.activeElement)
+        node?.closest<HTMLElement>('[role="dialog"]')?.focus();
+    };
+  }, []);
   return (
     <Button
+      ref={button}
       type="button"
       size="sm"
-      disabled={writing}
-      onClick={() => take.mutate(props.update)}
+      aria-disabled={writing || undefined}
+      className="aria-disabled:opacity-50"
+      onClick={() => {
+        if (!writing) take.mutate(props.update);
+      }}
     >
       {take.isPending ? (
         <AgentSpinningDots
