@@ -1,7 +1,11 @@
-import { useCallback, useMemo } from "react";
+import { useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
+import type {
+  ListedSecret,
+  SecretsList,
+} from "@traycer-clients/shared/environment/configuration-secrets";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { secretSavedSince } from "@/components/settings/secrets/listed-secrets";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import {
@@ -9,6 +13,15 @@ import {
   useSecretsRead,
 } from "@/hooks/environment/use-environment-secrets-calls";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
+import {
+  anotherDraftInDoubt,
+  sendInDoubt,
+  type SentSecretCreate,
+} from "@/lib/environment/secret-creates-in-doubt";
+import {
+  askedAfter,
+  secretsListAsks,
+} from "@/lib/environment/secrets-list-asks";
 import type { HostRpcRegistry } from "@/lib/host";
 
 /** Where the page names none (a Local pick), the environment its host runs. */
@@ -31,46 +44,74 @@ interface SecretsListNow {
   /** The list the page last read; null before its first answer. */
   readonly lastRead: (environmentId: string | null) => SecretsList | null;
   /**
-   * Asks once through `read` and shows the answer on the page; null when it
-   * failed. The page's own refetch cannot be waited on instead: a reload of
-   * its query answers a waiting refetch with the list it had.
+   * Asks once through `read`, shows the answer on the page and gives the
+   * newest list the page then has: a read asked for later, a poll or another
+   * write's, may have answered first. Null when no read since has answered.
+   * It cancels no read, and the page keeps the later ask whichever answers
+   * last (`keepLaterAsked`).
    */
   readonly readNow: (
     environmentId: string | null,
     read: () => Promise<SecretsList>,
   ) => Promise<SecretsList | null>;
+  /** Sends a create, remembered while its answer is unknown. */
+  readonly sendCreate: <T>(
+    environmentId: string | null,
+    sent: SentSecretCreate,
+    send: () => Promise<T>,
+  ) => Promise<T>;
+  /**
+   * The key `sent` saved although its answer was lost, from the list its press
+   * was made on and the one read after. Null when they don't say, or when an
+   * earlier press of the name sent something else and may be what landed.
+   */
+  readonly savedBy: (
+    environmentId: string | null,
+    sent: SentSecretCreate,
+    before: SecretsList | null,
+    now: SecretsList,
+  ) => ListedSecret | null;
 }
 
 export function useSecretsListNow(): SecretsListNow {
   const queryClient = useQueryClient();
   const viewerId = useCloudChatViewerId();
-  const keyOf = useCallback(
-    (environmentId: string | null) =>
+  return useMemo(() => {
+    const keyOf = (environmentId: string | null) =>
       environmentCloudQuery(
         "environment.secrets.list",
         { environmentId },
         viewerId,
         [],
-      ).queryKey,
-    [viewerId],
-  );
-  return useMemo(
-    () => ({
-      lastRead: (environmentId) =>
-        queryClient.getQueryData<SecretsList>(keyOf(environmentId)) ?? null,
+      ).queryKey;
+    const entryOf = (environmentId: string | null) =>
+      queryClient
+        .getQueryCache()
+        .find({ queryKey: keyOf(environmentId), exact: true });
+    const lastRead = (environmentId: string | null) =>
+      queryClient.getQueryData<SecretsList>(keyOf(environmentId)) ?? null;
+    return {
+      lastRead,
       readNow: async (environmentId, read) => {
-        const list = await read().catch(() => null);
-        if (list === null) return null;
-        const queryKey = keyOf(environmentId);
-        // A read already out was asked earlier: its answer is the older one.
-        await queryClient.cancelQueries({ queryKey, exact: true });
+        const asksBefore = secretsListAsks();
+        const answer = await read().catch(() => null);
         // Only while the entry is there: a sign-out takes it away.
-        if (queryClient.getQueryState(queryKey) !== undefined) {
-          queryClient.setQueryData<SecretsList>(queryKey, list);
+        if (answer !== null && entryOf(environmentId) !== undefined) {
+          queryClient.setQueryData<SecretsList>(keyOf(environmentId), answer);
         }
-        return list;
+        const held = lastRead(environmentId);
+        return held !== null && askedAfter(held, asksBefore) ? held : answer;
       },
-    }),
-    [queryClient, keyOf],
-  );
+      sendCreate: (environmentId, sent, send) => {
+        const entry = entryOf(environmentId);
+        return entry === undefined ? send() : sendInDoubt(entry, sent, send);
+      },
+      savedBy: (environmentId, sent, before, now) => {
+        const entry = entryOf(environmentId);
+        return entry === undefined || anotherDraftInDoubt(entry, sent)
+          ? null
+          : secretSavedSince(before, now, sent.name);
+      },
+    };
+  }, [queryClient, viewerId]);
 }

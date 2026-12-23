@@ -9,7 +9,6 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { secretSavedSince } from "@/components/settings/secrets/listed-secrets";
 import { useSecretsMayWriteNow } from "@/hooks/environment/team/use-environment-secret-access";
 import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
 import {
@@ -43,16 +42,24 @@ interface CapturedHost {
   readonly hostId: string | null;
 }
 
+/** A create's request, and what tells its draft from another (`SentSecretCreate`). */
+interface SecretCreateToSend {
+  readonly request: RequestOfMethod<
+    HostRpcRegistry,
+    "environment.secrets.create"
+  >;
+  /** Renewed when any field changes, the limits with them. */
+  readonly draft: symbol;
+}
+
 /**
  * A create. When its answer is lost the list decides: a key it names now by
- * the name sent, and did not before, was saved.
+ * the name sent, and did not before, was saved, unless an earlier press of the
+ * name sent something else and may be what landed.
  */
 export function useEnvironmentSecretsCreateMutation(
   client: HostClient<HostRpcRegistry>,
-  readRequest: () => RequestOfMethod<
-    HostRpcRegistry,
-    "environment.secrets.create"
-  >,
+  readToSend: () => SecretCreateToSend,
 ): UseMutationResult<
   AuthnSecretsCreateResponse,
   HostRpcError,
@@ -75,17 +82,17 @@ export function useEnvironmentSecretsCreateMutation(
       if (!mayWriteNow(environmentId)) {
         throw new Error("Couldn't save this secret.");
       }
-      const request = { ...readRequest(), environmentId };
+      const toSend = readToSend();
+      const request = { ...toSend.request, environmentId };
+      const sent = { name: request.name, draft: toSend.draft, limits: [] };
       const before = listNow.lastRead(environmentId);
       try {
-        return await sendFollowed(
-          "environment.secrets.create",
-          request,
-          (outcome) => {
+        return await listNow.sendCreate(environmentId, sent, () =>
+          sendFollowed("environment.secrets.create", request, (outcome) => {
             if (outcome.outcome !== "refused") {
               void invalidateEnvironmentReads(queryClient, SECRET_READS);
             }
-          },
+          }),
         );
       } catch (error) {
         if (!mayHaveLanded(error)) throw error;
@@ -93,7 +100,9 @@ export function useEnvironmentSecretsCreateMutation(
           send("environment.secrets.list", { environmentId }),
         );
         const saved =
-          list === null ? null : secretSavedSince(before, list, request.name);
+          list === null
+            ? null
+            : listNow.savedBy(environmentId, sent, before, list);
         if (saved === null) throw error;
         if (environmentId !== null) {
           void handOver(environmentId).catch(ignoreError);

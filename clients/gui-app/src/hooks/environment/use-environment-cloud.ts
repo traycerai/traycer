@@ -68,6 +68,7 @@ import {
 } from "@/lib/environment/settings-save-follow";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { keepLaterAsked } from "@/lib/environment/secrets-list-asks";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
@@ -88,13 +89,15 @@ interface EnvironmentCloudQueryIdentity<
 > {
   readonly queryKey: QueryKey;
   readonly meta: Record<string, unknown> & { readonly hostRpcMethod: Method };
+  readonly structuralSharing: (held: unknown, answer: unknown) => unknown;
 }
 
 /**
  * The one place its key is built, so a caller that names the entry reads the
  * page's own. The key comes with its method stamp: TanStack keeps the options
  * of whichever reader wrote last, and the poll coordinator reads the method
- * from them, so every reader of the entry carries it.
+ * from them, so every reader of the entry carries it. So does the rule that a
+ * secrets list never gives way to one asked for earlier.
  */
 export function environmentCloudQuery<
   Method extends keyof HostRpcRegistry & string,
@@ -118,6 +121,7 @@ export function environmentCloudQuery<
       ...stampHostRpcMethod(undefined, method),
       ...signInReadMeta(viewerId, null),
     },
+    structuralSharing: keepLaterAsked,
   };
 }
 

@@ -1344,17 +1344,24 @@ It leaves out who holds each secret and each removal's per-host progress
 (`include=cleanup_failure,version_dates`); the access read asks
 `include=access&omit=holders,removed`. An older server ignores a name it doesn't
 know and answers in full, and the page draws the same from both. Where the
-environment takes keys by name and value, no row asks anything at rest. Replace
-compares against the list's `currentVersionId`, a fixed key is dated by
-`currentVersionCreatedAt`, else `updatedAt`, and Remove reads the key's versions
-as its panel opens, to pin the value it confirms. Removed keys are drawn from the
+environment takes keys by name and value, no live row reads its versions and no
+closed removed row polls; only a fixed key asks for more, the connector servers,
+in one read the page shares. Replace compares against the list's
+`currentVersionId`, a fixed key is dated by `currentVersionCreatedAt`, else
+`updatedAt`, and Remove reads the key's versions as its panel opens, to pin the
+value it confirms. The released form, which also draws when the capabilities
+read fails, still reads every row's versions. Removed keys are drawn from the
 list and counted in hosts by `removal.targetCounts`, else by `targets`. Opening
 one reads its versions, polled while it stays open, for the names of the
-sandboxes still holding a copy. A write's re-read starts at the server's answer,
+sandboxes still holding a copy; until that read answers, the row keeps the
+list's count. A write's re-read starts at the server's answer,
 beside the hand-over to the computers, not after it. A Remove or an Add whose
-answer was lost asks the list once (`useSecretsListNow`). A key gone from it, or
+answer was lost asks the list once (`useSecretsListNow`) and goes by the newest
+list the page then has: reads are ordered by when they were asked, so an earlier
+one never replaces a later one, whichever answers last. A key gone from it, or
 among the removed ones, was removed; a key there now under the name just sent,
-and not there at the press, was saved; each then closes as on success. Otherwise
+and not there at the press, was saved, unless an earlier unanswered Add of that
+name sent another value or other limits; each then closes as on success. Otherwise
 the form reads "Couldn't confirm STRIPE_KEY was removed. Try again." or "Couldn't
 confirm STRIPE_KEY was saved. Try again." Any other change left unanswered reads
 "Couldn't confirm this change. Try again.", and a check that changes nothing

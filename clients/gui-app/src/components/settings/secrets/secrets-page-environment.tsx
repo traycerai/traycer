@@ -17,6 +17,7 @@ import { useHideSecretsHeaderDetails } from "@/components/settings/secrets/secre
 import {
   SecretInlineEditor,
   type ExistingSecretLookupEntry,
+  type SecretCreateSubmission,
   type SecretEditorProblem,
   type SecretInlineEditorMode,
 } from "@/components/settings/secrets/secret-inline-editor";
@@ -379,11 +380,7 @@ export function EnvironmentSecretsPage(props: {
     return () => onHeaderActionChange(null);
   }, [onHeaderActionChange, openInlineAdd, showHeaderAdd, readOnly, addSecret]);
 
-  const createValue = async (input: {
-    readonly name: string;
-    readonly value: string;
-    readonly destinationPatterns: readonly string[];
-  }): Promise<void> => {
+  const createValue = async (input: SecretCreateSubmission): Promise<void> => {
     const release = mayWriteNow() ? write.take("create") : null;
     if (release === null) return;
     // The next answer is the form's only result.
@@ -394,6 +391,7 @@ export function EnvironmentSecretsPage(props: {
     try {
       outcome = await valueCreate.mutateAsync({
         name: input.name,
+        valueId: input.valueId,
         destinationPatterns: input.destinationPatterns,
       });
     } catch {

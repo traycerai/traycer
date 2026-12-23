@@ -13,7 +13,6 @@ import {
   readSecretsCapabilities,
 } from "@traycer-clients/shared/environment/configuration-secrets-broker";
 import {
-  listSecrets as listSecretRows,
   replaceSecretValue,
   type AuthnSecretsReplaceValueResponse,
   type SecretsList,
@@ -47,7 +46,6 @@ import {
 import {
   isEnvironmentListedSecret,
   isManagedGithubSecret,
-  secretSavedSince,
 } from "@/components/settings/secrets/listed-secrets";
 import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
 import { useSecretsEnvironment } from "@/hooks/environment/use-environment-secrets-calls";
@@ -59,6 +57,8 @@ import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { SECRET_KEY_REMOVED_LINE } from "@/lib/sandboxes/secret-change-refusal-copy";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
+import type { SentSecretCreate } from "@/lib/environment/secret-creates-in-doubt";
+import { askSecretsList } from "@/lib/environment/secrets-list-asks";
 import {
   environmentCloudHostError,
   mayHaveLanded,
@@ -85,7 +85,17 @@ export interface SecretAccessFields {
 
 interface SecretValueCreateInput {
   readonly name: string;
+  /** Names the typed value, which is only read at dispatch. */
+  readonly valueId: symbol;
   readonly destinationPatterns: readonly string[];
+}
+
+function sentCreateOf(input: SecretValueCreateInput): SentSecretCreate {
+  return {
+    name: input.name,
+    draft: input.valueId,
+    limits: input.destinationPatterns,
+  };
 }
 
 interface SecretRefused {
@@ -510,6 +520,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
    */
   readonly settle:
     | ((
+        environmentId: string,
         variables: TInput,
         before: SecretsList | null,
         now: SecretsList,
@@ -554,11 +565,11 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
           } catch (error) {
             if (input.settle !== null && mayHaveLanded(error)) {
               const now = await listNow.readNow(envId, () =>
-                listSecretRows(cloud, envId),
+                askSecretsList(cloud, envId),
               );
               if (now !== null) {
                 effect = "listed";
-                const settled = input.settle(variables, before, now);
+                const settled = input.settle(envId, variables, before, now);
                 if (settled !== null) return settled;
               }
             }
@@ -605,8 +616,13 @@ export function useEnvironmentSecretValueCreateMutation(
     mutationKey: settingsDetailsMutationKeys.secretValueCreate(),
     failedText: "Couldn't save this secret.",
     effect: (outcome) => (outcome.kind === "created" ? "wrote" : "nothing"),
-    settle: (input, before, now) => {
-      const saved = secretSavedSince(before, now, input.name);
+    settle: (environmentId, input, before, now) => {
+      const saved = listNow.savedBy(
+        environmentId,
+        sentCreateOf(input),
+        before,
+        now,
+      );
       return saved === null
         ? null
         : { kind: "created", secretId: saved.secretId, delivery: null };
@@ -616,11 +632,16 @@ export function useEnvironmentSecretValueCreateMutation(
       environmentId,
       input: SecretValueCreateInput,
     ): Promise<SecretValueCreateOutcome> => {
-      const result = await createSecretValue(cloud, environmentId, {
-        name: input.name,
-        value: readValue(),
-        destinationPatterns: [...input.destinationPatterns],
-      });
+      const result = await listNow.sendCreate(
+        environmentId,
+        sentCreateOf(input),
+        () =>
+          createSecretValue(cloud, environmentId, {
+            name: input.name,
+            value: readValue(),
+            destinationPatterns: [...input.destinationPatterns],
+          }),
+      );
       if (result.outcome === "created") {
         return {
           kind: "created",
@@ -635,7 +656,7 @@ export function useEnvironmentSecretValueCreateMutation(
       // A conflict has no kind. Confirm ownership after the conflict before
       // offering Replace, keeping the version the write actually encountered.
       const list = await listNow.readNow(environmentId, () =>
-        listSecretRows(cloud, environmentId),
+        askSecretsList(cloud, environmentId),
       );
       const target = list?.secrets.find(
         (row) => row.secretId === taken.secretId,

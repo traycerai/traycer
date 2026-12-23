@@ -47,7 +47,7 @@ interface RemovedEntry {
 function CopyHolders(props: {
   readonly names: readonly string[];
   readonly count: number;
-  /** The versions read answered nothing and its first try failed. */
+  /** The versions read has failed since the row was opened. */
   readonly failed: boolean;
 }): ReactNode {
   if (props.names.length === props.count) return props.names.join(" · ");
@@ -114,11 +114,17 @@ function OpenedRemovedKey(props: {
   );
 }
 
+/** The versions read as a press opened the row, to tell what came after it. */
+interface Opening {
+  readonly answeredAt: number;
+  readonly failures: number;
+}
+
 /**
  * One removed key on its way to Destroyed: how many sandboxes still hold a
  * copy beside its name, their names and Retry cleanup when opened, and gone at
- * Destroyed. Closed it is drawn from the list alone; its versions are read
- * while it is open, and may report Destroyed before the list does.
+ * Destroyed. It is drawn from the list until a versions read answers while it
+ * is open, which may report Destroyed before the list does.
  * Retry uses the same removal action as Details.
  */
 function RemovedKeyRow(props: {
@@ -128,8 +134,9 @@ function RemovedKeyRow(props: {
   readonly readOnly: boolean;
 }): ReactNode {
   const { removed } = props;
-  const [open, setOpen] = useState(false);
-  const actions = useSecretVersions({
+  const [opening, setOpening] = useState<Opening | null>(null);
+  const open = opening !== null;
+  const { versions } = useSecretVersions({
     client: props.client,
     secret: { secretId: removed.id, currentVersionId: null },
     removing: true,
@@ -137,9 +144,11 @@ function RemovedKeyRow(props: {
   });
   const environmentId = useDetailsEnvironmentId();
   const retry = useSecretRemovalRetry();
-  // Open, the versions read is the newer fact: it follows a Retry the list has
-  // not. Only the list carries a host's failure.
-  const read = open ? (actions.versions.data?.removal ?? null) : null;
+  // An answer since the row opened is the newer fact: it follows a Retry the
+  // list has not. One kept from before may be older than the list. Only the
+  // list carries a host's failure.
+  const answered = open && versions.dataUpdatedAt !== opening.answeredAt;
+  const read = answered ? (versions.data?.removal ?? null) : null;
   const removal = removalWithFailures(read ?? removed.removal, removed.removal);
   // The list never draws its own Destroyed entries: this is the versions answer.
   if (removal.outcome === "destroyed") return null;
@@ -172,9 +181,15 @@ function RemovedKeyRow(props: {
         pendingFocus={retry.pending}
         testId="removed-secret-row-name"
         onToggle={() => {
-          // An answer kept from an earlier opening may be old.
-          if (!open) void actions.versions.refetch();
-          setOpen(!open);
+          if (open) {
+            setOpening(null);
+            return;
+          }
+          setOpening({
+            answeredAt: versions.dataUpdatedAt,
+            failures: versions.errorUpdateCount,
+          });
+          void versions.refetch();
         }}
       />
       <SecretsListRowDetail>
@@ -198,7 +213,7 @@ function RemovedKeyRow(props: {
             <CopyHolders
               names={namedWaitingHosts(removal).map(nameOf)}
               count={waiting}
-              failed={actions.versions.errorUpdateCount > 0}
+              failed={versions.errorUpdateCount > opening.failures}
             />
           }
           retry={retry}

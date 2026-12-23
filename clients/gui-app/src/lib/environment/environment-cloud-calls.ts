@@ -38,7 +38,6 @@ import {
   consentToSecret,
   createSecret,
   destroySecretVersion,
-  listSecrets,
   readSecretRotation,
   readSecretVersions,
   replaceSecretValue,
@@ -51,6 +50,7 @@ import {
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
+import { askSecretsList } from "@/lib/environment/secrets-list-asks";
 import type { HostRpcRegistry } from "@/lib/host";
 
 /** Reads: each answers what authn holds and changes nothing. */
@@ -141,7 +141,7 @@ const READ_CALLS: {
   "environment.plans.list": (cloud, request) =>
     listConfigurationPlans(cloud, request.environmentId),
   "environment.secrets.list": (cloud, request) =>
-    listSecrets(cloud, namedEnvironment(request.environmentId)),
+    askSecretsList(cloud, namedEnvironment(request.environmentId)),
   "environment.secrets.versions": (cloud, request) =>
     readSecretVersions(cloud, namedEnvironment(request.environmentId), request),
   "environment.secrets.rotation": (cloud, request) =>
