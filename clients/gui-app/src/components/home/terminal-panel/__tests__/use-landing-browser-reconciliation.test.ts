@@ -263,16 +263,12 @@ describe("reconcileLandingBrowserTabs", () => {
 });
 
 describe("defaultLandingBrowserTitle", () => {
-  it("falls back to the url when the live title is null", () => {
-    expect(
-      defaultLandingBrowserTitle({ title: null, url: "https://a.example/" }),
-    ).toBe("https://a.example/");
-  });
-
-  it("falls back to the url when the live title is whitespace-only", () => {
-    expect(
-      defaultLandingBrowserTitle({ title: "   ", url: "https://b.example/" }),
-    ).toBe("https://b.example/");
+  it.each([
+    ["no title", null, "https://a.example/docs", "a.example"],
+    ["a blank title", "   ", "https://b.example/", "b.example"],
+    ["a page that is not open yet", "about:blank", "about:blank", "Browser"],
+  ])("names a tab with %s after its site", (_, title, url, name) => {
+    expect(defaultLandingBrowserTitle({ title, url })).toBe(name);
   });
 
   it("uses the live title when it is present", () => {

@@ -11,10 +11,27 @@ import {
   type ChatSearchBaseRequest,
 } from "@/hooks/chats/use-chat-search-query";
 import { collapseIdenticalSnippets } from "@/lib/chat-search/chat-search-results";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { ChatSearchMessageHit } from "@traycer/protocol/host/chat-search/schemas";
 
 /** One chat's fetched pages, collapsed by visible snippet with best kept first. */
+/** How much of a chat's matches is listed; nothing once each has its row. */
+function ShownCount(props: {
+  readonly snippets: number;
+  readonly loaded: number;
+  readonly total: number;
+}) {
+  const { snippets, loaded, total } = props;
+  if (loaded === total && snippets === loaded) return null;
+  return (
+    <p className="px-2 py-1 text-micro text-muted-foreground tabular-nums">
+      Showing {snippets} {snippets === 1 ? "snippet" : "snippets"} · {loaded}
+      {loaded <= total ? <> of {total}</> : null} matches
+    </p>
+  );
+}
+
 export function ChatSearchExpandedRows(
   props: ChatSearchExpansionTarget & {
     readonly client: HostClient<HostRpcRegistry> | null;
@@ -34,6 +51,7 @@ export function ChatSearchExpandedRows(
   } = props;
   const navProps = useChatSearchNavProps();
   const childTabIndex = navProps.onKeyDown === undefined ? 0 : -1;
+  const chatKind = chatTitleKindForTask(epicId, chatId);
   const { showMore, status } = usePagedRows({ client, base, epicId, chatId });
   const messages = status.kind === "ready" ? status.messages : [];
   const snippets = collapseIdenticalSnippets(
@@ -49,6 +67,7 @@ export function ChatSearchExpandedRows(
         <ChatSearchMessageRow
           key={JSON.stringify([representative.messageId, representative.tier])}
           hit={representative}
+          chatKind={chatKind}
           count={count}
           onOpenMessage={onOpenMessage}
           disabled={false}
@@ -89,6 +108,7 @@ export function ChatSearchExpandedRows(
               >
                 <ChatSearchMessageRow
                   hit={representative}
+                  chatKind={chatKind}
                   count={count}
                   onOpenMessage={onOpenMessage}
                   disabled={!expanded}
@@ -98,14 +118,11 @@ export function ChatSearchExpandedRows(
           </ul>
           {status.kind === "ready" ? (
             <>
-              <p className="px-2 py-1 text-micro text-muted-foreground tabular-nums">
-                Showing {snippets.length}{" "}
-                {snippets.length === 1 ? "snippet" : "snippets"} · {loaded}
-                {loaded <= (status.matchCount ?? matchCount) ? (
-                  <> of {status.matchCount ?? matchCount}</>
-                ) : null}{" "}
-                matches
-              </p>
+              <ShownCount
+                snippets={snippets.length}
+                loaded={loaded}
+                total={status.matchCount ?? matchCount}
+              />
               {status.loadMoreError !== null ? (
                 <div className="flex flex-wrap items-center gap-x-1">
                   <p role="alert" className="px-2 text-ui-xs text-destructive">

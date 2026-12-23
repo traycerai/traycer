@@ -29,7 +29,7 @@ export function FastModeFooterButton(props: FastModeFooterButtonProps) {
       )}
       aria-pressed={active}
       className={cn(
-        "relative flex min-w-0 max-w-[min(34vw,8rem)] items-center gap-1.5 rounded-md px-2 py-1 text-ui-xs text-muted-foreground transition-colors aria-[pressed=false]:hover:bg-accent/30 aria-[pressed=false]:hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+        "relative flex min-w-0 max-w-[min(34vw,9.5rem)] items-center gap-1.5 rounded-md px-2 py-1 text-ui-xs text-muted-foreground transition-colors aria-[pressed=false]:hover:bg-accent/30 aria-[pressed=false]:hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
         active && "bg-accent/70 text-foreground",
       )}
       onClick={() => stepServiceTier(config)}
@@ -53,7 +53,14 @@ export function FastModeFooterButton(props: FastModeFooterButtonProps) {
         ) : null}
       </span>
       <span className="relative inline-flex min-w-0 items-center">
-        <span className="truncate">{upgrade.label}</span>
+        <span className="truncate">{upgrade.label} mode</span>
+        {/* `aria-pressed` says it to a screen reader. */}
+        <span
+          aria-hidden
+          className={cn("ms-1.5 shrink-0", active && "font-medium")}
+        >
+          {active ? "On" : "Off"}
+        </span>
         <PickerLeaderBadge
           modifier={inlineShortcut ? null : leader}
           index={9}

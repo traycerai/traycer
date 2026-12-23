@@ -141,13 +141,24 @@ export function ComposerSlotFileEditApprovalQueue(
   );
 }
 
-/** Asks about as many files as the card lists. */
+/** Asks about as many files as the card lists, by what is done to them all. */
 function fileEditQuestion(
   approvals: ReadonlyArray<ChatFileEditApprovalState>,
 ): string {
   const files = new Set(approvals.flatMap((approval) => approval.paths)).size;
-  if (files > 1) return `Allow edits to ${files} files?`;
-  return approvals.length > 1 ? "Allow these edits?" : "Allow this edit?";
+  const [operation, ...others] = new Set(
+    approvals.map((approval) => approval.operation),
+  );
+  const only = others.length === 0 ? operation : null;
+  if (only === "create" || only === "delete") {
+    const verb = only === "create" ? "creating" : "deleting";
+    return files > 1
+      ? `Allow ${verb} ${files} files?`
+      : `Allow ${verb} this file?`;
+  }
+  const noun = only === "edit" ? "edit" : "change";
+  if (files > 1) return `Allow ${noun}s to ${files} files?`;
+  return approvals.length > 1 ? `Allow these ${noun}s?` : `Allow this ${noun}?`;
 }
 
 interface FileEditApprovalRowProps {

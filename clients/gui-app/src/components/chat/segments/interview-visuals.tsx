@@ -1,5 +1,6 @@
 import {
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Circle,
@@ -221,9 +222,38 @@ export function InterviewOptionDetailsButton(props: {
       </button>
     );
   }
+  // A preview is content, not help, so its button says it.
+  if (details.preview !== null) {
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        aria-label={`Preview, ${props.label}`}
+        aria-expanded={props.disclosure.expanded}
+        aria-controls={
+          props.disclosure.expanded ? props.disclosure.regionId : undefined
+        }
+        onClick={props.disclosure.toggle}
+        className={cn("shrink-0", props.className)}
+      >
+        Preview
+        <ChevronDown
+          aria-hidden
+          className={cn("size-3", props.disclosure.expanded && "rotate-180")}
+        />
+      </Button>
+    );
+  }
   return (
     <TooltipWrapper
-      label={<OptionDetailsTooltip details={details} />}
+      label={
+        details.description === null ? undefined : (
+          <div className="max-w-[80vw] text-ui-xs">
+            {markdownToPlainText(details.description)}
+          </div>
+        )
+      }
       side="top"
       sideOffset={6}
       align="center"
@@ -261,29 +291,6 @@ export function InterviewOptionDetailsRegion(props: {
       previewFindUnitId={null}
       regionId={props.disclosure.regionId}
     />
-  );
-}
-
-/**
- * A tooltip is a glance, not a reading surface: it gets the description as
- * plain prose and only says that a preview exists. The preview itself (a
- * mockup, a snippet) needs width and monospace alignment, which is what the
- * click-to-open inline region below is for.
- */
-function OptionDetailsTooltip(props: { readonly details: OptionDetails }) {
-  const description =
-    props.details.description === null
-      ? null
-      : markdownToPlainText(props.details.description);
-  return (
-    <div className="flex max-w-[80vw] flex-col gap-1 text-ui-xs">
-      {description === null ? null : (
-        <span className="text-background">{description}</span>
-      )}
-      {props.details.preview === null ? null : (
-        <span className="text-background/70">Click to show the preview</span>
-      )}
-    </div>
   );
 }
 

@@ -472,20 +472,20 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
     );
   });
 
-  it("labels the message filter with the same role words the rows use", () => {
+  it("names the message filter's two choices by whose words they are", () => {
     serveStatus({ kind: "idle" });
     useChatSearchStore.getState().setRoleFilter("human");
     const { unmount } = render(<ChatSearchPanel onClose={vi.fn()} />);
     expect(
       screen.getByRole("combobox", { name: "Message filter" }).textContent,
-    ).toBe("You");
+    ).toBe("Your messages");
     unmount();
 
     useChatSearchStore.getState().setRoleFilter("assistant");
     render(<ChatSearchPanel onClose={vi.fn()} />);
     expect(
       screen.getByRole("combobox", { name: "Message filter" }).textContent,
-    ).toBe("Agent reply");
+    ).toBe("Replies");
   });
 });
 
@@ -571,9 +571,8 @@ describe("ChatSearchPanel: an expanded message hit", () => {
     return view;
   }
 
-  function caption(): string {
-    const node = screen.getByText(/^Showing \d+ snippets?/);
-    return String(node.textContent);
+  function caption(): string | null {
+    return screen.queryByText(/^Showing \d+ snippets?/)?.textContent ?? null;
   }
 
   it("keeps 25 distinct snippets at 25 as each page loads", async () => {
@@ -594,7 +593,8 @@ describe("ChatSearchPanel: an expanded message hit", () => {
     expect(caption()).toBe("Showing 20 snippets · 20 of 25 matches");
 
     await user.click(screen.getByRole("button", { name: "Show more matches" }));
-    expect(caption()).toBe("Showing 25 snippets · 25 of 25 matches");
+    // Every match has a row of its own: the row's own count already says so.
+    expect(caption()).toBeNull();
     expect(screen.queryByLabelText(/^Repeated/)).toBeNull();
     // Best is one of the 25, printed once; the other 24 follow it.
     expect(screen.getAllByText(/^distinct snippet number/)).toHaveLength(25);
@@ -681,7 +681,7 @@ describe("ChatSearchPanel: an expanded message hit", () => {
       "Agent reply, Sep 8: best words",
       "Agent reply, Sep 8: other words",
     ]);
-    expect(caption()).toBe("Showing 2 snippets · 2 of 2 matches");
+    expect(caption()).toBeNull();
   });
 
   it("shows the expansion's own total when it disagrees with the parent row", async () => {
@@ -689,14 +689,14 @@ describe("ChatSearchPanel: an expanded message hit", () => {
     showMessageMatches([match("c1", 2, first)]);
     servePagesWithTotal(
       [[first, hit("b", "beta words"), hit("c", "gamma words")]],
-      3,
+      4,
     );
     const user = userEvent.setup();
     renderSearching(vi.fn());
 
     await user.click(screen.getByRole("button", { name: "2 matches" }));
 
-    expect(caption()).toBe("Showing 3 snippets · 3 of 3 matches");
+    expect(caption()).toBe("Showing 3 snippets · 3 of 4 matches");
   });
 
   it("drops the denominator, and keeps every row, when the loaded rows outnumber the total", async () => {
@@ -815,7 +815,7 @@ describe("ChatSearchPanel: an expanded message hit", () => {
       await user.keyboard("{ArrowRight}");
       expect(disclosure.getAttribute("aria-expanded")).toBe("true");
       expect(document.activeElement).toBe(header);
-      expect(screen.getByText(/^Showing \d+ snippets?/)).toBeTruthy();
+      expect(screen.getByText("beta words")).toBeTruthy();
 
       await user.keyboard("{ArrowRight}");
       expect(disclosure.getAttribute("aria-expanded")).toBe("true");

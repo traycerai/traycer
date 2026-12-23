@@ -1029,6 +1029,16 @@
   [data-needs-you-dot] {
     background-color: CanvasText;
   }
+  /* The two counts differ by fill alone, so here one is a ring and one solid. */
+  [data-ping-tone="needs-you"] {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  [data-ping-tone="failed"] {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+    color: Canvas;
+  }
 }
 
 /* A label-only tooltip must never win hit-testing from what it covers.

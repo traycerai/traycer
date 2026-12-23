@@ -23,7 +23,7 @@ Use this guide when you want several agents working on separate changes in the s
     The agent shows a setup card: **Creating worktree**, **Setting up worktree**, then **Worktree ready**. Its first message waits for setup. If setup fails, **Open terminal** shows the output and **Retry setup** runs it again.
   </Step>
   <Step title="Start the other agents">
-    Repeat for each change, choosing **New worktree** every time, so each agent gets its own checkout and branch. To put another agent, such as a reviewer, on a worktree that already exists, choose **Existing worktree** and pick it from the list.
+    Repeat for each change, choosing **New worktree** every time, so each agent gets its own checkout and branch. To put another agent, such as a reviewer, on a worktree that already exists, pick it under **Existing worktrees** in the same menu.
   </Step>
   <Step title="Or let one agent split the work">
     An agent can create worktrees and start workers in them. Ask for it in the prompt, for example "Split this into three workers, each on its own new worktree." While they work, the workers show in the chips above its message box. See [Agent-to-Agent](/concepts/agent-to-agent). Whether agents may create worktrees, and whether they ask you first, is set by [Agent worktrees](/settings/worktrees#agent-worktrees) in **Settings › Worktrees**.

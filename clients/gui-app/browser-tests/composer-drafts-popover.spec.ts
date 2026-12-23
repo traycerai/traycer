@@ -10,9 +10,8 @@ import {
 // The start page's Drafts popover, over the composer editor that keeps focus
 // while the list is open. Two claims only real focus and hit testing decide:
 // a toast's Undo does not dismiss the list (sonner refocuses the editor when
-// its list unmounts, which Radix read as focus leaving), and the revealed
-// Open / Copy / Delete buttons are what a click lands on, not the faded
-// timestamp that shares their grid cell.
+// its list unmounts, which Radix read as focus leaving), and the Open / Copy /
+// Delete buttons of the row under the pointer are what a click lands on.
 
 // A fine, hovering pointer (see toast-undo-over-modal.spec.ts), so the row's
 // hover reveal behaves the same on every runner.
@@ -48,8 +47,8 @@ async function openList(page: Page): Promise<void> {
   await page.goto(fixture("composer-drafts-popover"));
   await page.waitForFunction("window.__draftsProbeReady === true");
   // The premise the launch flags create: a fine, hovering pointer, where the
-  // row's actions are hidden until hover. On a coarse one they are always
-  // visible and the hover waits below would prove nothing.
+  // row's actions are hidden until it is highlighted. On a coarse one they are
+  // always visible and the waits below would prove nothing.
   expect(
     await page.evaluate(
       () => matchMedia("(hover: hover) and (pointer: fine)").matches,
@@ -65,15 +64,12 @@ async function openList(page: Page): Promise<void> {
   await page.waitForFunction("document.getAnimations().length === 0");
 }
 
-/** Hover a row and wait for the actions to be the visible layer. */
+/** Hover a row, which highlights it, and wait for its actions to show. */
 async function hoverRow(page: Page, id: string) {
   const row = page.locator(`[data-draft-row-id='${id}']`);
   const { x, y } = await centreOf(row);
   await page.mouse.move(x, y);
-  const delete_ = row.getByRole("button", { name: "Delete draft" });
-  await expect(delete_.locator("..")).toHaveCSS("opacity", "1");
-  // The words slide open under a transition; the centre is final once done.
-  await page.waitForFunction("document.getAnimations().length === 0");
+  await expect(row.getByRole("button", { name: "Delete draft" })).toBeVisible();
   return row;
 }
 

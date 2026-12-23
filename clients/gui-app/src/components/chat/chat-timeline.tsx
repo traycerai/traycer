@@ -57,6 +57,7 @@ import {
   TranscriptShownContext,
   type TranscriptShownListener,
 } from "@/components/chat/transcript-shown-context";
+import { CourierUnsentReplyNote } from "@/components/courier/courier-unsent-reply-note";
 import { CourierRowAuthor } from "@/components/courier/courier-row-author";
 import {
   CourierSkinContext,
@@ -597,7 +598,7 @@ export const ChatTimeline = memo(function ChatTimeline({
         {setupRows === null ? null : (
           <SandboxSetupSwitchRows switches={setupRows.footer} />
         )}
-        {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+        {courierSkin ? <CourierUnsentReplyNote /> : CHAT_TIMELINE_LIST_FOOTER}
       </>
     ),
     [courierSkin, setupRows],

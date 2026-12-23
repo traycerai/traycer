@@ -486,6 +486,17 @@ function signedOutBadge(
     : {};
 }
 
+/** The provider list also says who IS signed in, when the host states it. */
+function providerSignInBadge(
+  provider: HarnessOption,
+  profiles: ReadonlyArray<ProviderProfile>,
+): { statusBadge?: string } {
+  return provider.authStatus === "authenticated" ||
+    signedOutTerminalBesideSignedInProfile({ profiles, ambientSignedOut: true })
+    ? { statusBadge: "Signed in" }
+    : signedOutBadge(provider, profiles);
+}
+
 function buildProviderItem(
   provider: HarnessOption,
   profiles: ReadonlyArray<ProviderProfile>,
@@ -500,7 +511,8 @@ function buildProviderItem(
     shortcut: null,
     actionId: null,
     subpage: null,
-    ...signedOutBadge(provider, profiles),
+    harnessId: provider.id,
+    ...providerSignInBadge(provider, profiles),
     run: () => {
       const entry = getFocusedComposerControls();
       if (entry === null) return;
@@ -527,6 +539,7 @@ function buildModelItem(
     shortcut: null,
     actionId: null,
     subpage: null,
+    harnessId: provider.id,
     ...signedOutBadge(provider, profiles),
     run: () => {
       const entry = getFocusedComposerControls();

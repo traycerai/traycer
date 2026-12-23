@@ -108,6 +108,10 @@ export function LandingTerminalDirectoryPicker(
                 size="icon-xs"
                 aria-label="Cancel terminal creation"
                 onClick={cancel}
+                // Enter here cancels; the list would take it as its own pick.
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.stopPropagation();
+                }}
                 disabled={props.isPending}
               >
                 <ArrowLeft />

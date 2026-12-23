@@ -154,16 +154,17 @@ export function focusBrowserState(row: FocusBrowserRow): FocusRowState {
  *
  * Attention wins over everything: a task with a pending prompt is the reason
  * someone opened this page. Below that, a task is a `turn` while any agent is
- * mid-turn, `background` while its work is only durable, and `waiting` when it
- * has no agent of its own at all - the epic that is here for its background
- * jobs and nothing else.
+ * mid-turn, `background` while its work is only durable (an agent between
+ * turns, or jobs with no agent at all), and `waiting` when nothing is at work:
+ * the epic that is here for its open pages alone.
  */
 export function focusTaskState(
   task: FocusTaskRow | null,
   promptCount: number,
+  jobCount: number,
 ): FocusRowState {
   if (promptCount > 0 || task?.needsYou === true) return "needs-you";
-  if (task === null) return "waiting";
-  if (task.agents.some((agent) => agent.tier === "turn")) return "turn";
-  return task.agents.length === 0 ? "waiting" : "background";
+  const agents = task === null ? [] : task.agents;
+  if (agents.some((agent) => agent.tier === "turn")) return "turn";
+  return agents.length + jobCount === 0 ? "waiting" : "background";
 }

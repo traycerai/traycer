@@ -530,3 +530,22 @@ test("splits a dragged tile with the tile of another section it is dropped on", 
     )
     .toContain("epic:fixture-staging+epic:fixture-react");
 });
+
+test("tells the two counts of one tile apart without their colors", async ({
+  page,
+}) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await openRail(page, marksRail("left", "light"));
+  const [needsYou, failed] = await tile(page, "everything")
+    .locator("[data-ping-tone]")
+    .evaluateAll((pills) =>
+      pills.map((pill) => {
+        const { backgroundColor, color, outlineStyle } = getComputedStyle(pill);
+        return { fill: backgroundColor, number: color, ring: outlineStyle };
+      }),
+    );
+  expect(needsYou.ring).toBe("solid");
+  expect(failed.fill).not.toBe(needsYou.fill);
+  expect(needsYou.number).not.toBe(needsYou.fill);
+  expect(failed.number).not.toBe(failed.fill);
+});

@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import type { HostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   scoreLabelAndId,
   type MentionFlowStep,
@@ -15,7 +16,14 @@ import { distinctMachineNames } from "@/lib/host/distinct-machine-names";
 
 function hostStateLabel(host: MentionHost): string {
   if (host.isLocal) return "This computer";
-  return host.connected ? "Connected" : "Offline";
+  switch (host.unavailability) {
+    case null:
+      return "Available";
+    case "offline":
+      return "Offline";
+    case "indeterminate":
+      return "Status unknown";
+  }
 }
 
 export interface MentionHost {
@@ -23,7 +31,8 @@ export interface MentionHost {
   readonly label: string;
   /** The computer the app itself runs on. */
   readonly isLocal: boolean;
-  readonly connected: boolean;
+  /** Why it can't be reached, `null` while it can. */
+  readonly unavailability: HostUnavailability | null;
 }
 
 /** Hosts remain mentionable when unavailable. */
@@ -78,7 +87,7 @@ export function useHostMentionEntries(
           dormant: false,
           preview: null,
         };
-        return [{ entry, score, away: host.connected ? 0 : 1 }];
+        return [{ entry, score, away: host.unavailability === null ? 0 : 1 }];
       })
       .toSorted(
         (left, right) => left.score - right.score || left.away - right.away,

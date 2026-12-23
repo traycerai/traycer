@@ -694,6 +694,8 @@ import {
   useChatTitleKind,
   useChatTitleKindForProjection,
 } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { ChatTranscriptPaneContext } from "@/components/chat/chat-transcript-pane-context";
+import { ChatWorkspaceRootsContext } from "@/components/chat/chat-workspace-roots-context";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import {
@@ -3001,6 +3003,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     element: lowerSurfacesElement,
     height: lowerSurfacesHeight,
   } = useMeasuredElementHeight(!view.surfaceVisible);
+  const transcriptPaneRef = useRef<HTMLDivElement>(null);
   // Shared transcript jump: resolve the owning message, expand the card via its
   // open-store, and bump the scroll request the messages surface watches. Both
   // the Background panel rows and the autonomous-resume marker route through
@@ -3625,6 +3628,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                  * layout regardless. The definite flex height also makes this a
                  * size container for the dock panel's proportional height. */}
                 <ComposerDropPane
+                  ref={transcriptPaneRef}
                   data-chat-pane=""
                   className={cn(
                     "relative flex min-h-0 flex-1 flex-col [container-type:size]",
@@ -3755,86 +3759,101 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                         dock={lowerSurfacesElement}
                       />
                       {showChatComposer(composerRuntime) ? (
-                        <ChatLowerDock
-                          tile={startupTile}
-                          onElement={setLowerSurfacesElement}
-                          useRestoredDock={hasRestoredDock}
-                        >
-                          <div className="pointer-events-none">
-                            <SurfaceActivityProvider
-                              active={view.surfaceFocused}
+                        <ChatTranscriptPaneContext value={transcriptPaneRef}>
+                          <ChatWorkspaceRootsContext
+                            value={view.linkResolutionRoots}
+                          >
+                            <ChatLowerDock
+                              tile={startupTile}
+                              onElement={setLowerSurfacesElement}
+                              useRestoredDock={hasRestoredDock}
                             >
-                              {/*
-                               * Above the dock and outside the lower surfaces: this row
-                               * is a turn-tail status line, not composer chrome, and it
-                               * belongs to the transcript side of the seam. It renders
-                               * `null` for every traversal state but `retrying`, so it
-                               * is mounted unconditionally and owns the predicate.
-                               */}
-                              <FallbackRetryRow
-                                pending={view.lower.fallback.pending}
-                                // The tile's one routed client, already resolved above
-                                // for attachments. Re-resolving it would add a second
-                                // directory-query subscription for the same answer.
-                                client={tabHostClient}
-                              />
-                              <QueuedMessageStagesContext
-                                value={view.lower.queueStages}
-                              >
-                                {/* The working line above the box reads the
+                              <div className="pointer-events-none">
+                                <SurfaceActivityProvider
+                                  active={view.surfaceFocused}
+                                >
+                                  {/*
+                                   * Above the dock and outside the lower surfaces: this row
+                                   * is a turn-tail status line, not composer chrome, and it
+                                   * belongs to the transcript side of the seam. It renders
+                                   * `null` for every traversal state but `retrying`, so it
+                                   * is mounted unconditionally and owns the predicate.
+                                   */}
+                                  <FallbackRetryRow
+                                    pending={view.lower.fallback.pending}
+                                    // The tile's one routed client, already resolved above
+                                    // for attachments. Re-resolving it would add a second
+                                    // directory-query subscription for the same answer.
+                                    client={tabHostClient}
+                                  />
+                                  <QueuedMessageStagesContext
+                                    value={view.lower.queueStages}
+                                  >
+                                    {/* The working line above the box reads the
                                 same "bot is working" as the conversation. */}
-                                <CourierWorkingContext value={courierWorking}>
-                                  <CourierBotDoingContext value={courierDoing}>
-                                    <ChatReadOnlyReasonContext
-                                      value={view.lower.readOnlyReason}
+                                    <CourierWorkingContext
+                                      value={courierWorking}
                                     >
-                                      <ComposerStartupTileContext
-                                        value={startupTile}
+                                      <CourierBotDoingContext
+                                        value={courierDoing}
                                       >
-                                        <ChatTileLowerSurfaces
-                                          courierChat={courierChat}
-                                          epicId={view.currentEpicId}
-                                          viewTabId={view.viewTabId}
-                                          chatId={view.node.id}
-                                          hostId={hostId}
-                                          runtime={composerRuntime}
-                                          access={view.lower.access}
-                                          turn={view.lower.turn}
-                                          interview={view.lower.interview}
-                                          approvals={view.lower.approvals}
-                                          queue={view.lower.queue}
-                                          composer={view.lower.composer}
-                                          todo={view.todo}
-                                          codexGoal={view.lower.codexGoal}
-                                          restoreContext={view.restoreContext}
-                                          providerFallback={view.lower.fallback}
-                                          backgroundItems={
-                                            view.lower.backgroundItems
-                                          }
-                                          backgroundStopPendingTaskIds={
-                                            view.lower
-                                              .backgroundStopPendingTaskIds
-                                          }
-                                          backgroundStopAllPending={
-                                            view.lower.backgroundStopAllPending
-                                          }
-                                          backgroundSessionStopPending={
-                                            view.lower
-                                              .backgroundSessionStopPending
-                                          }
-                                          onBackgroundItemClick={
-                                            scrollToBackgroundItem
-                                          }
-                                          subagentView={subagentDockView}
-                                        />
-                                      </ComposerStartupTileContext>
-                                    </ChatReadOnlyReasonContext>
-                                  </CourierBotDoingContext>
-                                </CourierWorkingContext>
-                              </QueuedMessageStagesContext>
-                            </SurfaceActivityProvider>
-                          </div>
-                        </ChatLowerDock>
+                                        <ChatReadOnlyReasonContext
+                                          value={view.lower.readOnlyReason}
+                                        >
+                                          <ComposerStartupTileContext
+                                            value={startupTile}
+                                          >
+                                            <ChatTileLowerSurfaces
+                                              courierChat={courierChat}
+                                              epicId={view.currentEpicId}
+                                              viewTabId={view.viewTabId}
+                                              chatId={view.node.id}
+                                              hostId={hostId}
+                                              runtime={composerRuntime}
+                                              access={view.lower.access}
+                                              turn={view.lower.turn}
+                                              interview={view.lower.interview}
+                                              approvals={view.lower.approvals}
+                                              queue={view.lower.queue}
+                                              composer={view.lower.composer}
+                                              todo={view.todo}
+                                              codexGoal={view.lower.codexGoal}
+                                              restoreContext={
+                                                view.restoreContext
+                                              }
+                                              providerFallback={
+                                                view.lower.fallback
+                                              }
+                                              backgroundItems={
+                                                view.lower.backgroundItems
+                                              }
+                                              backgroundStopPendingTaskIds={
+                                                view.lower
+                                                  .backgroundStopPendingTaskIds
+                                              }
+                                              backgroundStopAllPending={
+                                                view.lower
+                                                  .backgroundStopAllPending
+                                              }
+                                              backgroundSessionStopPending={
+                                                view.lower
+                                                  .backgroundSessionStopPending
+                                              }
+                                              onBackgroundItemClick={
+                                                scrollToBackgroundItem
+                                              }
+                                              subagentView={subagentDockView}
+                                            />
+                                          </ComposerStartupTileContext>
+                                        </ChatReadOnlyReasonContext>
+                                      </CourierBotDoingContext>
+                                    </CourierWorkingContext>
+                                  </QueuedMessageStagesContext>
+                                </SurfaceActivityProvider>
+                              </div>
+                            </ChatLowerDock>
+                          </ChatWorkspaceRootsContext>
+                        </ChatTranscriptPaneContext>
                       ) : null}
                     </CourierViewEyeScope>
                   </CourierSkinContext>

@@ -963,7 +963,7 @@ function fileChangeGroupSearchText(
   );
   return normalizeSearchableText(
     [
-      "Changes",
+      "Changes in this turn",
       changeCountLabel(segment.files.length, segment.artifacts.length),
       additions > 0 ? `+${additions}` : "",
       deletions > 0 ? `-${deletions}` : "",

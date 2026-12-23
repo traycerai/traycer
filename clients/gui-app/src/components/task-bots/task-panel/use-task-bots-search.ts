@@ -108,6 +108,7 @@ export function useTaskBotsSearch(input: {
     scope,
     tiers: conversation.tiers,
     roleFilter: conversation.roleFilter,
+    dateRange: null,
   });
   const chats = useOpenTaskChatRows();
   const { artifacts, deletedArtifacts, uncheckedChatIds } =

@@ -183,3 +183,34 @@ describe("a cautious file-edit card in the queue", () => {
     expect(onDecision).toHaveBeenCalledWith("solo", true);
   });
 });
+
+describe("what the file card asks", () => {
+  const two = ["/tmp/project/a.ts", "/tmp/project/b.ts"];
+  it.each([
+    ["Allow this edit?", [fileEdit({})]],
+    [
+      "Allow these edits?",
+      [fileEdit({}), fileEdit({ approvalId: "edit-2", cautious: true })],
+    ],
+    ["Allow edits to 2 files?", [fileEdit({ paths: two })]],
+    [
+      "Allow deleting 2 files?",
+      [fileEdit({ operation: "delete", paths: two })],
+    ],
+    ["Allow creating this file?", [fileEdit({ operation: "create" })]],
+    [
+      "Allow changes to 2 files?",
+      [
+        fileEdit({ paths: [two[0]] }),
+        fileEdit({
+          approvalId: "edit-2",
+          operation: "delete",
+          paths: [two[1]],
+        }),
+      ],
+    ],
+  ])("asks %s", (question, approvals) => {
+    renderQueue(approvals, vi.fn());
+    expect(screen.getByText(question)).toBeTruthy();
+  });
+});

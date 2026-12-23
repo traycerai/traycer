@@ -351,7 +351,7 @@ function ProfileDropdownView({
         sideOffset={4}
         container={contentContainer}
         className={cn(
-          "w-(--radix-dropdown-menu-trigger-width)",
+          "w-(--radix-dropdown-menu-trigger-width) max-w-[var(--spacing-safe-dvw)]",
           picker !== null && "flex flex-col overflow-hidden",
         )}
         onCloseAutoFocus={(event) => {

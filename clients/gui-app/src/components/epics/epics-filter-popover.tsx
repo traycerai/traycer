@@ -29,7 +29,11 @@ import type { HistoryFacets } from "@/hooks/home/use-history-query";
 import { fitWholeRows } from "@/lib/dom/fit-whole-rows";
 import { useOptionalHostClient } from "@/lib/host";
 import { distinctMachineNames } from "@/lib/host/distinct-machine-names";
-import { LongFilterList } from "@/components/epics/history-long-filter-list";
+import {
+  FoldedFilterChoices,
+  LongFilterList,
+  type LongFilterChoice,
+} from "@/components/epics/history-long-filter-list";
 import {
   MAX_HISTORY_ENVIRONMENT_IDS,
   negotiatedOrganizationHistorySupportsV14,
@@ -49,13 +53,18 @@ interface EpicsFilterPopoverProps {
   readonly facets: HistoryFacets | undefined;
 }
 
-/** One row of the Hosts section: a computer, or every one no list names. */
+/** One row of the Hosts section. */
 interface ChatHostOption {
-  readonly key: string;
-  readonly hostIds: ReadonlyArray<string>;
+  readonly hostId: string;
   readonly label: string;
   /** What the label leaves out, on hover. */
   readonly full: string | undefined;
+}
+
+interface ChatHostOptions {
+  readonly named: ReadonlyArray<ChatHostOption>;
+  /** The hosts no list names: only their ids tell them apart. */
+  readonly unnamed: ReadonlyArray<ChatHostOption>;
 }
 
 interface EnvironmentFilterOption {
@@ -507,7 +516,7 @@ function ChatHostFilterSection(props: {
   const options = buildChatHostOptions(
     props.facets?.chatHosts?.map((facet) => facet.hostId) ?? [],
     props.selected,
-    hostDirectory.data ?? [],
+    hostDirectory.data,
   );
   return (
     <FilterSection
@@ -535,62 +544,60 @@ function ChatHostFilterSection(props: {
 }
 
 function ChatHostFilterOptions(props: {
-  readonly options: ReadonlyArray<ChatHostOption>;
+  readonly options: ChatHostOptions;
   readonly counts: ReadonlyMap<string, number>;
   readonly selected: ReadonlyArray<string>;
   readonly onSearchChange: (patch: HistorySearchPatch) => void;
 }): ReactNode {
-  if (props.options.length === 0) {
+  const { named, unnamed } = props.options;
+  if (named.length + unnamed.length === 0) {
     return (
       <p className="px-1 py-1.5 text-ui-xs text-muted-foreground">
         No hosts yet
       </p>
     );
   }
+  const choiceOf = (option: ChatHostOption): LongFilterChoice => {
+    const checked = props.selected.includes(option.hostId);
+    return {
+      key: option.hostId,
+      text: `${option.label} ${option.full ?? ""}`,
+      checked,
+      node: (
+        <FilterOption
+          key={option.hostId}
+          label={option.label}
+          truncateLabel="middle"
+          fullLabel={option.full}
+          count={props.counts.get(option.hostId)}
+          leadingIcon={undefined}
+          trailing={undefined}
+          checked={checked}
+          disabled={undefined}
+          onToggle={() => {
+            props.onSearchChange({
+              chatHosts: withToggledValue(props.selected, option.hostId),
+            });
+          }}
+        />
+      ),
+    };
+  };
+  const folded = unnamed.length > 1;
   return (
-    <LongFilterList
-      things="hosts"
-      choices={props.options.map((option) => {
-        const checked = option.hostIds.every((hostId) =>
-          props.selected.includes(hostId),
-        );
-        const others = props.selected.filter(
-          (hostId) => !option.hostIds.includes(hostId),
-        );
-        return {
-          key: option.key,
-          text: `${option.label} ${option.full ?? ""}`,
-          checked,
-          node: (
-            <FilterOption
-              key={option.key}
-              label={option.label}
-              truncateLabel="middle"
-              fullLabel={option.full}
-              count={hostTaskCount(option.hostIds, props.counts)}
-              leadingIcon={undefined}
-              trailing={undefined}
-              checked={checked}
-              disabled={undefined}
-              onToggle={() => {
-                props.onSearchChange({
-                  chatHosts: checked ? others : [...others, ...option.hostIds],
-                });
-              }}
-            />
-          ),
-        };
-      })}
-    />
+    <>
+      <LongFilterList
+        things="hosts"
+        choices={(folded ? named : [...named, ...unnamed]).map(choiceOf)}
+      />
+      {folded ? (
+        <FoldedFilterChoices
+          label="Unknown hosts"
+          choices={unnamed.map(choiceOf)}
+        />
+      ) : null}
+    </>
   );
-}
-
-/** `undefined` for several: a task on two of them would count twice. */
-function hostTaskCount(
-  hostIds: ReadonlyArray<string>,
-  counts: ReadonlyMap<string, number>,
-): number | undefined {
-  return hostIds.length === 1 ? counts.get(hostIds[0]) : undefined;
 }
 
 function withToggledValue<T extends string>(
@@ -613,16 +620,16 @@ function withToggledWorkspace(
 }
 
 /**
- * The host rows, ordered by display name, then one row for every host no list
- * names.
+ * The host rows, ordered by display name, and those no list names.
  *
  * The facet is the source of WHICH hosts to offer - only hosts that actually
  * own chats in the caller's tasks - and the directory supplies the name. The
  * two sets deliberately do not have to agree: a host the directory no longer
  * knows (deregistered, or another machine of the user's that this one has
- * never seen) still owns chats in past tasks, so it stays selectable rather
- * than vanishing from a filter that would still match rows. Nothing but an id
- * tells such hosts apart, so they are one choice.
+ * never seen) still owns chats in past tasks, so it stays selectable, by
+ * itself, rather than vanishing from a filter that would still match rows.
+ * While the directory has not answered, no host is unknown: each reads by the
+ * end of its id, in the one list.
  *
  * Selected ids are unioned in for the same reason a repo/workspace selection
  * is: a filter narrow enough to zero out its own facet must still render its
@@ -631,42 +638,33 @@ function withToggledWorkspace(
 function buildChatHostOptions(
   facetHostIds: ReadonlyArray<string>,
   selectedHostIds: ReadonlyArray<string>,
-  directory: ReadonlyArray<HostDirectoryEntry>,
-): ReadonlyArray<ChatHostOption> {
+  directory: ReadonlyArray<HostDirectoryEntry> | undefined,
+): ChatHostOptions {
   const hostIds = Array.from(new Set([...facetHostIds, ...selectedHostIds]));
   const wholeNames = new Map(
-    directory.map((entry) => [entry.hostId, entry.label]),
+    directory?.map((entry) => [entry.hostId, entry.label]) ?? [],
   );
-  const options = Array.from(
-    hostNames(hostIds, directory),
-    ([hostId, label]): ChatHostOption => {
-      const whole = wholeNames.get(hostId);
-      return {
-        key: hostId,
-        hostIds: [hostId],
-        label,
-        full: whole === label ? undefined : whole,
-      };
-    },
-  ).sort(
-    (left, right) =>
-      left.label.localeCompare(right.label) ||
-      left.key.localeCompare(right.key),
+  const optionsNamed = (
+    names: ReadonlyMap<string, string>,
+  ): ReadonlyArray<ChatHostOption> =>
+    Array.from(names, ([hostId, label]): ChatHostOption => {
+      const whole = wholeNames.get(hostId) ?? hostId;
+      return { hostId, label, full: whole === label ? undefined : whole };
+    }).sort(
+      (left, right) =>
+        left.label.localeCompare(right.label) ||
+        left.hostId.localeCompare(right.hostId),
+    );
+  const placeholder = directory === undefined ? "Host" : "Unknown host";
+  const unnamed = optionsNamed(
+    distinctMachineNames(
+      hostIds
+        .filter((hostId) => !wholeNames.has(hostId))
+        .map((hostId) => ({ hostId, label: placeholder })),
+    ),
   );
-  const unknown = hostIds.filter((hostId) => !wholeNames.has(hostId));
-  if (unknown.length === 0) return options;
-  return [
-    ...options,
-    {
-      key: "unknown",
-      hostIds: unknown,
-      label:
-        unknown.length === 1
-          ? "Unknown host"
-          : `Unknown hosts (${String(unknown.length)})`,
-      full: unknown.join(", "),
-    },
-  ];
+  if (directory === undefined) return { named: unnamed, unnamed: [] };
+  return { named: optionsNamed(hostNames(hostIds, directory)), unnamed };
 }
 
 /** The name of each host the directory lists, distinct among `hostIds`. */

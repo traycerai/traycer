@@ -9,19 +9,19 @@ import type { MentionFlowStep } from "@/lib/composer/mentions";
 function mentionHost(
   hostId: string,
   label: string,
-  state: "local" | "connected" | "offline",
+  state: "local" | "available" | "offline" | "indeterminate",
 ): MentionHost {
   return {
     hostId,
     label,
     isLocal: state === "local",
-    connected: state !== "offline",
+    unavailability: state === "local" || state === "available" ? null : state,
   };
 }
 
 const hosts = [
-  mentionHost("offline-42", "Studio Laptop", "connected"),
-  mentionHost("other-1", "Office", "connected"),
+  mentionHost("offline-42", "Studio Laptop", "available"),
+  mentionHost("other-1", "Office", "available"),
 ];
 const empty = { entries: [], matchedCount: 0, candidates: [] };
 const root: MentionFlowStep = { kind: "root" };
@@ -80,7 +80,7 @@ describe("host mention entries", () => {
       const name = "atlas.research.example.org";
       const { result } = renderHook(() =>
         useHostMentionEntries(step, "research", empty, {
-          hosts: [...hosts, mentionHost("atlas-1", name, "connected")],
+          hosts: [...hosts, mentionHost("atlas-1", name, "available")],
           answered: true,
         }),
       );
@@ -92,14 +92,14 @@ describe("host mention entries", () => {
     },
   );
 
-  it("tells same-named computers apart and lists the offline ones last", () => {
+  it("tells same-named computers apart and lists the ones it can reach first", () => {
     const { result } = renderHook(() =>
       useHostMentionEntries(submenu, "", empty, {
         hosts: [
           mentionHost("0000-aaaa", "atlas.lab.example.org", "offline"),
-          mentionHost("0000-bbbb", "atlas.lab.example.org", "connected"),
-          mentionHost("0000-cccc", "zeus.lab.example.org", "connected"),
-          mentionHost("0000-dddd", "zeus.home.example.org", "connected"),
+          mentionHost("0000-bbbb", "atlas.lab.example.org", "available"),
+          mentionHost("0000-cccc", "zeus.lab.example.org", "available"),
+          mentionHost("0000-dddd", "zeus.home.example.org", "indeterminate"),
           mentionHost("0000-eeee", "Laptop", "local"),
         ],
         answered: true,
@@ -108,18 +108,18 @@ describe("host mention entries", () => {
     expect(
       result.current.entries.map((entry) => [entry.label, entry.detail]),
     ).toEqual([
-      ["atlas · bbbb", "Connected"],
-      ["zeus.lab.example.org", "Connected"],
-      ["zeus.home.example.org", "Connected"],
+      ["atlas · bbbb", "Available"],
+      ["zeus.lab.example.org", "Available"],
       ["Laptop", "This computer"],
       ["atlas · aaaa", "Offline"],
+      ["zeus.home.example.org", "Status unknown"],
     ]);
   });
 
   it("ranks submenu matches by host name and durable id", () => {
     const rankedHosts = [
-      mentionHost("machine-long-42", "Development Laptop", "connected"),
-      mentionHost("machine-42", "Laptop", "connected"),
+      mentionHost("machine-long-42", "Development Laptop", "available"),
+      mentionHost("machine-42", "Laptop", "available"),
     ];
     const { result, rerender } = renderHook(
       ({ query }) =>

@@ -112,7 +112,7 @@ describe("CommandPalette dispatch", () => {
       useCommandPaletteStore.getState().setOpen(true);
     });
     // Theme lives inside a sub-page - click the root entry first.
-    fireEvent.click(await screen.findByText("Change theme"));
+    fireEvent.click(await screen.findByText("Change theme…"));
     fireEvent.click(await screen.findByText("Dark"));
     await waitFor(() => {
       expect(useCommandPaletteStore.getState().recentIds[0]).toBe("theme:dark");

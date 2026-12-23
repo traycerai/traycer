@@ -199,10 +199,10 @@ describe("queued rows name the stage the row is actually in", () => {
     ).not.toBeNull();
     // Each pill belongs to its own row.
     expect(
-      within(rowWithText("Pending text")).queryByText(
-        QUEUED_MESSAGE_STEER_LABEL,
-      ),
-    ).toBeNull();
+      within(rowWithText("Pending text")).getByTestId(
+        "queued-message-status-badge",
+      ).textContent,
+    ).toBe(QUEUED_MESSAGE_QUEUED_LABEL);
   });
 
   it("marks an optimistic send in flight or unconfirmed beside its Queued pill", () => {

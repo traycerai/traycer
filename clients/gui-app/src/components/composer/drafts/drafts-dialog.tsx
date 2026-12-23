@@ -27,6 +27,8 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useMarkedText } from "@/hooks/ui/use-marked-text";
 import { useDraftInventory } from "@/hooks/drafts/use-draft-inventory";
 import { useDraftInventoryActions } from "@/hooks/drafts/use-draft-inventory-actions";
 import {
@@ -135,6 +137,9 @@ export function DraftsDialog(
           .includes(query)),
   );
   const selectedId = resolveSelectedId(visibleRows, highlightedId);
+  const mobile = useIsMobileViewport();
+  const listRef = useRef<HTMLDivElement>(null);
+  useMarkedText(listRef, query);
   const filtered =
     !filter.otherTasks ||
     !filter.startPages ||
@@ -172,7 +177,8 @@ export function DraftsDialog(
       }}
     >
       <DialogContent
-        className="flex max-h-[80dvh] flex-col overflow-hidden sm:max-w-2xl"
+        // Held by its top, so a search that finds less moves the bottom alone.
+        className="top-[10vh] flex max-h-[80dvh] translate-y-0 flex-col overflow-hidden sm:max-w-2xl"
         aria-describedby={undefined}
         showCloseButton={detail === null}
         onEscapeKeyDown={(event) => {
@@ -279,7 +285,7 @@ export function DraftsDialog(
                   </PopoverContent>
                 </Popover>
               </div>
-              <CommandList className="max-h-none min-h-0 flex-1">
+              <CommandList ref={listRef} className="max-h-none min-h-0 flex-1">
                 {visibleRows.length === 0 ? (
                   <NoDrafts
                     any={rows.length > 0}
@@ -298,7 +304,8 @@ export function DraftsDialog(
                           activeEpicId,
                           "all",
                         )}
-                        mobile
+                        mobile={mobile}
+                        rowKeys={false}
                         onHighlight={() => setHighlightedId(row.id)}
                         onOpen={(input) => openRow(row, input)}
                         onCopy={(input) => actions.copyRow(row, input)}

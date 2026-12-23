@@ -78,7 +78,10 @@ import { useRunnerHost } from "@/providers/use-runner-host";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { ComposerQueueEditContext } from "@/components/home/composer/composer-queue-edit-context";
+import {
+  ComposerQueueEditContext,
+  type ComposerQueueEditAction,
+} from "@/components/home/composer/composer-queue-edit-context";
 import { ComposerShell } from "@/components/home/composer/composer-shell";
 import {
   useIntroChoiceSubmit,
@@ -939,6 +942,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     initialContent,
     initialSelection,
     draftHasText,
+    draftAsksAside,
     draftHasImages,
     draftHasFiles,
     draftHasPendingFile,
@@ -1606,7 +1610,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   }
                   toolbar={
                     <ComposerQueueEditContext
-                      value={editingQueueItemId !== null}
+                      value={queueEditAction({
+                        editing: editingQueueItemId !== null,
+                        draftAsksAside,
+                        onSideChat,
+                      })}
                     >
                       <ChatComposerToolbarSlot
                         store={toolbarStore}
@@ -2047,6 +2055,19 @@ function resolveSendBlockedHint(args: {
  */
 function fallbackControlsCanAct(sendDisabled: boolean | undefined): boolean {
   return sendDisabled !== true;
+}
+
+/** What a submit does with the queued message being edited, or `null` for none. */
+function queueEditAction(input: {
+  readonly editing: boolean;
+  /** The draft leads with `/btw`, which the submit reads before the edit. */
+  readonly draftAsksAside: boolean;
+  readonly onSideChat: ChatComposerProps["onSideChat"];
+}): ComposerQueueEditAction | null {
+  if (!input.editing) return null;
+  return input.draftAsksAside && input.onSideChat !== null
+    ? "side-conversation"
+    : "save";
 }
 
 function composerSubmitAvailability(

@@ -398,11 +398,11 @@ function chatRow(group: HTMLElement, agentId: string): HTMLElement {
   return found;
 }
 
-function sectionOf(name: "needs-you" | "running"): HTMLElement {
+function sectionOf(name: "needs-you" | "running" | "waiting"): HTMLElement {
   return screen.getByTestId(`home-focus-section-${name}`);
 }
 
-function headingOf(name: "needs-you" | "running"): string {
+function headingOf(name: "needs-you" | "running" | "waiting"): string {
   return screen.getByTestId(`home-focus-section-${name}-heading`).textContent;
 }
 
@@ -485,7 +485,7 @@ describe("<HomeFocusView /> section headings", () => {
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
     expect(headingOf("needs-you")).toBe("Needs you · 1");
-    expect(headingOf("running")).toBe("Active tasks · 2");
+    expect(headingOf("running")).toBe("Running tasks · 2");
   });
 
   it("keeps every caption out of the heading and on its own line", () => {
@@ -494,7 +494,7 @@ describe("<HomeFocusView /> section headings", () => {
     });
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
-    expect(headingOf("running")).toBe("Active tasks · 1");
+    expect(headingOf("running")).toBe("Running tasks · 1");
     expect(
       screen
         .getAllByTestId("home-focus-section-running-caption")
@@ -557,14 +557,14 @@ describe("<HomeFocusView /> summary line", () => {
       screen
         .getAllByTestId("home-focus-summary-segment")
         .map((element) => element.textContent),
-    ).toEqual(["1 need you", "2 active"]);
+    ).toEqual(["1 need you", "2 running"]);
   });
 
   it("leaves one section's count to its heading", () => {
     modelMock.value = model({ tasks: [taskRow({ epicId: "epic-a" })] });
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
-    expect(headingOf("running")).toBe("Active tasks · 1");
+    expect(headingOf("running")).toBe("Running tasks · 1");
     expect(screen.queryByTestId("home-focus-summary")).toBeNull();
   });
 
@@ -598,7 +598,7 @@ describe("<HomeFocusView /> summary line", () => {
       screen
         .getAllByTestId("home-focus-summary-segment")
         .map((element) => element.textContent),
-    ).toEqual(["2 need you", "1 active"]);
+    ).toEqual(["2 need you", "1 running"]);
     expect(headingOf("needs-you")).toBe("Needs you · 2");
   });
 });
@@ -2009,17 +2009,26 @@ describe("<HomeFocusView /> status column", () => {
     );
   });
 
-  it("gives a task with no agent of its own the waiting state", () => {
+  it("counts a task with only an open page as waiting, and one with a job as running", () => {
     modelMock.value = model({
-      background: [backgroundRow({ epicId: "epic-idle", chatId: "chat-1" })],
+      background: [backgroundRow({ epicId: "epic-job", chatId: "chat-1" })],
+      browsers: [browserRow({ epicId: "epic-page" })],
     });
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
-    expect(
-      within(taskGroup("epic-idle"))
+    const stateOf = (epicId: string): string | null =>
+      within(taskGroup(epicId))
         .getAllByTestId("home-focus-row-status")[0]
-        .getAttribute("data-state"),
-    ).toBe("waiting");
+        .getAttribute("data-state");
+    expect(stateOf("epic-job")).toBe("background");
+    expect(stateOf("epic-page")).toBe("waiting");
+    expect(headingOf("running")).toBe("Running tasks · 1");
+    expect(headingOf("waiting")).toBe("Waiting tasks · 1");
+    expect(
+      screen
+        .getAllByTestId("home-focus-summary-segment")
+        .map((segment) => segment.textContent),
+    ).toEqual(["1 running", "1 waiting"]);
   });
 
   it("shows an agent's word with no duration, since the plane has no start time", () => {
@@ -2488,7 +2497,7 @@ describe("<HomeFocusView /> host grouping", () => {
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
     const segment = screen.getAllByTestId("home-focus-summary-segment")[1];
-    expect(segment.textContent).toBe("2 active");
+    expect(segment.textContent).toBe("2 running");
     expect(segment.getAttribute("data-hosts")).toBe("Laptop 1 · Remote Box 1");
   });
 });

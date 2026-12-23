@@ -50,6 +50,7 @@ import {
   formatMatchCount,
 } from "@/lib/chat-search/chat-search-results";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { displayTitle } from "@/lib/display-title";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -879,7 +880,6 @@ function ResultRowView(
         <ResultMessages
           epicId={props.epicId}
           rowKey={props.rowKey}
-          title={props.title}
           match={match}
           expansionBase={props.expansionBase}
           client={props.client}
@@ -903,7 +903,6 @@ function ResultRowView(
 function ResultMessages(props: {
   readonly epicId: string;
   readonly rowKey: string;
-  readonly title: string;
   readonly match: ChatSearchMessageMatch;
   readonly expansionBase: ChatSearchBaseRequest | null;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -932,6 +931,7 @@ function ResultMessages(props: {
       ) : (
         <BestMessageLine
           hit={match.best}
+          chatKind={chatTitleKindForTask(props.epicId, match.chatId)}
           onOpen={
             onOpenMessage === null
               ? null
@@ -963,10 +963,11 @@ function ResultMessages(props: {
 
 function BestMessageLine(props: {
   readonly hit: ChatSearchMessageHit;
+  readonly chatKind: ChatTitleKind;
   readonly onOpen: (() => void) | null;
 }): ReactNode {
-  const { hit, onOpen } = props;
-  const role = chatSearchRoleLabels(hit);
+  const { hit, chatKind, onOpen } = props;
+  const role = chatSearchRoleLabels(hit, chatKind);
   return (
     <button
       type="button"

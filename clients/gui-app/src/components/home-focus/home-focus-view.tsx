@@ -80,7 +80,7 @@ import type {
  * bound the task list itself.
  */
 const BACKGROUND_CAPTION = "Background shown for tasks open in this window";
-/** Frozen so the Running section hands the same array identity every render
+/** Frozen so the Running and Waiting sections hand the same array identity every render
  * rather than a fresh one. */
 const RUNNING_CAPTIONS: ReadonlyArray<string> = Object.freeze([
   BACKGROUND_CAPTION,
@@ -94,6 +94,7 @@ const ACTIVITY_NOTICE = "Some activity may be missing";
 const SECTION_IDS = {
   needsYou: "home-focus-needs-you",
   running: "home-focus-running",
+  waiting: "home-focus-waiting",
 } as const;
 
 interface HomeSummarySegment {
@@ -140,9 +141,9 @@ function summaryHostBreakdown(
  * The whole page in one line, and the one line a user reads before deciding
  * whether to read the page.
  *
- * It names the two sections the page draws and counts exactly what they list at
+ * It names the sections the page draws and counts exactly what they list at
  * their top level, so a segment can never promise a number the section under it
- * does not show. A zero segment is omitted rather than greyed - "0 active" is
+ * does not show. A zero segment is omitted rather than greyed - "0 running" is
  * a fact nobody came here for, and always-present segments would make the ones
  * that matter harder to find.
  *
@@ -171,8 +172,14 @@ function HomeSummaryLine(props: {
     {
       id: SECTION_IDS.running,
       count: sectionCount(sections.running),
-      label: "active",
+      label: "running",
       perHost: sliceHosts(sections.running.slices),
+    },
+    {
+      id: SECTION_IDS.waiting,
+      count: sectionCount(sections.waiting),
+      label: "waiting",
+      perHost: sliceHosts(sections.waiting.slices),
     },
   ].filter((segment) => segment.count > 0);
   // One section states its own count in its heading, just below.
@@ -248,6 +255,7 @@ interface HomeSection {
 interface HomeSections {
   readonly needsYou: HomeSection;
   readonly running: HomeSection;
+  readonly waiting: HomeSection;
   /** Every task group on the page, before the host split - what decides whether
    * there is anything to draw at all. */
   readonly groups: ReadonlyArray<FocusTaskGroup>;
@@ -271,11 +279,11 @@ function hostSliceKey(epicId: string, hostId: string): string {
 }
 
 /**
- * Which task rows are open, held ABOVE the two sections.
+ * Which task rows are open, held ABOVE the sections.
  *
  * It has to live here rather than in the row, and the reason is the section
  * split: answering a task's last prompt moves it from `Needs you` to `Running`,
- * which unmounts its `<li>` from one subtree and mounts a new one in the other.
+ * which unmounts its `<li>` from one subtree and mounts a new one in another.
  * A key is only stable within one parent, so row-local state collapsed a task
  * the user had just opened, at the exact moment they had acted on it.
  *
@@ -335,7 +343,11 @@ function hasStaleKey(
 /** Every task row key the page is drawing, across both sections. */
 function liveSliceKeys(sections: HomeSections): ReadonlySet<string> {
   const keys = new Set<string>();
-  for (const section of [sections.needsYou, sections.running]) {
+  for (const section of [
+    sections.needsYou,
+    sections.running,
+    sections.waiting,
+  ]) {
     for (const slice of section.slices) {
       keys.add(hostSliceKey(slice.group.epicId, slice.hostId));
     }
@@ -344,7 +356,7 @@ function liveSliceKeys(sections: HomeSections): ReadonlySet<string> {
 }
 
 /**
- * Splits the model into the two sections and their host slices, and files every
+ * Splits the model into its sections and their host slices, and files every
  * prompt no slice ended up carrying.
  *
  * That last part is the honest half. A prompt reaches a task group by `epicId`,
@@ -374,8 +386,11 @@ function selectHomeSections(
   const runningSlices = sections.running.flatMap((group) =>
     splitTaskGroupByHost(group, splitOptions),
   );
+  const waitingSlices = sections.waiting.flatMap((group) =>
+    splitTaskGroupByHost(group, splitOptions),
+  );
   const placed = new Set<string>();
-  for (const slice of [...needsYouSlices, ...runningSlices]) {
+  for (const slice of [...needsYouSlices, ...runningSlices, ...waitingSlices]) {
     for (const prompt of slice.group.prompts) placed.add(prompt.key);
   }
   return {
@@ -384,6 +399,7 @@ function selectHomeSections(
       prompts: model.prompts.filter((prompt) => !placed.has(prompt.key)),
     },
     running: { slices: runningSlices, prompts: [] },
+    waiting: { slices: waitingSlices, prompts: [] },
     groups,
   };
 }
@@ -427,10 +443,7 @@ export function HomeFocusView(): ReactNode {
             sections,
           )}
         />
-        <HomeGettingStartedSection />
-        {empty ? (
-          <HomeFocusEmptyState />
-        ) : (
+        {empty ? null : (
           <HomeHostGroupedContext.Provider value={hostGrouping.enabled}>
             <HomeFocusSections
               model={model}
@@ -441,13 +454,16 @@ export function HomeFocusView(): ReactNode {
             />
           </HomeHostGroupedContext.Provider>
         )}
+        {/* Work first: with none, the setup cards are what there is to do. */}
+        <HomeGettingStartedSection folded={!empty} />
+        {empty ? <HomeFocusEmptyState /> : null}
       </div>
     </section>
   );
 }
 
 /**
- * The two sections, in order. They share one disclosure store, owned above
+ * The sections, in order. They share one disclosure store, owned above
  * them, because a task moving between them must not lose the row the user just
  * opened - see {@link useTaskDisclosure}.
  */
@@ -467,7 +483,7 @@ function HomeFocusSections(props: {
         testId="home-focus-section-needs-you"
         section={sections.needsYou}
         // The feed's reach is stated HERE and nowhere else: it bounds which
-        // tasks can be in this section at all, and the section below it is not
+        // tasks can be in this section at all, and the sections below it are not
         // built from notifications.
         captions={
           model.coverage.notifications === "local"
@@ -480,10 +496,21 @@ function HomeFocusSections(props: {
         disclosure={disclosure}
       />
       <HomeTaskSection
-        title="Active tasks"
+        title="Running tasks"
         id={SECTION_IDS.running}
         testId="home-focus-section-running"
         section={sections.running}
+        captions={RUNNING_CAPTIONS}
+        actions={actions}
+        grouping={grouping}
+        degradedHosts={model.coverage.degradedHosts}
+        disclosure={disclosure}
+      />
+      <HomeTaskSection
+        title="Waiting tasks"
+        id={SECTION_IDS.waiting}
+        testId="home-focus-section-waiting"
+        section={sections.waiting}
         captions={RUNNING_CAPTIONS}
         actions={actions}
         grouping={grouping}
@@ -509,7 +536,11 @@ function HomeFocusSections(props: {
  */
 function noticeBearingHostIds(sections: HomeSections): ReadonlySet<string> {
   const hostIds = new Set<string>();
-  for (const section of [sections.needsYou, sections.running]) {
+  for (const section of [
+    sections.needsYou,
+    sections.running,
+    sections.waiting,
+  ]) {
     for (const slice of section.slices) hostIds.add(slice.hostId);
   }
   return hostIds;
@@ -778,7 +809,7 @@ function HomeFocusSection(props: {
             >
               <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-ui-xs text-muted-foreground">
                 {/* `h3` under the section's `h2`: a reader stepping the heading
-                    outline gets "Running · 3" then the machines under it,
+                    outline gets "Running tasks 3" then the machines under it,
                     which is the shape the page actually has. */}
                 <h3
                   className="flex min-w-0 items-center font-medium"

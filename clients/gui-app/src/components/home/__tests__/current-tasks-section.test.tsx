@@ -671,6 +671,44 @@ describe("<CurrentTasksSection />", () => {
       ).toBeNull();
     });
 
+    it("keeps the keyboard on a task that Pin moves to another group", async () => {
+      setGroups({ open: [task("a", {}), task("b", {})] });
+      const { rerender } = renderSection();
+      const more = (id: string) =>
+        within(rowItem(id)).getByTestId("epics-list-row-more");
+      more("a").focus();
+      fireEvent.click(more("a"));
+      fireEvent.click(await screen.findByTestId("epics-list-row-pin-menu"));
+      await waitFor(() => expect(document.activeElement).toBe(more("a")));
+
+      setGroups({
+        pinned: [task("a", { isPinned: true })],
+        open: [task("b", {})],
+      });
+      rerender(<Section />);
+
+      expect(document.activeElement).toBe(rowButton("a"));
+    });
+
+    it("passes the keyboard to the next task when Unpin takes this one away", async () => {
+      setGroups({
+        pinned: [task("a", { isPinned: true })],
+        open: [task("b", {})],
+      });
+      const { rerender } = renderSection();
+      const more = (id: string) =>
+        within(rowItem(id)).getByTestId("epics-list-row-more");
+      more("a").focus();
+      fireEvent.click(more("a"));
+      fireEvent.click(await screen.findByTestId("epics-list-row-pin-menu"));
+      await waitFor(() => expect(document.activeElement).toBe(more("a")));
+
+      setGroups({ open: [task("b", {})] });
+      rerender(<Section />);
+
+      expect(document.activeElement).toBe(rowButton("b"));
+    });
+
     it("pins and unpins through the shared mutation", () => {
       setGroups({
         pinned: [task("b", { isPinned: true })],
@@ -1685,27 +1723,32 @@ describe("<CurrentTasksSection />", () => {
       expect(within(group("Pinned")).getAllByRole("listitem")).toHaveLength(3);
     });
 
-    it("expands a group once and removes the control", () => {
+    it("opens a group to its end and back, keeping the focus on the way to undo it", () => {
       setGroups({ open: tasks("o", 6), inProgress: tasks("i", 7) });
       renderSection();
 
       expect(within(group("Open")).getAllByRole("listitem")).toHaveLength(5);
-      expect(screen.queryByRole("button", { name: "Show less" })).toBeNull();
-      expect(screen.queryByRole("button", { expanded: true })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Show fewer" })).toBeNull();
 
       fireEvent.click(screen.getByRole("button", { name: "Show 1 more" }));
 
       expect(within(group("Open")).getAllByRole("listitem")).toHaveLength(6);
       expect(screen.queryByRole("button", { name: "Show 1 more" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Show less" })).toBeNull();
-      expect(screen.queryByRole("button", { expanded: true })).toBeNull();
-      expect(screen.queryByRole("button", { expanded: false })).toBeNull();
+      const fewer = screen.getByRole("button", { name: "Show fewer" });
+      expect(document.activeElement).toBe(fewer);
       expect(
         within(group("In progress")).getAllByRole("listitem"),
       ).toHaveLength(5);
       expect(
         screen.getByRole("button", { name: "Show 2 more" }),
       ).not.toBeNull();
+
+      fireEvent.click(fewer);
+
+      expect(within(group("Open")).getAllByRole("listitem")).toHaveLength(5);
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Show 1 more" }),
+      );
     });
 
     it("keeps the list scroller inside the section", () => {

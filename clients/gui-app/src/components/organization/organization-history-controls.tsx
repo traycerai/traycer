@@ -15,7 +15,6 @@ import type {
   HistorySearchState,
 } from "@/lib/history-search";
 import { Button } from "@/components/ui/button";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { MatchModeToggle } from "@/components/home/toolbar/match-mode-toggle";
 import {
   FilterSection,
@@ -26,23 +25,16 @@ export function HistoryManageLabelsButton() {
   const organization = useOrganization();
   if (!organization?.supported) return null;
   return (
-    <TooltipWrapper
-      label="Manage labels"
-      side="top"
-      sideOffset={undefined}
-      align={undefined}
+    <Button
+      type="button"
+      variant="muted"
+      size="sm"
+      aria-haspopup="dialog"
+      onClick={() => organization.openDialog({ kind: "manage-labels" })}
     >
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Manage labels"
-        aria-haspopup="dialog"
-        onClick={() => organization.openDialog({ kind: "manage-labels" })}
-      >
-        <Tag />
-      </Button>
-    </TooltipWrapper>
+      <Tag />
+      Labels
+    </Button>
   );
 }
 export function OrganizationHistoryFilters(props: {

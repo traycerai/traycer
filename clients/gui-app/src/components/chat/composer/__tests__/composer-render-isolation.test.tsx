@@ -823,7 +823,8 @@ describe("ComposerPromptEditor render isolation", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    expect(imageChipLabels()).toEqual(["Image#1", "Image#2"]);
+    // A file with a name of its own shows it; a pasted `image.png` does not.
+    expect(imageChipLabels()).toEqual(["Image#1 img-new.png", "Image#2"]);
     expect(imageChipIds()).toEqual(["img-new", "img-old"]);
   });
 

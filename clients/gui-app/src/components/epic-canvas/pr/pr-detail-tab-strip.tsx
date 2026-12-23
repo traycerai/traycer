@@ -253,7 +253,10 @@ function PrDetailTabMenu(props: PrDetailTabPickerProps): ReactNode {
       {/* No `aria-label` here: Radix already points the menu's
           `aria-labelledby` at its trigger, and `aria-labelledby` wins - so one
           would be a silent no-op rather than the name it looks like. */}
-      <DropdownMenuContent align="start">
+      <DropdownMenuContent
+        align="start"
+        className="w-(--radix-dropdown-menu-trigger-width) max-w-[var(--spacing-safe-dvw)]"
+      >
         <DropdownMenuRadioGroup
           value={props.tab}
           onValueChange={(value) => {

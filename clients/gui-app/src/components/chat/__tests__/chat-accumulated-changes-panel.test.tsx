@@ -268,7 +268,7 @@ describe("<ChatAccumulatedChangesPanel />", () => {
       opener: null,
     });
 
-    expect(summary().textContent).toBe("2 files changed");
+    expect(summary().textContent).toBe("2 files changed in all turns");
     expect(headerDelta("data-diff-additions")).toBe("+1");
     expect(headerDelta("data-diff-deletions")).toBe("−1");
   });
@@ -293,9 +293,9 @@ describe("<ChatAccumulatedChangesPanel />", () => {
       opener: null,
     });
 
-    expect(summary().textContent).toBe("1 file changed");
+    expect(summary().textContent).toBe("1 file changed in all turns");
     // The rolling count, then the words a narrow strip leaves out.
-    expect(summary().childElementCount).toBe(2);
+    expect(summary().childElementCount).toBe(3);
     const header = summary().parentElement;
     const additions = header?.querySelector("[data-diff-additions]");
     expect(additions?.childElementCount).toBe(1);
@@ -323,7 +323,7 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
       undeliveredChangeCount: 6,
     });
 
-    expect(summary().textContent).toBe("7 files changed");
+    expect(summary().textContent).toBe("7 files changed in all turns");
   });
 
   it("renders while the count is known and no summary has arrived", () => {
@@ -337,7 +337,7 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
     });
 
     expect(screen.getByTestId("accumulated-changes-panel")).not.toBeNull();
-    expect(summary().textContent).toBe("4 files changed");
+    expect(summary().textContent).toBe("4 files changed in all turns");
   });
 
   it("withholds Review all on an OVERSHOOT, which the undelivered count reads as 0", () => {

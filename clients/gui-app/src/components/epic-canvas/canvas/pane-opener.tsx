@@ -782,7 +782,7 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
     if (searchRunTarget !== null) return "Text search…";
     return activeSubpage === null
       ? "Open into pane…"
-      : subpageSearchHint(activeSubpage.title);
+      : subpageSearchHint(activeSubpage);
   };
 
   const renderListBody = () => {

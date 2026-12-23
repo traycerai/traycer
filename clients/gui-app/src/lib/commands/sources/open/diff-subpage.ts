@@ -38,7 +38,6 @@ import type {
 } from "@/lib/commands/types";
 import {
   buildRankedPathItems,
-  buildPathTreeItems,
   openerPathTreeId,
 } from "@/lib/commands/sources/open/path-tree-items";
 
@@ -61,36 +60,39 @@ function changedFileLeaves(
     displaySegments: null,
     structuralSegments: null,
     gitStatus: file.status,
-    item: openerActionLeaf({
-      id: `open:diff:${workspacePath}:${file.path}:${file.stage}`,
-      // Workspace-relative path (not just the basename) so duplicate filenames
-      // are distinguishable; the row dims the directory, emphasizes the name.
-      label: file.path,
-      keywords: [file.path],
-      run: () =>
-        openTileIntoTargetGroup({
-          tabId: ctx.activeTabId,
-          groupId: ctx.targetGroupId,
-          ref: makeGitFileDiffTileForFile({
-            hostId,
-            runningDir: workspacePath,
-            file,
-            repositoryContext: null,
+    item: {
+      ...openerActionLeaf({
+        id: `open:diff:${workspacePath}:${file.path}:${file.stage}`,
+        // Workspace-relative path (not just the basename) so duplicate filenames
+        // are distinguishable; the row dims the directory, emphasizes the name.
+        label: file.path,
+        keywords: [file.path],
+        run: () =>
+          openTileIntoTargetGroup({
+            tabId: ctx.activeTabId,
+            groupId: ctx.targetGroupId,
+            ref: makeGitFileDiffTileForFile({
+              hostId,
+              runningDir: workspacePath,
+              file,
+              repositoryContext: null,
+            }),
+            dedupe: false,
+            navigateNestedFocus: ctx.router.navigateNestedFocus,
           }),
-          dedupe: false,
-          navigateNestedFocus: ctx.router.navigateNestedFocus,
-        }),
-    }),
+      }),
+      hint: file.isBinary
+        ? undefined
+        : `+${file.insertions} \u2212${file.deletions}`,
+    },
   }));
   const treeId = openerPathTreeId("diff", hostId, workspacePath);
-  const treeItems =
-    query.trim().length > 0
-      ? buildRankedPathItems(treeId, leaves)
-      : buildPathTreeItems(treeId, leaves, []);
+  // One flat list: changed files are few, and folders only stand in their way.
+  const items = buildRankedPathItems(treeId, leaves);
   if (matched.length > shown.length) {
-    return [...treeItems, openerTruncatedHint("diff", shown.length)];
+    return [...items, openerTruncatedHint("diff", shown.length)];
   }
-  return treeItems;
+  return items;
 }
 
 function useDiffStepItems(

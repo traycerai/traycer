@@ -207,6 +207,11 @@ function FolderRowBody(props: {
           item={item}
           boundaryEl={props.boundaryEl}
           readOnly={props.readOnly}
+          onEditPrefix={
+            props.environmentDisabledReason === null
+              ? () => props.onEditEnvironment(item.displayPath)
+              : null
+          }
         />
       </div>
       <FolderRowActions

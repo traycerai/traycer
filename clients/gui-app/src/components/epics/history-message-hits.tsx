@@ -24,6 +24,7 @@ import {
   useId,
   useRef,
   useLayoutEffect,
+  useMemo,
   useState,
   type KeyboardEvent,
   type ReactNode,
@@ -33,6 +34,8 @@ import { HistoryGroupHeader } from "@/components/epics/history-group-header";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
+import type { ChatSearchRoleFilter } from "@traycer/protocol/host/chat-search/schemas";
+import { ChatSearchFilters } from "@/components/chat-search/chat-search-filters";
 import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-expanded-rows";
 import { ChatSearchNavProvider } from "@/components/chat-search/chat-search-keyboard-nav";
 import { ChatSearchWaitNote } from "@/components/chat-search/chat-search-wait-note";
@@ -51,6 +54,7 @@ import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
   CHAT_SEARCH_BODY_MIN_QUERY_CHARS,
+  chatSearchDateRange,
   projectSearchCount,
   type ChatSearchMergedResults,
 } from "@/lib/chat-search/chat-search-results";
@@ -60,7 +64,10 @@ import { openChatSearchResult } from "@/lib/chat-search/open-chat-search-result"
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
+import {
+  useChatSearchStore,
+  type ChatSearchDatePreset,
+} from "@/stores/chat-search/chat-search-store";
 import { useEpicDeleteInFlightReader } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 import {
@@ -76,6 +83,19 @@ import {
  */
 const ALL_TASKS_SCOPE: ChatSearchSurfaceScope = {
   kind: "all-accessible-tasks",
+};
+
+interface MessageFilters {
+  readonly roleFilter: ChatSearchRoleFilter;
+  readonly datePreset: ChatSearchDatePreset;
+  /** When the preset was chosen: "Past day" is measured back from it. */
+  readonly dateAnchorMs: number;
+}
+
+const NO_MESSAGE_FILTERS: MessageFilters = {
+  roleFilter: "any",
+  datePreset: "any",
+  dateAnchorMs: 0,
 };
 
 export interface HistoryMessageHitsInputs {
@@ -112,6 +132,8 @@ export interface HistoryMessageHitsProps extends HistoryMessageHitsInputs {
  * a suite mounting the list alone) there is nobody to ask.
  */
 export function HistoryMessageHits(props: HistoryMessageHitsProps): ReactNode {
+  // Held here, above the gates, so a query cleared and typed anew keeps them.
+  const [filters, setFilters] = useState(NO_MESSAGE_FILTERS);
   const hostId = useEffectiveHostId();
   const client = useOptionalHostClient();
   if (
@@ -121,7 +143,14 @@ export function HistoryMessageHits(props: HistoryMessageHitsProps): ReactNode {
     return <HistoryMessageHitsUnavailable {...props} />;
   }
   return (
-    <HistoryMessageHitsSection {...props} client={client} hostId={hostId} />
+    <HistoryMessageHitsSection
+      {...props}
+      client={client}
+      hostId={hostId}
+      // Only the Messages scope draws them, so only it is narrowed by them.
+      filters={props.standalone ? filters : NO_MESSAGE_FILTERS}
+      onFiltersChange={setFilters}
+    />
   );
 }
 
@@ -129,10 +158,13 @@ function HistoryMessageHitsSection(
   props: HistoryMessageHitsProps & {
     readonly client: HostClient<HostRpcRegistry>;
     readonly hostId: string | null;
+    readonly filters: MessageFilters;
+    readonly onFiltersChange: (filters: MessageFilters) => void;
   },
 ): ReactNode {
   const {
     client,
+    filters,
     filtersActive,
     hostId,
     onRowKeyDown,
@@ -141,11 +173,18 @@ function HistoryMessageHitsSection(
     display,
     standalone,
   } = props;
+  const { roleFilter, datePreset, dateAnchorMs } = filters;
+  const dateRange = useMemo(
+    () => chatSearchDateRange(datePreset, dateAnchorMs),
+    [dateAnchorMs, datePreset],
+  );
   const status = useChatSearchMessageHits({
     client,
     hostId,
     query,
     scope: ALL_TASKS_SCOPE,
+    roleFilter,
+    dateRange,
   });
   const headingId = useId();
   const groupRef = useRef<HTMLElement>(null);
@@ -157,6 +196,8 @@ function HistoryMessageHitsSection(
   const hostEntry = useHostDirectoryEntry(hostId);
   const navigate = useNavigate();
   const openWith = useChatSearchStore((state) => state.openWith);
+  const setRoleFilter = useChatSearchStore((state) => state.setRoleFilter);
+  const setDatePreset = useChatSearchStore((state) => state.setDatePreset);
   // History is a modal on the routes that have no History TAB. Opening the
   // dialog from inside it has to dismiss it, or the dialog opens behind the
   // overlay it was summoned from; in the tab form there is nothing to dismiss.
@@ -204,13 +245,26 @@ function HistoryMessageHitsSection(
       { query: query.trim(), scope: "all-accessible-tasks" },
       Date.now(),
     );
+    setRoleFilter(roleFilter);
+    setDatePreset(datePreset, Date.now());
     if (historyOverlayActive) close();
-  }, [close, historyOverlayActive, openWith, query]);
+  }, [
+    close,
+    datePreset,
+    historyOverlayActive,
+    openWith,
+    query,
+    roleFilter,
+    setDatePreset,
+    setRoleFilter,
+  ]);
 
   if (display === "count-only") return null;
   if (status.kind === "absent")
     return <HistoryMessageHitsUnavailable {...props} />;
   if (status.kind === "loading" && !taskListSettled && !standalone) return null;
+  // Under the tasks, its count of 0 says it: one empty message is enough.
+  if (!standalone && foundNothing(status)) return null;
   return (
     <>
       <HistoryGroupHeader
@@ -242,11 +296,12 @@ function HistoryMessageHitsSection(
           {status.kind === "loading" ? "Searching messages…" : null}
           {status.kind === "ready" ? chatCountLabel(status.results) : null}
         </p>
-        {filtersActive ? (
-          <p className="px-3 pb-2 text-ui-xs text-muted-foreground">
-            Filters apply to tasks only.
-          </p>
-        ) : null}
+        <HistoryMessageHitsFilterRows
+          standalone={standalone}
+          filtersActive={filtersActive}
+          filters={filters}
+          onFiltersChange={props.onFiltersChange}
+        />
         <HistoryMessageHitsBody
           status={status}
           query={query}
@@ -256,6 +311,44 @@ function HistoryMessageHitsSection(
           taskTitles={taskTitles}
         />
       </section>
+    </>
+  );
+}
+
+/** The Messages scope's own filters, and what History's filters do not reach. */
+function HistoryMessageHitsFilterRows(props: {
+  readonly standalone: boolean;
+  readonly filtersActive: boolean;
+  readonly filters: MessageFilters;
+  readonly onFiltersChange: (filters: MessageFilters) => void;
+}): ReactNode {
+  const { filters, filtersActive, onFiltersChange, standalone } = props;
+  return (
+    <>
+      {standalone ? (
+        <div className="flex flex-wrap items-center gap-2 px-3 pb-2">
+          <ChatSearchFilters
+            roleFilter={filters.roleFilter}
+            datePreset={filters.datePreset}
+            disabled={false}
+            onRoleFilterChange={(next) =>
+              onFiltersChange({ ...filters, roleFilter: next })
+            }
+            onDatePresetChange={(next) =>
+              onFiltersChange({
+                ...filters,
+                datePreset: next,
+                dateAnchorMs: Date.now(),
+              })
+            }
+          />
+        </div>
+      ) : null}
+      {filtersActive ? (
+        <p className="px-3 pb-2 text-ui-xs text-muted-foreground">
+          Filters apply to tasks only.
+        </p>
+      ) : null}
     </>
   );
 }
@@ -354,10 +447,27 @@ function listedAgents(results: ChatSearchMergedResults): {
   };
 }
 
+/** Searched every message, and none matched: nor may one still turn up. */
+function foundNothing(status: ChatSearchMessageHitsStatus): boolean {
+  if (status.kind !== "ready" || status.recheck !== null) return false;
+  const { count, more } = listedAgents(status.results);
+  return count === 0 && !more;
+}
+
 function chatCountLabel(results: ChatSearchMergedResults): string {
   const { count, more } = listedAgents(results);
   if (more) return `${count}+ agents`;
   return count === 1 ? "1 agent" : `${count} agents`;
+}
+
+/**
+ * The matching messages in the agents listed so far. An agent found by its
+ * title counts for its messages alone.
+ */
+function listedMessages(results: ChatSearchMergedResults): number {
+  const byTitle = results.chatMatches.map((match) => match.messageMatchCount);
+  const byMessage = results.messageMatches.map((match) => match.matchCount);
+  return [...byTitle, ...byMessage].reduce((sum, count) => sum + count, 0);
 }
 
 function messageCountProjection(
@@ -366,7 +476,11 @@ function messageCountProjection(
   if (status.kind === "computer-needed") return null;
   const projection = projectSearchCount(
     status.kind === "ready"
-      ? { kind: "ready", ...listedAgents(status.results) }
+      ? {
+          kind: "ready",
+          count: listedMessages(status.results),
+          more: listedAgents(status.results).more,
+        }
       : status,
   );
   if (projection.kind === "pending") return "pending";

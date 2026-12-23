@@ -270,8 +270,8 @@ const EMPTY_GUI_MODEL_REQUESTS: ReadonlyArray<{
  * reads its catalog through the `...ForClient` variants with that host's
  * client, so the harnesses, models and commands it offers are the ones the run
  * will actually see. With a composer focused the palette follows it, reading
- * through `FocusedComposerEntry.hostClient` - otherwise its Pick provider /
- * Pick model subpages would list one host's catalog and dispatch into another
+ * through `FocusedComposerEntry.hostClient` - otherwise its Change provider /
+ * Change model subpages would list one host's catalog and dispatch into another
  * host's composer store.
  *
  * "Default host" now means THE SURFACE'S host, which inside Settings is the

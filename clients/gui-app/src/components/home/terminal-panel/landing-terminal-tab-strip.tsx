@@ -117,7 +117,7 @@ export function LandingTerminalTabStrip(
                 active={row.placeholder.instanceId === props.activeInstanceId}
                 onActivate={props.onActivate}
                 onDismiss={props.onDismissPlaceholder}
-                onCloseAll={props.onCloseAll}
+                onCloseAll={rows.length > 1 ? props.onCloseAll : null}
               />
             ) : (
               <LandingPanelTab
@@ -200,7 +200,8 @@ function LandingPlaceholderTab(props: {
   readonly active: boolean;
   readonly onActivate: (instanceId: string) => void;
   readonly onDismiss: () => void;
-  readonly onCloseAll: () => void;
+  /** `null` for the only row, which has its own close and no menu. */
+  readonly onCloseAll: (() => void) | null;
 }): ReactNode {
   const { active, instanceId, onActivate } = props;
   const tabRef = useRef<HTMLDivElement | null>(null);
@@ -210,7 +211,7 @@ function LandingPlaceholderTab(props: {
   }, [active]);
   return (
     <ContextMenu modal={false}>
-      <ContextMenuTrigger asChild>
+      <ContextMenuTrigger asChild disabled={props.onCloseAll === null}>
         <div
           ref={tabRef}
           role="tab"
@@ -242,7 +243,10 @@ function LandingPlaceholderTab(props: {
             variant="ghost"
             size="icon-sm"
             aria-label={`Close ${props.label}`}
-            className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100"
+            className={cn(
+              "transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100",
+              !active && "opacity-0",
+            )}
             onClick={(event) => {
               event.stopPropagation();
               props.onDismiss();
@@ -254,7 +258,9 @@ function LandingPlaceholderTab(props: {
       </ContextMenuTrigger>
       <ContextMenuContent onCloseAutoFocus={(event) => event.preventDefault()}>
         <ContextMenuItem onSelect={props.onDismiss}>Close</ContextMenuItem>
-        <ContextMenuItem onSelect={props.onCloseAll}>Close all</ContextMenuItem>
+        <ContextMenuItem onSelect={props.onCloseAll ?? undefined}>
+          Close all
+        </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
   );
@@ -437,7 +443,10 @@ function LandingPanelTab(props: {
             variant="ghost"
             size="icon-sm"
             aria-label={`Close ${displayName}`}
-            className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100"
+            className={cn(
+              "transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100",
+              !active && "opacity-0",
+            )}
             onClick={(event) => {
               event.stopPropagation();
               props.onClose(tab);
@@ -491,7 +500,8 @@ function LandingPanelTabLabel(props: {
     <>
       <TooltipWrapper
         label={props.row.detail}
-        side="bottom"
+        // Under the strip it would cover the terminal's first line.
+        side="top"
         sideOffset={undefined}
         align={undefined}
       >

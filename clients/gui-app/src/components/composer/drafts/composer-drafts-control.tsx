@@ -7,7 +7,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { LayersPlus } from "lucide-react";
+import { LayersPlus, Search } from "lucide-react";
 import { useStore } from "zustand";
 
 import {
@@ -52,6 +52,7 @@ import {
   type DraftInventoryScope,
 } from "@/lib/drafts/draft-inventory";
 import { canDeleteLandingDraft } from "@/lib/drafts/draft-inventory-actions";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
@@ -308,10 +309,25 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
       onValueChange={setHighlightedId}
       className="max-h-full min-h-0"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5">
+        {/* The one being written is not listed. */}
         <span className="text-ui-xs font-medium text-muted-foreground">
-          Drafts
+          {rows.length === 0 ? "Drafts" : "Other drafts"}
         </span>
+        <Button
+          type="button"
+          variant="muted"
+          size="xs"
+          onPointerDown={mobile ? undefined : (event) => event.preventDefault()}
+          onClick={() => {
+            restoreEditorFocusRef.current = false;
+            setOpenState(false);
+            useDesktopDialogStore.getState().openDrafts("button");
+          }}
+        >
+          <Search aria-hidden />
+          Search all drafts…
+        </Button>
       </div>
       <CommandList ref={listRef} className="max-h-none min-h-0">
         {rows.length === 0 ? (
@@ -328,6 +344,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
                   row={row}
                   sourceChip={null}
                   mobile={mobile}
+                  rowKeys
                   onHighlight={() => setHighlightedId(row.id)}
                   onOpen={(input) => handleOpenRow(row, input)}
                   onCopy={(input) => copyRow(row, input)}

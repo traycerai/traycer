@@ -145,7 +145,6 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import {
-  NO_HISTORY_FILTERS,
   DEFAULT_HISTORY_SEARCH,
   hasActiveHistoryFilters,
   normalizeTrimmedSortedStrings,
@@ -455,14 +454,14 @@ function useHistoryDeleteConfirmation(
 
 function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   const { variant, onSelectEpic, onOpenItem, historySearch } = props;
-  // Destructure the stable `update` function (the hook returns a fresh
+  // Destructure the stable `update`/`clear` functions (the hook returns a fresh
   // wrapper object each render, so closing over `historySearch.update` would
   // give the compiler an unstable dependency and re-create every handler each
   // render -> the whole chrome re-renders on each list update). Holding the
   // stable functions directly lets the compiler memoize the handlers, so
   // PanelChromeBar / PanelSearchInput / EpicsSortMenu bail unless their own
   // data actually changes.
-  const { search, update: updateSearch } = historySearch;
+  const { search, update: updateSearch, clear: clearSearch } = historySearch;
   const openInNewWindowFlow = useHistoryOpenInNewWindowFlow();
   const openEpicIds = useEpicCanvasStore(
     useShallow((state) =>
@@ -1226,11 +1225,9 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     />
   ) : null;
   const controls: HistoryTaskControlsProps = {
-    // The search field clears itself.
-    filters: {
-      active: hasActiveHistoryTaskFilters(search),
-      onClear: () => updateSearch(NO_HISTORY_FILTERS),
-    },
+    // The whole search: the query and the sort with the filters. The filter
+    // menu's own Clear filters is the one that keeps them.
+    filters: { active: hasActiveFilters, onClear: clearSearch },
     showSelection: selectionEnabled,
     selection: selectionMode
       ? {

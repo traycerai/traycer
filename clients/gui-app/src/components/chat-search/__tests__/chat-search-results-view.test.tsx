@@ -823,6 +823,7 @@ describe("ChatSearchMessageRow", () => {
           tier: "user",
           interAgent: true,
         }}
+        chatKind="chat"
         count={1}
         onOpenMessage={vi.fn<(hit: ChatSearchMessageHit) => void>()}
         disabled={false}
@@ -900,6 +901,22 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
     expect(screen.getByText("Untitled agent")).toBeTruthy();
     expect(screen.queryByText("New bot")).toBeNull();
   });
+
+  it.each([
+    ["a bot", {}, "Bot", "From the bot"],
+    ["a thread", { chatKind: "thread" as const }, "Bot", "From the bot"],
+    ["a worker", { parentId: "root" }, "Agent", "Agent reply"],
+  ])(
+    "leads the message %s wrote with who wrote it",
+    (_label, overrides, visible, spoken) => {
+      openTask("epic-1", [heldChat({ id: "root" }), heldChat(overrides)]);
+      renderMatch("epic-1", "Design Sync");
+      const row = screen.getByRole("button", {
+        name: new RegExp(`^${spoken}, `),
+      });
+      expect(row.textContent).toMatch(new RegExp(`^${visible}`));
+    },
+  );
 
   it("keeps a match's own title", () => {
     openTask("epic-1", [heldChat({})]);

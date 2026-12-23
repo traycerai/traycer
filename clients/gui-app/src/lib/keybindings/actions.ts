@@ -968,7 +968,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "soundtrack.toggle": {
     id: "soundtrack.toggle",
-    label: "Soundtrack",
+    label: "Play or stop soundtrack",
     description: "Play or stop the soundtrack.",
     category: "app",
     kind: "chord",

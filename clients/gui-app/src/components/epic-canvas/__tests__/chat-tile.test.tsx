@@ -17494,7 +17494,7 @@ describe("<ChatTile />", () => {
         UPDATED_QUEUE_SETTINGS.reasoningEffort ?? "",
       );
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save to queue" }));
 
     expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
       "queueEdit",
@@ -17557,6 +17557,34 @@ describe("<ChatTile />", () => {
     expect(screen.getByTestId("composer-editor").textContent).toBe(
       "Queued prompt",
     );
+    expect(screen.getByRole("button", { name: "Save to queue" })).toBeTruthy();
+    act(() => {
+      const { drafts } = useComposerDraftStore.getState();
+      const draft = drafts[chatDraftKey(CHAT_ADDRESS)];
+      if (draft === undefined) throw new Error("the edit has no draft");
+      useComposerDraftStore.setState({
+        drafts: {
+          ...drafts,
+          [chatDraftKey(CHAT_ADDRESS)]: {
+            ...draft,
+            content: {
+              type: "doc",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "/btw what is left?" }],
+                },
+              ],
+            },
+          },
+        },
+      });
+    });
+    // The submit reads the command first, so the button does not promise a save.
+    expect(screen.queryByRole("button", { name: "Save to queue" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Start side conversation" }),
+    ).toBeTruthy();
 
     fireEvent.click(
       screen.getByRole("button", {

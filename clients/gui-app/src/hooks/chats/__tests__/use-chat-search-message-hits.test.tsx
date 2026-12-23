@@ -102,6 +102,8 @@ interface HitsProps {
   readonly scope: ChatSearchSurfaceScope | null;
 }
 
+const DATE_RANGE = { from: 1_700_000_000_000, to: null };
+
 function renderMessageHits(initialProps: HitsProps) {
   return renderHook(
     (props: HitsProps) =>
@@ -110,6 +112,8 @@ function renderMessageHits(initialProps: HitsProps) {
         hostId: props.hostId,
         query: props.query,
         scope: props.scope,
+        roleFilter: "human",
+        dateRange: DATE_RANGE,
       }),
     { initialProps },
   );
@@ -281,7 +285,7 @@ describe("useChatSearchMessageHits: ready shape", () => {
 });
 
 describe("useChatSearchMessageHits: fixed request fields", () => {
-  it("sends a ranked, unfiltered request with the trimmed query and the forwarded scope", () => {
+  it("sends a ranked request with the trimmed query and the forwarded scope and filters", () => {
     serveStatus({ kind: "idle" });
 
     renderMessageHits({
@@ -296,8 +300,8 @@ describe("useChatSearchMessageHits: fixed request fields", () => {
     }
     expect(base.mode).toBe("ranked");
     expect(base.tiers).toBeNull();
-    expect(base.roleFilter).toBe("any");
-    expect(base.dateRange).toBeNull();
+    expect(base.roleFilter).toBe("human");
+    expect(base.dateRange).toEqual(DATE_RANGE);
     expect(base.harness).toBeNull();
     expect(base.query).toBe("hello world");
     expect(base.scope).toEqual(VALID_SCOPE);

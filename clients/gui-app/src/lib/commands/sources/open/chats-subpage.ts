@@ -289,6 +289,14 @@ function rowKeywords(
   return keywords;
 }
 
+function chatParentMeta(bot: ClassifiedChat): OpenerChatParentMeta {
+  return {
+    botChatId: bot.chatId,
+    appearance: bot.appearance,
+    label: bot.displayLabel,
+  };
+}
+
 function materializeChatItem(
   row: ClassifiedChat,
   parentBot: OpenerChatParentMeta | null,
@@ -660,11 +668,7 @@ function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
               appearance: null,
               label: "Bot unavailable",
             }
-          : {
-              botChatId: parent.chatId,
-              appearance: parent.appearance,
-              label: parent.displayLabel,
-            };
+          : chatParentMeta(parent);
       return { thread, parentRank, parentMeta };
     });
     annotated.sort((left, right) => {
@@ -700,6 +704,12 @@ function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
     (row) => row.kind === "worker" || row.kind === "legacy-chat",
   );
 
+  const localBotByNodeId = new Map(
+    allBots
+      .filter((bot) => bot.source === "local")
+      .map((bot) => [bot.nodeId, bot]),
+  );
+
   const buildWorkerSection = (
     archived: boolean,
   ): ReadonlyArray<CommandItem> => {
@@ -712,6 +722,8 @@ function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
     const emitted: {
       readonly row: ClassifiedChat;
       readonly ancestorIds: ReadonlyArray<string>;
+      /** The bot it works for, on a row with no worker over it. */
+      readonly bot: ClassifiedChat | null;
     }[] = [];
     const visited = new Set<string>();
 
@@ -719,6 +731,7 @@ function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
       const traverse = (
         nodeId: string,
         retainedAncestors: ReadonlyArray<string>,
+        bot: ClassifiedChat | null,
       ): void => {
         const childIds = Object.hasOwn(tree.childrenByParent, nodeId)
           ? tree.childrenByParent[nodeId]
@@ -726,22 +739,28 @@ function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
         const retained = localById.get(nodeId);
         if (retained !== undefined && !visited.has(nodeId)) {
           visited.add(nodeId);
-          emitted.push({ row: retained, ancestorIds: retainedAncestors });
+          emitted.push({ row: retained, ancestorIds: retainedAncestors, bot });
           const nextAncestors = [...retainedAncestors, nodeId];
-          for (const childId of childIds) traverse(childId, nextAncestors);
+          for (const childId of childIds)
+            traverse(childId, nextAncestors, null);
         } else {
           // Hidden parent (artifact, bot, thread, or chat in the other archive
           // section): traverse through without adding to ancestry so children
           // promote to the nearest retained ancestor or to the root.
-          for (const childId of childIds) traverse(childId, retainedAncestors);
+          for (const childId of childIds)
+            traverse(
+              childId,
+              retainedAncestors,
+              localBotByNodeId.get(nodeId) ?? bot,
+            );
         }
       };
-      for (const rootId of tree.rootIds) traverse(rootId, []);
+      for (const rootId of tree.rootIds) traverse(rootId, [], null);
     }
     for (const row of localRows) {
       if (!visited.has(row.chatId)) {
         visited.add(row.chatId);
-        emitted.push({ row, ancestorIds: [] });
+        emitted.push({ row, ancestorIds: [], bot: null });
       }
     }
 
@@ -754,16 +773,18 @@ function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
       }
     }
 
-    const localItems: CommandItem[] = emitted.map(({ row, ancestorIds }) => ({
-      ...materializeChatItem(row, null),
-      agentTreeRow: {
-        nodeId: row.nodeId,
-        depth: ancestorIds.length,
-        ancestorIds,
-        hasChildren: parentIdsWithChildren.has(row.nodeId),
-        activity: row.activity,
-      },
-    }));
+    const localItems: CommandItem[] = emitted.map(
+      ({ row, ancestorIds, bot }) => ({
+        ...materializeChatItem(row, bot === null ? null : chatParentMeta(bot)),
+        agentTreeRow: {
+          nodeId: row.nodeId,
+          depth: ancestorIds.length,
+          ancestorIds,
+          hasChildren: parentIdsWithChildren.has(row.nodeId),
+          activity: row.activity,
+        },
+      }),
+    );
 
     const cloudRows = allWorkers
       .filter((row) => row.source === "cloud" && row.archived === archived)

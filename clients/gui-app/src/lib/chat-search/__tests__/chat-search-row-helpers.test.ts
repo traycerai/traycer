@@ -114,35 +114,40 @@ describe("collapseIdenticalSnippets", () => {
 });
 
 describe("chatSearchRoleLabels", () => {
-  it("labels each role", () => {
-    expect(chatSearchRoleLabels({ tier: "user", interAgent: false })).toEqual({
-      short: "You",
-      full: "You",
-    });
-    expect(chatSearchRoleLabels({ tier: "user", interAgent: true })).toEqual({
-      short: "Other agent",
-      full: "From another agent",
-    });
+  it("names the person You, and other agents, notices and cards for what they are", () => {
     expect(
-      chatSearchRoleLabels({ tier: "assistant", interAgent: false }),
-    ).toEqual({ short: "Agent", full: "Agent reply" });
-    expect(chatSearchRoleLabels({ tier: "notice", interAgent: false })).toEqual(
-      { short: "Notice", full: "System notice" },
-    );
-    expect(chatSearchRoleLabels({ tier: "card", interAgent: false })).toEqual({
-      short: "Action",
-      full: "Action",
-    });
-    expect(chatSearchRoleLabels({ tier: "reply", interAgent: false })).toEqual({
-      short: "Bot",
-      full: "From the bot",
-    });
+      chatSearchRoleLabels({ tier: "user", interAgent: false }, "bot"),
+    ).toEqual({ short: "You", full: "You" });
+    expect(
+      chatSearchRoleLabels({ tier: "user", interAgent: true }, "bot"),
+    ).toEqual({ short: "Other agent", full: "From another agent" });
+    expect(
+      chatSearchRoleLabels({ tier: "notice", interAgent: false }, "bot"),
+    ).toEqual({ short: "Notice", full: "System notice" });
+    expect(
+      chatSearchRoleLabels({ tier: "card", interAgent: false }, "bot"),
+    ).toEqual({ short: "Action", full: "Action" });
   });
 
-  it("ignores interAgent for non-user tiers", () => {
-    expect(
-      chatSearchRoleLabels({ tier: "assistant", interAgent: true }),
-    ).toEqual({ short: "Agent", full: "Agent reply" });
+  it("names a bot's and a thread's words Bot, sent to the person or not", () => {
+    for (const chatKind of ["bot", "thread"] as const) {
+      for (const tier of ["reply", "assistant"] as const) {
+        expect(
+          chatSearchRoleLabels({ tier, interAgent: false }, chatKind),
+        ).toEqual({ short: "Bot", full: "From the bot" });
+      }
+    }
+  });
+
+  it("keeps Agent for a chat that is neither a bot nor a thread", () => {
+    for (const chatKind of ["agent", "chat"] as const) {
+      expect(
+        chatSearchRoleLabels(
+          { tier: "assistant", interAgent: false },
+          chatKind,
+        ),
+      ).toEqual({ short: "Agent", full: "Agent reply" });
+    }
   });
 });
 

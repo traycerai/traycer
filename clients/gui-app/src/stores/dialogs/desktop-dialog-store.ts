@@ -6,7 +6,7 @@ import {
   type ReportIssueDraftContext,
 } from "@/lib/report-issue-draft-context";
 
-export type DraftsDialogEntryPoint = "menu" | "palette";
+export type DraftsDialogEntryPoint = "menu" | "palette" | "button";
 
 export type DesktopDialogKind =
   | "drafts"

@@ -230,7 +230,7 @@ function useConfirmPressGuard(
 
 /**
  * The question's body and answers. Mounted only while the dialog is open, so
- * "Don't ask again" starts unticked each time it asks; ticked, it takes
+ * "Always end the turn without asking" starts unticked each time it asks; ticked, it takes
  * effect only with the confirm.
  */
 function ConflictAnswers(props: {
@@ -272,7 +272,7 @@ function ConflictAnswers(props: {
               htmlFor={dontAskId}
               className="cursor-pointer text-ui-sm text-muted-foreground select-none"
             >
-              Don&apos;t ask again
+              Always end the turn without asking
             </label>
           </div>
         ) : null}
@@ -318,7 +318,7 @@ function ConflictAnswers(props: {
  * queued and the turn running. Enter activates the focused button; Esc closes
  * the dialog, which is Wait unless Wait queues a person's own send. No
  * in-dialog pending state - the queue/turn reflects the result.
- * A question that ends the turn offers "Don't ask again", which turns off
+ * A question that ends the turn offers "Always end the turn without asking", which turns off
  * `askBeforeEndingTurn` when confirmed.
  */
 export function SteerSettingsConflictDialog(
@@ -349,7 +349,7 @@ export function SteerSettingsConflictDialog(
         className="flex w-full min-w-0 flex-col overflow-hidden"
         style={{ maxWidth: "min(92vw, 34rem)" }}
         showCloseButton={false}
-        // Focus opens on Wait, not on "Don't ask again": Enter waits.
+        // Focus opens on Wait, not on "Always end the turn without asking": Enter waits.
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           waitRef.current?.focus();

@@ -44,6 +44,7 @@ import { cn } from "@/lib/utils";
 import { useChatSearchNavProps } from "@/components/chat-search/chat-search-keyboard-nav";
 import { ChatSearchWaitNote } from "@/components/chat-search/chat-search-wait-note";
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { displayTitle } from "@/lib/display-title";
 import { SEARCH_MATCH_CLASS } from "@/components/ui/search-match";
@@ -450,6 +451,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
         >
           <ChatSearchMessageRow
             hit={match.best}
+            chatKind={chatTitleKindForTask(match.epicId, match.chatId)}
             count={1}
             onOpenMessage={({ messageId }) =>
               onOpen({ epicId: match.epicId, chatId: match.chatId, messageId })
@@ -501,13 +503,15 @@ const ROW_BUTTON_CLASS =
  */
 export function ChatSearchMessageRow(props: {
   readonly hit: ChatSearchMessageHit;
+  /** The kind of chat the message is in, which names its author. */
+  readonly chatKind: ChatTitleKind;
   readonly count: number;
   readonly onOpenMessage: (hit: ChatSearchMessageHit) => void;
   readonly disabled: boolean;
 }) {
-  const { hit, count, onOpenMessage, disabled } = props;
+  const { hit, chatKind, count, onOpenMessage, disabled } = props;
   const navProps = useChatSearchNavProps();
-  const role = chatSearchRoleLabels(hit);
+  const role = chatSearchRoleLabels(hit, chatKind);
   const date = new Date(hit.createdAt).toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",

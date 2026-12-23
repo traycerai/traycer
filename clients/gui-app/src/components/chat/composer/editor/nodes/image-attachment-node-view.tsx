@@ -3,7 +3,10 @@ import { ImageIcon } from "lucide-react";
 import { memo } from "react";
 
 import { composerInlineChipClassNames } from "@/components/chat/composer/nodes/composer-inline-chip-classnames";
-import { fallbackImageAttachmentDisplayLabel } from "@/lib/composer/image-attachment-labels";
+import {
+  fallbackImageAttachmentDisplayLabel,
+  ownImageFileName,
+} from "@/lib/composer/image-attachment-labels";
 import { stringValue } from "@/lib/composer/tiptap-json-content";
 import { imageAttachmentDisplayLabelFromDecorations } from "./image-attachment-label-decorations";
 
@@ -12,6 +15,7 @@ const IMAGE_ATTACHMENT_CLASS_NAMES = composerInlineChipClassNames("regular");
 
 function ImageAttachmentNodeViewBase(props: NodeViewProps) {
   const fileName = imageFileName(props.node.attrs);
+  const ownName = ownImageFileName(fileName);
   const id = stringValue(props.node.attrs.id);
   const label =
     imageAttachmentDisplayLabelFromDecorations(props.decorations) ??
@@ -42,6 +46,9 @@ function ImageAttachmentNodeViewBase(props: NodeViewProps) {
         />
         <span className={IMAGE_ATTACHMENT_CLASS_NAMES.text}>
           {label.inlineLabel}
+          {ownName === null ? null : (
+            <span className="text-muted-foreground"> {ownName}</span>
+          )}
         </span>
       </NodeViewWrapper>
     </TooltipWrapper>

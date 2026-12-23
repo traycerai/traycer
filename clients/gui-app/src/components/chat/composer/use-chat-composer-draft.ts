@@ -7,6 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { replaceEqualDeep } from "@tanstack/react-query";
+import { splitLeadingSideChatCommand } from "@/lib/chats/side-chat-command";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
@@ -113,6 +114,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // re-renders it only when one of them flips: the editor already shows the
   // text, and the attachment strip reads the document itself.
   const draftHasText = useDraftContentFact(storedAddress, hasText);
+  const draftAsksAside = useDraftContentFact(storedAddress, asksAside);
   const draftHasImageAtoms = useDraftContentFact(storedAddress, hasImageAtoms);
   const draftHasFiles = useDraftContentFact(storedAddress, hasFiles);
   const draftHasPendingFile = useDraftContentFact(
@@ -281,6 +283,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     initialContent,
     initialSelection,
     draftHasText,
+    draftAsksAside,
     draftHasImages,
     draftHasFiles,
     draftHasPendingFile,
@@ -311,6 +314,10 @@ function factPerDocument(
 const hasText = factPerDocument(
   (content) =>
     extractPlainTextFromComposerJSONContent(content).trim().length > 0,
+);
+/** Leads with `/btw`, so a submit starts a side conversation. */
+const asksAside = factPerDocument(
+  (content) => splitLeadingSideChatCommand(content) !== null,
 );
 const hasImageAtoms = factPerDocument(containsImageAtoms);
 const hasFiles = factPerDocument(containsFileAttachments);

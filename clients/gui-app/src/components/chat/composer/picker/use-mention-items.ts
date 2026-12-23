@@ -13,6 +13,7 @@ import { useShallow } from "zustand/react/shallow";
 import { canReadCachedCollaborators } from "@/hooks/epics/epic-collaborators-query-key";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { useEpicMentionEntries } from "@/hooks/composer/use-epic-mention-entries";
 import {
   authorizesCloudCapability,
@@ -596,7 +597,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
           hostId: host.hostId,
           label: host.label,
           isLocal: host.kind === "local",
-          connected: host.transportDialability === "dialable",
+          unavailability: hostUnavailability(host),
         })),
     [mentionHostDirectory.data],
   );

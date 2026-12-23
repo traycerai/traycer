@@ -52,6 +52,10 @@ const testState = vi.hoisted(() => ({
     readonly query: string;
     readonly scopeKind: string;
   }>,
+  filterArgs: [] as Array<{
+    readonly roleFilter: string;
+    readonly from: number | null;
+  }>,
   navigate: vi.fn(),
   close: vi.fn<() => void>(),
   openResult: vi.fn<
@@ -88,7 +92,13 @@ vi.mock("@/hooks/chats/use-chat-search-message-hits", () => ({
     readonly hostId: string | null;
     readonly query: string;
     readonly scope: ChatSearchSurfaceScope | null;
+    readonly roleFilter: string;
+    readonly dateRange: { readonly from: number | null } | null;
   }): ChatSearchMessageHitsStatus => {
+    testState.filterArgs.push({
+      roleFilter: args.roleFilter,
+      from: args.dateRange?.from ?? null,
+    });
     testState.hitsArgs.push({
       hostId: args.hostId,
       query: args.query,
@@ -270,6 +280,7 @@ beforeEach(() => {
   testState.status = { kind: "absent" };
   testState.historyOverlayActive = false;
   testState.hitsArgs = [];
+  testState.filterArgs = [];
   testState.navigate.mockReset();
   testState.close.mockReset();
   testState.openResult.mockReset();
@@ -723,6 +734,50 @@ describe("HistoryMessageHits: the count it reports upward", () => {
   });
 });
 
+describe("HistoryMessageHits: its own filters", () => {
+  const choose = async (menu: string, option: string): Promise<void> => {
+    fireEvent.keyDown(screen.getByRole("combobox", { name: menu }), {
+      key: "Enter",
+    });
+    fireEvent.keyDown(await screen.findByRole("option", { name: option }), {
+      key: "Enter",
+    });
+  };
+
+  it("narrows the Messages scope by whose words and when, and hands both on", async () => {
+    testState.status = readyStatus([messageMatch("chat-1", 1)]);
+    renderSection({ standalone: true });
+
+    await choose("Message filter", "Replies");
+    await choose("Date", "Past week");
+
+    const asked = testState.filterArgs.at(-1);
+    expect(asked?.roleFilter).toBe("assistant");
+    expect(asked?.from).toBeGreaterThan(Date.now() - 8 * 24 * 60 * 60 * 1000);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open in message search" }),
+    );
+    expect(useChatSearchStore.getState()).toMatchObject({
+      open: true,
+      initialQuery: "browser",
+      roleFilter: "assistant",
+      datePreset: "week",
+    });
+  });
+
+  it("neither draws nor applies them beside the tasks", () => {
+    testState.status = readyStatus([messageMatch("chat-1", 1)]);
+    renderSection({ standalone: false });
+
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(testState.filterArgs.at(-1)).toEqual({
+      roleFilter: "any",
+      from: null,
+    });
+  });
+});
+
 describe("HistoryMessageHits: count-only display", () => {
   it("draws nothing but still asks, so the Tasks badge stays live", () => {
     testState.status = readyStatus([messageMatch("chat-1", 1)]);
@@ -855,12 +910,16 @@ describe("HistoryMessageHits: loading and failure", () => {
     expect(screen.getByRole("alert").textContent).toBe("The host went away.");
   });
 
-  it("says so when the search found nothing", () => {
+  it("says so in its own scope when the search found nothing, and draws nothing under the tasks", () => {
     testState.status = readyStatus([]);
 
-    renderSection({});
-
+    renderSection({ standalone: true });
     expect(screen.getByText("No agents or messages match")).toBeTruthy();
+    cleanup();
+
+    const { container, onCountChange } = renderSection({ standalone: false });
+    expect(container.textContent).toBe("");
+    expect(onCountChange).toHaveBeenLastCalledWith("0");
   });
 });
 
@@ -1042,11 +1101,11 @@ describe("HistoryMessageHits: an agent matched by its title", () => {
       lifecycleState: "active",
       updatedAt: 1_700_000_000_000,
       titleHighlights: [],
-      messageMatchCount: 0,
+      messageMatchCount: 3,
     };
   }
 
-  it("lists it under Agents, counts it, opens it at no message and offers more", () => {
+  it("lists it under Agents, counts its messages, opens it at no message and offers more", () => {
     const showMoreChats = vi.fn<(cursor: string) => void>();
     const ready = readyStatus([messageMatch("chat-2", 1)]);
     testState.status = {
@@ -1063,7 +1122,7 @@ describe("HistoryMessageHits: an agent matched by its title", () => {
 
     expect(screen.getByRole("heading", { name: "Agents" })).toBeTruthy();
     expect(screen.getByRole("status").textContent).toBe("2+ agents");
-    expect(onCountChange).toHaveBeenLastCalledWith("2+");
+    expect(onCountChange).toHaveBeenLastCalledWith("4+");
     fireEvent.click(screen.getByRole("button", { name: /Chat titled/ }));
     expect(testState.openResult.mock.calls[0][1]).toEqual({
       hostId: "host-test",

@@ -1514,7 +1514,7 @@ describe("<EpicsListPanel />", () => {
       });
       fireEvent.change(input, { target: { value: "picked" } });
 
-      fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+      fireEvent.click(screen.getByRole("button", { name: "Clear" }));
 
       expect((input as HTMLInputElement).value).toBe("");
       expect(useHistorySearchStore.getState().search.query).toBe("ambient");
@@ -5691,6 +5691,49 @@ describe("<EpicsListPanel />", () => {
     expect(router.state.location.pathname).toBe("/");
   });
 
+  it("gives the keyboard back to the row's button once its name is saved or left", async () => {
+    renderPanel("page", "/");
+
+    for (const key of ["Enter", "Escape"]) {
+      const button = await screen.findByTestId("epics-list-row-more");
+      button.focus();
+      fireEvent.click(button);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+      const input = await screen.findByRole("textbox", {
+        name: /rename open from landing/i,
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+        expect(document.activeElement).toBe(input);
+      });
+
+      fireEvent.keyDown(input, { key });
+
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          screen.getByTestId("epics-list-row-more"),
+        ),
+      );
+    }
+  });
+
+  it("leaves the focus where a right-click rename ends", async () => {
+    renderPanel("page", "/");
+    fireEvent.contextMenu(await screen.findByTestId("epics-list-row-card"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const input = await screen.findByRole("textbox", {
+      name: /rename open from landing/i,
+    });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    fireEvent.keyDown(input, { key: "Escape" });
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("epics-list-row-title-input")).toBeNull(),
+    );
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("disables the Rename menu entry for a row with no granted role", async () => {
     testState.items = [
       historyItem({ ownership: "shared", permissionRole: null }),
@@ -6076,15 +6119,34 @@ describe("<EpicsListPanel />", () => {
     });
     expect(await within(filterButton).findByText("2")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     await waitFor(() => {
-      expect(useHistorySearchStore.getState().search).toMatchObject({
-        taskKinds: [],
-        labelNames: [],
-      });
+      expect(useHistorySearchStore.getState().search).toEqual(
+        DEFAULT_HISTORY_SEARCH,
+      );
     });
     expect(within(filterButton).queryByText("2")).toBeNull();
     expect(within(filterButton).queryByText("1")).toBeNull();
+  });
+
+  it("offers Clear for a sort alone, which puts the sort back", async () => {
+    useHistorySearchStore.setState({
+      search: {
+        ...DEFAULT_HISTORY_SEARCH,
+        sort: "title-asc",
+        sortExplicit: true,
+      } satisfies HistorySearchState,
+    });
+
+    renderPanel("page", "/");
+    fireEvent.click(await screen.findByRole("button", { name: "Clear" }));
+
+    await waitFor(() => {
+      expect(useHistorySearchStore.getState().search).toEqual(
+        DEFAULT_HISTORY_SEARCH,
+      );
+    });
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
   });
 
   it("does not mark message hits as filtered for the query alone", async () => {

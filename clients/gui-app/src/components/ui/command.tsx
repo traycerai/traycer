@@ -2,8 +2,12 @@ import * as React from "react";
 import { Command as CommandPrimitive, useCommandState } from "cmdk";
 
 import { cn } from "@/lib/utils";
-import { InputGroup, InputGroupAddon } from "@/components/ui/input-group";
-import { SearchIcon, CheckIcon } from "lucide-react";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+} from "@/components/ui/input-group";
+import { SearchIcon, CheckIcon, XIcon } from "lucide-react";
 import { Kbd } from "@/components/ui/kbd";
 import { NoMatchState } from "@/components/ui/empty-state";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
@@ -113,6 +117,25 @@ function CommandInput({
           {leading}
           <SearchIcon className="size-4 shrink-0 opacity-50 group-data-[variant=opener]/command:opacity-100" />
         </InputGroupAddon>
+        {(value ?? held.search) === "" ? null : (
+          <InputGroupAddon align="inline-end">
+            <InputGroupButton
+              size="icon-xs"
+              aria-label="Clear"
+              // For the pointer: the keyboard has the field itself.
+              tabIndex={-1}
+              onClick={(event) => {
+                changeSearch("");
+                event.currentTarget
+                  .closest('[data-slot="input-group"]')
+                  ?.querySelector("input")
+                  ?.focus();
+              }}
+            >
+              <XIcon />
+            </InputGroupButton>
+          </InputGroupAddon>
+        )}
       </InputGroup>
     </div>
   );

@@ -73,7 +73,7 @@ function workspaceRunItem(
 describe("FolderLocationControl keyboard navigation", () => {
   afterEach(cleanup);
 
-  it("moves from the populated search input into the filtered worktree options", async () => {
+  it("moves between the search and the items around it", async () => {
     const onEmit = vi.fn();
     render(
       <FolderLocationControl
@@ -88,30 +88,25 @@ describe("FolderLocationControl keyboard navigation", () => {
       button: 0,
       ctrlKey: false,
     });
-    const existingWorktree = await screen.findByTestId(
-      "folder-location-existing",
-    );
-    existingWorktree.focus();
-    fireEvent.keyDown(existingWorktree, { key: "ArrowRight" });
-
     const search = await screen.findByRole("textbox", {
       name: "Search worktrees",
     });
-    search.focus();
+    // Letters typed on an item are the start of a search.
+    const newWorktree = screen.getByTestId("folder-location-worktree");
+    newWorktree.focus();
+    fireEvent.keyDown(newWorktree, { key: "f" });
+    expect(document.activeElement).toBe(search);
     fireEvent.change(search, { target: { value: "no matching worktree" } });
     fireEvent.keyDown(search, { key: "ArrowDown" });
-    expect(document.activeElement).toBe(search);
-    fireEvent.keyDown(search, { key: "ArrowUp" });
     expect(document.activeElement).toBe(search);
 
     fireEvent.change(search, { target: { value: "feature" } });
     const first = screen.getByTestId("folder-location-import-/wt/feature-0");
     const second = screen.getByTestId("folder-location-import-/wt/feature-1");
-    const last = screen.getByTestId("folder-location-import-/wt/feature-5");
 
     search.focus();
     fireEvent.keyDown(search, { key: "ArrowUp" });
-    await waitFor(() => expect(document.activeElement).toBe(last));
+    await waitFor(() => expect(document.activeElement).toBe(newWorktree));
 
     search.focus();
     fireEvent.keyDown(search, { key: "ArrowDown" });

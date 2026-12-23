@@ -1164,7 +1164,7 @@ describe("InterviewSegment", () => {
         screen.getByRole("button", { name: /Answered 1 question/ }),
       );
       fireEvent.click(
-        screen.getByRole("button", { name: `${option.label} details` }),
+        screen.getByRole("button", { name: `Preview, ${option.label}` }),
       );
       return screen.getByRole("note", { name: "Option details" });
     }

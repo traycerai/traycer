@@ -164,7 +164,7 @@ import { buildChatActivityTimeline } from "@/components/chat/chat-activity-group
 import { resolveScrollToEndPillState } from "@/components/chat/chat-scroll-to-end-pill-state";
 import { ScrollToEndPill } from "@/components/chat/scroll-to-end-pill";
 import { endsOnUnsentReply } from "@/components/courier/courier-unsent-reply";
-import { CourierUnsentReplyNote } from "@/components/courier/courier-unsent-reply-note";
+import { CourierUnsentReplyContext } from "@/components/courier/courier-unsent-reply-context";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import { useAnimationFrameThrottle } from "@/hooks/use-animation-frame-throttle";
 import {
@@ -9025,7 +9025,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   {courierSkin ? (
                     <CourierThreadProvider rows={chatRows} chatId={taskId}>
                       <CourierTouchLayer holdView={holdCourierView}>
-                        {timeline}
+                        <CourierUnsentReplyContext
+                          value={unsentReply ? taskId : null}
+                        >
+                          {timeline}
+                        </CourierUnsentReplyContext>
                       </CourierTouchLayer>
                     </CourierThreadProvider>
                   ) : (
@@ -9056,12 +9060,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                         onRailDrawsChange={setRailDrawsTurns}
                       />
                     </div>
-                  ) : null}
-                  {unsentReply ? (
-                    <CourierUnsentReplyNote
-                      chatId={taskId}
-                      bottomOffsetPx={endInset + 4}
-                    />
                   ) : null}
                   {hasContent ? (
                     <ScrollToEndPill

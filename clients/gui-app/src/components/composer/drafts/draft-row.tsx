@@ -5,11 +5,13 @@ import { ComposerContentPreview } from "@/components/chat/composer/composer-cont
 import { Badge } from "@/components/ui/badge";
 import { CommandItem } from "@/components/ui/command";
 import { Kbd } from "@/components/ui/kbd";
+import { Separator } from "@/components/ui/separator";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { AnalyticsDraftInput } from "@/lib/analytics";
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
 import { useRelativeTimestamp } from "@/lib/relative-time";
+import { cn } from "@/lib/utils";
 
 /**
  * Marks a row element for the list's keyboard scroll-into-view. The control
@@ -22,8 +24,10 @@ interface DraftRowProps {
   readonly row: DraftInventoryRow;
   /** Where the draft came from, or `null` when the list is already scoped. */
   readonly sourceChip: string | null;
-  /** Phones swap the key hints for tappable trailing buttons. */
+  /** Phones swap the actions for tappable trailing buttons. */
   readonly mobile: boolean;
+  /** Whether C and D act on the highlighted row, so its buttons say so. */
+  readonly rowKeys: boolean;
   readonly onHighlight: () => void;
   readonly onOpen: (input: AnalyticsDraftInput) => void;
   readonly onCopy: (input: AnalyticsDraftInput) => void;
@@ -32,18 +36,18 @@ interface DraftRowProps {
 }
 
 /**
- * The draft's text, wrapped and clamped to three lines, then a metadata line
- * with the row's provenance and its age. (an earlier row drew a derived title
- * above a one-line preview; for the usual one-line draft that printed the
- * same words twice.) Hover or highlight trades the age for the three actions,
- * which is the same swap the prompt stash used - the metadata and the actions
- * occupy one cell and cross-fade, so the row never reflows under the pointer.
+ * The draft's text, wrapped and clamped to three lines, then a line with its
+ * age, where it came from and, on the highlighted row, its actions. (an
+ * earlier row drew a derived title above a one-line preview; for the usual
+ * one-line draft that printed the same words twice.) The actions keep their
+ * place on every row, so nothing moves as the highlight does.
  */
 export function DraftRow(props: DraftRowProps) {
   const {
     row,
     sourceChip,
     mobile,
+    rowKeys,
     onHighlight,
     onOpen,
     onCopy,
@@ -62,33 +66,6 @@ export function DraftRow(props: DraftRowProps) {
       onMouseMove={onHighlight}
       onSelect={() => onOpen("pointer")}
     >
-      <DraftRowBody
-        row={row}
-        sourceChip={sourceChip}
-        trailing={
-          <DraftRowTrailing
-            mobile={mobile}
-            relative={relative}
-            onOpen={onOpen}
-            onCopy={onCopy}
-            onDelete={onDelete}
-            deleteDisabledReason={deleteDisabledReason}
-          />
-        }
-      />
-    </CommandItem>
-  );
-}
-
-/** Content and metadata shared by the start-page picker and avatar dialog. */
-export function DraftRowBody(props: {
-  readonly row: DraftInventoryRow;
-  readonly sourceChip: string | null;
-  readonly trailing: ReactNode;
-}) {
-  const { row, sourceChip, trailing } = props;
-  return (
-    <>
       {/* The same read-only renderer the queue and the sent message use, so
           mention, slash-command and image chips survive the round trip
           instead of flattening to `@epic:<id>`. `emptyLabel` is the per-kind
@@ -100,10 +77,10 @@ export function DraftRowBody(props: {
         className="line-clamp-3 w-full text-ui-sm leading-5 break-words"
       />
       <span className="flex w-full min-w-0 items-center gap-1.5 text-ui-xs leading-5 text-muted-foreground">
-        <span className="min-w-0 flex-1" />
+        <span className="shrink-0 tabular-nums">{relative}</span>
         {sourceChip === null ? null : (
           <Badge variant="secondary" size="xs" className="min-w-0">
-            <span className="max-w-40 truncate">{sourceChip}</span>
+            <span className="truncate">{sourceChip}</span>
           </Badge>
         )}
         {row.open ? (
@@ -111,26 +88,33 @@ export function DraftRowBody(props: {
             In a tab
           </Badge>
         ) : null}
-        {trailing}
+        <span className="flex-1" />
+        <DraftRowActions
+          mobile={mobile}
+          rowKeys={rowKeys}
+          onOpen={onOpen}
+          onCopy={onCopy}
+          onDelete={onDelete}
+          deleteDisabledReason={deleteDisabledReason}
+        />
       </span>
-    </>
+    </CommandItem>
   );
 }
 
-export function DraftRowTrailing(props: {
+function DraftRowActions(props: {
   readonly mobile: boolean;
-  readonly relative: string;
+  readonly rowKeys: boolean;
   readonly onOpen: (input: AnalyticsDraftInput) => void;
   readonly onCopy: (input: AnalyticsDraftInput) => void;
   readonly onDelete: ((input: AnalyticsDraftInput) => void) | null;
   readonly deleteDisabledReason: string | null;
 }) {
-  const { mobile, relative, onOpen, onCopy, onDelete, deleteDisabledReason } =
+  const { mobile, rowKeys, onOpen, onCopy, onDelete, deleteDisabledReason } =
     props;
   if (mobile) {
     return (
       <span className="pointer-events-none relative flex shrink-0 items-center gap-0.5">
-        <span className="tabular-nums">{relative}</span>
         <DraftRowIconButton
           label="Copy draft"
           onPress={onCopy}
@@ -149,75 +133,66 @@ export function DraftRowTrailing(props: {
     );
   }
   return (
-    // ONE grid cell holding both layers, not an absolute overlay over the
-    // timestamp: the cell then measures the WIDER of the two, so the row
-    // reserves the space the action cluster needs and the preview beside it
-    // truncates. An absolutely-positioned cluster left the cell sized to the
-    // timestamp alone and painted over the source and `In a tab` badges.
-    //
-    // Only the visible layer takes the pointer. An element below opacity 1
-    // paints, and hit-tests, above the in-flow layer it shares the cell with,
-    // so the faded timestamp sat over the revealed `Delete` and its click
-    // opened the row instead, and the faded keys sat over the timestamp.
-    <span className="grid shrink-0 items-center justify-items-end">
-      <span className="col-start-1 row-start-1 tabular-nums transition-opacity group-hover/draft-row:pointer-events-none group-hover/draft-row:opacity-0 group-data-[selected=true]/draft-row:pointer-events-none group-data-[selected=true]/draft-row:opacity-0">
-        {relative}
-      </span>
-      <span className="group/draft-keys pointer-events-none col-start-1 row-start-1 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/draft-row:pointer-events-auto group-hover/draft-row:opacity-100 group-data-[selected=true]/draft-row:pointer-events-auto group-data-[selected=true]/draft-row:opacity-100">
-        <DraftRowKeyButton
-          label="Open draft"
-          word="Open"
-          glyph="↵"
-          shortcut="Enter"
-          onPress={onOpen}
-          disabledReason={null}
-        />
-        <DraftRowKeyButton
-          label="Copy draft"
-          word="Copy"
-          glyph="C"
-          shortcut="C"
-          onPress={onCopy}
-          disabledReason={null}
-        />
-        <DraftRowKeyButton
-          label="Delete draft"
-          word="Delete"
-          glyph="D"
-          shortcut="D"
-          onPress={onDelete}
-          disabledReason={deleteDisabledReason}
-        />
-      </span>
+    // On the highlighted row alone: the keys act on that row, whichever one
+    // the pointer rests over after a scroll.
+    <span className="invisible flex shrink-0 items-center gap-1 group-data-[selected=true]/draft-row:visible pointer-coarse:visible">
+      <DraftRowButton
+        label="Open draft"
+        word="Open"
+        shortcut={{ glyph: "↵", aria: "Enter" }}
+        destructive={false}
+        onPress={onOpen}
+        disabledReason={null}
+      />
+      <DraftRowButton
+        label="Copy draft"
+        word="Copy"
+        shortcut={rowKeys ? { glyph: "C", aria: "C" } : null}
+        destructive={false}
+        onPress={onCopy}
+        disabledReason={null}
+      />
+      <Separator orientation="vertical" className="mx-0.5 h-3" />
+      <DraftRowButton
+        label="Delete draft"
+        word="Delete"
+        shortcut={rowKeys ? { glyph: "D", aria: "D" } : null}
+        destructive
+        onPress={onDelete}
+        disabledReason={deleteDisabledReason}
+      />
     </span>
   );
 }
 
-/**
- * A key cap that names itself on hover. The cluster is what the pointer has to
- * be over, not the individual cap: three words at once is the legend, and
- * revealing them one at a time as the pointer crosses would make the row
- * twitch.
- */
-function DraftRowKeyButton(props: {
+function DraftRowButton(props: {
   readonly label: string;
   readonly word: string;
-  readonly glyph: string;
-  readonly shortcut: string;
+  readonly shortcut: { readonly glyph: string; readonly aria: string } | null;
+  readonly destructive: boolean;
   readonly onPress: ((input: AnalyticsDraftInput) => void) | null;
   readonly disabledReason: string | null;
 }) {
-  const { label, word, glyph, shortcut, onPress, disabledReason } = props;
+  const { label, word, shortcut, destructive, onPress, disabledReason } = props;
   const button = (
     <button
       type="button"
       aria-label={label}
       aria-disabled={onPress === null}
-      aria-keyshortcuts={shortcut}
-      className="inline-flex h-5 items-center gap-1 rounded px-0.5 text-ui-xs text-muted-foreground hover:text-foreground aria-disabled:cursor-not-allowed aria-disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+      aria-keyshortcuts={shortcut?.aria}
+      className={cn(
+        "inline-flex h-5 items-center gap-1 rounded px-1 text-ui-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring",
+        destructive
+          ? "text-destructive hover:bg-destructive/10"
+          : "text-muted-foreground hover:bg-foreground/8 hover:text-foreground",
+      )}
       onPointerDown={(event: MouseEvent<HTMLButtonElement>) => {
         event.preventDefault();
         event.stopPropagation();
+      }}
+      // cmdk would take Enter for the highlighted row; see the icon button.
+      onKeyDown={(event) => {
+        if (event.key === "Enter") event.stopPropagation();
       }}
       onClick={(event: MouseEvent<HTMLButtonElement>) => {
         event.preventDefault();
@@ -225,17 +200,14 @@ function DraftRowKeyButton(props: {
         onPress?.(event.detail === 0 ? "keyboard" : "pointer");
       }}
     >
-      {/* D14: hover OR highlight. The cluster hover is the pointer's way in;
-          the row's own selected state is the keyboard's, and without it a
-          user arrowing down a list sees three bare key caps and no words. */}
-      <span className="max-w-0 overflow-hidden opacity-0 transition-all duration-150 group-hover/draft-keys:max-w-16 group-hover/draft-keys:opacity-100 group-data-[selected=true]/draft-row:max-w-16 group-data-[selected=true]/draft-row:opacity-100">
-        {word}
-      </span>
-      <ShortcutHint>
-        <Kbd variant="mono" size="xs">
-          {glyph}
-        </Kbd>
-      </ShortcutHint>
+      {word}
+      {shortcut === null ? null : (
+        <ShortcutHint>
+          <Kbd variant="mono" size="xs">
+            {shortcut.glyph}
+          </Kbd>
+        </ShortcutHint>
+      )}
     </button>
   );
   return (

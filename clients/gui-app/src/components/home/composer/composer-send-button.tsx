@@ -10,7 +10,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
-import { ComposerQueueEditContext } from "@/components/home/composer/composer-queue-edit-context";
+import {
+  ComposerQueueEditContext,
+  type ComposerQueueEditAction,
+} from "@/components/home/composer/composer-queue-edit-context";
 import { useComposerTileId } from "@/components/home/composer/composer-tile-hooks";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
@@ -124,32 +127,47 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
     readStopHeld,
   );
   const touchSlop = phone && activeTurnStatus !== null;
+  const queueEdit = use(ComposerQueueEditContext);
 
-  const button =
-    activeTurnStatus === null || sendsMidTurn ? (
-      <SendButton
-        canSubmit={canSubmit}
-        attachmentPending={attachmentPending}
-        onPress={() => {
-          onSubmit();
-          if (phone) holdStopAfterSend(chatId);
-        }}
-        disabledHint={disabledHint}
-        queueing={activeTurnStatus !== null}
-        touchSlop={touchSlop}
-      />
-    ) : (
-      <StopButton
-        activeTurnStatus={activeTurnStatus}
-        disabled={
-          (phone && stopHeldNow) ||
-          stopDisabled ||
-          activeTurnStatus === "stopping"
-        }
-        onPress={onStopTurn}
-        touchSlop={touchSlop}
-      />
+  const send = (
+    <SendButton
+      canSubmit={canSubmit}
+      attachmentPending={attachmentPending}
+      onPress={() => {
+        onSubmit();
+        if (phone) holdStopAfterSend(chatId);
+      }}
+      disabledHint={disabledHint}
+      queueing={activeTurnStatus !== null}
+      queueEdit={queueEdit}
+      keyShortcuts={sendKeyShortcuts(queueEdit, phone)}
+      touchSlop={touchSlop}
+    />
+  );
+  if (activeTurnStatus === null) return send;
+  const stop = (
+    <StopButton
+      activeTurnStatus={activeTurnStatus}
+      disabled={
+        (phone && stopHeldNow) ||
+        stopDisabled ||
+        activeTurnStatus === "stopping"
+      }
+      onPress={onStopTurn}
+      touchSlop={touchSlop}
+    />
+  );
+  // An edit takes the row's own actions away, so the pointer saves it here,
+  // beside Stop, which keeps its place.
+  if (queueEdit !== null && !phone) {
+    return (
+      <span className="inline-flex gap-1">
+        {send}
+        {stop}
+      </span>
     );
+  }
+  const button = sendsMidTurn ? send : stop;
   if (!touchSlop) return button;
   return <span className={TOUCH_SLOP_CLEARANCE_CLASS_NAME}>{button}</span>;
 }
@@ -193,6 +211,10 @@ interface SendButtonProps {
   disabledHint: string | null;
   /** True while a turn runs and a press queues rather than sends. */
   queueing: boolean;
+  /** What a press does with the queued message being edited, if one is. */
+  queueEdit: ComposerQueueEditAction | null;
+  /** The keys that do what a press does, or `undefined` for none. */
+  keyShortcuts: string | undefined;
   /** Widen the hit area to 44px - only where the row leaves room for it. */
   touchSlop: boolean;
 }
@@ -204,6 +226,8 @@ function SendButton(props: SendButtonProps) {
     onPress,
     disabledHint,
     queueing,
+    queueEdit,
+    keyShortcuts,
     touchSlop,
   } = props;
   // Hint mode (e.g. no workspace) marks the button `aria-disabled` rather than
@@ -212,8 +236,7 @@ function SendButton(props: SendButtonProps) {
   // `title` is suppressed on a disabled <button>). Other disabled states keep
   // the real `disabled` attribute and the native title.
   const hintActive = disabledHint !== null;
-  const savesQueueEdit = use(ComposerQueueEditContext);
-  const label = sendButtonLabel(savesQueueEdit, queueing);
+  const label = sendButtonLabel(queueEdit, queueing);
   const press = usePressGuard(hintActive ? false : canSubmit, onPress);
 
   const button = (
@@ -238,10 +261,10 @@ function SendButton(props: SendButtonProps) {
           disabled={hintActive ? false : !canSubmit}
           aria-disabled={hintActive || undefined}
           aria-label={label}
-          aria-keyshortcuts="Meta+Enter Control+Enter"
+          aria-keyshortcuts={keyShortcuts}
           className={cn(BUTTON_CLASS_NAME, touchSlop && TOUCH_SLOP_CLASS_NAME)}
         >
-          {sendButtonIcon(attachmentPending, savesQueueEdit)}
+          {sendButtonIcon(attachmentPending, queueEdit)}
         </Button>
       </span>
     </TooltipWrapper>
@@ -309,14 +332,31 @@ function StopButton(props: StopButtonProps) {
   );
 }
 
-function sendButtonLabel(savesQueueEdit: boolean, queueing: boolean): string {
-  if (savesQueueEdit) return "Save to queue";
+/**
+ * Mod+Enter sends, but on an edit it can also steer the message into the
+ * running turn, so there the button names plain Enter, which saves as a press
+ * does. On a phone Return is a new line, and no key saves.
+ */
+function sendKeyShortcuts(
+  queueEdit: ComposerQueueEditAction | null,
+  phone: boolean,
+): string | undefined {
+  if (queueEdit === null) return "Meta+Enter Control+Enter";
+  return phone ? undefined : "Enter";
+}
+
+function sendButtonLabel(
+  queueEdit: ComposerQueueEditAction | null,
+  queueing: boolean,
+): string {
+  if (queueEdit === "save") return "Save to queue";
+  if (queueEdit === "side-conversation") return "Start side conversation";
   return queueing ? "Queue" : "Send";
 }
 
 function sendButtonIcon(
   attachmentPending: boolean,
-  savesQueueEdit: boolean,
+  queueEdit: ComposerQueueEditAction | null,
 ): ReactNode {
   if (attachmentPending) {
     return (
@@ -327,7 +367,7 @@ function sendButtonIcon(
       />
     );
   }
-  return savesQueueEdit ? (
+  return queueEdit === "save" ? (
     <Check className="size-4" />
   ) : (
     <ArrowUp className="size-4" />

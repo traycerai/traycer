@@ -52,7 +52,8 @@ interface PathPress {
  * name takes at most two fifths of the path; while this thread is named, the
  * source's title takes at most two fifths too, the two shrink together when
  * the row runs short, and this thread's title keeps at least `min-w-16` and
- * takes the rest. Without it, the source's title takes the rest.
+ * takes the rest. Without it, the source's title takes the rest. On a line
+ * under 34rem that folds threads, the bot is its face alone.
  */
 export function CourierThreadPathRow(props: {
   readonly press: PathPress;
@@ -74,7 +75,12 @@ export function CourierThreadPathRow(props: {
         // transparent outline in the system colour instead.
         className="flex min-w-0 flex-1 items-center gap-1.5 [&_button:focus-visible]:outline-hidden"
       >
-        <PathBot press={press} bot={row.bot} faceOnly={row.botFaceOnly} />
+        <PathBot
+          press={press}
+          bot={row.bot}
+          faceOnly={row.botFaceOnly}
+          yields={row.folded.length > 0}
+        />
         <PathChevron />
         {row.folded.length > 0 ? (
           <>
@@ -121,13 +127,15 @@ function PathBot(props: {
   readonly press: PathPress;
   readonly bot: TaskChatRow;
   readonly faceOnly: boolean;
+  /** Beside "•••" its name gives way to the threads' on a narrow line. */
+  readonly yields: boolean;
 }): ReactNode {
-  const { press, bot, faceOnly } = props;
+  const { press, bot, faceOnly, yields } = props;
   const name = displayTitle(bot.title, "bot");
   const { ref, isTruncated } = useIsTextTruncated<HTMLSpanElement>(name);
   return (
     <TooltipWrapper
-      label={faceOnly || isTruncated ? name : null}
+      label={faceOnly || yields || isTruncated ? name : null}
       side="bottom"
       sideOffset={undefined}
       align="start"
@@ -145,7 +153,13 @@ function PathBot(props: {
       >
         <BotMascot chatId={bot.id} appearance={bot.appearance ?? null} />
         {faceOnly ? null : (
-          <span ref={ref} className="truncate">
+          <span
+            ref={ref}
+            className={cn(
+              "truncate",
+              yields && "@max-[34rem]/thread-header:hidden",
+            )}
+          >
             {name}
           </span>
         )}

@@ -435,6 +435,7 @@ function makeHostWorkspaceSubpage(
   return {
     id: `open:terminals:new:host:${host.hostId}`,
     title: `Create terminal on ${host.name}`,
+    lists: "folders",
     useItems: (ctx) => useHostWorkspaceSubpageItems(ctx, host, readHosts),
   };
 }
@@ -538,6 +539,7 @@ function useNewTerminalWorkspaceItems(
 const NEW_TERMINAL_WORKSPACE_SUBPAGE: CommandSubpage = {
   id: "open:terminals:new:workspace",
   title: "Create terminal in folder",
+  lists: "folders and hosts",
   useItems: useNewTerminalWorkspaceItems,
 };
 
@@ -590,7 +592,7 @@ export function useTerminalsOpenerItems(
     const newTerminal = openerSubpageLeaf({
       id: "open:terminals:new",
       label: "New terminal",
-      keywords: ["new", "terminal", "shell"],
+      keywords: ["new", "create", "terminal", "shell"],
       subpage: NEW_TERMINAL_WORKSPACE_SUBPAGE,
     });
     const existing = sessions.map((session) => {

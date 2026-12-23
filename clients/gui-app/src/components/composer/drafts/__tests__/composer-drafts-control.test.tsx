@@ -39,6 +39,7 @@ import {
   type LandingDraftWorkspaceSnapshot,
 } from "@/stores/home/landing-draft-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 
 /**
@@ -200,6 +201,7 @@ describe("ComposerDraftsControl", () => {
   });
 
   afterEach(() => {
+    useDesktopDialogStore.getState().close();
     cleanup();
     releaseDraftMirrorSession(HOST_ID);
     resetDraftMirrorCoordinatorForTests();
@@ -586,7 +588,21 @@ describe("ComposerDraftsControl", () => {
     expect(pressKeyPrevented("Enter")).toBe(false);
   });
 
-  it("reveals the action words on the highlighted row, not only on hover", () => {
+  it("leads from the start page's other drafts to every draft", () => {
+    renderLandingControl("landing-active");
+    openList();
+    expect(screen.getByText("Other drafts")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Search all drafts…" }));
+
+    expect(listedRowIds()).toEqual([]);
+    expect(useDesktopDialogStore.getState()).toMatchObject({
+      activeDialog: "drafts",
+      draftsEntryPoint: "button",
+    });
+  });
+
+  it("shows the actions on the highlighted row alone", () => {
     renderLandingControl("landing-active");
     openList();
 
@@ -597,16 +613,14 @@ describe("ComposerDraftsControl", () => {
     );
     expect(row?.getAttribute("data-selected")).toBe("true");
 
-    const word = screen.getByRole("button", {
-      name: "Open draft",
-    }).firstElementChild;
-    expect(word?.textContent).toBe("Open");
-    // jsdom loads no stylesheet, so the reveal is asserted as the two rules
-    // that carry it: the row's highlight and the cluster's hover.
-    expect(word?.className).toContain(
-      "group-data-[selected=true]/draft-row:opacity-100",
-    );
-    expect(word?.className).toContain("group-hover/draft-keys:opacity-100");
+    // jsdom loads no stylesheet, so the reveal is asserted as the rule that
+    // carries it: the row's highlight, and not the pointer resting over it.
+    const open = screen.getByRole("button", { name: "Open draft" });
+    expect(open.textContent).toContain("Open");
+    const actions = open.parentElement?.className ?? "";
+    expect(actions).toContain("invisible");
+    expect(actions).toContain("group-data-[selected=true]/draft-row:visible");
+    expect(actions).not.toContain("hover");
   });
 
   it("does not keyboard-delete a host-held row while this host is starting", () => {

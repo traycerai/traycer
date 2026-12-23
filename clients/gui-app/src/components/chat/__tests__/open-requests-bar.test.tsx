@@ -7,8 +7,9 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import { ChatTranscriptPaneContext } from "@/components/chat/chat-transcript-pane-context";
 import { ChatDockLineSegment } from "@/components/chat/chat-dock-compact-strip";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
@@ -128,6 +129,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   session.handle.dispose();
   mockSession.handle = null;
   mockSession.byHost.clear();
@@ -263,6 +265,67 @@ describe("OpenRequestsReader", () => {
       tileInstanceId: "tile-1",
     });
   });
+
+  it.each(["in the transcript's pane", "in a restored chat's own dock"])(
+    "opening the list lifts a card's buttons clear of it, with the dock %s",
+    async (where) => {
+      const apart = where.startsWith("in a restored");
+      // Down the screen: the view is 0 to 800, the card ends at 700, and the
+      // dock, whose list is 300 tall, then begins at 500.
+      const boxes: Readonly<Record<string, readonly [number, number]>> = {
+        pane: [0, 800],
+        view: [0, 800],
+        card: [600, 700],
+        dock: [500, 800],
+        list: [500, 800],
+      };
+      vi.spyOn(
+        HTMLElement.prototype,
+        "getBoundingClientRect",
+      ).mockImplementation(function (this: HTMLElement) {
+        const name =
+          this.dataset.testid === "open-requests-list"
+            ? "list"
+            : (this.dataset.box ?? "pane");
+        const [top, bottom] = boxes[name];
+        return new DOMRect(0, top, 400, bottom - top);
+      });
+      function Tile(): ReactNode {
+        const pane = useRef<HTMLDivElement>(null);
+        const dock = (
+          <div data-chat-lower-surfaces-overlay="" data-box="dock">
+            <ChatTranscriptPaneContext value={pane}>
+              <RequestsLineHarness mounted />
+            </ChatTranscriptPaneContext>
+          </div>
+        );
+        return (
+          <>
+            <div ref={pane} data-chat-pane="" data-box="pane">
+              <div
+                data-testid="transcript"
+                data-box="view"
+                style={{ overflowY: "auto" }}
+              >
+                <div data-request-card="" data-box="card" />
+              </div>
+              {apart ? null : dock}
+            </div>
+            {apart ? <div data-chat-pane="">{dock}</div> : null}
+          </>
+        );
+      }
+      seatRequests(session, OWNER_ACCESS, [WITH_PICK]);
+      render(withProviders(<Tile />, null));
+
+      fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+
+      // The card's foot, clear of the list by the gap between them.
+      await vi.waitFor(() => {
+        expect(screen.getByTestId("transcript").scrollTop).toBe(700 - 500 + 16);
+      });
+    },
+  );
 
   it("closes the open list on Escape and returns focus to the chip", () => {
     seatRequests(session, OWNER_ACCESS, [WITH_PICK]);

@@ -1,9 +1,10 @@
+/** Each also reads with a project in it: "Where shall we start in atlas?" */
 const PROMPT_POOL: ReadonlyArray<string> = [
   "What should we work on?",
   "What's on your mind?",
   "Where shall we start?",
   "What's next on the list?",
-  "Ready when you are.",
+  "What are we building?",
   "Let's ship something.",
 ];
 

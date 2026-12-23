@@ -206,7 +206,8 @@ function ExchangeLineOpener(props: {
   return (
     <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
       <DropdownMenuTrigger asChild>{button}</DropdownMenuTrigger>
-      <DropdownMenuContent align="start">
+      {/* Its own width: the names in it can still arrive while it is open. */}
+      <DropdownMenuContent align="start" className="w-[min(90vw,18rem)]">
         {peers.map((peer, index) => (
           <DropdownMenuItem
             key={peer}

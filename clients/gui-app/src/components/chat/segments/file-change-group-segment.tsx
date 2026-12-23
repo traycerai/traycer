@@ -65,6 +65,7 @@ export function FileChangeGroupSegment(props: FileChangeGroupSegmentProps) {
       />
       <span className="shrink-0 text-ui-sm font-medium text-foreground/85">
         Changes
+        <span className="@max-[22rem]:sr-only"> in this turn</span>
       </span>
       <span aria-hidden className="shrink-0 text-muted-foreground/85">
         ·
@@ -94,10 +95,9 @@ export function FileChangeGroupSegment(props: FileChangeGroupSegmentProps) {
         >
           <Button
             type="button"
-            variant={undoState.enabled ? "default" : "outline"}
+            variant="outline"
             size="xs"
             aria-disabled={!undoState.enabled || undoState.pending}
-            aria-label="Undo changes"
             data-testid="checkpoint-undo-button"
             data-disabled={!undoState.enabled || undoState.pending}
             className="data-[disabled=true]:pointer-events-auto data-[disabled=true]:opacity-50"
@@ -116,7 +116,7 @@ export function FileChangeGroupSegment(props: FileChangeGroupSegmentProps) {
             ) : (
               <RotateCcw className="size-3" aria-hidden />
             )}
-            Undo
+            Undo turn
           </Button>
         </TooltipWrapper>
       </div>

@@ -1,5 +1,5 @@
 import type { ComponentPropsWithoutRef, Ref } from "react";
-import { SlidersHorizontal } from "lucide-react";
+import { ChevronDown, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -30,6 +30,7 @@ export function EpicsFilterTrigger({
           {selectedCount}
         </span>
       ) : null}
+      <ChevronDown className="size-3" />
     </Button>
   );
 }

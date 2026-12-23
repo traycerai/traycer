@@ -16,11 +16,11 @@ import {
   ClipboardList,
   GripVertical,
   ChevronDown,
+  CornerDownRight,
   Inbox,
   ListOrdered,
   Pencil,
   Play,
-  SendHorizontal,
   Trash2,
   TriangleAlert,
   Undo2,
@@ -107,7 +107,8 @@ interface QueuedMessageRowActionState {
   readonly isTransient: boolean;
   readonly isLocked: boolean;
   readonly actionsDisabled: boolean;
-  readonly steerNowDisabled: boolean;
+  /** Why the row cannot be steered now, or `null` when it can. */
+  readonly steerBlockedReason: string | null;
 }
 
 interface QueuedMessageRowActionStateInput {
@@ -790,7 +791,7 @@ function QueuedMessageRowContent(props: {
           // room and the negative margin hands it back, so the row measures
           // what it did.
           "-my-0.5 py-0.5 pr-1 wrap-break-word",
-          compact ? CONTENT_SCROLL_COMPACT : CONTENT_SCROLL_FULL,
+          props.agentFold === null ? CONTENT_SCROLL_FULL : CONTENT_UNCAPPED,
           CHAT_DOCK_PANEL_ROW_TEXT,
         )}
         data-testid="queued-message-content-scroll"
@@ -809,7 +810,7 @@ function QueuedMessageRowContent(props: {
           {props.showOwnerActions ? (
             <QueuedMessageRowActions
               actionsDisabled={props.actionState.actionsDisabled}
-              steerNowDisabled={props.actionState.steerNowDisabled}
+              steerBlockedReason={props.actionState.steerBlockedReason}
               editCopy={props.editActionCopy}
               onEdit={props.handleEdit}
               onCancel={props.handleCancel}
@@ -829,7 +830,14 @@ function QueuedMessageRowContent(props: {
           ) : null}
         </QueuedMessageFloatingChrome>
         {/* Centres the first line on the toolbar beside it. */}
-        <div className={cn(framed && "pt-1.25")}>
+        <div
+          className={cn(
+            framed && "pt-1.25",
+            // An unfolded agent message is read, so it starts under its sender
+            // and status and keeps one left edge.
+            props.agentFold !== null && !compact && "clear-both pt-1",
+          )}
+        >
           <QueuedMessageRowText item={item} agentFold={props.agentFold} />
         </div>
       </div>
@@ -849,14 +857,15 @@ function QueuedMessageRowContent(props: {
 /** A row's text at its usual three-line cap. */
 const CONTENT_SCROLL_FULL = "max-h-[calc(3lh+--spacing(2.25))] overflow-y-auto";
 /**
- * A folded agent row's box. NOT clipped (#2441): the sender chip
+ * An agent row's box. NOT clipped (#2441): the sender chip
  * and the status toolbar float in this box and are taller than a text line,
  * so a one-line cap here cropped them, and at a narrow width wrapped them out
- * of sight altogether. `flow-root` contains the floats instead, and the one
- * line is the PROSE's limit (`COMPACT_PREVIEW`), so a row the width can hold
- * on one line measures exactly what a three-line row with one line does.
+ * of sight altogether. `flow-root` contains the floats instead, and folded,
+ * the one line is the PROSE's limit (`COMPACT_PREVIEW`), so a row the width
+ * can hold on one line measures exactly what a three-line row with one line
+ * does. Unfolded it shows the whole message; the list around it scrolls.
  */
-const CONTENT_SCROLL_COMPACT = "flow-root";
+const CONTENT_UNCAPPED = "flow-root";
 /**
  * The folded prose (plain text): one line, ellipsized, never taller than that
  * line. It is
@@ -1522,7 +1531,6 @@ function queuedMessageRowLocked(
 function queuedMessageRowActionState(
   input: QueuedMessageRowActionStateInput,
 ): QueuedMessageRowActionState {
-  const isOptimistic = isOptimisticQueuedItem(input.item);
   const isSteering = input.item.status === "steering";
   const isTransient = isSteering || input.item.status === "injected";
   const isLocked = queuedMessageRowLocked(input.item, input.inFlight);
@@ -1533,16 +1541,29 @@ function queuedMessageRowActionState(
     isTransient,
     isLocked,
     actionsDisabled: !input.canAct || input.readOnly || isLocked,
-    steerNowDisabled:
-      !input.canAct ||
-      input.readOnly ||
-      input.queueStatus === "paused" ||
-      input.activeTurnStatus !== "running" ||
-      isOptimistic ||
-      input.item.status === "paused" ||
-      isTransient ||
-      input.hasSteerRestartPending,
+    steerBlockedReason: queuedMessageSteerBlockedReason(input, isTransient),
   };
+}
+
+function queuedMessageSteerBlockedReason(
+  input: QueuedMessageRowActionStateInput,
+  isTransient: boolean,
+): string | null {
+  if (!input.canAct || input.readOnly) {
+    return "This message can't be steered from here";
+  }
+  if (input.queueStatus === "paused" || input.item.status === "paused") {
+    return "Can't steer while the queue is paused";
+  }
+  if (input.activeTurnStatus !== "running") {
+    return "Nothing is running to steer";
+  }
+  if (isOptimisticQueuedItem(input.item)) return "Not confirmed yet";
+  if (isTransient) return "Already going into the running turn";
+  if (input.hasSteerRestartPending) {
+    return "Another message is steering the running turn";
+  }
+  return null;
 }
 
 /**
@@ -1562,7 +1583,7 @@ function queuedMessageRowActionState(
 export const QUEUED_MESSAGE_STEER_LABEL = "Steer";
 export const QUEUED_MESSAGE_QUEUED_LABEL = "Queued";
 export const QUEUED_MESSAGE_PAUSED_LABEL = "Paused";
-export const QUEUED_MESSAGE_EDITING_LABEL = "Editing";
+const QUEUED_MESSAGE_EDITING_LABEL = "Editing";
 
 type QueuedMessageStatusLabel =
   | typeof QUEUED_MESSAGE_STEER_LABEL
@@ -1919,7 +1940,7 @@ function QueuedMessageAbortSteerButton(props: {
 
 function QueuedMessageRowActions(props: {
   readonly actionsDisabled: boolean;
-  readonly steerNowDisabled: boolean;
+  readonly steerBlockedReason: string | null;
   readonly editCopy: QueuedMessageEditActionCopy | null;
   readonly onEdit: () => void;
   readonly onCancel: () => void;
@@ -1935,19 +1956,21 @@ function QueuedMessageRowActions(props: {
             <span className="inline-flex shrink-0">
               <Button
                 type="button"
-                size="icon-xs"
+                size="xs"
                 variant="muted"
                 className="shrink-0"
-                disabled={props.steerNowDisabled}
+                disabled={props.steerBlockedReason !== null}
                 aria-label="Steer queued message now"
                 onClick={props.onSteerNow}
               >
-                <SendHorizontal className="size-3.5" />
+                <CornerDownRight aria-hidden className="size-3.5" />
+                <span className="@max-[24rem]:sr-only">Steer</span>
               </Button>
             </span>
           </TooltipTrigger>
           <TooltipContent sideOffset={6}>
-            Steer this message ahead of the queue
+            {props.steerBlockedReason ??
+              "Steer this message ahead of the queue"}
           </TooltipContent>
         </Tooltip>
       ) : null}
@@ -1972,6 +1995,7 @@ function QueuedMessageRowActions(props: {
             </Button>
           </TooltipWrapper>
         ) : null}
+        <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />
         <TooltipWrapper
           label="Delete queued message"
           side="top"

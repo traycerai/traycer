@@ -279,15 +279,15 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
             <LiveElapsed startedAt={group.activeStartedAt} />
           </span>
         ) : null}
-        {/* Trailing, and revealed only on hover/focus/open. A leading caret
-          beside the Box icon gave every collapsed run two glyphs before its
-          first word, so the row read as decorated rather than as a title. */}
+        {/* Trailing: a leading caret beside the Box icon gave every collapsed
+          run two glyphs before its first word, so the row read as decorated
+          rather than as a title. Always drawn, or a folded run reads as a
+          plain line of status text. */}
         <ChevronRight
           className={cn(
-            "size-3.5 shrink-0 -translate-x-1 text-muted-foreground/65 opacity-0 transition-[opacity,transform,color]",
-            "group-hover/activity:translate-x-0 group-hover/activity:text-foreground group-hover/activity:opacity-100",
-            "group-focus-visible/activity:translate-x-0 group-focus-visible/activity:text-foreground group-focus-visible/activity:opacity-100",
-            "group-data-[state=open]/activity:translate-x-0 group-data-[state=open]/activity:rotate-90 group-data-[state=open]/activity:text-foreground group-data-[state=open]/activity:opacity-100",
+            "size-3.5 shrink-0 text-muted-foreground/65 transition-[transform,color]",
+            "group-hover/activity:text-foreground group-focus-visible/activity:text-foreground",
+            "group-data-[state=open]/activity:rotate-90 group-data-[state=open]/activity:text-foreground",
           )}
           aria-hidden
         />

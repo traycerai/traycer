@@ -71,7 +71,7 @@ export function ImageAttachmentChip(props: ImageAttachmentChipProps) {
     });
   const image = useComposerImage(props);
   return (
-    <div className="group relative size-14 shrink-0 overflow-hidden rounded-md border border-border/70 bg-foreground/5">
+    <div className="relative size-14 shrink-0 overflow-hidden rounded-md border border-border/70 bg-foreground/5">
       <span
         className="pointer-events-none absolute left-0.5 top-0.5 z-10 flex h-4 min-w-4 items-center justify-center rounded-sm border border-border/70 bg-background/90 px-1 text-[0.625rem] font-semibold leading-none text-foreground shadow-sm"
         data-composer-image-strip-badge={label.badgeLabel}
@@ -133,7 +133,7 @@ export function ImageAttachmentChip(props: ImageAttachmentChipProps) {
             event.stopPropagation();
             onRemove(atom.id);
           }}
-          className="absolute right-0.5 top-0.5 z-10 size-4 rounded-full opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+          className="absolute top-0.5 right-0.5 z-10 size-4 rounded-full before:absolute before:-inset-1"
         >
           <X className="size-3" aria-hidden />
         </Button>

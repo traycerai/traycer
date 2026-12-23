@@ -2,8 +2,8 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
 
 /**
  * Whether a bot's conversation ends on the person's own message although the
- * bot has answered it: the finished turn after it wrote text and sent the
- * person none of it, so only Detailed view draws the answer. `messages` are
+ * bot has finished the turn after it: the turn wrote text and sent the person
+ * none of it, so only Detailed view draws what it wrote. `messages` are
  * the chat's rows up to its newest, `drawn` those the conversation draws.
  */
 export function endsOnUnsentReply(

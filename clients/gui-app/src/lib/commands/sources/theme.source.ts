@@ -1,5 +1,5 @@
 /**
- * Root: one "Change theme" entry. Sub-page: Light / Dark / System.
+ * Root: one "Change theme…" entry. Sub-page: Light / Dark / System.
  * Collapsed behind a sub-page because theme flips are rare enough
  * that surfacing three rows on the palette root pushes more
  * valuable items off screen.
@@ -60,7 +60,7 @@ const THEME_SUBPAGE: CommandSubpage = {
 
 const CHANGE_THEME_ITEM: CommandItem = {
   id: "theme:change",
-  label: "Change theme",
+  label: "Change theme…",
   description: null,
   keywords: withSubpageLabels(["theme", "appearance"], [THEME_SUBPAGE_ITEMS]),
   group: "theme",

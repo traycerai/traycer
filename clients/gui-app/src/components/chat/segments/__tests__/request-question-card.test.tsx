@@ -300,6 +300,9 @@ describe("RequestQuestionCard open", () => {
     );
     expect(screen.getAllByRole("button", { name: "Option A" })).toHaveLength(2);
     expect(press("Send answers")).toBeDefined();
+    expect(screen.getByText("0 of 2 answered")).toBeDefined();
+    fireEvent.click(screen.getAllByRole("button", { name: "Option A" })[0]);
+    expect(screen.getByText("1 of 2 answered")).toBeDefined();
     unmount();
 
     render(
@@ -311,7 +314,7 @@ describe("RequestQuestionCard open", () => {
       ),
     );
     expect(screen.getByText("1 of 2")).toBeDefined();
-    expect(press("Skip all")).toBeDefined();
+    expect(press("Skip both")).toBeDefined();
     fireEvent.click(press("Next"));
     expect(screen.getByText("2 of 2")).toBeDefined();
     expect(press("Send answers")).toBeDefined();
@@ -408,7 +411,7 @@ describe("RequestQuestionCard option details", () => {
       screen.queryByRole("button", { name: "Side rail details" }),
     ).toBeNull();
 
-    fireEvent.click(press("Top bar details"));
+    fireEvent.click(press("Preview, Top bar"));
     expect(screen.getByText(/\[Home\] \[Docs\] \[Pricing\]/)).toBeDefined();
 
     fireEvent.click(press("Top bar"));

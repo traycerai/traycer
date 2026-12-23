@@ -479,6 +479,9 @@ function ReasoningLevelSlider(props: ReasoningLevelSliderProps) {
 
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2 px-1">
+      <span aria-hidden className="shrink-0 text-ui-xs text-muted-foreground">
+        Effort
+      </span>
       {/* Keep a generous pointer target around the slimmer track, with room
           for the thumb and its focus ring beyond the capsule. */}
       <Slider

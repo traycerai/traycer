@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Check, ChevronDown, Laptop, Lock, Search, Split } from "lucide-react";
 import type { WorktreeFolderIntent } from "@traycer/protocol/host/worktree-schemas";
 import { NoMatchState } from "@/components/ui/empty-state";
@@ -6,9 +12,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -26,7 +31,6 @@ import {
   worktreeImportRows,
   type UnifiedPickerWorktreeRow,
 } from "@/components/home/worktree/worktree-unified-picker-model";
-import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import { cn } from "@/lib/utils";
@@ -39,7 +43,7 @@ import {
 } from "./workspace-run-item";
 import { promotePickerRow } from "./promote-picker-row";
 
-// Above this many on-disk worktrees the submenu shows a search bar; the list is
+// Above this many on-disk worktrees the menu shows a search bar; the list is
 // always height-capped to ~5 rows and scrolls beyond that.
 const EXISTING_WORKTREE_SEARCH_THRESHOLD = 5;
 const NON_GIT_LOCATION_DISABLED_REASON =
@@ -85,9 +89,9 @@ function LocationGlyph(props: { readonly value: FolderLocationValue }) {
 }
 
 /**
- * The per-row Location control: a dropdown with This folder / New worktree / Existing
- * worktree. Existing worktree opens a submenu of on-disk worktrees built from
- * the summary alone (no `listBranches`); one click adopts it (→ `import`). The
+ * The per-row Location control: a dropdown with This folder / New worktree, then
+ * the on-disk worktrees, built from the summary alone (no `listBranches`); one
+ * click adopts one (→ `import`). The
  * value is derived from `currentIntent.kind ?? mode`. Disabled (with the rebind
  * tooltip) when `item.modeDisabled`. A non-git folder offers This folder only.
  */
@@ -204,17 +208,26 @@ function FolderLocationMenu(props: {
   readonly boundaryEl: HTMLElement | null;
 }) {
   const { item, value, importRows } = props;
+  const searchRef = useRef<HTMLInputElement>(null);
   return (
-    // Non-modal so the menu's focus scope doesn't trap focus back into the menu:
-    // that trap is what stole the search autofocus in the "Existing worktree"
-    // submenu (its search input lives outside the roving menu-item focus).
+    // Non-modal so the menu's focus scope doesn't trap focus back into its
+    // items: the search field is not one of them.
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>{props.trigger}</DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
         data-testid="folder-location-menu"
         container={props.boundaryEl ?? undefined}
-        className="w-[min(80vw,15rem)]"
+        className="w-[min(90vw,22rem)]"
+        // Typing goes to the search from any item, where there is one.
+        onKeyDownCapture={(event) => {
+          const search = searchRef.current;
+          if (search === null || event.target === search) return;
+          if (event.key === " " || event.key.length !== 1) return;
+          if (event.ctrlKey || event.metaKey || event.altKey) return;
+          event.stopPropagation();
+          search.focus();
+        }}
       >
         <DropdownMenuItem
           data-testid="folder-location-local"
@@ -250,31 +263,17 @@ function FolderLocationMenu(props: {
             No other worktrees in this repository
           </p>
         ) : (
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger
-              data-testid="folder-location-existing"
-              aria-current={value === "import" ? "true" : undefined}
-            >
-              <Split className="size-4 rotate-90" aria-hidden />
-              <span className="flex-1">Existing worktree</span>
-              {value === "import" ? (
-                <Check className="size-4" aria-hidden />
-              ) : null}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent
-              container={props.boundaryEl ?? undefined}
-              className="w-[min(90vw,22rem)]"
-            >
-              <ExistingWorktreeList
-                rows={importRows}
-                promoteRowId={
-                  importRows.find((row) => row.selected)?.id ?? null
-                }
-                uncommittedByPath={props.uncommittedByPath}
-                onSelect={item.onEmit}
-              />
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>Existing worktrees</DropdownMenuLabel>
+            <ExistingWorktreeList
+              rows={importRows}
+              promoteRowId={importRows.find((row) => row.selected)?.id ?? null}
+              uncommittedByPath={props.uncommittedByPath}
+              onSelect={item.onEmit}
+              searchRef={searchRef}
+            />
+          </>
         )}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -282,64 +281,29 @@ function FolderLocationMenu(props: {
 }
 
 /**
- * The on-disk worktree list inside the Location "Existing worktree" submenu. The
- * list is always height-capped to ~5 rows and scrolls beyond that; a search bar
- * appears once the worktrees exceed {@link EXISTING_WORKTREE_SEARCH_THRESHOLD}.
- * Mounted only while the submenu is open, so the query resets per open and the
- * search autofocuses on a pointer that can type without covering the list.
- * `onKeyDown` stops typed characters from reaching the
- * menu's typeahead, bridges vertical arrows into the filtered menu items, and
- * lets Escape reach Radix's dismissal handler.
+ * The on-disk worktrees inside the Location menu. The list is always
+ * height-capped to ~5 rows and scrolls beyond that; a search bar appears once
+ * the worktrees exceed {@link EXISTING_WORKTREE_SEARCH_THRESHOLD}. Mounted only
+ * while the menu is open, so the query resets per open. `onKeyDown` stops typed
+ * characters from reaching the menu's typeahead, bridges vertical arrows into
+ * the menu items, and lets Escape reach Radix's dismissal handler.
  */
-export function ExistingWorktreeList(props: {
+function ExistingWorktreeList(input: {
   readonly rows: ReadonlyArray<UnifiedPickerWorktreeRow>;
   readonly promoteRowId: string | null;
   readonly uncommittedByPath: ReadonlyMap<string, number>;
   readonly onSelect: (intent: WorktreeFolderIntent) => void;
+  readonly searchRef: RefObject<HTMLInputElement | null>;
 }) {
-  const inputRef = useRef<HTMLInputElement>(null);
+  // Apart, or every other `props.x` read below counts as a ref's.
+  const { searchRef, ...props } = input;
   const listRef = useRef<HTMLDivElement>(null);
-  const allowOpenFocusRecoveryRef = useRef(true);
   const [query, setQuery] = useState("");
   const rows = useMemo(
     () => promotePickerRow(props.rows, props.promoteRowId),
     [props.rows, props.promoteRowId],
   );
   const showSearch = props.rows.length > EXISTING_WORKTREE_SEARCH_THRESHOLD;
-
-  // A hover-opened Radix submenu keeps focus on its trigger and pulls focus back
-  // off the search for a frame or two after open. Set the focus, then re-assert
-  // it a bounded number of times when the menu reclaims it (the non-modal menu
-  // above means nothing keeps trapping it afterwards), so the search ends up
-  // focused without fighting a deliberate later focus change.
-  //
-  // None of that applies to a touch pointer, where focusing the search raises a
-  // software keyboard over the rows and the reclaim-on-blur loop would then
-  // fight the very tap that dismissed it. There is no hover-open on touch
-  // either, so the whole recovery has nothing to recover from: focus stays on
-  // the submenu trigger the tap put it on.
-  const coarsePointer = useCoarsePointer();
-  useEffect(() => {
-    if (!showSearch || coarsePointer) return;
-    const input = inputRef.current;
-    if (input === null) return;
-    let reclaims = 0;
-    const focusSearch = (): void => {
-      if (allowOpenFocusRecoveryRef.current && input.isConnected) input.focus();
-    };
-    const handleBlur = (): void => {
-      if (!allowOpenFocusRecoveryRef.current) return;
-      if (reclaims >= 4) return;
-      reclaims += 1;
-      window.requestAnimationFrame(focusSearch);
-    };
-    const frame = window.requestAnimationFrame(focusSearch);
-    input.addEventListener("blur", handleBlur);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      input.removeEventListener("blur", handleBlur);
-    };
-  }, [coarsePointer, showSearch]);
 
   const needle = query.trim().toLowerCase();
   const filtered =
@@ -351,17 +315,20 @@ export function ExistingWorktreeList(props: {
             row.worktreePath.toLowerCase().includes(needle),
         );
 
-  const focusFilteredRow = (edge: "first" | "last"): void => {
-    const list = listRef.current;
-    if (list === null) return;
-    const items = list.querySelectorAll<HTMLElement>(
-      '[data-slot="dropdown-menu-item"]:not([data-disabled])',
+  // From the search: down to the first match, up to the item over it.
+  const focusItem = (from: HTMLElement, down: boolean): void => {
+    const menu = from.closest('[role="menu"]');
+    const items = Array.from(
+      menu?.querySelectorAll<HTMLElement>(
+        '[data-slot="dropdown-menu-item"]:not([data-disabled])',
+      ) ?? [],
     );
-    if (items.length === 0) return;
-    const item =
-      edge === "first" ? items.item(0) : items.item(items.length - 1);
-    allowOpenFocusRecoveryRef.current = false;
-    item.focus();
+    const listed = (item: HTMLElement) =>
+      listRef.current?.contains(item) === true;
+    const target = down
+      ? items.find(listed)
+      : items.findLast((item) => !listed(item));
+    target?.focus();
   };
 
   return (
@@ -370,7 +337,7 @@ export function ExistingWorktreeList(props: {
         <div className="pb-1">
           <InputGroup className="h-8!" variant="search">
             <InputGroupInput
-              ref={inputRef}
+              ref={searchRef}
               value={query}
               placeholder="Search worktrees"
               aria-label="Search worktrees"
@@ -383,9 +350,7 @@ export function ExistingWorktreeList(props: {
                 ) {
                   event.preventDefault();
                   event.stopPropagation();
-                  focusFilteredRow(
-                    navigationKey === "ArrowDown" ? "first" : "last",
-                  );
+                  focusItem(event.currentTarget, navigationKey === "ArrowDown");
                   return;
                 }
                 if (event.key !== "Escape") event.stopPropagation();
@@ -400,13 +365,13 @@ export function ExistingWorktreeList(props: {
       <div
         ref={listRef}
         // When the search bar is shown the height is PINNED (not capped) so
-        // filtering the list down doesn't shrink the submenu and trigger Radix
+        // filtering the list down doesn't shrink the menu and trigger Radix
         // to recompute/reposition it - that resize-on-every-keystroke is what
         // made the menu jump. Without search (<=5 rows, no filtering) keep it
         // snug with max-h.
         className={cn(
           "overflow-y-auto overscroll-contain",
-          showSearch ? "h-[min(50vh,15rem)]" : "max-h-[min(50vh,15rem)]",
+          showSearch ? "h-[min(50vh,13.75rem)]" : "max-h-[min(50vh,13.75rem)]",
         )}
         data-testid="folder-location-existing-list"
       >

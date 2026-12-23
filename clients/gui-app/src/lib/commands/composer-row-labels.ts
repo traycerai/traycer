@@ -3,7 +3,7 @@
  * composer lists it.
  */
 export const COMPOSER_ROW_LABELS = {
-  "composer:drafts": "Drafts",
+  "composer:drafts": "Open drafts",
   "composer:open-model-picker": "Change model…",
   "composer:switch-model": "Change model…",
   "composer:switch-provider": "Change provider…",

@@ -91,6 +91,27 @@ describe("pinning in palette shell", () => {
     );
   });
 
+  it.each([[[]], [["help:keybindings"]]])(
+    "finds the keybindings row by its aliases run together, with %j pinned",
+    async (pinnedIds) => {
+      useCommandPaletteStore.setState({ pinnedIds });
+      render(wrap(<div>app</div>));
+      act(() => {
+        useCommandPaletteStore.getState().setOpen(true);
+      });
+      fireEvent.change(await screen.findByRole("combobox"), {
+        target: { value: "kbsc" },
+      });
+      await waitFor(() => {
+        expect(
+          screen
+            .getAllByRole("option")
+            .map((option) => option.getAttribute("data-value")),
+        ).toContain("help:keybindings Open keybindings reference");
+      });
+    },
+  );
+
   it("clicking pin on an already-pinned item removes it", async () => {
     useCommandPaletteStore.setState({ pinnedIds: ["action:app.history.open"] });
     render(wrap(<div>app</div>));

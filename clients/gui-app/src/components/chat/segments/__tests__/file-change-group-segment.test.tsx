@@ -252,7 +252,7 @@ function expectUndoUnavailable(): void {
   expect(
     screen
       .getByRole<HTMLButtonElement>("button", {
-        name: "Undo changes",
+        name: "Undo turn",
       })
       .getAttribute("aria-disabled"),
   ).toBe("true");
@@ -272,7 +272,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
     renderGroup(baseInput(vi.fn(() => "action-1")));
 
     const button = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Undo changes",
+      name: "Undo turn",
     });
 
     expect(button.disabled).toBe(false);
@@ -316,7 +316,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
     });
 
     const button = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Undo changes",
+      name: "Undo turn",
     });
 
     expect(button.disabled).toBe(false);
@@ -347,7 +347,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
       },
     });
 
-    expect(screen.queryByRole("button", { name: "Undo changes" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Undo turn" })).toBeNull();
   });
 
   it("renders mixed undoability counts and dispatches restore", () => {
@@ -359,7 +359,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Undo changes",
+        name: "Undo turn",
       }),
     );
 
@@ -409,7 +409,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
       },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Undo changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Undo turn" }));
 
     expect(screen.getByTestId("restore-checkpoint-dialog")).toBeTruthy();
     // The real change is listed; the net-zero touch is not.
@@ -442,7 +442,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
       },
     });
 
-    expect(screen.queryByRole("button", { name: "Undo changes" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Undo turn" })).toBeNull();
   });
 
   it("expands file diffs at full height with changed-line backgrounds and gutter", () => {

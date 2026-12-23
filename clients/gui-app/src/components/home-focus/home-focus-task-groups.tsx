@@ -205,7 +205,11 @@ function HomeFocusTaskGroupRow(props: {
             <TaskGroupSummary group={group} />
           </div>
           <RowStatus
-            state={focusTaskState(group.task, group.prompts.length)}
+            state={focusTaskState(
+              group.task,
+              group.prompts.length,
+              group.jobs.length,
+            )}
             detail={null}
           />
         </RowMetaLine>

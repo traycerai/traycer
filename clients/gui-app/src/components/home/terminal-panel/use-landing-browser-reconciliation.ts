@@ -1,3 +1,4 @@
+import { nextSettledTabIdentity } from "@/lib/browser-view/browser-tab-display";
 import { useEffect } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
@@ -204,18 +205,14 @@ export interface LandingBrowserReconciliationResult {
 }
 
 /**
- * A browser tab's default title: the page title, falling back to the address.
- *
- * The address is the fallback rather than a placeholder because it is what the
- * user recognises a tab by before its title arrives, and a blank page has no
- * title at all.
+ * A browser tab's default title: the page title, falling back to the site it is
+ * on, which is what the user recognises a tab by before its title arrives.
  */
 export function defaultLandingBrowserTitle(tab: {
   readonly title: string | null;
   readonly url: string;
 }): string {
-  const title = tab.title?.trim() ?? "";
-  return title.length > 0 ? title : tab.url;
+  return nextSettledTabIdentity(null, { ...tab, status: null }).title;
 }
 
 /**

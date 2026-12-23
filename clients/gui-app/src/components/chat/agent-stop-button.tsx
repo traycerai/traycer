@@ -54,9 +54,9 @@ function StopButtonShell(props: {
   return (
     <TooltipWrapper
       label={
-        props.iconOnly
-          ? (props.tooltip ?? props.label)
-          : (props.tooltip ?? scopeTooltip)
+        props.tooltip ??
+        scopeTooltip ??
+        (props.iconOnly ? props.label : undefined)
       }
       side="top"
       sideOffset={undefined}
@@ -76,7 +76,7 @@ function StopButtonShell(props: {
           className="shrink-0"
           disabled={props.disabled}
           onClick={props.onClick}
-          aria-label={props.iconOnly ? props.label : scopeName}
+          aria-label={scopeName ?? (props.iconOnly ? props.label : undefined)}
           data-testid={props.testId}
         >
           {props.pending ? (

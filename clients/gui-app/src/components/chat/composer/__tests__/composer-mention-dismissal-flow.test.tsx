@@ -378,7 +378,7 @@ describe("mention selection", () => {
             hostId: "machine-42",
             label: "Studio Laptop",
             isLocal: false,
-            connected: true,
+            unavailability: null,
           },
         ],
         answered: true,
@@ -434,7 +434,12 @@ describe("mention selection", () => {
     const { editor, pickerStore } = makeFixture();
     const source = {
       hosts: [
-        { hostId: "host-42", label: "Laptop", isLocal: false, connected: true },
+        {
+          hostId: "host-42",
+          label: "Laptop",
+          isLocal: false,
+          unavailability: null,
+        },
       ],
       answered: true,
     };

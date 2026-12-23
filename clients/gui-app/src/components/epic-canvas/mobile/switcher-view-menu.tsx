@@ -73,7 +73,7 @@ function SwitcherViewMenuShell(props: {
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="max-w-64 min-w-52 overflow-y-auto"
+        className="w-52 overflow-y-auto"
         style={{ maxHeight: SWITCHER_VIEW_MENU_MAX_HEIGHT }}
         data-testid={`${props.testId}-content`}
       >

@@ -1,9 +1,9 @@
 /**
- * Pin icon shown next to a palette row's title. Hidden via
- * `display: none` when the row is not pinned, not hovered, and not
- * cmdk-selected so it reserves zero layout width - `opacity-0`
- * would still leave a ~24px gap between the title and the trailing
- * shortcut.
+ * Pin button in its own slot at the end of a palette row, left of the
+ * shortcut. The slot always keeps its width, so showing the button moves
+ * nothing. A pinned row shows a solid pin at rest; any other row shows an
+ * outline, only while it is hovered or cmdk-selected. `invisible`, not
+ * `opacity-0`: a tap there must run the row, not pin it.
  *
  * Keyboard users reach pin via cmdk's arrow-key selection, which
  * sets `data-selected` on the row; that's the second reveal
@@ -12,7 +12,7 @@
  * The host row passes `pinned` + `onToggle`; host reads
  * `command-palette-store` and calls `togglePin`.
  */
-import { Pin, PinOff } from "lucide-react";
+import { Pin } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export interface PinToggleProps {
@@ -42,13 +42,13 @@ export function PinToggle(props: PinToggleProps) {
       // press would still reach it and run the command.
       onClick={(event) => event.stopPropagation()}
       className={cn(
-        "size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground group-data-[selected=true]/command-item:text-primary",
+        "inline-flex size-5 shrink-0 items-center justify-center rounded",
         pinned
-          ? "inline-flex text-foreground"
-          : "hidden group-hover/command-item:inline-flex group-data-[selected=true]/command-item:inline-flex",
+          ? "text-primary"
+          : "invisible text-muted-foreground group-hover/command-item:visible group-data-[selected=true]/command-item:visible hover:text-foreground",
       )}
     >
-      {pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
+      <Pin className={cn("size-3.5", pinned && "fill-current")} />
     </button>
   );
 }

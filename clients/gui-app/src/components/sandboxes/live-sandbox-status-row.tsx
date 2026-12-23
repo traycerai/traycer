@@ -19,6 +19,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -351,9 +352,17 @@ function SandboxStatusRowButtons(props: {
             </DropdownMenuItem>
           )}
           {offer.destroy ? (
-            <DropdownMenuItem onSelect={() => setDialog("destroy")}>
-              Destroy
-            </DropdownMenuItem>
+            <>
+              {offer.rest === null && offer.wake === null ? null : (
+                <DropdownMenuSeparator />
+              )}
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => setDialog("destroy")}
+              >
+                Destroy sandbox…
+              </DropdownMenuItem>
+            </>
           ) : null}
         </DropdownMenuContent>
       </DropdownMenu>

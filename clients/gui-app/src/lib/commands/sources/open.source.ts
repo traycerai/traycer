@@ -32,6 +32,7 @@ import type {
 interface OpenerCategory {
   readonly id: string;
   readonly title: string;
+  readonly lists?: string;
   readonly keywords: ReadonlyArray<string>;
   readonly useItems: (ctx: CommandContext) => ReadonlyArray<CommandItem>;
 }
@@ -133,6 +134,7 @@ const OPENER_CATEGORIES: ReadonlyArray<OpenerCategory> = [
   {
     id: "search",
     title: "Text search",
+    lists: "folders",
     keywords: ["search", "text", "grep", "find", "content", "code"],
     useItems: useSearchOpenerItems,
   },
@@ -156,6 +158,7 @@ function makeCategorySubpage(category: OpenerCategory): CommandSubpage {
   return {
     id: `open:${category.id}`,
     title: category.title,
+    lists: category.lists,
     useItems: category.useItems,
   };
 }

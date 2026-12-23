@@ -8,11 +8,10 @@
  * request's fixed fields. A surface passes its query, its host and its scope,
  * and draws what comes back.
  *
- * What it deliberately does NOT do is offer filters. The dialog
- * (`chat-search-panel.tsx`) keeps its own request building because it has the
- * whose-words and date filters this hook fixes; the two share the host gate
- * ({@link useChatSearchHost}), the paging ({@link useChatSearchResults}) and
- * the row rendering, not the request.
+ * The dialog (`chat-search-panel.tsx`) keeps its own request building; the
+ * two share the host gate ({@link useChatSearchHost}), the paging
+ * ({@link useChatSearchResults}), the filters (`ChatSearchFilters`) and the
+ * row rendering.
  *
  * Both sections of the answer come back. The host keeps a chat whose TITLE
  * matched out of the message matches, so a surface that lists only those
@@ -22,6 +21,7 @@ import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   CHAT_SEARCH_MAX_QUERY_CHARS,
+  type ChatSearchDateRange,
   type ChatSearchRoleFilter,
   type ChatSearchTier,
 } from "@traycer/protocol/host/chat-search/schemas";
@@ -89,13 +89,15 @@ interface MessageHitsArgs {
   readonly query: string;
   /** `null` while the surface has no scope to search - absent, not empty. */
   readonly scope: ChatSearchSurfaceScope | null;
+  readonly roleFilter: ChatSearchRoleFilter;
+  /** Part of the request, so the caller keeps its identity between renders. */
+  readonly dateRange: ChatSearchDateRange | null;
 }
 
 export function useChatSearchMessageHits(
   args: MessageHitsArgs,
 ): ChatSearchMessageHitsStatus {
-  return useChatSearchMessageHitsIn({ ...args, tiers: null, roleFilter: "any" })
-    .status;
+  return useChatSearchMessageHitsIn({ ...args, tiers: null }).status;
 }
 
 /** Message hits in `tiers`, and whether the host cannot search messages. */
@@ -110,17 +112,15 @@ export interface ChatSearchMessageHitsIn {
 
 /**
  * {@link useChatSearchMessageHits} for a surface that searches only some
- * kinds of text (`tiers`; `null` is the host's default corpus) or only some
- * authors' (`roleFilter`), and says so when the host cannot search messages
- * at all.
+ * kinds of text (`tiers`; `null` is the host's default corpus), and says so
+ * when the host cannot search messages at all.
  */
 export function useChatSearchMessageHitsIn(
   args: MessageHitsArgs & {
     readonly tiers: ReadonlyArray<ChatSearchTier> | null;
-    readonly roleFilter: ChatSearchRoleFilter;
   },
 ): ChatSearchMessageHitsIn {
-  const { client, hostId, query, scope, tiers, roleFilter } = args;
+  const { client, dateRange, hostId, query, scope, tiers, roleFilter } = args;
   const { hostReachable, methodUnsupported } = useChatSearchHost(
     hostId,
     client,
@@ -147,11 +147,12 @@ export function useChatSearchMessageHitsIn(
       scope,
       tiers: tiers === null ? null : [...tiers],
       roleFilter,
-      dateRange: null,
+      dateRange,
       harness: null,
       mode: "ranked",
     };
   }, [
+    dateRange,
     debouncedQuery,
     hostReachable,
     methodUnsupported,

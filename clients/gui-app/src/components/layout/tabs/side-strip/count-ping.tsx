@@ -50,6 +50,7 @@ function CountPing(props: {
       >
         <span
           aria-hidden
+          data-ping-tone={props.tone}
           className={cn(
             "flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-overline leading-4 font-semibold tabular-nums",
             PING_TONE_CLASS[props.tone],
