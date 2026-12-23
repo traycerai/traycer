@@ -5201,6 +5201,98 @@ describe("BrowserViewViewport phone density", () => {
       },
     );
 
+    /** An agent's mouse: nowhere near the system's pointer. */
+    function agents(
+      type: "mouseDown" | "mouseUp",
+      button: "left" | "right",
+    ): MouseInputEvent {
+      return { type, button, x: 40, y: 60, globalX: 0, globalY: 0 };
+    }
+
+    it.each(["left", "right"] as const)(
+      "passes an agent's %s press and release after a press sent from here whose own release never came",
+      async (button) => {
+        const tab = await aimedTab(PLAIN);
+        await tab.settled();
+        tab.press(tab.enlarged);
+        expect(tab.sent).toHaveBeenCalledTimes(1);
+        const down = agents("mouseDown", button);
+        const up = agents("mouseUp", button);
+
+        tab.deliver(down);
+        tab.deliver(up);
+
+        expect(tab.reached).toHaveLength(3);
+        expect(tab.reached[1]).toBe(down);
+        expect(tab.reached[2]).toBe(up);
+      },
+    );
+
+    it("still sends the person's left release aimed after an agent's right click in between", async () => {
+      const tab = await aimedTab(PLAIN);
+      await tab.settled();
+      tab.press(tab.enlarged);
+      // A drag: from here on only the press says the release is to be aimed.
+      tab.moveOnto(1);
+      const down = agents("mouseDown", "right");
+      const up = agents("mouseUp", "right");
+      tab.deliver(down);
+      tab.deliver(up);
+
+      tab.release(tab.enlarged);
+
+      expect(tab.reached).toEqual([
+        expect.objectContaining({ type: "mouseDown", button: "left" }),
+        down,
+        up,
+        expect.objectContaining({
+          type: "mouseUp",
+          button: "left",
+          x: 200,
+          y: 300,
+        }),
+      ]);
+    });
+
+    it("passes an agent's right release straight through while the person's left press is held", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab(PLAIN);
+      const answer = await tab.keepAnswer(true);
+      tab.press(tab.enlarged);
+      const up = agents("mouseUp", "right");
+
+      tab.deliver(up);
+
+      expect(tab.reached).toHaveLength(1);
+      expect(tab.reached[0]).toBe(up);
+      answer(true);
+      await tab.settled();
+      expect(tab.reached).toEqual([
+        up,
+        expect.objectContaining({ type: "mouseDown", x: 200, y: 300 }),
+      ]);
+    });
+
+    it("sends the release of a held press aimed after the pointer had left the press's point", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab(PLAIN);
+      const answer = await tab.keepAnswer(true);
+      tab.press(tab.enlarged);
+      tab.pointAt({ x: UNDER.x + 10, y: UNDER.y });
+      answer(true);
+      await tab.settled();
+
+      // The old scale's point, read after the pointer had moved on again.
+      const up = tab.event("mouseUp", tab.enlarged);
+      tab.pointAt({ x: UNDER.x + 20, y: UNDER.y });
+      tab.deliver(up);
+
+      expect(tab.reached).toEqual([
+        expect.objectContaining({ type: "mouseDown", x: 200, y: 300 }),
+        expect.objectContaining({ type: "mouseUp", x: 210, y: 300 }),
+      ]);
+    });
+
     it("passes an agent's press and release after a dropped press whose own release never came", async () => {
       vi.useFakeTimers();
       const tab = await aimedTab(PLAIN);
@@ -5209,17 +5301,8 @@ describe("BrowserViewViewport phone density", () => {
       answer(false);
       await tab.settled();
       expect(tab.observed).toEqual(["dropped press"]);
-      /** An agent's click: nowhere near the system's pointer. */
-      const agents = (type: "mouseDown" | "mouseUp"): MouseInputEvent => ({
-        type,
-        button: "left",
-        x: 40,
-        y: 60,
-        globalX: 0,
-        globalY: 0,
-      });
-      const down = agents("mouseDown");
-      const up = agents("mouseUp");
+      const down = agents("mouseDown", "left");
+      const up = agents("mouseUp", "left");
 
       tab.deliver(down);
       tab.deliver(up);

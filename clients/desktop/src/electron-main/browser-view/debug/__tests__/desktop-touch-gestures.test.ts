@@ -361,7 +361,10 @@ class TouchGesturesVmHarness {
           readonly path?: readonly FakeNode[];
         }
       | undefined,
-  ): { readonly preventDefault: () => void } {
+  ): {
+    readonly preventDefault: () => void;
+    readonly defaultPrevented: boolean;
+  } {
     const scope = this.ensureVm();
     const dispatch = scope["__emitGuestEvent"] as (
       evType: string,
@@ -370,7 +373,10 @@ class TouchGesturesVmHarness {
         readonly target: FakeNode;
         readonly path: readonly FakeNode[];
       },
-    ) => { readonly preventDefault: () => void };
+    ) => {
+      readonly preventDefault: () => void;
+      readonly defaultPrevented: boolean;
+    };
     return dispatch(type, {
       touchCount: options?.touchCount ?? 0,
       target: options?.target ?? this.body,
@@ -760,6 +766,9 @@ class TouchGesturesVmHarness {
         const ev = {
           type: evType,
           isTrusted: true,
+          // A click of this page is the one a finger's tap makes.
+          pointerType: "touch",
+          stopImmediatePropagation: () => undefined,
           touches: { length: opts.touchCount },
           target: opts.target,
           composedPath: () => opts.path,
@@ -1833,6 +1842,63 @@ describe("DesktopTouchGestures", () => {
       await opening;
 
       expect(harness.touchEventsSent().slice(touchesBefore)).toEqual([]);
+      release();
+    },
+  );
+
+  it.each([
+    {
+      read: "the page scale",
+      hold: (harness: TouchGesturesVmHarness) =>
+        harness.holdAnswer(({ method }) => method === "Page.getLayoutMetrics"),
+    },
+    {
+      read: "the link's point",
+      hold: (harness: TouchGesturesVmHarness) =>
+        harness.holdEvaluationAnswer("openLinkPoint("),
+    },
+  ])(
+    "leaves the next tap alone after open link gave up on a tab handed back while $read was read",
+    async ({ hold }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 170 },
+      ]);
+      await vi.advanceTimersByTimeAsync(501);
+      await dispatchTouch(harness.session, "touchEnd", []);
+
+      const read = hold(harness);
+      const opening = harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "openLink",
+        text: null,
+      });
+      await read.reached;
+      await harness.session.setTouchEmulation(false);
+      read.release();
+      await opening;
+      await harness.session.setTouchEmulation(true);
+
+      const told = vi.spyOn(harness.webContents.debugger, "emitMessage");
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 2, x: 40, y: 55 },
+      ]);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      const click = harness.emitGuestEvent("click", {
+        target: harness.paragraph,
+      });
+
+      expect(click.defaultPrevented).toBe(false);
+      expect(told).not.toHaveBeenCalledWith(
+        "Runtime.bindingCalled",
+        expect.objectContaining({
+          payload: expect.stringContaining("openMissed"),
+        }),
+        undefined,
+      );
       release();
     },
   );

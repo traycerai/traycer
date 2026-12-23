@@ -619,6 +619,7 @@ function desktopTouchGestureSource(): string {
       if (point) openGuard = { id, link: menuLink, touches: 0 };
       return point;
     },
+    dropOpenGuard: (id) => { if (openGuard && openGuard.id === id) openGuard = null; },
     selectAll: () => {
       document.execCommand("selectAll");
       return readSelection();
@@ -1337,11 +1338,13 @@ export class DesktopTouchGestures {
     const point = await this.evaluateOpenLinkPoint(menuId);
     if (point === null || !opening.stillValid()) {
       this.opening = null;
+      if (point !== null) await this.dropOpenGuard(menuId);
       return;
     }
     const pageScale = await this.port.readPageScale();
     if (this.opening !== opening || !opening.stillValid()) {
       if (this.opening === opening) this.opening = null;
+      await this.dropOpenGuard(menuId);
       return;
     }
     const mapped = mapTouchPointsForDispatch(
@@ -1368,6 +1371,14 @@ export class DesktopTouchGestures {
         timestamp: ts + 0.02,
       },
       undefined,
+    );
+  }
+
+  /** No tap follows, and the page would take the next one for it. */
+  private async dropOpenGuard(menuId: number): Promise<void> {
+    await this.evaluate(
+      `globalThis.traycerTouchGesture?.dropOpenGuard(${menuId})`,
+      false,
     );
   }
 

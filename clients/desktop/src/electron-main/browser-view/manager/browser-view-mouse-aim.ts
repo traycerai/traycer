@@ -41,8 +41,8 @@ export class BrowserViewMouseAim {
   private previous: PagePlacement | null = null;
   private isChanging = false;
   private held: MouseInputEvent[] = [];
-  /** The press was sent from here, so its release is too. */
-  private hasSentPress = false;
+  /** The buttons whose press was sent from here, so their release is too. */
+  private readonly sentButtons = new Set<MouseButton>();
   /** The buttons whose press was dropped, so their release is too. */
   private readonly droppedButtons = new Set<MouseButton>();
   private isSending = false;
@@ -126,29 +126,37 @@ export class BrowserViewMouseAim {
     this.placed = { ...this.placed, corner };
   }
 
-  /** Whether the release to come belongs to a press this has taken. */
-  hasPress(): boolean {
+  /** Whether this has taken a press or release of the button of `mouse`. */
+  hasTaken(mouse: MouseInputEvent): boolean {
+    const button = buttonOf(mouse);
     return (
-      this.hasSentPress || this.droppedButtons.size > 0 || this.held.length > 0
+      this.sentButtons.has(button) ||
+      this.droppedButtons.has(button) ||
+      this.held.some((held) => buttonOf(held) === button)
     );
   }
 
   /** Someone else presses the button, so its next release is theirs. */
-  forgetDroppedPress(mouse: MouseInputEvent): void {
-    this.droppedButtons.delete(buttonOf(mouse));
+  forgetPress(mouse: MouseInputEvent): void {
+    // A press sent from here comes by again, maybe with the pointer moved on.
+    if (this.isSending) return;
+    const button = buttonOf(mouse);
+    this.sentButtons.delete(button);
+    this.droppedButtons.delete(button);
   }
 
   /** Whether the person's press or release goes on from here, not as it is. */
   takeButton(mouse: MouseInputEvent): boolean {
     if (this.isSending) return false;
     if (this.takeDroppedRelease(mouse)) return true;
+    const button = buttonOf(mouse);
+    // A new press: the last one's release may have gone elsewhere.
+    if (mouse.type === "mouseDown") this.sentButtons.delete(button);
     if (this.isChanging) {
       this.held.push(mouse);
       return true;
     }
-    // A new press: the last one's release may have gone elsewhere.
-    if (mouse.type === "mouseDown") this.hasSentPress = false;
-    if (!this.hasSentPress && !this.isStale(mouse)) return false;
+    if (!this.sentButtons.has(button) && !this.isStale(mouse)) return false;
     this.sendAimed(mouse);
     return true;
   }
@@ -181,7 +189,10 @@ export class BrowserViewMouseAim {
 
   private sendAimed(mouse: MouseInputEvent): void {
     const at = pointIn(this.placed, mouse);
-    this.hasSentPress = mouse.type === "mouseDown";
+    const button = buttonOf(mouse);
+    const isPress = mouse.type === "mouseDown";
+    if (isPress) this.sentButtons.add(button);
+    else this.sentButtons.delete(button);
     this.isSending = true;
     try {
       this.send({
@@ -190,7 +201,7 @@ export class BrowserViewMouseAim {
         y: Math.round((at ?? mouse).y),
         modifiers: [
           ...(mouse.modifiers ?? []),
-          ...(this.hasSentPress ? [HELD_BUTTON[buttonOf(mouse)]] : []),
+          ...(isPress ? [HELD_BUTTON[button]] : []),
         ],
       });
     } finally {

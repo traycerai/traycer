@@ -346,9 +346,9 @@ export class BrowserViewViewport {
     const aim = this.states.get(entry)?.mouseAim;
     if (aim === undefined || this.phoneDensity === null) return false;
     const pointer = this.phoneDensity.pointerScreenPoint();
-    const isOwnRelease = mouse.type === "mouseUp" && aim.hasPress();
+    const isOwnRelease = mouse.type === "mouseUp" && aim.hasTaken(mouse);
     if (!isOwnRelease && !isPersonMouse(mouse, pointer, true)) {
-      if (mouse.type === "mouseDown") aim.forgetDroppedPress(mouse);
+      if (mouse.type === "mouseDown") aim.forgetPress(mouse);
       return false;
     }
     if (mouse.type === "mouseMove" || aim.placement() === null)
