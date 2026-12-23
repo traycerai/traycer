@@ -25,6 +25,8 @@ export type CommandScope = "actions" | "epics" | "workspaces" | "help" | "bots";
  */
 export type CommandGroupId =
   | "pinned"
+  // Saved pins with no row here, offered for unpinning once they block a pin.
+  | "missingPins"
   | "recents"
   | "suggested"
   | "actions"

@@ -4,8 +4,8 @@
  * (`kind === "landing"` or `"chat-tile"`). Items come in two
  * flavors:
  *
- *   - Sub-page entry rows ("Switch provider", "Switch model",
- *     "Select PC") - selecting pushes a cmdk page with the
+ *   - Sub-page entry rows ("Change provider…", "Select PC", and
+ *     "Change model…" where the composer has no picker to open) - selecting pushes a cmdk page with the
  *     provider / model / device list. Item dispatch writes to the
  *     registered composer's setter.
  *   - Immediate row ("New bot") - visible only when `activeTabId !== null`.
@@ -116,9 +116,12 @@ function useComposerItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
       items.push(
         buildChangeModelItem(modelPickerShortcut ?? null, selectionSummary),
       );
+    } else {
+      // A locked composer registers no picker to open, so its models come as a
+      // list to pick from.
+      items.push(buildSwitchModelItem());
     }
     items.push(buildSwitchProviderItem());
-    items.push(buildSwitchModelItem());
     if (
       kind === "chat-tile" &&
       ctx.activeEpicId !== null &&
@@ -179,7 +182,15 @@ function buildChangeModelItem(
     id: "composer:open-model-picker",
     label: "Change model…",
     description,
-    keywords: ["model", "change", "picker", "harness", "provider", "reasoning"],
+    keywords: [
+      "model",
+      "change",
+      "switch",
+      "picker",
+      "harness",
+      "provider",
+      "reasoning",
+    ],
     group: "suggested",
     scope: "actions",
     shortcut,
@@ -198,9 +209,9 @@ function buildChangeModelItem(
 function buildSwitchProviderItem(): CommandItem {
   return {
     id: "composer:switch-provider",
-    label: "Switch provider",
-    description: "Pick a provider for the focused composer.",
-    keywords: ["provider", "switch"],
+    label: "Change provider…",
+    description: "For the message you are writing",
+    keywords: ["provider", "switch", "change"],
     group: "suggested",
     scope: "actions",
     shortcut: null,
@@ -213,9 +224,9 @@ function buildSwitchProviderItem(): CommandItem {
 function buildSwitchModelItem(): CommandItem {
   return {
     id: "composer:switch-model",
-    label: "Switch model",
-    description: "Pick a model for the focused composer.",
-    keywords: ["model", "switch"],
+    label: "Change model…",
+    description: "For the message you are writing",
+    keywords: ["model", "switch", "change"],
     group: "suggested",
     scope: "actions",
     shortcut: null,

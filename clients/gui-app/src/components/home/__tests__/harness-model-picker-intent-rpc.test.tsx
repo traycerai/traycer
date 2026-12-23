@@ -1196,7 +1196,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
 
     await openPickerByTriggerName(/^Select model/);
     await screen.findByText(
-      "Update this host to load models for this account.",
+      "Update this host to load models for this profile.",
     );
     expect(fixture.requiredModelFloors).toEqual([
       AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION,
@@ -1282,7 +1282,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
         ).toEqual([]);
         expect(
           screen.queryByText(
-            "Update this host to load models for this account.",
+            "Update this host to load models for this profile.",
           ),
         ).toBeNull();
         expect(

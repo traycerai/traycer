@@ -345,56 +345,56 @@ describe("<ModelRowsState /> refusal rows for the browsed account", () => {
     {
       code: "removed-by-person",
       message: 'No profile "p-1" is registered for provider "claude".',
-      button: "Choose an account",
+      button: "Choose a profile",
       callback: "onChooseAccount",
     },
     {
       code: "PROFILE_NOT_FOUND",
       message: MISSING,
-      button: "Choose an account",
+      button: "Choose a profile",
       callback: "onChooseAccount",
     },
     {
       code: "PROFILE_DISABLED",
       message: "Profile disabled — enable it or choose another profile",
-      button: "Choose an account",
+      button: "Choose a profile",
       callback: "onChooseAccount",
     },
     {
       code: "PROFILE_NOT_INHERITED",
       message:
         "The source account could not be inherited on this computer. Select a profile explicitly.",
-      button: "Choose an account",
+      button: "Choose a profile",
       callback: "onChooseAccount",
     },
     {
       code: "E_INVALID_ARGUMENT",
       message: MISSING,
-      button: "Choose an account",
+      button: "Choose a profile",
       callback: "onChooseAccount",
     },
     {
       code: "E_INVALID_ARGUMENT",
       message: NOT_READY,
-      button: "Try again",
+      button: "Retry",
       callback: "onRetryModels",
     },
     {
       code: "RPC_ERROR",
       message: "Was removed",
-      button: "Choose an account",
+      button: "Choose a profile",
       callback: "onChooseAccount",
     },
     {
       code: "PROFILE_NOT_READY",
       message: NOT_READY,
-      button: "Try again",
+      button: "Retry",
       callback: "onRetryModels",
     },
     {
       code: "RPC_ERROR",
       message: NOT_READY,
-      button: "Try again",
+      button: "Retry",
       callback: "onRetryModels",
     },
   ];
@@ -441,9 +441,9 @@ describe("<ModelRowsState /> refusal rows for the browsed account", () => {
       expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
       expect(
-        screen.queryByRole("button", { name: "Choose an account" }),
+        screen.queryByRole("button", { name: "Choose a profile" }),
       ).toBeNull();
-      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     },
   );
 
@@ -462,9 +462,9 @@ describe("<ModelRowsState /> refusal rows for the browsed account", () => {
 
       screen.getByRole("button", { name: "Report issue" });
       expect(
-        screen.queryByRole("button", { name: "Choose an account" }),
+        screen.queryByRole("button", { name: "Choose a profile" }),
       ).toBeNull();
-      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     },
   );
 });

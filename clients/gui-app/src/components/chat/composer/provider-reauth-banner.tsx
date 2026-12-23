@@ -809,7 +809,7 @@ function OAuthReauthForm({
         <div className="flex flex-wrap items-center gap-2">
           <ProviderLoginRefusalAction refusal={flow.state.refusal} />
           <Button size="sm" variant="secondary" onClick={onAuthenticate}>
-            {providerLoginRetryLabel(flow.state.refusal, "Try again")}
+            {providerLoginRetryLabel(flow.state.refusal, "Retry")}
           </Button>
         </div>
       </div>

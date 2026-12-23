@@ -119,7 +119,7 @@ export const QUEUE_PAUSED_AFTER_ERROR_TOOLTIP =
  * reason line says what is specific to it.
  */
 export const QUEUE_PAUSED_BY_ROUTING_TOOLTIP =
-  "Held by routing after the last turn failed.";
+  "Held after the last turn failed.";
 
 /**
  * What a switch costs, stated on every surface that offers one.

@@ -68,7 +68,7 @@ describe("<ComposerSlotApprovalQueue /> judge-unavailable human line", () => {
     expect(
       within(row).getByTestId("approval-judge-unavailable-line").textContent,
     ).toBe(
-      `The judge couldn't run: traycer: not signed in. ${JUDGE_FIX_IN_SETTINGS_LABEL}.`,
+      `Auto mode couldn't check this: traycer: not signed in. ${JUDGE_FIX_IN_SETTINGS_LABEL}.`,
     );
 
     fireEvent.click(within(row).getByTestId("approval-fix-in-judge-settings"));
@@ -103,7 +103,7 @@ describe("<ComposerSlotApprovalQueue /> judge-unavailable human line", () => {
     const row = screen.getByTestId("approval-row");
     expect(
       within(row).getByTestId("approval-judge-unavailable-line").textContent,
-    ).toBe(`The judge couldn't run. ${JUDGE_FIX_IN_SETTINGS_LABEL}.`);
+    ).toBe(`Auto mode couldn't check this. ${JUDGE_FIX_IN_SETTINGS_LABEL}.`);
   });
 
   it("renders no unavailable line for the judge's ordinary reasoning prose", () => {
@@ -215,7 +215,7 @@ describe("<ComposerSlotApprovalQueue /> judge-unavailable human line", () => {
     expect(
       within(row).getByTestId("approval-judge-unavailable-line").textContent,
     ).toBe(
-      `The judge couldn't run: the judge provider is not signed in. ${JUDGE_FIX_IN_SETTINGS_LABEL}.`,
+      `Auto mode couldn't check this: the judge provider is not signed in. ${JUDGE_FIX_IN_SETTINGS_LABEL}.`,
     );
   });
 });

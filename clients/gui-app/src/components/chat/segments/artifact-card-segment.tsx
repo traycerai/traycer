@@ -334,7 +334,7 @@ function ArtifactKindIconTile(props: {
 
 /**
  * Secondary kind + status line shown below the title.
- * Tickets additionally show their live status: "Ticket · In Progress".
+ * Tickets additionally show their live status: "Ticket · In progress".
  * Other kinds show just the short kind label: "Spec", "Story", "Review".
  */
 function ArtifactKindMeta(props: {

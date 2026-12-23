@@ -36,7 +36,7 @@ interface ComposerSlotFileEditApprovalQueueProps {
 /**
  * Every pending file-edit approval, one row each.
  *
- * "Approve all" leaves out a row stamped `cautious` - an edit a user's ask rule
+ * "Allow all" leaves out a row stamped `cautious` - an edit a user's ask rule
  * forced to a person - and the header says how many it left, exactly as the
  * command queue does. "Deny all" takes them with the rest.
  */
@@ -61,7 +61,7 @@ export function ComposerSlotFileEditApprovalQueue(
           aria-hidden
         />
         <span className="select-none font-medium text-warning-foreground text-ui-xs">
-          File edit approval
+          {count === 1 ? "Allow this edit?" : "Allow these edits?"}
         </span>
         {showBulk ? (
           <>
@@ -88,6 +88,20 @@ export function ComposerSlotFileEditApprovalQueue(
               <Button
                 type="button"
                 size="sm"
+                variant="default"
+                disabled={!props.canAct || bulkApprovable.length === 0}
+                onClick={() => {
+                  for (const approval of bulkApprovable) {
+                    props.onDecision(approval.approvalId, true);
+                  }
+                }}
+              >
+                <Check className="size-3.5" aria-hidden />
+                Allow all
+              </Button>
+              <Button
+                type="button"
+                size="sm"
                 variant="outline"
                 disabled={!props.canAct}
                 onClick={() => {
@@ -98,20 +112,6 @@ export function ComposerSlotFileEditApprovalQueue(
               >
                 <X className="size-3.5" aria-hidden />
                 Deny all
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="default"
-                disabled={!props.canAct || bulkApprovable.length === 0}
-                onClick={() => {
-                  for (const approval of bulkApprovable) {
-                    props.onDecision(approval.approvalId, true);
-                  }
-                }}
-              >
-                <Check className="size-3.5" aria-hidden />
-                Approve all
               </Button>
             </div>
           </>
@@ -144,7 +144,7 @@ interface FileEditApprovalRowProps {
   readonly onDecision: (approvalId: string, approved: boolean) => void;
   readonly navigationHighlighted: boolean;
   readonly highlightGeneration: number;
-  /** "Approve all" is showing and skips this row (`cautious`). */
+  /** "Allow all" is showing and skips this row (`cautious`). */
   readonly leftOutOfApproveAll: boolean;
 }
 
@@ -191,6 +191,18 @@ function FileEditApprovalRow(props: FileEditApprovalRowProps) {
         <Button
           type="button"
           size="sm"
+          variant="default"
+          disabled={!props.canAct}
+          onClick={() => {
+            props.onDecision(props.approval.approvalId, true);
+          }}
+        >
+          <Check className="size-3.5" aria-hidden />
+          Allow
+        </Button>
+        <Button
+          type="button"
+          size="sm"
           variant="outline"
           disabled={!props.canAct}
           onClick={() => {
@@ -199,18 +211,6 @@ function FileEditApprovalRow(props: FileEditApprovalRowProps) {
         >
           <X className="size-3.5" aria-hidden />
           Deny
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="default"
-          disabled={!props.canAct}
-          onClick={() => {
-            props.onDecision(props.approval.approvalId, true);
-          }}
-        >
-          <Check className="size-3.5" aria-hidden />
-          Approve
         </Button>
       </div>
     </div>

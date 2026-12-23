@@ -27,6 +27,7 @@ import {
 import {
   HistoryOpenInBackgroundMenuItem,
   HistoryOpenInNewWindowMenuItem,
+  HistoryOpenMenuItem,
 } from "@/components/epics/history-row-open-menu-items";
 import { openHistoryItemInBackground } from "@/components/epics/open-history-item-in-background";
 import { UnsyncedEpicMoveDialog } from "@/components/layout/dialogs/unsynced-epic-move-dialog";
@@ -281,9 +282,7 @@ function CurrentTasksList(props: {
                 <div className="flex flex-col items-center gap-1.5 px-4 py-9 text-center">
                   <p className="text-ui-sm font-medium">No current tasks</p>
                   <p className="max-w-xl text-pretty text-ui-xs leading-relaxed text-muted-foreground">
-                    Pinned tasks, tasks in progress, and open tabs appear here.
-                    Start one above, or pin a task from History to keep it in
-                    reach.
+                    Your pinned, running and open tasks show up here.
                   </p>
                   <button
                     type="button"
@@ -479,23 +478,24 @@ function CurrentTaskRow(props: {
       renameEditor={null}
       deleteControl={null}
       sweepControl={null}
-      sweepMenuItem={null}
       hasSweepControl={false}
-      contextMenuItems={
+      openMenuItems={
+        <>
+          <HistoryOpenMenuItem onSelect={() => openItem(item)} />
+          <HistoryOpenInBackgroundMenuItem item={item} isOpen={isOpen} />
+          {props.newWindowFlow.isAvailable ? (
+            <HistoryOpenInNewWindowMenuItem
+              onSelect={() => props.newWindowFlow.requestOpen(item)}
+            />
+          ) : null}
+        </>
+      }
+      organizeMenuItems={
         isPhase ? null : (
-          <>
-            <HistoryTaskOrganizationMenu item={item} canEdit={canEdit} />
-            <HistoryOpenInBackgroundMenuItem item={item} isOpen={isOpen} />
-          </>
+          <HistoryTaskOrganizationMenu item={item} canEdit={canEdit} />
         )
       }
-      openInNewWindowControl={
-        props.newWindowFlow.isAvailable ? (
-          <HistoryOpenInNewWindowMenuItem
-            onSelect={() => props.newWindowFlow.requestOpen(item)}
-          />
-        ) : null
-      }
+      removeMenuItems={null}
       onSetPinned={
         onSetPinned === null
           ? null

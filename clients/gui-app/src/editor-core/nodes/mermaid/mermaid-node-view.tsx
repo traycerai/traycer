@@ -326,7 +326,7 @@ export function MermaidNodeView(props: NodeViewProps) {
   const handleCopy = useCallback(() => {
     if (typeof navigator === "undefined") return;
     void navigator.clipboard.writeText(activeCode).then(() => {
-      toast.success("Mermaid source copied");
+      toast.success("Diagram code copied");
     });
   }, [activeCode]);
 
@@ -375,7 +375,7 @@ export function MermaidNodeView(props: NodeViewProps) {
       className={cn("tc-node-mermaid", selected && "is-selected")}
       data-editing={editing ? "true" : "false"}
     >
-      <BlockErrorBoundary title="Mermaid block crashed" onCopy={handleCopy}>
+      <BlockErrorBoundary title="Can't show this diagram" onCopy={handleCopy}>
         <EditorOverlayPortal editor={editor}>
           <MermaidBlockToolbar
             editing={editing}
@@ -413,12 +413,12 @@ export function MermaidNodeView(props: NodeViewProps) {
           {render.status === "error" && (
             <div className="tc-node-block__error" role="alert">
               <div className="tc-node-block__error-title">
-                Mermaid parse error
+                Can't draw this diagram
               </div>
               <div className="tc-node-block__error-detail">{render.error}</div>
               <ReportIssueAction
                 context={createReportIssueContext({
-                  title: "Mermaid parse error",
+                  title: "Can't draw this diagram",
                   message: null,
                   code: null,
                   source: "Artifact editor",
@@ -429,7 +429,7 @@ export function MermaidNodeView(props: NodeViewProps) {
             </div>
           )}
           {render.status === "idle" && rawCode.trim().length === 0 && (
-            <div className="tc-node-block__empty">Empty mermaid block</div>
+            <div className="tc-node-block__empty">Empty diagram</div>
           )}
         </figure>
 

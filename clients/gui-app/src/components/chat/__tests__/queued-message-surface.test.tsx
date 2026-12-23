@@ -456,9 +456,9 @@ describe("<QueuedMessagePanel />", () => {
     expect(
       rowButtons.map((button) => button.getAttribute("aria-label")),
     ).toEqual([
+      "Steer queued message now",
       "Edit queued message",
       "Delete queued message",
-      "Steer queued message now",
     ]);
 
     const toolbar = within(firstRow).getByTestId("queued-message-row-toolbar");
@@ -505,7 +505,7 @@ describe("<QueuedMessagePanel />", () => {
       within(externalRow)
         .getAllByRole("button")
         .map((button) => button.getAttribute("aria-label")),
-    ).toEqual(["Delete queued message", "Steer queued message now"]);
+    ).toEqual(["Steer queued message now", "Delete queued message"]);
     expect(
       within(externalRow)
         .getByTestId("queued-message-drag-handle")
@@ -548,9 +548,9 @@ describe("<QueuedMessagePanel />", () => {
         .getAllByRole("button")
         .map((button) => button.getAttribute("aria-label")),
     ).toEqual([
+      "Steer queued message now",
       "Move queued message to composer",
       "Delete queued message",
-      "Steer queued message now",
     ]);
   });
 
@@ -1959,9 +1959,11 @@ describe("<QueuedMessagePanel /> paused pill by pausedReason", () => {
 
   const ERROR_LITERAL =
     "Waiting for the chat to recover after the last turn failed.";
-  const ROUTING_LITERAL = "Held by routing after the last turn failed.";
+  const ROUTING_LITERAL = "Held after the last turn failed.";
   const LEGACY_HOLD =
     "Queue paused while the host tries a fallback for the failed turn.";
+  /** What the row says for either of the host's routing-hold sentences. */
+  const HOLD_LABEL = "Paused while Traycer tries to recover the failed turn.";
 
   it("exports the ruled tooltip sentences and no routing-liveness variants", () => {
     expect(QUEUE_PAUSED_AFTER_ERROR_TOOLTIP).toBe(ERROR_LITERAL);
@@ -2052,7 +2054,7 @@ describe("<QueuedMessagePanel /> paused pill by pausedReason", () => {
 
     expect(badge().textContent).toBe(QUEUED_MESSAGE_PAUSED_LABEL);
     expect(
-      within(screen.getByTestId("queued-message-row")).getByText(LEGACY_HOLD),
+      within(screen.getByTestId("queued-message-row")).getByText(HOLD_LABEL),
     ).not.toBeNull();
   });
 
@@ -2229,7 +2231,7 @@ describe("<QueuedMessagePanel /> paused pill by pausedReason", () => {
       );
 
       expect(badge().textContent).toBe(QUEUED_MESSAGE_PAUSED_LABEL);
-      expect(within(row).getByText(ROUTING_HOLD)).not.toBeNull();
+      expect(within(row).getByText(HOLD_LABEL)).not.toBeNull();
     });
 
     it("is drawn under a plain 'Paused' pill", () => {

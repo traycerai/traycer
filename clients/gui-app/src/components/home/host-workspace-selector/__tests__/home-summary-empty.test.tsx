@@ -1442,12 +1442,12 @@ describe("landing workspace summary empty state", () => {
 
     expect(screen.queryByTestId("folder-row-not-available")).toBeNull();
     expect(screen.queryByTestId("folder-row-locate")).toBeNull();
-    expect(trigger.textContent).toContain("Local");
+    expect(trigger.textContent).toContain("This folder");
     expect(trigger.getAttribute("aria-disabled")).toBe("true");
 
     fireEvent.focus(trigger);
     expect((await screen.findByRole("tooltip")).textContent).toContain(
-      "Worktrees require a Git repository",
+      "Worktrees need a Git repository",
     );
 
     queryClient.clear();

@@ -106,11 +106,10 @@ import {
   chatForkCrossHostExplanations,
   chatForkHostRefusals,
   chatForkInitialHostId,
-  chatForkLatestDescription,
+  chatForkDescription,
   chatForkTargetSupport,
   chatForkRemoteClassState,
   chatForkTargetVerdict,
-  CHAT_FORK_SECOND_CHAT_NOTICE,
   remoteClassIsUnreachable,
   remoteClassNotice,
   verdictAllowsSubmit,
@@ -1460,7 +1459,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
           </label>
           <section className="flex min-w-0 flex-col gap-2">
             <div className="px-0 py-0 font-sans text-ui-xs font-medium text-muted-foreground">
-              Harness
+              Model
             </div>
             <div className="flex min-w-0 items-center gap-2">
               <ComposerStagedSurfaceKeyProvider surfaceKey={forkSurfaceKey}>
@@ -1474,9 +1473,6 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
               </ComposerStagedSurfaceKeyProvider>
             </div>
           </section>
-          <p className="min-w-0 break-words text-ui-xs text-muted-foreground">
-            {CHAT_FORK_SECOND_CHAT_NOTICE}
-          </p>
           <ActiveHostWorkspaceControls
             sandboxStaging={sandboxStaging}
             // Locked while the create is in flight, like every other control in
@@ -1546,26 +1542,16 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   );
 }
 
-/**
- * The latest-point sentence is the dialog description when it applies. A fork
- * from one turn has no snapshot sentence, and keeps the accessible description
- * that names the form.
- */
+/** What the fork copies, and that the source goes on. */
 function ChatForkOpenDescription(props: {
   readonly latest: boolean;
   readonly crossHost: boolean;
   readonly chatKind: ChatTitleKind;
 }) {
-  if (!props.latest) {
-    return (
-      <DialogDescription className="sr-only">
-        Choose the title, harness, host and folder for the fork.
-      </DialogDescription>
-    );
-  }
   return (
     <DialogDescription className="min-w-0 break-words">
-      {chatForkLatestDescription({
+      {chatForkDescription({
+        latest: props.latest,
         crossHost: props.crossHost,
         chatKind: props.chatKind,
       })}

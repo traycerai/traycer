@@ -217,7 +217,7 @@ describe("a message to the person, in the card variant", () => {
     // by that name, nor any button at all.
     expect(screen.queryByRole("button", { name: /Sent message/ })).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
     // No card around it: nothing here carries a border, and the sr-only
     // "Sent message" label of the card is not drawn.
     expect(text.className).not.toContain("border");

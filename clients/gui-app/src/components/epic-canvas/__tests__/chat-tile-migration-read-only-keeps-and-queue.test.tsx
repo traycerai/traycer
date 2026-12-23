@@ -121,7 +121,7 @@ describe("what a chat with a reason keeps", () => {
       fireEvent.click(
         within(card).getByRole("button", { name: "1. Option A" }),
       );
-      const submit = within(card).getByRole("button", { name: "Submit" });
+      const submit = within(card).getByRole("button", { name: "Send answer" });
       const skip = within(card).getByRole("button", { name: /^Skip/ });
       expect(submit.hasAttribute("disabled")).toBe(true);
       expect(skip.hasAttribute("disabled")).toBe(true);
@@ -153,7 +153,9 @@ describe("what a chat with a reason keeps", () => {
           .getByRole("button", { name: /^Skip/ })
           .hasAttribute("disabled"),
       ).toBe(false);
-      fireEvent.click(within(card).getByRole("button", { name: "Submit" }));
+      fireEvent.click(
+        within(card).getByRole("button", { name: "Send answer" }),
+      );
 
       expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
         "interviewAnswer",
@@ -194,7 +196,7 @@ describe("what a chat with a reason keeps", () => {
       giveReason(result);
       requestApproval();
 
-      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      fireEvent.click(screen.getByRole("button", { name: "Allow" }));
 
       expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
         "approvalDecision",

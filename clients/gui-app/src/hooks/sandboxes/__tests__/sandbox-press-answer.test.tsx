@@ -806,9 +806,7 @@ describe("a destroy the server answers with its row", () => {
     expect(chipWord()).toBe("Destroyed");
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
     expect(
-      await screen.findByText(
-        "Selected host unavailable. Choose another destination.",
-      ),
+      await screen.findByText("This host isn't available. Pick another."),
     ).toBeTruthy();
     expect(
       screen.queryByTestId(`settings-host-switcher-option-${HOST}`),

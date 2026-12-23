@@ -2,7 +2,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 
 /**
  * Checked-by-default opt-out shown in every bulk revert confirmation when the
- * scope includes artifacts: "Also revert N artifacts". Unchecking excludes the
+ * scope includes artifacts: "Also undo N artifacts". Unchecking excludes the
  * artifact changes from the revert (files still revert). Renders nothing when
  * there are no artifacts in scope.
  *
@@ -31,8 +31,8 @@ export function RevertArtifactsCheckbox(props: {
       />
       <span>
         {count === null
-          ? "Also revert artifacts changed since this message"
-          : `Also revert ${count} artifact${count === 1 ? "" : "s"}`}
+          ? "Also undo artifacts changed since this message"
+          : `Also undo ${count} artifact${count === 1 ? "" : "s"}`}
       </span>
     </label>
   );

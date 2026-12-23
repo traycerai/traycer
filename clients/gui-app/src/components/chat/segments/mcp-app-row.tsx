@@ -1014,7 +1014,7 @@ function AppApprovalCard(props: {
     <div
       ref={ref}
       role="group"
-      aria-label={`Approve ${request.tool} for the ${server} app`}
+      aria-label={`Allow ${request.tool} for the ${server} app?`}
       data-testid="mcp-app-approval"
       className="flex flex-col gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2.5 text-ui-sm"
     >
@@ -1024,7 +1024,7 @@ function AppApprovalCard(props: {
           aria-hidden
         />
         <span className="shrink-0 select-none whitespace-nowrap font-medium text-ui-xs text-warning-foreground">
-          Approval needed
+          Permission needed
         </span>
         <TooltipWrapper
           label={`The ${server} app wants to run a tool`}
@@ -1072,6 +1072,10 @@ function AppApprovalCard(props: {
         </pre>
       </div>
       <div className="flex items-center justify-end gap-2">
+        <Button type="button" size="sm" onClick={() => onDecide(true)}>
+          <Check className="size-3.5" aria-hidden />
+          Allow
+        </Button>
         <Button
           type="button"
           size="sm"
@@ -1080,10 +1084,6 @@ function AppApprovalCard(props: {
         >
           <X className="size-3.5" aria-hidden />
           Deny
-        </Button>
-        <Button type="button" size="sm" onClick={() => onDecide(true)}>
-          <Check className="size-3.5" aria-hidden />
-          Approve
         </Button>
       </div>
     </div>

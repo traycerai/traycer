@@ -16,13 +16,15 @@ interface EpicsSortMenuProps {
   onChange: (next: HistorySortOption) => void;
   /** False on a host that cannot order by creation date. */
   createdSortAvailable: boolean;
+  /** Relevance ranks against search text, so it is offered only with some. */
+  searching: boolean;
 }
 
 const SORT_LABELS: Readonly<Record<HistorySortOption, string>> = {
-  recent: "Most recent",
+  recent: "Last updated",
   "last-viewed": "Last viewed",
   relevance: "Relevance",
-  "created-desc": "Newest created",
+  "created-desc": "Newest",
   oldest: "Oldest",
   "title-asc": "Title A → Z",
   "title-desc": "Title Z → A",
@@ -40,10 +42,13 @@ const MENU_SORTS: ReadonlyArray<HistorySortOption> = [
 ];
 
 export function EpicsSortMenu(props: EpicsSortMenuProps) {
-  const { value, onChange, createdSortAvailable } = props;
-  const options = createdSortAvailable
-    ? MENU_SORTS
-    : MENU_SORTS.filter((sort) => sort !== "created-desc");
+  const { value, onChange, createdSortAvailable, searching } = props;
+  const options = MENU_SORTS.filter((sort) => {
+    if (sort === "created-desc") return createdSortAvailable;
+    // The current pick stays in the list, so the menu always marks one.
+    if (sort === "relevance") return searching || value === "relevance";
+    return true;
+  });
 
   const trigger = (
     <Button type="button" variant="muted" size="sm">

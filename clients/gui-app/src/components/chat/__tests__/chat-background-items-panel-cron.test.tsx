@@ -266,7 +266,9 @@ describe("<BackgroundItemsPanel /> cron rows (T15)", () => {
     expect(
       screen.queryByRole("button", { name: /cron|scheduled job.*stop/i }),
     ).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Stop other items" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Stop all but scheduled jobs" }),
+    );
     expect(onStopAll).toHaveBeenCalledTimes(1);
     expect(onStopSession).not.toHaveBeenCalled();
     expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
@@ -295,13 +297,11 @@ describe("<BackgroundItemsPanel /> cron rows (T15)", () => {
     openPanel();
     // The gated command forces the session-stop escalation, which ends the
     // scheduled job along with everything else - so the button reads "Stop
-    // all", not "Stop other items" (see the label test below).
+    // all", not "Stop all but scheduled jobs" (see the label test below).
     fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
 
     const dialog = screen.getByTestId("confirm-destructive-dialog");
-    expect(dialog.textContent).toContain(
-      "Stopping the session ends all 2 background items.",
-    );
+    expect(dialog.textContent).toContain("Stop all 2 background items?");
     expect(dialog.textContent).toContain("1 scheduled job");
     expect(onStopSession).not.toHaveBeenCalled();
   });
@@ -327,12 +327,12 @@ describe("<BackgroundItemsPanel /> cron rows (T15)", () => {
 
     openPanel();
 
-    // "Stop other items" promises the cron job survives, but the click opens
+    // "Stop all but scheduled jobs" promises the cron job survives, but the click opens
     // the session-stop confirmation, whose confirm action ends the scheduled
     // job along with everything else - the same escalation the plain,
     // non-cron path already labels "Stop all".
     expect(
-      screen.queryByRole("button", { name: "Stop other items" }),
+      screen.queryByRole("button", { name: "Stop all but scheduled jobs" }),
     ).toBeNull();
     expect(screen.getByRole("button", { name: "Stop all" })).toBeTruthy();
   });

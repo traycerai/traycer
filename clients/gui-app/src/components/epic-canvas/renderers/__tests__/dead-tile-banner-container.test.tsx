@@ -1103,7 +1103,7 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
       .setup()
       .click(screen.getByRole("button", { name: "Change host" }));
     expect(
-      await screen.findByRole("dialog", { name: "Change host" }),
+      await screen.findByRole("dialog", { name: "Move to another host" }),
     ).toBeTruthy();
     expect(cloneTargetState.cloneAttempt).not.toHaveBeenCalled();
     const text = screen.getByTestId("banner-under-test").textContent;

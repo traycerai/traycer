@@ -128,7 +128,7 @@ describe("<PortForwardRow />", () => {
 
     const stopButton = screen.getByRole("button", { name: /Stop/ });
     expect(stopButton.textContent).toContain("Stop");
-    expect(stopButton.textContent).not.toContain("Clear");
+    expect(stopButton.textContent).not.toContain("Remove");
 
     fireEvent.click(stopButton);
 
@@ -139,18 +139,18 @@ describe("<PortForwardRow />", () => {
     });
   });
 
-  it("labels the stop control Clear while interrupted and sends the same portForward.stop RPC", async () => {
+  it("labels the stop control Remove while interrupted and sends the same portForward.stop RPC", async () => {
     const fwd = forward({
       forwardId: "forward-interrupted",
       state: "interrupted",
     });
     renderRow({ forward: fwd, stoppable: true });
 
-    const clearButton = screen.getByRole("button", { name: /Clear/ });
-    expect(clearButton.textContent).toContain("Clear");
-    expect(clearButton.textContent).not.toContain("Stop");
+    const removeButton = screen.getByRole("button", { name: /Remove/ });
+    expect(removeButton.textContent).toContain("Remove");
+    expect(removeButton.textContent).not.toContain("Stop");
 
-    fireEvent.click(clearButton);
+    fireEvent.click(removeButton);
 
     await waitFor(() => {
       expect(requestSpy).toHaveBeenCalledWith("portForward.stop", {
@@ -163,20 +163,20 @@ describe("<PortForwardRow />", () => {
     renderRow({ forward: forward({}), stoppable: false });
 
     expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove/ })).toBeNull();
   });
 
-  it("carries the 'record goes away' warning in the Clear tooltip", () => {
+  it("says in the Remove tooltip that the row goes and how to get the port back", () => {
     renderRow({
       forward: forward({ forwardId: "forward-1", state: "interrupted" }),
       stoppable: true,
     });
 
-    const clearButton = screen.getByRole("button", { name: /Clear/ });
-    const trigger = clearButton.closest('[data-slot="tooltip-trigger"]');
+    const removeButton = screen.getByRole("button", { name: /Remove/ });
+    const trigger = removeButton.closest('[data-slot="tooltip-trigger"]');
     expect(trigger).not.toBeNull();
     const tip = trigger === null ? null : tooltipTextFor(trigger);
-    expect(tip).toContain("Its record goes away");
+    expect(tip).toContain("Remove from this list");
   });
 
   describe("Open in browser", () => {

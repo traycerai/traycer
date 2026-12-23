@@ -14,6 +14,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
 } from "@testing-library/react";
 import {
@@ -302,6 +303,24 @@ describe("actionsSource", () => {
     expect(ids).not.toContain("action:app.palette.open");
   });
 
+  it.each([true, false])(
+    "lists one back and one forward row only where the app has its own history (%s)",
+    (available) => {
+      const base = ctx();
+      const { result } = renderHook(() =>
+        actionsSource.useItems({
+          ...base,
+          router: { ...base.router, isHistoryNavAvailable: () => available },
+        }),
+      );
+      expect(
+        result.current
+          .map((item) => item.actionId)
+          .filter((id) => id === "nav.back" || id === "nav.forward"),
+      ).toEqual(available ? ["nav.back", "nav.forward"] : []);
+    },
+  );
+
   it("skips composer.drafts (owned by the context-gated composer source)", () => {
     const ids = captureItems().map((item) => item.id);
     expect(ids).not.toContain("action:composer.drafts");
@@ -333,7 +352,7 @@ describe("actionsSource", () => {
     }
     // The flag drops the desktop-only rows, not the source: everything else
     // still lists.
-    expect(ids).toContain("action:app.settings.open");
+    expect(ids).toContain("action:app.history.open");
     // Home named explicitly rather than left to the loop above. Home has a
     // SECOND gate (the layout store's `homeTab.shown`), so if it ever fell
     // out of the list the loop would go quiet about it instead of failing -
@@ -344,18 +363,18 @@ describe("actionsSource", () => {
   });
 
   it("reads the live shortcut from the keybinding store", () => {
-    useKeybindingStore.getState().setBinding("app.settings.open", "mod+alt+s");
+    useKeybindingStore.getState().setBinding("app.history.open", "mod+alt+s");
     const item = captureItems().find(
-      (row) => row.id === "action:app.settings.open",
+      (row) => row.id === "action:app.history.open",
     );
     expect(item).toBeDefined();
     expect(item?.shortcut).toBe("mod+alt+s");
   });
 
   it("reflects an unbound action with a null shortcut", () => {
-    useKeybindingStore.getState().clearBinding("app.settings.open");
+    useKeybindingStore.getState().clearBinding("app.history.open");
     const item = captureItems().find(
-      (row) => row.id === "action:app.settings.open",
+      (row) => row.id === "action:app.history.open",
     );
     expect(item?.shortcut).toBeNull();
   });

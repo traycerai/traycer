@@ -96,13 +96,13 @@ describe("RestoreCheckpointDialog artifact bundles", () => {
     expect(screen.getByText("Board")).toBeDefined();
     expect(screen.getByText("2 files")).toBeDefined();
     expect(screen.queryByText("Skipped")).toBeNull();
-    expect(screen.getByText("Also revert 1 artifact")).toBeDefined();
+    expect(screen.getByText("Also undo 1 artifact")).toBeDefined();
   });
 
   it("lists only the file that cannot be undone as skipped when the rest can", () => {
     renderDialog(canvasManifest({ "canvas.json": true, "notes.md": false }));
 
-    expect(screen.getByText("Also revert 1 artifact")).toBeDefined();
+    expect(screen.getByText("Also undo 1 artifact")).toBeDefined();
     const skipped = screen.getAllByText("Skipped");
     expect(skipped).toHaveLength(1);
     const skippedRow = skipped[0].closest("div");

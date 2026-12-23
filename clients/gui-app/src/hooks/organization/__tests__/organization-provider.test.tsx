@@ -1174,7 +1174,7 @@ describe("OrganizationProvider dialogs", () => {
       openDialog({ kind: "manage-labels" });
 
       expect(
-        screen.queryByRole("dialog", { name: "Manage Labels" }) !== null,
+        screen.queryByRole("dialog", { name: "Manage labels" }) !== null,
       ).toBe(shown);
     },
   );

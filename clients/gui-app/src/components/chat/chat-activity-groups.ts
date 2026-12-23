@@ -1,3 +1,4 @@
+import { commandRowText } from "@/components/chat/segments/tool-row-display";
 import {
   isMonitorActivitySegment,
   type MonitorDeliverySegment,
@@ -457,7 +458,7 @@ export function latestActivityLabel(segment: ActivitySegment): string {
           .join(", "),
       );
     case "command":
-      return commandActivityLabel(segment.command);
+      return commandActivityLabel(commandRowText(segment.command));
     case "file_change":
       return fileChangeActivityLabel(segment);
     case "subagent":

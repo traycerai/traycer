@@ -700,13 +700,13 @@ for (const phone of PHONES) {
       await subject.bubble.focus();
       await page.keyboard.press("Enter");
       await expect(
-        menuOf(page).getByRole("menuitem", { name: "Copy text" }),
+        menuOf(page).getByRole("menuitem", { name: "Copy" }),
       ).toBeFocused();
       await page.evaluate(() =>
         window.__courierBubbleLineRoom?.setOwnActions("four"),
       );
       await expect(
-        menuOf(page).getByRole("menuitem", { name: "Copy text" }),
+        menuOf(page).getByRole("menuitem", { name: "Copy" }),
       ).toBeFocused();
 
       await page.evaluate(() =>
@@ -866,7 +866,7 @@ for (const phone of PHONES) {
       const subject = await subjectOf(page, "Bot one:");
       await openOverlay(page, subject);
 
-      await menuOf(page).getByRole("menuitem", { name: "Copy text" }).tap();
+      await menuOf(page).getByRole("menuitem", { name: "Copy" }).tap();
 
       await expectNoOverlay(page);
       await expect(
@@ -1070,7 +1070,7 @@ for (const phone of PHONES) {
       const order = [
         "Reply",
         "Create thread",
-        "Copy text",
+        "Copy",
         "Edit",
         "Message details",
       ];

@@ -92,7 +92,7 @@ export function LandingTerminalDirectoryPicker(
               selectedPath: nextPath,
             });
           }}
-          label="Create terminal in folder"
+          label="Search folders"
           aria-busy={props.isPending}
           loop
           onKeyDown={handleKeyDown}
@@ -101,8 +101,8 @@ export function LandingTerminalDirectoryPicker(
         >
           <CommandInput
             ref={inputRef}
-            aria-label="Create terminal in folder"
-            placeholder="Create terminal in folder"
+            aria-label="Search folders"
+            placeholder="Search folders"
             leading={
               <InputGroupButton
                 size="icon-xs"
@@ -130,8 +130,8 @@ export function LandingTerminalDirectoryPicker(
             </div>
           ) : null}
           <CommandList className="max-h-none min-h-0 flex-1 p-1">
-            <CommandEmpty>No matching directories.</CommandEmpty>
-            <CommandGroup heading="Create terminal in folder">
+            <CommandEmpty>No folders match</CommandEmpty>
+            <CommandGroup heading="Open terminal in">
               {props.workspacePaths.map((workspacePath) => (
                 <CommandItem
                   key={workspacePath}

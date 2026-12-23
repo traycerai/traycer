@@ -81,6 +81,7 @@ import type {
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ArtifactRow } from "./artifact-row";
+import { ShortPathText } from "./short-path-text";
 import { ToolImageGallery } from "./tool-image-gallery";
 import { genericToolRowName } from "./tool-row-display";
 import {
@@ -156,6 +157,8 @@ interface ToolBadgeProps {
 interface GenericToolHeaderProps {
   readonly toolName: string;
   readonly summary: string | null;
+  /** The summary is a command line, whose paths are part of what was run. */
+  readonly summaryIsCommand: boolean;
   readonly progress: string | null;
   readonly badgeState: ToolBadgeState;
   readonly endState: SegmentEndState;
@@ -508,6 +511,7 @@ function GenericToolSegment(props: ToolSegmentProps) {
     <GenericToolHeader
       toolName={toolName}
       summary={headerLine}
+      summaryIsCommand={inputDetail?.kind === "command"}
       progress={progress}
       badgeState={badgeState}
       endState={endState}
@@ -642,7 +646,11 @@ function GenericToolHeader(props: GenericToolHeaderProps) {
               className="mt-[0.2rem] h-2.5 w-3 shrink-0 rounded-bl-sm border-b border-l border-muted-foreground/35"
             />
             <span className="min-w-0 flex-1 truncate font-mono text-code">
-              {runningLine}
+              {props.summaryIsCommand ? (
+                runningLine
+              ) : (
+                <ShortPathText text={runningLine} />
+              )}
             </span>
           </span>
         </span>
@@ -665,7 +673,11 @@ function GenericToolHeader(props: GenericToolHeaderProps) {
             ·
           </span>
           <span className="min-w-0 flex-1 truncate font-mono text-code text-muted-foreground">
-            {props.summary}
+            {props.summaryIsCommand ? (
+              props.summary
+            ) : (
+              <ShortPathText text={props.summary} />
+            )}
           </span>
         </>
       ) : (

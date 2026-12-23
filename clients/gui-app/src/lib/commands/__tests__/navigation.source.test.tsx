@@ -81,19 +81,12 @@ describe("navigationSource", () => {
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
   });
 
-  it("root emits Open Tasks + Settings entry on an epic detail route", () => {
+  it("root emits the Settings entry, not its sections", () => {
     const ids = captureRoot("/epics/abc").map((i) => i.id);
-    expect(ids).toContain("nav:epics");
     expect(ids).toContain("nav:settings");
     for (const section of SETTINGS_SECTIONS) {
       expect(ids).not.toContain(`nav:settings/${section.id}`);
     }
-  });
-
-  it("root filters out Open Tasks when already at /epics", () => {
-    const ids = captureRoot("/epics").map((i) => i.id);
-    expect(ids).not.toContain("nav:epics");
-    expect(ids).toContain("nav:settings");
   });
 
   it("Open Settings row renders the live app.settings.open chord", () => {

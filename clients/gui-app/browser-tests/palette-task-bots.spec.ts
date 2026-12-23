@@ -43,3 +43,33 @@ test("typing part of a bot's name lists that bot under Bots and not an archived 
   await nextFrames(page, 4);
   await expect(group.getByRole("option")).toHaveCount(2);
 });
+
+test("a pin that finds every slot taken keeps the palette open and offers the pins with no row", async ({
+  page,
+}) => {
+  const pins = [1, 2, 3, 4, 5].map((n) => `pin=gone:${n}`).join("&");
+  await page.goto(`${fixture("palette-task-bots")}?${pins}`);
+  const bot = page.getByRole("option", { name: /Docs writer/ });
+  await bot.hover();
+  await bot.getByRole("button", { name: "Pin command" }).click();
+
+  const missing = page.locator("[cmdk-group]").filter({
+    has: page.getByText("Pinned, not available here", { exact: true }),
+  });
+  await expect(missing.getByRole("option")).toHaveCount(5);
+  // Again: this time no row moves away between the press and the click.
+  await bot.getByRole("button", { name: "Pin command" }).click();
+  await nextFrames(page, 4);
+  await expect(missing.getByRole("option")).toHaveCount(5);
+  await missing.getByRole("button", { name: "Unpin command" }).first().click();
+  await expect(missing.getByRole("option")).toHaveCount(4);
+
+  await bot.hover();
+  await bot.getByRole("button", { name: "Pin command" }).click();
+  const pinned = page.locator("[cmdk-group]").filter({
+    has: page.getByText("Pinned", { exact: true }),
+  });
+  await expect(
+    pinned.getByRole("option", { name: /Docs writer/ }),
+  ).toBeVisible();
+});

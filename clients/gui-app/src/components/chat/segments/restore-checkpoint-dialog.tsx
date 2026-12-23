@@ -145,8 +145,8 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
               className="text-ui-xs leading-relaxed text-muted-foreground"
               data-testid="restore-cumulative-note"
             >
-              Files modified again in later turns will be reverted to their
-              state at the start of this turn.
+              Files changed again in later turns also go back to the start of
+              this turn.
             </p>
           ) : null}
 
@@ -201,7 +201,7 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
                 variant={undefined}
               />
             ) : null}
-            Restore
+            Undo turn
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -217,7 +217,7 @@ function RestoreSummaryCopy(props: {
   if (undoableCount === 0) {
     return (
       <>
-        Nothing to restore - {skippedCount} {fileLabel(skippedCount)} cannot be
+        Nothing to undo. {skippedCount} {fileLabel(skippedCount)} can't be
         undone.
       </>
     );
@@ -225,21 +225,23 @@ function RestoreSummaryCopy(props: {
   if (skippedCount === 0) {
     return (
       <>
-        Restoring{" "}
         <strong className="font-semibold text-foreground">
           {undoableCount}
         </strong>{" "}
-        {fileLabel(undoableCount)} to the state at the start of this turn.
+        {undoableCount === 1
+          ? "file goes back to how it was"
+          : "files go back to how they were"}{" "}
+        at the start of this turn.
       </>
     );
   }
   return (
     <>
-      Restoring{" "}
       <strong className="font-semibold text-foreground">{undoableCount}</strong>{" "}
-      of {undoableCount + skippedCount} files.{" "}
+      of {undoableCount + skippedCount} files{" "}
+      {undoableCount === 1 ? "goes" : "go"} back to the start of this turn.{" "}
       <span className="text-muted-foreground">
-        {skippedCount} cannot be undone.
+        {skippedCount} can't be undone.
       </span>
     </>
   );
@@ -257,7 +259,7 @@ function RestoreProgressBar(props: {
         className="sr-only"
         value={processed}
         max={total}
-        aria-label="Restore checkpoint progress"
+        aria-label="Undo progress"
       />
       <div
         className="h-1 w-full overflow-hidden rounded-full bg-border/60"
@@ -269,7 +271,7 @@ function RestoreProgressBar(props: {
         />
       </div>
       <p className="text-ui-xs text-muted-foreground">
-        Restored {processed} of {total}
+        Undone {processed} of {total}
       </p>
     </div>
   );
@@ -502,16 +504,18 @@ function fileLabel(count: number): string {
 }
 
 function formatUndoReason(reason: string | null): string {
-  if (reason === null) return "No pre-edit snapshot was captured.";
+  if (reason === null) return "The earlier version of this file wasn't saved";
   if (reason === "binary") {
-    return "Binary files cannot be restored from local snapshots.";
+    return "Binary files can't be undone";
   }
-  if (reason === "storage_full") return "Local snapshot storage was full.";
-  if (reason === "capture_failed") return "Snapshot capture failed.";
+  if (reason === "storage_full")
+    return "There was no room to save the earlier version";
+  if (reason === "capture_failed")
+    return "The earlier version couldn't be saved";
   if (reason === "denied")
-    return "The edit was denied; the file was not changed.";
+    return "The edit was denied, so the file didn't change";
   if (reason === "not_intercepted") {
-    return "Provider did not surface this tool for approval.";
+    return "The earlier version of this file wasn't saved";
   }
   return reason;
 }

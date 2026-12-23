@@ -403,7 +403,7 @@ describe("ActivityTab", () => {
       ).toBeNull();
       expect(
         screen.getByText(
-          "The judge didn't finish in time, so it's asking you instead.",
+          "Auto mode ran out of time on this, so it's asking you instead.",
         ),
       ).not.toBeNull();
     });

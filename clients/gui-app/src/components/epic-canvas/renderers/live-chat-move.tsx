@@ -56,7 +56,7 @@ export function OfflineChatMove(props: MoveProps) {
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Change host</DialogTitle>
+          <DialogTitle>Move to another host</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <div className="flex max-h-[50vh] flex-col gap-1 overflow-y-auto">

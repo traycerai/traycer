@@ -55,7 +55,7 @@ export function MermaidBlock(props: MermaidBlockProps) {
   if (code.length === 0) {
     return (
       <div className="tc-node-mermaid" data-find-skip="">
-        <div className="tc-node-block__empty">Empty mermaid block</div>
+        <div className="tc-node-block__empty">Empty diagram</div>
       </div>
     );
   }
@@ -139,7 +139,7 @@ function MermaidRenderSession(props: {
   const handleCopy = useCallback(() => {
     if (typeof navigator === "undefined") return;
     void navigator.clipboard.writeText(sourceCode).then(() => {
-      toast.success("Mermaid source copied");
+      toast.success("Diagram code copied");
     });
   }, [sourceCode]);
 
@@ -215,12 +215,12 @@ function MermaidRenderSession(props: {
           // counter and the painter drift apart.
           <div className="tc-node-block__error" role="alert" data-find-skip="">
             <div className="tc-node-block__error-title">
-              Mermaid parse error
+              Can't draw this diagram
             </div>
             <div className="tc-node-block__error-detail">{render.error}</div>
             <ReportIssueAction
               context={createReportIssueContext({
-                title: "Mermaid parse error",
+                title: "Can't draw this diagram",
                 message: null,
                 code: null,
                 source: "Message diagram",

@@ -139,7 +139,7 @@ useCommandPaletteStore.setState({
   open: true,
   query: "",
   recentIds: [],
-  pinnedIds: [],
+  pinnedIds: new URLSearchParams(window.location.search).getAll("pin"),
 });
 
 const root = document.querySelector("#root");

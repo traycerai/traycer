@@ -93,3 +93,29 @@ describe("<CommandSegment /> elapsed placement", () => {
     expect(screen.getByText("exit 0")).toBeTruthy();
   });
 });
+
+describe("<CommandSegment /> run under a shell", () => {
+  afterEach(cleanup);
+
+  it("names the typed command on the row and keeps the whole one inside", () => {
+    const whole = "/usr/bin/zsh -lc 'git status --short'";
+    render(
+      <CommandSegment
+        command={whole}
+        cwd={null}
+        exitCode={1}
+        isStreaming={false}
+        endState={null}
+        stopped={false}
+        progress={null}
+        startedAt={STARTED_AT}
+        variant="row"
+        headerFindUnitId={null}
+        initiallyOpen
+      />,
+    );
+
+    expect(screen.getByText("git status --short")).toBeTruthy();
+    expect(screen.getByText(whole, { exact: false }).tagName).toBe("PRE");
+  });
+});

@@ -3,7 +3,7 @@ import { useFeatureAnnouncementsStore } from "@/stores/settings/feature-announce
 import type { PermissionMode } from "@/components/home/data/landing-options";
 
 export const REMOVED_PERMISSION_MODES_NOTICE =
-  "Supervised and Auto-accept edits were removed. Use Auto instead: a judge approves routine commands and asks you about risky ones.";
+  "Supervised and Auto-accept edits are gone. Auto replaces them: it runs routine commands and asks you about risky ones.";
 
 /**
  * The one-time notice for a person whose saved default (or the chat in front

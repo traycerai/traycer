@@ -36,6 +36,7 @@ import { FILE_EDIT_REASON_COPY } from "@/lib/chat/file-edit-reason-copy";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { SegmentCard } from "./segment-card";
 import { SegmentRow } from "./segment-row";
+import { ShortPathText } from "./short-path-text";
 import { SegmentEndStateBadge } from "./segment-end-state-badge";
 
 interface FileChangeSegmentProps {
@@ -417,7 +418,7 @@ export function FileChangeHeader(props: FileChangeHeaderProps) {
       {target === null ? (
         <FilePathTooltip content={filePath} side="bottom">
           <StartTruncatedText className="min-w-0 flex-1 font-mono text-code text-foreground/85">
-            {label}
+            <ShortPathText text={label} />
           </StartTruncatedText>
         </FilePathTooltip>
       ) : (
@@ -494,7 +495,7 @@ function OpenableFilePath(props: {
           isDraggable ? grabCursor : "cursor-pointer",
         )}
       >
-        {props.label}
+        <ShortPathText text={props.label} />
       </StartTruncatedText>
     </FilePathTooltip>
   );

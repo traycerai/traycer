@@ -720,7 +720,7 @@ describe("phone single chip and switcher", () => {
       [...attached.querySelectorAll("button")].map(
         (button) => button.textContent,
       ),
-    ).toEqual(["Pause", "Edit", "Clear"]);
+    ).toEqual(["Pause", "Edit", "Remove goal"]);
   });
 
   // jsdom cannot measure the line, so this pins what lets the phone chip give

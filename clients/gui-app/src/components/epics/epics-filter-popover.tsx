@@ -1,6 +1,7 @@
 import { FilterSection, FilterOption } from "./history-filter-section";
 import { OrganizationHistoryFilters } from "@/components/organization/organization-history-controls";
 import type { ReactNode } from "react";
+import { Button } from "@/components/ui/button";
 import { Layers, User, Users } from "lucide-react";
 import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import {
@@ -42,6 +43,7 @@ interface EpicsFilterPopoverProps {
   readonly search: HistorySearchState;
   readonly onSearchChange: (patch: HistorySearchPatch) => void;
   readonly facets: HistoryFacets | undefined;
+  readonly onClearFilters: () => void;
 }
 
 interface ChatHostOption {
@@ -118,59 +120,18 @@ export function EpicsFilterPopover(props: EpicsFilterPopoverProps): ReactNode {
     props.search.workspaces,
   );
   const workspacePathCounts = countWorkspacePaths(workspaceOptions);
+  const activeCount = historyFilterActiveCount(props.search);
 
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <EpicsFilterTrigger
-          selectedCount={historyFilterActiveCount(props.search)}
-        />
+        <EpicsFilterTrigger selectedCount={activeCount} />
       </PopoverTrigger>
       <PopoverContent
         align="end"
         className="max-h-[min(var(--radix-popover-content-available-height,70vh),32rem)] w-[min(90vw,24rem)] overflow-y-auto"
         data-testid="epics-filter-popover"
       >
-        <OrganizationHistoryFilters
-          search={props.search}
-          onSearchChange={props.onSearchChange}
-        />
-        <TaskKindFilterSection
-          search={props.search}
-          onSearchChange={props.onSearchChange}
-        />
-        <FilterSection label="Ownership" trailing={null}>
-          {OWNERSHIP_OPTIONS.map((option) => (
-            <FilterOption
-              key={option.value}
-              label={option.label}
-              truncateLabelFromStart={false}
-              count={ownershipCounts.get(option.value)}
-              leadingIcon={undefined}
-              trailing={undefined}
-              checked={props.search.ownershipScopes.includes(option.value)}
-              disabled={undefined}
-              onToggle={() => {
-                props.onSearchChange({
-                  ownershipScopes: withToggledValue(
-                    props.search.ownershipScopes,
-                    option.value,
-                  ),
-                });
-              }}
-            />
-          ))}
-        </FilterSection>
-        <EnvironmentFilterSection
-          search={props.search}
-          onSearchChange={props.onSearchChange}
-        />
-        <ChatHostFilterSection
-          facets={props.facets}
-          selected={props.search.chatHosts}
-          matchMode={props.search.chatHostMode}
-          onSearchChange={props.onSearchChange}
-        />
         <FilterSection
           label="Repositories"
           trailing={
@@ -259,6 +220,57 @@ export function EpicsFilterPopover(props: EpicsFilterPopoverProps): ReactNode {
             })
           )}
         </FilterSection>
+        <OrganizationHistoryFilters
+          search={props.search}
+          onSearchChange={props.onSearchChange}
+        />
+        <TaskKindFilterSection
+          search={props.search}
+          onSearchChange={props.onSearchChange}
+        />
+        <EnvironmentFilterSection
+          search={props.search}
+          onSearchChange={props.onSearchChange}
+        />
+        <ChatHostFilterSection
+          facets={props.facets}
+          selected={props.search.chatHosts}
+          matchMode={props.search.chatHostMode}
+          onSearchChange={props.onSearchChange}
+        />
+        <FilterSection label="Ownership" trailing={null}>
+          {OWNERSHIP_OPTIONS.map((option) => (
+            <FilterOption
+              key={option.value}
+              label={option.label}
+              truncateLabelFromStart={false}
+              count={ownershipCounts.get(option.value)}
+              leadingIcon={undefined}
+              trailing={undefined}
+              checked={props.search.ownershipScopes.includes(option.value)}
+              disabled={undefined}
+              onToggle={() => {
+                props.onSearchChange({
+                  ownershipScopes: withToggledValue(
+                    props.search.ownershipScopes,
+                    option.value,
+                  ),
+                });
+              }}
+            />
+          ))}
+        </FilterSection>
+        {activeCount === 0 ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="w-full"
+            onClick={props.onClearFilters}
+          >
+            Clear filters
+          </Button>
+        )}
       </PopoverContent>
     </Popover>
   );

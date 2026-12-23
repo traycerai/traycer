@@ -383,7 +383,7 @@ it.each([
       if (snapshotOwner === OWNER) {
         fireEvent.click(banner.getByRole("button", { name: "Change host" }));
         expect(
-          await screen.findByRole("dialog", { name: "Change host" }),
+          await screen.findByRole("dialog", { name: "Move to another host" }),
         ).toBeTruthy();
         expect(target.requests).toEqual([]);
         return;

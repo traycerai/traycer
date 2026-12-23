@@ -2300,11 +2300,11 @@ describe("JudgeTab", () => {
     });
 
     function thinkingEffortGroup(): HTMLElement | null {
-      return screen.queryByRole("group", { name: "Thinking effort" });
+      return screen.queryByRole("group", { name: "Effort" });
     }
 
     function thinkingEffortSlider(): HTMLElement {
-      return screen.getByRole("slider", { name: "Thinking effort" });
+      return screen.getByRole("slider", { name: "Effort" });
     }
 
     // A4 seeds `legacy.effortByHarnessModel` directly; keep it from bleeding
@@ -3034,7 +3034,7 @@ describe("<JudgeTab /> Max Mode label follows the effort the host runs", () => {
     seedCursorJudge(["low"], CURSOR_STORED);
     await openPicker();
 
-    expect(screen.queryByRole("group", { name: "Thinking effort" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Effort" })).toBeNull();
     expect(maxBadge()).not.toBeNull();
   });
 

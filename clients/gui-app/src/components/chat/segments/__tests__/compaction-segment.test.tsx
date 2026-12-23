@@ -22,7 +22,7 @@ describe("<CompactionSegment />", () => {
       />,
     );
 
-    expect(screen.getByText("Compacted")).toBeDefined();
+    expect(screen.getByText("Older messages summarized")).toBeDefined();
     // Token grouping is locale-dependent, so match the shape, not the digits.
     expect(screen.getByText(/→ .* tokens · 1m 25s/)).toBeDefined();
   });
@@ -45,29 +45,11 @@ describe("<CompactionSegment />", () => {
       />,
     );
 
-    expect(screen.getByText("Compaction failed")).toBeDefined();
-    expect(screen.queryByText("Compacted")).toBeNull();
+    expect(screen.getByText("Couldn't summarize older messages")).toBeDefined();
+    expect(screen.queryByText("Older messages summarized")).toBeNull();
     expect(
       screen.getByText("Error during compaction: API Error: 529 Overloaded."),
     ).toBeDefined();
-  });
-
-  it("names an automatic compaction's failure as automatic", () => {
-    render(
-      <CompactionSegment
-        status="errored"
-        notApplied={false}
-        trigger="auto"
-        preTokens={null}
-        postTokens={null}
-        durationMs={null}
-        summary={null}
-        error="Compaction failed"
-        findUnitId={null}
-      />,
-    );
-
-    expect(screen.getByText("Auto-compaction failed")).toBeDefined();
   });
 
   // A stale summary carried over from the started event is not a result, so a
@@ -82,7 +64,7 @@ describe("<CompactionSegment />", () => {
         postTokens={null}
         durationMs={null}
         summary="Half-written summary"
-        error="Compaction failed"
+        error="Couldn't summarize older messages"
         findUnitId={null}
       />,
     );
@@ -105,6 +87,6 @@ describe("<CompactionSegment />", () => {
       />,
     );
 
-    expect(screen.getByText("Compaction not applied")).toBeDefined();
+    expect(screen.getByText("Older messages not summarized")).toBeDefined();
   });
 });

@@ -98,7 +98,7 @@ function BubbleOfBot(): React.ReactNode {
         rowId={ANCHOR}
         quoted={{ kind: "message", messageId: ANCHOR }}
         details={null}
-        more={[]}
+        copy={null}
         react={null}
         edit={null}
       />

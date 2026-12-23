@@ -76,14 +76,13 @@ const AUTO_ACCEPT_EDITS_PERMISSION_OPTION: PermissionOption = {
 const AUTO_PERMISSION_OPTION: SelectablePermissionOption = {
   id: "auto",
   label: "Auto",
-  description:
-    "A judge approves routine commands and asks you about risky ones.",
+  description: "Runs routine commands. Asks you about risky ones.",
   icon: ShieldCheck,
 };
 const FULL_ACCESS_PERMISSION_OPTION: SelectablePermissionOption = {
   id: "full_access",
   label: "Full access",
-  description: "Runs everything. Nothing asks.",
+  description: "Runs everything without asking, including deletes and pushes.",
   icon: ShieldOff,
 };
 
@@ -518,7 +517,7 @@ export const AUTO_MID_TURN_NOTICE =
   "Switches now. Anything already waiting still asks you.";
 
 export const AUTO_JUDGE_UNAVAILABLE_DESCRIPTION =
-  "No judge available on this host · asks you instead";
+  "Can't check commands on this host, so it asks you instead.";
 
 /**
  * What a disabled option says, and WHO it blames.

@@ -12,7 +12,7 @@ import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-contex
 import { chatNoun } from "@/lib/display-title";
 
 /**
- * Shown when the owner stops a chat that has active sub-agents it spawned.
+ * Shown when the owner stops a chat that has active workers it started.
  * Lets them either stop just this agent's turn or cascade the stop to the
  * whole delegated subtree. Only raised when at least one descendant is
  * actively working - a leaf chat stops with no prompt.
@@ -38,11 +38,11 @@ export function StopChildrenDialog(props: {
       >
         <DialogHeader className="space-y-1">
           <DialogTitle>
-            Also stop {count} sub-agent{plural}?
+            Stop {count} worker{plural} too?
           </DialogTitle>
           <DialogDescription>
-            This {noun} has {count} active sub-agent{plural} it started. Stop
-            just this {noun}, or stop it and everything it delegated to?
+            This {noun} started {count} worker{plural} that{" "}
+            {count === 1 ? "is" : "are"} still running.
           </DialogDescription>
         </DialogHeader>
 
@@ -78,7 +78,7 @@ export function StopChildrenDialog(props: {
             onClick={props.onStopOnlyThis}
             data-testid="stop-children-only-this"
           >
-            Only this {noun}
+            Stop only this {noun}
           </Button>
           <Button
             type="button"
@@ -87,7 +87,7 @@ export function StopChildrenDialog(props: {
             onClick={props.onStopAll}
             data-testid="stop-children-stop-all"
           >
-            Stop all
+            Stop all {count + 1}
           </Button>
         </DialogFooter>
       </DialogContent>

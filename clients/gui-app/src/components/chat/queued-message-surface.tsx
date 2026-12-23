@@ -995,6 +995,14 @@ const QUEUE_WIDE_PAUSE_HOST_REASONS: ReadonlySet<string> = new Set([
 const QUEUE_ROW_REASON_LABELS: ReadonlyMap<string, (noun: string) => string> =
   new Map<string, (noun: string) => string>([
     [
+      "Queue paused while routing recovers the failed turn.",
+      () => "Paused while Traycer tries to recover the failed turn.",
+    ],
+    [
+      "Queue paused while the host tries a fallback for the failed turn.",
+      () => "Paused while Traycer tries to recover the failed turn.",
+    ],
+    [
       "The provider did not confirm whether this follow-up was processed. Resume to retry; it may run twice.",
       () =>
         "Delivery is unconfirmed. Sending this message again could run it twice.",
@@ -1608,19 +1616,19 @@ function queuedMessageStatusTooltip(
   },
 ): string | null {
   if (isDrainingQueueItem(item)) {
-    return "The host has taken this prompt out of the queue to start it.";
+    return "Starting now";
   }
   // Ahead of the paused reason, to match the spinner beside the pill.
   if (input.inFlight !== null && !isOptimisticQueuedItem(item)) {
-    return "Sent from this device. Waiting for the host to answer.";
+    return "Sending…";
   }
   if (item.status === "paused") return input.pausedAfterErrorTooltip;
-  if (item.status === "steering") return "Being handed to the agent now.";
+  if (item.status === "steering") return "The agent is getting it now";
   if (item.kind !== "prompt") {
-    return item.delivery === "same_turn" ? "Goes into the running turn." : null;
+    return item.delivery === "same_turn" ? "Goes into the running turn" : null;
   }
   if (isOptimisticQueuedItem(item)) {
-    return `Sent from this device at ${formatClockTime(item.createdAt)}. The host has not confirmed it yet.`;
+    return `Sent at ${formatClockTime(item.createdAt)}. Not confirmed yet.`;
   }
   if (item.status === "steer_requested" && item.steerRequest !== null) {
     const requestedAt = formatClockTime(item.steerRequest.requestedAt);
@@ -1629,7 +1637,7 @@ function queuedMessageStatusTooltip(
       : `Waiting for the agent to take it. Requested at ${requestedAt}.`;
   }
   if (item.status === "injected") {
-    return "In the conversation. Waiting for the agent to pick it up.";
+    return "In the conversation. Waiting for the agent to read it.";
   }
   if (item.status === "fallback") {
     return "Missed the turn it was aimed at, so it waits for the next one.";
@@ -1637,7 +1645,7 @@ function queuedMessageStatusTooltip(
   if (item.delivery === "same_turn") {
     return "Goes into the running turn when the agent can take it.";
   }
-  return `Queued on the host at ${formatClockTime(item.createdAt)}.`;
+  return `Queued at ${formatClockTime(item.createdAt)}`;
 }
 
 function QueuedMessageStatusBadge(props: {
@@ -1894,7 +1902,7 @@ function QueuedMessageAbortSteerButton(props: {
         </span>
       </TooltipTrigger>
       <TooltipContent sideOffset={6}>
-        Cancel steer — return to queue
+        Cancel steer and put it back in the queue
       </TooltipContent>
     </Tooltip>
   );
@@ -1912,6 +1920,28 @@ function QueuedMessageRowActions(props: {
   const messageInput = use(QueueMessageInputContext);
   return (
     <div className="ml-auto flex shrink-0 items-center justify-end gap-0.5">
+      {messageInput ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="inline-flex shrink-0">
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="muted"
+                className="shrink-0"
+                disabled={props.steerNowDisabled}
+                aria-label="Steer queued message now"
+                onClick={props.onSteerNow}
+              >
+                <SendHorizontal className="size-3.5" />
+              </Button>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent sideOffset={6}>
+            Steer: send this to the agent now, without waiting in the queue
+          </TooltipContent>
+        </Tooltip>
+      ) : null}
       <span className="flex shrink-0 items-center gap-0.5">
         {messageInput && props.editCopy !== null ? (
           <TooltipWrapper
@@ -1942,7 +1972,7 @@ function QueuedMessageRowActions(props: {
           <Button
             type="button"
             size="icon-xs"
-            variant="muted"
+            variant="muted-destructive"
             className="shrink-0"
             disabled={props.actionsDisabled}
             aria-label="Delete queued message"
@@ -1952,28 +1982,6 @@ function QueuedMessageRowActions(props: {
           </Button>
         </TooltipWrapper>
       </span>
-      {messageInput ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span className="inline-flex shrink-0">
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="muted"
-                className="shrink-0"
-                disabled={props.steerNowDisabled}
-                aria-label="Steer queued message now"
-                onClick={props.onSteerNow}
-              >
-                <SendHorizontal className="size-3.5" />
-              </Button>
-            </span>
-          </TooltipTrigger>
-          <TooltipContent sideOffset={6}>
-            Steer queued message now
-          </TooltipContent>
-        </Tooltip>
-      ) : null}
     </div>
   );
 }

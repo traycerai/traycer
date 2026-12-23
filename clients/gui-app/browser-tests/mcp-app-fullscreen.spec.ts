@@ -62,7 +62,7 @@ test("an approval card stays on top while the app keeps asking for fullscreen", 
   // Not once in 30 requests, not even for a frame.
   expect(await openCount(page)).toBe(opensWithCard);
   expect(await popoverOpen(page)).toBe(false);
-  const approve = card.getByRole("button", { name: "Approve" });
+  const approve = card.getByRole("button", { name: "Allow" });
   await expectHitTarget(approve);
 
   const point = await centreOf(approve);

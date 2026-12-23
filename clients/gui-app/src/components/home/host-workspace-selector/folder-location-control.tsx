@@ -1,13 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Laptop,
-  Lock,
-  Search,
-  Split,
-} from "lucide-react";
+import { Check, ChevronDown, Laptop, Lock, Search, Split } from "lucide-react";
 import type { WorktreeFolderIntent } from "@traycer/protocol/host/worktree-schemas";
 import {
   DropdownMenu,
@@ -50,12 +42,25 @@ import { promotePickerRow } from "./promote-picker-row";
 // always height-capped to ~5 rows and scrolls beyond that.
 const EXISTING_WORKTREE_SEARCH_THRESHOLD = 5;
 const NON_GIT_LOCATION_DISABLED_REASON =
-  "Worktrees require a Git repository. This folder can only run Local.";
+  "Worktrees need a Git repository, and this folder is not in one.";
 
 function locationLabel(value: FolderLocationValue): string {
-  if (value === "local") return "Local";
+  if (value === "local") return "This folder";
   if (value === "worktree") return "New worktree";
   return "Existing worktree";
+}
+
+/** A place to work in, over what choosing it does. */
+function LocationChoice(props: {
+  readonly label: string;
+  readonly detail: string;
+}) {
+  return (
+    <span className="flex min-w-0 flex-1 flex-col">
+      <span>{props.label}</span>
+      <span className="text-ui-xs text-muted-foreground">{props.detail}</span>
+    </span>
+  );
 }
 
 function LocationGlyph(props: { readonly value: FolderLocationValue }) {
@@ -79,11 +84,11 @@ function LocationGlyph(props: { readonly value: FolderLocationValue }) {
 }
 
 /**
- * The per-row Location control: a dropdown with Local / New worktree / Existing
+ * The per-row Location control: a dropdown with This folder / New worktree / Existing
  * worktree. Existing worktree opens a submenu of on-disk worktrees built from
  * the summary alone (no `listBranches`); one click adopts it (→ `import`). The
  * value is derived from `currentIntent.kind ?? mode`. Disabled (with the rebind
- * tooltip) when `item.modeDisabled`. A non-git folder offers Local only.
+ * tooltip) when `item.modeDisabled`. A non-git folder offers This folder only.
  */
 export function FolderLocationControl(props: {
   readonly item: WorkspaceRunItem;
@@ -215,7 +220,10 @@ function FolderLocationMenu(props: {
           onSelect={() => item.onSelectMode("local")}
         >
           <Laptop className="size-4" aria-hidden />
-          <span className="flex-1">Local</span>
+          <LocationChoice
+            label="This folder"
+            detail="Edits your files directly"
+          />
           {value === "local" ? (
             <Check className="size-4 text-primary" aria-hidden />
           ) : null}
@@ -225,7 +233,10 @@ function FolderLocationMenu(props: {
           onSelect={() => item.onSelectMode("worktree")}
         >
           <Split className="size-4 rotate-90" aria-hidden />
-          <span className="flex-1">New worktree</span>
+          <LocationChoice
+            label="New worktree"
+            detail="A separate copy on its own branch"
+          />
           {value === "worktree" ? (
             <Check className="size-4 text-primary" aria-hidden />
           ) : null}
@@ -254,17 +265,6 @@ function FolderLocationMenu(props: {
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )}
-        {importRows.length === 0 ? (
-          <DropdownMenuItem
-            disabled
-            data-testid="folder-location-existing-empty"
-          >
-            <ChevronRight className="size-4 opacity-0" aria-hidden />
-            <span className="flex-1 text-muted-foreground">
-              No existing worktrees
-            </span>
-          </DropdownMenuItem>
-        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

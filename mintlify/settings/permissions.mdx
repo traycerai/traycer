@@ -13,7 +13,7 @@ For what each mode does in a conversation, see [Permissions](/panels/agents#perm
 
 **New conversations start in** sets the default mode for new conversations. It is marked **All machines** because it applies whichever host a conversation runs on. The default is **Full access**.
 
-A card for each mode lists what that mode runs without asking. Supervised and Auto-accept edits were removed; use **Auto** instead.
+A card for each mode lists what that mode runs without asking. Supervised and Auto-accept edits are gone; use **Auto** instead.
 
 | Mode                  | Runs without asking                                                                                                 |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -41,7 +41,7 @@ The judge is the model that reviews commands when a conversation runs in Auto mo
   When GitHub Copilot does the reviewing, either because you chose it or because **Automatic** falls back to a Copilot conversation's own provider, the judge uses Copilot premium requests: about 60–350 per hour of Auto mode, billed on top of the conversation.
 </Note>
 
-This tab is where you see which judge is active and how it is billed. The Auto option in the composer picker shows only a short description, without the judge or its billing. If no judge can run on the host, the option shows **No judge available on this machine · asks you instead**, and commands go to you for approval.
+This tab is where you see which judge is active and how it is billed. The Auto option in the composer picker shows only a short description, without the judge or its billing. If no judge can run on the host, the option says "Can't check commands on this host, so it asks you instead.", and commands go to you for approval.
 
 ### Providers With A Built-In Reviewer
 

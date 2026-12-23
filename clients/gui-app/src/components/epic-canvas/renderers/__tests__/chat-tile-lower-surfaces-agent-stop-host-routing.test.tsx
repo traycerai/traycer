@@ -722,7 +722,7 @@ describe("approval settings links from the chat tile", () => {
     expect(screen.getByText("Open Permissions")).not.toBeNull();
     expect(screen.queryByText("Fix in Permissions ▸ Judge")).toBeNull();
     expect(screen.queryByTestId("approval-allow-from-now-on")).toBeNull();
-    expect(screen.getByRole("button", { name: "Approve" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Allow" })).not.toBeNull();
     expect(screen.getByRole("button", { name: "Deny" })).not.toBeNull();
     fireEvent.click(screen.getByText("Open Permissions"));
     expect(onOpenSettings).toHaveBeenCalledWith({

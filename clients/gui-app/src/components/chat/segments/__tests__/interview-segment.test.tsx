@@ -120,8 +120,8 @@ describe("InterviewSegment", () => {
 
     expect(screen.queryByText("Which path?")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Cross Question" }));
-    fireEvent.click(screen.getByRole("button", { name: "A/B Fork" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cross question" }));
+    fireEvent.click(screen.getByRole("button", { name: "A/B fork" }));
 
     expect(onFork.mock.calls).toEqual([
       ["cross-question", "interview-1"],
@@ -154,8 +154,8 @@ describe("InterviewSegment", () => {
       </InterviewTestProviders>,
     );
 
-    expect(screen.queryByRole("button", { name: "Cross Question" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "A/B Fork" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cross question" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "A/B fork" })).toBeNull();
   });
 
   it("keeps carried settled history open and suppresses fork modes", () => {
@@ -179,8 +179,8 @@ describe("InterviewSegment", () => {
     );
 
     expect(screen.getAllByText("Answered 0 questions")).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: "Cross Question" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "A/B Fork" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cross question" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "A/B fork" })).toBeNull();
   });
 
   it("shows both fork modes after the question is skipped", () => {
@@ -213,7 +213,7 @@ describe("InterviewSegment", () => {
       </InterviewTestProviders>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "A/B Fork" }));
+    fireEvent.click(screen.getByRole("button", { name: "A/B fork" }));
 
     expect(onFork).toHaveBeenCalledWith("ab-worktree", "interview-skipped");
   });

@@ -1,3 +1,4 @@
+import { commandRowText } from "@/components/chat/segments/tool-row-display";
 import { useContext, useId, useMemo, useState, type ReactNode } from "react";
 import {
   ChatStatusExtraRowsContext,
@@ -176,7 +177,7 @@ function cronStopControlState(input: {
     scheduledJobCount,
     harnessStopAllReady: !onlyCronItems && stoppable && !stopAllPending,
     showStopAll: !onlyCronItems || managedCommandCount > 0,
-    // "Stop other items" promises the scheduled job survives the click. That
+    // "Stop all but scheduled jobs" promises the scheduled job survives the click. That
     // is only true while the click stays a plain Stop all - once a gated
     // command forces the session-stop escalation, confirming ends every
     // harness item sharing the provider session, the cron job included, so
@@ -184,13 +185,13 @@ function cronStopControlState(input: {
     // escalation path already uses.
     stopAllLabel:
       scheduledJobCount > 0 && !hasSessionStopEscalation
-        ? "Stop other items"
+        ? "Stop all but scheduled jobs"
         : "Stop all",
   };
 }
 
 function backgroundStopLabel(kind: BackgroundItem["kind"]): string {
-  if (kind === "wakeup") return "Cancel wake";
+  if (kind === "wakeup") return "Cancel timer";
   // Not "Stop Waiting": stopping a wait abandons the reset it was waiting for
   // and lets the failure stand, which is a decision, not a cancellation of
   // work in flight.
@@ -247,6 +248,7 @@ function backgroundItemDisplayTitle(item: BackgroundItem, now: number): string {
     // CLI's "server/tool" description and degrades with old hosts).
     return `${item.serverName} · ${item.toolName}`;
   }
+  if (item.kind === "command") return commandRowText(item.title);
   if (item.kind === "fallback-wait") {
     // The account being waited on, from the row's own wire fields, so this
     // never joins against a providers list to title itself. `profileLabel` is
@@ -395,7 +397,7 @@ function HeldManagedCommandRow(props: {
           CHAT_DOCK_PANEL_ROW_TEXT,
         )}
       >
-        Held
+        Not sent yet
       </span>
     </>
   );
@@ -406,7 +408,7 @@ function HeldManagedCommandRow(props: {
         style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
       >
         <TooltipWrapper
-          label={`${held.description} — output that arrived as this ${noun} was stopped is held back. It reaches the ${noun} when the ${noun} next wakes (a message or a resume), or right now with Deliver.`}
+          label={`${held.description}. Stopping the ${noun} kept this output back. Send it now, or it goes along when the ${noun} next runs.`}
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -856,7 +858,7 @@ function BackgroundPanelActions(props: {
     <>
       {props.heldCount > 0 ? (
         <TooltipWrapper
-          label={`Wake the ${noun} now with the output Stop held back. Otherwise it arrives when the ${noun} next wakes (a message or a resume).`}
+          label={`Stopping the ${noun} kept this output back. Send it now, or it goes along when the ${noun} next runs.`}
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -884,7 +886,8 @@ function BackgroundPanelActions(props: {
                   variant={undefined}
                 />
               ) : null}
-              {props.heldCount === 1 ? "Deliver" : `Deliver ${props.heldCount}`}
+              {props.heldCount === 1 ? "Send" : `Send ${props.heldCount}`} to
+              the {noun}
             </Button>
           </span>
         </TooltipWrapper>
@@ -1324,7 +1327,11 @@ function SessionStopConfirmDialog(props: {
       blockedReason={null}
       open={props.open}
       onOpenChange={props.onOpenChange}
-      title={`Stop the ${props.escalation.providerLabel} session?`}
+      title={
+        props.itemCount === 1
+          ? "Stop this background item?"
+          : `Stop all ${props.itemCount} background items?`
+      }
       description={sessionStopDialogDescription({
         providerLabel: props.escalation.providerLabel,
         itemCount: props.itemCount,
@@ -1332,7 +1339,9 @@ function SessionStopConfirmDialog(props: {
         turnActive: props.turnActive,
       })}
       cascadeSummary={null}
-      actionLabel="Stop session"
+      actionLabel={
+        props.itemCount === 1 ? "Stop item" : `Stop all ${props.itemCount}`
+      }
       isPending={props.isPending}
       onConfirm={props.onConfirm}
     />
@@ -1341,8 +1350,8 @@ function SessionStopConfirmDialog(props: {
 
 /**
  * The escalation dialog's body, assembled from wire data so the panel never
- * hardcodes a provider or version. Sentence order is the agreed copy: the
- * limitation, the blast radius, the turn (only when one is live).
+ * hardcodes a provider or version: why they stop together, the scheduled jobs
+ * among them, then the turn (only when one is live).
  */
 function sessionStopDialogDescription(input: {
   readonly providerLabel: string;
@@ -1350,19 +1359,16 @@ function sessionStopDialogDescription(input: {
   readonly scheduledJobCount: number;
   readonly turnActive: boolean;
 }): string {
-  const blastRadius =
-    input.itemCount === 1
-      ? "Stopping the session ends its background item."
-      : `Stopping the session ends all ${input.itemCount} background items.`;
   return [
-    `This ${input.providerLabel} version can't stop background commands individually.`,
-    blastRadius,
+    input.itemCount === 1
+      ? `Stopping it ends the ${input.providerLabel} session.`
+      : `They can only be stopped together, by ending the ${input.providerLabel} session.`,
     ...(input.scheduledJobCount > 0
       ? [
           `This includes ${input.scheduledJobCount} scheduled ${input.scheduledJobCount === 1 ? "job" : "jobs"}.`,
         ]
       : []),
-    ...(input.turnActive ? ["The active turn will also be stopped."] : []),
+    ...(input.turnActive ? ["The active turn stops too."] : []),
   ].join(" ");
 }
 

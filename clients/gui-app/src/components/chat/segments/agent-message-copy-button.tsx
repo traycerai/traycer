@@ -37,7 +37,7 @@ export function AgentMessageCopyButton(props: {
 
   return (
     <TooltipWrapper
-      label={copied ? "Copied" : "Copy message"}
+      label={copied ? "Copied" : "Copy"}
       side="top"
       sideOffset={undefined}
       align={undefined}
@@ -45,7 +45,7 @@ export function AgentMessageCopyButton(props: {
       <button
         type="button"
         onClick={handleCopy}
-        aria-label={copied ? "Copied" : "Copy message"}
+        aria-label={copied ? "Copied" : "Copy"}
         className={cn(
           "absolute top-2 right-2 z-10 flex size-7 items-center justify-center",
           "cursor-pointer rounded-md border border-border bg-muted text-muted-foreground shadow-md",

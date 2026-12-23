@@ -51,28 +51,29 @@ describe("<StopChildrenDialog />", () => {
   it.each(KINDS)("names a %s tile's chat as %s", (kind, noun) => {
     render(inTile(kind, stopDialog([row("a"), row("b")])));
     expect(screen.getByRole("dialog").textContent).toContain(
-      `This ${noun} has 2 active sub-agents it started. Stop just this ${noun}, or stop it and everything it delegated to?`,
+      `This ${noun} started 2 workers that are still running.`,
     );
     expect(
-      screen.getByRole("button", { name: `Only this ${noun}` }),
+      screen.getByRole("button", { name: `Stop only this ${noun}` }),
     ).toBeTruthy();
   });
 
-  it("says the singular and keeps the collective sub-agent word for a bot", () => {
+  it("says the singular, and counts the bot itself in what Stop all stops", () => {
     render(inTile("bot", stopDialog([row("a")])));
     expect(screen.getByRole("dialog").textContent).toContain(
-      "This bot has 1 active sub-agent it started.",
+      "This bot started 1 worker that is still running.",
     );
-    expect(screen.getByText("Also stop 1 sub-agent?")).toBeTruthy();
+    expect(screen.getByText("Stop 1 worker too?")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop all 2" })).toBeTruthy();
   });
 
   it("says agent outside any chat tile", () => {
     render(<TooltipProvider>{stopDialog([row("a")])}</TooltipProvider>);
     expect(
-      screen.getByRole("button", { name: "Only this agent" }),
+      screen.getByRole("button", { name: "Stop only this agent" }),
     ).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: /^Only this (bot|thread)$/ }),
+      screen.queryByRole("button", { name: /^Stop only this (bot|thread)$/ }),
     ).toBeNull();
   });
 });
@@ -128,7 +129,7 @@ describe("<InterviewForkActions />", () => {
       ),
     );
     const user = userEvent.setup({ delay: null });
-    await user.hover(screen.getByRole("button", { name: "Cross Question" }));
+    await user.hover(screen.getByRole("button", { name: "Cross question" }));
     const tips = await screen.findAllByRole("tooltip");
     return tips.map((tip) => tip.textContent).join("\n");
   }
@@ -140,7 +141,7 @@ describe("<InterviewForkActions />", () => {
     "names a %s tile's chat as %s in the fork tooltip",
     async (kind, noun) => {
       expect(await tooltip(kind)).toContain(
-        `Fork on this ${noun}'s folder from this Q&A checkpoint`,
+        `Ask about this question in a fork that uses this ${noun}'s folder`,
       );
     },
   );
@@ -160,8 +161,8 @@ describe("<InterviewForkActions />", () => {
   it("says agent outside any chat tile", async () => {
     const text = await tooltip(null);
     expect(text).toContain(
-      "Fork on this agent's folder from this Q&A checkpoint",
+      "Ask about this question in a fork that uses this agent's folder",
     );
-    expect(text).not.toMatch(/Fork on this (bot|thread)'s folder/);
+    expect(text).not.toMatch(/uses this (bot|thread)'s folder/);
   });
 });

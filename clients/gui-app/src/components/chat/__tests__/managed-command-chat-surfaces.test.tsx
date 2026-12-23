@@ -967,7 +967,7 @@ describe("held shells in the Background panel", () => {
     });
 
     expect(screen.getByTestId("background-deliver-held").textContent).toBe(
-      "Deliver",
+      "Send to the agent",
     );
 
     act(() => {
@@ -978,7 +978,7 @@ describe("held shells in the Background panel", () => {
     });
 
     expect(screen.getByTestId("background-deliver-held").textContent).toBe(
-      "Deliver 2",
+      "Send 2 to the agent",
     );
   });
 

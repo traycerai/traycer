@@ -22,8 +22,8 @@ Removing a worktree doesn't delete its local or remote branch, so committed work
 | Starting point | How to open it |
 |---|---|
 | **Inside a Task** | Click the paintbrush at the end of the Task's top-right status row, after the usage control. Its tooltip reads "Sweep worktrees — 2 worktrees", followed by merge progress when some of the Task's branches have merged PRs, for example "merged 1/2". The status row isn't shown in windows narrower than 768 px; use History there. |
-| **History: one Task** | Hover the Task's row and click its paintbrush ("Sweep this task's worktrees"), or right-click the row and choose **Sweep Worktrees…**. |
-| **History: several Tasks** | Click **Select**, select the Tasks, then click the paintbrush in the History toolbar. |
+| **History: one Task** | Hover the Task's row and click its paintbrush ("Sweep: remove this task's worktrees"), or right-click the row and choose **Sweep worktrees…**. |
+| **History: several Tasks** | Click **Select**, select the Tasks, then click **Sweep worktrees…** in the History toolbar. |
 
 The paintbrush is faded when the Task has no worktrees on this host. For an inventory of all Traycer-managed worktrees on a host, use [Settings › Worktrees](/settings/worktrees).
 
@@ -35,8 +35,8 @@ Sweep lists each worktree with its branch, repository, path, status, and availab
 |---|---|
 | **Landed** | Traycer has evidence that the current work landed, such as a merged PR matching the current commit or commits contained in the default branch. A merged PR alone does not prove later changes are safe to remove. |
 | **At base commit** | No committed work has been added beyond the starting point, and no uncommitted changes were found. |
-| **Review** / **Not proven landed** | There may be uncommitted changes, unmerged or unpushed commits, unmerged submodule work, a detached HEAD, or information Traycer could not verify. Read the row's explanation before selecting it. |
-| **Also used by a Task outside this sweep** | Removing this worktree also leaves that other Task's saved run location pointing to a missing checkout. It starts unchecked even if its work has landed. |
+| **Review** / **May hold work that is not merged** | There may be uncommitted changes, unmerged or unpushed commits, unmerged submodule work, a detached HEAD, or information Traycer could not verify. Read the row's explanation before selecting it. |
+| **Also used by a task outside this sweep** | Removing this worktree also leaves that other Task's saved run location pointing to a missing checkout. It starts unchecked even if its work has landed. |
 | **In use** | Something is using the worktree. It starts unchecked; selecting it requires reviewing what will be stopped. |
 | **Orphaned** | The directory or Git metadata is missing or broken. Cleanup requires forced removal and is not preselected. |
 | **Still checking** | Facts are not verified yet. Wait for the check or use **Refresh**. |

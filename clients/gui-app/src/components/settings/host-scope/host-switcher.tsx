@@ -626,13 +626,11 @@ function unavailableSelection(
         : composer.newRows.some(
             (row) => row.configurationKey === configuration,
           );
-    return present
-      ? null
-      : "Staged sandbox unavailable. Choose another destination.";
+    return present ? null : "This sandbox isn't available. Pick another.";
   }
   return props.selected?.health.state === "removed" ||
     props.selected?.sandbox?.state === "destroyed"
-    ? "Selected host unavailable. Choose another destination."
+    ? "This host isn't available. Pick another."
     : null;
 }
 

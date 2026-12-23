@@ -120,20 +120,6 @@ describe("CommandPalette dispatch", () => {
     expect(useCommandPaletteStore.getState().open).toBe(false);
   });
 
-  it("selecting the Open Tasks nav item calls navigateToEpicList", async () => {
-    const calls: RouterCalls = { settingsSection: [], epicList: 0 };
-    const router = buildRouter(calls);
-    render(wrap(router, <div>app</div>));
-    act(() => {
-      useCommandPaletteStore.getState().setOpen(true);
-    });
-    fireEvent.click(await screen.findByText("Open Tasks"));
-    await waitFor(() => {
-      expect(useCommandPaletteStore.getState().recentIds[0]).toBe("nav:epics");
-    });
-    expect(calls.epicList).toBe(1);
-  });
-
   it("selecting the keybindings help item deep-links to the settings section", async () => {
     const calls: RouterCalls = { settingsSection: [], epicList: 0 };
     const router = buildRouter(calls);
@@ -153,7 +139,7 @@ describe("CommandPalette dispatch", () => {
     render(wrap(router, <div>app</div>));
     // Use a root-level id so the recents bucket resolves through
     // the pool; sub-page leaf ids don't appear at the root.
-    useCommandPaletteStore.setState({ recentIds: ["nav:epics"] });
+    useCommandPaletteStore.setState({ recentIds: ["action:app.history.open"] });
     act(() => {
       useCommandPaletteStore.getState().setOpen(true);
     });

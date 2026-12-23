@@ -98,7 +98,7 @@ const mocks = vi.hoisted(() => {
     "legacy";
   let plainCollection: PlainTerminalCollection | undefined;
   // Per-host authority overrides for tests that need a MIX of readiness across
-  // hosts in one render (e.g. "Close All" spanning a ready host and a not-ready
+  // hosts in one render (e.g. "Close all" spanning a ready host and a not-ready
   // one). A host absent from either map falls back to the two globals below, so
   // every existing single-authority test is unaffected.
   //
@@ -3618,7 +3618,7 @@ describe("<LandingTerminalPanel />", () => {
     fireEvent.contextMenu(
       screen.getByTestId(`landing-terminal-tab-${before[0].instanceId}`),
     );
-    fireEvent.click(await screen.findByText("Close All"));
+    fireEvent.click(await screen.findByText("Close all"));
 
     await waitFor(() => {
       expect(
@@ -3730,7 +3730,7 @@ describe("<LandingTerminalPanel />", () => {
     expect(mocks.browserCloseTab).toHaveBeenCalledTimes(1);
   });
 
-  // "Close All" over a MIXED list: one strip, two kinds, two different close
+  // "Close all" over a MIXED list: one strip, two kinds, two different close
   // boundaries. Routing per tab is the whole point - a partition by list would
   // send a browser tab's ids to the terminal kill, which the host answers by
   // killing nothing and the panel by never clearing the tombstone.
@@ -3799,7 +3799,7 @@ describe("<LandingTerminalPanel />", () => {
     fireEvent.contextMenu(
       screen.getByTestId(`landing-terminal-tab-${terminalTab.instanceId}`),
     );
-    fireEvent.click(await screen.findByText("Close All"));
+    fireEvent.click(await screen.findByText("Close all"));
 
     await waitFor(() => {
       expect(useLandingPanelStore.getState().tabs).toHaveLength(0);
@@ -3876,7 +3876,7 @@ describe("<LandingTerminalPanel />", () => {
     fireEvent.contextMenu(
       screen.getByTestId(`landing-terminal-tab-${readyTab.instanceId}`),
     );
-    fireEvent.click(await screen.findByText("Close All"));
+    fireEvent.click(await screen.findByText("Close all"));
 
     await waitFor(() => {
       expect(landingTerminalTabs(useLandingPanelStore.getState().tabs)).toEqual(
@@ -6102,7 +6102,7 @@ describe("<LandingTerminalPanel />", () => {
       "transition-[margin-right,visibility]",
     );
     const pickerInput = screen.getByRole("combobox", {
-      name: "Create terminal in folder",
+      name: "Search folders",
     });
     await waitFor(() => {
       expect(document.activeElement).toBe(pickerInput);
@@ -6197,7 +6197,7 @@ describe("<LandingTerminalPanel />", () => {
       dispatchAction("app.terminal.new", fakeKeybindingRouter());
     });
     await screen.findByRole("combobox", {
-      name: "Create terminal in folder",
+      name: "Search folders",
     });
     setPrimaryFocusInteractionActive(true);
     fireEvent.click(screen.getByText("/workspace/other"));
@@ -6245,7 +6245,7 @@ describe("<LandingTerminalPanel />", () => {
       dispatchAction("app.terminal.new", fakeKeybindingRouter());
     });
     const pickerInput = await screen.findByRole("combobox", {
-      name: "Create terminal in folder",
+      name: "Search folders",
     });
     fireEvent.keyDown(pickerInput, { key: "ArrowDown" });
     fireEvent.keyDown(pickerInput, { key: "Enter" });
@@ -6297,7 +6297,7 @@ describe("<LandingTerminalPanel />", () => {
     });
     await pickTerminalFromChooser();
     const pickerInput = await screen.findByRole("combobox", {
-      name: "Create terminal in folder",
+      name: "Search folders",
     });
     pinnedHostId = "host-b";
     fireEvent.keyDown(pickerInput, { key: "ArrowDown" });
@@ -6326,7 +6326,7 @@ describe("<LandingTerminalPanel />", () => {
     });
     await pickTerminalFromChooser();
     const pickerInput = await screen.findByRole("combobox", {
-      name: "Create terminal in folder",
+      name: "Search folders",
     });
     mocks.mutableWorkspacePaths.splice(1, 1);
     fireEvent.click(screen.getByText("/workspace/other"));
@@ -6353,7 +6353,7 @@ describe("<LandingTerminalPanel />", () => {
     });
     await pickTerminalFromChooser();
     const pickerInput = await screen.findByRole("combobox", {
-      name: "Create terminal in folder",
+      name: "Search folders",
     });
     mocks.queryClient.fetchQuery.mockRejectedValue(new Error("offline"));
     fireEvent.keyDown(pickerInput, { key: "ArrowDown" });
@@ -6388,7 +6388,7 @@ describe("<LandingTerminalPanel />", () => {
     });
     await pickTerminalFromChooser();
     const pickerInput = await screen.findByRole("combobox", {
-      name: "Create terminal in folder",
+      name: "Search folders",
     });
     fireEvent.keyDown(pickerInput, { key: "ArrowDown" });
     fireEvent.keyDown(pickerInput, { key: "Enter" });
@@ -6431,7 +6431,7 @@ describe("<LandingTerminalPanel />", () => {
     view.rerender(panelUi());
 
     const pickerInput = screen.getByRole("combobox", {
-      name: "Create terminal in folder",
+      name: "Search folders",
     });
     await waitFor(() => {
       expect(
@@ -6502,7 +6502,7 @@ describe("<LandingTerminalPanel />", () => {
       dispatchAction("app.terminal.toggle", router);
     });
     const pickerInput = await screen.findByRole("combobox", {
-      name: "Create terminal in folder",
+      name: "Search folders",
     });
     await waitFor(() => {
       expect(document.activeElement).toBe(pickerInput);
@@ -6535,7 +6535,7 @@ describe("<LandingTerminalPanel />", () => {
 
     const createInOther = async (): Promise<void> => {
       const pickerInput = await screen.findByRole("combobox", {
-        name: "Create terminal in folder",
+        name: "Search folders",
       });
       await waitFor(() => {
         expect(document.activeElement).toBe(pickerInput);
@@ -6611,7 +6611,7 @@ describe("<LandingTerminalPanel />", () => {
       dispatchAction("app.terminal.new", router);
     });
     const pickerInput = await screen.findByRole("combobox", {
-      name: "Create terminal in folder",
+      name: "Search folders",
     });
     fireEvent.keyDown(pickerInput, { key: "Escape" });
 
@@ -6642,7 +6642,7 @@ describe("<LandingTerminalPanel />", () => {
     });
     fireEvent.keyDown(
       await screen.findByRole("combobox", {
-        name: "Create terminal in folder",
+        name: "Search folders",
       }),
       { key: "Enter" },
     );
@@ -6660,7 +6660,7 @@ describe("<LandingTerminalPanel />", () => {
       dispatchAction("app.terminal.new", router);
     });
     const pickerInput = await screen.findByRole("combobox", {
-      name: "Create terminal in folder",
+      name: "Search folders",
     });
     await waitFor(() => {
       expect(document.activeElement).toBe(pickerInput);
@@ -6695,7 +6695,7 @@ describe("<LandingTerminalPanel />", () => {
 
     await pickTerminalFromChooser();
     const pickerInput = await screen.findByRole("combobox", {
-      name: "Create terminal in folder",
+      name: "Search folders",
     });
     // The chooser is still mounted UNDER the picker, hidden. It must not pull
     // the keyboard back out of the picker while it is up.

@@ -53,9 +53,9 @@ export function ChatSearchDialogHost() {
         showCloseButton={false}
       >
         <DialogHeader className="sr-only">
-          <DialogTitle>Search agents</DialogTitle>
+          <DialogTitle>Search messages</DialogTitle>
           <DialogDescription>
-            Search agent titles and messages on this host.
+            Search titles and messages on this host.
           </DialogDescription>
         </DialogHeader>
         {open ? <ChatSearchPanel onClose={close} /> : null}

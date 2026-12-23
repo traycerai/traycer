@@ -22,7 +22,7 @@ Each row is a Task. From left to right, a row shows:
 - Up to two of the Task's [labels](#labels), with "+N" for the rest.
 - When it was last updated. Hovering a row whose worktrees have pull requests swaps the time for PR pills.
 
-Hovering a row also reveals its actions: pin, rename, [Sweep](/concepts/sweep) ("Sweep this task's worktrees"), and delete.
+Hovering a row also reveals its actions: pin, rename, [Sweep](/concepts/sweep) ("Sweep: remove this task's worktrees"), and delete.
 
 Opening a row opens that Task.
 
@@ -44,7 +44,7 @@ Task search matches:
 
 History checks branches, pull requests, and worktree paths only on the computer shown under **Messages**.
 
-Message search needs a connected computer. Type at least 2 characters to search messages stored on that computer across all your Tasks. Click a result to open the agent at that message. History's filters don't apply to messages. When a filter is on, the Messages section says "Filters apply to tasks only." Use **Refine in messages search** to continue in [Search agents](/concepts/search-and-navigation#search-agents).
+Message search needs a connected computer. Type at least 2 characters to search messages stored on that computer across all your Tasks. Click a result to open the agent at that message. History's filters don't apply to messages. When a filter is on, the Messages section says "Filters apply to tasks only." Use **Open in message search** to continue in [Search messages](/concepts/search-and-navigation#search-messages).
 
 Press **Esc** to clear the search. The arrow keys move from the search box into the results and back.
 
@@ -60,9 +60,9 @@ Click **Filter** to narrow the Task list:
 | **Hosts** | Tasks whose agents ran on the hosts you pick. |
 | **Workspaces** | Tasks linked to the workspace folders you pick. |
 
-When you pick more than one label, repository, host, or workspace, an **OR** / **AND** toggle appears next to that filter: **OR** matches Tasks with any of them, **AND** only Tasks with all of them. **Clear** removes every filter.
+When you pick more than one label, repository, host, or workspace, an **OR** / **AND** toggle appears next to that filter: **OR** matches Tasks with any of them, **AND** only Tasks with all of them. **Clear filters** removes every filter.
 
-The sort menu orders Tasks by **Most recent**, **Last viewed**, **Relevance**, **Newest created**, **Title A → Z**, or **Title Z → A**. **Most recent** puts the latest activity first; **Newest created** puts the Tasks created most recently first. Typing a search switches to **Relevance** unless you picked a sort yourself.
+The sort menu orders Tasks by **Last updated**, **Last viewed**, **Newest**, **Title A → Z**, or **Title Z → A**. **Last updated** puts the latest activity first; **Newest** puts the Tasks created most recently first. While you search, **Relevance** is offered too, and is used unless you picked a sort yourself.
 
 ### Pin Tasks
 
@@ -81,7 +81,7 @@ A label is a name and a color you put on Tasks. A Task's labels also color the b
 - **System labels** lists the labels Traycer adds. **Imported** shows on Tasks you imported and can't be changed.
 - **Labels from others** lists the labels other people put on a shared Task. Choose one to copy it to your own labels.
 
-Clicking a row's label chips opens "Task organization", which lists the Task's labels. To rename, recolor, or delete your labels across every Task, open the **⋯** menu in the History toolbar and choose **Manage Labels**.
+Clicking a row's label chips opens "Task organization", which lists the Task's labels. To rename, recolor, or delete your labels across every Task, click the **Manage labels** button in the History toolbar.
 
 Labels are visible to everyone with access to the Task. You can only add your own labels; everyone else with access can see them and copy them.
 
@@ -94,12 +94,12 @@ Labels need a confirmed sign-in. Changes that haven't reached the cloud yet show
 | Action | How |
 |---|---|
 | **Open** | Click the row. |
-| **Open in Background** | Right-click the row, or middle-click it. Opens the Task in a tab without switching to it. |
-| **Open in New Window** | Right-click the row. |
+| **Open in background** | Right-click the row, or middle-click it. Opens the Task in a tab without switching to it. |
+| **Open in new window** | Right-click the row. |
 | **Rename** | Hover the row and click the pencil next to the title. |
 | **Select** | Click **Select** in the toolbar, or Cmd/Ctrl-click a row. **Select all**, **Deselect all**, and **Cancel** work on the selection. |
-| **Sweep Worktrees…** | Right-click a row, or use the row's paintbrush. With a selection, the toolbar's paintbrush sweeps all selected Tasks. See [Sweep](/concepts/sweep). |
-| **Delete** | Hover a row and click its delete button, or select Tasks and click delete in the toolbar. |
+| **Sweep worktrees…** | Right-click a row, or use the row's paintbrush. With a selection, **Sweep worktrees…** in the toolbar sweeps all selected Tasks. See [Sweep](/concepts/sweep). |
+| **Delete** | Hover a row and click its delete button, or select Tasks and click **Delete** in the toolbar. |
 | **Refresh** | Reloads the History list. |
 
 Renaming, deleting, and pinning need a confirmed sign-in.

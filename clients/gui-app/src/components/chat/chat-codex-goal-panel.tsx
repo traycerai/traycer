@@ -83,7 +83,7 @@ export function ChatCodexGoalPanel(props: {
   };
 
   const statusControl = codexGoalStatusControl(goal.status);
-  // A finished goal can only be cleared.
+  // A finished goal can only be removed.
   const editable = goal.status !== "complete";
   const { draft, setDraft, trimmedDraft, saveReady } = useGoalDraft(
     goal.objective,
@@ -166,7 +166,7 @@ export function ChatCodexGoalPanel(props: {
         ) : null}
         <GoalButton
           type="button"
-          label="Clear"
+          label="Remove goal"
           pending={slot.holder === "clear"}
           disabled={busy}
           onPress={() => {

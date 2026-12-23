@@ -532,7 +532,7 @@ describe("<BackgroundItemsPanel />", () => {
       }),
     ).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Cancel wake" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel timer" }));
     expect(onStopItem).toHaveBeenCalledWith("wake-tool");
   });
 
@@ -868,7 +868,7 @@ describe("<BackgroundItemsPanel />", () => {
     fireEvent.click(screen.getByTestId("background-stop-all"));
     expect(
       screen.getByTestId("confirm-destructive-dialog").textContent,
-    ).not.toContain("The active turn will also be stopped.");
+    ).not.toContain("The active turn stops too.");
 
     rerender(
       panelElement({
@@ -882,7 +882,7 @@ describe("<BackgroundItemsPanel />", () => {
 
     expect(
       screen.getByTestId("confirm-destructive-dialog").textContent,
-    ).toContain("The active turn will also be stopped.");
+    ).toContain("The active turn stops too.");
   });
 
   it("counts every affected row, not just root groups, in the session-stop confirm dialog", () => {
@@ -927,7 +927,7 @@ describe("<BackgroundItemsPanel />", () => {
 
     expect(
       screen.getByTestId("confirm-destructive-dialog").textContent,
-    ).toContain("Stopping the session ends all 3 background items.");
+    ).toContain("Stop all 3 background items?");
   });
 
   it("excludes wakeups from the session-stop confirm dialog's count - a session stop can't end a host-owned wake", () => {
@@ -973,7 +973,7 @@ describe("<BackgroundItemsPanel />", () => {
 
     expect(
       screen.getByTestId("confirm-destructive-dialog").textContent,
-    ).toContain("Stopping the session ends all 2 background items.");
+    ).toContain("Stop all 2 background items?");
   });
 
   it("titles a fallback-wait row with the provider display name and a 12-hour resume time", () => {
@@ -1160,10 +1160,7 @@ describe("<BackgroundItemsPanel />", () => {
       fireEvent.pointerEnter(row);
       fireEvent.focus(row);
       const tooltip = screen.getByText(
-        /output that arrived as this agent was stopped is held back/,
-      );
-      expect(tooltip.textContent).toContain(
-        "output that arrived as this agent was stopped is held back",
+        /Stopping the agent kept this output back/,
       );
       expect(tooltip.textContent).not.toContain("as you stopped this chat");
     } finally {
@@ -1219,7 +1216,7 @@ describe("<BackgroundItemsPanel />", () => {
     ).toBeNull();
     const stopCommand = screen.getByRole("button", { name: "Stop Command" });
     const stopOtherItems = screen.getByRole("button", {
-      name: "Stop other items",
+      name: "Stop all but scheduled jobs",
     });
     expect(stopCommand).toHaveProperty("disabled", true);
     expect(stopOtherItems).toHaveProperty("disabled", true);

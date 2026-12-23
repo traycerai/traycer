@@ -187,24 +187,24 @@ export const CROSS_HOST_EMPTY_SANDBOX_NOTICE =
 export const CROSS_HOST_SHALLOW_FORK_NOTICE =
   "The fork copies the transcript; the provider session stays on the source computer.";
 
-export const CHAT_FORK_SECOND_CHAT_NOTICE =
-  "Creates a second bot there. This one stays where it is.";
-
 export type ChatForkExplanation = {
   readonly id: string;
   readonly text: string;
 };
 
-/** Visible when the fork is taken from the latest point, not from one turn. */
-export function chatForkLatestDescription(input: {
+export function chatForkDescription(input: {
+  /** Taken from the latest point, not from one turn. */
+  readonly latest: boolean;
   readonly crossHost: boolean;
   /** The source chat's kind, which the sentence names it by. */
   readonly chatKind: ChatTitleKind;
 }): string {
-  const snapshot = input.crossHost
-    ? "The fork uses the latest usable cloud backup available when you click Fork. Work still in progress may not be included."
-    : "The fork uses the latest saved checkpoint available when you click Fork.";
-  return `${snapshot} The original ${chatNoun(input.chatKind)} continues working.`;
+  const copied = input.latest ? "so far" : "up to this point";
+  const missing =
+    input.latest && input.crossHost
+      ? " Work still in progress may be missing."
+      : "";
+  return `Copies the conversation ${copied} into a new one. This ${chatNoun(input.chatKind)} keeps going.${missing}`;
 }
 
 /**

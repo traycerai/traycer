@@ -533,7 +533,7 @@ describe("ChatTimeline", () => {
     );
 
     // Action bar only mounts when getMessageActions returned user actions.
-    expect(screen.getByLabelText("Edit message")).not.toBeNull();
+    expect(screen.getByLabelText("Edit")).not.toBeNull();
   });
 
   // Establishes the LIBRARY-LEVEL contract the fix depends on - a row's

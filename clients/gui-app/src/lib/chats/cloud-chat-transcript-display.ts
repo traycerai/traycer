@@ -370,11 +370,11 @@ function summarizeBlock(block: SnapshotContentBlock): BlockSummary {
         details: compact([block.code]),
       };
     case "compaction": {
-      let label = "Conversation compacted";
+      let label = "Older messages summarized";
       if (block.status === "errored") {
         label = block.notApplied
-          ? "Compaction not applied"
-          : "Compaction failed";
+          ? "Older messages not summarized"
+          : "Couldn't summarize older messages";
       }
       return {
         label,

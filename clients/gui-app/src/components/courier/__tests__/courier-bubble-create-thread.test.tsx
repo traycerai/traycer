@@ -98,7 +98,7 @@ function BubbleOfBot(props: {
       rowId="m-1"
       quoted={{ kind: "message", messageId: "m-1" }}
       details={null}
-      more={[]}
+      copy={null}
       react={props.react}
       edit={null}
     />
@@ -215,7 +215,7 @@ function BubbleOf(props: {
       rowId={props.rowId}
       quoted={{ kind: "message", messageId: "m-1" }}
       details={null}
-      more={[]}
+      copy={null}
       react={null}
       edit={null}
     />

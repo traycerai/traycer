@@ -222,7 +222,7 @@ describe("ChatSearchPanel: host reachability", () => {
     const { rerender } = render(<ChatSearchPanel onClose={vi.fn()} />);
 
     await user.type(
-      screen.getByRole("searchbox", { name: "Search agents" }),
+      screen.getByRole("searchbox", { name: "Search messages" }),
       "hello",
     );
 
@@ -251,7 +251,7 @@ describe("ChatSearchPanel: Traycer cloud with no computer serving", () => {
     try {
       render(<ChatSearchPanel onClose={vi.fn()} />);
       fireEvent.change(
-        screen.getByRole("searchbox", { name: "Search agents" }),
+        screen.getByRole("searchbox", { name: "Search messages" }),
         { target: { value: "hello" } },
       );
       await act(async () => {
@@ -277,10 +277,10 @@ describe("ChatSearchDialogHost layout", () => {
     useChatSearchStore.getState().setOpen(true, Date.now());
     render(<ChatSearchDialogHost />);
 
-    const dialog = screen.getByRole("dialog", { name: "Search agents" });
+    const dialog = screen.getByRole("dialog", { name: "Search messages" });
     expect(dialog.classList.contains("flex")).toBe(true);
     expect(dialog.classList.contains("flex-col")).toBe(true);
-    const panel = screen.getByRole("searchbox", { name: "Search agents" })
+    const panel = screen.getByRole("searchbox", { name: "Search messages" })
       .parentElement?.parentElement;
     if (panel === null || panel === undefined) {
       throw new Error("expected the chat search panel");
@@ -299,7 +299,7 @@ describe("ChatSearchPanel: query cap", () => {
 
     render(<ChatSearchPanel onClose={vi.fn()} />);
 
-    const input = screen.getByRole("searchbox", { name: "Search agents" });
+    const input = screen.getByRole("searchbox", { name: "Search messages" });
     expect(input.getAttribute("maxlength")).toBe(
       String(CHAT_SEARCH_MAX_QUERY_CHARS),
     );
@@ -337,7 +337,7 @@ describe("ChatSearchPanel: results view keyed by request", () => {
     await user.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
 
-    const input = screen.getByRole("searchbox", { name: "Search agents" });
+    const input = screen.getByRole("searchbox", { name: "Search messages" });
     await user.type(input, "changed");
 
     const collapsedToggle = screen.getByRole("button", { name: "3 matches" });
@@ -347,9 +347,12 @@ describe("ChatSearchPanel: results view keyed by request", () => {
 
 describe("ChatSearchPanel: a long wait", () => {
   function typeQuery(value: string): void {
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search agents" }), {
-      target: { value },
-    });
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search messages" }),
+      {
+        target: { value },
+      },
+    );
   }
 
   function advance(ms: number): void {
@@ -437,7 +440,7 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
     render(<ChatSearchPanel onClose={vi.fn()} />);
     // Message search starts at two characters, and only then is it counted.
     await user.type(
-      screen.getByRole("searchbox", { name: "Search agents" }),
+      screen.getByRole("searchbox", { name: "Search messages" }),
       "ab",
     );
 
@@ -451,7 +454,7 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
 
     const user = userEvent.setup();
     render(<ChatSearchPanel onClose={vi.fn()} />);
-    const input = screen.getByRole("searchbox", { name: "Search agents" });
+    const input = screen.getByRole("searchbox", { name: "Search messages" });
     const line = countLine();
 
     await user.type(input, "a");
@@ -559,9 +562,12 @@ describe("ChatSearchPanel: an expanded message hit", () => {
   /** Renders the panel with a real query typed, which the expansion needs. */
   function renderSearching(onClose: () => void) {
     const view = render(<ChatSearchPanel onClose={onClose} />);
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search agents" }), {
-      target: { value: "needle" },
-    });
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search messages" }),
+      {
+        target: { value: "needle" },
+      },
+    );
     return view;
   }
 

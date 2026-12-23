@@ -207,7 +207,7 @@ function ReasoningFooterGroup(props: ReasoningFooterGroupProps) {
 
   return (
     <fieldset
-      aria-label="Thinking effort"
+      aria-label="Effort"
       className="m-0 flex min-w-0 flex-1 items-center border-0 p-0"
     >
       {stepped ? (
@@ -559,7 +559,7 @@ function ReasoningLevelSlider(props: ReasoningLevelSliderProps) {
         <SliderThumb
           size="pill"
           className="data-[size=pill]:size-6 data-[size=pill]:border"
-          aria-label="Thinking effort"
+          aria-label="Effort"
           aria-valuenow={thumbIndex}
           aria-valuetext={findReasoningLabel(value, options)}
         />

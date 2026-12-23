@@ -134,7 +134,7 @@ describe("question answer bubble actions", () => {
 
     expect(screen.getByRole("button", { name: "Reply" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Create thread" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy text" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(screen.queryByRole("button", { name: "React" })).toBeNull();
     expect(
@@ -234,7 +234,7 @@ describe("answers without question actions", () => {
       expect(
         screen.queryByRole("button", { name: "Create thread" }),
       ).toBeNull();
-      expect(screen.queryByRole("button", { name: "Copy text" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
       unmount();
     }
   });
@@ -243,7 +243,7 @@ describe("answers without question actions", () => {
     renderAnswer("q1", true);
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Create thread" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Copy text" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
   });
 
   it("offers no actions in detailed view", () => {
@@ -251,7 +251,7 @@ describe("answers without question actions", () => {
     renderAnswer("q1", false);
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Create thread" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Copy text" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
   });
 
   it("does not render an answer bubble immediately after its request", () => {

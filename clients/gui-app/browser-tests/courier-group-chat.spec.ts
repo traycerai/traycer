@@ -149,7 +149,7 @@ for (const layout of LAYOUTS) {
         "Reply",
         "Create thread",
         "Message details",
-        "Copy text",
+        "Copy",
       ]) {
         await expect(
           teammateActions.getByRole(actionRole, { name }),

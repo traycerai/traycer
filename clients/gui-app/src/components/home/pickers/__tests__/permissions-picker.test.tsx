@@ -214,11 +214,13 @@ describe("<PermissionsPicker /> - the two modes a person can pick", () => {
       items.map((item) => item.querySelector(".font-medium")?.textContent),
     ).toEqual(["Full access", "Auto"]);
     expect(
+      screen.getByText("Runs routine commands. Asks you about risky ones."),
+    ).toBeTruthy();
+    expect(
       screen.getByText(
-        "A judge approves routine commands and asks you about risky ones.",
+        "Runs everything without asking, including deletes and pushes.",
       ),
     ).toBeTruthy();
-    expect(screen.getByText("Runs everything. Nothing asks.")).toBeTruthy();
   });
 
   it("shows a removed mode as the Auto it runs as on a current host", () => {
@@ -513,7 +515,7 @@ describe("<PermissionsPicker /> - removed modes notice", () => {
     useFeatureAnnouncementsStore.setState({ consumed: {} });
   });
 
-  it("tells a person whose saved default was removed, once, until they dismiss it", () => {
+  it("tells a person whose saved default was removed, until they close the menu that says so", () => {
     useSettingsStore.setState({ defaultPermissionWasRemoved: true });
     renderPicker({ value: "auto" });
     openMenu();
@@ -521,9 +523,9 @@ describe("<PermissionsPicker /> - removed modes notice", () => {
     expect(
       screen.getByTestId("removed-permission-modes-notice").textContent,
     ).toBe(
-      "Supervised and Auto-accept edits were removed. Use Auto instead: a judge approves routine commands and asks you about risky ones.",
+      "Supervised and Auto-accept edits are gone. Auto replaces them: it runs routine commands and asks you about risky ones.",
     );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Got it" }));
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     cleanup();
 
     renderPicker({ value: "auto" });

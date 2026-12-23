@@ -96,7 +96,7 @@ describe("ComposerMenu slash load failure", () => {
     await flush();
 
     expect(screen.getByText("Couldn't load commands")).toBeTruthy();
-    expect(screen.queryByText("No matching commands")).toBeNull();
+    expect(screen.queryByText("No commands match")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(retryLoad).toHaveBeenCalledTimes(1);
@@ -117,7 +117,7 @@ describe("ComposerMenu slash load failure", () => {
     );
     await flush();
 
-    expect(screen.getByText("No matching commands")).toBeTruthy();
+    expect(screen.getByText("No commands match")).toBeTruthy();
     expect(screen.queryByText("Couldn't load commands")).toBeNull();
   });
 

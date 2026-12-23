@@ -519,7 +519,9 @@ describe("<DraftsDialog />", () => {
   it("shows `No drafts yet` with none at all", () => {
     renderDialog({ activeEpicId: null, onClose: noop });
 
-    expect(screen.getByText("No drafts yet")).toBeTruthy();
+    expect(
+      screen.getByText("No drafts yet. Messages you don't send are kept here."),
+    ).toBeTruthy();
   });
 
   it("shows `No drafts match` when the search hides everything", () => {
@@ -529,7 +531,11 @@ describe("<DraftsDialog />", () => {
     fireEvent.change(searchBox(), { target: { value: "zzz" } });
 
     expect(screen.getByText("No drafts match")).toBeTruthy();
-    expect(screen.queryByText("No drafts yet")).toBeNull();
+    expect(
+      screen.queryByText(
+        "No drafts yet. Messages you don't send are kept here.",
+      ),
+    ).toBeNull();
   });
 
   it("shows `No drafts match` when the filter hides everything", () => {

@@ -551,7 +551,9 @@ describe("ComposerDraftsControl", () => {
     renderLandingControl(null);
     openList();
 
-    expect(screen.getByText("No drafts here yet")).toBeTruthy();
+    expect(
+      screen.getByText("No drafts yet. Messages you don't send are kept here."),
+    ).toBeTruthy();
   });
 
   it("renders a drawer on a phone-width viewport", () => {
@@ -644,6 +646,8 @@ describe("ComposerDraftsControl", () => {
     // send whatever is in the composer.
     expect(pressKeyPrevented("Enter")).toBe(true);
     expect(actions.openRow).not.toHaveBeenCalled();
-    expect(screen.getByText("No drafts here yet")).toBeTruthy();
+    expect(
+      screen.getByText("No drafts yet. Messages you don't send are kept here."),
+    ).toBeTruthy();
   });
 });

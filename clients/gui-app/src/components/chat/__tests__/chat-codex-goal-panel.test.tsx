@@ -145,29 +145,33 @@ describe("<ChatCodexGoalPanel />", () => {
     readonly label: string;
     readonly controls: ReadonlyArray<string>;
   }>([
-    { status: "active", label: "Active", controls: ["Pause", "Edit", "Clear"] },
+    {
+      status: "active",
+      label: "Active",
+      controls: ["Pause", "Edit", "Remove goal"],
+    },
     {
       status: "paused",
       label: "Paused",
-      controls: ["Resume", "Edit", "Clear"],
+      controls: ["Resume", "Edit", "Remove goal"],
     },
     {
       status: "blocked",
       label: "Blocked",
-      controls: ["Resume", "Edit", "Clear"],
+      controls: ["Resume", "Edit", "Remove goal"],
     },
     {
       status: "usageLimited",
       label: "Usage limit",
-      controls: ["Resume", "Edit", "Clear"],
+      controls: ["Resume", "Edit", "Remove goal"],
     },
     {
       status: "budgetLimited",
       label: "Budget limit",
-      controls: ["Resume", "Edit", "Clear"],
+      controls: ["Resume", "Edit", "Remove goal"],
     },
-    { status: "complete", label: "Complete", controls: ["Clear"] },
-    { status: "unknown", label: "Unknown", controls: ["Edit", "Clear"] },
+    { status: "complete", label: "Complete", controls: ["Remove goal"] },
+    { status: "unknown", label: "Unknown", controls: ["Edit", "Remove goal"] },
   ])(
     "shows $status as '$label' with $controls",
     ({ status, label, controls }) => {
@@ -238,7 +242,7 @@ describe("<ChatCodexGoalPanel />", () => {
   }>([
     { status: "active", control: "Pause", action: { kind: "pause" } },
     { status: "blocked", control: "Resume", action: { kind: "resume" } },
-    { status: "paused", control: "Clear", action: { kind: "clear" } },
+    { status: "paused", control: "Remove goal", action: { kind: "clear" } },
   ])(
     "sends one $action.kind request for two quick presses of $control",
     async ({ status, control, action }) => {
@@ -281,7 +285,7 @@ describe("<ChatCodexGoalPanel />", () => {
     fireEvent.click(within(panel).getByRole("button", { name: "Pause" }));
     await waitFor(() => expect(host.requests).toHaveLength(1));
     expect(
-      ["Pause", "Edit", "Clear"].map((name) => isDisabled(panel, name)),
+      ["Pause", "Edit", "Remove goal"].map((name) => isDisabled(panel, name)),
     ).toEqual([true, true, true]);
 
     await act(async () => {
@@ -290,7 +294,7 @@ describe("<ChatCodexGoalPanel />", () => {
     });
     await waitFor(() =>
       expect(
-        ["Pause", "Edit", "Clear"].map((name) => isDisabled(panel, name)),
+        ["Pause", "Edit", "Remove goal"].map((name) => isDisabled(panel, name)),
       ).toEqual([false, false, false]),
     );
 
@@ -334,7 +338,7 @@ describe("<ChatCodexGoalPanel />", () => {
 
     fireEvent.click(within(panel).getByRole("button", { name: "Cancel" }));
     expect(within(panel).queryByRole("textbox")).toBeNull();
-    expect(controlNames(panel)).toEqual(["Pause", "Edit", "Clear"]);
+    expect(controlNames(panel)).toEqual(["Pause", "Edit", "Remove goal"]);
     expect(host.requests).toEqual([]);
   });
 
@@ -554,7 +558,7 @@ describe("<ChatCodexGoalPanel />", () => {
         within(body)
           .queryAllByRole("button")
           .map((button) => button.textContent),
-      ).toEqual(canAct ? ["Resume", "Edit", "Clear"] : []);
+      ).toEqual(canAct ? ["Resume", "Edit", "Remove goal"] : []);
     },
   );
 
@@ -617,7 +621,9 @@ describe("<ChatCodexGoalPanel />", () => {
     const tileB = screen.getByTestId("tile-b");
     fireEvent.click(rowTrigger(within(tileB).getByTestId("codex-goal-panel")));
     await act(async () => {
-      fireEvent.click(within(tileB).getByRole("button", { name: "Clear" }));
+      fireEvent.click(
+        within(tileB).getByRole("button", { name: "Remove goal" }),
+      );
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -645,7 +651,7 @@ describe("<ChatCodexGoalPanel />", () => {
     });
     await waitFor(() => {
       expect(within(tileA).queryByRole("textbox")).toBeNull();
-      expect(isDisabled(tileB, "Clear")).toBe(false);
+      expect(isDisabled(tileB, "Remove goal")).toBe(false);
     });
 
     expect(
@@ -690,7 +696,7 @@ describe("negotiated chat.codexGoal capability gate", () => {
       .map((button) => button.textContent);
   }
 
-  it("hides Pause, Resume, Edit, and Clear in the expanded row when the host manifest omits chat.codexGoal, and shows them once advertised", () => {
+  it("hides Pause, Resume, Edit, and Remove goal in the expanded row when the host manifest omits chat.codexGoal, and shows them once advertised", () => {
     recordNegotiatedHostMethods("host-1", ["host.status"]);
     const goal = codexGoal({});
     const view = render(panelElement(goal, true, false));
@@ -710,13 +716,13 @@ describe("negotiated chat.codexGoal capability gate", () => {
     act(() => {
       recordNegotiatedHostMethods("host-1", ["host.status", "chat.codexGoal"]);
     });
-    expect(controlNames(panel)).toEqual(["Resume", "Edit", "Clear"]);
+    expect(controlNames(panel)).toEqual(["Resume", "Edit", "Remove goal"]);
 
     view.rerender(panelElement(goal, true, false));
-    expect(controlNames(panel)).toEqual(["Pause", "Edit", "Clear"]);
+    expect(controlNames(panel)).toEqual(["Pause", "Edit", "Remove goal"]);
   });
 
-  it("hides Pause, Resume, Edit, and Clear in the attached panel when the host manifest omits chat.codexGoal, and shows them once advertised", () => {
+  it("hides Pause, Resume, Edit, and Remove goal in the attached panel when the host manifest omits chat.codexGoal, and shows them once advertised", () => {
     recordNegotiatedHostMethods("host-1", ["host.status"]);
     const goal = codexGoal({});
     const view = render(panelElement(goal, true, true));
@@ -736,10 +742,10 @@ describe("negotiated chat.codexGoal capability gate", () => {
     act(() => {
       recordNegotiatedHostMethods("host-1", ["host.status", "chat.codexGoal"]);
     });
-    expect(attachedControlNames()).toEqual(["Resume", "Edit", "Clear"]);
+    expect(attachedControlNames()).toEqual(["Resume", "Edit", "Remove goal"]);
 
     view.rerender(panelElement(goal, true, true));
-    expect(attachedControlNames()).toEqual(["Pause", "Edit", "Clear"]);
+    expect(attachedControlNames()).toEqual(["Pause", "Edit", "Remove goal"]);
   });
 
   it("drops an open edit draft if host-1 re-handshakes without chat.codexGoal", () => {
@@ -764,7 +770,7 @@ describe("negotiated chat.codexGoal capability gate", () => {
       recordNegotiatedHostMethods("host-1", ["host.status", "chat.codexGoal"]);
     });
     expect(within(panel).queryByRole("textbox")).toBeNull();
-    expect(controlNames(panel)).toEqual(["Pause", "Edit", "Clear"]);
+    expect(controlNames(panel)).toEqual(["Pause", "Edit", "Remove goal"]);
   });
 
   it("rejects useChatCodexGoalMutation with E_HOST_UNSUPPORTED, sends zero requests, and toasts when chat.codexGoal is absent", async () => {
@@ -799,7 +805,7 @@ describe("negotiated chat.codexGoal capability gate", () => {
     }
   });
 
-  it("refuses a queued Clear on a second tile with E_HOST_UNSUPPORTED without sending a request if host-1 drops chat.codexGoal while Save is in flight", async () => {
+  it("refuses a queued removal on a second tile with E_HOST_UNSUPPORTED without sending a request if host-1 drops chat.codexGoal while Save is in flight", async () => {
     recordNegotiatedHostMethods("host-1", ["host.status", "chat.codexGoal"]);
     const toastError = vi.spyOn(toast, "error");
 
@@ -856,7 +862,9 @@ describe("negotiated chat.codexGoal capability gate", () => {
         rowTrigger(within(tileB).getByTestId("codex-goal-panel")),
       );
       await act(async () => {
-        fireEvent.click(within(tileB).getByRole("button", { name: "Clear" }));
+        fireEvent.click(
+          within(tileB).getByRole("button", { name: "Remove goal" }),
+        );
         await Promise.resolve();
         await Promise.resolve();
       });

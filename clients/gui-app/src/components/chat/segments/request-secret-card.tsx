@@ -27,6 +27,7 @@ import {
 } from "@/components/chat/segments/use-request-session";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
@@ -227,17 +228,24 @@ function OpenSecretCard(props: {
           Save
           {spinner("save")}
         </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className={REQUEST_END_TARGET}
-          disabled={session.busy}
-          onClick={() => provide(null)}
+        <TooltipWrapper
+          label="The agent is told you skipped it"
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
         >
-          Skip
-          {spinner("skip")}
-        </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={REQUEST_END_TARGET}
+            disabled={session.busy}
+            onClick={() => provide(null)}
+          >
+            Skip
+            {spinner("skip")}
+          </Button>
+        </TooltipWrapper>
       </>
     );
   }
@@ -273,7 +281,7 @@ function OpenSecretCard(props: {
             autoComplete="new-password"
             spellCheck={false}
             aria-label={`Value for ${secret.name}`}
-            placeholder="Value"
+            placeholder="Paste the value"
             value={value}
             disabled={session.busy}
             onChange={(event) => setValue(event.currentTarget.value)}
@@ -290,7 +298,9 @@ function OpenSecretCard(props: {
           </Button>
         </form>
       ) : null}
-      {canAnswer ? <RequestWhy>Saved to Settings › Secrets.</RequestWhy> : null}
+      {canAnswer ? (
+        <RequestWhy>Saved in Settings › Secrets, not in the chat.</RequestWhy>
+      ) : null}
     </RequestShell>
   );
 }

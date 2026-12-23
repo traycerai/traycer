@@ -1,4 +1,4 @@
-import { OrganizationHistoryOverflow } from "@/components/organization/organization-history-controls";
+import { HistoryManageLabelsButton } from "@/components/organization/organization-history-controls";
 import { useCallback, type ReactNode } from "react";
 import { ListChecks, Paintbrush, Trash2, X } from "lucide-react";
 import { RefreshIcon } from "@/components/refresh-icon";
@@ -92,11 +92,12 @@ export function HistoryTaskControls(
         // gaps are both gap-1, so the one-line rendering is unchanged.
         <>
           <div className="flex shrink-0 items-center gap-1">
-            {props.showSelection ? <OrganizationHistoryOverflow /> : null}
+            {props.showSelection ? <HistoryManageLabelsButton /> : null}
             <EpicsSortMenu
               value={props.sort}
               onChange={props.onSortChange}
               createdSortAvailable={props.createdSortAvailable}
+              searching={props.search.query.trim().length > 0}
             />
             <EpicsFilterPopover
               availableRepos={props.availableRepos}
@@ -104,6 +105,7 @@ export function HistoryTaskControls(
               search={props.search}
               onSearchChange={props.onSearchChange}
               facets={props.facets}
+              onClearFilters={props.filters.onClear}
             />
           </div>
           <div className="flex shrink-0 items-center gap-1">
@@ -145,8 +147,16 @@ function ActiveSelectionControls(props: {
     { readonly kind: "active" }
   >;
 }): ReactNode {
+  const { selectedCount } = props.selection;
   return (
     <>
+      <span
+        role="status"
+        className="px-1 text-ui-sm whitespace-nowrap text-muted-foreground"
+        data-testid="epics-list-selected-count"
+      >
+        {selectedCount} selected
+      </span>
       <Button
         type="button"
         variant="ghost"
@@ -174,20 +184,6 @@ function ActiveSelectionControls(props: {
         type="button"
         variant="ghost"
         size="sm"
-        onClick={props.selection.onCancel}
-      >
-        <X />
-        Cancel
-      </Button>
-      <Button
-        type="button"
-        variant="muted"
-        size="icon-sm"
-        aria-label={
-          props.selection.selectedCount > 0
-            ? `Sweep worktrees for ${props.selection.selectedCount} selected tasks`
-            : "Sweep worktrees for selected tasks"
-        }
         aria-haspopup="dialog"
         data-testid="epics-list-sweep-selected"
         disabled={
@@ -197,25 +193,34 @@ function ActiveSelectionControls(props: {
         onClick={props.selection.onSweepSelected}
       >
         <Paintbrush />
+        Sweep worktrees…
       </Button>
       <Button
         type="button"
         variant="destructive-ghost"
-        size="icon-sm"
-        aria-label={
-          props.selection.selectedCount > 0
-            ? `Delete ${props.selection.selectedCount} selected tasks`
-            : "Delete selected tasks"
-        }
+        size="sm"
+        aria-haspopup="dialog"
         data-testid="epics-list-delete-selected"
         disabled={
-          props.selection.selectedCount === 0 ||
+          selectedCount === 0 ||
           props.selection.isDeletePending ||
           props.selection.isSelectAllPending
         }
         onClick={props.selection.onDeleteSelected}
       >
         <Trash2 />
+        {selectedCount === 0
+          ? "Delete tasks…"
+          : `Delete ${selectedCount} ${selectedCount === 1 ? "task" : "tasks"}…`}
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={props.selection.onCancel}
+      >
+        <X />
+        Cancel
       </Button>
     </>
   );

@@ -222,7 +222,7 @@ function HistoryMessageHitsSection(
         pinBottom={!standalone}
         actions={
           <Button variant="link" size="sm" onClick={openDialog}>
-            Refine in messages search
+            Open in message search
             {chord === null ? null : (
               <Kbd aria-hidden>{formatChordForDisplay(chord)}</Kbd>
             )}
@@ -273,7 +273,7 @@ function HistoryMessageHitsUnavailable(
     <div className="flex flex-col items-center gap-1.5 px-4 py-8 text-center">
       <p className="text-ui-sm font-medium">
         {tooShort
-          ? "Type 2 characters to search messages"
+          ? "Type at least 2 characters to search messages"
           : "Message search isn't available right now."}
       </p>
       <Button variant="muted" size="sm" onClick={props.onShowTasks}>

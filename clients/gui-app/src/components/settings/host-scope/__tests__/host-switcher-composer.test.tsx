@@ -282,9 +282,7 @@ describe("<HostSwitcher /> composer destination", () => {
     open({ hosts: [LAPTOP, AWAKE], composer: staged });
 
     expect(
-      screen.getByText(
-        "Staged sandbox unavailable. Choose another destination.",
-      ),
+      screen.getByText("This sandbox isn't available. Pick another."),
     ).toBeDefined();
     expect(row("laptop").getAttribute("data-checked")).toBeNull();
     expect(onSelect).not.toHaveBeenCalled();

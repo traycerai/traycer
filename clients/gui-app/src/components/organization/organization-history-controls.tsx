@@ -2,7 +2,7 @@ import { useId, type ReactNode } from "react";
 import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
-import { MoreHorizontal, Tag } from "lucide-react";
+import { Tag } from "lucide-react";
 import {
   useOrganization,
   organizationPreflight,
@@ -15,37 +15,34 @@ import type {
   HistorySearchState,
 } from "@/lib/history-search";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { MatchModeToggle } from "@/components/home/toolbar/match-mode-toggle";
 import {
   FilterSection,
   FilterOption,
 } from "@/components/epics/history-filter-section";
 
-export function OrganizationHistoryOverflow() {
+export function HistoryManageLabelsButton() {
   const organization = useOrganization();
   if (!organization?.supported) return null;
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label="History options">
-          <MoreHorizontal />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem
-          onSelect={() => organization.openDialog({ kind: "manage-labels" })}
-        >
-          <Tag />
-          Manage Labels
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <TooltipWrapper
+      label="Manage labels"
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Manage labels"
+        aria-haspopup="dialog"
+        onClick={() => organization.openDialog({ kind: "manage-labels" })}
+      >
+        <Tag />
+      </Button>
+    </TooltipWrapper>
   );
 }
 export function OrganizationHistoryFilters(props: {

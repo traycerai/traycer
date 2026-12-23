@@ -13,14 +13,14 @@ describe("PERMISSION_OPTIONS - labels, descriptions and icons", () => {
       {
         id: "auto",
         label: "Auto",
-        description:
-          "A judge approves routine commands and asks you about risky ones.",
+        description: "Runs routine commands. Asks you about risky ones.",
         icon: ShieldCheck,
       },
       {
         id: "full_access",
         label: "Full access",
-        description: "Runs everything. Nothing asks.",
+        description:
+          "Runs everything without asking, including deletes and pushes.",
         icon: ShieldOff,
       },
     ]);

@@ -189,7 +189,7 @@ describe("harness picker model list refusal for the browsed account", () => {
     },
     { code: "RPC_ERROR", message: "Was removed" },
   ] as const)(
-    "Choose an account after $code opens the dropdown and selects the account picked",
+    "Choose a profile after $code opens the dropdown and selects the account picked",
     ({ code, message }) => {
       const onProfileChange = vi.fn();
       renderPanel({
@@ -207,9 +207,7 @@ describe("harness picker model list refusal for the browsed account", () => {
       expect(screen.queryAllByRole("menuitem", { name: /^Work/ })).toHaveLength(
         0,
       );
-      fireEvent.click(
-        screen.getByRole("button", { name: "Choose an account" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Choose a profile" }));
       fireEvent.click(screen.getByRole("menuitem", { name: /^Work/ }));
 
       expect(onProfileChange).toHaveBeenCalledTimes(1);

@@ -1,7 +1,7 @@
 ---
 title: "Search and navigation"
 description: "Find commands, Tasks and agent messages, go back and forward, reopen closed tabs, work across windows, and use the Home tab."
-keywords: ['command palette', 'search agents', 'search', 'back', 'forward', 'reopen closed tab', 'new window', 'home tab', 'text search', 'navigation']
+keywords: ['command palette', 'search agents', 'search messages', 'search', 'back', 'forward', 'reopen closed tab', 'new window', 'home tab', 'text search', 'navigation']
 ---
 
 This page covers the ways to find things and move around in Traycer Desktop. Every shortcut below is a default; change them in [Keybindings](/settings/keybindings).
@@ -26,10 +26,10 @@ The palette groups what it finds:
 |---|---|
 | **Pinned** | Commands you pinned. |
 | **Recent** | The last 8 commands you ran. |
-| **Suggested** | Commands for the composer you're typing in, such as **Change model…**, **Switch provider** and **Drafts**. |
+| **Suggested** | Commands for the composer you're typing in, such as **Change model…**, **Change provider…** and **Drafts**. |
 | **Tasks** | Your Tasks. |
-| **Actions** | App commands, such as **Search agents**, **Reopen closed tab** and **Go back**. |
-| **Navigation** | Places to go, such as **Open Tasks**, **Open App Settings** and each Settings section. |
+| **Actions** | App commands, such as **Search messages**, **Reopen closed tab** and **Go back**. |
+| **Navigation** | Places to go, such as **Open history**, **Open settings…** and each Settings section. |
 | **Theme** | **Light**, **Dark** or **System**. |
 | **Help** | **Open keybindings reference** and **Report issue**. |
 
@@ -40,10 +40,11 @@ To pin a command, hover it, or select it with the arrow keys, and click the pin 
 Some commands open a second list, for example to pick a model. **Esc** goes back one level; at the top level, it closes the palette.
 
 <a id="search-chats" />
+<a id="search-agents" />
 
-## Search Agents
+## Search Messages
 
-**Search agents** finds agents by title or message content. Press ⌘⇧F / Ctrl+Shift+F, or run **Search agents** from the command palette.
+**Search messages** finds agents by title or message content. Press ⌘⇧F / Ctrl+Shift+F, or run **Search messages** from the command palette.
 
 Type to search. Titles match from the first character; messages match from 2 characters.
 
@@ -63,8 +64,8 @@ Search needs a connected computer. It covers only agents stored on the computer 
 
 You can also start from other searches:
 
-- **History.** Its search finds Tasks and messages. **Refine in messages search** continues in Search agents. See [History](/concepts/history#search).
-- **Bots panel.** Searching the panel also finds matching messages in the Task. Click **All tasks** to search every Task in Search agents.
+- **History.** Its search finds Tasks and messages. **Open in message search** continues in Search messages. See [History](/concepts/history#search).
+- **Bots panel.** Searching the panel also finds matching messages in the Task. Click **All tasks** to search every Task in Search messages.
 
 ## Text Search
 
@@ -109,7 +110,7 @@ Agent conversations, artifacts, files and diffs remember where you were reading.
 | File › **Open Task in New Window...** | ⌘⇧O / Ctrl+Shift+O | Lists your Tasks. Pick one to open it in a new window. |
 | **Open in New Window** in a header tab's right-click menu | | Moves that tab to a new window. |
 
-History rows have **Open in New Window** too. The **Window** menu lists your open windows.
+History rows have **Open in new window** too. The **Window** menu lists your open windows.
 
 Each window keeps its own list of closed tabs.
 

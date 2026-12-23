@@ -432,7 +432,7 @@ describe("mention selection", () => {
     };
     const empty = { entries: [], matchedCount: 0, candidates: [] };
     // The unsearched root list comes from the registry, which places Hosts
-    // after Artifacts: [Artifacts, Hosts, Task] with no folders or task open.
+    // last: [Artifacts, Tasks, Hosts] with no folders or task open.
     const rootCategories = mentionProviderRegistry.entriesWithMatches(
       ROOT_MENTION_STEP,
       pickerContext(source.hosts.length),
@@ -470,6 +470,7 @@ describe("mention selection", () => {
     await flush();
     publish();
     pressKey(editor, "ArrowDown");
+    pressKey(editor, "ArrowDown");
     pressKey(editor, "Enter");
     expect(pickerStore.getState().step).toMatchObject({
       kind: "provider",
@@ -481,6 +482,7 @@ describe("mention selection", () => {
     expect(pickerStore.getState().step).toEqual({ kind: "root" });
     rerender({ step: pickerStore.getState().step });
     publish();
+    pressKey(editor, "ArrowDown");
     pressKey(editor, "ArrowDown");
     pressKey(editor, "Enter");
     expect(pickerStore.getState().step).toMatchObject({

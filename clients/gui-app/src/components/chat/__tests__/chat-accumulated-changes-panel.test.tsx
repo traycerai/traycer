@@ -408,7 +408,7 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
   it("does not claim nothing is revertible while the host holds undelivered files", async () => {
     // The panel mounts on the COUNT, so it can render with an empty delivered
     // prefix. `hasUndoable` read only the delivered rows, so in that state the
-    // button was disabled under "Nothing here can be reverted." while "Undo
+    // button was disabled under "Nothing here can be undone" while "Undo
     // all" would in fact revert every file the host holds - and the artifact
     // opt-out beside it was already treating the same non-zero value as "the
     // set is a prefix". Two controls, one state, opposite claims.
@@ -423,7 +423,7 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
     // undelivered count is not evidence that any of them will be: it includes
     // denied and binary changes too. What must not survive is the CLAIM.
     expect(await undoAllTooltipText()).toBe(
-      "Still loading the full list of changes.",
+      "Still loading the full list of changes",
     );
   });
 
@@ -435,7 +435,7 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
       undeliveredChangeCount: 0,
     });
 
-    expect(await undoAllTooltipText()).toBe("Nothing here can be reverted.");
+    expect(await undoAllTooltipText()).toBe("Nothing here can be undone");
   });
 
   it("drops the artifact count from Undo all while the set is a prefix", () => {
@@ -561,7 +561,7 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
       fireEvent.click(screen.getByRole("button", { name: "Undo all changes" }));
 
       expect(screen.getByTestId("undo-all-dialog").textContent).toContain(
-        "Also revert 1 artifact",
+        "Also undo 1 artifact",
       );
     });
   });

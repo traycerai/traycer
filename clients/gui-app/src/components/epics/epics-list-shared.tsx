@@ -12,6 +12,7 @@
  * layouts, but account-level truth (such as whether a cloud mutation can
  * target a row) must not drift between them.
  */
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { useState, type ReactNode } from "react";
 import { Layers } from "lucide-react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -360,6 +361,15 @@ export function EpicsListEmpty(): ReactNode {
       data-testid="epics-list-empty"
     >
       <p className="font-medium text-foreground">No tasks yet</p>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        data-testid="epics-list-empty-new-task"
+        onClick={() => startNewTask({ replace: false })}
+      >
+        New task
+      </Button>
     </div>
   );
 }
@@ -471,9 +481,7 @@ export function EpicsListFilteredEmpty(): ReactNode {
       className="flex flex-col items-center justify-center gap-2 py-16 text-center text-ui-sm text-muted-foreground"
       data-testid="epics-list-filtered-empty"
     >
-      <p className="font-medium text-foreground">
-        No tasks match these filters.
-      </p>
+      <p className="font-medium text-foreground">No tasks match</p>
     </div>
   );
 }

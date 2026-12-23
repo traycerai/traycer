@@ -14,7 +14,7 @@ export interface WireframeBlockToolbarProps {
 export function WireframeBlockToolbar(props: WireframeBlockToolbarProps) {
   const { onOpenFullscreen, onCopyHtml } = props;
   return (
-    <BlockFloatingToolbar label="Wireframe block actions">
+    <BlockFloatingToolbar label="Preview actions">
       <ToolbarButton
         icon={<Maximize2 className="size-4" aria-hidden="true" />}
         label="Fullscreen"

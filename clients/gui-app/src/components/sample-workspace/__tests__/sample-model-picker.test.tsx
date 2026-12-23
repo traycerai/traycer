@@ -193,9 +193,7 @@ describe("<SampleModelPicker /> - the real picker body, fed sample data", () => 
     ]);
 
     expect(screen.getByRole("button", { name: "Fast mode" })).not.toBeNull();
-    expect(
-      screen.getByRole("group", { name: "Thinking effort" }),
-    ).not.toBeNull();
+    expect(screen.getByRole("group", { name: "Effort" })).not.toBeNull();
   });
 
   it("follows the Layout > Model > Reasoning control live", () => {

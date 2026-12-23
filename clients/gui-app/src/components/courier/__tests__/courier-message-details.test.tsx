@@ -238,7 +238,7 @@ describe("a bot's bubble Message details", () => {
     expect(valueOf(card, "Provider")).toBe("Claude Code");
     expect(valueOf(card, "Profile")).toBe("Work profile");
     expect(valueOf(card, "Model")).toBe("Opus 5");
-    expect(valueOf(card, "Reasoning")).toBe("High");
+    expect(valueOf(card, "Effort")).toBe("High");
     expect(valueOf(card, "Speed")).toBe("Fast");
     expect(valueOf(card, "Cost")).toBe(formatUsd(0.42));
     expect(valueOf(card, "Cost")).toBe("$0.4200");
@@ -295,14 +295,14 @@ describe("a bot's bubble Message details", () => {
 
     const details = names.indexOf("Message details");
     expect(names.indexOf("Reply")).toBeLessThan(details);
-    expect(details).toBeLessThan(names.indexOf("Copy text"));
+    expect(details).toBeLessThan(names.indexOf("Copy"));
   });
 
   it.each([
     { absent: "Provider", meta: null },
     { absent: "Model", meta: { ...FULL_META, modelLabel: null } },
     {
-      absent: "Reasoning",
+      absent: "Effort",
       meta: { ...FULL_META, reasoningEffortLabel: null },
     },
     {

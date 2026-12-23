@@ -492,7 +492,7 @@ function ProfileRateLimitMenuTrigger({
             type="button"
             size="icon-sm"
             variant="outline"
-            aria-label="Choose another profile"
+            aria-label="More profiles"
           >
             <ChevronDown className="size-3.5" aria-hidden />
           </Button>
@@ -591,7 +591,7 @@ function ProfileRateLimitMenuContent({
       ))}
       {readOnly ? (
         <p className="px-1.5 py-1 text-ui-xs text-muted-foreground">
-          Hover or use arrow keys to inspect captured usage.
+          Point at a profile to see its usage.
         </p>
       ) : null}
     </DropdownMenuContent>

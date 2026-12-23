@@ -61,7 +61,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
     // when it is the only judged row - see the header-copy tests below.
     expect(screen.getByText("Auto mode is checking")).toBeTruthy();
     const row = screen.getByTestId("approval-row");
-    expect(within(row).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Allow" })).toBeNull();
     expect(within(row).queryByRole("button", { name: "Deny" })).toBeNull();
   });
 
@@ -82,7 +82,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
       screen.getByText("Auto mode is reading the conversation"),
     ).toBeTruthy();
     const row = screen.getByTestId("approval-row");
-    expect(within(row).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Allow" })).toBeNull();
     expect(within(row).queryByRole("button", { name: "Deny" })).toBeNull();
   });
 
@@ -101,7 +101,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
     );
 
     const row = screen.getByTestId("approval-row");
-    within(row).getByRole("button", { name: "Approve" }).click();
+    within(row).getByRole("button", { name: "Allow" }).click();
     within(row).getByRole("button", { name: "Deny" }).click();
 
     expect(onDecision).toHaveBeenNthCalledWith(1, "approval-1", true);
@@ -161,10 +161,10 @@ describe("<ComposerSlotApprovalQueue />", () => {
     expect(within(row).getByText("Force push")).toBeTruthy();
     expect(within(row).getByText("This rewrites remote history.")).toBeTruthy();
     // Still actionable: buttons remain even though a reason is shown.
-    expect(within(row).getByRole("button", { name: "Approve" })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Allow" })).toBeTruthy();
   });
 
-  it("counts only actionable rows in the header and 'Approve all' skips the reviewing row", () => {
+  it("counts only actionable rows in the header and 'Allow all' skips the reviewing row", () => {
     const onDecision = vi.fn();
     const reviewing = approval({
       approvalId: "reviewing-1",
@@ -193,7 +193,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
 
     expect(screen.getByText("2 pending")).toBeTruthy();
 
-    screen.getByRole("button", { name: /Approve all/ }).click();
+    screen.getByRole("button", { name: /Allow all/ }).click();
 
     expect(onDecision).toHaveBeenCalledTimes(2);
     expect(onDecision).toHaveBeenCalledWith("actionable-a", true);
@@ -225,7 +225,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
         ?.getAttribute("data-placement"),
     ).toBe("header");
     expect(screen.getByText("Auto mode is checking")).toBeTruthy();
-    expect(screen.queryByText("Approval needed")).toBeNull();
+    expect(screen.queryByText("Permission needed")).toBeNull();
   });
 
   it("heads the card 'Approval needed' as soon as one row is answerable", () => {
@@ -244,11 +244,11 @@ describe("<ComposerSlotApprovalQueue />", () => {
       />,
     );
 
-    expect(screen.getByText("Approval needed")).toBeTruthy();
+    expect(screen.getByText("Permission needed")).toBeTruthy();
     expect(screen.queryByTestId("approval-reviewing-shield")).toBeNull();
   });
 
-  it("Approve all skips a cautious and a judge-held row; Deny all takes the cautious one and skips the judge-held one", () => {
+  it("Allow all skips a cautious and a judge-held row; Deny all takes the cautious one and skips the judge-held one", () => {
     const onDecision = vi.fn();
     const approvals = [
       approval({ approvalId: "answerable-a" }),
@@ -267,7 +267,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Approve all/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Allow all/ }));
     expect(onDecision.mock.calls).toEqual([
       ["answerable-a", true],
       ["answerable-b", true],
@@ -299,9 +299,9 @@ describe("<ComposerSlotApprovalQueue />", () => {
     );
 
     const buttons = [
-      screen.getByRole("button", { name: /Approve all/ }),
+      screen.getByRole("button", { name: /Allow all/ }),
       screen.getByRole("button", { name: /Deny all/ }),
-      ...screen.getAllByRole("button", { name: "Approve" }),
+      ...screen.getAllByRole("button", { name: "Allow" }),
       ...screen.getAllByRole("button", { name: "Deny" }),
     ];
     expect(buttons).toHaveLength(6);
@@ -329,7 +329,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
     );
 
     expect(screen.queryByText(/pending$/)).toBeNull();
-    expect(screen.queryByRole("button", { name: /Approve all/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Allow all/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Deny all/ })).toBeNull();
   });
 });

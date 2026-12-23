@@ -405,14 +405,14 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
     expect(screen.getByRole("img", { name: "Reply expected" })).toBeTruthy();
     expect(screen.queryByText("Reply expected")).toBeNull();
     expect(screen.queryByText("reply expected")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Sent message/ }));
 
     expect(screen.getByRole("button", { name: "Receiver Agent" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "Reply expected" })).toBeTruthy();
     expect(screen.getByText("Reply expected")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
     expect(screen.getByText("Please inspect the failing test.")).toBeTruthy();
     expect(
       screen
@@ -457,11 +457,11 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       </>,
     );
 
-    expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Open sent A2A" }));
 
-    expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
     expect(screen.getByText("Reply expected")).toBeTruthy();
   });
 
@@ -500,11 +500,11 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Force sent A2A" }));
 
-    expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Sent message/ }));
 
-    expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
   });
 
   it("keeps tools without an agentMessageSend payload on the generic tool surface", () => {
@@ -816,7 +816,7 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
     }
 
     function folded(): boolean {
-      return screen.queryByRole("button", { name: "Copy message" }) === null;
+      return screen.queryByRole("button", { name: "Copy" }) === null;
     }
 
     it.each([

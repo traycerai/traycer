@@ -50,7 +50,7 @@ export function WireframeBlock(props: WireframeBlockProps) {
   if (code.trim().length === 0) {
     return (
       <div className="tc-node-wireframe" data-find-skip="">
-        <div className="tc-node-block__empty">Empty wireframe block</div>
+        <div className="tc-node-block__empty">Empty preview</div>
       </div>
     );
   }
@@ -66,7 +66,7 @@ export function WireframeBlock(props: WireframeBlockProps) {
       {/* Outside the boundary: the mirror must outlive a crashed frame, since
           the counter keeps counting the fence either way. */}
       <FindMirror text={code} />
-      <BlockErrorBoundary title="Wireframe block crashed" onCopy={handleCopy}>
+      <BlockErrorBoundary title="Can't show this preview" onCopy={handleCopy}>
         <WireframeBlockToolbar
           onOpenFullscreen={() => setFullscreenOpen(true)}
           onCopyHtml={handleCopy}

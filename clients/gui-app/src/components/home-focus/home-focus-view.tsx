@@ -1007,7 +1007,7 @@ function HomeFocusEmptyState(): ReactNode {
           }}
           data-testid="home-focus-empty-new-task"
         >
-          Start a new task
+          New task
         </Button>
         <Button
           type="button"
@@ -1018,7 +1018,7 @@ function HomeFocusEmptyState(): ReactNode {
           }}
           data-testid="home-focus-empty-history"
         >
-          Open History
+          View history
         </Button>
       </div>
     </div>

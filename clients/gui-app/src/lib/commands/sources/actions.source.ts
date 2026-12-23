@@ -21,6 +21,8 @@ import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
  *   - actions this app cannot run (`isActionAvailable`): `desktopOnly` ones in
  *     the installed mobile app, where the surface they act on is never drawn,
  *     and the soundtrack's in a build with nothing to play;
+ *   - `nav.back` / `nav.forward` where the app has no history of its own to
+ *     move through (the browser build);
  *   - `app.home.open` while the Home tab setting is off;
  *   - `app.tabs.vertical.collapse` while this window's tabs are at the top.
  */
@@ -48,7 +50,9 @@ import {
 
 export const actionsSource: ReactCommandSource = {
   id: "actions",
-  useItems: () => {
+  useItems: (ctx) => {
+    // Static per app lifetime: a history is branded for its whole session.
+    const historyNavAvailable = ctx.router.isHistoryNavAvailable();
     const bindings = useKeybindingStore((state) => state.bindings);
     const canRecover = useTabRecoveryHistory(
       (state) => state.ready && state.entries.length > 0,
@@ -78,7 +82,8 @@ export const actionsSource: ReactCommandSource = {
         const meta = ACTION_META[id];
         if (
           !isPaletteEligible(meta, homeTabEnabled, stripCollapsible) ||
-          (id === "tab.reopen" && !canRecover)
+          (id === "tab.reopen" && !canRecover) ||
+          ((id === "nav.back" || id === "nav.forward") && !historyNavAvailable)
         )
           continue;
         const item = buildActionItem(
@@ -108,6 +113,7 @@ export const actionsSource: ReactCommandSource = {
       bindings,
       browserDisabled,
       canRecover,
+      historyNavAvailable,
       homeTabEnabled,
       stripCollapsible,
       terminalDisabled,
@@ -139,11 +145,15 @@ function isPaletteEligible(
   // active model as its subtitle); a second generic row here would duplicate it.
   if (meta.id === "composer.model-picker.toggle") return false;
   if (meta.id === "composer.drafts") return false;
+  // The navigation source's "Open settings…" opens the section list and shows
+  // this chord.
+  if (meta.id === "app.settings.open") return false;
   return true;
 }
 
-/** Former names a person may still type: the strip's drawer was "Inbox". */
+/** Other names a person may type: the strip's drawer was "Inbox". */
 const ACTION_SYNONYMS: Partial<Record<ActionId, ReadonlyArray<string>>> = {
+  "app.history.open": ["tasks", "epics", "list", "browse"],
   "app.notifications.open": ["inbox"],
 };
 

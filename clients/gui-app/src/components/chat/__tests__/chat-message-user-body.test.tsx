@@ -511,7 +511,7 @@ describe("<UserMessageBody /> agent messages", () => {
       />,
     );
 
-    const actionChip = screen.getByLabelText("Copy message").parentElement;
+    const actionChip = screen.getByLabelText("Copy").parentElement;
     // The group-scoped focus reveal is fine-pointer-only (the coarse-pointer
     // "…" menu trigger lives inside the same group and must not summon the
     // chip when Radix restores focus to it); the chip's own focus-within
@@ -561,7 +561,7 @@ describe("<UserMessageBody /> agent messages", () => {
     );
 
     screen.getByRole("menuitem", { name: "Copy" });
-    const deleteItem = screen.getByRole("menuitem", { name: "Delete" });
+    const deleteItem = screen.getByRole("menuitem", { name: "Delete message" });
     expect(deleteItem.getAttribute("data-variant")).toBe("destructive");
     fireEvent.keyDown(screen.getByRole("menuitem", { name: "Edit" }), {
       key: "Enter",
@@ -572,9 +572,12 @@ describe("<UserMessageBody /> agent messages", () => {
       screen.getByRole("button", { name: "Message actions" }),
       { button: 0 },
     );
-    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Delete" }), {
-      key: "Enter",
-    });
+    fireEvent.keyDown(
+      screen.getByRole("menuitem", { name: "Delete message" }),
+      {
+        key: "Enter",
+      },
+    );
     expect(onDeleteRequest).toHaveBeenCalledTimes(1);
   });
 
@@ -593,7 +596,9 @@ describe("<UserMessageBody /> agent messages", () => {
 
     screen.getByRole("menuitem", { name: "Copy" });
     expect(screen.queryByRole("menuitem", { name: "Edit" })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
+    expect(
+      screen.queryByRole("menuitem", { name: "Delete message" }),
+    ).toBeNull();
   });
 
   it("keeps only Copy in the touch menu while the row's delivery is unresolved", () => {
@@ -610,7 +615,9 @@ describe("<UserMessageBody /> agent messages", () => {
     );
     screen.getByRole("menuitem", { name: "Copy" });
     expect(screen.queryByRole("menuitem", { name: "Edit" })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
+    expect(
+      screen.queryByRole("menuitem", { name: "Delete message" }),
+    ).toBeNull();
   });
 
   it("returns Edit and Delete to the touch menu once the row has started", () => {
@@ -630,7 +637,7 @@ describe("<UserMessageBody /> agent messages", () => {
     );
     screen.getByRole("menuitem", { name: "Copy" });
     screen.getByRole("menuitem", { name: "Edit" });
-    screen.getByRole("menuitem", { name: "Delete" });
+    screen.getByRole("menuitem", { name: "Delete message" });
   });
 
   it("offers no Delete, in the chip or the touch menu, on a message that cannot be deleted from, and keeps Edit and Copy", () => {
@@ -644,7 +651,7 @@ describe("<UserMessageBody /> agent messages", () => {
       />,
     );
 
-    screen.getByRole("button", { name: "Edit message" });
+    screen.getByRole("button", { name: "Edit" });
     expect(screen.queryByRole("button", { name: "Delete message" })).toBeNull();
     fireEvent.pointerDown(
       screen.getByRole("button", { name: "Message actions" }),
@@ -652,7 +659,9 @@ describe("<UserMessageBody /> agent messages", () => {
     );
     screen.getByRole("menuitem", { name: "Edit" });
     screen.getByRole("menuitem", { name: "Copy" });
-    expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
+    expect(
+      screen.queryByRole("menuitem", { name: "Delete message" }),
+    ).toBeNull();
   });
 
   it("draws no touch menu when there is no Edit, no Delete and nothing to copy", () => {
@@ -683,12 +692,14 @@ describe("<UserMessageBody /> agent messages", () => {
       screen.getByRole("button", { name: "Message actions" }),
       { button: 0 },
     );
-    screen.getByRole("menuitem", { name: "Delete" });
+    screen.getByRole("menuitem", { name: "Delete message" });
     expect(screen.queryByRole("menuitem", { name: "Edit" })).toBeNull();
     expect(screen.queryByRole("separator")).toBeNull();
   });
 
-  it("hands the corner to the delete confirm chip while it is open", () => {
+  it("asks before deleting, and says the later messages go too", () => {
+    const onDeleteConfirm = vi.fn();
+    const onDeleteCancel = vi.fn();
     render(
       <UserMessageBody
         actions={{
@@ -697,16 +708,26 @@ describe("<UserMessageBody /> agent messages", () => {
             onDeleteRequest: () => undefined,
           }),
           confirmingDelete: true,
+          onDeleteConfirm,
+          onDeleteCancel,
         }}
         message={plainUserMessage("Investigate this failure.")}
       />,
     );
 
-    expect(
-      screen.queryByRole("button", { name: "Message actions" }),
-    ).toBeNull();
-    screen.getByRole("button", { name: "Confirm delete" });
-    screen.getByRole("button", { name: "Cancel delete" });
+    const dialog = screen.getByRole("dialog", { name: "Delete this message?" });
+    expect(dialog.textContent).toContain(
+      "Every message after it is deleted too.",
+    );
+    // The way out has the focus, so a stray Enter deletes nothing.
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.click(cancel);
+    expect(onDeleteCancel).toHaveBeenCalledOnce();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Delete messages" }),
+    );
+    expect(onDeleteConfirm).toHaveBeenCalledOnce();
   });
 
   it("copies the same rich clipboard payload from the touch menu Copy item", async () => {
@@ -1506,14 +1527,14 @@ describe("<UserMessageBody /> agent messages", () => {
     expect(screen.getByRole("img", { name: "Reply expected" })).toBeTruthy();
     expect(screen.queryByText("Reply expected")).toBeNull();
     expect(screen.queryByText("reply expected")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Received message/ }));
 
     expect(screen.getByRole("button", { name: "Review Agent" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "Reply expected" })).toBeTruthy();
     expect(screen.getByText("Reply expected")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
     expect(screen.queryByText("Message")).toBeNull();
     expect(
       screen
@@ -1644,7 +1665,7 @@ describe("<UserMessageBody /> agent messages", () => {
       fireEvent.click(screen.getByRole("button", { name: "Review Agent" }));
 
       expect(tileNavigationMocks.openTile).toHaveBeenCalledOnce();
-      expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
       expect(onDrag).not.toHaveBeenCalled();
     });
   });
@@ -1940,11 +1961,11 @@ describe("<UserMessageBody /> agent messages", () => {
       </>,
     );
 
-    expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Open received A2A" }));
 
-    expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
   });
 
   it("opens received A2A cards through find-force and releases on manual collapse", () => {
@@ -1961,11 +1982,11 @@ describe("<UserMessageBody /> agent messages", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Force received A2A" }));
 
-    expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Received message/ }));
 
-    expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
   });
 
   it("copies structured user messages as rich composer clipboard content", async () => {
@@ -1983,7 +2004,7 @@ describe("<UserMessageBody /> agent messages", () => {
         </TooltipProvider>,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
 
       await waitFor(() => {
         expect(clipboard.write).toHaveBeenCalledTimes(1);
@@ -2022,7 +2043,7 @@ describe("<UserMessageBody /> agent messages", () => {
         </TooltipProvider>,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
 
       await waitFor(() => {
         expect(clipboard.write).toHaveBeenCalledTimes(1);
@@ -2089,7 +2110,7 @@ describe("<UserMessageBody /> agent messages", () => {
         </TooltipProvider>,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
 
       await waitFor(() => {
         expect(clipboard.write).toHaveBeenCalledTimes(1);
@@ -2207,7 +2228,7 @@ describe("<UserMessageBody /> agent messages", () => {
         screen.getByLabelText("design.pdf, file unavailable"),
       ).not.toBeNull();
 
-      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
       await waitFor(() => {
         expect(clipboard.write).toHaveBeenCalledTimes(1);
       });
@@ -2249,7 +2270,7 @@ describe("<UserMessageBody /> agent messages", () => {
         </TooltipProvider>,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
       await waitFor(() => {
         expect(clipboard.write).toHaveBeenCalledTimes(1);
       });
@@ -2309,7 +2330,7 @@ describe("<UserMessageBody /> agent messages", () => {
         </TooltipProvider>,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
       await waitFor(() => {
         expect(clipboard.write).toHaveBeenCalledTimes(1);
       });
@@ -2364,7 +2385,7 @@ describe("<UserMessageBody /> agent messages", () => {
         </TooltipProvider>,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
 
       await waitFor(() => {
         expect(clipboard.write).toHaveBeenCalledTimes(1);
@@ -2420,7 +2441,7 @@ describe("<UserMessageBody /> agent messages", () => {
         </TooltipProvider>,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
 
       await waitFor(() => {
         expect(clipboard.write).toHaveBeenCalledTimes(1);
@@ -2466,7 +2487,7 @@ describe("<UserMessageBody /> agent messages", () => {
         </TooltipProvider>,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
 
       await waitFor(() => {
         expect(clipboard.writeText).toHaveBeenCalled();
@@ -2506,7 +2527,7 @@ describe("<UserMessageBody /> agent messages", () => {
         </TooltipProvider>,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
 
       await waitFor(() => {
         expect(clipboard.writeText).toHaveBeenCalled();
@@ -3001,9 +3022,9 @@ describe("<ChatMessage /> delivery status in the sender overline", () => {
 
   it("a delivering row hides Edit/Delete but keeps Copy available", () => {
     renderUserRow(prompt, deliveryUserActions("pending"));
-    expect(screen.queryByLabelText("Edit message")).toBeNull();
+    expect(screen.queryByLabelText("Edit")).toBeNull();
     expect(screen.queryByLabelText("Delete message")).toBeNull();
-    screen.getByLabelText("Copy message");
+    screen.getByLabelText("Copy");
   });
 
   it("Edit and Delete return once the row has started", () => {
@@ -3014,9 +3035,9 @@ describe("<ChatMessage /> delivery status in the sender overline", () => {
         onDeleteRequest: () => undefined,
       }),
     );
-    screen.getByLabelText("Edit message");
+    screen.getByLabelText("Edit");
     screen.getByLabelText("Delete message");
-    screen.getByLabelText("Copy message");
+    screen.getByLabelText("Copy");
   });
 });
 
@@ -3087,9 +3108,9 @@ describe("<ChatMessage /> delivery status beside the worktree setup card", () =>
     ]);
     screen.getByText("You");
     expect(screen.queryByText(/Setting up/)).toBeNull();
-    expect(screen.queryByLabelText("Edit message")).toBeNull();
+    expect(screen.queryByLabelText("Edit")).toBeNull();
     expect(screen.queryByLabelText("Delete message")).toBeNull();
-    screen.getByLabelText("Copy message");
+    screen.getByLabelText("Copy");
   });
 
   it("pending with the setup card showing: still reads 'Sending'", () => {
@@ -3115,8 +3136,8 @@ describe("<ChatMessage /> delivery status beside the worktree setup card", () =>
   it("preparing with the working row showing: no 'Setting up' status, Copy only", () => {
     renderOpeningPrompt("preparing", [openingPrompt, workingRow()]);
     expect(screen.queryByText(/Setting up/)).toBeNull();
-    expect(screen.queryByLabelText("Edit message")).toBeNull();
-    screen.getByLabelText("Copy message");
+    expect(screen.queryByLabelText("Edit")).toBeNull();
+    screen.getByLabelText("Copy");
   });
 
   it("pending with the working row showing: still reads 'Sending'", () => {
@@ -3399,11 +3420,11 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
 
   /** The only action beside Reply is a Copy button: no More menu, no Edit. */
   function expectCopyTextButtonOnly(): void {
-    screen.getByRole("button", { name: "Copy text" });
+    screen.getByRole("button", { name: "Copy" });
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
     expect(screen.queryByRole("menuitem")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete message" })).toBeNull();
   }
 
@@ -3425,7 +3446,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     ).toBeNull();
     const reply = screen.getByRole("button", { name: "Reply" });
     const edit = screen.getByRole("button", { name: "Edit" });
-    const copy = screen.getByRole("button", { name: "Copy text" });
+    const copy = screen.getByRole("button", { name: "Copy" });
     expect(reply.compareDocumentPosition(edit)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
@@ -3514,7 +3535,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       );
 
       expect(screen.getByRole("status").textContent).toBe("");
-      fireEvent.click(screen.getByRole("button", { name: "Copy text" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
       await waitFor(() => {
         expect(screen.getByRole("status").textContent).toBe("Copied");
       });
@@ -3547,7 +3568,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     );
 
     screen.getByRole("button", { name: "Reply" });
-    expect(screen.queryByRole("button", { name: "Copy text" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
   });
 
@@ -3797,7 +3818,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
         <UserMessageBody actions={actions} message={message} />
       </Conversation>,
     );
-    screen.getByRole("button", { name: "Confirm delete" });
+    screen.getByRole("button", { name: "Delete messages" });
 
     const wrap = (bubbles: boolean): ReactNode => (
       <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
@@ -3809,14 +3830,12 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       </ChatExpansionTestProviders>
     );
     rerender(wrap(true));
-    expect(screen.queryByRole("button", { name: "Confirm delete" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Cancel delete" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expectCopyTextButtonOnly();
 
     rerender(wrap(false));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete messages" }));
     expect(onDeleteConfirm).toHaveBeenCalledTimes(1);
-    screen.getByRole("button", { name: "Cancel delete" });
   });
 
   it("puts the editor where the bubble was while an edit is open, and the bubble is back when it ends", () => {
@@ -3958,14 +3977,14 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
         }),
         onEdit: null,
       });
-      expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
       screen.getByRole("button", { name: "Delete message" });
       fireEvent.pointerDown(
         screen.getByRole("button", { name: "Message actions" }),
         { button: 0 },
       );
       expect(screen.queryByRole("menuitem", { name: "Edit" })).toBeNull();
-      screen.getByRole("menuitem", { name: "Delete" });
+      screen.getByRole("menuitem", { name: "Delete message" });
     });
 
     it("show Edit on a message that may be edited", () => {
@@ -3973,7 +3992,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       openDetailed(
         displayUserActions({ onEdit, onDeleteRequest: () => undefined }),
       );
-      fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
       expect(onEdit).toHaveBeenCalledTimes(1);
     });
   });
@@ -3997,7 +4016,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       screen.getByRole("button", { name: "Message actions" }),
       { button: 0 },
     );
-    screen.getByRole("menuitem", { name: "Delete" });
+    screen.getByRole("menuitem", { name: "Delete message" });
     fireEvent.keyDown(screen.getByRole("menuitem", { name: "Edit" }), {
       key: "Enter",
     });
@@ -4119,7 +4138,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       expect(
         screen.queryByRole("button", { name: "Message details" }),
       ).toBeNull();
-      screen.getByRole("button", { name: "Copy text" });
+      screen.getByRole("button", { name: "Copy" });
     });
   });
 });

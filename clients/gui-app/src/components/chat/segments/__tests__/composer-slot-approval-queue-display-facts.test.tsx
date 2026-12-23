@@ -111,13 +111,13 @@ describe("approval display facts", () => {
 });
 
 describe("individual approval on cautious rows", () => {
-  it("says '1 needs individual approval', approves only non-cautious rows, denies all", () => {
+  it("says '1 needs its own answer', approves only non-cautious rows, denies all", () => {
     const onDecision = vi.fn();
     renderQueue(threeRows(), onDecision);
     expect(screen.getByTestId("approval-individual-count").textContent).toBe(
-      "1 needs individual approval",
+      "1 needs its own answer",
     );
-    screen.getByRole("button", { name: /Approve all/ }).click();
+    screen.getByRole("button", { name: /Allow all/ }).click();
     expect(onDecision.mock.calls).toEqual([
       ["a", true],
       ["c", true],
@@ -145,7 +145,7 @@ describe("individual approval on cautious rows", () => {
     ).toBeNull();
   });
 
-  it("says '2 need individual approval' in the plural", () => {
+  it("says '2 need their own answers' in the plural", () => {
     renderQueue(
       [
         approval({ approvalId: "a" }),
@@ -155,11 +155,11 @@ describe("individual approval on cautious rows", () => {
       vi.fn(),
     );
     expect(screen.getByTestId("approval-individual-count").textContent).toBe(
-      "2 need individual approval",
+      "2 need their own answers",
     );
   });
 
-  it("disables Approve all when every answerable row is cautious, and Deny all still works", () => {
+  it("disables Allow all when every answerable row is cautious, and Deny all still works", () => {
     const onDecision = vi.fn();
     renderQueue(
       [
@@ -168,7 +168,7 @@ describe("individual approval on cautious rows", () => {
       ],
       onDecision,
     );
-    const approveAll = screen.getByRole("button", { name: /Approve all/ });
+    const approveAll = screen.getByRole("button", { name: /Allow all/ });
     expect(approveAll).toHaveProperty("disabled", true);
     screen.getByRole("button", { name: /Deny all/ }).click();
     expect(onDecision.mock.calls).toEqual([
@@ -180,15 +180,15 @@ describe("individual approval on cautious rows", () => {
   it("a lone cautious card shows no bulk bar and no marker, and its own Approve works", () => {
     const onDecision = vi.fn();
     renderQueue([approval({ approvalId: "solo", cautious: true })], onDecision);
-    expect(screen.queryByRole("button", { name: /Approve all/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Allow all/ })).toBeNull();
     expect(screen.queryByTestId("approval-individual-marker")).toBeNull();
     expect(screen.queryByTestId("approval-individual-count")).toBeNull();
     const row = screen.getByTestId("approval-row");
-    within(row).getByRole("button", { name: "Approve" }).click();
+    within(row).getByRole("button", { name: "Allow" }).click();
     expect(onDecision).toHaveBeenCalledWith("solo", true);
   });
 
-  it("a judging row plus cautious rows: Approve all excludes both, count is answerable-cautious only", () => {
+  it("a judging row plus cautious rows: Allow all excludes both, count is answerable-cautious only", () => {
     const onDecision = vi.fn();
     renderQueue(
       [
@@ -204,7 +204,7 @@ describe("individual approval on cautious rows", () => {
       onDecision,
     );
     expect(screen.getByTestId("approval-individual-count").textContent).toBe(
-      "1 needs individual approval",
+      "1 needs its own answer",
     );
     // The row markers agree with that count: the judging row is cautious too,
     // but it has no Approve button yet, so it is not one "left out" of it.
@@ -214,7 +214,7 @@ describe("individual approval on cautious rows", () => {
       .getAllByTestId("approval-row")
       .find((row) => row.contains(markers[0] ?? null));
     expect(markedRow?.getAttribute("data-approval-id")).toBe("careful");
-    screen.getByRole("button", { name: /Approve all/ }).click();
+    screen.getByRole("button", { name: /Allow all/ }).click();
     expect(onDecision.mock.calls).toEqual([
       ["plain", true],
       ["plain-2", true],

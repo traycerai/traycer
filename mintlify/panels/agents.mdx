@@ -28,7 +28,7 @@ The composer is the prompt area for an agent. See [Composer](/panels/agents/comp
 | ------------------------ | -------------------------------------------------------------------------------------------------------- |
 | **Coding agent / model** | Pick the coding agent and model. ⌃⌥M / Alt+Shift+M opens the model picker.                              |
 | **Permissions**          | Decide what the agent can do before asking. See [Permissions](#permissions).                             |
-| **Thinking effort**      | Choose reasoning depth when the selected model supports it.                                              |
+| **Effort**               | Choose reasoning depth when the selected model supports it.                                              |
 | **Fast mode**            | Use a faster service tier when the selected model offers one.                                            |
 | **Ultracode**            | Request Claude Code's multi-agent mode for this agent, where offered. See [Ultracode](#ultracode). |
 | **Attach**               | Attach images and files. Add files and folders with `@` mentions, drag and drop, or paste. See [Attachments and voice](#attachments-and-voice). |
@@ -49,12 +49,12 @@ Permissions control how much the agent can do without another approval.
 
 | Permission              | Meaning                                                          |
 | ----------------------- | ---------------------------------------------------------------- |
-| **Full access**         | Runs everything. Nothing asks.                                   |
-| **Auto** (Experimental) | A judge approves routine commands and asks you about risky ones. |
+| **Full access**         | Runs everything without asking, including deletes and pushes.    |
+| **Auto** (Experimental) | Runs routine commands. Asks you about risky ones.                |
 
 New conversations start in **Full access**. To change that default on all your machines, set **New conversations start in** under Settings › [Permissions](/settings/permissions) › **Modes**, or choose **Permission settings…** at the bottom of the picker. Any conversation can still change its own mode from the composer.
 
-Supervised and Auto-accept edits were removed; use **Auto** instead.
+Supervised and Auto-accept edits are gone; use **Auto** instead.
 
 A mode change during a turn applies to that turn right away. Switching to **Full access** also approves requests that are already waiting.
 
@@ -79,7 +79,7 @@ The picker's Auto option shows a short description only. Which judge reviews and
 
 ### Approvals
 
-When an agent needs your OK, an **Approval needed** card appears in the composer area with **Approve** and **Deny**. When two or more requests are waiting, the card also offers **Approve all** and **Deny all**. File edits waiting for approval get their own **File edit approval** card with the same controls.
+When an agent needs your OK, a **Permission needed** card appears in the composer area with **Allow** and **Deny**. When two or more requests are waiting, the card also offers **Allow all** and **Deny all**. File edits waiting for permission get their own **Allow this edit?** card with the same controls.
 
 When the card shortens the input or shows only a summary, expand **Full command** (**Full input** for tools other than commands) to read all of it before you decide. A command keeps its original line breaks. The card leaves this out when it already shows the whole input.
 
@@ -87,11 +87,11 @@ When Auto mode sends a command to you, the card can offer **Allow from now on…
 
 ## Thinking Effort And Fast Mode
 
-**Thinking effort** controls the reasoning level for models that support it. The available levels depend on the selected coding agent and model.
+**Effort** controls the reasoning level for models that support it. The available levels depend on the selected coding agent and model.
 
 **Fast mode** appears only when the selected model offers a faster service tier. Its button is named after the provider's tier, for example **Fast**.
 
-Both live in the footer of the model picker: drag the **Thinking effort** slider to change the effort, and click the fast-mode button to turn it on. The model chip shows the effort you picked. While the picker is open, ⌥1–9 / Alt+1–9 sets the effort and ⌥0 / Alt+0 toggles fast mode. To pick the effort from a list of buttons instead of a slider, change **Reasoning control** in [Layout](/settings/layout) › **Composer**.
+Both live in the footer of the model picker: drag the **Effort** slider to change the effort, and click the fast-mode button to turn it on. The model chip shows the effort you picked. While the picker is open, ⌥1–9 / Alt+1–9 sets the effort and ⌥0 / Alt+0 toggles fast mode. To pick the effort from a list of buttons instead of a slider, change **Reasoning control** in [Layout](/settings/layout) › **Composer**.
 
 <FeatureVideo src="https://assets.traycer.ai/docs/videos/thinking-effort-fast-mode.mp4" label="Raise the thinking effort and turn on fast mode" />
 
@@ -150,10 +150,10 @@ Hover a message to show its actions. They are icons; hover one to see its name.
 
 **Edit** and **Delete** are unavailable while a turn is running.
 
-When you edit a message and that turn or a later one changed files, Traycer asks **Submit from a previous message?**:
+When you edit a message and that turn or a later one changed files, Traycer asks **Send the edited message?**:
 
-- **Revert** rolls files back to how they were before this message. Leave **Also revert N artifacts** checked to roll back artifacts too.
-- **Don't revert** keeps the files as they are.
+- **Send and undo files** puts files back to how they were before this message. Leave **Also undo N artifacts** checked to undo artifacts too.
+- **Send and keep files** keeps the files as they are.
 
 Either way, the messages after the edited one are cleared and the edited message is sent. To roll back one turn's files without changing the conversation, see [Undo a turn](/panels/agents/undo-a-turn).
 
@@ -177,7 +177,7 @@ Click **Fork**, or press ⌘Enter / Ctrl+Enter. Where the new tile opens follows
 
 A fork on another host gets a copy of the transcript. Folder paths and uncommitted changes stay on the original machine, so pick that host's workspace for the fork.
 
-Question cards have their own fork actions, **Cross Question** and **A/B Fork**. See [Agent questions](/panels/agents/agent-questions#compare-answers-in-a-fork). To ask a quick side question without forking by hand, use `/btw`. See [Side conversations](/panels/agents/composer#side-conversations).
+Question cards have their own fork actions, **Cross question** and **A/B fork**. See [Agent questions](/panels/agents/agent-questions#compare-answers-in-a-fork). To ask a quick side question without forking by hand, use `/btw`. See [Side conversations](/panels/agents/composer#side-conversations).
 
 <a id="continue-a-subagent-as-a-chat" />
 
@@ -201,9 +201,9 @@ While an agent works, panels stack above the composer:
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Files changed** | Every file the agent changed, with **Review all** and **Undo all**. See [Undo a turn](/panels/agents/undo-a-turn#undo-all-of-an-agents-changes).                                              |
 | **Workers**       | The workers this agent started that are still running, with **Stop all**.                                                                                                                      |
-| **Background**    | Work running in the background: sub-agents, commands, monitors, wakes, workflows, MCP tools, and waits. **Stop all** stops them. A scheduled wake reads "Waiting until 14:30" and has **Cancel wake**. |
+| **Background**    | Work running in the background: sub-agents, commands, monitors, wakes, workflows, MCP tools, and waits. **Stop all** stops them. A scheduled wake reads "Waiting until 14:30" and has **Cancel timer**. |
 
-Stopping an agent that has workers running asks **Also stop N sub-agents?**. Choose **Only this agent**, or **Stop all** to stop everything it delegated to.
+Stopping an agent that has workers running asks **Stop N workers too?**. Choose **Stop only this agent**, or **Stop all** to stop everything it delegated to.
 
 To fold any of these panels into a small chip, use [Layout](/settings/layout) › **Composer**.
 
