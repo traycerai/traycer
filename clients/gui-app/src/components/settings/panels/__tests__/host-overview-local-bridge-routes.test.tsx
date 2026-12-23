@@ -550,7 +550,7 @@ describe("<HostSettingsPanel /> local bridge routes", () => {
     rerender();
 
     await waitFor(() => {
-      expect(screen.queryByText("Host doctor")).toBeNull();
+      expect(screen.queryByText("Host diagnostics")).toBeNull();
     });
     expect(
       screen.queryByTestId("host-doctor-fix-CLI_UPGRADE_PENDING"),
@@ -1127,7 +1127,7 @@ describe("<HostSettingsPanel /> local bridge routes", () => {
     expect(management.runDoctorRepairIfIdle).not.toHaveBeenCalled();
   });
 
-  it("a lane-busy Free port + restart names the clicked action and never takes the queueing route", async () => {
+  it("a lane-busy Free port and restart names the clicked action and never takes the queueing route", async () => {
     const { management } = mountBridgeRoutesOverview({
       restartHostIfIdle: undefined,
       extraHandshakeMethods: undefined,
@@ -1148,7 +1148,7 @@ describe("<HostSettingsPanel /> local bridge routes", () => {
 
     await waitFor(() => {
       expect(toast.info).toHaveBeenCalledWith(
-        "Free port + restart didn't run",
+        "Free port and restart didn't run",
         {
           description: LANE_BUSY_INSTALL_MESSAGE,
         },

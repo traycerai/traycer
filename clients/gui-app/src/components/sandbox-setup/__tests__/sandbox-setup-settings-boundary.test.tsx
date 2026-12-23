@@ -3347,6 +3347,16 @@ describe("sandbox setup Settings boundary", () => {
     });
     renderSettings(queryClient());
 
+    fireEvent.click(await screen.findByRole("button", { name: "Discard…" }));
+    const confirmation = await screen.findByRole("dialog");
+    expect(within(confirmation).getByText("Proposed by Owner.")).toBeTruthy();
+    expect(
+      state.accountCalls.some((call) => call.operation === "discard"),
+    ).toBe(false);
+    const cancel = within(confirmation).getByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    fireEvent.click(cancel);
+
     const versionRead = callsReach(() =>
       state.accountCalls.some((call) => call.operation === "version"),
     );
@@ -3374,6 +3384,39 @@ describe("sandbox setup Settings boundary", () => {
         expectedState: "sent",
       },
     });
+  });
+
+  it("confirms a waiting proposal before discarding it from Settings", async () => {
+    state.accountResponses.set("discard", {
+      status: 200,
+      body: { versionId, state: "discarded" },
+    });
+    renderSettings(queryClient());
+    fireEvent.click(await screen.findByRole("button", { name: "Discard…" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("heading", {
+        name: "Discard the proposed setup for org/private-project?",
+      }),
+    ).toBeTruthy();
+    expect(
+      state.accountCalls.some((call) => call.operation === "discard"),
+    ).toBe(false);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Discard proposal" }),
+    );
+    await waitFor(() =>
+      expect(state.accountCalls).toContainEqual({
+        operation: "discard",
+        method: "POST",
+        body: {
+          environmentId,
+          versionId,
+          turnOnCount: 4,
+          expectedState: "sent",
+        },
+      }),
+    );
   });
 
   it("closes an open review, reading nothing, once setup reads are disabled", async () => {

@@ -1,13 +1,21 @@
 import { createContext, useContext } from "react";
+import type { StatusBarRateLimitRefreshModel } from "@/hooks/rate-limits/use-status-bar-rate-limit-segments";
 
-export interface StatusBarUsageRefreshSlotValue {
-  readonly target: HTMLElement | null;
-  readonly setTarget: (target: HTMLElement | null) => void;
+export interface StatusBarUsageRefresh {
+  readonly refresh: StatusBarRateLimitRefreshModel;
+  readonly disabled: boolean;
+}
+
+interface StatusBarUsageRefreshContextValue {
+  readonly current: StatusBarUsageRefresh | null;
+  readonly publish: (current: StatusBarUsageRefresh | null) => void;
 }
 
 export const StatusBarUsageRefreshContext =
-  createContext<StatusBarUsageRefreshSlotValue | null>(null);
+  createContext<StatusBarUsageRefreshContextValue | null>(null);
 
-export function useStatusBarUsageRefreshTarget(): HTMLElement | null {
-  return useContext(StatusBarUsageRefreshContext)?.target ?? null;
+export function useStatusBarUsageRefreshPublisher():
+  | ((current: StatusBarUsageRefresh | null) => void)
+  | null {
+  return useContext(StatusBarUsageRefreshContext)?.publish ?? null;
 }

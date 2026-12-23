@@ -1711,7 +1711,7 @@ describe("<SandboxesSettingsPanel />", () => {
       );
       expect(
         screen.getAllByRole("menuitem").map((item) => item.textContent),
-      ).toEqual(["Rename", "Destroy"]);
+      ).toEqual(["Rename", "Destroy sandbox…"]);
     },
   );
 
@@ -1890,7 +1890,7 @@ describe("<SandboxesSettingsPanel />", () => {
         "Rename",
         "Idle settings…",
         "Stop",
-        "Destroy",
+        "Destroy sandbox…",
       ]);
     });
 
@@ -2299,6 +2299,33 @@ describe("<SandboxesSettingsPanel />", () => {
     );
   });
 
+  it("clears search and filters when no sandboxes match", () => {
+    renderPanel([
+      row("alpha", { state: "awake" }),
+      row("beta", { state: "suspended" }),
+    ]);
+    fireEvent.pointerDown(screen.getByTestId("sandboxes-filter"), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.click(screen.getByTestId("sandboxes-filter-state-awake"));
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    fireEvent.change(screen.getByTestId("sandboxes-search"), {
+      target: { value: "beta" },
+    });
+    expect(screen.getByText("No sandboxes match.")).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Clear search and filters" }),
+    );
+    const search = screen.getByTestId("sandboxes-search");
+    if (!(search instanceof HTMLInputElement))
+      throw new Error("Search must be an input");
+    expect(search.value).toBe("");
+    expect(names().sort()).toEqual(["alpha", "beta"]);
+  });
+
   describe("Destroy all idle through the Settings list query", () => {
     function prepareList(rows: readonly SandboxSummary[]) {
       const binding = createFakeSandboxBinding();
@@ -2455,7 +2482,7 @@ describe("<SandboxesSettingsPanel />", () => {
         "Destroy 2 idle sandboxes?",
       );
       fireEvent.click(
-        within(dialog).getByRole("button", { name: "Destroy 2" }),
+        within(dialog).getByRole("button", { name: "Destroy 2 sandboxes" }),
       );
       await waitFor(() =>
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
@@ -2494,7 +2521,7 @@ describe("<SandboxesSettingsPanel />", () => {
           .textContent,
       ).toBe("keep-match");
       fireEvent.click(
-        within(dialog).getByRole("button", { name: "Destroy 1" }),
+        within(dialog).getByRole("button", { name: "Destroy 1 sandbox" }),
       );
       await waitFor(() =>
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
@@ -2512,7 +2539,9 @@ describe("<SandboxesSettingsPanel />", () => {
       await screen.findByText("idle-a");
       await choose("state", "suspended");
       const dialog = await confirmIdle();
-      const confirm = within(dialog).getByRole("button", { name: "Destroy 1" });
+      const confirm = within(dialog).getByRole("button", {
+        name: "Destroy 1 sandbox",
+      });
       expect(confirm.hasAttribute("disabled")).toBe(true);
       const input = within(dialog).getByRole("textbox", {
         name: "Type the name to confirm",
@@ -2556,7 +2585,7 @@ describe("<SandboxesSettingsPanel />", () => {
         ),
       );
       fireEvent.click(
-        within(dialog).getByRole("button", { name: "Destroy 5" }),
+        within(dialog).getByRole("button", { name: "Destroy 5 sandboxes" }),
       );
       await waitFor(() =>
         expect(dialog.textContent).toContain(
@@ -2588,7 +2617,7 @@ describe("<SandboxesSettingsPanel />", () => {
       await choose("state", "suspended");
       const dialog = await confirmIdle();
       fireEvent.click(
-        within(dialog).getByRole("button", { name: "Destroy 2" }),
+        within(dialog).getByRole("button", { name: "Destroy 2 sandboxes" }),
       );
       expect(
         (await within(rowOf(first.id)).findByRole("status", { hidden: true }))
@@ -2621,7 +2650,9 @@ describe("<SandboxesSettingsPanel />", () => {
           queryKey: sandboxQueryKeys.listAll(),
         });
       });
-      fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Retry failed" }),
+      );
       await waitFor(() =>
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
           [first.id, true, true],
@@ -2653,7 +2684,7 @@ describe("<SandboxesSettingsPanel />", () => {
         await choose("state", "suspended");
         const dialog = await confirmIdle();
         fireEvent.click(
-          within(dialog).getByRole("button", { name: "Destroy 1" }),
+          within(dialog).getByRole("button", { name: "Destroy 1 sandbox" }),
         );
         await waitFor(() =>
           expect(dialog.textContent).toContain(`idle-a · ${message}`),
@@ -2663,7 +2694,7 @@ describe("<SandboxesSettingsPanel />", () => {
         ]);
         expect(
           within(dialog)
-            .getByRole("button", { name: "Retry" })
+            .getByRole("button", { name: "Retry failed" })
             .hasAttribute("disabled"),
         ).toBe(true);
         expect(
@@ -2724,7 +2755,7 @@ describe("<SandboxesSettingsPanel />", () => {
       await choose("state", "suspended");
       const dialog = await confirmIdle();
       fireEvent.click(
-        within(dialog).getByRole("button", { name: "Destroy 1" }),
+        within(dialog).getByRole("button", { name: "Destroy 1 sandbox" }),
       );
       await within(rowOf(first.id)).findByRole("alert", { hidden: true });
       fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -4667,7 +4698,7 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
         "Rename",
         "Stop",
-        "Destroy",
+        "Destroy sandbox…",
       ]);
     });
 
@@ -4797,7 +4828,7 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
         "Rename",
         "Stop",
-        "Destroy",
+        "Destroy sandbox…",
       ]);
     });
 
@@ -4853,9 +4884,11 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
         "Rename",
         "Start",
-        "Destroy",
+        "Destroy sandbox…",
       ]);
-      await userEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+      await userEvent.click(
+        screen.getByRole("menuitem", { name: "Destroy sandbox…" }),
+      );
       const dialog = await screen.findByRole("dialog");
       expect(dialog.textContent).toContain(
         "Destroying this pod ends any running shells.",
@@ -4889,9 +4922,11 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
         "Rename",
         "Start",
-        "Destroy",
+        "Destroy sandbox…",
       ]);
-      await userEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+      await userEvent.click(
+        screen.getByRole("menuitem", { name: "Destroy sandbox…" }),
+      );
       return screen.findByRole("dialog");
     }
 

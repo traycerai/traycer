@@ -124,6 +124,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { openEnvironmentPage } from "@/components/settings/environment/open-environment-page";
@@ -1348,16 +1349,20 @@ export function SandboxHeaderActions(props: {
   readonly sandbox: HostScopeSandbox;
   readonly onDestroyed: (() => void) | null;
   readonly renderActions:
-    | ((primary: ReactNode, menuItems: ReactNode) => ReactNode)
+    | ((
+        primary: ReactNode,
+        menuItems: ReactNode,
+        destructiveItems: ReactNode,
+      ) => ReactNode)
     | null;
 }): ReactNode {
   const summary = props.sandbox.summary;
-  if (summary === null) return props.renderActions?.(null, null) ?? null;
+  if (summary === null) return props.renderActions?.(null, null, null) ?? null;
   if (sandboxCapacityWait(summary) !== null) {
     const wait = <SandboxCapacityWait summary={summary} />;
     return props.renderActions === null
       ? wait
-      : props.renderActions(wait, null);
+      : props.renderActions(wait, null, null);
   }
   return (
     <SandboxHeaderActionSet
@@ -1446,10 +1451,31 @@ function buildSandboxMenuItems(input: {
           data-testid={`sandbox-card-${action}`}
           onSelect={() => input.onRun(action)}
         >
-          {SANDBOX_CARD_ACTION_LABEL[action]}
+          {action === "destroy"
+            ? "Destroy sandbox…"
+            : SANDBOX_CARD_ACTION_LABEL[action]}
         </DropdownMenuItem>
       );
     });
+}
+
+/** Keep destruction separate so callers can put it last after a separator. */
+function buildSandboxHeaderMenu(input: {
+  readonly actions: readonly SandboxCardAction[];
+  readonly primary: SandboxRowVerb | null;
+  readonly canEdit: boolean;
+  readonly pendingVerb: SandboxRowVerb | null;
+  readonly onRun: (action: SandboxCardAction) => void;
+}): { readonly menuItems: ReactNode; readonly destructiveItems: ReactNode } {
+  return {
+    menuItems: buildSandboxMenuItems({
+      ...input,
+      actions: input.actions.filter((action) => action !== "destroy"),
+    }),
+    destructiveItems: input.actions.includes("destroy")
+      ? buildSandboxMenuItems({ ...input, actions: ["destroy"] })
+      : null,
+  };
 }
 
 type HeaderDialog = "stop" | "destroy";
@@ -1472,7 +1498,11 @@ function SandboxHeaderActionSet(props: {
   readonly hostName: string;
   readonly onDestroyed: (() => void) | null;
   readonly renderActions:
-    | ((primary: ReactNode, menuItems: ReactNode) => ReactNode)
+    | ((
+        primary: ReactNode,
+        menuItems: ReactNode,
+        destructiveItems: ReactNode,
+      ) => ReactNode)
     | null;
 }): ReactNode {
   const { sandbox } = props;
@@ -1540,7 +1570,7 @@ function SandboxHeaderActionSet(props: {
     visiblePendingVerb,
     onRun: run,
   });
-  const menuItems = buildSandboxMenuItems({
+  const { menuItems, destructiveItems } = buildSandboxHeaderMenu({
     actions,
     primary,
     canEdit,
@@ -1563,11 +1593,19 @@ function SandboxHeaderActionSet(props: {
                 <MoreHorizontal className="size-4" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">{menuItems}</DropdownMenuContent>
+            <DropdownMenuContent align="end">
+              {menuItems}
+              {destructiveItems === null ? null : (
+                <>
+                  <DropdownMenuSeparator />
+                  {destructiveItems}
+                </>
+              )}
+            </DropdownMenuContent>
           </DropdownMenu>
         </div>
       ) : (
-        props.renderActions(primaryControl, menuItems)
+        props.renderActions(primaryControl, menuItems, destructiveItems)
       )}
       {visiblePendingVerb !== null && visiblePendingVerb !== primary ? (
         <span role="status" className="text-ui-xs">

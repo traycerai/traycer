@@ -431,6 +431,38 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     ).toBeDefined();
   });
 
+  it("hides a one-type filter and lets an empty filtered list show all types", async () => {
+    const user = userEvent.setup();
+    skillMocks.skills = [FIND_SKILLS];
+    const view = render(<ProviderSkillsTab state={skillsState()} />);
+    expect(
+      screen.queryByRole("button", { name: "Filter skills by type" }),
+    ).toBeNull();
+    skillMocks.skills = [
+      FIND_SKILLS,
+      { ...FIND_SKILLS, path: "/provider/find-skills", source: "provider" },
+    ];
+    view.rerender(<ProviderSkillsTab state={skillsState()} />);
+    await user.click(
+      screen.getByRole("button", { name: "Filter skills by type" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitemcheckbox", { name: "Shared" }),
+    );
+    await user.click(screen.getByRole("menuitemcheckbox", { name: "Codex" }));
+    await user.keyboard("{Escape}");
+    expect(
+      screen.getByText("No skills match the current filter."),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Show all types" }));
+    expect(
+      screen.getByRole("button", { name: "Open find-skills (Shared)" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Open find-skills (Codex)" }),
+    ).toBeTruthy();
+  });
+
   it("does not mount the file read until a row is opened", () => {
     renderTab();
     expect(screen.getByText("find-skills")).toBeDefined();

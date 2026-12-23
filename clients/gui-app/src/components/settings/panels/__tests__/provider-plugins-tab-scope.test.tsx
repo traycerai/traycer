@@ -414,10 +414,10 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
       target: { value: "demo@marketplace" },
     });
     fireEvent.click(screen.getByRole("button", { name: /^Install$/ }));
-    expect(screen.getByText(/Restart the provider agent/)).toBeDefined();
+    expect(screen.getByText(/Open agents may need a restart/)).toBeDefined();
   });
 
-  it("shows the restart notice after a successful mutation when an older host omits the next-message field", () => {
+  it("qualifies the restart notice when an older host omits the next-message field", () => {
     pluginMocks.mutate.mockImplementation(
       (_variables: unknown, callbacks: { onSuccess: () => void }) => {
         callbacks.onSuccess();
@@ -448,7 +448,7 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
       target: { value: "demo@marketplace" },
     });
     fireEvent.click(screen.getByRole("button", { name: /^Install$/ }));
-    expect(screen.getByText(/Restart the provider agent/)).toBeDefined();
+    expect(screen.getByText(/Open agents may need a restart/)).toBeDefined();
     expect(
       screen.queryByText(/Open agents that use this plugin setup/),
     ).toBeNull();

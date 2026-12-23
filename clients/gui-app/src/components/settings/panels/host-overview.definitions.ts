@@ -304,7 +304,7 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
     search: { contributesTo: "page" },
     label: "Clear version history",
     description:
-      "Delete all saved artifact versions on this computer and, on a Sync plan, in the cloud. Agent turn undo still works.",
+      "Delete saved artifact versions for this host. Undo for agent turns still works.",
     availableWhen: alwaysAvailable,
     keywords: [],
   },

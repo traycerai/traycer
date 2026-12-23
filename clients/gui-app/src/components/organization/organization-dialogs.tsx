@@ -408,7 +408,7 @@ function ManageLabels() {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Manage Labels</DialogTitle>
+        <DialogTitle>Manage labels</DialogTitle>
         <DialogDescription>
           Edits apply everywhere your labels are used. Deleting a label removes
           it from every task.

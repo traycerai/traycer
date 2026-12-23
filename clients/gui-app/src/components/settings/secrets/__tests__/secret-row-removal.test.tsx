@@ -414,6 +414,30 @@ describe("Remove on a team secret", () => {
     expect(screen.queryByTestId("secret-row-verify")).toBeNull();
   });
 
+  it("says when only an older value was removed after a replacement", async () => {
+    const harness = mountRow(
+      freshHost({ destroyAnswer: { outcome: "destroyed", destroyedAt: AT } }),
+    );
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("secret-row-remove"));
+    const dialog = await screen.findByTestId("confirm-destructive-dialog");
+    expect(dialog.textContent).toContain(
+      "If this version is still current, removing it revokes the secret.",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove secret" }),
+    );
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Only an older value was deleted. The current value is still active; remove it again.",
+    );
+    expect(destroyCalls(harness)[0].params).toEqual({
+      secretId: "sec-1",
+      versionId: "ver-2",
+      environmentId: "env-a",
+    });
+    expect(screen.getByTestId("secret-row-remove")).toBeTruthy();
+  });
+
   it("shows a refusal and keeps the confirm open", async () => {
     const host = freshHost({
       destroyAnswer: { outcome: "refused", code: "version_current" },

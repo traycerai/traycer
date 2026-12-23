@@ -63,6 +63,7 @@ export function StopSharingSheet(props: {
   readonly personalAccounts: ReactNode;
   readonly onOpenChange: (open: boolean) => void;
   readonly onStop: (choices: readonly StopChoiceEntry[]) => void;
+  readonly onRetry: (() => void) | null;
 }): ReactNode {
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
@@ -77,6 +78,7 @@ export function StopSharingSheet(props: {
           personalAccounts={props.personalAccounts}
           onOpenChange={props.onOpenChange}
           onStop={props.onStop}
+          onRetry={props.onRetry}
         />
       ) : null}
     </Dialog>
@@ -93,6 +95,7 @@ function StopSharingBody(props: {
   readonly personalAccounts: ReactNode;
   readonly onOpenChange: (open: boolean) => void;
   readonly onStop: (choices: readonly StopChoiceEntry[]) => void;
+  readonly onRetry: (() => void) | null;
 }): ReactNode {
   const [choices, setChoices] = useState<StopChoiceMap>({});
   const previewReady = props.previewStatus === "ready";
@@ -131,12 +134,24 @@ function StopSharingBody(props: {
           </p>
         ) : null}
         {props.previewStatus === "failed" ? (
-          <p
-            className="text-ui-sm text-muted-foreground"
+          <div
+            className="flex items-center gap-2"
             data-testid="stop-sharing-preview-failed"
           >
-            Couldn't load what Personal manages here.
-          </p>
+            <p className="text-ui-sm text-muted-foreground">
+              Couldn't load settings from Personal.
+            </p>
+            {props.onRetry === null ? null : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={props.onRetry}
+              >
+                Retry
+              </Button>
+            )}
+          </div>
         ) : null}
         {props.previewStatus === "needs_connection" ? (
           <p

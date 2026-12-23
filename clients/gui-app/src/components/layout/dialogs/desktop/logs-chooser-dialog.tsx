@@ -78,7 +78,8 @@ function LogsChooserDialogContent(
     if (props.support === null) {
       dispatchReveal({
         type: "error",
-        message: "Desktop support bridge unavailable.",
+        message:
+          "Traycer couldn’t reach desktop diagnostics. Reopen this window and try again.",
       });
       return;
     }
@@ -139,7 +140,7 @@ function LogsChooserDialogContent(
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
           <FolderOpen className="size-4" />
-          Open Logs
+          Open logs
         </DialogTitle>
         <DialogDescription className="sr-only">
           Desktop and host diagnostics.
@@ -224,7 +225,8 @@ function useSupportSnapshot(
   if (support === null) {
     return {
       status: "unavailable",
-      message: "Desktop support bridge unavailable.",
+      message:
+        "Traycer couldn’t reach desktop diagnostics. Reopen this window and try again.",
     };
   }
   if (resource?.support === support) {
@@ -298,7 +300,11 @@ function useLogTail(
 
   if (!open) return { status: "idle", message: "Expand to load log output." };
   if (support === null) {
-    return { status: "error", message: "Desktop support bridge unavailable." };
+    return {
+      status: "error",
+      message:
+        "Traycer couldn’t reach desktop diagnostics. Reopen this window and try again.",
+    };
   }
   if (data !== undefined) return { status: "ready", result: data };
   if (isError)
@@ -317,7 +323,11 @@ function desktopSupportLogTailQueryOptions(
     queryKey: ["desktop-support-log-tail", support, target],
     queryFn: () => {
       if (support === null) {
-        return Promise.reject(new Error("Desktop support bridge unavailable."));
+        return Promise.reject(
+          new Error(
+            "Traycer couldn’t reach desktop diagnostics. Reopen this window and try again.",
+          ),
+        );
       }
       return support.tailLog({ target, tailLines: SUPPORT_LOG_TAIL_LINES });
     },

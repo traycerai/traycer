@@ -210,7 +210,7 @@ function HostsBatchUpdateDialogInner(props: BatchUpdateDialogProps): ReactNode {
               </div>
               {host.isThisMac ? (
                 <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-ui-xs font-semibold text-primary">
-                  This Mac
+                  This computer
                 </span>
               ) : null}
             </li>

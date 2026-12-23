@@ -555,6 +555,9 @@ describe("Mobile simulators panel", () => {
     const group = await screen.findByTestId(`simulator-device-group-${HOST}`);
     expect(group.getAttribute("aria-label")).toBe("Simulators on Studio Mac");
     expect(
+      within(group).getByText("Studio Mac").classList.contains("truncate"),
+    ).toBe(true);
+    expect(
       screen
         .getByTestId("epic-simulators-panel-list")
         .querySelectorAll(":scope > [data-testid^='simulator-device-group-']"),

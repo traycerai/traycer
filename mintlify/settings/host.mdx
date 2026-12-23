@@ -21,9 +21,9 @@ The header stays at the top on every tab.
 | Platform and version | The host's operating system, architecture and version. |
 | Running work | What is running on the host, such as "2 agents · 1 terminal working", or **Idle**. Check it before you restart. |
 
-The **⋯** menu holds **Restart**, **Run doctor**, **Reset name to default** (only when the host has a custom name) and **Copy host ID**.
+The **⋯** menu holds **Restart**, **Run diagnostics**, **Reset name to default** (only when the host has a custom name) and **Copy host ID**.
 
-If this computer's host isn't running, the header offers **Run doctor**. After you remove Traycer from this computer, it also offers **Reinstall Traycer**.
+If this computer's host isn't running, the header offers **Run diagnostics**. After you remove Traycer from this computer, it also offers **Reinstall Traycer**.
 
 ## Notices
 
@@ -137,7 +137,7 @@ Version history keeps restorable versions of artifact edits made on this host. S
 |---|---|
 | **Capture versions** | Turns version capture on or off for this host. Turning it off asks "Turn off version history?"; edits made while it is off can't be recovered. |
 | **Retention** | Limits per artifact: **Days**, **Versions** and **MB**. History is pruned when any limit is reached. Click **Save retention**. Tightening a limit asks "Delete versions beyond the new limits?" and prunes older versions right away. |
-| **Clear version history** | **Clear version history…** removes every saved version from this host and from the cloud. Undo for agent turns isn't affected. |
+| **Clear version history** | **Clear version history…** removes saved artifact versions for this host. Undo for agent turns isn't affected. |
 
 ### File Edit Snapshots
 
@@ -159,7 +159,7 @@ See [Mobile simulators](/panels/simulators) for setup and controls.
 
 ## Doctor
 
-**⋯ › Run doctor** opens the **Host doctor** sheet. It lists any issues it finds, each with a fix button where Traycer can apply one:
+**⋯ › Run diagnostics** opens the **Host diagnostics** sheet. It lists any issues it finds, each with a fix button where Traycer can apply one:
 
 | Button | What it does |
 |---|---|
@@ -168,9 +168,9 @@ See [Mobile simulators](/panels/simulators) for setup and controls.
 | **Start host** | Starts a registered host that isn't running. |
 | **Restart host** | Restarts the host. |
 | **Show logs** | Shows the host's recent log. |
-| **Free port + restart** | Asks the process holding the host's port to exit, then restarts the host. It confirms first. |
+| **Free port and restart** | Asks the process holding the host's port to exit, then restarts the host. It confirms first. |
 
-For an issue fixed from a terminal, the card offers **Open in Terminal** on this computer, or **Copy command** for a host on another machine. Click **Re-run Doctor** to check again. Common issues are listed in [Troubleshooting](/reference/troubleshooting#doctor).
+For an issue fixed from a terminal, the card offers **Open in Terminal** on this computer, or **Copy command** for a host on another machine. Click **Run again** to check again. Common issues are listed in [Troubleshooting](/reference/troubleshooting#doctor).
 
 <FeatureVideo src="https://assets.traycer.ai/docs/videos/settings-host-doctor.mp4" label="Run host diagnostics and fix an issue" />
 

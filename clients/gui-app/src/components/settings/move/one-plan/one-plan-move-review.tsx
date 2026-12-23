@@ -87,6 +87,7 @@ export function OnePlanMoveReviewView(props: {
     onConfirm,
   } = props;
   const cannotConfirm = confirmPending || confirmDisabled;
+  const hasTeamDisclosure = footerWarning !== null;
 
   return (
     <>
@@ -95,9 +96,17 @@ export function OnePlanMoveReviewView(props: {
           <DestinationHeaderTile destination={destination} />
           <div className="min-w-0 flex-1">
             <DialogTitle className="wrap-anywhere">{review.title}</DialogTitle>
-            {review.subtitle === null ? null : (
+            {review.subtitle === null && !hasTeamDisclosure ? null : (
               <DialogDescription className="wrap-anywhere">
-                {review.subtitle}
+                {review.subtitle === null ? null : (
+                  <span className="block">{review.subtitle}</span>
+                )}
+                {hasTeamDisclosure ? (
+                  <span className="block">
+                    Team members can run work, access files, and use sign-ins on
+                    this computer. Admins and Editors can claim it.
+                  </span>
+                ) : null}
               </DialogDescription>
             )}
           </div>
@@ -116,11 +125,11 @@ export function OnePlanMoveReviewView(props: {
             {PLAN_CHANGED_NOTICE}
           </p>
         ) : null}
+        {footerWarning}
         {review.sections.map((section) => (
           <ReviewSectionCard key={sectionKey(section)} section={section} />
         ))}
         {extraContent}
-        {footerWarning}
         {confirmError !== null ? (
           <p
             role="alert"
@@ -133,7 +142,7 @@ export function OnePlanMoveReviewView(props: {
       </div>
       <DialogFooter className="sm:items-center sm:justify-between">
         {/* One line, once: it describes the dialog when no subtitle does. */}
-        {review.subtitle === null ? (
+        {review.subtitle === null && !hasTeamDisclosure ? (
           <DialogDescription
             className="sm:mr-auto"
             data-testid="one-plan-move-footer-note"

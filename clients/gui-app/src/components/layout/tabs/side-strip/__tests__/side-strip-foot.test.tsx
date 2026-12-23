@@ -402,6 +402,9 @@ describe("SideStripFoot", () => {
     expect(screen.getByTestId("side-strip-host-line").textContent).toBe(
       "Ada's Mac",
     );
+    expect(
+      screen.getByTestId("side-strip-host-line").classList.contains("truncate"),
+    ).toBe(true);
     const trigger = screen.getByTestId("user-menu-trigger");
     expect(trigger.textContent).not.toMatch(/running/i);
   });

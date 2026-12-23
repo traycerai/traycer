@@ -296,7 +296,7 @@ describe("<ProviderAutoJudgeSection />", () => {
     fireEvent.click(screen.getByRole("combobox"));
     fireEvent.click(
       screen.getByRole("option", {
-        name: "Claude Code review — Free, ignores your Traycer rules",
+        name: "Claude Code review — No extra charge, ignores your Traycer rules",
       }),
     );
 
@@ -331,7 +331,7 @@ describe("<ProviderAutoJudgeSection />", () => {
     fireEvent.click(screen.getByRole("combobox"));
     fireEvent.click(
       screen.getByRole("option", {
-        name: "Claude Code review — Free, ignores your Traycer rules",
+        name: "Claude Code review — No extra charge, ignores your Traycer rules",
       }),
     );
     expect(screen.getByRole("combobox").textContent).toMatch(
@@ -407,7 +407,7 @@ describe("<ProviderAutoJudgeSection />", () => {
     fireEvent.click(screen.getByRole("combobox"));
     fireEvent.click(
       screen.getByRole("option", {
-        name: "Claude Code review — Free, ignores your Traycer rules",
+        name: "Claude Code review — No extra charge, ignores your Traycer rules",
       }),
     );
     expect(screen.getByRole("combobox").textContent).toMatch(
@@ -450,7 +450,7 @@ describe("<ProviderAutoJudgeSection />", () => {
     fireEvent.click(screen.getByRole("combobox"));
     fireEvent.click(
       screen.getByRole("option", {
-        name: "Claude Code review — Free, ignores your Traycer rules",
+        name: "Claude Code review — No extra charge, ignores your Traycer rules",
       }),
     );
     expect(screen.getByRole("combobox").textContent).toMatch(
@@ -719,7 +719,7 @@ describe("<ProviderAutoJudgeSection />", () => {
     fireEvent.click(screen.getByRole("combobox"));
     fireEvent.click(
       screen.getByRole("option", {
-        name: "Claude Code review — Free, ignores your Traycer rules",
+        name: "Claude Code review — No extra charge, ignores your Traycer rules",
       }),
     );
 

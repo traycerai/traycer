@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { LayoutFormHostContext } from "@/components/layout-editor/inspector/layout-form-host";
 import { SurfaceSection } from "@/components/layout-editor/inspector/surface-section";
+import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { writeArrangement } from "@/lib/layout/arrangement-gestures";
 import {
   DEFAULT_ARRANGEMENT,
@@ -202,6 +203,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setMobileApp(false);
+  setPhoneLayoutOnly(false);
   useLayoutEditorStore.getState().endSession();
 });
 
@@ -384,6 +387,22 @@ describe("the rows a Compact reading ignores are disabled, never removed", () =>
     expect(
       within(group).getByRole("radio", { name: "Bar" }).matches(":disabled"),
     ).toBe(true);
+  });
+
+  it("saves Reading style from the detailed phone footer", () => {
+    setMobileApp(true);
+    setPhoneLayoutOnly(true);
+    useLayoutStore
+      .getState()
+      .setRegionValues("usageLimits", { density: "detailed" });
+    render(<StatusBarSurface />);
+    const group = within(section("usageLimits")).getByRole("radiogroup", {
+      name: "Reading style",
+    });
+    fireEvent.click(within(group).getByRole("radio", { name: "Everything" }));
+    expect(useLayoutStore.getState().overrides.usageLimits?.readingStyle).toBe(
+      "full",
+    );
   });
 
   it("names what Auto resolves to at the current spot", () => {

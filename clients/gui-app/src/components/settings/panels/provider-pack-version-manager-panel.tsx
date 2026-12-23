@@ -358,28 +358,8 @@ function ProviderPackVersionManagerPanelInner(
     null,
   );
   const [pendingVersion, setPendingVersion] = useState<string | null>(null);
-  // The version whose Delete is ARMED — its icon has been clicked once and is
-  // now showing a labelled "Delete?" awaiting the second click.
-  //
-  // Delete used to be a word-labelled button that fired on its only click. It
-  // is now a 28px unlabelled trash icon sitting one gap away from the other
-  // row actions, which makes a mis-click both likelier and less obviously a
-  // mistake while it is happening. Re-downloading is usually the whole cost of
-  // one, but not always: an `uncertified` version is still installed, still
-  // usable, and NOT re-downloadable, so for that row a slip is irreversible.
-  //
-  // Deliberately not a timeout — a self-disarming control is untestable
-  // without fake timers and, worse, can disarm between a user deciding and
-  // clicking. It disarms on any other action in the panel (via `clearNotice`)
-  // and on unmount, which closing the popover does.
-  //
-  // Keyed by host and pack as well as version, because this panel is mounted
-  // unkeyed under a settings scope whose host can AUTO-FOLLOW to another
-  // machine while the popover is open. A bare version string would survive
-  // that move, and if the new host also carries `1.5.0` its row would mount
-  // already armed — one press from deleting something on a machine the user
-  // never armed anything on. Matching the full key makes the move disarm for
-  // free, with no effect and no remount.
+  // Arming belongs to one version on one pack and host. A scope change
+  // therefore cannot carry a destructive confirmation to another computer.
   const [armedDelete, setArmedDelete] = useState<ArmedDelete | null>(null);
   const armedVersion = armedVersionWithin(armedDelete, hostId, packId);
 
@@ -1695,6 +1675,8 @@ function DeleteAction(props: {
   const wrapperRef = useRef<HTMLSpanElement | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   const returningFocus = useRef(false);
+  const suppressReturnedFocusTooltip = useRef(false);
+  const [deleteTooltipOpen, setDeleteTooltipOpen] = useState(false);
 
   useEffect(() => {
     if (props.armed) cancelRef.current?.focus();
@@ -1706,6 +1688,10 @@ function DeleteAction(props: {
 
   const cancel = (): void => {
     returningFocus.current = true;
+    // A tooltip opened by the restored focus would consume the next Escape
+    // before the enclosing picker can close.
+    suppressReturnedFocusTooltip.current = true;
+    setDeleteTooltipOpen(false);
     props.onCancel();
   };
 
@@ -1723,6 +1709,7 @@ function DeleteAction(props: {
           <span className="text-ui-xs">Delete version {props.version}?</span>
           <Button
             ref={cancelRef}
+            data-pack-version-delete-cancel=""
             onKeyDown={onKeyDown}
             type="button"
             size="xs"
@@ -1753,6 +1740,14 @@ function DeleteAction(props: {
           disabled={props.actionsDisabled || !props.eligibility.allowed}
           tooltip={props.eligibility.allowed ? null : props.eligibility.reason}
           pending={props.pending}
+          tooltipOpen={deleteTooltipOpen}
+          onTooltipOpenChange={(open) => {
+            if (!open || !suppressReturnedFocusTooltip.current)
+              setDeleteTooltipOpen(open);
+          }}
+          onTooltipResume={() => {
+            suppressReturnedFocusTooltip.current = false;
+          }}
           testId={
             props.eligibility.allowed ? undefined : "delete-disabled-blocked"
           }
@@ -1783,6 +1778,9 @@ function ActionButton(props: {
   readonly destructive?: boolean;
   readonly testId?: string;
   readonly onClick: () => void;
+  readonly tooltipOpen?: boolean;
+  readonly onTooltipOpenChange?: (open: boolean) => void;
+  readonly onTooltipResume?: () => void;
 }): JSX.Element {
   const Icon = props.icon;
   const accessibleName = `${props.label} ${props.version}`;
@@ -1795,6 +1793,8 @@ function ActionButton(props: {
       disabled={props.disabled}
       data-testid={props.testId}
       aria-label={accessibleName}
+      onBlur={props.onTooltipResume}
+      onPointerMove={props.onTooltipResume}
       onClick={props.onClick}
     >
       {props.pending ? <MutedAgentSpinner /> : <Icon aria-hidden="true" />}
@@ -1807,6 +1807,8 @@ function ActionButton(props: {
       side="top"
       sideOffset={4}
       align="center"
+      open={props.tooltipOpen}
+      onOpenChange={props.onTooltipOpenChange}
     >
       {/*
         The span is load-bearing on the disabled path: `disabled` buttons emit

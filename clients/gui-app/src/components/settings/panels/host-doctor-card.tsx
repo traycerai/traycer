@@ -233,13 +233,13 @@ function HostDoctorCardInner(props: HostDoctorCardInnerProps) {
       if (!canEditNow()) return;
       if (recurrenceModel.recurrence.locked) {
         reportableErrorToast(
-          "Doctor paused after 3 failed fixes. Click Re-run Doctor to retry.",
+          "Diagnostics paused after 3 failed fixes. Click Run again to retry.",
           undefined,
           {
-            title: "Host Doctor paused",
-            message: "Host Doctor paused after repeated failed fixes.",
+            title: "Host diagnostics paused",
+            message: "Host diagnostics paused after repeated failed fixes.",
             code: null,
-            source: "Host Doctor",
+            source: "Host diagnostics",
           },
         );
         return;
@@ -283,7 +283,7 @@ function HostDoctorCardInner(props: HostDoctorCardInnerProps) {
           testId={undefined}
           variant={undefined}
         />
-        Running Doctor…
+        Running diagnostics…
       </div>
     );
   }
@@ -296,7 +296,7 @@ function HostDoctorCardInner(props: HostDoctorCardInnerProps) {
     return (
       <div className="space-y-2">
         <div className="rounded-md border border-destructive/40 bg-destructive/20 px-3 py-2 text-ui-sm text-destructive">
-          Doctor could not run: {reportError.message}
+          Diagnostics could not run: {reportError.message}
         </div>
         {/* The retry belongs on THIS arm above all others. The commonest way
             to land here is a momentary identity refusal, whose own message
@@ -319,7 +319,7 @@ function HostDoctorCardInner(props: HostDoctorCardInnerProps) {
             onClick={handleRerun}
             data-testid="host-doctor-rerun"
           >
-            Re-run Doctor
+            Run again
           </Button>
         </div>
       </div>
@@ -329,7 +329,7 @@ function HostDoctorCardInner(props: HostDoctorCardInnerProps) {
   if (issues.length === 0) {
     return (
       <div className="rounded-md border border-success/40 bg-success/20 px-3 py-2 text-ui-sm text-success-foreground">
-        Doctor: no issues detected.
+        Diagnostics: no issues detected.
       </div>
     );
   }

@@ -340,12 +340,12 @@ describe("the bridge Doctor card's restart fixes during a foreground run", () =>
 
     await waitFor(() => {
       const button = screen.getByRole("button", {
-        name: /Free port \+ restart/i,
+        name: /Free port and restart/i,
       });
       expect(isDisabled(button)).toBe(true);
     });
     const button = screen.getByRole("button", {
-      name: /Free port \+ restart/i,
+      name: /Free port and restart/i,
     });
     expect(describedReasonText(button)).toBe(RESTART_REASON);
 
@@ -465,7 +465,7 @@ describe("the bridge Doctor card's free-port-and-restart prompt during a foregro
     renderCard(host);
 
     fireEvent.click(
-      await screen.findByRole("button", { name: /Free port \+ restart/i }),
+      await screen.findByRole("button", { name: /Free port and restart/i }),
     );
     await screen.findByRole("dialog");
 
@@ -502,7 +502,7 @@ describe("the bridge Doctor card's free-port-and-restart prompt during a foregro
     renderCard(host);
 
     fireEvent.click(
-      await screen.findByRole("button", { name: /Free port \+ restart/i }),
+      await screen.findByRole("button", { name: /Free port and restart/i }),
     );
     await screen.findByRole("dialog");
     fireEvent.click(screen.getByTestId("confirm-action"));

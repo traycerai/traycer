@@ -2236,7 +2236,7 @@ function toolsUnavailableMessage(server: ProviderMcpServer): string {
       "This server signs in with OAuth, so Traycer can't check it. Manage it in the provider's own settings, or sign in if available.";
   } else if (server.stdioDegraded) {
     message =
-      "You can edit this server, but agents can’t use its tools right now.";
+      "This server’s tools are unavailable in Traycer chats for this provider.";
   } else if (server.status === "needs_auth") {
     message = "Sign in to discover tools for this server.";
   } else if (server.status === "error") {

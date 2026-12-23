@@ -135,7 +135,7 @@ export function KeybindingsSettingsPanel() {
           disabled={summonMutation.isPending}
           onClick={() => setResetOpen(true)}
         >
-          Reset all to defaults
+          Reset all to defaults…
           {summonMutation.isPending ? (
             <AgentSpinningDots
               className="size-3"
@@ -152,7 +152,7 @@ export function KeybindingsSettingsPanel() {
         description={
           summonBridge === null
             ? "Your custom shortcuts will be lost."
-            : "Your custom shortcuts will be lost. Summon Traycer will turn on with its default shortcut."
+            : "Your custom shortcuts will be lost. Traycer will try to turn on Summon Traycer with its default shortcut."
         }
         cascadeSummary={null}
         actionLabel="Reset shortcuts"

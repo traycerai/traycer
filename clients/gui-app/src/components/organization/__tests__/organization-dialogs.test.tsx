@@ -347,7 +347,7 @@ describe("organization dialogs", () => {
     fireEvent.click(opener);
     await waitFor(() =>
       expect(
-        screen.getByRole("heading", { name: "Manage Labels" }),
+        screen.getByRole("heading", { name: "Manage labels" }),
       ).toBeTruthy(),
     );
     fireEvent.click(screen.getByRole("button", { name: "Create label" }));
@@ -359,7 +359,7 @@ describe("organization dialogs", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() =>
       expect(
-        screen.getByRole("heading", { name: "Manage Labels" }),
+        screen.getByRole("heading", { name: "Manage labels" }),
       ).toBeTruthy(),
     );
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });

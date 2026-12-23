@@ -398,9 +398,8 @@ function AvailableHostLifecycleSettingsRow(): ReactNode {
 }
 
 /**
- * The row's dropdown. The closed trigger shows the mode's short name - the
- * one the "Set to X" line uses - and each option carries its full label and
- * sentence, with the reason appended on one that cannot be chosen.
+ * The row's dropdown shows the same label for the selected value and its
+ * option, with the reason appended on an option that cannot be chosen.
  */
 function HostLifecycleSelect(props: {
   readonly model: HostLifecycleModel;
@@ -430,7 +429,7 @@ function HostLifecycleSelect(props: {
         data-testid="host-lifecycle-select"
       >
         <SelectValue placeholder="Loading">
-          {shown === null ? null : hostLifecycleModeName(shown)}
+          {props.options.find((option) => option.mode === shown)?.label ?? null}
         </SelectValue>
       </SelectTrigger>
       <SelectContent align="end" className="w-[min(90vw,24rem)]">

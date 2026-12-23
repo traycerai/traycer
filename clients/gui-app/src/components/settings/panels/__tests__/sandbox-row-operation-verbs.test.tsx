@@ -235,7 +235,7 @@ describe("sandbox row operations", () => {
       }),
     );
     await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Destroy" }),
+      await screen.findByRole("menuitem", { name: "Destroy sandbox…" }),
     );
     const destroyDialog = screen.getByRole("dialog");
     await userEvent.type(
@@ -333,7 +333,10 @@ describe("sandbox row operations", () => {
       expect(menu.contains(notice)).toBe(false);
       expect(
         within(menu)
-          .getByRole("menuitem", { name: testCase.label })
+          .getByRole("menuitem", {
+            name:
+              testCase.verb === "destroy" ? "Destroy sandbox…" : testCase.label,
+          })
           .hasAttribute("aria-disabled"),
       ).toBe(true);
 
@@ -456,7 +459,7 @@ describe("sandbox row operations", () => {
         }),
       );
       await userEvent.click(
-        await screen.findByRole("menuitem", { name: "Destroy" }),
+        await screen.findByRole("menuitem", { name: "Destroy sandbox…" }),
       );
       return screen.getByRole("dialog");
     };
@@ -1006,7 +1009,7 @@ describe("sandbox row operations", () => {
       }),
     );
     await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Destroy" }),
+      await screen.findByRole("menuitem", { name: "Destroy sandbox…" }),
     );
     expect(screen.getByRole("dialog").textContent).toContain(
       "Destroy build-box (Pod 1)?",

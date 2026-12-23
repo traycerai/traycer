@@ -672,7 +672,7 @@ function ThemeActions({
             onSelect={() => setConfirmDelete(true)}
           >
             <Trash2 />
-            Delete theme
+            Delete theme…
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

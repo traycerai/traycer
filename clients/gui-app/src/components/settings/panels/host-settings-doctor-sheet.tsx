@@ -87,7 +87,7 @@ export function DoctorSheet(props: DoctorSheetProps) {
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="w-full sm:max-w-xl" showCloseButton>
         <SheetHeader>
-          <SheetTitle>Host doctor</SheetTitle>
+          <SheetTitle>Host diagnostics</SheetTitle>
           <SheetDescription>
             {source.kind === "rpc"
               ? `Diagnostics ${source.hostName} ran on itself, with one-click fixes where this app can apply them.`

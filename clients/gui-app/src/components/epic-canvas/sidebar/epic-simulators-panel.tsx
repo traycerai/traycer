@@ -217,7 +217,7 @@ function SimulatorDeviceGroup(props: {
           sideOffset={6}
           align={undefined}
         >
-          <span className="min-w-0 flex-1 font-medium">
+          <span className="min-w-0 flex-1 truncate font-medium">
             {shortMachineName(group.name)}
           </span>
         </TooltipWrapper>

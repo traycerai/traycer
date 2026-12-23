@@ -457,7 +457,9 @@ export async function press(testCase: VerbCase): Promise<HTMLElement> {
       within(row).getByRole("button", { name: "More actions for build-box" }),
     );
     await userEvent.click(
-      await screen.findByRole("menuitem", { name: testCase.label }),
+      await screen.findByRole("menuitem", {
+        name: testCase.verb === "destroy" ? "Destroy sandbox…" : testCase.label,
+      }),
     );
   } else {
     await userEvent.click(

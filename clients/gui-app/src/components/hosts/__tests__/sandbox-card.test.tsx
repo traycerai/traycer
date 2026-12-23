@@ -295,6 +295,7 @@ function renderCardOnHost(
 function renderSandboxHeaderActions(
   primary: ReactNode,
   menuItems: ReactNode,
+  destructiveItems: ReactNode,
 ): ReactNode {
   return (
     <>
@@ -305,7 +306,10 @@ function renderSandboxHeaderActions(
             More
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent>{menuItems}</DropdownMenuContent>
+        <DropdownMenuContent>
+          {menuItems}
+          {destructiveItems}
+        </DropdownMenuContent>
       </DropdownMenu>
     </>
   );
@@ -514,11 +518,11 @@ describe("per state", () => {
   );
 
   it.each([
-    ["awake", false, "Suspend", ["Stop", "Destroy"]],
-    ["suspended", false, "Resume", ["Destroy"]],
-    ["stopped", false, "Start", ["Destroy"]],
-    ["suspended", true, null, ["Destroy"]],
-    ["failed", false, null, ["Destroy"]],
+    ["awake", false, "Suspend", ["Stop", "Destroy sandbox…"]],
+    ["suspended", false, "Resume", ["Destroy sandbox…"]],
+    ["stopped", false, "Start", ["Destroy sandbox…"]],
+    ["suspended", true, null, ["Destroy sandbox…"]],
+    ["failed", false, null, ["Destroy sandbox…"]],
   ] as const)(
     "keeps the %s %s sandbox's primary separate from More",
     (state, frozen, primary, menu) => {
@@ -689,7 +693,7 @@ describe("per state", () => {
           hostName="Host name"
           sandbox={sandbox}
           onDestroyed={null}
-          renderActions={(primary, menuItems) => (
+          renderActions={(primary, menuItems, destructiveItems) => (
             <>
               {primary}
               <DropdownMenu modal={false}>
@@ -698,7 +702,10 @@ describe("per state", () => {
                     More
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent>{menuItems}</DropdownMenuContent>
+                <DropdownMenuContent>
+                  {menuItems}
+                  {destructiveItems}
+                </DropdownMenuContent>
               </DropdownMenu>
             </>
           )}

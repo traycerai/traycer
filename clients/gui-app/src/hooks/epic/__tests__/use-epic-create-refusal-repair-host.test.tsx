@@ -361,7 +361,9 @@ describe("a second refusal for the same host while the dialog is mounted", () =>
     // Trigger the rebind confirm, and have it come back refused - this is
     // what leaves a `repairRefusal` behind for the NEXT request to inherit
     // if the reset is missing.
-    fireEvent.click(screen.getByRole("button", { name: "Rebind local store" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use this folder on this host" }),
+    );
     expect(recordedMutateCalls).toHaveLength(1);
     expect(recordedMutateCalls[0].hostId).toBe(PLACEMENT_HOST_ID);
     act(() => {
@@ -400,7 +402,7 @@ describe("a second refusal for the same host while the dialog is mounted", () =>
 
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toContain(
-      "Rebinding claims this data directory for this host.",
+      "Stop any other Traycer host using this folder first.",
     );
     expect(dialog.textContent).not.toContain("This will also delete");
     expect(dialog.querySelector('[data-testid="confirm-cascade-meta"]')).toBe(

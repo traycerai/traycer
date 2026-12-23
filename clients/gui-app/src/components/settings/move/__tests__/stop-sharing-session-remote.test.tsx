@@ -372,6 +372,39 @@ describe("StopSharingSession over the real remote session", () => {
     expect(harness.relay.errors).toEqual([]);
   });
 
+  it("retries a failed preview without closing the sheet", async () => {
+    let previews = 0;
+    const harness = makeHarness(({ method }) => {
+      if (method === "environment.move.stopPreview") {
+        previews += 1;
+        return previews === 1
+          ? failed("E_UNEXPECTED", "preview unavailable")
+          : successful(preview(null));
+      }
+      if (method === "providers.list") return successful(providerList([]));
+      return failed("E_UNEXPECTED", `unexpected method: ${method}`);
+    });
+    await renderSession(
+      harness.client,
+      { showListAfterStop: false, showToaster: false },
+      null,
+    );
+    expect(
+      await screen.findByTestId("stop-sharing-preview-failed"),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("stop-sharing-confirm").hasAttribute("disabled"),
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("stop-sharing-confirm").hasAttribute("disabled"),
+      ).toBe(false),
+    );
+    expect(requestCount(harness.relay, "environment.move.stopPreview")).toBe(2);
+    expect(requestCount(harness.relay, "environment.move.stop")).toBe(0);
+  });
+
   it("shows the failed preview after a refused Stop refresh and sends no second Stop", async () => {
     let previews = 0;
     let responseDelayRelay: RemoteHarness["relay"] | null = null;

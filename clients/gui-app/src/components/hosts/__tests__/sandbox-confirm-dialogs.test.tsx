@@ -1187,14 +1187,14 @@ describe("sandbox confirm dialogs", () => {
     screen.getByText("box-a · destroyed");
     screen.getByText("box-b · couldn't be destroyed: busy");
     const retry = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Retry",
+      name: "Retry failed",
     });
     expect(retry.disabled).toBe(true);
     fireEvent.click(retry);
     expect(mocks.batch.mutateAsync).toHaveBeenCalledTimes(1);
 
     rerender(dialog([], "editor"));
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry failed" }));
     await screen.findByText("box-b · destroyed");
     expect(mocks.batch.mutateAsync).toHaveBeenLastCalledWith(
       expect.objectContaining({ targets: [requestTargets[1]] }),

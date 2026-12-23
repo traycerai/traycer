@@ -132,7 +132,7 @@ describe("<ArtifactVersionSettingsSection />", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Every saved version is removed from this host and, on a Sync plan, from the cloud. Undo for agent turns is unaffected. This cannot be undone.",
+        "Saved artifact versions for this host will be deleted. Undo for agent turns still works. This cannot be undone.",
       ),
     ).toBeTruthy();
     expect(state.mutationCalls).toEqual([]);
@@ -181,7 +181,7 @@ describe("<ArtifactVersionSettingsSection />", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Every saved version is removed from this host and, on a Sync plan, from the cloud. Undo for agent turns is unaffected. This cannot be undone.",
+        "Saved artifact versions for this host will be deleted. Undo for agent turns still works. This cannot be undone.",
       ),
     ).toBeTruthy();
     expect(state.mutationCalls).toEqual([]);

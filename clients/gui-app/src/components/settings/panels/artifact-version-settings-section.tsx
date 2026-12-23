@@ -55,7 +55,7 @@ function confirmDescription(action: ConfirmAction): string {
   if (action === "retention") {
     return "Versions beyond the new limits will be deleted immediately. This cannot be undone.";
   }
-  return "Every saved version is removed from this host and, on a Sync plan, from the cloud. Undo for agent turns is unaffected. This cannot be undone.";
+  return "Saved artifact versions for this host will be deleted. Undo for agent turns still works. This cannot be undone.";
 }
 
 function confirmButtonLabel(action: ConfirmAction): string {

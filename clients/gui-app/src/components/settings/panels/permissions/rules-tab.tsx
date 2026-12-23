@@ -109,7 +109,7 @@ const RULES_SECTION_COPY: Readonly<Record<RulesSectionKey, RulesSectionCopy>> =
       label: "Always ask me",
       tagline: "Always send to you, whatever the conversation says",
       description:
-        "Only you can approve these actions, even if you requested them in chat.",
+        "When Traycer reviews commands in Auto mode, these actions need your approval even if you requested them in chat.",
       placeholder:
         "Sending repository contents to third-party code-review APIs",
       builtIn: "hardBlock",
@@ -522,7 +522,8 @@ function RulesEditor(props: {
           Your rules go on top of Traycer&apos;s built-in ones and apply to your
           account on every host. A repository with{" "}
           <code className="font-mono">.traycer/auto-policy.md</code> adds its
-          own restrictions on top.
+          own restrictions on top. A provider’s own reviewer does not use your
+          Traycer rules.
         </p>
       </div>
       <RulesBanner

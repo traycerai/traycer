@@ -19,12 +19,17 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { Popover, PopoverAnchor } from "@/components/ui/popover";
+import {
+  Popover,
+  PopoverAnchor,
+  PopoverContent,
+} from "@/components/ui/popover";
 import type {
   StatusBarProviderSegmentModel,
   StatusBarRateLimitCluster as StatusBarRateLimitClusterModel,
@@ -333,7 +338,43 @@ describe("desktop usage", () => {
 });
 
 describe("<StatusBarRateLimitCluster />", () => {
-  it("refreshes the status bar targets on its watched host from the footer slot", () => {
+  it("keeps refresh in the phone footer even at a desktop viewport width", () => {
+    mocks.mobile = true;
+    mocks.cluster = {
+      kind: "segments",
+      segments: [segmentFixture("codex", null)],
+    };
+    mocks.refresh = {
+      ephemeralTargets: [{ providerId: "codex", profileId: "work" }],
+      ephemeralFetching: false,
+      httpRefetches: [],
+      httpFetching: false,
+    };
+    expect(window.innerWidth).toBeGreaterThanOrEqual(768);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TooltipProvider>
+          <StatusBarUsageRefreshProvider>
+            <Popover>
+              <StatusBarRateLimitCluster
+                hostId="host-a"
+                providers={[]}
+                profileSelection={PROFILE_SELECTION}
+                editing={false}
+              />
+              <StatusBarUsageRefreshSlot />
+            </Popover>
+          </StatusBarUsageRefreshProvider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("button", { name: "Refresh usage" })).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Refresh status bar profiles" }),
+    ).toBeNull();
+  });
+
+  it("keeps the usage popover open when its scoped refresh is focused and activated", async () => {
     mocks.mobile = false;
     mocks.scope = { hostId: "host-b" };
     mocks.cluster = {
@@ -358,15 +399,28 @@ describe("<StatusBarRateLimitCluster />", () => {
                 profileSelection={PROFILE_SELECTION}
                 editing={false}
               />
-              <StatusBarUsageRefreshSlot />
+              <PopoverContent
+                onOpenAutoFocus={(event) => event.preventDefault()}
+              >
+                <button type="button">Before refresh</button>
+                <StatusBarUsageRefreshSlot />
+              </PopoverContent>
             </Popover>
           </StatusBarUsageRefreshProvider>
         </TooltipProvider>
       </QueryClientProvider>,
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Refresh status bar profiles" }),
-    );
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("status-bar-rate-limit-trigger"));
+    const before = screen.getByRole("button", { name: "Before refresh" });
+    before.focus();
+    await user.tab();
+    const refresh = screen.getByRole("button", {
+      name: "Refresh status bar profiles",
+    });
+    expect(document.activeElement).toBe(refresh);
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Before refresh" })).toBeTruthy();
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
     expect(mocks.fetch).toHaveBeenCalledWith(
       mocks.scope,
@@ -377,6 +431,10 @@ describe("<StatusBarRateLimitCluster />", () => {
       },
       { force: true },
     );
+    await waitFor(() => expect(refresh.hasAttribute("disabled")).toBe(false));
+    await user.click(refresh);
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "Before refresh" })).toBeTruthy();
   });
 
   it("prioritizes an exhausted profile and opens it from the desktop trigger", async () => {
@@ -406,11 +464,47 @@ describe("<StatusBarRateLimitCluster />", () => {
     useRateLimitPopoverStore.getState().clearRevealProfile();
     trigger.focus();
     await userEvent.keyboard("{Enter}");
+    expect(useRateLimitPopoverStore.getState().revealProfile).toBeNull();
+    await userEvent.keyboard("{Enter}");
     expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
       providerId: "claude-code",
       profileId: "work",
     });
     expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("prefers a current warning to an exhausted retained reading", () => {
+    mocks.mobile = false;
+    mocks.cluster = {
+      kind: "segments",
+      segments: [
+        {
+          ...segmentFixture("codex", {
+            ...windowFixture({ windowKey: "codex:primary", usedPercent: 100 }),
+            severity: "limited",
+          }),
+          state: "degraded",
+        },
+        {
+          ...segmentFixture(
+            "claude-code",
+            windowFixture({
+              windowKey: "claude-code:primary",
+              usedPercent: 90,
+            }),
+          ),
+          profileId: "work",
+        },
+      ],
+    };
+    renderCluster({});
+    fireEvent.click(
+      screen.getByRole("button", { name: "Usage · Claude Code · Near limit" }),
+    );
+    expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
+      providerId: "claude-code",
+      profileId: "work",
+    });
   });
 
   it("opens the panel its trigger is wired to when clicked", () => {
@@ -1092,6 +1186,8 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
         profileId: null,
       });
 
+      // Closing the panel has no retry or deep-link side effect.
+      fireEvent.click(screen.getByTestId("status-bar-rate-limit-trigger"));
       // The http lane refetches its own observer instead, and no other.
       fireEvent.click(
         screen.getByTestId("status-bar-provider-segment-openrouter"),
@@ -1100,6 +1196,7 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
       expect(mocks.fetch).toHaveBeenCalledTimes(1);
 
       // A segment that is not offering one reads nothing at all.
+      fireEvent.click(screen.getByTestId("status-bar-rate-limit-trigger"));
       fireEvent.click(screen.getByTestId("status-bar-provider-segment-cursor"));
       expect(mocks.fetch).toHaveBeenCalledTimes(1);
       expect(refetch).toHaveBeenCalledTimes(1);

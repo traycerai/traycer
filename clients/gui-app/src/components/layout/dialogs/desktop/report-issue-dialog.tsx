@@ -130,12 +130,12 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/settings/browser": "Settings - Browser",
   "/settings/browser-agent-access": "Settings - Browser agent access",
   "/settings/machine-setup": "Settings - Machine setup",
-  "/settings/mcp-servers": "Settings - MCP servers",
+  "/settings/mcp-servers": "Settings - Connectors",
   "/settings/skills": "Settings - Skills",
   "/settings/delete-account": "Settings - Delete account",
   "/settings/dev-artifact-proof": "Settings - Artifact proof",
   "/settings/dev-canvas-proof": "Settings - Canvas proof",
-  "/settings/devices": "Settings - Devices",
+  "/settings/devices": "Settings - Sessions",
   "/settings/diagnostics": "Settings - Host diagnostics",
   "/settings/environments": "Settings - Environments",
   "/settings/fallback": "Settings - Model routing",
@@ -837,7 +837,7 @@ export function ReportIssueDialog(
 
   // Shared by all three routes into the preview - the no-DSN "Open a GitHub
   // issue", the unconfirmed/failed "Report on GitHub instead", and the
-  // confirmed screen's opt-in "Also post publicly on GitHub". Captures which
+  // confirmed screen's opt-in "Preview public GitHub issue". Captures which
   // screen we're leaving so the preview's Back can return there (KB1)
   // instead of always landing on "confirmed".
   function enterPreview(): void {
@@ -1177,7 +1177,6 @@ function CaptureScreenBody({
         <Field
           htmlFor="report-issue-intent"
           label={intentLabel(hasErrorEnvelope, form.type)}
-          required
         >
           <Textarea
             id="report-issue-intent"
@@ -1195,6 +1194,7 @@ function CaptureScreenBody({
             showGateError={showGateError}
             type={form.type}
             intent={form.intent}
+            hasErrorEnvelope={hasErrorEnvelope}
           />
         </Field>
 
@@ -1332,7 +1332,7 @@ function ReportIssueDialogFooter(props: {
               variant={undefined}
             />
           ) : null}
-          Also post publicly on GitHub
+          Preview public GitHub issue
         </Button>
       </>
     );
@@ -1435,25 +1435,37 @@ function intentLabel(
 
 function gateErrorCopy(type: DesktopReportType): string {
   if (type === "bug") {
-    return "Add a sentence, a screenshot, or pick where it happened - we need at least one to act on the report.";
+    return "Add a description or screenshot, or choose where the bug happened.";
   }
-  return "Add a sentence or a screenshot - we need at least one to act on the report.";
+  return "Add a description or screenshot.";
 }
 
 function IntentFieldHint({
   showGateError,
   type,
   intent,
+  hasErrorEnvelope,
 }: {
   readonly showGateError: boolean;
   readonly type: DesktopReportType;
   readonly intent: string;
+  readonly hasErrorEnvelope: boolean;
 }): ReactNode {
   if (showGateError) {
     return <p className="text-ui-xs text-destructive">{gateErrorCopy(type)}</p>;
   }
   const trimmedLength = intent.trim().length;
-  if (trimmedLength > 0 && trimmedLength < 20) {
+  if (trimmedLength === 0) {
+    let hint = "Optional.";
+    if (!hasErrorEnvelope) {
+      hint =
+        type === "bug"
+          ? "You can add a description or screenshot, or choose where the bug happened."
+          : "You can add a description or screenshot.";
+    }
+    return <p className="text-ui-xs text-muted-foreground">{hint}</p>;
+  }
+  if (trimmedLength < 20) {
     return (
       <p className="text-ui-xs text-muted-foreground">
         A little more detail helps - one short sentence is usually enough.
@@ -1920,7 +1932,7 @@ function ConsentPanel(props: {
     <div className="grid gap-2.5 rounded-md border border-border px-3 py-2.5">
       <p className="text-ui-xs text-muted-foreground">{summary}</p>
       <ConsentLogToggleRow
-        label="App log tail"
+        label="Recent app logs"
         target="desktop"
         draftId={props.draftId}
         support={props.support}
@@ -1929,7 +1941,7 @@ function ConsentPanel(props: {
         onCheckedChange={props.onToggleDesktopLog}
       />
       <ConsentLogToggleRow
-        label="Host log tail"
+        label="Recent host logs"
         target="host"
         draftId={props.draftId}
         support={props.support}
@@ -2021,7 +2033,7 @@ function ConsentLogToggleRow(props: {
   );
 }
 
-const OTHER_HOST_LOGS_LABEL = "Other computers' log tails";
+const OTHER_HOST_LOGS_LABEL = "Recent logs from other computers";
 
 // One consent flag for every other connected computer: the view lists each
 // by name with the tail frozen for this report, so what is reviewed here is
@@ -2072,7 +2084,7 @@ function FrozenOtherHostLogsView(props: {
   if (isError) {
     return (
       <p className="text-ui-xs text-muted-foreground">
-        Could not load the frozen log tail.
+        Couldn’t load the saved log excerpt.
       </p>
     );
   }
@@ -2215,7 +2227,7 @@ function FrozenLogTailView(props: {
   if (isError || data === undefined) {
     return (
       <p className="text-ui-xs text-muted-foreground">
-        Could not load the frozen log tail.
+        Couldn’t load the saved log excerpt.
       </p>
     );
   }
@@ -2439,7 +2451,7 @@ function ReportIssueFooterActions({
           onClick={onSaveDiagnosticBundle}
         />
         <FooterActionButton
-          label="Open a GitHub issue"
+          label="Preview public GitHub issue"
           variant="default"
           pending={isBuildingDraft}
           blocked={isIngesting}
@@ -2457,7 +2469,7 @@ function ReportIssueFooterActions({
     return (
       <>
         <FooterActionButton
-          label="Report on GitHub instead"
+          label="Preview public GitHub issue"
           variant="outline"
           pending={isBuildingDraft}
           blocked={isIngesting}

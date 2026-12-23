@@ -1779,7 +1779,7 @@ describe("WorktreesList delete flow", () => {
     expect(menu.className).toContain("14rem");
     expect(
       within(menu).getByRole("button", {
-        name: "Edit setup and teardown scripts…",
+        name: "Edit scripts for deletion…",
       }),
     ).not.toBeNull();
     expect(within(menu).getByTestId("worktree-row-copy-path")).not.toBeNull();
@@ -1849,7 +1849,7 @@ describe("WorktreesList delete flow", () => {
     if (row === null) throw new Error("expected feat-clean row");
     fireEvent.click(
       within(row as HTMLElement).getByRole("button", {
-        name: "Edit setup and teardown scripts…",
+        name: "Edit scripts for deletion…",
       }),
     );
 

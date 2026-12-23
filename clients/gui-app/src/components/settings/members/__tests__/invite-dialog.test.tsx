@@ -72,7 +72,9 @@ describe("InviteDialog", () => {
     );
     const line = screen.getByTestId("members-invite-role-line");
     const picker = screen.getByRole("combobox", { name: "Settings role" });
-    expect(picker.getAttribute("aria-describedby")).toBe(line.id);
+    expect(picker.getAttribute("aria-describedby")?.split(" ")).toContain(
+      line.id,
+    );
     expect(line.textContent).toBe(
       "Can change the team's settings; every change reaches every team sandbox.",
     );
@@ -82,12 +84,59 @@ describe("InviteDialog", () => {
     expect(line.textContent).toBe(
       "Can see the team's settings but not change them.",
     );
+    const description = picker
+      .getAttribute("aria-describedby")
+      ?.split(" ")
+      .map((id) => document.getElementById(id)?.textContent)
+      .join(" ");
+    expect(description).toContain(
+      "All members can use team credits and connected services",
+    );
+    expect(description).toContain("permanently delete team sandboxes");
 
     await user.click(screen.getByRole("combobox", { name: "Settings role" }));
     await user.click(await screen.findByRole("option", { name: "Admin" }));
     expect(line.textContent).toBe(
       "Can change the team's settings, invite and remove people, and change roles.",
     );
+  });
+
+  it("keeps the address and role after a failed send and retries them", async () => {
+    const user = userEvent.setup();
+    const onInvite = vi
+      .fn()
+      .mockResolvedValueOnce({ outcome: "failed" })
+      .mockResolvedValueOnce({ outcome: "sent", seatDelta: null });
+    render(
+      <InviteDialog
+        open
+        teamName="Acme"
+        busy={false}
+        seatLine={null}
+        onOpenChange={() => undefined}
+        onInvite={onInvite}
+      />,
+    );
+    await user.type(screen.getByLabelText("Email"), "new@acme.test");
+    await user.click(screen.getByRole("combobox", { name: "Settings role" }));
+    await user.click(await screen.findByRole("option", { name: "Viewer" }));
+    await user.click(screen.getByTestId("members-invite-submit"));
+    expect(await screen.findByTestId("members-invite-refusal")).toBeTruthy();
+    const email = screen.getByLabelText("Email");
+    if (!(email instanceof HTMLInputElement))
+      throw new Error("Email must be an input");
+    expect(email.value).toBe("new@acme.test");
+    expect(
+      screen.getByRole("combobox", { name: "Settings role" }).textContent,
+    ).toContain("Viewer");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(
+      await screen.findByRole("heading", { name: "Invitation sent" }),
+    ).toBeTruthy();
+    expect(onInvite.mock.calls).toEqual([
+      [{ email: "new@acme.test", role: "viewer" }],
+      [{ email: "new@acme.test", role: "viewer" }],
+    ]);
   });
 
   it("keeps Invite disabled until the address looks valid", async () => {

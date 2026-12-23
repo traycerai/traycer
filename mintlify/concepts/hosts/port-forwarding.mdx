@@ -65,6 +65,6 @@ Forwards that this host's agents created. Each row shows the description, the po
 
 **Ports other machines hold here** lists ports that forwards from other machines use on this host. A row reads **Listening for &lt;machine&gt;** when the port is open on this host and carries traffic to that machine, or **Reached by &lt;machine&gt;** when that machine reaches this port through a forward.
 
-**Cut** closes the port here and its open connections. It asks "Cut port &lt;port&gt;?" first. The forward on the other machine becomes **Interrupted** and its agent is told.
+**Disconnect…** closes the port here and its open connections. It asks "Disconnect port &lt;port&gt; on &lt;host&gt;?" first. The forward on the other machine becomes **Interrupted** and its agent is told.
 
 The lists refresh every 15 seconds while the page is open; **Refresh** reads them again now. When anything is forwarded or held, the **Ports** tab shows a count. If nothing is, the tab reads "Nothing is forwarded through &lt;host&gt;."

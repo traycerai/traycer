@@ -1,3 +1,8 @@
+import { StatusBarUsageTrigger } from "@/components/layout/status-bar/status-bar-rate-limit-cluster";
+import { useEffect } from "react";
+import userEvent from "@testing-library/user-event";
+import { StatusBarUsageRefreshProvider } from "@/components/layout/status-bar/status-bar-usage-refresh-slot";
+import { useStatusBarUsageRefreshPublisher } from "@/components/layout/status-bar/status-bar-usage-refresh-context";
 import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -856,6 +861,23 @@ function chatCredentialEnvelope(
 
 let onClose: () => void;
 
+function PublishedFooterRefresh() {
+  const publish = useStatusBarUsageRefreshPublisher();
+  useEffect(() => {
+    publish?.({
+      disabled: false,
+      refresh: {
+        ephemeralTargets: [{ providerId: "codex", profileId: "work-profile" }],
+        ephemeralFetching: false,
+        httpRefetches: [],
+        httpFetching: false,
+      },
+    });
+    return () => publish?.(null);
+  }, [publish]);
+  return null;
+}
+
 function renderPopover() {
   return renderPopoverWithScope(SINGLE_HOST_SCOPE, false);
 }
@@ -1346,6 +1368,82 @@ describe("<RateLimitPopover /> zero-provider state", () => {
   });
 });
 
+describe("<RateLimitPopover /> footer refresh", () => {
+  it("keeps the real panel open through keyboard and pointer refresh", async () => {
+    setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
+    mocks.configured = [
+      {
+        providerId: "codex",
+        lane: "ephemeralProcess",
+        profiles: [
+          providerProfile({
+            profileId: "work-profile",
+            kind: "managed",
+            label: "Work",
+            tier: "Pro",
+            usageUpdatedAt: NOW,
+          }),
+        ],
+      },
+    ];
+    mocks.results = {
+      [resultKey("codex", "work-profile")]: readyResult(codexReady()),
+    };
+    const user = userEvent.setup();
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <StatusBarUsageRefreshProvider>
+            <Popover>
+              <PopoverTrigger>Open usage</PopoverTrigger>
+              <PublishedFooterRefresh />
+              <RateLimitPopover
+                side="bottom"
+                align="end"
+                onClose={onClose}
+                profileSelection={mocks.profileSelection}
+                scope={SINGLE_HOST_SCOPE}
+                hasExplicitPick={false}
+              />
+            </Popover>
+          </StatusBarUsageRefreshProvider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Open usage" }));
+    const panel = await screen.findByRole("dialog", { name: "Usage limits" });
+    const refresh = within(panel).getByRole("button", {
+      name: "Refresh status bar profiles",
+    });
+    mocks.fetchProviderRateLimits.mockClear();
+    for (
+      let index = 0;
+      index < 30 && document.activeElement !== refresh;
+      index += 1
+    ) {
+      await user.tab();
+      expect(screen.getByRole("dialog", { name: "Usage limits" })).toBeTruthy();
+    }
+    expect(document.activeElement).toBe(refresh);
+    await user.keyboard("{Enter}");
+    expect(mocks.fetchProviderRateLimits).toHaveBeenCalledWith(
+      fetchScope,
+      {
+        providerId: "codex",
+        accountContext: DEFAULT_ACCOUNT_CONTEXT,
+        profileId: "work-profile",
+      },
+      { force: true },
+    );
+    expect(screen.getByRole("dialog", { name: "Usage limits" })).toBeTruthy();
+    await waitFor(() => expect(refresh.hasAttribute("disabled")).toBe(false));
+    await user.click(refresh);
+    expect(mocks.fetchProviderRateLimits).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("dialog", { name: "Usage limits" })).toBeTruthy();
+  });
+});
+
 describe("<RateLimitPopover /> rail", () => {
   it.each(RESIZE_GEOMETRY_CASES)(
     "keeps the opposite edges fixed while resizing $direction",
@@ -1792,6 +1890,95 @@ describe("<RateLimitPopover /> rail", () => {
         readyResult(claudeReady()),
     };
   }
+
+  it("opens a fresh warning’s actual profile and keeps a changed tab when closing", async () => {
+    setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
+    configureTwoAccountProviders();
+    const window = {
+      windowKey: "limit",
+      label: "5h",
+      labelIsDuration: true,
+      kind: "session" as const,
+      usedPercent: 90,
+      resetsAt: null,
+      severity: "running_low" as const,
+    };
+    const stale: StatusBarProviderSegmentModel = {
+      providerId: "codex",
+      profileId: "work-profile",
+      account: null,
+      hidden: false,
+      state: "degraded",
+      reason: null,
+      chatCredential: null,
+      fetching: false,
+      retryOffered: false,
+      windows: [{ ...window, severity: "limited" }],
+      shown: [],
+      tightest: null,
+    };
+    const live: StatusBarProviderSegmentModel = {
+      ...stale,
+      providerId: "claude-code",
+      profileId: "personal-profile",
+      state: "live",
+      windows: [window],
+      shown: [window],
+      tightest: window,
+    };
+    const client = new QueryClient();
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <Popover>
+            <StatusBarUsageTrigger
+              cluster={{ kind: "segments", segments: [stale, live] }}
+              display={{
+                percentMode: "used",
+                showTimer: true,
+                readingStyle: "full",
+              }}
+              compact={false}
+              onRevealProfile={
+                useRateLimitPopoverStore.getState().requestRevealProfile
+              }
+              onRetry={() => undefined}
+            />
+            <RateLimitPopover
+              side="bottom"
+              align="end"
+              onClose={onClose}
+              profileSelection={mocks.profileSelection}
+              scope={SINGLE_HOST_SCOPE}
+              hasExplicitPick={false}
+            />
+          </Popover>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    const trigger = screen.getByRole("button", {
+      name: "Usage · Claude Code · Near limit",
+    });
+    await user.click(trigger);
+    expect(
+      await screen.findByTestId(
+        "rate-limit-profile-card-claude-code-personal-profile",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("tab", { name: "Claude Code" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    await user.click(screen.getByRole("tab", { name: "Codex" }));
+    expect(
+      screen.getByRole("tab", { name: "Codex" }).getAttribute("aria-selected"),
+    ).toBe("true");
+    await user.click(trigger);
+    expect(useRateLimitPopoverStore.getState().activeTab).toBe("codex");
+    expect(useRateLimitPopoverStore.getState().revealProfile).toBeNull();
+  });
 
   /** Every card's eye toggle, in document order. */
   function statusBarEyes(): HTMLElement[] {

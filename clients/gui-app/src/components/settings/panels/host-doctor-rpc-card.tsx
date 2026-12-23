@@ -52,7 +52,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 const DOCTOR_LOG_TAIL_LINES = 200;
 
 /**
- * Host Doctor over the host's own RPC — the same report for a machine on this
+ * Host diagnostics over the host's own RPC — the same report for a machine on this
  * desk and a machine in a datacenter.
  *
  * Two things make the report trustworthy over a connection, and both come from
@@ -194,7 +194,8 @@ export function HostDoctorRpcCard(props: {
     setLogTail(null);
     runDoctor(undefined, {
       onSuccess: setReport,
-      onError: (error) => toastFromHostError(error, "Couldn't run Doctor."),
+      onError: (error) =>
+        toastFromHostError(error, "Couldn't run diagnostics."),
     });
   }, [runDoctor]);
 
@@ -216,7 +217,7 @@ export function HostDoctorRpcCard(props: {
     );
   }
   // A failed run leaves `report` null forever, and the toast that announced it
-  // is gone within seconds - so without this the card sits on "Running Doctor…"
+  // is gone within seconds - so without this the card sits on "Running diagnostics…"
   // for the life of the sheet, spinning at a request that already finished, and
   // offers no way to try again from inside the card.
   // `isError` already excludes pending in the mutation's discriminated state,
@@ -225,7 +226,7 @@ export function HostDoctorRpcCard(props: {
     return (
       <div className="space-y-3" data-testid="host-doctor-run-failed">
         <DoctorMessage>
-          {`Couldn't run Doctor on ${hostName}. The host may have gone away mid-check.`}
+          {`Couldn't run diagnostics on ${hostName}. The host may have gone away mid-check.`}
         </DoctorMessage>
         <DoctorRerunRow pending={doctorRun.isPending} onRerun={run} />
       </div>
@@ -239,7 +240,7 @@ export function HostDoctorRpcCard(props: {
           testId={undefined}
           variant={undefined}
         />
-        Running Doctor…
+        Running diagnostics…
       </div>
     );
   }
@@ -263,7 +264,7 @@ export function HostDoctorRpcCard(props: {
     <div className="space-y-3">
       <div className="text-ui-sm text-muted-foreground">
         {split.actionable.length === 0
-          ? "Doctor: no issues detected."
+          ? "Diagnostics: no issues detected."
           : `Diagnostics found ${split.actionable.length} issue${split.actionable.length === 1 ? "" : "s"}.`}
       </div>
       {split.actionable.map((issue) => (
@@ -375,7 +376,7 @@ export function HostDoctorRpcCard(props: {
           freePortIssue === null ? null : parseFreePortInput(freePortIssue),
         )}
         cascadeSummary={null}
-        actionLabel="Free port + restart"
+        actionLabel="Free port and restart"
         isPending={props.localFixPendingCode === freePortIssue?.code}
         onConfirm={() => {
           if (freePortIssue === null) return;
@@ -414,10 +415,10 @@ function DisprovenByTransportDisclosure(props: {
         data-testid="host-doctor-disproven-by-transport"
       >
         <p className="text-ui-xs text-muted-foreground">
-          Doctor ran on {props.hostName} and reported these, but the connection
-          carrying its report contradicts them — this app is talking to the very
-          listener they say is unavailable. Listed for completeness, not as
-          something to fix.
+          Diagnostics ran on {props.hostName} and reported these, but the
+          connection carrying its report contradicts them — this app is talking
+          to the very listener they say is unavailable. Listed for completeness,
+          not as something to fix.
         </p>
         {issues.map((issue) => (
           <div
@@ -484,7 +485,7 @@ function DoctorRpcIssueCard(props: {
               data-testid={`host-doctor-run-on-host-${issue.code}`}
             >
               {issue.terminalCommand === null
-                ? `This repair has to run on ${props.hostName} itself, and Doctor didn't supply a command for it.`
+                ? `This repair has to run on ${props.hostName} itself, and diagnostics didn't supply a command for it.`
                 : `This repair has to run on ${props.hostName} itself — copy the command and run it there.`}
             </p>
           ) : null}
@@ -698,7 +699,7 @@ function DoctorRerunRow(props: {
             variant={undefined}
           />
         ) : null}
-        Re-run Doctor
+        Run again
       </Button>
     </div>
   );

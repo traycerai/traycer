@@ -2606,7 +2606,7 @@ const WorktreeRow = memo(function WorktreeRow(
           onDelete={deleteWorktree}
           triggerLabel={`Worktree actions for ${branchLabel(entry)}`}
           label={`Delete worktree ${branchLabel(entry)}`}
-          scriptsLabel="Edit setup and teardown scripts…"
+          scriptsLabel="Edit scripts for deletion…"
         />
       ) : null}
     </div>
@@ -3277,7 +3277,7 @@ function WorktreeScriptReviewDialog(props: {
       key={target.worktreePath}
       testId="worktree-script-review-dialog"
       title="Manage setup and teardown scripts"
-      description={`Edit the setup and teardown scripts for ${branchLabel(target)}.`}
+      description={`Edit the setup and teardown scripts for ${branchLabel(target)}. These changes apply when you delete this worktree from this page and last while the page stays open.`}
       path={{ label: "Worktree path", value: target.worktreePath }}
       scriptSeed={props.scriptSeed}
       seedPending={false}

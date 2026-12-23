@@ -249,7 +249,6 @@ function StoragePolicySectionBody(props: {
                   STORAGE.definitions.idleTaskWindow.label,
                 )}
                 noWindowLabel="When the disk is getting full"
-                noWindowLast={false}
                 presets={IDLE_TASK_PRESETS}
                 format={afterDays}
                 value={shown.idleTaskDays}
@@ -282,7 +281,6 @@ function StoragePolicySectionBody(props: {
                     STORAGE.definitions.archivedChatWindow.label,
                   )}
                   noWindowLabel="Never"
-                  noWindowLast={false}
                   presets={ARCHIVED_CHAT_PRESETS}
                   format={afterHours}
                   value={shown.archivedChatHours}
@@ -319,7 +317,6 @@ function StoragePolicySectionBody(props: {
                   STORAGE.definitions.fileEditSnapshotWindow.label,
                 )}
                 noWindowLabel="Never"
-                noWindowLast={false}
                 presets={SNAPSHOT_PRESETS}
                 format={afterDays}
                 value={shownSnapshots.quietChatDays}
@@ -533,29 +530,20 @@ function StoragePolicyFooter(props: {
 
 /**
  * An age window: no window, or one of the presets, in the unit `format`
- * reads, with no window listed first or, with `noWindowLast`, last. A stored
- * window that is not a preset is listed too, so the select shows what is in
- * force.
+ * reads, with no window listed first. A stored window that is not a preset
+ * is listed too, so the select shows what is in force.
  */
 function AgeWindowSelect(props: {
   readonly label: string;
   readonly noWindowLabel: string;
-  readonly noWindowLast: boolean;
   readonly presets: readonly number[];
   readonly format: (value: number) => string;
   readonly value: number | null;
   readonly disabled: boolean;
   readonly onWindowChange: (value: number | null) => void;
 }): ReactNode {
-  const {
-    label,
-    noWindowLabel,
-    noWindowLast,
-    presets,
-    format,
-    disabled,
-    onWindowChange,
-  } = props;
+  const { label, noWindowLabel, presets, format, disabled, onWindowChange } =
+    props;
   const current = props.value;
   const describedById = useSettingsRowDescriptionId();
   const choices =
@@ -580,17 +568,12 @@ function AgeWindowSelect(props: {
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {noWindowLast ? null : (
-          <SelectItem value={NO_WINDOW}>{noWindowLabel}</SelectItem>
-        )}
+        <SelectItem value={NO_WINDOW}>{noWindowLabel}</SelectItem>
         {choices.map((choice) => (
           <SelectItem key={choice} value={String(choice)}>
             {format(choice)}
           </SelectItem>
         ))}
-        {noWindowLast ? (
-          <SelectItem value={NO_WINDOW}>{noWindowLabel}</SelectItem>
-        ) : null}
       </SelectContent>
     </Select>
   );

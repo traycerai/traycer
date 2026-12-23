@@ -170,7 +170,7 @@ export function parkedHostStatus(
 /**
  * Open the Overview card's `⋯` menu and wait for its items to mount.
  *
- * Restart, Run doctor, Reset name and Copy host ID moved off a footer verb bar
+ * Restart, Run diagnostics, Reset name and Copy host ID moved off a footer verb bar
  * into this menu, so none of those test ids exists in the tree until it is
  * open. Two ways to get this wrong, both of which fail as "element not found"
  * and read like the control was DELETED rather than merely not yet mounted:

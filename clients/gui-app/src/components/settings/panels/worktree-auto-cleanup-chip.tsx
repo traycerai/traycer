@@ -448,7 +448,7 @@ function AutoCleanupPopoverPanel(props: {
           {AUTO_CLEANUP_PAUSED_COPY[policy.pausedReason]}
         </p>
       ) : null}
-      {enabled ? (
+      {policy !== null ? (
         <AutoCleanupFooterRow
           policy={policy}
           onOpenHistory={props.onOpenHistory}
@@ -494,11 +494,8 @@ function AutoCleanupStatusLines(props: {
  * When the host last looked and when it looks next, plus the way into the
  * record of what it did.
  *
- * History records AUTOMATIC runs only — manual deletions never appear in it —
- * so the link belongs to the enabled policy and nowhere else. With cleanup off,
- * a link here read as the place manual deletions should show up. The rows
- * themselves persist (retention is 200 runs / 90 days), so re-enabling brings
- * the record back.
+ * History records automatic runs only; those records remain available while
+ * automatic cleanup is off.
  */
 function AutoCleanupFooterRow(props: {
   readonly policy: WorktreeAutoCleanupPolicyState;
@@ -551,7 +548,7 @@ function AutoCleanupSchedule(props: {
         </>
       )}
       {" · "}
-      {policy.nextEvaluationAt === null ? (
+      {!policy.enabled || policy.nextEvaluationAt === null ? (
         <>Next check: paused</>
       ) : (
         <>

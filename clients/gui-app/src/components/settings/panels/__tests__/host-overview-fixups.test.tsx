@@ -440,7 +440,7 @@ describe("<HostSettingsPanel /> Overview arm-time capture — the remaining RPCs
     // on mount.
     await openHostOverviewMenu();
     fireEvent.click(screen.getByTestId("host-overview-run-doctor"));
-    await screen.findByText("Running Doctor…");
+    await screen.findByText("Running diagnostics…");
 
     // Move the scope to another host WHILE the request is still parked.
     hostBindingMock.current = { hostClient: fixtureB.client };

@@ -59,7 +59,7 @@ export function describeResetProviderOutcome(
     case "document-unreadable":
       return {
         kind: "warning",
-        text: `The whole provider settings file can't be used now, so ${providerLabel} was not reset on its own. Use Reset provider settings instead.${backups}`,
+        text: `The whole provider settings file can't be used now, so ${providerLabel} was not reset on its own. Use Reset all provider settings instead.${backups}`,
       };
     case "changed":
       return {

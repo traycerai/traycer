@@ -799,7 +799,9 @@ describe("saving", () => {
       screen.getByRole("button", { name: "Reset model routing" }),
     );
     expect(writes).toHaveLength(0);
-    await user.click(screen.getByRole("button", { name: "Reset" }));
+    await user.click(
+      screen.getByRole("button", { name: "Reset model routing" }),
+    );
 
     expect(writes.map((write) => write.policy)).toEqual([
       { ...seededRoutingPolicy(), enabled: false },

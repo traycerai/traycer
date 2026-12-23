@@ -244,7 +244,7 @@ describe("<ProviderRowResetAction />", () => {
       {
         response: { outcome: "document-unreadable", backupFileNames: [] },
         toastFn: toast.warning,
-        text: "The whole provider settings file can't be used now, so Droid was not reset on its own. Use Reset provider settings instead.",
+        text: "The whole provider settings file can't be used now, so Droid was not reset on its own. Use Reset all provider settings instead.",
       },
       {
         response: {

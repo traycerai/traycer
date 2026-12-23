@@ -159,7 +159,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
 
       expect(
         await screen.findByText(
-          "Add a sentence, a screenshot, or pick where it happened - we need at least one to act on the report.",
+          "Add a description or screenshot, or choose where the bug happened.",
         ),
       ).not.toBeNull();
       await waitFor(() => {
@@ -187,7 +187,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Send report" }));
       await screen.findByText(
-        "Add a sentence, a screenshot, or pick where it happened - we need at least one to act on the report.",
+        "Add a description or screenshot, or choose where the bug happened.",
       );
 
       fireEvent.change(bugIntentField(), {
@@ -220,9 +220,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
 
       fireEvent.click(screen.getByRole("radio", { name: "Idea" }));
       fireEvent.click(screen.getByRole("button", { name: "Send report" }));
-      await screen.findByText(
-        "Add a sentence or a screenshot - we need at least one to act on the report.",
-      );
+      await screen.findByText("Add a description or screenshot.");
       expect(harness.submittedForms).toEqual([]);
 
       await attachPngAndWaitForThumbnail("idea-shot.png");
@@ -235,11 +233,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       expect(
         await screen.findByRole("heading", { name: "Report sent" }),
       ).not.toBeNull();
-      expect(
-        screen.queryByText(
-          "Add a sentence or a screenshot - we need at least one to act on the report.",
-        ),
-      ).toBeNull();
+      expect(screen.queryByText("Add a description or screenshot.")).toBeNull();
       const form = lastSubmittedForm(harness);
       expect(form.type).toBe("idea");
       expect(form.intent).toBe("");
@@ -266,7 +260,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       // Pre-filled "current" location alone must not satisfy the gate.
       fireEvent.click(screen.getByRole("button", { name: "Send report" }));
       await screen.findByText(
-        "Add a sentence, a screenshot, or pick where it happened - we need at least one to act on the report.",
+        "Add a description or screenshot, or choose where the bug happened.",
       );
       expect(harness.submittedForms).toEqual([]);
 
@@ -300,9 +294,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Send report" }));
       expect(
-        await screen.findByText(
-          "Add a sentence or a screenshot - we need at least one to act on the report.",
-        ),
+        await screen.findByText("Add a description or screenshot."),
       ).not.toBeNull();
       expect(track).toHaveBeenCalledWith(AnalyticsEvent.ReportIssueBlocked, {
         report_type: "idea",
@@ -423,8 +415,8 @@ describe("Report issue capture dialog (deep interactions)", () => {
       renderReportIssueDialog(createRunnerHost(errorHarness));
       await flushDialogEffects();
 
-      expect(switchState("Include App log tail")).toBe("checked");
-      expect(switchState("Include Host log tail")).toBe("checked");
+      expect(switchState("Include Recent app logs")).toBe("checked");
+      expect(switchState("Include Recent host logs")).toBe("checked");
       expect(screen.queryByRole("button", { name: "details" })).toBeNull();
 
       cleanup();
@@ -442,8 +434,8 @@ describe("Report issue capture dialog (deep interactions)", () => {
       renderReportIssueDialog(createRunnerHost(manualHarness));
       await flushDialogEffects();
 
-      expect(switchState("Include App log tail")).toBe("checked");
-      expect(switchState("Include Host log tail")).toBe("checked");
+      expect(switchState("Include Recent app logs")).toBe("checked");
+      expect(switchState("Include Recent host logs")).toBe("checked");
       expect(switchState("Include browser diagnostics")).toBe("checked");
       expect(screen.queryByRole("button", { name: "details" })).toBeNull();
     });
@@ -461,27 +453,27 @@ describe("Report issue capture dialog (deep interactions)", () => {
       renderReportIssueDialog(createRunnerHost(harness));
       await flushDialogEffects();
 
-      expect(switchState("Include App log tail")).toBe("checked");
+      expect(switchState("Include Recent app logs")).toBe("checked");
 
       fireEvent.click(screen.getByRole("radio", { name: "Idea" }));
-      expect(switchState("Include App log tail")).toBe("unchecked");
-      expect(switchState("Include Host log tail")).toBe("unchecked");
+      expect(switchState("Include Recent app logs")).toBe("unchecked");
+      expect(switchState("Include Recent host logs")).toBe("unchecked");
       expect(switchState("Include browser diagnostics")).toBe("checked");
 
       fireEvent.click(screen.getByRole("radio", { name: "Bug" }));
-      expect(switchState("Include App log tail")).toBe("checked");
-      expect(switchState("Include Host log tail")).toBe("checked");
+      expect(switchState("Include Recent app logs")).toBe("checked");
+      expect(switchState("Include Recent host logs")).toBe("checked");
       expect(switchState("Include browser diagnostics")).toBe("checked");
 
       // User-touched toggle must not be clobbered by a later type switch.
       fireEvent.click(
-        screen.getByRole("switch", { name: "Include App log tail" }),
+        screen.getByRole("switch", { name: "Include Recent app logs" }),
       );
-      expect(switchState("Include App log tail")).toBe("unchecked");
+      expect(switchState("Include Recent app logs")).toBe("unchecked");
       fireEvent.click(screen.getByRole("radio", { name: "Idea" }));
-      expect(switchState("Include App log tail")).toBe("unchecked");
+      expect(switchState("Include Recent app logs")).toBe("unchecked");
       fireEvent.click(screen.getByRole("radio", { name: "Bug" }));
-      expect(switchState("Include App log tail")).toBe("unchecked");
+      expect(switchState("Include Recent app logs")).toBe("unchecked");
     });
 
     it("keeps a browser diagnostics opt-out across a type switch", async () => {
@@ -524,10 +516,10 @@ describe("Report issue capture dialog (deep interactions)", () => {
       await flushDialogEffects();
 
       fireEvent.click(
-        screen.getByRole("switch", { name: "Include App log tail" }),
+        screen.getByRole("switch", { name: "Include Recent app logs" }),
       );
       fireEvent.click(
-        screen.getByRole("switch", { name: "Include Host log tail" }),
+        screen.getByRole("switch", { name: "Include Recent host logs" }),
       );
       fireEvent.change(bugIntentField(), {
         target: { value: "Logs should be withheld from this report" },
@@ -673,7 +665,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       renderReportIssueDialog(createRunnerHost(harness));
       await flushDialogEffects();
 
-      // The view control sits next to each log switch; first is App log tail.
+      // The view control sits next to each log switch; first is Recent app logs.
       const viewButtons = screen.getAllByRole("button", { name: "view" });
       fireEvent.click(viewButtons[0]);
 
@@ -878,7 +870,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
         screen.getByRole("button", { name: "Copy report ID" }),
       ).not.toBeNull();
       expect(
-        screen.getByRole("button", { name: "Also post publicly on GitHub" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       ).not.toBeNull();
     });
 
@@ -912,14 +904,14 @@ describe("Report issue capture dialog (deep interactions)", () => {
         "report-issue",
       );
       expect(
-        screen.getByRole("button", { name: "Report on GitHub instead" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       ).not.toBeNull();
       expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
       expect(harness.openedLinks).toEqual([]);
 
       // Fallback must go through the publish PREVIEW, never open immediately.
       fireEvent.click(
-        screen.getByRole("button", { name: "Report on GitHub instead" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       );
       expect(
         await screen.findByRole("heading", {
@@ -998,7 +990,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
         "report-issue",
       );
       expect(
-        screen.getByRole("button", { name: "Report on GitHub instead" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       ).not.toBeNull();
       // A resend would collapse at ingest against the store's own replay
       // (same event_id) and could only replace a stored report with a
@@ -1036,7 +1028,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       expect(screen.getByDisplayValue(intent)).not.toBeNull();
       expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
       expect(
-        screen.getByRole("button", { name: "Report on GitHub instead" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       ).not.toBeNull();
       expect(screen.queryByRole("heading", { name: "Report sent" })).toBeNull();
     });
@@ -1137,7 +1129,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
         "Your report could not be sent. Nothing was lost - it is still here.",
       );
       expect(
-        screen.getByRole("button", { name: "Report on GitHub instead" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       ).not.toBeNull();
       expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
       expect(
@@ -1146,7 +1138,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       expect(harness.openedLinks).toEqual([]);
 
       fireEvent.click(
-        screen.getByRole("button", { name: "Report on GitHub instead" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       );
       expect(
         await screen.findByRole("heading", {
@@ -1179,7 +1171,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
         "Your report could not be sent. Nothing was lost - it is still here.",
       );
       expect(
-        screen.getByRole("button", { name: "Report on GitHub instead" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       ).not.toBeNull();
       expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
       expect(
@@ -1213,7 +1205,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
         screen.getByRole("button", { name: "Save diagnostic bundle" }),
       ).not.toBeNull();
       expect(
-        screen.getByRole("button", { name: "Open a GitHub issue" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       ).not.toBeNull();
       expect(screen.queryByText(/Your email \(/)).toBeNull();
       expect(screen.queryByRole("checkbox")).toBeNull();
@@ -1286,7 +1278,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
         screen.getByRole("button", { name: "Save diagnostic bundle" }),
       ).not.toBeNull();
       expect(
-        screen.getByRole("button", { name: "Open a GitHub issue" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       ).not.toBeNull();
       expect(harness.submittedForms).toEqual([]);
     });
@@ -1317,12 +1309,12 @@ describe("Report issue capture dialog (deep interactions)", () => {
         screen.getByRole("button", { name: "Save diagnostic bundle" }),
       ).not.toBeNull();
       expect(
-        screen.getByRole("button", { name: "Open a GitHub issue" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       ).not.toBeNull();
       expect(harness.submittedForms).toHaveLength(1);
     });
 
-    it("blocks 'Open a GitHub issue' and 'Save diagnostic bundle' with no evidence, same as Send (N1)", async () => {
+    it("blocks 'Preview public GitHub issue' and 'Save diagnostic bundle' with no evidence, same as Send (N1)", async () => {
       const harness = createSupportBridgeHarness({
         snapshot: { ...baseSnapshot, privateDeliveryAvailable: false },
         submitReport: undefined,
@@ -1340,11 +1332,11 @@ describe("Report issue capture dialog (deep interactions)", () => {
       await flushDialogEffects();
 
       fireEvent.click(
-        screen.getByRole("button", { name: "Open a GitHub issue" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       );
       expect(
         await screen.findByText(
-          "Add a sentence, a screenshot, or pick where it happened - we need at least one to act on the report.",
+          "Add a description or screenshot, or choose where the bug happened.",
         ),
       ).not.toBeNull();
       expect(
@@ -1360,7 +1352,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       ).not.toBeNull();
     });
 
-    it("blocks 'Report on GitHub instead' if the user clears their text after a failed submit (N1)", async () => {
+    it("blocks 'Preview public GitHub issue' if the user clears their text after a failed submit (N1)", async () => {
       const harness = createSupportBridgeHarness({
         snapshot: undefined,
         submitReport: () =>
@@ -1386,12 +1378,12 @@ describe("Report issue capture dialog (deep interactions)", () => {
 
       fireEvent.change(bugIntentField(), { target: { value: "" } });
       fireEvent.click(
-        screen.getByRole("button", { name: "Report on GitHub instead" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       );
 
       expect(
         await screen.findByText(
-          "Add a sentence, a screenshot, or pick where it happened - we need at least one to act on the report.",
+          "Add a description or screenshot, or choose where the bug happened.",
         ),
       ).not.toBeNull();
       expect(
@@ -1416,7 +1408,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
         target: { value: "No private channel in this build" },
       });
       fireEvent.click(
-        screen.getByRole("button", { name: "Open a GitHub issue" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       );
       expect(
         await screen.findByRole("heading", {
@@ -1451,7 +1443,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
         target: { value: "No private channel, opening GitHub instead" },
       });
       fireEvent.click(
-        screen.getByRole("button", { name: "Open a GitHub issue" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       );
       await screen.findByRole("heading", { name: "Preview the public issue" });
 
@@ -1493,7 +1485,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       await screen.findByRole("alert");
 
       fireEvent.click(
-        screen.getByRole("button", { name: "Report on GitHub instead" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       );
       await screen.findByRole("heading", { name: "Preview the public issue" });
       fireEvent.click(
@@ -1530,7 +1522,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       await screen.findByRole("alert");
 
       fireEvent.click(
-        screen.getByRole("button", { name: "Report on GitHub instead" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       );
       await screen.findByRole("heading", { name: "Preview the public issue" });
       fireEvent.click(
@@ -1634,7 +1626,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       await submitSatisfiedManualBug("preview build failure must not wipe id");
 
       fireEvent.click(
-        screen.getByRole("button", { name: "Also post publicly on GitHub" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       );
 
       await waitFor(() => {
@@ -1668,7 +1660,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       await flushDialogEffects();
       await submitSatisfiedManualBug(intent);
       fireEvent.click(
-        screen.getByRole("button", { name: "Also post publicly on GitHub" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       );
       expect(
         await screen.findByRole("heading", {
@@ -1836,7 +1828,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send report" }));
       await screen.findByRole("heading", { name: "Report sent" });
       fireEvent.click(
-        screen.getByRole("button", { name: "Also post publicly on GitHub" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       );
       await screen.findByRole("heading", { name: "Preview the public issue" });
 
@@ -1877,7 +1869,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send report" }));
       await screen.findByRole("heading", { name: "Report sent" });
       fireEvent.click(
-        screen.getByRole("button", { name: "Also post publicly on GitHub" }),
+        screen.getByRole("button", { name: "Preview public GitHub issue" }),
       );
       await screen.findByRole("heading", { name: "Preview the public issue" });
 

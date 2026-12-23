@@ -1231,6 +1231,31 @@ describe("<ProviderMcpTab />", () => {
     );
   });
 
+  it("does not promise editing for a read-only server whose tools are unavailable", () => {
+    mcpMocks.listResult.data = {
+      servers: [
+        connectedServer({
+          stdioDegraded: true,
+          origin: {
+            scope: "global",
+            label: "Global settings",
+            path: null,
+            inherited: false,
+            editable: false,
+          },
+        }),
+      ],
+    };
+    renderTab(CURSOR_CAPS, "cursor");
+    fireEvent.click(screen.getByRole("button", { name: /Expand context7/ }));
+    expect(screen.getByText("read-only")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "This server’s tools are unavailable in Traycer chats for this provider.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("renders read-only tools grid for degraded-server-level backing", () => {
     mcpMocks.listResult.data = {
       servers: [

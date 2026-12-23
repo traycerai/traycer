@@ -161,7 +161,7 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
   // This is a captured log snapshot, not a sandbox state.
   {
     file: "components/layout/dialogs/desktop/report-issue-dialog.tsx",
-    texts: ["Loading frozen tail...", "Could not load the frozen log tail."],
+    texts: ["Loading frozen tail..."],
   },
   // The Skills store uses Frozen for a skill nothing changes.
   {
@@ -171,6 +171,19 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
   // The picker leads with the host name. On non-Macs this is a trailing status.
   {
     file: "components/settings/environment/environment-host-controls-model.ts",
+    texts: ["This computer"],
+  },
+  // These are trailing badges or metadata beside a host name, not primary labels.
+  {
+    file: "components/settings/environments/environments-page.tsx",
+    texts: ["This computer"],
+  },
+  {
+    file: "components/settings/hosts/hosts-batch-update-dialog.tsx",
+    texts: ["This computer"],
+  },
+  {
+    file: "components/settings/hosts/hosts-sidebar-meta.tsx",
     texts: ["This computer"],
   },
   // This single-row badge identifies the physical computer, not an environment scope.

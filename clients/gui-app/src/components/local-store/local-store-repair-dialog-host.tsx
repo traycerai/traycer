@@ -97,7 +97,7 @@ function LocalStoreRepairDialog(props: {
   // prose. Here it is the third sentence of the one paragraph the description
   // is documented to be.
   const paragraph = repairable
-    ? `${shownMessage} ${shownRemedy} ${REBIND_CLAIMS_WARNING}`
+    ? `${REBIND_CLAIMS_WARNING} ${shownMessage} ${shownRemedy}`
     : `${shownMessage} ${shownRemedy}`;
   return (
     <ConfirmDestructiveDialog
@@ -118,7 +118,7 @@ function LocalStoreRepairDialog(props: {
           ? null
           : "This host can't repair its own store from here. Follow the steps above on the computer itself."
       }
-      actionLabel="Rebind local store"
+      actionLabel="Use this folder on this host"
       isPending={
         rebindLocalStore.isPending || rebindLocalStore.isHostEntryPending
       }
@@ -160,4 +160,4 @@ function LocalStoreRepairDialog(props: {
 
 /** What a rebind costs the person, beside the refusal's own words. */
 const REBIND_CLAIMS_WARNING =
-  "Rebinding claims this data directory for this host. Confirm that no other Traycer host is using it — rebinding while another host is writing could put your local data at risk.";
+  "Stop any other Traycer host using this folder first. Two hosts writing here can damage your data.";

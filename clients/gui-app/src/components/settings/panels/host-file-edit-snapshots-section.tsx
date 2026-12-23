@@ -177,7 +177,7 @@ function ClearFileEditSnapshotsRow(props: {
         open={props.enabled ? confirmOpen : false}
         onOpenChange={setConfirmOpen}
         title={`Clear file edit snapshots on ${hostLabel}?`}
-        description={`Cleared snapshots on ${hostLabel} cannot be restored. Conversation history and checkpoint records stay visible.`}
+        description={`This removes saved file copies and cached long plans on ${hostLabel}. You won’t be able to undo edits using those copies. Conversation history and checkpoint records stay visible.`}
         cascadeSummary={null}
         actionLabel="Clear snapshots"
         isPending={clearSnapshotsMutation.isPending}

@@ -339,12 +339,13 @@ describe("WorktreeAutoCleanupChip", () => {
     await waitFor(() => {
       screen.getByText("Nothing is deleted automatically.");
     });
-    // Off has nothing to configure, so the threshold and the schedule are gone
-    // rather than disabled over an inert setting.
+    // Off hides the threshold while keeping its paused schedule and history.
     expect(
       screen.queryByRole("textbox", { name: "Custom inactivity days" }),
     ).toBeNull();
-    expect(screen.queryByTestId("worktree-auto-cleanup-schedule")).toBeNull();
+    expect(
+      screen.getByTestId("worktree-auto-cleanup-schedule").textContent,
+    ).toContain("Next check: paused");
     await waitFor(() => {
       expect(chip().textContent).toBe("Cleanup off");
     });
@@ -622,11 +623,7 @@ describe("WorktreeAutoCleanupChip", () => {
     expect(screen.queryByRole("button", { name: /re-?authorize/i })).toBeNull();
   });
 
-  it("shows History only while cleanup is on, and closes the popover on the way", async () => {
-    // The history is automatic runs only - manual deletions never appear in
-    // it - so with the policy off the link is hidden even when earlier runs
-    // exist. A link beside "Cleanup off" read as the place manual deletions
-    // should show up.
+  it("shows automatic cleanup history while off or on and closes the popover on the way", async () => {
     const openHistory = vi.fn();
     const { unmount } = renderChip(
       clientWithPolicy({
@@ -637,7 +634,11 @@ describe("WorktreeAutoCleanupChip", () => {
     );
     await openPopover();
     await loadedCleanupToggle();
-    expect(screen.queryByRole("button", { name: "History" })).toBeNull();
+    expect(
+      screen.getByTestId("worktree-auto-cleanup-schedule").textContent,
+    ).toContain("Next check: paused");
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    expect(openHistory).toHaveBeenCalledTimes(1);
     unmount();
 
     renderChip(
@@ -651,7 +652,7 @@ describe("WorktreeAutoCleanupChip", () => {
     const history = await screen.findByRole("button", { name: "History" });
     fireEvent.click(history);
 
-    expect(openHistory).toHaveBeenCalledTimes(1);
+    expect(openHistory).toHaveBeenCalledTimes(2);
     // History is the full-panel view, so the popover it was reached from gets
     // out of the way rather than floating over the sub-view it opened.
     await waitFor(() => {

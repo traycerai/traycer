@@ -449,7 +449,7 @@ function useLocalDoctorFixMutation(
       // its own: its lifecycle state cannot see a lane the tray or the
       // background reconciler armed. The remaining repairs keep the queueing
       // path, which is right for a host that is already down.
-      // Free port + restart is the third repair that must be REFUSED rather
+      // Free port and restart is the third repair that must be REFUSED rather
       // than queued for a sheet someone is watching: it kills the recorded
       // process and forces a restart, so landing it behind a competing
       // lifecycle write aims a kill the person approved for one state at

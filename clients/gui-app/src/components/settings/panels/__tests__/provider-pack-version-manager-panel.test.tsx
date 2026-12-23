@@ -1,5 +1,18 @@
-import { act, cleanup, render, screen, within } from "@testing-library/react";
-import type { ReactElement } from "react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { useRef, type ReactElement } from "react";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { cancelArmedVersionDelete } from "@/components/settings/panels/provider-pack-version-escape";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -404,6 +417,40 @@ function renderPanel(options: {
       packDisplayName="opencode CLI"
       managedVersions={managed(options.available, options.managedOverrides)}
     />,
+  );
+}
+
+function VersionPickerForEscape(): ReactElement {
+  const content = useRef<HTMLDivElement>(null);
+  return (
+    <Popover>
+      <PopoverTrigger>Open versions</PopoverTrigger>
+      <PopoverContent
+        ref={content}
+        onEscapeKeyDown={(event) =>
+          cancelArmedVersionDelete(event, content.current)
+        }
+      >
+        <ProviderPackVersionManagerPanel
+          environmentPin={null}
+          refusedVersions={[]}
+          runningMacos={null}
+          hostId="host-1"
+          client={null}
+          packId="opencode"
+          packDisplayName="opencode CLI"
+          managedVersions={managed(
+            [
+              version({
+                version: "1.5.0",
+                installState: { status: "installed" },
+              }),
+            ],
+            null,
+          )}
+        />
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -1165,6 +1212,53 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     expect(mocks.removeMutate).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: rowActionName("Delete", "1.5.0") }),
+    );
+  });
+
+  it("uses the first Escape to cancel an armed version inside a popover", async () => {
+    const user = userEvent.setup();
+    render(<VersionPickerForEscape />);
+    await user.click(screen.getByRole("button", { name: "Open versions" }));
+    const trash = screen.getByRole("button", {
+      name: rowActionName("Delete", "1.5.0"),
+    });
+    trash.focus();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Cancel" }),
+    );
+    await user.keyboard("{Escape}");
+    expect(
+      screen.getByRole("button", { name: rowActionName("Delete", "1.5.0") }),
+    ).toBe(document.activeElement);
+    expect(mocks.removeMutate).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", {
+          name: rowActionName("Delete", "1.5.0"),
+        }),
+      ).toBeNull(),
+    );
+    expect(mocks.removeMutate).not.toHaveBeenCalled();
+  });
+
+  it("restores the delete tooltip after focus leaves the cancelled action", async () => {
+    const user = userEvent.setup();
+    render(<VersionPickerForEscape />);
+    await user.click(screen.getByRole("button", { name: "Open versions" }));
+    const trash = screen.getByRole("button", {
+      name: rowActionName("Delete", "1.5.0"),
+    });
+    trash.focus();
+    await user.keyboard("{Enter}{Escape}");
+    await user.tab();
+    const returnedTrash = screen.getByRole("button", {
+      name: rowActionName("Delete", "1.5.0"),
+    });
+    await user.hover(returnedTrash);
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Delete 1.5.0",
     );
   });
 

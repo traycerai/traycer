@@ -320,7 +320,7 @@ function AccountHostLine(props: {
     return props.health === "degraded" ? (
       <span
         data-testid="side-strip-host-degraded"
-        className="text-ui-xs text-warning-foreground"
+        className="min-w-0 truncate text-ui-xs text-warning-foreground"
       >
         {HOST_DEGRADED_LINE}
       </span>
@@ -341,7 +341,7 @@ function AccountHostLine(props: {
             : "side-strip-host-line"
         }
         className={cn(
-          "text-ui-xs",
+          "min-w-0 truncate text-ui-xs",
           props.health === "degraded"
             ? "text-warning-foreground"
             : "text-muted-foreground",

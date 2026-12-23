@@ -82,7 +82,7 @@ const OTHER_COMPUTER_HOST_ID = "other-mac";
 const OTHER_COMPUTER_NAME = `label-${OTHER_COMPUTER_HOST_ID}`;
 const OTHER_COMPUTER_B_HOST_ID = "other-mac-b";
 const OTHER_COMPUTER_B_NAME = `label-${OTHER_COMPUTER_B_HOST_ID}`;
-const OTHER_COMPUTER_LOG_SWITCH = "Include Other computers' log tails";
+const OTHER_COMPUTER_LOG_SWITCH = "Include Recent logs from other computers";
 
 type OtherComputerTailHandler = NonNullable<
   MockHandlerMap<HostRpcRegistry>["diagnostics.logs.tail"]
@@ -624,7 +624,7 @@ async function submitEnabledReport(intent: string): Promise<void> {
 }
 
 async function openOtherComputerLogs(): Promise<void> {
-  const label = await screen.findByText("Other computers' log tails");
+  const label = await screen.findByText("Recent logs from other computers");
   const row = label.parentElement;
   if (row === null) throw new Error("Other computers row is missing");
   fireEvent.click(within(row).getByRole("button", { name: "view" }));
@@ -873,7 +873,7 @@ describe("Report issue dialog — other computers' log tails", () => {
     renderReportIssueDialog(createRunnerHost(harness));
     await waitUntilReportPrepared();
 
-    expect(screen.queryByText("Other computers' log tails")).toBeNull();
+    expect(screen.queryByText("Recent logs from other computers")).toBeNull();
     expect(
       screen.queryByRole("switch", { name: OTHER_COMPUTER_LOG_SWITCH }),
     ).toBeNull();
@@ -960,10 +960,10 @@ describe("Report issue dialog — other computers' log tails", () => {
       await screen.findByRole("switch", { name: OTHER_COMPUTER_LOG_SWITCH }),
     ).not.toBeNull();
     expect(actionDisabled("Save diagnostic bundle")).toBe(false);
-    expect(actionDisabled("Open a GitHub issue")).toBe(false);
+    expect(actionDisabled("Preview public GitHub issue")).toBe(false);
   });
 
-  it("disables Save diagnostic bundle while a computer has not answered, and leaves Open a GitHub issue enabled", async () => {
+  it("disables Save diagnostic bundle while a computer has not answered, and leaves Preview public GitHub issue enabled", async () => {
     let asked = false;
     const harness = createSupportBridgeHarness({
       snapshot: { ...baseSnapshot, privateDeliveryAvailable: false },
@@ -986,7 +986,7 @@ describe("Report issue dialog — other computers' log tails", () => {
       expect(asked).toBe(true);
     });
     expect(actionDisabled("Save diagnostic bundle")).toBe(true);
-    expect(actionDisabled("Open a GitHub issue")).toBe(false);
+    expect(actionDisabled("Preview public GitHub issue")).toBe(false);
   });
 
   it("keeps Save diagnostic bundle disabled on the opened screen until an unanswered computer is frozen", async () => {
@@ -1017,7 +1017,7 @@ describe("Report issue dialog — other computers' log tails", () => {
       },
     });
     fireEvent.click(
-      screen.getByRole("button", { name: "Open a GitHub issue" }),
+      screen.getByRole("button", { name: "Preview public GitHub issue" }),
     );
     await screen.findByRole("heading", { name: "Preview the public issue" });
     fireEvent.click(screen.getByRole("button", { name: "Open GitHub draft" }));
@@ -1078,7 +1078,7 @@ describe("Report issue dialog — other computers' log tails", () => {
       },
     });
     fireEvent.click(
-      screen.getByRole("button", { name: "Open a GitHub issue" }),
+      screen.getByRole("button", { name: "Preview public GitHub issue" }),
     );
     await screen.findByRole("heading", { name: "Preview the public issue" });
     fireEvent.click(screen.getByRole("button", { name: "Open GitHub draft" }));
@@ -1377,7 +1377,7 @@ describe("Report issue dialog — other computers' log tails", () => {
     expect(useAuthStore.getState().profile?.userId).toBe("user-2");
 
     await waitFor(() => {
-      expect(screen.queryByText("Other computers' log tails")).toBeNull();
+      expect(screen.queryByText("Recent logs from other computers")).toBeNull();
       expect(sendReportButton().hasAttribute("disabled")).toBe(false);
     });
     fireEvent.change(bugIntentField(), {
@@ -1387,7 +1387,7 @@ describe("Report issue dialog — other computers' log tails", () => {
 
     await screen.findByRole("heading", { name: "Report sent" });
     expect(lastSubmittedForm(harness).includeOtherHostLogs).toBe(false);
-    expect(screen.queryByText("Other computers' log tails")).toBeNull();
+    expect(screen.queryByText("Recent logs from other computers")).toBeNull();
   });
 
   it("keeps the row gone after the same person signs out and back in", async () => {
@@ -1430,7 +1430,7 @@ describe("Report issue dialog — other computers' log tails", () => {
     });
     expect(useAuthStore.getState().contextMetadata).toBeNull();
     await waitFor(() => {
-      expect(screen.queryByText("Other computers' log tails")).toBeNull();
+      expect(screen.queryByText("Recent logs from other computers")).toBeNull();
       expect(sendReportButton().hasAttribute("disabled")).toBe(false);
     });
     await waitUntilDiscoveryConcluded();
@@ -1456,10 +1456,10 @@ describe("Report issue dialog — other computers' log tails", () => {
       }
       await listingApplied;
     });
-    expect(screen.queryByText("Other computers' log tails")).toBeNull();
+    expect(screen.queryByText("Recent logs from other computers")).toBeNull();
     await submitEnabledReport("The same person signed back in");
     expect(lastSubmittedForm(harness).includeOtherHostLogs).toBe(false);
-    expect(screen.queryByText("Other computers' log tails")).toBeNull();
+    expect(screen.queryByText("Recent logs from other computers")).toBeNull();
   });
 
   it("does not list the next person's computer when the host runtime restarts", async () => {
@@ -1502,7 +1502,7 @@ describe("Report issue dialog — other computers' log tails", () => {
     expect(replacement.auth).not.toBe(previous.auth);
     expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-2");
 
-    expect(screen.queryByText("Other computers' log tails")).toBeNull();
+    expect(screen.queryByText("Recent logs from other computers")).toBeNull();
     expect(screen.queryByText(OTHER_COMPUTER_B_NAME)).toBeNull();
     expect(harness.freezeOtherHostLogCalls).toHaveLength(1);
     await submitEnabledReport("Another person is signed in on a new runtime");
@@ -1529,7 +1529,7 @@ describe("Report issue dialog — other computers' log tails", () => {
     held.release([remoteEntry(OTHER_COMPUTER_HOST_ID, null)]);
     await waitUntilDiscoveryConcluded();
 
-    expect(screen.queryByText("Other computers' log tails")).toBeNull();
+    expect(screen.queryByText("Recent logs from other computers")).toBeNull();
     expect(harness.freezeOtherHostLogCalls).toHaveLength(0);
     await submitEnabledReport("The list arrived for someone else");
     expect(lastSubmittedForm(harness).includeOtherHostLogs).toBe(false);
@@ -1558,7 +1558,7 @@ describe("Report issue dialog — other computers' log tails", () => {
     });
     await waitForRestartedDiscovery(previous);
 
-    expect(screen.getByText("Other computers' log tails")).not.toBeNull();
+    expect(screen.getByText("Recent logs from other computers")).not.toBeNull();
     expect(screen.getByText(OTHER_COMPUTER_NAME)).not.toBeNull();
     expect(screen.getByText(tailLine)).not.toBeNull();
     await submitEnabledReport("The same person still holds this draft");
@@ -1587,7 +1587,7 @@ describe("Report issue dialog — other computers' log tails", () => {
     openManualReport();
     await waitUntilReportPrepared();
 
-    expect(screen.queryByText("Other computers' log tails")).toBeNull();
+    expect(screen.queryByText("Recent logs from other computers")).toBeNull();
     expect(harness.freezeOtherHostLogCalls).toHaveLength(0);
     await submitEnabledReport("Nobody is signed in");
     expect(lastSubmittedForm(harness).includeOtherHostLogs).toBe(false);
@@ -1627,7 +1627,7 @@ describe("Report issue dialog — other computers' log tails", () => {
       expect(sendReportButton().hasAttribute("disabled")).toBe(false);
     });
 
-    expect(screen.getByText("Other computers' log tails")).not.toBeNull();
+    expect(screen.getByText("Recent logs from other computers")).not.toBeNull();
     expect(harness.freezeOtherHostLogCalls).toHaveLength(0);
     expect(tailRequests).toBe(1);
     fireEvent.change(bugIntentField(), {

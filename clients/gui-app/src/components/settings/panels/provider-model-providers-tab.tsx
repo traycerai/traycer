@@ -204,6 +204,8 @@ function disconnectDescription(
   if (entry.configDeclaredCustom) {
     return `Disconnect ${entry.name}? Its declaration stays in ${providerLabel}'s config file, so you can turn it back on later.`;
   }
+  if (disconnectWritesConfig(entry))
+    return `Disconnect ${entry.name} from ${providerLabel}?`;
   return `Remove the stored ${entry.name} credential from ${providerLabel}? If an environment variable or config file also provides it, ${entry.name} keeps working from that source.`;
 }
 
@@ -833,13 +835,18 @@ export function ProviderModelProvidersTab(props: {
         onOpenChange={(open) => {
           if (!open) setDisconnectTarget(null);
         }}
-        title="Disconnect provider"
+        title={modelProviderDisconnectTitle(activeDialogs.disconnect)}
         description={modelProviderDisconnectText(
           activeDialogs.disconnect,
           providerLabel,
         )}
         cascadeSummary={null}
-        actionLabel="Disconnect"
+        actionLabel={
+          activeDialogs.disconnect !== null &&
+          disconnectWritesConfig(activeDialogs.disconnect)
+            ? "Disconnect provider"
+            : "Remove credential"
+        }
         isPending={disconnectPending}
         onConfirm={handleDisconnect}
       />
@@ -1142,6 +1149,14 @@ function entryById(
 ): ModelProviderEntry | null {
   if (id === null) return null;
   return entries.find((entry) => entry.id === id) ?? null;
+}
+
+function modelProviderDisconnectTitle(
+  target: ModelProviderEntry | null,
+): string {
+  if (target === null) return "Disconnect provider?";
+  if (disconnectWritesConfig(target)) return `Disconnect ${target.name}?`;
+  return `Remove the saved credential for ${target.name}?`;
 }
 
 function modelProviderDisconnectText(

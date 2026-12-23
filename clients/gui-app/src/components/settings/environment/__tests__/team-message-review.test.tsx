@@ -97,8 +97,7 @@ afterEach(() => {
 const GET_METHOD = "environment.configuration.a2aScreeningPolicy.get";
 const HUMAN_COPY =
   "Admins approve or reject messages from other environments before the bot sees them.";
-const AUTO_COPY =
-  "Auto checks messages from other environments, counting toward your team's usual AI usage. Admins review any message Auto flags, is unsure about, or can't check.";
+const AUTO_COPY = "Auto checks messages from other environments.";
 const UNAVAILABLE = "Message review is unavailable right now.";
 
 const putBodySchema = z.object({
@@ -490,6 +489,11 @@ describe("TeamMessageReview", () => {
     it("saves the mode against the revision read and shows the new mode's copy", async () => {
       const { authn } = mountReview(teamSource("admin"), SAVED);
       expect(await screen.findByText(HUMAN_COPY)).toBeTruthy();
+      expect(
+        screen.getByText(
+          "Auto counts toward your team's usual AI usage. Admins review messages it flags, is unsure about, or can't check.",
+        ),
+      ).toBeTruthy();
       expect(pressed("Human review")).toBe(true);
 
       await userEvent.click(await enabledAuto());

@@ -85,8 +85,8 @@ export const EMPTY_AUTO_POLICY_SECTIONS: AutoPolicySections = {
 
 /**
  * The storage heading of each section. These are the words the host's parser
- * recognises, not the tab's labels ("Always allow", "Ask first", "Never
- * allow"): the stored document is prose the judge reads, and renaming a heading
+ * recognises, not the tab's labels ("Always allow", "Ask unless explicitly
+ * requested", "Always ask me"): the stored document is prose the judge reads, and renaming a heading
  * there is a host change.
  */
 const AUTO_POLICY_SECTION_HEADINGS: Readonly<

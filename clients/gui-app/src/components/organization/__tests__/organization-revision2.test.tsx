@@ -371,7 +371,7 @@ describe("organization Revision 2", () => {
     expect(screen.getByLabelText("Labels").textContent).toContain("Shared");
     expect(screen.queryByText("Applied labels")).toBeNull();
     expect(screen.queryByText("Your labels")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Manage Labels" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Manage labels" })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Options for Owned" }));
     expect(screen.getByRole("menuitem", { name: "Edit label" })).toBeTruthy();
@@ -452,7 +452,7 @@ describe("organization Revision 2", () => {
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(screen.getByRole("heading", { name: "Manage Labels" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Manage labels" })).toBeTruthy();
     expect(screen.getByLabelText("Labels")).toBe(labelsSection);
     expect(screen.getByRole("searchbox", { name: /labels/i })).toBe(search);
     expect(screen.getByDisplayValue("own")).toBe(search);
@@ -475,7 +475,7 @@ describe("organization Revision 2", () => {
     expect(screen.getByRole("heading", { name: "Delete label" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(screen.getByRole("heading", { name: "Manage Labels" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Manage labels" })).toBeTruthy();
     expect(screen.getByText("Owned")).toBeTruthy();
     expect(state.command).not.toHaveBeenCalled();
   });

@@ -56,7 +56,7 @@ const MODE_DESCRIPTION: Readonly<Record<EnvironmentA2aScreeningMode, string>> =
   {
     human:
       "Admins approve or reject messages from other environments before the bot sees them.",
-    auto: "Auto checks messages from other environments, counting toward your team's usual AI usage. Admins review any message Auto flags, is unsure about, or can't check.",
+    auto: "Auto checks messages from other environments.",
   };
 
 const utf8 = new TextEncoder();
@@ -371,6 +371,10 @@ function MessageReviewEditor(props: {
         ) : null}
         <p className="text-ui-xs text-muted-foreground">
           {MODE_DESCRIPTION[policy.mode]}
+        </p>
+        <p className="text-ui-xs text-muted-foreground">
+          Auto counts toward your team's usual AI usage. Admins review messages
+          it flags, is unsure about, or can't check.
         </p>
         {props.canChooseAuto ? null : (
           <p className="text-ui-xs text-muted-foreground">

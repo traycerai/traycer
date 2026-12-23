@@ -643,7 +643,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       await userEvent.click(screen.getByTestId("provider-auto-judge-select"));
       await userEvent.click(
         await screen.findByRole("option", {
-          name: "Claude Code review — Free, ignores your Traycer rules",
+          name: "Claude Code review — No extra charge, ignores your Traycer rules",
         }),
       );
     };
@@ -675,7 +675,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await userEvent.click(screen.getByTestId("provider-auto-judge-select"));
     await userEvent.click(
       await screen.findByRole("option", {
-        name: "Antigravity review — Free, ignores your Traycer rules",
+        name: "Antigravity review — No extra charge, ignores your Traycer rules",
       }),
     );
     await waitFor(() => {

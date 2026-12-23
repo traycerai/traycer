@@ -1205,7 +1205,7 @@ describe("a relaunch", () => {
     expect(await quitOutcome()).toBe("app quit");
     expect(a.quitQuestions).toHaveLength(0);
     expect(b.quitQuestions).toHaveLength(0);
-    // Only the initial "Move to Applications Folder" prompt showed.
+    // Only the initial "Move to Applications" prompt showed.
     expect(shell.dialogCalls).toHaveLength(1);
   });
 
@@ -1222,7 +1222,7 @@ describe("a relaunch", () => {
       await vi.waitFor(() => {
         expect(shell.pendingDialogs).toHaveLength(1);
       }, UNTIL_SETTLED);
-      // Accept the initial "Move to Applications Folder" dialog.
+      // Accept the initial "Move to Applications" dialog.
       shell.pendingDialogs[0].resolve({ response: 0 });
 
       await vi.waitFor(() => {
@@ -1263,7 +1263,7 @@ describe("a relaunch", () => {
     await vi.waitFor(() => {
       expect(shell.pendingDialogs).toHaveLength(2);
     }, UNTIL_SETTLED);
-    // Accept "Move to Applications Folder" while Host Quit is still in flight.
+    // Accept "Move to Applications" while Host Quit is still in flight.
     shell.pendingDialogs[1].resolve({ response: 0 });
     await movePromise;
 

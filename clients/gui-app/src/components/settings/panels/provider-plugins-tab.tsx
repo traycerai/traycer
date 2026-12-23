@@ -141,8 +141,8 @@ function PluginsNotices(props: {
       {props.reloadHint ? (
         <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-ui-xs text-muted-foreground">
           {props.openChatsApplyNextMessage
-            ? "Plugin changes applied. Open agents that use this plugin setup pick them up with their next message. An agent that has to restart for a change stops its background work."
-            : "Plugin changes applied. Restart the provider agent for them to take effect in active sessions."}
+            ? "Plugin changes applied. Open agents that use this plugin setup pick them up with their next message."
+            : "Plugin changes applied. Open agents may need a restart to pick up this change. Restarting stops their background work."}
         </div>
       ) : null}
       {props.localError !== null ? (
@@ -483,8 +483,8 @@ function pluginRemoveDescription(
 ): string {
   if (target === null) return "";
   const impact = appliesNextMessage
-    ? "Agents that restart will stop their background work."
-    : "Restart the provider agent for the change to take effect in active sessions.";
+    ? "Open agents that use this setup pick up the removal with their next message."
+    : "Open agents may need a restart to pick up this change. Restarting stops their background work.";
   return impact;
 }
 

@@ -12,7 +12,9 @@ import { useKeybindingStore } from "@/stores/settings/keybinding-store";
  */
 async function openDoneMenu(): Promise<HTMLElement> {
   render(<InspectorShell onExit={() => {}}>{null}</InspectorShell>);
-  await userEvent.click(screen.getByRole("button", { name: "More ways out" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Finish or discard layout changes" }),
+  );
   return screen.getByRole("menuitem", { name: /^Done/ });
 }
 

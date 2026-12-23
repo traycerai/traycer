@@ -38,6 +38,57 @@ function fillApiKey(input: HTMLElement, value: string): void {
 }
 
 describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_options, permissions & model providers", () => {
+  it("waits for native discovery before declaring the connected list empty", async () => {
+    const harness = await mountProvidersPage({
+      items: () => [],
+      extraHandlers: {},
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/model-provider-keys",
+      () => jsonEnvironmentAnswer({ modelProviderKeys: [] }),
+    );
+    const base = {
+      kind: "host" as const,
+      hostId: reachableHost.hostId,
+      hostDisplayName: "Mac",
+      environmentName: "Acme",
+      overrides: [],
+      focusKey: null,
+      overridesReady: true,
+      nativeProviders: [],
+      liveClient: null,
+      offlineNote: null,
+    };
+    const section = (nativeDiscovery: "loading" | "ready" | "unavailable") => (
+      <CloudModelProvidersSection
+        environmentId="env-a"
+        providerId="opencode"
+        items={[]}
+        canEdit
+        mode={{ ...base, nativeDiscovery }}
+      />
+    );
+    const view = render(section("loading"), { wrapper: harness.Wrapper });
+    await userEvent.click(
+      await screen.findByTestId("model-providers-filter-button"),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitemradio", { name: "Connected" }),
+    );
+    expect(
+      await screen.findByText("Checking this host’s connections…"),
+    ).toBeTruthy();
+    expect(screen.queryByText("No connected model providers.")).toBeNull();
+    view.rerender(section("unavailable"));
+    expect(
+      screen.getByText(
+        "No shared credentials match. This host’s connections couldn’t be checked.",
+      ),
+    ).toBeTruthy();
+    view.rerender(section("ready"));
+    expect(screen.getByText("No connected model providers.")).toBeTruthy();
+  });
+
   it("supports Cloud Model Providers search, filter, PUT/DELETE API keys, and visibility toggle on OpenCode", async () => {
     const items: EnvironmentConfigurationItem[] = [
       configurationItem({
@@ -513,6 +564,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       overrides: [],
       focusKey: null,
       overridesReady: true,
+      nativeDiscovery: "ready" as const,
       nativeProviders: [native],
       liveClient: resolveNamedHostClient(
         requireTeamEnvironmentAuthnBinding(),

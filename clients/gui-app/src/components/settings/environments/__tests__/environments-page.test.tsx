@@ -495,7 +495,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     renderWithProviders(<EnvironmentsPage />);
     expect(
       screen.getByTestId("environments-preview-host-00000000-0101").textContent,
-    ).toContain("Studio0101This Mac");
+    ).toContain("Studio0101This computer");
     expect(
       screen.getByTestId("environments-preview-host-00000000-0202").textContent,
     ).toContain("Studio0202");
@@ -1058,7 +1058,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it("switches environment on explicit Open click, maps returnSection, and restores This Mac via sidebar button", () => {
+  it("switches environment on explicit Open click, maps returnSection, and restores This computer via sidebar button", () => {
     const localMacRow = makeLocalRow({
       hostId: "host-mac",
       name: "MacBook Pro",
@@ -1113,10 +1113,10 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(spies.setSection).toHaveBeenCalledWith("providers");
 
     const returnBtn = screen.getByTestId("environment-return-this-mac");
-    expect(returnBtn.textContent).toContain("MacBook Pro · This Mac");
+    expect(returnBtn.textContent).toContain("MacBook Pro · This computer");
     // Preview another row and enter a search query while on EnvironmentsPage,
-    // then click `<- MacBook Pro · This Mac`: activePick returns to This Mac and
-    // transient preview/search state resets so the detail pane follows This Mac.
+    // then click `<- MacBook Pro · This computer`: activePick returns to This computer and
+    // transient preview/search state resets so the detail pane follows This computer.
     fireEvent.click(screen.getByTestId("environments-row-personal"));
     fireEvent.change(screen.getByTestId("environments-search-input"), {
       target: { value: "Personal" },
@@ -1193,7 +1193,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(useOnePlanMoveStore.getState().request).toBeNull();
   });
 
-  it("uses the team owner for This Mac when team labels collide", () => {
+  it("uses the team owner for This computer when team labels collide", () => {
     const [personal, acme] = harnessState.environments;
     const [mac] = harnessState.hostScope.hosts;
     harnessState.personalRunning = {
@@ -1213,7 +1213,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     };
     const page = renderWithProviders(<SidebarAndPage />);
     const row = screen.getByTestId("environments-row-team-env-acme");
-    expect(row.textContent).toContain("This Mac");
+    expect(row.textContent).toContain("This computer");
 
     harnessState.environments = [
       personal,
@@ -1234,10 +1234,10 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       activeHostId: mac.hostId,
     });
     page.rerender(<SidebarAndPage />);
-    expect(row.textContent).toContain("This Mac");
+    expect(row.textContent).toContain("This computer");
     expect(
       screen.getByTestId("environments-row-team-env-other").textContent,
-    ).not.toContain("This Mac");
+    ).not.toContain("This computer");
     fireEvent.click(screen.getByTestId("environment-return-this-mac"));
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "team",
@@ -1245,7 +1245,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     });
   });
 
-  it("waits for confirmed Personal placement before showing This Mac", () => {
+  it("waits for confirmed Personal placement before showing This computer", () => {
     const team = { kind: "team", environmentId: "env-acme" } as const;
     setPickDirectly(team);
     const confirmed = harnessState.personalRunning;
@@ -1305,7 +1305,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     };
     page.rerender(<SidebarAndPage />);
     expect(screen.getByTestId("environment-return-this-mac").textContent).toBe(
-      "Personal · This Mac",
+      "Personal · This computer",
     );
     expect(subtitle.textContent).toContain("is in Personal");
     expect(screen.getByTestId("environments-detail-meta").textContent).toBe(

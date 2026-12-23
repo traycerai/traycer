@@ -497,7 +497,7 @@ describe("SecretEnvironmentRow", () => {
     await user.click(confirm);
 
     expect((await screen.findByTestId("secret-remove-error")).textContent).toBe(
-      "Only an older value was deleted. This key is still saved; remove it again.",
+      "Only an older value was deleted. The current value is still active; remove it again.",
     );
     expect(destroyRequests(mounted)).toEqual([destroyOf(VERSION_1_ID)]);
     // The answer is final for this panel: only Close is left.

@@ -1,3 +1,4 @@
+import { cancelArmedVersionDelete } from "@/components/settings/panels/provider-pack-version-escape";
 import {
   createContext,
   useContext,
@@ -731,6 +732,7 @@ function HostManagedVersionMenu(props: {
   readonly versionLabel: string;
 }): ReactNode {
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const insets = useSafeAreaCollisionPadding();
   const [dialogContainer, setDialogContainer] = useState<HTMLElement | null>(
     null,
@@ -759,6 +761,10 @@ function HostManagedVersionMenu(props: {
         </Button>
       </PopoverTrigger>
       <PopoverContent
+        ref={contentRef}
+        onEscapeKeyDown={(event) =>
+          cancelArmedVersionDelete(event, contentRef.current)
+        }
         layout="bare"
         align="end"
         container={dialogContainer ?? undefined}

@@ -4903,7 +4903,7 @@ describe("<ProvidersSettingsPanel />", () => {
       const dialog = openResetDialog();
       fireEvent.click(
         within(dialog).getByRole("button", {
-          name: PROVIDER_SETTINGS_RESET_LABEL,
+          name: "Reset all providers",
         }),
       );
 
@@ -4926,7 +4926,7 @@ describe("<ProvidersSettingsPanel />", () => {
       const dialog = openResetDialog();
       fireEvent.click(
         within(dialog).getByRole("button", {
-          name: PROVIDER_SETTINGS_RESET_LABEL,
+          name: "Reset all providers",
         }),
       );
 

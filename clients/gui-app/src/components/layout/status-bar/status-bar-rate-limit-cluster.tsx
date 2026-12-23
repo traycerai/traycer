@@ -1,10 +1,14 @@
-import { createPortal } from "react-dom";
-import { useStatusBarUsageRefreshTarget } from "@/components/layout/status-bar/status-bar-usage-refresh-context";
+import { useStatusBarUsageRefreshPublisher } from "@/components/layout/status-bar/status-bar-usage-refresh-context";
+import { StatusBarRateLimitRefresh } from "@/components/layout/status-bar/status-bar-rate-limit-refresh";
 import { SAMPLE_USAGE_USED_PERCENT } from "@/components/sample-workspace/sample-workspace-scene";
 import { useSampleScene } from "@/components/sample-workspace/sample-scene-context";
-import { useEffect, useEffectEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  type ReactNode,
+} from "react";
 import { PopoverTrigger } from "@/components/ui/popover";
-import { RefreshIconButton } from "@/components/refresh-icon-button";
 import { UsageGlyph } from "@/components/layout/header/rate-limit-icon";
 import {
   statusBarClusterSegments,
@@ -25,7 +29,6 @@ import {
   type StatusBarRateLimitCluster as StatusBarRateLimitClusterModel,
   type StatusBarRateLimitHttpRefetch,
   type StatusBarRateLimitMountTarget,
-  type StatusBarRateLimitRefreshModel,
   type StatusBarRateLimitRetryTarget,
   type StatusBarScheduledTransientRead,
 } from "@/hooks/rate-limits/use-status-bar-rate-limit-segments";
@@ -84,7 +87,8 @@ export function StatusBarRateLimitCluster(props: {
   /** Whether a Customize session is live - hidden providers stay clickable. */
   readonly editing: boolean;
 }): ReactNode {
-  const refreshTarget = useStatusBarUsageRefreshTarget();
+  const publishRefresh = useStatusBarUsageRefreshPublisher();
+  const mobile = useIsMobileViewport();
   const display = useStatusBarUsageDisplay();
   const compact =
     resolveReadingDensity(useRegionDensity("usageLimits"), "status-bar") ===
@@ -111,6 +115,10 @@ export function StatusBarRateLimitCluster(props: {
       // actually went to.
       retryHostId: fetchScope?.hostId ?? null,
     });
+  useLayoutEffect(() => {
+    publishRefresh?.({ refresh, disabled: cluster.kind !== "segments" });
+  }, [publishRefresh, refresh, cluster.kind]);
+  useLayoutEffect(() => () => publishRefresh?.(null), [publishRefresh]);
   // A person asking for one account's reading, from the segment that said it
   // could not load one. Forced, which is what tells the host this is not an
   // automatic caller: it passes the read floors that exist to keep automatic
@@ -191,28 +199,17 @@ export function StatusBarRateLimitCluster(props: {
       */}
       {/* The refresh affordance is not a customizable region, so it dims with
           the rest of the passive chrome while a layout session is live (4.2). */}
-      <span
-        data-layout-passive
-        className="flex shrink-0 items-center pl-1 md:hidden"
-      >
-        <StatusBarRateLimitRefresh
-          refresh={refresh}
-          label="Refresh usage"
-          // Nothing to refresh is not the same as a refresh that failed, so
-          // the control stays visible and says why it is off.
-          disabled={cluster.kind !== "segments"}
-        />
-      </span>
-      {refreshTarget === null
-        ? null
-        : createPortal(
-            <StatusBarRateLimitRefresh
-              refresh={refresh}
-              label="Refresh status bar profiles"
-              disabled={cluster.kind !== "segments"}
-            />,
-            refreshTarget,
-          )}
+      {mobile ? (
+        <span data-layout-passive className="flex shrink-0 items-center pl-1">
+          <StatusBarRateLimitRefresh
+            refresh={refresh}
+            label="Refresh usage"
+            // Nothing to refresh is not the same as a refresh that failed, so
+            // the control stays visible and says why it is off.
+            disabled={cluster.kind !== "segments"}
+          />
+        </span>
+      ) : null}
       {mountTargets.map((target) => (
         <StatusBarProviderMountRefresh
           key={`${target.providerId}:${target.profileId ?? ""}`}
@@ -273,11 +270,15 @@ export function StatusBarUsageTrigger(props: {
   const { cluster, display } = props;
   const mobile = useIsMobileViewport();
   const segments = statusBarClusterSegments(cluster);
-  const limited = segments.find((segment) =>
-    segment.windows.some((window) => window.severity === "limited"),
+  const limited = segments.find(
+    (segment) =>
+      segment.state === "live" &&
+      segment.windows.some((window) => window.severity === "limited"),
   );
-  const runningLow = segments.find((segment) =>
-    segment.windows.some((window) => window.severity === "running_low"),
+  const runningLow = segments.find(
+    (segment) =>
+      segment.state === "live" &&
+      segment.windows.some((window) => window.severity === "running_low"),
   );
   const failed = segments.find(
     (segment) => segment.state === "transient" || segment.state === "degraded",
@@ -326,6 +327,7 @@ export function StatusBarUsageTrigger(props: {
         // The desktop summary opens its warning's profile. On phone, a
         // pointer can instead identify the reading under it.
         onClick={(event) => {
+          if (event.currentTarget.getAttribute("data-state") === "open") return;
           if (!mobile && warning !== undefined) {
             props.onRevealProfile({
               providerId: warning.providerId,
@@ -584,49 +586,6 @@ function statusBarSegmentAtClick(
  * The http lane refetches its own observers, which are the only enabled ones
  * in the cluster.
  */
-function StatusBarRateLimitRefresh(props: {
-  readonly refresh: StatusBarRateLimitRefreshModel;
-  readonly label: string;
-  readonly disabled: boolean;
-}): ReactNode {
-  const fetchScope = useProviderRateLimitFetchScope();
-  const hasTarget =
-    props.refresh.ephemeralTargets.length > 0 ||
-    props.refresh.httpRefetches.length > 0;
-  // Fire-and-forget, exactly as the popover's Refresh all is: the spinner is
-  // driven by the observers' own fetching state, not by awaiting a round whose
-  // slowest target would hold every other one's spinner.
-  const refreshAll = (): Promise<void> => {
-    const reads = [
-      ...props.refresh.ephemeralTargets.map((target) =>
-        fetchProviderRateLimits(
-          fetchScope,
-          {
-            providerId: target.providerId,
-            accountContext: DEFAULT_ACCOUNT_CONTEXT,
-            profileId: target.profileId,
-          },
-          { force: true },
-        ),
-      ),
-      ...props.refresh.httpRefetches.map((entry) => entry.refetch()),
-    ];
-    void refetchProvidersListAfterRefresh(fetchScope, reads);
-    return Promise.resolve();
-  };
-  return (
-    <RefreshIconButton
-      onRefresh={refreshAll}
-      label={props.label}
-      refreshing={props.refresh.ephemeralFetching || props.refresh.httpFetching}
-      disabledReason={
-        props.disabled || !hasTarget ? "nothing to refresh" : undefined
-      }
-      className="size-5 rounded-md"
-    />
-  );
-}
-
 /**
  * One target's cold-start pull, through `fetchProviderRateLimits`.
  *

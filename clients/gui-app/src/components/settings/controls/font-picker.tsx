@@ -2,7 +2,6 @@ import { useRef, useState } from "react";
 import { ChevronsUpDown, RotateCcw } from "lucide-react";
 import {
   Command,
-  CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
@@ -24,16 +23,58 @@ interface FontPickerProps {
   readonly value: string | null;
   readonly onChange: (next: string | null) => void;
   readonly options: readonly InstalledFont[];
+  readonly status: "loading" | "failed" | "ready";
+  readonly onRetry: () => void;
   readonly defaultLabel: string;
   readonly resetTooltip: string;
   readonly ariaLabel: string;
+}
+
+function FontPickerStatus(props: {
+  readonly status: FontPickerProps["status"];
+  readonly filteredCount: number;
+  readonly showCustom: boolean;
+  readonly query: string;
+  readonly onRetry: () => void;
+}) {
+  if (props.status === "loading") {
+    return (
+      <p role="status" className="px-2 py-3 text-ui-xs text-muted-foreground">
+        Loading fonts…
+      </p>
+    );
+  }
+  if (props.status === "failed") {
+    return (
+      <div
+        role="alert"
+        className="flex items-center gap-2 px-2 py-3 text-ui-xs text-muted-foreground"
+      >
+        <span>Couldn’t load fonts.</span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={props.onRetry}
+        >
+          Retry
+        </Button>
+      </div>
+    );
+  }
+  if (props.filteredCount > 0 || props.showCustom) return null;
+  return (
+    <p className="px-2 py-3 text-ui-xs text-muted-foreground">
+      {props.query ? "No matching fonts." : "No fonts found."}
+    </p>
+  );
 }
 
 /**
  * Searchable font picker modeled on `ThemePresetPicker` (Popover + cmdk
  * combobox, portaled into the enclosing Settings dialog so its scroll shard
  * still works). The first entry is always the group's default ("Figtree
- * (Default)" / "System Default" / "Same as code font"), which stores `null`.
+ * (default)" / "System default" / "Same as code font"), which stores `null`.
  * Typing a name absent from `options` offers a "Use <typed>" item so an
  * unlisted or misdetected font - and non-desktop hosts, which have no
  * enumerated list at all - still works.
@@ -57,6 +98,7 @@ export function FontPicker(props: FontPickerProps) {
       ? options
       : options.filter((font) => font.family.toLowerCase().includes(needle));
   const showCustom =
+    props.status === "ready" &&
     trimmedQuery.length > 0 &&
     !options.some((font) => font.family.toLowerCase() === needle);
 
@@ -171,10 +213,14 @@ export function FontPicker(props: FontPickerProps) {
                   </CommandItem>
                 </CommandGroup>
               ) : null}
-              {filtered.length === 0 && !showCustom ? (
-                <CommandEmpty>No matching fonts.</CommandEmpty>
-              ) : null}
-              {filtered.length > 0 ? (
+              <FontPickerStatus
+                status={props.status}
+                filteredCount={filtered.length}
+                showCustom={showCustom}
+                query={trimmedQuery}
+                onRetry={props.onRetry}
+              />
+              {props.status === "ready" && filtered.length > 0 ? (
                 <CommandGroup heading="Installed fonts">
                   {filtered.map((font) => (
                     <CommandItem

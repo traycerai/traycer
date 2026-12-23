@@ -40,10 +40,10 @@ export function stopSharingDescription(hostName: string): string {
  */
 export function stopPreviewChangedLine(labels: readonly string[]): string {
   const changed =
-    "What stopping using Personal touches changed since you opened it.";
+    "The list changed. Review it again before you stop using Personal.";
   return labels.length === 0
     ? changed
-    : `${changed} Now needs a choice: ${labels.join(", ")}.`;
+    : `${changed} Choose what to keep for ${labels.join(", ")}.`;
 }
 
 const CHOOSE_HERE = "Choose what happens to it here when you stop.";

@@ -143,7 +143,8 @@ function NativeAutoJudgeControls(props: {
               Traycer review — Uses your rules
             </SelectItem>
             <SelectItem value="provider">
-              {providerName} review — Free, ignores your Traycer rules
+              {providerName} review — No extra charge, ignores your Traycer
+              rules
             </SelectItem>
           </SelectContent>
         </Select>

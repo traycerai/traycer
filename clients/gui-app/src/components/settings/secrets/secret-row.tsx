@@ -30,6 +30,7 @@ import {
   SECRET_RECOVERY_FALLBACK,
   SECRET_RECOVERY_STEPS,
   SECRET_RECOVERY_TITLE,
+  SECRET_REMOVE_NOT_CURRENT,
   SECRET_REVOKED_LABEL,
   secretAddedClause,
   secretRemovePreview,
@@ -102,7 +103,7 @@ function removalFailure(
       secretChangeRefusalLine("destroy", answer.code) ??
       "That didn't go through."
     );
-  return null;
+  return answer?.outcome === "destroyed" ? SECRET_REMOVE_NOT_CURRENT : null;
 }
 
 function removeBlockedReason(
@@ -436,8 +437,8 @@ export function SecretRow(props: {
         description={
           <>
             <span className="block">
-              Removing this secret revokes its current value. Sandboxes and
-              connectors using it may lose access.
+              If this version is still current, removing it revokes the secret.
+              Sandboxes and connectors using it may lose access.
             </span>
             {usedBy === null ? null : (
               <span className="block" data-testid="secret-remove-used-by">

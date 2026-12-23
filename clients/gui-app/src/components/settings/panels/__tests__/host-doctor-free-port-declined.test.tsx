@@ -193,7 +193,7 @@ function renderCard(management: IHostManagement): void {
 
 async function clickFreePortFixAndConfirm(): Promise<void> {
   const fixButton = await screen.findByRole("button", {
-    name: /Free port \+ restart/i,
+    name: /Free port and restart/i,
   });
   fireEvent.click(fixButton);
   const confirmButton = await screen.findByTestId("confirm-action");
@@ -225,9 +225,12 @@ describe("free-port `declined` — the bridge card's own freePortMutation", () =
 
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
-    expect(toast.info).toHaveBeenCalledWith("Free port + restart didn't run", {
-      description: FOREGROUND_REFUSAL_MESSAGE,
-    });
+    expect(toast.info).toHaveBeenCalledWith(
+      "Free port and restart didn't run",
+      {
+        description: FOREGROUND_REFUSAL_MESSAGE,
+      },
+    );
   });
 
   it("RED: a declined refusal (none-quiesce) shows a declined notice, not success or Fix failed", async () => {
@@ -254,9 +257,12 @@ describe("free-port `declined` — the bridge card's own freePortMutation", () =
 
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
-    expect(toast.info).toHaveBeenCalledWith("Free port + restart didn't run", {
-      description: NONE_QUIESCE_MESSAGE,
-    });
+    expect(toast.info).toHaveBeenCalledWith(
+      "Free port and restart didn't run",
+      {
+        description: NONE_QUIESCE_MESSAGE,
+      },
+    );
   });
 
   it("GREEN control: an applied result shows Restarted with port freed", async () => {

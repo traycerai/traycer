@@ -480,8 +480,8 @@ function HostProviderPickerMenu(props: {
                 value={menuQuery}
                 onChange={(event) => setMenuQuery(event.target.value)}
                 onKeyDown={(event) => event.stopPropagation()}
-                placeholder="Search providers"
-                aria-label="Search providers"
+                placeholder="Search enabled providers…"
+                aria-label="Search enabled providers"
                 autoComplete="off"
                 spellCheck={false}
                 size="xs"
@@ -492,7 +492,7 @@ function HostProviderPickerMenu(props: {
         ) : null}
         {visibleMenuProviders.length === 0 ? (
           <p className="px-2.5 py-2 text-ui-xs text-muted-foreground">
-            No provider matches
+            No enabled providers match.
           </p>
         ) : (
           visibleMenuProviders.map((pid) => {
@@ -545,6 +545,7 @@ function HostProviderActiveSegment(props: {
   readonly liveState: ProviderCliState | null;
   readonly liveStateLoading: boolean;
   readonly nativeModelProviders: readonly HostNativeModelProvider[];
+  readonly nativeDiscovery: "loading" | "ready" | "unavailable";
   readonly antigravityContext: AntigravityAccountTabContext | null;
   readonly antigravitySelection: AntigravityAccountSelection | null;
 }): ReactNode {
@@ -619,6 +620,7 @@ function HostProviderActiveSegment(props: {
             focusKey: props.focusKey,
             overridesReady: props.overridesReady,
             nativeProviders: props.nativeModelProviders,
+            nativeDiscovery: props.nativeDiscovery,
             liveClient: props.readiness.liveReadable
               ? props.readiness.client
               : null,
@@ -692,6 +694,19 @@ function isCloudQuerySettled(
   isInvalidated: boolean | undefined,
 ): boolean {
   return query.isSuccess && !query.isFetching && isInvalidated !== true;
+}
+
+function nativeModelDiscoveryState(input: {
+  readonly activeProvider: ProviderId | null;
+  readonly liveReadable: boolean;
+  readonly isError: boolean;
+  readonly data: { readonly result: { readonly ok: boolean } } | undefined;
+}): "loading" | "ready" | "unavailable" {
+  if (input.activeProvider !== "opencode") return "ready";
+  if (!input.liveReadable || input.isError) return "unavailable";
+  if (input.data === undefined) return "loading";
+  if (!input.data.result.ok) return "unavailable";
+  return "ready";
 }
 
 /** Cloud overrides stay available offline. Host-only reads never wake a sandbox. */
@@ -813,6 +828,13 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
       }),
       staleTime: 60_000,
     },
+  });
+
+  const nativeDiscovery = nativeModelDiscoveryState({
+    activeProvider,
+    liveReadable: readiness.liveReadable,
+    isError: liveModelProvidersQuery.isError,
+    data: liveModelProvidersQuery.data,
   });
 
   const hostSupportsModelProviderDisconnect =
@@ -964,6 +986,7 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
             liveState={liveState}
             liveStateLoading={liveStateLoading}
             nativeModelProviders={nativeModelProviders}
+            nativeDiscovery={nativeDiscovery}
             antigravityContext={antigravityContext}
             antigravitySelection={antigravitySelection}
           />

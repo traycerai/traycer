@@ -159,7 +159,7 @@ export function HostOverviewNameAction(props: {
   // `pending` below is only reachable because `failed` outlives the retry it
   // starts (see the prop's own note). Sibling `host-doctor-card.tsx` had the
   // identical shape and was fixed the OTHER way — by deleting its unreachable
-  // pending gate — because there a shared "Running Doctor…" line already owns
+  // pending gate — because there a shared "Running diagnostics…" line already owns
   // the in-flight surface. This button has no such replacement: drop the
   // spinner here and the press has no acknowledgement at all.
   if (props.failed) {
@@ -339,6 +339,7 @@ export function HostOverviewHeaderActions(props: {
    */
   readonly primaryAction: ReactNode | null;
   readonly menuItems?: ReactNode;
+  readonly destructiveMenuItems?: ReactNode;
   readonly restartDegrade: OverviewDegradeReason | null;
   readonly doctorDegrade: OverviewDegradeReason | null;
   readonly restartPending: boolean;
@@ -387,7 +388,7 @@ export function HostOverviewHeaderActions(props: {
             onSelect={props.onRestart}
           />
           <HostOverviewMenuAction
-            label="Run doctor"
+            label="Run diagnostics"
             hostName={hostName}
             icon={<Stethoscope className="size-3.5" aria-hidden />}
             degrade={props.doctorDegrade}
@@ -424,6 +425,13 @@ export function HostOverviewHeaderActions(props: {
             <Copy className="size-3.5" aria-hidden />
             Copy host ID
           </DropdownMenuItem>
+          {props.destructiveMenuItems === null ||
+          props.destructiveMenuItems === undefined ? null : (
+            <>
+              <DropdownMenuSeparator />
+              {props.destructiveMenuItems}
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

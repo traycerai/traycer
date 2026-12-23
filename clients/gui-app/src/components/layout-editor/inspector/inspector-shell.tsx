@@ -242,7 +242,11 @@ function DoneButton(props: {
         <ButtonGroupSeparator />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" size="icon-sm" aria-label="More ways out">
+            <Button
+              type="button"
+              size="icon-sm"
+              aria-label="Finish or discard layout changes"
+            >
               <ChevronDown />
             </Button>
           </DropdownMenuTrigger>

@@ -330,7 +330,7 @@ describe("the deferred-refusal route 1 — the watched RPC Doctor sheet's if-idl
     });
   });
 
-  it("RED: a Free port + restart fix that resolves deferred shows a declined notice, not Fix failed", async () => {
+  it("RED: a Free port and restart fix that resolves deferred shows a declined notice, not Fix failed", async () => {
     const freePortAndRestartIfIdle = vi.fn((): Promise<DoctorRepairDispatch> =>
       Promise.resolve({
         kind: "dispatched" as const,
@@ -350,7 +350,7 @@ describe("the deferred-refusal route 1 — the watched RPC Doctor sheet's if-idl
       },
     });
     await openDoctorSheet();
-    // Free port + restart confirms before it dispatches
+    // Free port and restart confirms before it dispatches
     // (`host-doctor-rpc-card.tsx:353-357,420-430`) — the fix button only
     // opens the "Free port and restart?" dialog; `confirm-action` is what
     // actually calls `freePortAndRestartIfIdle`.
@@ -363,9 +363,12 @@ describe("the deferred-refusal route 1 — the watched RPC Doctor sheet's if-idl
     });
 
     expect(toast.error).not.toHaveBeenCalled();
-    expect(toast.info).toHaveBeenCalledWith("Free port + restart didn't run", {
-      description: NONE_QUIESCE_MESSAGE,
-    });
+    expect(toast.info).toHaveBeenCalledWith(
+      "Free port and restart didn't run",
+      {
+        description: NONE_QUIESCE_MESSAGE,
+      },
+    );
   });
 
   it("GREEN control: a real failure still shows Fix failed", async () => {
