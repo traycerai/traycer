@@ -5641,14 +5641,15 @@ export function createOpenEpicStore(
   async function readSettledRecords(
     { artifactId, docGuid, sessions }: RecordsQuestion,
     waitMs: number,
-    note: () => Promise<void> | null | undefined,
+    note: () => Promise<void> | null,
   ): Promise<SessionRecords> {
     const wait = beginRecordsWait(artifactId, waitMs);
     try {
       for (;;) {
         const counted = namedBodies.changes(artifactId);
         const records = await wait.ask(docGuid, sessions);
-        await note();
+        const noted = note();
+        if (noted !== null) await noted;
         if (
           records.outdated === true ||
           namedBodies.changes(artifactId) === counted
@@ -5679,7 +5680,7 @@ export function createOpenEpicStore(
     const opening = { answered: false };
     openings.set(artifactId, opening);
     const note = (waitMs: number) =>
-      notePlacing?.(artifactId, docGuid, Math.max(0, waitMs));
+      notePlacing?.(artifactId, docGuid, Math.max(0, waitMs)) ?? null;
     const late = lateRecords.get(docGuid);
     if (late !== undefined) {
       lateRecords.delete(docGuid);
