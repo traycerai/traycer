@@ -4,7 +4,10 @@ import type {
   BodyCarryIntervals,
 } from "./body-carry-source-reader";
 import * as Y from "yjs";
-import { SequentialRendererCut } from "./renderer-body-cut";
+import {
+  SequentialRendererCut,
+  type RendererBodyCutRef,
+} from "./renderer-body-cut";
 import type {
   BodyBlockTarget,
   BodyBlockTargets,
@@ -181,6 +184,33 @@ export class PassOutput {
   }
 }
 
+/** One document an edit was placed in. */
+export interface EditPlacement {
+  readonly docGuid: string;
+  /**
+   * The bytes it was placed as, or that it went there as it was typed.
+   * `announced`: it was about to go there, and nothing says whether it did.
+   */
+  readonly as: "announced" | "typed" | Uint8Array;
+}
+
+/**
+ * Where one held edit was placed, as the device keeps it across a restart. A
+ * place says nothing by itself: only the server's record of it shows that the
+ * edit arrived.
+ */
+export interface PlacedEditNotes {
+  /** The places an earlier run of the app noted. */
+  readonly earlier: readonly EditPlacement[];
+  /** Starts to note a place. Nothing waits for it. */
+  readonly add: (placement: EditPlacement) => void;
+}
+
+interface FollowedEdit {
+  readonly cut: RendererBodyCutRef;
+  readonly notes: PlacedEditNotes;
+}
+
 interface BodyWrite {
   readonly native: boolean;
   readonly kind: "write";
@@ -188,6 +218,8 @@ interface BodyWrite {
   readonly sourceGuid: string;
   /** The document this write was made in. */
   readonly placedIn: string;
+  /** It holds all of one edit, not a part of it. */
+  readonly whole: boolean;
   readonly before: Y.Snapshot;
   readonly after: Y.Snapshot;
   readonly start: Uint8Array;
@@ -446,6 +478,8 @@ type Translate = (
 interface BindingWork {
   readonly binding: string | undefined;
   readonly own: OwnBodyEdits;
+  /** The kept edits, by their sequence. */
+  readonly followed: Map<number, FollowedEdit>;
   readonly writes: BodyWrite[];
   readonly correspondence: Map<string, BlockCorrespondence[]>;
   readonly covered: Map<string, number>;
@@ -464,11 +498,23 @@ function ownPlacement(
     : [id, { kind: "translated", placedIn, update: proof.bytes }];
 }
 
+/** Notes where a whole edit went, unless that is where it was typed. */
+function notePlacement({ followed }: BindingWork, write: BodyWrite): void {
+  const { sequence, sourceGuid, placedIn, native, whole } = write;
+  if (!whole || placedIn === sourceGuid || !namesContent(write.proof)) return;
+  const edit = followed.get(sequence);
+  if (edit?.cut.readHeld?.()?.docGuid !== sourceGuid) return;
+  edit.notes.add({ docGuid: placedIn, as: native ? "typed" : write.bytes });
+}
+
 function retainPlacement(
   binding: BindingWork,
   { proof, blocks }: PlannedPlacement,
 ): void {
-  if (proof.kind === "write") binding.writes.push(proof);
+  if (proof.kind === "write") {
+    binding.writes.push(proof);
+    notePlacement(binding, proof);
+  }
   binding.own.place(...ownPlacement(binding, proof));
   for (const [source, target] of blocks ?? []) {
     const previous = binding.correspondence.get(source);
@@ -900,6 +946,36 @@ export interface RefusedEdit {
   readonly raw: Uint8Array | undefined;
 }
 
+/** Whether an edit is shown to have arrived at one of `places`. */
+function arrivedAt(
+  places: readonly EditPlacement[],
+  typed: Uint8Array,
+  arrived: ArrivedEdits,
+): boolean {
+  return places.some((place) => {
+    if (!arrived.knows(place.docGuid)) return false;
+    const update = placedBytes(place, typed);
+    const proof = readBodyBatchProof(update);
+    return (
+      namesContent(proof) && arrived.has(place.docGuid, proof, () => update)
+    );
+  });
+}
+
+function placedBytes({ as }: EditPlacement, typed: Uint8Array): Uint8Array {
+  return as instanceof Uint8Array ? as : typed;
+}
+
+/** Whether the server would show it if an edit had arrived at `places`. */
+function showsArrivals(
+  places: readonly EditPlacement[],
+  arrived: ArrivedEdits,
+): boolean {
+  return places.every(
+    ({ docGuid, as }) => as !== "announced" && arrived.knows(docGuid),
+  );
+}
+
 /** Owned by the body's registry custody record while its sources can be reoffered. */
 export class OwedBodyWork {
   pendingApplication: Promise<void> | null = null;
@@ -991,6 +1067,7 @@ export class OwedBodyWork {
     const created: BindingWork = {
       binding,
       own: this.own,
+      followed: new Map(),
       writes: [],
       correspondence: new Map(),
       covered: new Map(),
@@ -1016,24 +1093,59 @@ export class OwedBodyWork {
       this.retainBinding(binding).covered.set(key, sequence);
   }
 
+  /** From now on the device keeps where `cut` is placed. */
+  follow(cut: RendererBodyCutRef, notes: PlacedEditNotes): void {
+    this.retainBinding(cut.binding).followed.set(cut.sequence, { cut, notes });
+  }
+
+  /** What an earlier run of the app noted of the edits still owed. */
+  private *notedEarlier() {
+    for (const { followed } of this.bindings.values())
+      for (const { cut, notes } of followed.values()) {
+        if (notes.earlier.length === 0) continue;
+        const held = cut.readHeld?.();
+        if (held) yield { held, places: notes.earlier };
+      }
+  }
+
   /**
    * The documents this window's edits were typed or placed in, the oldest
    * first.
    */
   placedDocuments(): Set<string> {
-    return new Set([
-      ...this.own.documents(),
-      ...[...this.bindings.values()].flatMap(({ writes }) =>
-        writes.map(({ placedIn }) => placedIn),
-      ),
-    ]);
+    const documents = new Set<string>();
+    for (const { places } of this.notedEarlier())
+      for (const { docGuid } of places) documents.add(docGuid);
+    for (const docGuid of this.own.documents()) documents.add(docGuid);
+    for (const { writes } of this.bindings.values())
+      for (const { placedIn } of writes) documents.add(placedIn);
+    return documents;
   }
 
-  /** Tells `arrived` what this work deleted where it was placed before. */
+  /**
+   * Tells `arrived` what this work deleted where it was placed before, and
+   * then which edits of an earlier run arrived there, or may have.
+   */
   holdPlaced(arrived: ArrivedEdits): void {
     for (const { writes } of this.bindings.values())
       for (const { placedIn, proof } of writes)
         arrived.hold({ sourceDocGuid: placedIn }, () => proof);
+    const noted = [...this.notedEarlier()];
+    for (const { held, places } of noted)
+      for (const place of places)
+        arrived.hold({ sourceDocGuid: place.docGuid }, () =>
+          readBodyBatchProof(placedBytes(place, held.update)),
+        );
+    for (const { held, places } of noted)
+      if (
+        arrivedAt(
+          [{ docGuid: held.docGuid, as: "typed" }, ...places],
+          held.update,
+          arrived,
+        )
+      )
+        arrived.settle(held.docGuid, readBodyBatchProof(held.update));
+      else if (!showsArrivals(places, arrived)) arrived.doubt(held.docGuid);
   }
 
   /**
@@ -1054,7 +1166,17 @@ export class OwedBodyWork {
       )
         return true;
     }
-    const placed = (this.bindings.get(binding)?.writes ?? []).filter(
+    const work = this.bindings.get(binding);
+    const followed = work?.followed.get(source.includedLocalSequence);
+    const held = followed?.cut.readHeld?.();
+    if (
+      followed !== undefined &&
+      held?.docGuid === sourceDocGuid &&
+      held.update === raw &&
+      arrivedAt(followed.notes.earlier, held.update, arrived)
+    )
+      return true;
+    const placed = (work?.writes ?? []).filter(
       (write) =>
         write.sequence === source.includedLocalSequence &&
         write.sourceGuid === sourceDocGuid &&
@@ -1111,6 +1233,7 @@ export class OwedBodyWork {
             sequence: source.includedLocalSequence,
             sourceGuid: source.sourceDocGuid,
             placedIn: staging.candidateGuid,
+            whole: true,
             before,
             after,
             start: source.baseUpdate,
@@ -1195,6 +1318,7 @@ export class OwedBodyWork {
             sequence: source.includedLocalSequence,
             sourceGuid: source.sourceDocGuid,
             placedIn: staging.candidateGuid,
+            whole: true,
             start: source.baseUpdate,
             endpoint: source.localUpdate,
             destination: authority,
@@ -1426,6 +1550,7 @@ export class OwedBodyWork {
             sequence: source.includedLocalSequence,
             sourceGuid: source.sourceDocGuid,
             placedIn: staging.candidateGuid,
+            whole: from === before && to === after,
             before: from,
             after: to,
             start,

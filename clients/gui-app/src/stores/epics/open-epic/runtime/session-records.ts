@@ -105,11 +105,23 @@ function asClockRanges(
   return typed.map(({ clock, end }) => ({ clock, len: end - clock }));
 }
 
+/** What `edits` typed as `client`, in the order of its clocks. */
+function typedRanges(
+  edits: readonly BodyBatchProof[],
+  client: number,
+): ClockRange[] {
+  return edits
+    .flatMap(({ structs }) => asClockRanges(structs.get(client) ?? []))
+    .toSorted((left, right) => left.clock - right.clock);
+}
+
 /** Which of a pass's held edits the document it places them in already has. */
 export class ArrivedEdits {
   /** What the held edits themselves hold, by the document they are of. */
   private readonly held = new Map<string, (() => BodyBatchProof)[]>();
   private readonly unanswered = new Map<string, Y.Snapshot["ds"]>();
+  /** What the held edits typed that are shown to have arrived. */
+  private readonly arrived = new Map<string, BodyBatchProof[]>();
   /** The documents some held edits of which were read back from the device. */
   private readonly restored = new Set<string>();
 
@@ -132,15 +144,29 @@ export class ArrivedEdits {
     { sourceDocGuid: docGuid, restored }: HeldSource,
     read: () => BodyBatchProof,
   ): void {
-    if (restored) this.restored.add(docGuid);
+    if (restored) this.doubt(docGuid);
     const held = this.held.get(docGuid) ?? [];
     held.push(read);
     this.held.set(docGuid, held);
     this.unanswered.delete(docGuid);
   }
 
+  /** A held edit of `docGuid` may have arrived where nothing shows it. */
+  doubt(docGuid: string): void {
+    this.restored.add(docGuid);
+  }
+
+  /** The held `edit` of `docGuid` is in the document: it is not placed again. */
+  settle(docGuid: string, edit: BodyBatchProof): void {
+    const settled = this.arrived.get(docGuid) ?? [];
+    settled.push(edit);
+    this.arrived.set(docGuid, settled);
+    this.unanswered.delete(docGuid);
+  }
+
   /**
-   * What the held edits of `docGuid` typed and deleted again. Undefined where
+   * What the held edits of `docGuid` typed and deleted again, without what is
+   * shown to have arrived: that still has to be deleted there. Undefined where
    * it is known which of them arrived.
    */
   takenBack(docGuid: string): Y.Snapshot["ds"] | undefined {
@@ -149,11 +175,17 @@ export class ArrivedEdits {
     if (known !== undefined) return known;
     const held = this.heldEdits(docGuid);
     const deleted = Y.mergeDeleteSets(held.map(({ deletes }) => deletes));
+    const settled = this.arrived.get(docGuid) ?? [];
     const takenBack = Y.createDeleteSet();
     for (const [client, ranges] of deleted.clients) {
-      const typed = held
-        .flatMap(({ structs }) => asClockRanges(structs.get(client) ?? []))
-        .toSorted((left, right) => left.clock - right.clock);
+      const there = typedRanges(settled, client);
+      const typed = typedRanges(held, client).filter(
+        ({ clock, len }) =>
+          !there.some(
+            (range) =>
+              range.clock <= clock && clock + len <= range.clock + range.len,
+          ),
+      );
       const both = intersectRanges(typed, ranges);
       if (both.length > 0) takenBack.clients.set(client, both);
     }

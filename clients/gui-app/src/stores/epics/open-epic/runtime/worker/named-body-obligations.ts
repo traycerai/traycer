@@ -41,6 +41,7 @@ export type BodyProof = Pick<BodyTarget, "attachment" | "docGuid">;
 
 export interface OwedRendererEdit {
   readonly bindDeviceCopy?: (cut: RendererBodyCutRef) => void;
+  readonly placedIn?: readonly string[];
   readonly cut?: RendererBodyCutRef | undefined;
   readonly source: BodyProof;
   readonly sequence: number;
@@ -53,6 +54,8 @@ export interface RestoredRendererEdit {
   readonly source: BodyProof;
   readonly basis: RendererBodyBasis;
   readonly update: Uint8Array;
+  /** The documents that run placed it in. */
+  readonly placedIn?: readonly string[];
 }
 
 /** Edits restored into a room, and whether an install places them. */
@@ -463,7 +466,10 @@ export function createNamedBodyObligations(options: Options) {
     return [
       ...room.shown,
       ...sources.map(({ sourceDocGuid }) => sourceDocGuid),
-      ...[...room.edits.values()].map(({ source }) => source.docGuid),
+      ...[...room.edits.values()].flatMap(({ source, placedIn }) => [
+        source.docGuid,
+        ...(placedIn ?? []),
+      ]),
     ];
   }
 

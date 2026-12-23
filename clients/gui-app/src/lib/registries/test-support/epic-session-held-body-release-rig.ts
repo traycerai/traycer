@@ -505,6 +505,8 @@ export interface ReleaseRigOptions {
   /** Keep the initial computer installed until the test moves the window. */
   readonly staysOnComputer: boolean;
   readonly startsOnPool?: true;
+  /** The servers serve other documents than those of the run before. */
+  readonly afterRestart?: true;
   readonly sourcePosition?: number;
   /** A test-owned recording handoff is registered separately when false. */
   readonly recordMountedEditor?: boolean;
@@ -862,7 +864,7 @@ export async function openReleaseRig(
       lane,
       worker,
       epoch,
-      guid: `${epoch}-guid`,
+      guid: `${epoch}-guid${options.afterRestart === true ? "-next" : ""}`,
       releaseFirstLease,
     };
   };
