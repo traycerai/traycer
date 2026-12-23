@@ -23,6 +23,7 @@ import type {
   BotSendReceipt,
   ChatRequestStamp,
   ExternalReplyStamp,
+  ToolCallPersonReaction,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   ChatActiveTurn,
@@ -92,6 +93,7 @@ import {
 import { isRenderableSubAgentBlock } from "@/lib/chat/subagent-blocks";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isSkillChangeToolName } from "@/lib/chat/skill-change-tools";
+import { traycerToolName } from "@/lib/chat/traycer-tool-name";
 import { skillCallDisplayInput } from "@/lib/chat/skill-tool-call";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
@@ -131,7 +133,10 @@ import {
   singleSnapshotSourceBlockId,
 } from "@/lib/chat/snapshot-source-block-ids";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import {
+  personMessageOf,
+  personReactionOf,
+} from "@traycer/protocol/persistence/chat-transcript/person-message";
 import {
   buildSetupCardRows,
   type SetupCardWindows,
@@ -3147,10 +3152,7 @@ function mergeBotRowFields(
 
 /** A tool block that is one of the bot's messages to the person. */
 function isPersonSendBlock(block: OpenContentBlock): boolean {
-  return (
-    block.type === "tool_call" &&
-    block.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT
-  );
+  return block.type === "tool_call" && personMessageOf(block) !== null;
 }
 
 function recordedUsageCost(usage: OpenAssistantMessage["usage"]): {
@@ -3675,16 +3677,19 @@ function renderAssistantTurnRows(
   );
   // Stamp the recovery-action anchor last: completion/run-state passes rebuild
   // row objects, so they must finish before its single owner is selected.
-  const completedRows = withTurnCompletion(
-    plan.split
-      ? attachRunStateToTrailingAssistantSlice(
-          visibleRows,
-          input,
-          plan,
-          rowIdByBlockId,
-        )
-      : visibleRows,
-    input,
+  const completedRows = withSavedReactionOrder(
+    withTurnCompletion(
+      plan.split
+        ? attachRunStateToTrailingAssistantSlice(
+            visibleRows,
+            input,
+            plan,
+            rowIdByBlockId,
+          )
+        : visibleRows,
+      input,
+    ),
+    blocks,
   );
   const { feedbackDraft } = input.acc;
   if (feedbackDraft === null) return withManualRungAnchor(completedRows);
@@ -3696,6 +3701,31 @@ function renderAssistantTurnRows(
     completedRows.map((row, index) =>
       index === firstAssistantIndex ? { ...row, feedbackDraft } : row,
     ),
+  );
+}
+
+/**
+ * Gives a turn's rows the bot's reactions in saved block order
+ * (`ChatMessage.savedReactions`) where the drawn order loses it: a reaction
+ * made inside a card is drawn at the card's place, in the card's row. A turn
+ * with none keeps its rows by reference: they are drawn in saved order.
+ */
+function withSavedReactionOrder(
+  rows: ReadonlyArray<ChatMessageModel>,
+  blocks: ReadonlyArray<OpenContentBlock>,
+): ReadonlyArray<ChatMessageModel> {
+  const savedReactions: ToolCallPersonReaction[] = [];
+  let insideCard = false;
+  for (const block of blocks) {
+    if (block.type !== "tool_call") continue;
+    const reaction = personReactionOf(block);
+    if (reaction === null) continue;
+    savedReactions.push(reaction);
+    if ((block.parentBlockId ?? null) !== null) insideCard = true;
+  }
+  if (!insideCard) return rows;
+  return rows.map((row) =>
+    row.role === "assistant" ? { ...row, savedReactions } : row,
   );
 }
 
@@ -6145,9 +6175,7 @@ const BLOCK_HANDLERS: {
     // as a second proposal alongside it.
     (block.triggerProposal === undefined &&
       block.deferredTriggerProposal === undefined &&
-      /^(?:mcp__traycer_a2a__|traycer_a2a(?:__|[/._]))?traycer_propose_trigger$/.test(
-        block.toolName,
-      ))
+      traycerToolName(block.toolName) === "traycer_propose_trigger")
       ? null
       : toolCallSegment(block),
   file_change: (block) => ({

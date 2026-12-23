@@ -1930,6 +1930,14 @@ const epicTabRouteConstructionBan = {
 };
 const tabNavigationStoreActionBans = tabNavigationStoreActionRestrictions([]);
 
+// A browser test page's query client comes from `createPageQueryClient`, which
+// hashes a service in a key by its instance, as the app's client does.
+const pageQueryClientBan = {
+  selector: "NewExpression[callee.name='QueryClient']",
+  message:
+    "Use createPageQueryClient from src/__tests__/browser/page-query-client.ts. A plain QueryClient hashes a service in a key by its fields, so a field that changes empties the query in the middle of a test.",
+};
+
 // Every general-purpose app file gets these regardless of the nested-focus-
 // boundary allowlist below - overrides that scope out a boundary action must
 // still spread this array back in, not drop it by writing a from-scratch
@@ -2036,6 +2044,24 @@ function syntaxRestrictions({ exempt, nestedFocus, tabNavigation }) {
       : tabNavigationStoreActionRestrictions(tabNavigation)),
   ];
 }
+
+// The `__tests__` block says why each exemption is here.
+const testSyntaxRestrictions = syntaxRestrictions({
+  exempt: [
+    "nativeTitleTooltip",
+    "forwardRef",
+    "selectById",
+    "selectionAuthority",
+    "tileOpen",
+    "linkEgressBridge",
+    "linkEgressHook",
+  ],
+  nestedFocus: null,
+  tabNavigation: [
+    "useEpicCanvasStore.setActiveTab",
+    "useLandingDraftStore.setActiveDraft",
+  ],
+});
 
 export default tseslint.config(
   // `src/lib/cn-tables.ts` is `cn build` output (see `cn.config.mjs`): machine
@@ -2530,23 +2556,20 @@ export default tseslint.config(
       // would not survive review, and no rule in this file is the right place to
       // catch it. Everything short of it - a mock, a fixture, a harness
       // component - is scaffolding these two bans were never written about.
-      "no-restricted-syntax": syntaxRestrictions({
-        exempt: [
-          "nativeTitleTooltip",
-          "forwardRef",
-          "selectById",
-          "selectionAuthority",
-          "tileOpen",
-          "linkEgressBridge",
-          "linkEgressHook",
-        ],
-        nestedFocus: null,
-        tabNavigation: [
-          "useEpicCanvasStore.setActiveTab",
-          "useLandingDraftStore.setActiveDraft",
-        ],
-      }),
+      "no-restricted-syntax": testSyntaxRestrictions,
     },
+  },
+  {
+    // Below the `__tests__` block, whose value this one extends.
+    files: ["src/__tests__/browser/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": [...testSyntaxRestrictions, pageQueryClientBan],
+    },
+  },
+  {
+    // The helper the ban names.
+    files: ["src/__tests__/browser/page-query-client.ts"],
+    rules: { "no-restricted-syntax": testSyntaxRestrictions },
   },
   {
     // The cloud-bearer fence's one gui-app allowance. `auth-service.test.ts`

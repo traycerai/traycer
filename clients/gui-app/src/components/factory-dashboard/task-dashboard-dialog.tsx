@@ -1,4 +1,11 @@
-import { useMemo, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  useRef,
+  useCallback,
+  type ReactNode,
+} from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { FactoryDashboard } from "@/components/factory-dashboard/factory-dashboard";
@@ -23,9 +30,8 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { PanelsTopLeft } from "lucide-react";
+import { MessageSquarePlus, PanelsTopLeft } from "lucide-react";
 import { DashboardRequestContext } from "./dashboard-request-context";
-import { DashboardRequest } from "./dashboard-request";
 
 interface DashboardProps {
   readonly epicId: string;
@@ -98,14 +104,38 @@ function DashboardSurface({
   const config = configSupported ? (query.data ?? null) : null;
   const widgets = useMemo(() => visibleFactoryWidgets(config), [config]);
 
+  const [selecting, setSelecting] = useState(false);
+  const tool = useRef<HTMLButtonElement>(null);
+  const cancelSelection = useCallback(() => {
+    setSelecting(false);
+    tool.current?.focus();
+  }, []);
+  const tile = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const surface = tile.current;
+    if (!selecting || surface === null) return;
+    // Keep Escape local to this tile. Portalled popovers and adjacent chats
+    // handle their own dismissal.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelSelection();
+    };
+    surface.addEventListener("keydown", escape);
+    return () => surface.removeEventListener("keydown", escape);
+  }, [selecting, cancelSelection]);
   const target = useMemo(
     () => ({
       epicId,
       viewTabId,
       windowDays,
+      selecting,
+      tool,
+      cancelSelection,
       onLeave: onOpenChange === null ? null : () => onOpenChange(false),
     }),
-    [epicId, viewTabId, windowDays, onOpenChange],
+    [epicId, viewTabId, windowDays, onOpenChange, selecting, cancelSelection],
   );
   const controls = (
     <div className="flex max-w-full flex-wrap items-center gap-1">
@@ -117,7 +147,24 @@ function DashboardSurface({
         triggerClassName="pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5"
       />
 
-      <DashboardRequest widget={null} />
+      <TooltipWrapper
+        label="Comment on the dashboard or a widget"
+        side="bottom"
+        align={undefined}
+        sideOffset={undefined}
+      >
+        <Button
+          ref={tool}
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          aria-label="Comment on the dashboard or a widget"
+          aria-pressed={selecting}
+          onClick={() => setSelecting((value) => !value)}
+        >
+          <MessageSquarePlus />
+        </Button>
+      </TooltipWrapper>
       {onOpenChange !== null ? (
         <TooltipWrapper
           label="Open as tile"
@@ -140,6 +187,7 @@ function DashboardSurface({
                 ),
                 "user",
               );
+              setSelecting(false);
               onOpenChange(false);
             }}
           >
@@ -169,6 +217,10 @@ function DashboardSurface({
         <div
           className="@container h-full min-w-0 overflow-auto p-4"
           data-testid="task-dashboard-tile"
+          role="region"
+          aria-label="Dashboard"
+          tabIndex={-1}
+          ref={tile}
         >
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-medium">Dashboard</h2>
@@ -177,7 +229,13 @@ function DashboardSurface({
           {content}
         </div>
       ) : (
-        <Dialog open={open} onOpenChange={onOpenChange}>
+        <Dialog
+          open={open}
+          onOpenChange={(next) => {
+            if (!next) setSelecting(false);
+            onOpenChange(next);
+          }}
+        >
           <DialogContent
             className={cn(
               "flex h-[min(88dvh,46rem)] w-[min(92vw,48rem)] min-w-0 flex-col overflow-hidden sm:max-w-3xl",
@@ -187,6 +245,12 @@ function DashboardSurface({
             data-phone-sheet=""
             data-mobile-shell-touch-scope=""
             data-testid="task-dashboard-dialog"
+            onEscapeKeyDown={(event) => {
+              if (selecting) {
+                event.preventDefault();
+                cancelSelection();
+              }
+            }}
           >
             <UsageDialogFrame
               title="Dashboard"

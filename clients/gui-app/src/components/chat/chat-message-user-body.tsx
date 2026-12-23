@@ -211,7 +211,7 @@ import { useTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
 import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
 import { useWorkspaceMentionRoots } from "@/hooks/composer/use-workspace-mention-roots";
-import { useEpicAttachmentBytesPresence } from "@/lib/attachments/use-attachment-blob-src";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   hasLandingImageBytes,
   landingImageWithheld,
@@ -1087,7 +1087,10 @@ function UserMessageDisplayView({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
-  const [isOverflowing, setIsOverflowing] = useState(false);
+  // Null until measured, and capped until then: the transcript measures a row
+  // in the commit that mounts it, and one first drawn at its full height moves
+  // the reader by that height.
+  const [isOverflowing, setIsOverflowing] = useState<boolean | null>(null);
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
   const pointerBubbles = useCourierPointerBubbles();
@@ -1137,7 +1140,8 @@ function UserMessageDisplayView({
   // Only clamp while collapsed; expanding drops both the height cap and the
   // bottom fade so the full prompt is readable in place. The overflow probe
   // keeps measuring the (now uncapped) content, so the toggle stays visible.
-  const clamped = isOverflowing && !expanded;
+  const clamped = isOverflowing === true && !expanded;
+  const capped = isOverflowing !== false && !expanded;
   const findUnitId = chatFindMessageContentUnitId(message.id);
   // From the content as displayed, so each image is named by the label its
   // chip shows.
@@ -1218,7 +1222,7 @@ function UserMessageDisplayView({
               // Plain text is the person's own lines, which end the bubble's
               // last line of text where a time in its corner can share it.
               data-courier-stamp-text={displayContent === null ? "" : undefined}
-              style={clamped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
+              style={capped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
               // A key reaching a control under the fade shows all of it, so
               // the focus is never hidden, nor the text scrolled inside it.
               onFocus={
@@ -1242,7 +1246,7 @@ function UserMessageDisplayView({
                 {body}
               </SentImageBytesContext.Provider>
             </div>
-            {isOverflowing ? (
+            {isOverflowing === true ? (
               <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
             ) : null}
           </UserMessageStamp>
@@ -1876,23 +1880,15 @@ function InlineUserMessageEditor(props: {
     editing.fallbackToGlobalMentionRoots,
     tabHostId,
   );
-  const epicImagePresence = useEpicAttachmentBytesPresence();
-  // Local partition OR epic replica. The epic map answers for a SENT image
-  // only, so on its own it strips a pasted hash-only node whose bytes are
-  // sitting in this very window's image store - reading "the epic does not
-  // hold it" as "these bytes do not exist". It is partial availability, never
-  // provenance.
-  //
-  // Before the snapshot loads nothing is filtered, except a hash a draft
+  const taskLoaded = useMaybeEpicStore((state) => state.snapshotLoaded, false);
+  // A pasted hash-only node stays when its bytes are in this window's image
+  // store. Before the task loads nothing is filtered, except a hash a draft
   // image collection may be deleting.
-  const hasPastedImageBytes = useMemo(
-    () =>
-      epicImagePresence === null
-        ? (hash: string) =>
-            hasLandingImageBytes(hash) || !landingImageWithheld(hash)
-        : (hash: string) =>
-            hasLandingImageBytes(hash) || epicImagePresence(hash),
-    [epicImagePresence],
+  const hasPastedImageBytes = useCallback(
+    (hash: string) =>
+      hasLandingImageBytes(hash) ||
+      (!taskLoaded && !landingImageWithheld(hash)),
+    [taskLoaded],
   );
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);

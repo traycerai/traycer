@@ -6,6 +6,7 @@ import type {
 } from "@traycer/protocol/persistence/chat-sync/json";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/chat-events";
 import type { Message } from "@traycer/protocol/persistence/epic/messages";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   convertPublishedChat,
   convertReplicaChat,
@@ -135,7 +136,36 @@ function presentedChatWith(blocks: readonly JsonObject[]): PresentedChat {
   };
 }
 
+const STORED_SETTINGS: ChatRunSettings = {
+  harnessId: "claude",
+  model: "claude-opus",
+  permissionMode: "supervised",
+  reasoningEffort: "high",
+  serviceTier: null,
+  agentMode: "regular",
+  profileId: "work-profile",
+  ultracode: false,
+};
+
 describe("convertPublishedChat", () => {
+  it("carries the run settings the chat was last configured with", () => {
+    const converted = convertPublishedChat({
+      ...presentedChatWith([]),
+      settings: { ...STORED_SETTINGS, residual: {} },
+    });
+
+    expect(converted.settings).toEqual(STORED_SETTINGS);
+  });
+
+  it("states no settings for an agent this build does not know", () => {
+    const converted = convertPublishedChat({
+      ...presentedChatWith([]),
+      settings: { ...STORED_SETTINGS, harnessId: "holodeck", residual: {} },
+    });
+
+    expect(converted.settings).toBeNull();
+  });
+
   it("keeps a message's known blocks when one block is from the future", () => {
     // The regression. Before this, the whole assistant message - and with it
     // every known block - was deleted because one sibling was unrecognized.
@@ -405,7 +435,7 @@ function publishedInputWith(
     title: "Published Chat",
     createdAt: 1,
     updatedAt: 2,
-    conversion: { messages, events, unreadableCount: 0 },
+    conversion: { messages, events, unreadableCount: 0, settings: null },
   };
 }
 
@@ -441,6 +471,16 @@ describe("publishedChatSessionState", () => {
     expect(state.chat.isTitleEditedByUser).toBe(false);
     expect(state.chat.settings).toBeNull();
     expect(state.chat.parentId).toBeNull();
+  });
+
+  it("seeds the composer with the chat's own run settings", () => {
+    const input = publishedInputWith([], []);
+    const state = publishedChatSessionState({
+      ...input,
+      conversion: { ...input.conversion, settings: STORED_SETTINGS },
+    });
+
+    expect(state.chat?.settings).toEqual(STORED_SETTINGS);
   });
 
   it("D215: initializes lastFallbackOutcome to undefined - a frozen copy never confirmed an outcome", () => {
@@ -495,6 +535,7 @@ describe("applyConversion", () => {
         messages: [publishedUserMessage("m1"), publishedUserMessage("m2")],
         events: [],
         unreadableCount: 0,
+        settings: null,
       },
     });
 
@@ -523,6 +564,7 @@ describe("applyConversion", () => {
         messages: [changedM1, m2],
         events: [],
         unreadableCount: 0,
+        settings: null,
       },
     });
 
@@ -546,6 +588,7 @@ describe("applyConversion", () => {
         messages: [publishedUserMessage("m1")],
         events: [],
         unreadableCount: 0,
+        settings: null,
       },
     });
     expect(handle.store.getState().transcriptBaselineEpoch).toBe(1);
@@ -565,6 +608,7 @@ describe("applyConversion", () => {
         messages: [publishedUserMessage("m2"), publishedUserMessage("m1")],
         events: [],
         unreadableCount: 0,
+        settings: null,
       },
     });
     expect(handle.store.getState().transcriptBaselineEpoch).toBe(1);
@@ -586,6 +630,7 @@ describe("applyConversion", () => {
         messages: [publishedUserMessage("m1")],
         events: [publishedChatEvent("e1")],
         unreadableCount: 0,
+        settings: null,
       },
     });
 
@@ -597,12 +642,38 @@ describe("applyConversion", () => {
     handle.applyConversion({
       title: "Renamed",
       updatedAt: 99,
-      conversion: { messages: [], events: [], unreadableCount: 0 },
+      conversion: {
+        messages: [],
+        events: [],
+        unreadableCount: 0,
+        settings: null,
+      },
     });
     const chat = handle.store.getState().chat;
     if (chat === null) throw new Error("expected chat");
     expect(chat.title).toBe("Renamed");
     expect(chat.updatedAt).toBe(99);
+  });
+
+  it("takes changed run settings from a later publication, and keeps equal ones as they are", () => {
+    const input = publishedInputWith([], []);
+    const handle = createPublishedChatSessionHandle({
+      ...input,
+      conversion: { ...input.conversion, settings: STORED_SETTINGS },
+    });
+    const publish = (settings: ChatRunSettings) =>
+      handle.applyConversion({
+        title: input.title,
+        updatedAt: input.updatedAt,
+        conversion: { ...input.conversion, settings },
+      });
+    const before = handle.store.getState();
+
+    publish({ ...STORED_SETTINGS });
+    expect(handle.store.getState()).toBe(before);
+
+    publish({ ...STORED_SETTINGS, model: "claude-sonnet" });
+    expect(handle.store.getState().chat?.settings?.model).toBe("claude-sonnet");
   });
 
   it("reconciles events by eventId the same way messages do", () => {
@@ -621,6 +692,7 @@ describe("applyConversion", () => {
         messages: [],
         events: [changedE1, e2],
         unreadableCount: 0,
+        settings: null,
       },
     });
 

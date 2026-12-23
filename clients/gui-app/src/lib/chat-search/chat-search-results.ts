@@ -59,9 +59,9 @@ export interface ChatSearchMergedResults {
  * the dialog renders.
  *
  * `moreChats` pages contribute only their title rows and `moreMessages` pages
- * only their message groups: each such request also answers a first page of
- * the other section, which is already on screen. A page still in flight is
- * `undefined`.
+ * only their message groups: a host before `chat.search@1.2` answers rows of
+ * the other section with each, which are not asked for. A page still in flight
+ * is `undefined`.
  */
 export function mergeChatSearchPages(input: {
   readonly first: ChatSearchResponse;
@@ -103,6 +103,31 @@ export function mergeChatSearchPages(input: {
       (page) => page.messageNextCursor,
     ),
   };
+}
+
+/** Empty pages in a row a section reads past before it waits to be asked. */
+export const CHAT_SEARCH_MAX_EMPTY_PAGES = 20;
+
+/**
+ * Where a section's search goes on by itself, or `null`. The host answers a
+ * page with no row and a cursor when its time for one request ran out before
+ * it found any, so the search is not over and there is nothing to show for it
+ * yet. Bounded, so a search nobody is watching does not go on for good.
+ */
+export function chatSearchUnfinishedCursor(
+  pages: ReadonlyArray<ChatSearchResponse | undefined>,
+  section: "chats" | "messages",
+): string | null {
+  const last = pages.at(-1);
+  if (last === undefined) return null;
+  const lastWithRows = pages.findLastIndex(
+    (page) =>
+      page !== undefined &&
+      (section === "chats" ? page.chatMatches : page.messageMatches).length > 0,
+  );
+  const emptyPages = pages.length - 1 - lastWithRows;
+  if (emptyPages === 0 || emptyPages > CHAT_SEARCH_MAX_EMPTY_PAGES) return null;
+  return section === "chats" ? last.chatNextCursor : last.messageNextCursor;
 }
 
 function lastCursor(

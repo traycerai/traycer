@@ -48,18 +48,6 @@ async function typeInto(app: App, id: string, text: string): Promise<void> {
   });
 }
 
-/** The instance id of the tab the task's focused pane shows. */
-async function focusedInstanceId(app: App): Promise<string | null> {
-  const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
-  const { collectPanes } = await import("@/stores/epics/canvas/tile-tree");
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[app.tabId];
-  if (canvas === undefined || canvas.root === null) return null;
-  const pane = collectPanes(canvas.root).find(
-    (candidate) => candidate.id === canvas.activePaneId,
-  );
-  return pane?.activeTabId ?? null;
-}
-
 describe("Add a bot", () => {
   it("opens a draft tab in the bots pane and creates nothing: no chat tab and no chat row", async () => {
     const app = await boot();
@@ -96,12 +84,12 @@ describe("Add a bot", () => {
     const [bot] = await app.draftTabsOpen(1);
     app.startFreshThread();
     await app.draftTabsOpen(2);
-    expect(await focusedInstanceId(app)).not.toBe(bot.ref.instanceId);
+    expect(app.focusedInstanceId()).not.toBe(bot.ref.instanceId);
 
     app.createTaskBot();
 
-    await vi.waitFor(async () => {
-      expect(await focusedInstanceId(app)).toBe(bot.ref.instanceId);
+    await vi.waitFor(() => {
+      expect(app.focusedInstanceId()).toBe(bot.ref.instanceId);
     });
     expect(app.draftTabs()).toHaveLength(2);
   });
@@ -231,12 +219,12 @@ describe("the thread plus", () => {
     const [thread] = await app.draftTabsOpen(1);
     app.createTaskBot();
     await app.draftTabsOpen(2);
-    expect(await focusedInstanceId(app)).not.toBe(thread.ref.instanceId);
+    expect(app.focusedInstanceId()).not.toBe(thread.ref.instanceId);
 
     app.startFreshThread();
 
-    await vi.waitFor(async () => {
-      expect(await focusedInstanceId(app)).toBe(thread.ref.instanceId);
+    await vi.waitFor(() => {
+      expect(app.focusedInstanceId()).toBe(thread.ref.instanceId);
     });
     expect(app.draftTabs()).toHaveLength(2);
   });
@@ -360,6 +348,7 @@ describe("a thread's name", () => {
     expect(tab.ref.name).toBe("New thread");
     expect(await app.storedDraft(tab.ref.id)).toMatchObject({
       anchorTitle: null,
+      anchorText: null,
     });
   });
 
@@ -866,7 +855,6 @@ describe("the viewer's threads from one message of a bot", () => {
   it.each([
     ["is not the viewer's", { ownedByViewer: false }],
     ["is archived", { archivedAt: 5 }],
-    ["is on another computer", { hostId: OTHER_HOST_ID }],
     ["states no computer", { hostId: null }],
     ["has another owner", { userId: "env_team" }],
   ] as const)("leaves out a thread that %s", async (_why, change) => {
@@ -885,6 +873,16 @@ describe("the viewer's threads from one message of a bot", () => {
         BOT_ID,
       ),
     ).toEqual(["kept"]);
+  });
+
+  it("keeps a thread that moved to another computer than its bot", async () => {
+    const chats = await chatsOf(
+      [(hostId) => chatRow(BOT_ID, {}, hostId), threadRow("moved", 5, {})],
+      [BOT_ID, "moved"],
+    );
+    const moved = { ...chats["moved"], hostId: OTHER_HOST_ID };
+
+    expect(viewersThreadAt({ ...chats, moved }, BOT_ID, ANCHOR)).toBe(moved);
   });
 
   it("gives each bot only its own threads where two bots have threads from the same message id, and none for a missing bot", async () => {

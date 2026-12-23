@@ -336,7 +336,6 @@ describe("SideStripRowList sections under RootDndProvider", () => {
       arrangement: {
         ...DEFAULT_ARRANGEMENT,
         tabStripPlacement: "left",
-        sideStripView: "activity",
       },
     });
     __setAgentActivityStateForTests(

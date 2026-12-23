@@ -89,8 +89,10 @@ import {
   getTaskContextsRequestSchema,
   getTaskContextsResponseSchema,
   getTaskContextsResponseSchemaPre16,
+  getTaskContextsResponseSchemaPre17,
   listTasksRequestSchema,
   listTasksResponseSchema,
+  listTasksResponseSchemaPre112,
   prepareArtifactImageRequestSchema,
   prepareArtifactImageResponseSchema,
   removeEpicRepoRequestSchema,
@@ -265,6 +267,10 @@ import {
   keptFilesRestoreResponseSchema,
 } from "@traycer/protocol/host/epic/kept-files";
 import {
+  refusedChangesDismissRequestSchema,
+  refusedChangesDismissResponseSchema,
+} from "@traycer/protocol/host/epic/refused-changes";
+import {
   fetchArtifactAttachmentRequestSchema,
   fetchArtifactAttachmentResponseSchema,
 } from "@traycer/protocol/host/epic/artifact-attachment";
@@ -277,6 +283,7 @@ import {
 import {
   localHistoryReadRequestSchema,
   localHistoryReadResponseSchema,
+  localHistoryReadResponseSchemaPre11,
 } from "@traycer/protocol/host/epic/local-history";
 
 // The History page. The line starts at 1.11, the minor every peer that passes
@@ -285,7 +292,24 @@ export const epicListTasksV111 = defineRpcContract({
   method: "epic.listTasks",
   schemaVersion: { major: 1, minor: 11 } as const,
   requestSchema: listTasksRequestSchema,
+  responseSchema: listTasksResponseSchemaPre112,
+});
+
+export const epicListTasksV112 = defineRpcContract({
+  method: "epic.listTasks",
+  schemaVersion: { major: 1, minor: 12 } as const,
+  requestSchema: listTasksRequestSchema,
   responseSchema: listTasksResponseSchema,
+});
+
+export const epicListTasksUpgradeV111ToV112 = defineUpgradePath<
+  typeof epicListTasksV111,
+  typeof epicListTasksV112
+>({
+  from: epicListTasksV111.schemaVersion,
+  to: epicListTasksV112.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // Personal cloud preference. Optional/non-floor so clients retain the released
@@ -374,6 +398,15 @@ export const epicGetTaskContextsV16 = defineRpcContract({
   method: "epic.getTaskContexts",
   schemaVersion: { major: 1, minor: 6 } as const,
   requestSchema: getTaskContextsRequestSchema,
+  responseSchema: getTaskContextsResponseSchemaPre17,
+});
+
+// `@1.7` adds `syncPendingTaskIds`: the found tasks whose first upload from the
+// answering computer has not finished.
+export const epicGetTaskContextsV17 = defineRpcContract({
+  method: "epic.getTaskContexts",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  requestSchema: getTaskContextsRequestSchema,
   responseSchema: getTaskContextsResponseSchema,
 });
 
@@ -383,6 +416,16 @@ export const epicGetTaskContextsUpgradeV15ToV16 = defineUpgradePath<
 >({
   from: epicGetTaskContextsV15.schemaVersion,
   to: epicGetTaskContextsV16.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicGetTaskContextsUpgradeV16ToV17 = defineUpgradePath<
+  typeof epicGetTaskContextsV16,
+  typeof epicGetTaskContextsV17
+>({
+  from: epicGetTaskContextsV16.schemaVersion,
+  to: epicGetTaskContextsV17.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -1043,7 +1086,24 @@ export const epicLocalHistoryReadV10 = defineRpcContract({
   method: "epic.localHistory.read",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: localHistoryReadRequestSchema,
+  responseSchema: localHistoryReadResponseSchemaPre11,
+});
+
+export const epicLocalHistoryReadV11 = defineRpcContract({
+  method: "epic.localHistory.read",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: localHistoryReadRequestSchema,
   responseSchema: localHistoryReadResponseSchema,
+});
+
+export const epicLocalHistoryReadUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicLocalHistoryReadV10,
+  typeof epicLocalHistoryReadV11
+>({
+  from: epicLocalHistoryReadV10.schemaVersion,
+  to: epicLocalHistoryReadV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const epicPrepareArtifactImageV10 = defineRpcContract({
@@ -2099,6 +2159,13 @@ export const epicKeptFilesRemoveV10 = defineRpcContract({
   responseSchema: keptFilesRemoveResponseSchema,
 });
 
+export const epicRefusedChangesDismissV10 = defineRpcContract({
+  method: "epic.refusedChanges.dismiss",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: refusedChangesDismissRequestSchema,
+  responseSchema: refusedChangesDismissResponseSchema,
+});
+
 export const epicArtifactVersionSettingsGetV10 = defineRpcContract({
   method: "epic.artifactVersionSettings.get",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -2350,6 +2417,21 @@ export const epicCreateChatUpgradeV17ToV18 = defineUpgradePath<
 >({
   from: epicCreateChatV17.schemaVersion,
   to: epicCreateChatV18.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+export const epicCreateChatV19 = defineRpcContract({
+  method: "epic.createChat",
+  schemaVersion: { major: 1, minor: 9 } as const,
+  requestSchema: createChatRequestSchemaV18,
+  responseSchema: createChatResponseSchemaV18,
+});
+export const epicCreateChatUpgradeV18ToV19 = defineUpgradePath<
+  typeof epicCreateChatV18,
+  typeof epicCreateChatV19
+>({
+  from: epicCreateChatV18.schemaVersion,
+  to: epicCreateChatV19.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

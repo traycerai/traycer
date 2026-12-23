@@ -69,6 +69,10 @@ export interface ComposerMentionDropBox {
  * An artifact the task's store holds, as the @-menu lists it. One it does
  * not hold (a chip in a message, say, for an artifact this window has not
  * loaded) keeps the name the source carries.
+ *
+ * An artifact belongs to the task, not to a computer: its source carries the
+ * host serving the task, which need not be the one the box's chat runs on, so
+ * no host is compared here.
  */
 function artifactMention(
   epicId: string,
@@ -194,8 +198,7 @@ export function chatMentionRefusal(
 /**
  * A chat dragged from a task panel row: exactly what the box's @-menu
  * inserts for it, and nothing where that menu does not offer it or the chat
- * is no longer the one dragged. An artifact row: its artifact, on the box's
- * host only.
+ * is no longer the one dragged. An artifact row: its artifact.
  */
 function sidebarNodeMention(
   source: SidebarNodeDragData,
@@ -205,13 +208,11 @@ function sidebarNodeMention(
     if (draggedChatState(source) === null) return null;
     return chatMention(source.epicId, source.nodeId, target);
   }
-  if (source.hostId !== target.hostId) return null;
   const handle = getOpenEpicRegistry().peek(source.epicId);
   if (handle === null) return null;
   const state = handle.store.getState();
   const record = epicTreeRecordForNodeId(state, source.nodeId, source.hostId);
-  if (record === null || record.hostId !== source.hostId) return null;
-  if (!isEpicArtifactKind(record.type)) return null;
+  if (record === null || !isEpicArtifactKind(record.type)) return null;
   return artifactMention(source.epicId, {
     id: record.id,
     type: record.type,
@@ -318,10 +319,8 @@ function chatArtifactMention(
     EpicCanvasDragSourceData,
     { readonly kind: typeof CHAT_ARTIFACT_DND_TYPE }
   >,
-  targetHostId: string,
 ): MentionAttachment | null {
   if (!isEpicArtifactKind(source.artifact.type)) return null;
-  if (source.artifact.hostId !== targetHostId) return null;
   return artifactMention(source.epicId, {
     id: source.artifact.id,
     type: source.artifact.type,
@@ -356,9 +355,9 @@ export function isOwnChatTab(
 }
 
 /**
- * A tab of the canvas: the chat, artifact or workspace file it shows, on the
- * box's host. A tab of anything else (a terminal, a browser, a diff, a pull
- * request) is not message context.
+ * A tab of the canvas: the artifact it shows, or the chat or workspace file it
+ * shows on the box's host. A tab of anything else (a terminal, a browser, a
+ * diff, a pull request) is not message context.
  */
 function canvasTabMention(
   source: CanvasTabDragData,
@@ -380,7 +379,6 @@ function canvasTabMention(
     case "html":
     case "canvas":
     case "file":
-      if (ref.hostId !== target.hostId) return null;
       return artifactMention(source.epicId, {
         id: ref.id,
         type: ref.type,
@@ -423,7 +421,7 @@ export function mentionAttachmentFromDragSource(
     case DIFF_TILE_DND_TYPE:
       return diffMention(source.tile, target);
     case CHAT_ARTIFACT_DND_TYPE:
-      return chatArtifactMention(source, targetHostId);
+      return chatArtifactMention(source);
     case ACTIVE_AGENT_DND_TYPE:
       return activeAgentMention(source, target);
     case ARTIFACT_TAB_DND_TYPE:

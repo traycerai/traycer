@@ -8,10 +8,15 @@ import type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
 } from "@traycer-clients/shared/platform/connector-return";
-import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import type {
+  IRunnerHost,
+  SystemResumeEvent,
+} from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { ConnectorReturnResult } from "@traycer/protocol/environment/connector-returns";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import { ConnectorCatalogueRow } from "@/components/settings/environment/connector-catalogue-row";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import { useUnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import {
@@ -160,6 +165,8 @@ interface ConnectorMountRunner {
   readonly bufferColdDelivery: (delivery: ConnectorReturnDelivery) => void;
   /** A delivery to the handler the mount still holds, as a warm start sends it. */
   readonly deliver: (delivery: ConnectorReturnDelivery) => void;
+  /** Emits the shell foreground-resume signal without a DOM window focus event. */
+  readonly resume: (event: SystemResumeEvent) => void;
 }
 
 function connectorRunner(
@@ -215,6 +222,9 @@ function connectorRunner(
     deliver: (delivery) => {
       for (const handler of handlers) handler(delivery);
     },
+    resume: (event) => {
+      base.emitSystemResumed(event);
+    },
   };
 }
 
@@ -233,6 +243,7 @@ let transport: OwnEnvironmentTransport | null = null;
 let previousAuth: StoredAuth | null = null;
 let eventTrace: string[] = [];
 let signals: RouteSignals | null = null;
+let statusResult: ConnectorReturnResult = { kind: "waiting" };
 
 function responseRoute(
   request: { readonly url: URL; readonly method: string },
@@ -247,7 +258,7 @@ function responseRoute(
       attemptId: ATTEMPT_ID,
       phaseId: PHASE_ID,
       expiresAtMs: seededDeadline,
-      result: { kind: "waiting" },
+      result: statusResult,
     });
   }
   if (path.endsWith(`/${ATTEMPT_ID}/redeem`)) {
@@ -316,6 +327,7 @@ beforeEach(async () => {
     useAuthStore.getState();
   previousAuth = { status, profile, contextMetadata, shareableTeams };
   eventTrace = [];
+  statusResult = { kind: "waiting" };
   signals = {
     status: Promise.withResolvers<void>(),
     redeem: Promise.withResolvers<void>(),
@@ -569,6 +581,216 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
         "published",
       ),
     );
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("re-checks an open connection on unlocked system resume and updates the connector row", async () => {
+    if (signals === null) throw new Error("route signals were not created");
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    store.seed(verifiedScope(), seededRecord());
+    const runner = connectorRunner(store, events);
+    const client = newClient();
+    if (authRuntime === null)
+      throw new Error("verified auth fixture is unavailable");
+
+    const mounted = render(
+      <QueryClientProvider client={client}>
+        <RunnerHostContext.Provider value={runner.runner}>
+          <OwnEnvironmentAuthProvider binding={authRuntime.binding}>
+            <>
+              <UnifiedConnectorConnectMount />
+              <ConnectorCatalogueRow
+                environmentId={ENVIRONMENT_ID}
+                name="Slack"
+                catalogueId="slack"
+                serverId={null}
+                canEdit
+                connected={false}
+                service={undefined}
+                usage="loading"
+                actions={<button type="button">Connect</button>}
+              />
+            </>
+          </OwnEnvironmentAuthProvider>
+        </RunnerHostContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    await signals.status.promise;
+    expect(await screen.findByText("Waiting for Slack")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    await waitFor(() =>
+      expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]),
+    );
+    expect(requestsTo("/status")).toHaveLength(1);
+
+    statusResult = {
+      kind: "refused",
+      code: "connector_access_denied",
+      reason: null,
+    };
+
+    // Async act: a status read starts a few turns after the resume.
+    await act(async () => {
+      runner.resume({ backgroundedForMs: null, screenLocked: true });
+      await Promise.resolve();
+    });
+    expect(requestsTo("/status")).toHaveLength(1);
+    expect(screen.getByText("Waiting for Slack")).toBeTruthy();
+
+    act(() => runner.resume({ backgroundedForMs: 1_500, screenLocked: false }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "The connection wasn’t approved. Start again and approve access in the service.",
+    );
+    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.queryByText("Waiting for Slack")).toBeNull();
+    await waitFor(() => expect(runner.publishedOwners.at(-1)).toEqual([]));
+    expect(requestsTo("/status")).toHaveLength(2);
+
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("stops re-checking a still-open connection on system resume once unmounted", async () => {
+    const store = new ScopedReturnStore(eventTrace);
+    store.seed(verifiedScope(), seededRecord());
+    const runner = connectorRunner(store, eventTrace);
+    const client = newClient();
+
+    const mounted = renderMount(runner, client, false);
+    await waitFor(() =>
+      expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]),
+    );
+    expect(requestsTo("/status")).toHaveLength(1);
+
+    mounted.unmount();
+    await act(async () => {
+      runner.resume({ backgroundedForMs: 500, screenLocked: false });
+      await Promise.resolve();
+    });
+    expect(requestsTo("/status")).toHaveLength(1);
+    client.clear();
+  });
+
+  it("absorbs cold, late and repeated deliveries for a cancelled attempt until sign-out while notifying for unknown attempts", async () => {
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    store.seed(verifiedScope(), seededRecord());
+    const runner = connectorRunner(store, events);
+    runner.bufferColdDelivery({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
+    const client = newClient();
+    const notice = vi.spyOn(toast, "info").mockImplementation(() => "toast-id");
+    transport?.restore();
+    transport = installOwnEnvironmentTransport((request) => {
+      if (request.url.pathname.endsWith("/" + ATTEMPT_ID + "/status")) {
+        events.push("status");
+        return jsonResponse(200, {
+          attemptId: ATTEMPT_ID,
+          phaseId: PHASE_ID,
+          expiresAtMs: seededDeadline,
+          result: { kind: "cancelled" },
+        });
+      }
+      return undefined;
+    }, DIRECTORY);
+
+    const mounted = renderMount(runner, client, false);
+    await waitFor(() =>
+      expect(screen.getByTestId("proposal-connect").textContent).toBe(
+        "published",
+      ),
+    );
+
+    expect(returnView(connectorKey(ENVIRONMENT_ID, "slack", null))).toBeNull();
+    expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]);
+    expect(requestsTo("/status")).toHaveLength(1);
+    expect(requestsTo("/redeem")).toHaveLength(0);
+    expect(notice).not.toHaveBeenCalled();
+
+    act(() => {
+      runner.deliver({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
+      runner.deliver({ attemptId: UNKNOWN_ATTEMPT_ID, receipt: RECEIPT });
+    });
+    await waitFor(() => expect(notice).toHaveBeenCalledWith(UNMATCHED_NOTICE));
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(requestsTo("/status")).toHaveLength(1);
+    expect(requestsTo("/redeem")).toHaveLength(0);
+
+    if (authRuntime === null) throw new Error("missing auth runtime");
+    await act(async () => {
+      if (authRuntime === null) throw new Error("missing auth runtime");
+      await signInOwnEnvironmentAs(
+        authRuntime,
+        USER_ID,
+        familyToken("other-session-family"),
+      );
+    });
+    await waitFor(() => expect(runner.publishedOwners.at(-1)).toEqual([]));
+
+    act(() => {
+      runner.deliver({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
+    });
+    await waitFor(() => expect(notice).toHaveBeenCalledTimes(2));
+
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("absorbs a second Open Traycer press after the first redeem settles as cancelled", async () => {
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    store.seed(verifiedScope(), seededRecord());
+    const runner = connectorRunner(store, events);
+    const client = newClient();
+    const notice = vi.spyOn(toast, "info").mockImplementation(() => "toast-id");
+    transport?.restore();
+    transport = installOwnEnvironmentTransport((request) => {
+      if (request.url.pathname.endsWith("/" + ATTEMPT_ID + "/status")) {
+        events.push("status");
+        return jsonResponse(200, {
+          attemptId: ATTEMPT_ID,
+          phaseId: PHASE_ID,
+          expiresAtMs: seededDeadline,
+          result: { kind: "waiting" },
+        });
+      }
+      if (request.url.pathname.endsWith("/" + ATTEMPT_ID + "/redeem")) {
+        events.push("redeem");
+        return jsonResponse(200, {
+          attemptId: ATTEMPT_ID,
+          phaseId: PHASE_ID,
+          expiresAtMs: seededDeadline,
+          result: { kind: "cancelled" },
+        });
+      }
+      return undefined;
+    }, DIRECTORY);
+
+    const mounted = renderMount(runner, client, false);
+    await waitFor(() =>
+      expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]),
+    );
+
+    act(() => {
+      runner.deliver({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
+    });
+    await waitFor(() =>
+      expect(
+        returnView(connectorKey(ENVIRONMENT_ID, "slack", null)),
+      ).toBeNull(),
+    );
+    expect(requestsTo("/redeem")).toHaveLength(1);
+
+    act(() => {
+      runner.deliver({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
+      runner.deliver({ attemptId: UNKNOWN_ATTEMPT_ID, receipt: RECEIPT });
+    });
+    await waitFor(() => expect(notice).toHaveBeenCalledWith(UNMATCHED_NOTICE));
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(requestsTo("/redeem")).toHaveLength(1);
+
     mounted.unmount();
     client.clear();
   });

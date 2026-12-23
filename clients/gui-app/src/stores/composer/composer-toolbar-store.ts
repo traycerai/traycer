@@ -209,8 +209,8 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
    */
   readonly onShownPickKept: ((settings: ChatRunSettings) => void) | null;
   /**
-   * Whether the last catalog push derived under a stage's model hold. A stage
-   * can come or go with no change to the catalog, on a sandbox host.
+   * Whether the last catalog push derived under a sandbox's model hold. A
+   * stage or a resting sandbox can come or go with no change to the catalog.
    */
   readonly modelHeld: boolean;
   /** The stage in place is a pick, not a draft's returned sandbox restored. */
@@ -378,12 +378,12 @@ export function createComposerToolbarStore(
   const policy: ToolbarSurfacePolicy = {
     purpose,
     reasoningFallback: input.reasoningFallback,
-    staged: false,
+    holdsModel: false,
     account: null,
   };
   const policyFor = (state: ComposerToolbarState): ToolbarSurfacePolicy => ({
     ...policy,
-    staged: state.sandboxRunTarget === "staged",
+    holdsModel: sandboxHoldsModel(state),
     account: presentedAccount(state),
   });
   const initialCatalog: ComposerToolbarCatalog = {
@@ -715,8 +715,8 @@ export function createComposerToolbarStore(
 
       setCatalog: (catalog) => {
         const state = get();
-        const { staged } = policyFor(state);
-        if (settledOn(state, catalog, staged)) return;
+        const { holdsModel } = policyFor(state);
+        if (settledOn(state, catalog, holdsModel)) return;
         const keptDerived = deriveToolbarState(
           state.values,
           catalog,
@@ -756,7 +756,7 @@ export function createComposerToolbarStore(
         set({
           catalog,
           values: releasedValues,
-          modelHeld: staged,
+          modelHeld: holdsModel,
           ...releasedDerived,
           // Only an emit clears the deferred flag; a silent push leaves it as-is.
           pendingSettingsEmit:
@@ -962,16 +962,28 @@ export function settingsFromDerived(
   });
 }
 
+/**
+ * A resting chat's Traycer models are listed by the cloud catalog, which does
+ * speak for its sandbox: one no longer offered resolves as in an awake chat.
+ */
+function sandboxHoldsModel(state: ComposerToolbarState): boolean {
+  return (
+    state.sandboxRunTarget === "staged" ||
+    (state.sandboxRunTarget === "resting" &&
+      state.values.selection.harnessId !== "traycer")
+  );
+}
+
 /** The surface's fixed choices, threaded into every derive together. */
 interface ToolbarSurfacePolicy {
   readonly purpose: ComposerToolbarPurpose;
   readonly reasoningFallback: ReasoningFallback;
   /**
-   * A sandbox is staged, so the pick's model is held as it is, name included,
-   * whatever this catalog lists. No catalog moves the chip off it; a model the
-   * sandbox does not run is refused at Send.
+   * The send runs on a sandbox this catalog does not speak for, so the pick's
+   * model is held as it is, name included, whatever is listed here. No catalog
+   * moves the chip off it; the sandbox says whether it runs that model.
    */
-  readonly staged: boolean;
+  readonly holdsModel: boolean;
   readonly account: DefaultAccount | null;
 }
 
@@ -981,7 +993,7 @@ function deriveToolbarState(
   previous: ComposerToolbarDerived | null,
   policy: ToolbarSurfacePolicy,
 ): ComposerToolbarDerived {
-  const { reasoningFallback, staged } = policy;
+  const { reasoningFallback, holdsModel } = policy;
   const availabilitySelection = presentedHarnessSelection(
     values.selection,
     catalog,
@@ -1020,7 +1032,7 @@ function deriveToolbarState(
       models,
       catalogLoadedForSelection,
     );
-  const selectedModel = presentedModel(models, selection, previous, staged);
+  const selectedModel = presentedModel(models, selection, previous, holdsModel);
   // Harness-level capabilities (currently just supportedPermissionModes) come
   // from `listGuiHarnesses`. `null` covers both "catalog still loading" and
   // "selected harness id isn't in it"; `normalizePermissionMode`
@@ -1198,15 +1210,15 @@ function keptPickSettings(
     : null;
 }
 
-/** The model listed for `selection`, or the one a stage holds it on. */
+/** The model listed for `selection`, or the one a held pick stays on. */
 function presentedModel(
   models: ReadonlyArray<ModelOption>,
   selection: HarnessModelSelection,
   previous: ComposerToolbarDerived | null,
-  staged: boolean,
+  holdsModel: boolean,
 ): ModelOption | null {
   const listed = findSelectedModel(models, selection);
-  if (listed !== null || !staged || previous === null) return listed;
+  if (listed !== null || !holdsModel || previous === null) return listed;
   return sameShownPick(previous.selection, selection)
     ? previous.selectedModel
     : null;
@@ -1263,9 +1275,9 @@ function decideCatalogTransition(
 function settledOn(
   state: ComposerToolbarState,
   catalog: ComposerToolbarCatalog,
-  staged: boolean,
+  holdsModel: boolean,
 ): boolean {
-  return state.modelHeld === staged && sameCatalog(state.catalog, catalog);
+  return state.modelHeld === holdsModel && sameCatalog(state.catalog, catalog);
 }
 
 function sameCatalog(
@@ -1378,7 +1390,7 @@ function presentedModelSlug(
   policy: ToolbarSurfacePolicy,
 ): string {
   if (
-    (policy.purpose === "setting" || policy.staged) &&
+    (policy.purpose === "setting" || policy.holdsModel) &&
     selection.modelSlug.length > 0
   ) {
     return selection.modelSlug;

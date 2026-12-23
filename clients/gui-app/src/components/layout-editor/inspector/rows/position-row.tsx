@@ -47,7 +47,6 @@ export function PositionHostRow(props: {
       label="Location"
       revertLabel="Revert Location"
       stacked={false}
-      selected={false}
       availability={props.availability}
       depth={props.depth}
       description={locationDescription(barRegion, arrangement)}
@@ -84,7 +83,6 @@ export function PositionSideRow(props: {
       label="Side"
       revertLabel="Revert Side"
       stacked={false}
-      selected={false}
       availability={props.availability}
       depth={props.depth}
       description={description}

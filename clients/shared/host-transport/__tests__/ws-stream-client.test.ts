@@ -1976,6 +1976,51 @@ describe("WsStreamClient", () => {
     session.close();
   });
 
+  it("closes on a missing retired method after openAck while retaining split lanes", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient({
+      factory,
+      authToken: "t",
+      pingIntervalMs: 25_000,
+      pongTimeoutMs: 50_000,
+      initialBackoffMs: 10,
+      maxBackoffMs: 1_000,
+    });
+    const session = client.subscribe("epic.subscribe", { epicId: "epic-1" });
+    const stub = await nthSocket(sockets, 0);
+    stub.fireOpen();
+    stub.fireText(
+      streamOpenAck(
+        {
+          "epic.state.subscribe": { major: 1, minor: 0 },
+          "epic.status.subscribe": { major: 1, minor: 0 },
+          "artifact.subscribe": { major: 1, minor: 2 },
+        },
+        undefined,
+      ),
+    );
+
+    expect(client.getMethodSupport("epic.state.subscribe")).toBe("supported");
+    expect(client.getMethodSupport("epic.status.subscribe")).toBe("supported");
+    expect(client.getMethodSupport("artifact.subscribe")).toBe("supported");
+    expect(stub.textSent).toHaveLength(2);
+    const terminal = parseText(stub.textSent[1]);
+    expect(terminal).toMatchObject({
+      kind: "fatalError",
+      details: {
+        code: "INCOMPATIBLE",
+        reason: "Update Traycer to open this task.",
+        incompatibleMethods: null,
+        upgradeGuidance: {
+          clientShouldUpgrade: true,
+          hostShouldUpgrade: false,
+        },
+      },
+    });
+    expect(client.getMethodSupport("epic.subscribe")).toBe("unsupported");
+    session.close();
+  });
+
   it("remembers a missing stream method as unsupported for newer-client older-host pairs", async () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient({

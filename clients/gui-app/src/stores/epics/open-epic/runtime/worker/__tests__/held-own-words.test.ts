@@ -1,7 +1,6 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import type { OwedSource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   AcknowledgedBodyCutReader,
   type CapturedRendererBodyCut,
@@ -10,26 +9,13 @@ import {
 import { stageBodyObligation } from "../stage-artifact-body-replay";
 import { BodyCarryAttempt, OwedBodyWork } from "../owed-body-work";
 import { stageBodyCarries } from "../stage-body-carries";
-
-const counts = vi.hoisted(() => ({ blockKeyReads: 0 }));
-
-vi.mock("@/lib/editor/place-uncovered-body-changes", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/lib/editor/place-uncovered-body-changes")
-    >();
-  return {
-    ...actual,
-    bodyBlockKeys: (...args: Parameters<typeof actual.bodyBlockKeys>) => {
-      counts.blockKeyReads++;
-      return actual.bodyBlockKeys(...args);
-    },
-  };
-});
+import { NO_SESSION_RECORDS, type SessionRecords } from "../../session-records";
 
 const artifactId = "held-own-words";
 const bodyName = artifactBodyFragmentName(artifactId);
 const history = "history";
+/** The document the held edits are placed in. */
+const placedGuid = "placed";
 const binding = "binding";
 const base = "Draft notes";
 const typed = "abcdefgh";
@@ -73,6 +59,17 @@ function html(node: Node): string {
       : node.children.map(html).join("");
   const tag = node.name.toLowerCase();
   return `<${tag}>${inner}</${tag}>`;
+}
+
+/** Numbers from 0 to 1, the same ones on every run (mulberry32). */
+function seeded(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  };
 }
 
 function replica(client: number, nodes: readonly Node[]): Y.Doc {
@@ -216,21 +213,73 @@ class Writer {
   }
 }
 
+/** `held` as the app reads it back from the device after it was closed. */
+function readBack(held: readonly Held[]): Held[] {
+  const reader = new AcknowledgedBodyCutReader();
+  onTestFinished(() => reader.destroy());
+  return held.map(({ sequence, raw, capture: typed, cut }) => {
+    const basis = {
+      update: typed.baseUpdate,
+      previous: null,
+      restored: true,
+    } as const;
+    const capture = reader.capture(history, sequence, basis, raw);
+    const readHeld = () => ({ docGuid: history, basis, update: raw });
+    return {
+      sequence,
+      raw,
+      capture,
+      cut: { ...cut, capture: () => capture, readHeld },
+    };
+  });
+}
+
 const paths = ["install", "carry"] as const;
 type Path = (typeof paths)[number];
+
+/** What the server says once it took in the first `arrived` of the edits. */
+function recordOf(held: readonly Held[], arrived: number): SessionRecords {
+  const session = new Y.Doc();
+  onTestFinished(() => session.destroy());
+  Y.applyUpdate(
+    session,
+    arrived === 0
+      ? held[0].capture.baseUpdate
+      : held[arrived - 1].capture.localUpdate,
+  );
+  return new Map([[history, [Y.snapshot(session)]]]);
+}
+
+/** Held edits, and what the server says of the documents it was asked about. */
+interface Named {
+  readonly held: readonly Held[];
+  readonly records: SessionRecords;
+}
+
+/** `held`, the first `arrived` of which the server's record names. */
+function named(held: readonly Held[], arrived: number): Named {
+  return { held, records: recordOf(held, arrived) };
+}
+
+interface Staged {
+  readonly after: Y.Doc;
+  readonly update: Uint8Array | null;
+  readonly attempt: BodyCarryAttempt | null;
+}
 
 /** Place held edits on a copy of `head`, returning the head after the write. */
 function stage(
   path: Path,
   head: Y.Doc,
-  held: readonly Held[],
+  edits: readonly Held[] | Named,
   work: OwedBodyWork,
-): {
-  readonly after: Y.Doc;
-  readonly update: Uint8Array | null;
-  readonly attempt: BodyCarryAttempt | null;
-} {
-  const candidate = copy(head, 901);
+): Staged {
+  const { held, records } =
+    "records" in edits ? edits : { held: edits, records: NO_SESSION_RECORDS };
+  const candidate = new Y.Doc({ guid: placedGuid });
+  candidate.clientID = 901;
+  onTestFinished(() => candidate.destroy());
+  Y.applyUpdate(candidate, Y.encodeStateAsUpdate(head));
   let update: Uint8Array | null;
   let attempt: BodyCarryAttempt | null = null;
   if (path === "install") {
@@ -245,8 +294,9 @@ function stage(
         update: raw,
         cut,
       })),
-      target: { docGuid: history, attachment: "fresh", hold: "fresh-hold" },
+      target: { docGuid: placedGuid, attachment: "fresh", hold: "fresh-hold" },
       previous: null,
+      records,
     });
     update = settled === null ? null : settled.update;
   } else {
@@ -257,6 +307,7 @@ function stage(
         candidate,
         authority: Y.snapshot(head),
         attempt,
+        records,
       },
       held.map(({ capture, cut }) => ({
         work,
@@ -289,16 +340,6 @@ function insertedText(update: Uint8Array | null): string {
     .join("");
 }
 
-function newClients(head: Y.Doc, update: Uint8Array | null): number {
-  if (update === null) return 0;
-  const known = Y.decodeStateVector(Y.encodeStateVector(head));
-  return new Set(
-    Y.decodeUpdate(update)
-      .structs.map(({ id }) => id.client)
-      .filter((client) => !known.has(client)),
-  ).size;
-}
-
 function writerOf(nodes: readonly Node[]): Writer {
   return new Writer(replica(101, nodes), 1);
 }
@@ -313,7 +354,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
       const { after, update } = stage(
         path,
         head,
-        writer.held,
+        named(writer.held, landed),
         new OwedBodyWork(),
       );
       expect(shape(after)).toEqual([html(P(base + typed))]);
@@ -330,7 +371,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
     const { after, update } = stage(
       path,
       head,
-      writer.held,
+      named(writer.held, 3),
       new OwedBodyWork(),
     );
     expect(shape(after)).toEqual([
@@ -340,28 +381,459 @@ describe.each(paths)("held own words on the %s path", (path) => {
     expect(insertedText(update)).toBe(typed.slice(3));
   });
 
-  it("keeps their paragraph and then the writer's when none of the keys landed", () => {
+  it("puts the writer's words into the paragraph someone else typed on in", () => {
     const writer = writerOf([P(base)]);
     writer.type([0], typed);
     const head = replica(201, [P(base)]);
     appendAt(head, [0], " theirs");
-    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    const { after, update } = stage(
+      path,
+      head,
+      named(writer.held, 0),
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([html(P(base + typed + " theirs"))]);
+    // Their characters stay the same Yjs items.
+    expect(insertedText(update)).toBe(typed);
+  });
+
+  it("puts new words after the ones someone else typed at the same place while the writer was cut off", () => {
+    const writer = writerOf([P("0123 <end>")]);
+    writer.type([0], " abcd efghi jk");
+    const head = replica(201, [P("0123 <end> ABCD EFGHI")]);
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 0),
+      new OwedBodyWork(),
+    );
     expect(shape(after)).toEqual([
-      html(P(base + " theirs")),
-      html(P(base + typed)),
+      html(P("0123 <end> ABCD EFGHI abcd efghi jk")),
     ]);
   });
 
-  it("keeps their paragraph and then the writer's when they changed it after an own prefix landed", () => {
+  it("keeps a word that begins like the other person's", () => {
+    const writer = writerOf([P("the cat")]);
+    writer.type([0], " sat");
+    const head = replica(201, [P("the cat sits")]);
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 0),
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([html(P("the cat sits sat"))]);
+  });
+
+  it.each([
+    ["at the end of the line", "0123 <end>", " abcd efghi", " ABCD EFGH", ""],
+    ["inside a word", "a word", "xyz", "ab", " here"],
+  ])(
+    "adds nothing when an earlier return already put the words there %s",
+    (...[, before, keys, theirs, rest]) => {
+      const writer = writerOf([P(before + rest)]);
+      for (const [index, key] of Array.from(keys).entries())
+        writer.edit(() =>
+          withParagraph(writer.doc, [0], (paragraph) => {
+            const leaf = paragraph.get(0);
+            if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+            leaf.insert(before.length + index, key);
+          }),
+        );
+      const first = stage(
+        path,
+        replica(201, [P(before + theirs + rest)]),
+        named(writer.held, 0),
+        new OwedBodyWork(),
+      );
+      const once = [html(P(before + theirs + keys + rest))];
+      expect(shape(first.after)).toEqual(once);
+      const again = replica(202, [P(before + theirs + keys + rest)]);
+      const second = stage(
+        path,
+        again,
+        named(writer.held, writer.held.length),
+        new OwedBodyWork(),
+      );
+      expect(shape(second.after)).toEqual(once);
+      expect(second.update).toBeNull();
+    },
+  );
+
+  it("keeps two words of which the first three letters are the same", () => {
+    const writer = writerOf([P("published")]);
+    writer.type([0], " preview today");
+    const head = replica(201, [P("published press")]);
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 0),
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([html(P("published press preview today"))]);
+  });
+
+  it("removes bold from a line whose typed words the server has taken", () => {
+    const bold = (client: number, rest: string): Y.Doc => {
+      const doc = replica(client, [P("Draft" + rest)]);
+      withParagraph(doc, [0], (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.format(0, 5, { bold: {} });
+      });
+      return doc;
+    };
+    const writer = new Writer(bold(101, " x"), 1);
+    const type = (): void => appendAt(writer.doc, [0], " abc");
+    const plain = (): void =>
+      withParagraph(writer.doc, [0], (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.format(0, 5, { bold: null });
+      });
+    writer.edit(type);
+    writer.edit(plain);
+    const head = bold(201, " x abc peer");
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 1),
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([html(P("Draft x abc peer"))]);
+  });
+
+  it("deletes a word from the paragraph someone else typed on in", () => {
+    const writer = writerOf([P("published words")]);
+    writer.edit(() =>
+      withParagraph(writer.doc, [0], (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.delete(10, 5);
+      }),
+    );
+    const head = replica(201, [P("published words vz")]);
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 0),
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([html(P("published  vz"))]);
+  });
+
+  it("takes back a letter typed into a word someone else typed on in", () => {
+    const writer = writerOf([P("a word here")]);
+    writer.edit(() =>
+      withParagraph(writer.doc, [0], (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.insert(6, "xy");
+      }),
+    );
+    writer.edit(() =>
+      withParagraph(writer.doc, [0], (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.delete(7, 1);
+      }),
+    );
+    const head = replica(201, [P("a wordab here")]);
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 0),
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([html(P("a wordabx here"))]);
+  });
+
+  it("keeps every letter once when two people type into one line and one of them was cut off", () => {
+    const failures: string[] = [];
+    const start = "Base line of text";
+    for (let seed = 1; seed <= 40; seed++) {
+      let state = seed * 7919;
+      const random = (below: number): number => {
+        state = (state * 1103515245 + 12345) % 2147483648;
+        return Math.floor((state / 2147483648) * below);
+      };
+      const place = random(start.length + 1);
+      const writer = writerOf([P(start)]);
+      let typed = "";
+      const change = (mutate: (leaf: Y.XmlText) => void): void =>
+        writer.edit(() =>
+          withParagraph(writer.doc, [0], (paragraph) => {
+            const leaf = paragraph.get(0);
+            if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+            mutate(leaf);
+          }),
+        );
+      for (const key of " uno dos s tres".slice(random(2))) {
+        const at = place + typed.length;
+        if (typed !== "" && random(6) === 0) {
+          change((leaf) => leaf.delete(at - 1, 1));
+          typed = typed.slice(0, -1);
+          continue;
+        }
+        change((leaf) => leaf.insert(at, key));
+        typed += key;
+      }
+      const other = " olive s one two".slice(random(2));
+      const otherPlace = random(2) === 0 ? place : random(start.length + 1);
+      const saved =
+        start.slice(0, otherPlace) + other + start.slice(otherPlace);
+      const { after } = stage(
+        path,
+        replica(201, [P(saved)]),
+        named(writer.held, 0),
+        new OwedBodyWork(),
+      );
+      const letters = (text: string): string =>
+        text.replaceAll(" ", "").split("").sort().join("");
+      const shown = shape(after).join(" | ");
+      if (
+        letters(shown.replace(/<\/?paragraph>/gu, "")) !==
+        letters(saved + typed)
+      )
+        failures.push(
+          `${String(seed)}: ${start} + ${typed} + ${other} = ${shown}`,
+        );
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it("types on beside a hard break both have", () => {
+    const start = replica(101, [P(base)]);
+    hardBreakAt(start, [0]);
+    const writer = new Writer(start, 1);
+    writer.type([0], typed);
+    const head = replica(201, [P(base + " theirs")]);
+    hardBreakAt(head, [0]);
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 0),
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([
+      `<paragraph>${base}${typed} theirs<hardbreak></hardbreak></paragraph>`,
+    ]);
+  });
+
+  it.each<readonly [string, (word: Y.XmlText) => void, string]>([
+    ["adds a word", (word) => word.insert(5, " local"), " local"],
+    ["types on in the word", (word) => word.insert(5, "bet"), "alphabet"],
+    ["makes the word bold", (word) => word.format(0, 5, { bold: {} }), ""],
+  ])(
+    "keeps a word deleted beside a hard break when the writer %s",
+    (_name, change, kept) => {
+      const lines = (client: number, first: string, last: string): Y.Doc => {
+        const doc = replica(client, [P(first)]);
+        hardBreakAt(doc, [0]);
+        withParagraph(doc, [0], (paragraph) =>
+          paragraph.insert(paragraph.length, [new Y.XmlText(last)]),
+        );
+        return doc;
+      };
+      const writer = new Writer(lines(101, "alpha", "bravo"), 1);
+      writer.edit(() =>
+        withParagraph(writer.doc, [0], (paragraph) => {
+          const word = paragraph.get(0);
+          if (!(word instanceof Y.XmlText)) throw new Error("expected text");
+          change(word);
+        }),
+      );
+      const head = lines(201, "", "bravo peer");
+      const { after } = stage(
+        path,
+        head,
+        named(writer.held, 0),
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual([
+        `<paragraph>${kept}<hardbreak></hardbreak>bravo peer</paragraph>`,
+      ]);
+    },
+  );
+
+  // The server took " local", typed key by key, and its answer never came.
+  // Another person's later save left nothing that names the writer's words.
+  // The server took some of the keys, and its answer never came. It says which
+  // ones in its record of the writer's document.
+  describe("words the server took without the writer knowing", () => {
+    const text = (doc: Y.Doc): string =>
+      shape(doc)
+        .join("\n")
+        .replaceAll(/<[^>]+>/gu, "");
+    const countOf = (letter: string, inText: string): number =>
+      inText.split(letter).length - 1;
+
+    it("stay once, with every letter of both, wherever the other one typed", () => {
+      const random = seeded(8);
+      const pick = (count: number): number => Math.floor(random() * count);
+      const word = (letters: string): string =>
+        Array.from(
+          { length: 1 + pick(5) },
+          () => letters[pick(letters.length)],
+        ).join("");
+      for (let round = 0; round < 300; round++) {
+        const first = pick(3) ? "12345" : "blab ola";
+        const keys = ` ${word("aablo")}`;
+        const writer = writerOf([P(first)]);
+        writer.type([0], keys);
+        const took = pick(keys.length + 1);
+        const saved = first + keys.slice(0, took);
+        const at = [0, first.length, saved.length][pick(3)];
+        const head = saved.slice(0, at) + word("aablo x") + saved.slice(at);
+        const { after } = stage(
+          path,
+          replica(201, [P(head)]),
+          named(writer.held, took),
+          new OwedBodyWork(),
+        );
+        const wanted = head + keys.slice(took);
+        const result = text(after);
+        const wrong = Array.from("ablox12345").filter(
+          (letter) => countOf(letter, result) !== countOf(letter, wanted),
+        );
+        expect(
+          wrong,
+          JSON.stringify({ first, keys, took, head, result }),
+        ).toEqual([]);
+      }
+    });
+
+    it("are written again where no record names them, even where the text reads the same", () => {
+      const writer = writerOf([P("alpha")]);
+      writer.type([0], " local");
+      const { after } = stage(
+        path,
+        replica(201, [P("alpha local")]),
+        writer.held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual(
+        [P("alpha local"), P("alpha local")].map(html),
+      );
+    });
+
+    it("are written again where another version of the words won over them", () => {
+      const writer = writerOf([P("alpha")]);
+      writer.type([0], " local");
+      const server = copy(writer.doc, 301);
+      withParagraph(server, [0], (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.delete("alpha".length, " local".length);
+      });
+      const { after } = stage(
+        path,
+        replica(201, [P("alpha theirs")]),
+        {
+          held: writer.held,
+          records: new Map([[history, [Y.snapshot(server)]]]),
+        },
+        new OwedBodyWork(),
+      );
+      expect(text(after)).toBe("alpha theirs local");
+    });
+
+    it("are written where the record is of another document", () => {
+      const writer = writerOf([P("alpha")]);
+      writer.type([0], "x");
+      const names = recordOf(writer.held, 1).get(history) ?? [];
+      const { after } = stage(
+        path,
+        replica(201, [P("alpha")]),
+        { held: writer.held, records: new Map([["another document", names]]) },
+        new OwedBodyWork(),
+      );
+      expect(text(after)).toBe("alphax");
+    });
+
+    it("are gone where the writer took them back and that never arrived", () => {
+      const writer = writerOf([P("alpha")]);
+      writer.type([0], " lx");
+      writer.backspace([0]);
+      const { after } = stage(
+        path,
+        replica(201, [P("alpha lx peer")]),
+        named(writer.held, 3),
+        new OwedBodyWork(),
+      );
+      expect(text(after)).toBe("alpha l peer");
+    });
+
+    it("stay once with their typing mistakes and corrections", () => {
+      const writer = writerOf([P("alpha")]);
+      writer.type([0], " lx");
+      writer.backspace([0]);
+      writer.type([0], "ocal");
+      const { after, update } = stage(
+        path,
+        replica(201, [P("alpha local peer")]),
+        named(writer.held, writer.held.length),
+        new OwedBodyWork(),
+      );
+      expect(text(after)).toBe("alpha local peer");
+      expect(update).toBeNull();
+    });
+
+    it("stay once when they were placed in a second document that is gone too", () => {
+      const writer = writerOf([P("alpha")]);
+      writer.type([0], " local");
+      const work = new OwedBodyWork();
+      const second = replica(201, [P("alpha")]);
+      const placed = stage(path, second, writer.held, work);
+      placed.attempt?.offered();
+      expect(text(placed.after)).toBe("alpha local");
+      const third = replica(301, [P("alpha local")]);
+      const taken = new Map([[placedGuid, [Y.snapshot(placed.after)]]]);
+      const { after, update } = stage(
+        path,
+        third,
+        { held: writer.held, records: taken },
+        work,
+      );
+      expect(text(after)).toBe("alpha local");
+      expect(update).toBeNull();
+    });
+
+    it("are written again where a second document had them already but no longer keeps them", () => {
+      const writer = writerOf([P("alpha")]);
+      const older = Y.snapshot(writer.doc);
+      writer.type([0], " local");
+      const work = new OwedBodyWork();
+      const placed = stage(path, writer.doc, writer.held, work);
+      placed.attempt?.offered();
+      expect(placed.update).toBeNull();
+      const records = new Map([
+        [history, [older]],
+        [placedGuid, [older]],
+      ]);
+      const { after } = stage(
+        path,
+        replica(301, [P("alpha")]),
+        { held: writer.held, records },
+        work,
+      );
+      expect(text(after)).toBe("alpha local");
+    });
+  });
+
+  // The server took every key, also the backspaces, and its answer never came.
+  it("completes the writer's word where someone else typed after its landed start", () => {
     const writer = writerOf([P(base)]);
     writer.type([0], typed);
     const head = replica(201, [P(base + typed.slice(0, 3))]);
     appendAt(head, [0], " theirs");
-    const { after } = stage(path, head, writer.held, new OwedBodyWork());
-    expect(shape(after)).toEqual([
-      html(P(base + typed.slice(0, 3) + " theirs")),
-      html(P(base + typed)),
-    ]);
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 3),
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([html(P(base + typed + " theirs"))]);
   });
 
   /** Keys alternate paragraphs; every key landed before the server change. */
@@ -378,7 +850,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
     const { after, update } = stage(
       path,
       head,
-      writer.held,
+      named(writer.held, writer.held.length),
       new OwedBodyWork(),
     );
     expect(shape(after)).toEqual([html(P("alpha one!")), html(P("beta two"))]);
@@ -391,26 +863,25 @@ describe.each(paths)("held own words on the %s path", (path) => {
       theirs: (head: Y.Doc) => hardBreakAt(head, [0]),
       expected: [
         "<paragraph>alpha one!<hardbreak></hardbreak></paragraph>",
-        html(P("alpha one!")),
         html(P("beta two")),
       ],
     },
     {
       change: "swapped the writer's two landed paragraphs",
       theirs: swapFirstTwo,
-      expected: [
-        html(P("beta two")),
-        html(P("alpha one!")),
-        html(P("alpha one!")),
-        html(P("beta two")),
-      ],
+      expected: [html(P("beta two")), html(P("alpha one!"))],
     },
   ])(
-    "keeps their paragraphs and then the writer's when they $change",
+    "shows what they left and loses nothing of the writer's when they $change",
     ({ theirs, expected }) => {
       const { writer, head } = alternating();
       theirs(head);
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      const { after } = stage(
+        path,
+        head,
+        named(writer.held, writer.held.length),
+        new OwedBodyWork(),
+      );
       expect(shape(after)).toEqual(expected);
     },
   );
@@ -433,7 +904,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
     const { after, update } = stage(
       path,
       head,
-      writer.held,
+      named(writer.held, 4),
       new OwedBodyWork(),
     );
     expect(shape(after)).toEqual([
@@ -444,14 +915,18 @@ describe.each(paths)("held own words on the %s path", (path) => {
     expect(insertedText(update)).toBe("lo");
   });
 
-  it("keeps their paragraphs and then the writer's when they added a paragraph above the writer's landed new paragraph", () => {
+  it("completes the writer's landed new paragraph when they added a paragraph above it", () => {
     const { writer, head } = newParagraphWithTheirs(1);
-    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 4),
+      new OwedBodyWork(),
+    );
     expect(shape(after)).toEqual([
       html(P(base)),
       html(P("Theirs")),
       html(P("Hello")),
-      html(P("Hel")),
     ]);
   });
 
@@ -462,7 +937,12 @@ describe.each(paths)("held own words on the %s path", (path) => {
       writer.enter(1);
       writer.type([1], typed);
       const head = replica(201, [P(base), P(typed.slice(0, landed))]);
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      const { after } = stage(
+        path,
+        head,
+        named(writer.held, landed === 0 ? 0 : landed + 1),
+        new OwedBodyWork(),
+      );
       expect(shape(after)).toEqual([html(P(base)), html(P(typed))]);
     },
   );
@@ -496,7 +976,12 @@ describe.each(paths)("held own words on the %s path", (path) => {
       201,
       doc(typed.slice(0, 3), theirs ? "two theirs" : "two"),
     );
-    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 3),
+      new OwedBodyWork(),
+    );
     expect(shape(after)).toEqual(expected.map(html));
   });
 
@@ -504,7 +989,12 @@ describe.each(paths)("held own words on the %s path", (path) => {
     const writer = writerOf([P("Same"), P("Same")]);
     writer.type([1], typed);
     const head = replica(201, [P("Same"), P("Same" + typed.slice(0, 3))]);
-    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 3),
+      new OwedBodyWork(),
+    );
     expect(shape(after)).toEqual([html(P("Same")), html(P("Same" + typed))]);
   });
 
@@ -515,7 +1005,12 @@ describe.each(paths)("held own words on the %s path", (path) => {
       P("Same" + typed.slice(0, 2)),
       P("Same" + typed.slice(0, 3)),
     ]);
-    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    const { after } = stage(
+      path,
+      head,
+      named(writer.held, 3),
+      new OwedBodyWork(),
+    );
     expect(shape(after)).toEqual([
       html(P("Same" + typed.slice(0, 2))),
       html(P("Same" + typed.slice(0, 4))),
@@ -531,7 +1026,12 @@ describe.each(paths)("held own words on the %s path", (path) => {
       writer.backspace([0]);
       writer.type([0], "d");
       const head = replica(201, [P(base + landed)]);
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      const { after } = stage(
+        path,
+        head,
+        named(writer.held, landed.length),
+        new OwedBodyWork(),
+      );
       expect(shape(after)).toEqual([html(P(base + "ad"))]);
     },
   );
@@ -541,103 +1041,10 @@ describe.each(paths)("held own words on the %s path", (path) => {
     writer.type([0], "abc");
     const work = new OwedBodyWork();
     const head = replica(201, [P(base + "a")]);
-    const first = stage(path, head, writer.held.slice(0, 1), work);
+    const first = stage(path, head, named(writer.held.slice(0, 1), 1), work);
     expect(first.update).toBeNull();
     const second = stage(path, first.after, writer.held.slice(1), work);
     expect(shape(second.after)).toEqual([html(P(base + "abc"))]);
-  });
-
-  it("follows a display rebuilt by an earlier install to a head past it", () => {
-    const original = writerOf([P(base)]);
-    original.type([0], "ab");
-    const work = new OwedBodyWork();
-    const rebuilt = stage(path, replica(201, [P(base)]), original.held, work);
-    // The app commits the candidate as the display, which offers its pass.
-    rebuilt.attempt?.offered();
-    const display = copy(rebuilt.after, 301);
-    expect(shape(display)).toEqual([html(P(base + "ab"))]);
-    const later = new Writer(display, 3);
-    later.type([0], "cdef");
-    const head = replica(401, [P(base + "abcd")]);
-    const { after } = stage(
-      path,
-      head,
-      [...original.held, ...later.held],
-      work,
-    );
-    expect(shape(after)).toEqual([html(P(base + "abcdef"))]);
-  });
-
-  it("keeps both paragraphs for an aggregate whose first part landed", () => {
-    const writer = writerOf([P(base)]);
-    const start = Y.encodeStateAsUpdate(writer.doc);
-    writer.type([0], typed);
-    const aggregate = {
-      sourceDocGuid: history,
-      baseUpdate: start,
-      localUpdate: Y.encodeStateAsUpdate(writer.doc),
-      includedLocalSequence: typed.length,
-    };
-    const head = replica(201, [P(base + typed.slice(0, 3))]);
-    const candidate = copy(head, 901);
-    let update: Uint8Array | null;
-    if (path === "install") {
-      const owed: OwedSource = {
-        ...aggregate,
-        cutId: "aggregate",
-        sourceAttachment: "old",
-      };
-      update =
-        stageBodyObligation({
-          key: artifactId,
-          fresh: candidate,
-          work: new OwedBodyWork(),
-          sources: [owed],
-          edits: [],
-          target: { docGuid: history, attachment: "fresh", hold: "fresh-hold" },
-          previous: null,
-        })?.update ?? null;
-    } else {
-      update = stageBodyCarries(
-        artifactId,
-        {
-          candidate,
-          authority: Y.snapshot(head),
-          attempt: new BodyCarryAttempt(),
-        },
-        [
-          {
-            work: new OwedBodyWork(),
-            sourceBinding: binding,
-            source: aggregate,
-          },
-        ],
-      ).update;
-    }
-    const after = copy(head, 902);
-    if (update !== null) Y.applyUpdate(after, update);
-    expect(shape(after)).toEqual([
-      html(P(base + typed.slice(0, 3))),
-      html(P(base + typed)),
-    ]);
-  });
-
-  it("adds one Yjs client and reads at most 2N states for a held run with an own prefix", () => {
-    const keys = "abcdefghijkl";
-    const writer = writerOf([P(base)]);
-    writer.type([0], keys);
-    const head = replica(201, [P(base + keys.slice(0, 5))]);
-    counts.blockKeyReads = 0;
-    const { after, update } = stage(
-      path,
-      head,
-      writer.held,
-      new OwedBodyWork(),
-    );
-    expect(shape(after)).toEqual([html(P(base + keys))]);
-    expect(newClients(head, update)).toBe(1);
-    expect(counts.blockKeyReads).toBeGreaterThan(0);
-    expect(counts.blockKeyReads).toBeLessThanOrEqual(2 * keys.length);
   });
 });
 
@@ -673,128 +1080,6 @@ it("keeps both paragraphs when only the window's display holds the writer's word
   ]);
 });
 
-/** Today's results (the base's), which the rule leaves alone. */
-const TODAYS = {
-  removed: [html(P(base + "abgh")), html(P(base + typed))],
-  changed: [html(P(base + "abXYefgh")), html(P(base + typed))],
-  extend: [html(P(base + "abcd")), html(P(base + typed))],
-  before: [html(P("zz " + base + typed)), html(P(base + typed))],
-  otherFirst: [html(P("Draft zz notes" + typed)), html(P(base + typed))],
-};
-
-describe.each(paths)(
-  "a server paragraph that already holds the writer's words, on the %s path",
-  (path) => {
-    /** The writer's words as one cut. */
-    function oneCut(): Writer {
-      const writer = writerOf([P(base)]);
-      writer.edit(() => appendAt(writer.doc, [0], typed));
-      return writer;
-    }
-
-    it("keeps the server's paragraph alone when it is the writer's per-key words plus later words", () => {
-      const writer = writerOf([P(base)]);
-      writer.type([0], typed);
-      const head = replica(201, [P(base + typed + " later words")]);
-      const { after, update } = stage(
-        path,
-        head,
-        writer.held,
-        new OwedBodyWork(),
-      );
-      expect(shape(after)).toEqual([html(P(base + typed + " later words"))]);
-      expect(update).toBeNull();
-    });
-
-    it("keeps the server's paragraph alone when it is the writer's one-cut words plus later words", () => {
-      const writer = oneCut();
-      const head = replica(201, [P(base + typed + " later words")]);
-      const { after, update } = stage(
-        path,
-        head,
-        writer.held,
-        new OwedBodyWork(),
-      );
-      expect(shape(after)).toEqual([html(P(base + typed + " later words"))]);
-      expect(update).toBeNull();
-    });
-
-    it("keeps the server's paragraph alone, with both people's words once, when another person's word follows the writer's per-key words", () => {
-      const writer = writerOf([P(base)]);
-      writer.type([0], typed);
-      const head = replica(201, [P(base + typed + " zz")]);
-      const { after, update } = stage(
-        path,
-        head,
-        writer.held,
-        new OwedBodyWork(),
-      );
-      expect(shape(after)).toEqual([html(P(base + typed + " zz"))]);
-      expect(update).toBeNull();
-    });
-
-    it("keeps the paragraph with the same text from another history alone", () => {
-      const writer = oneCut();
-      const head = replica(201, [P(base + typed)]);
-      const { after, update } = stage(
-        path,
-        head,
-        writer.held,
-        new OwedBodyWork(),
-      );
-      expect(shape(after)).toEqual([html(P(base + typed))]);
-      expect(update).toBeNull();
-    });
-
-    it("keeps both paragraphs when the server's has text removed from the middle of the writer's", () => {
-      const writer = oneCut();
-      const head = replica(201, [P(base + "abgh")]);
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual(TODAYS.removed);
-    });
-
-    it("keeps both paragraphs when the server's has the writer's changed in the middle", () => {
-      const writer = oneCut();
-      const head = replica(201, [P(base + "abXYefgh")]);
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual(TODAYS.changed);
-    });
-
-    it("keeps today's result when the writer's words extend the server's", () => {
-      const writer = oneCut();
-      const head = replica(201, [P(base + "abcd")]);
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual(TODAYS.extend);
-    });
-
-    it("keeps both paragraphs when text was added before the writer's first character", () => {
-      const writer = oneCut();
-      const head = replica(201, [P("zz " + base + typed)]);
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual(TODAYS.before);
-    });
-
-    it("keeps the writer's paragraph when another person's words follow the writer's start but split the writer's typed run", () => {
-      const writer = writerOf([P("the cat")]);
-      writer.type([0], "s");
-      const head = replica(201, [P("the cat sits")]);
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual([
-        html(P("the cat sits")),
-        html(P("the cats")),
-      ]);
-    });
-
-    it("keeps both paragraphs when another person's word comes before the writer's per-key words (today's result, not covered by the rule)", () => {
-      const writer = writerOf([P(base)]);
-      writer.type([0], typed);
-      const head = replica(201, [P("Draft zz notes" + typed)]);
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual(TODAYS.otherFirst);
-    });
-  },
-);
-
 describe.each(paths)(
   "a writer's own formatting the server's copy lacks, on the %s path",
   (path) => {
@@ -802,7 +1087,7 @@ describe.each(paths)(
       ["bold", { bold: {} }],
       ["comment anchor", { threadAnchor: { threadId: "thread-1" } }],
     ] as const)(
-      "keeps the writer's paragraph when the writer removed a %s the server's still has",
+      "takes off a %s the writer removed and the server's still has",
       (_name, mark) => {
         const writer = writerOf([P("Intro")]);
         withParagraph(writer.doc, [0], (paragraph) => {
@@ -828,72 +1113,136 @@ describe.each(paths)(
           leaf.format(0, 5, mark);
         });
         const { after } = stage(path, head, writer.held, new OwedBodyWork());
-        expect(shape(after)).toEqual([...shape(head), html(P("Intro"))]);
+        expect(shape(after)).toEqual([html(P("Intro more"))]);
       },
     );
-
-    it("keeps the writer's paragraph when the server's holds its words without its bold", () => {
-      const writer = writerOf([P(base)]);
-      writer.edit(() =>
-        withParagraph(writer.doc, [0], (paragraph) => {
-          const leaf = paragraph.get(0);
-          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
-          leaf.insert(leaf.length, typed, { bold: {} });
-        }),
-      );
-      const head = replica(201, [P(base + typed)]);
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual([
-        html(P(base + typed)),
-        `<paragraph>${base}<bold>${typed}</bold></paragraph>`,
-      ]);
-    });
   },
 );
 
-describe("a live carry onto a second computer's document that holds the writer's paragraph as equal text", () => {
-  it("keeps that paragraph alone when its formatting differs", () => {
-    const writer = writerOf([P(base)]);
-    writer.edit(() => appendAt(writer.doc, [0], typed));
-    const head = replica(201, [P(base + typed)]);
-    withParagraph(head, [0], (paragraph) => {
-      const leaf = paragraph.get(0);
-      if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
-      leaf.format(0, 5, { bold: {} });
-    });
-    const { after, update } = stage(
-      "carry",
-      head,
-      writer.held,
-      new OwedBodyWork(),
-    );
-    expect(shape(after)).toEqual(shape(head));
-    expect(update).toBeNull();
-  });
-});
-
 describe.each(paths)(
-  "an editor replica with nothing typed, placed again onto a re-seeded document, on the %s path",
+  "edits of which the server does not say whether they arrived, on the %s path",
   (path) => {
-    it("keeps the server's paragraph alone when only the server's copy carries a mark", () => {
-      const writer = writerOf([]);
+    /** `lines` after the writer's edits are placed there without an answer. */
+    function place(writer: Writer, lines: readonly Node[]): string[] {
+      const head = replica(201, lines);
+      return shape(stage(path, head, writer.held, new OwedBodyWork()).after);
+    }
+
+    /** The writer selects their line and types `keys` in its place. */
+    function retyped(keys: string): Writer {
+      const writer = writerOf([P("ship it"), P("Last")]);
       writer.edit(() =>
-        writer.doc.getXmlFragment(bodyName).insert(0, [build(P("Start."))]),
+        withLeaf(writer.doc, [0], (leaf) => {
+          leaf.delete(0, leaf.length);
+          leaf.insert(0, keys[0]);
+        }),
       );
-      const head = replica(201, [P("Start.")]);
-      withParagraph(head, [0], (paragraph) => {
+      writer.type([0], keys.slice(1));
+      return writer;
+    }
+
+    function withLeaf(
+      doc: Y.Doc,
+      at: readonly number[],
+      visit: (leaf: Y.XmlText) => void,
+    ): void {
+      withParagraph(doc, at, (paragraph) => {
         const leaf = paragraph.get(0);
         if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
-        leaf.format(0, 5, { bold: {} });
+        visit(leaf);
       });
-      const { after, update } = stage(
+    }
+
+    it.each([
+      ["a copy of the old one", "ship it"],
+      ["a copy written on", "ship it now"],
+      ["a copy with words in front", "please ship it"],
+      ["one that resembles it", "ship this"],
+    ])("leave %s alone below a line the writer retyped", (_name, theirs) => {
+      const lines = [P("ask first"), P(theirs), P("Last")];
+      const placed = place(retyped("ask first"), lines);
+      expect(placed).toContain(html(P(theirs)));
+      expect(placed).toContain(html(P("ask first")));
+      expect(placed.at(-1)).toBe(html(P("Last")));
+    });
+
+    it("put a retyped line below the old one where it had not arrived", () => {
+      expect(place(retyped("ask first"), [P("ship it"), P("Last")])).toEqual(
+        [P("ship it"), P("ask first"), P("Last")].map(html),
+      );
+    });
+
+    it.each<readonly [string, (writer: Writer) => void]>([
+      ["letters", (writer) => writer.backspace([0])],
+      [
+        "a word",
+        (writer) =>
+          writer.edit(() =>
+            withLeaf(writer.doc, [0], (leaf) => leaf.delete(0, 5)),
+          ),
+      ],
+      [
+        "the line",
+        (writer) =>
+          writer.edit(() => writer.doc.getXmlFragment(bodyName).delete(0, 1)),
+      ],
+    ])("delete nothing again where the writer deleted %s", (_name, change) => {
+      const lines = [P("ship it"), P("Last")];
+      const writer = writerOf(lines);
+      change(writer);
+      expect(place(writer, lines)).toEqual(lines.map(html));
+    });
+
+    it("leave a list alone from which the writer deleted an item", () => {
+      const lines = [list("alpha", "bravo"), P("Last")];
+      const writer = writerOf(lines);
+      writer.edit(() =>
+        withParagraph(writer.doc, [0], (items) => items.delete(1, 1)),
+      );
+      expect(place(writer, lines)).toEqual(lines.map(html));
+    });
+
+    it("type on at the end of a line as the writer knew it", () => {
+      const writer = writerOf([P("ship it"), P("Last")]);
+      writer.type([0], " now");
+      expect(place(writer, [P("ship it"), P("Last")])).toEqual(
+        [P("ship it now"), P("Last")].map(html),
+      );
+    });
+
+    it("put typing inside a line into a line of the writer's own", () => {
+      const writer = writerOf([P("ship it"), P("Last")]);
+      for (const [index, key] of [..."all "].entries())
+        writer.edit(() =>
+          withLeaf(writer.doc, [0], (leaf) => leaf.insert(5 + index, key)),
+        );
+      expect(place(writer, [P("ship it"), P("Last")])).toEqual(
+        [P("ship it"), P("ship all it"), P("Last")].map(html),
+      );
+    });
+
+    it("delete nothing where the app was closed since and may have placed them", () => {
+      const { held } = retyped("ask first");
+      const later = [P("ask first"), P("ship it"), P("Last")];
+      const notArrived = named(readBack(held), 0);
+      const { after } = stage(
         path,
-        head,
-        writer.held,
+        replica(201, later),
+        notArrived,
         new OwedBodyWork(),
       );
-      expect(shape(after)).toEqual(shape(head));
-      expect(update).toBeNull();
+      expect(shape(after)).toContain(html(P("ship it")));
+      expect(shape(after)).toContain(html(P("ask first")));
+    });
+
+    it("do not type again what the writer typed and deleted", () => {
+      const writer = writerOf([P("ship it"), P("Last")]);
+      writer.type([0], " nwo");
+      for (let count = 0; count < 2; count++) writer.backspace([0]);
+      writer.type([0], "ow");
+      expect(place(writer, [P("ship it"), P("Last")])).toEqual(
+        [P("ship it now"), P("Last")].map(html),
+      );
     });
   },
 );
@@ -955,3 +1304,257 @@ describe("a carry from an empty document", () => {
     expect(update).not.toBeNull();
   });
 });
+
+describe.each(paths)(
+  "a block the writer typed in while another person changed what is around it, on the %s path",
+  (path) => {
+    const heading = (text: string): Node => ({ name: "heading", text });
+    const code = (text: string): Node => ({ name: "codeBlock", text });
+    const rows = (...texts: string[]): Node => ({
+      name: "table",
+      children: texts.flatMap((text) => table(text, "end").children ?? []),
+    });
+    /** Each kind of block with a text in it, and the way to that text. */
+    const kinds: readonly (readonly [
+      string,
+      (text: string) => Node,
+      readonly number[],
+    ])[] = [
+      ["paragraph", P, []],
+      ["heading", heading, []],
+      ["code block", code, []],
+      ["list", (text) => list("one", text, "two"), [1, 0]],
+      ["table", (text) => rows("one", text), [1, 0, 0]],
+    ];
+    const others = {
+      "added one like it directly above": (above, own, added) => [
+        above,
+        added,
+        own,
+      ],
+      "added a paragraph directly above": (above, own) => [
+        above,
+        P("a note"),
+        own,
+      ],
+      "added two directly above": (above, own, added) => [
+        above,
+        added,
+        P("a note"),
+        own,
+      ],
+      "deleted the one above": (_, own) => [own],
+    } satisfies Record<
+      string,
+      (above: Node, own: Node, added: Node) => readonly Node[]
+    >;
+    const body = (blocks: readonly Node[]): Node[] => [
+      P("Intro"),
+      ...blocks,
+      P("Last"),
+    ];
+
+    it("keeps the typing in its list where they changed the first and last item and added another list below", () => {
+      const writer = writerOf(body([list("alpha", "bravo", "charlie")]));
+      writer.type([1, 1, 0], " local");
+      const others = list("alarm", "delta", "echo");
+      const head = replica(201, body([list("first", "bravo", "last"), others]));
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after)).toEqual(
+        body([list("first", "bravo local", "last"), others]).map(html),
+      );
+    });
+
+    it("counts an item that stands twice in its list once in another list", () => {
+      for (const others of [list("one", "zzz"), list("zzz", "one")]) {
+        const writer = writerOf(body([list("one", "one")]));
+        writer.type([1, 1, 0], " local");
+        const head = replica(201, body([list("two", "two"), others]));
+        const { after } = stage(path, head, writer.held, new OwedBodyWork());
+        expect(shape(after).slice(2)).toEqual([html(others), html(P("Last"))]);
+        expect(shape(after)[1]).toContain("one local");
+      }
+    });
+
+    it("stays one where a retyped item had arrived and a list like the old one stands below it", () => {
+      const writer = writerOf(body([list("alpha")]));
+      writer.edit(() =>
+        withParagraph(writer.doc, [1, 0, 0], (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.delete(0, leaf.length);
+          leaf.insert(0, "omega");
+        }),
+      );
+      const nodes = body([list("omega"), list("alpha", "other")]);
+      const { after } = stage(
+        path,
+        replica(201, nodes),
+        named(writer.held, writer.held.length),
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual(nodes.map(html));
+    });
+
+    const single = {
+      paragraph: P,
+      heading,
+      "code block": code,
+      list: (text: string) => list(text),
+    };
+    const changesOfKind: readonly (readonly [
+      keyof typeof single,
+      keyof typeof single,
+    ])[] = [
+      ["paragraph", "heading"],
+      ["paragraph", "code block"],
+      ["paragraph", "list"],
+      ["heading", "paragraph"],
+      ["code block", "paragraph"],
+      ["list", "paragraph"],
+    ];
+    describe.each(changesOfKind)("a %s the writer made a %s", (from, to) => {
+      const change = (keys: string): Writer => {
+        const writer = writerOf(body([single[from]("alpha")]));
+        writer.edit(() => {
+          const fragment = writer.doc.getXmlFragment(bodyName);
+          fragment.delete(1, 1);
+          fragment.insert(1, [build(single[to]("alpha"))]);
+        });
+        writer.type(to === "list" ? [1, 0, 0] : [1], keys);
+        return writer;
+      };
+
+      it.each([
+        ["an empty one", ""],
+        ["a filled one", "other"],
+        ["one that begins alike", "apple"],
+      ])(
+        "stays one where it had arrived and %s of the old kind stands below it",
+        (_name, text) => {
+          for (const keys of ["", " local"]) {
+            const nodes = body([
+              single[to](`alpha${keys}`),
+              single[from](text),
+            ]);
+            const writer = change(keys);
+            const { after } = stage(
+              path,
+              replica(201, nodes),
+              named(writer.held, writer.held.length),
+              new OwedBodyWork(),
+            );
+            expect(shape(after)).toEqual(nodes.map(html));
+          }
+        },
+      );
+
+      it("is made where it had not arrived and another person has the same one above", () => {
+        const above = single[to]("alpha");
+        const { after } = stage(
+          path,
+          replica(201, body([above, single[from]("alpha")])),
+          named(change("").held, 0),
+          new OwedBodyWork(),
+        );
+        expect(shape(after)).toEqual(body([above, above]).map(html));
+      });
+
+      it("stays one where it had arrived and a copy of the old one was pasted below it", () => {
+        const writer = change(" local");
+        const nodes = body([single[to]("alpha local"), single[from]("alpha")]);
+        const { after } = stage(
+          path,
+          replica(201, nodes),
+          named(writer.held, writer.held.length),
+          new OwedBodyWork(),
+        );
+        expect(shape(after)).toEqual(nodes.map(html));
+      });
+
+      it("is made where it had not arrived and one of the new kind stands below it", () => {
+        const below = single[to]("apple");
+        const { after } = stage(
+          path,
+          replica(201, body([single[from]("alpha"), below])),
+          named(change(" local").held, 0),
+          new OwedBodyWork(),
+        );
+        expect(shape(after)).toEqual(
+          body([single[to]("alpha local"), below]).map(html),
+        );
+      });
+    });
+
+    describe.each(kinds)("a %s", (_, block, at) => {
+      const above = block("ship it");
+      const added = block("ask again");
+      const typeIn = (keys: string): Writer => {
+        const writer = writerOf(body([above, block("alpha bravo")]));
+        writer.type([2, ...at], keys);
+        return writer;
+      };
+
+      it.each(Object.entries(others))(
+        "takes the typing and stays one where they %s",
+        (_name, change) => {
+          const writer = typeIn(" local");
+          const head = replica(
+            201,
+            body(change(above, block("alpha bravo"), added)),
+          );
+          const { after } = stage(path, head, writer.held, new OwedBodyWork());
+          expect(shape(after)).toEqual(
+            body(change(above, block("alpha bravo local"), added)).map(html),
+          );
+        },
+      );
+
+      it.each(Object.entries(others))(
+        "stays one where the typing had arrived and they %s",
+        (_name, change) => {
+          const writer = typeIn(" local");
+          const nodes = body(change(above, block("alpha bravo local"), added));
+          const { after } = stage(
+            path,
+            replica(201, nodes),
+            named(writer.held, writer.held.length),
+            new OwedBodyWork(),
+          );
+          expect(shape(after)).toEqual(nodes.map(html));
+        },
+      );
+
+      it("leaves a copy of its earlier text alone that they pasted directly below", () => {
+        for (const arrived of [" lo", " local"]) {
+          const writer = typeIn(" local");
+          const copied = block("alpha bravo");
+          const { after } = stage(
+            path,
+            replica(201, body([above, block(`alpha bravo${arrived}`), copied])),
+            named(writer.held, arrived.length),
+            new OwedBodyWork(),
+          );
+          expect(shape(after)).toEqual(
+            body([above, block("alpha bravo local"), copied]).map(html),
+          );
+        }
+      });
+
+      it("leaves a copy of its earlier text alone that they added elsewhere", () => {
+        const writer = typeIn(" local");
+        const nodes = [
+          ...body([above, block("alpha bravo local")]),
+          block("alpha bravo"),
+        ];
+        const { after } = stage(
+          path,
+          replica(201, nodes),
+          named(writer.held, writer.held.length),
+          new OwedBodyWork(),
+        );
+        expect(shape(after)).toEqual(nodes.map(html));
+      });
+    });
+  },
+);

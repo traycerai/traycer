@@ -4407,6 +4407,15 @@ const browserScreencastResumeArmSchema = lazySchema(() =>
   }),
 );
 
+const browserScreencastPinchArmSchema = lazySchema(() =>
+  browserScreencastResumeArmSchema.extend({
+    // The smallest distance between two fingers, in CSS px of the viewer's
+    // screen, at which the viewer's own browser still zooms a pinch. Left out
+    // by a viewer with no touch screen.
+    pinchMinSpan: z.number().positive().max(10000).optional(),
+  }),
+);
+
 type ScreencastArmSchema =
   | typeof browserScreencastArmSchema
   | typeof browserScreencastResumeArmSchema;
@@ -4706,6 +4715,20 @@ const browserScreencastTouchPointerSchema = lazySchema(() =>
       { message: "Touch input requires touchId and clientTimeMs." },
     ),
 );
+const browserScreencastGroupedTouchPointerSchema = lazySchema(() =>
+  browserScreencastTouchPointerSchema
+    .safeExtend({
+      // Another finger's move of the same browser event follows this frame.
+      moreTouches: z.boolean().optional(),
+    })
+    .refine(
+      (frame) => frame.moreTouches === undefined || frame.type === "touchMove",
+      {
+        path: ["moreTouches"],
+        message: "Only a touch move says another finger's move follows.",
+      },
+    ),
+);
 const browserScreencastV26ClientSchemas = () =>
   [
     ...browserScreencastV23ClientSchemas(
@@ -4756,7 +4779,8 @@ export const browserScreencastClientFrameV26Schema = lazySchema(() =>
   z.discriminatedUnion("kind", browserScreencastV26ClientSchemas()),
 );
 
-export const browserScreencastClientFrameSchema = lazySchema(() =>
+/** The frozen `browser.screencast` client line, `@2.8` and `@2.9`. */
+const browserScreencastClientFrameV28Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserScreencastV26ClientSchemas(),
     z
@@ -4809,6 +4833,21 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
         path: ["text"],
         message: "Only a paste carries text, and a paste always does.",
       }),
+  ]),
+);
+
+/**
+ * The live client line: 2.8's, with an `arm` that may carry `pinchMinSpan` and
+ * a touch move that may carry `moreTouches`.
+ */
+export const browserScreencastClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserScreencastPinchArmSchema,
+    browserScreencastGroupedTouchPointerSchema,
+    ...withoutArms(browserScreencastClientFrameV28Schema.options, [
+      browserScreencastResumeArmSchema,
+      browserScreencastTouchPointerSchema,
+    ]),
   ]),
 );
 export type BrowserScreencastClientFrame = z.infer<
@@ -4925,7 +4964,7 @@ export const browserScreencastV28 = defineStreamRpcContract({
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,
-  clientFrameSchema: browserScreencastClientFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameV28Schema,
 });
 
 /**
@@ -4942,6 +4981,27 @@ export const browserScreencastV29 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameV28Schema,
+});
+
+/**
+ * From 2.10 an `arm` may say how near two fingers come before the viewer's own
+ * browser stops zooming a pinch (`pinchMinSpan`), and the host widens the
+ * fingers it gives the page to match. A touch move may say that another
+ * finger's move of the same browser event follows it (`moreTouches`), and the
+ * host gives the page both as one. A 2.9 host's strict frames reject either
+ * key, so a viewer sends them only at a negotiated 2.10. The other frames are
+ * 2.9's.
+ */
+export const BROWSER_SCREENCAST_PINCH_SPAN_MINOR = 10;
+export const browserScreencastV210 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,

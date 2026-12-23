@@ -35,6 +35,17 @@ export const AttentionContext = createContext<Attention>({
   open: () => {},
 });
 
+/**
+ * Opens a chat's item when the list is filtered to it. Returns whether the
+ * press was handled here, which it also is when the chat could not be opened
+ * because it is being moved. The function never changes, so a row that asks on
+ * a press is not drawn again each time some chat starts or stops needing
+ * attention.
+ */
+export const AttentionPreviewContext = createContext<
+  (chatId: string) => boolean
+>(() => false);
+
 /** The items a phone chooser draws its dots from, outside the task panel. */
 export const ChooserAttentionItems = createContext<
   readonly AttentionItem[] | null

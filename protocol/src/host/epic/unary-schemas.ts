@@ -1454,9 +1454,14 @@ export type ListTasksResponsePre18 = z.infer<
 >;
 
 // The `epic.listTasks@1.11` response: the `@1.7` page with the live row.
-export const listTasksResponseSchema = lazySchema(() =>
+export const listTasksResponseSchemaPre112 = lazySchema(() =>
   listTasksResponseSchemaPre18.extend({
     tasks: z.array(listTaskLightSchema),
+  }),
+);
+export const listTasksResponseSchema = lazySchema(() =>
+  listTasksResponseSchemaPre112.extend({
+    syncPendingTaskIds: z.array(z.string()).optional(),
   }),
 );
 export type ListTasksResponse = z.infer<typeof listTasksResponseSchema>;
@@ -1671,7 +1676,8 @@ export const getTaskContextsResponseSchemaPre16 = lazySchema(() =>
   }),
 );
 
-export const getTaskContextsResponseSchema = lazySchema(() =>
+/** Frozen `@1.6` response schema for `epic.getTaskContexts` (pre-`syncPendingTaskIds`). */
+export const getTaskContextsResponseSchemaPre17 = lazySchema(() =>
   z.object({
     tasks: z.record(z.string(), taskContextResolutionSchema),
     localHomedTaskIds: z.array(z.string()).optional(),
@@ -1686,6 +1692,12 @@ export const getTaskContextsResponseSchema = lazySchema(() =>
      * an older peer that did not send ownership facts at all (`undefined`).
      */
     ownerEnvironmentIdByTaskId: z.record(z.string(), z.string()).optional(),
+  }),
+);
+
+export const getTaskContextsResponseSchema = lazySchema(() =>
+  getTaskContextsResponseSchemaPre17.extend({
+    syncPendingTaskIds: z.array(z.string()).optional(),
   }),
 );
 export type GetTaskContextsResponse = z.infer<

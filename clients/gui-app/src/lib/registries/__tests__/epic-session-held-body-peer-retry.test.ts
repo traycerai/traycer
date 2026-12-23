@@ -52,6 +52,7 @@ it("delivers an independent bravo Yjs edit before an admitted carry reply with n
   });
   await rig.send();
   await rig.poolAnswers(72, 0);
+  rig.serversRecordWhatArrived("answered");
 
   const gates: { release?: () => void; attempt?: string } = {};
   const writes: Uint8Array[] = [];
@@ -172,13 +173,7 @@ it("delivers an independent bravo Yjs edit before an admitted carry reply with n
     { phase: "commit", attempt: committedAttempt },
   ]);
   expect(final.shown).toEqual(final.computer);
-  expect(final.computer).toEqual([
-    "new",
-    "anchor",
-    "alApha",
-    "bPEERravo",
-    "brBavo",
-  ]);
+  expect(final.computer).toEqual(["new", "anchor", "alApha", "bPEERrBavo"]);
   expect(writes).toHaveLength(2);
   expect(writes[1]).not.toEqual(writes[0]);
 }, 20_000);

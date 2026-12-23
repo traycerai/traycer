@@ -17,7 +17,10 @@ import {
   span,
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
-import type { OrdinalRange } from "@/stores/chats/transcript-window";
+import type {
+  OrdinalRange,
+  TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import type {
   ArtifactOperationSegment,
   ChatMessage,
@@ -183,6 +186,74 @@ describe("bot view eviction stability", () => {
       ),
     );
     expect(placeholders.map((node) => node.dataset.ordinal)).toEqual(["3"]);
+  });
+
+  it("keeps evicted hidden turns undrawn while the index is rebuilt in a new epoch, and reloads the one the rebuild changed", async () => {
+    const prompt = userRow(0, "When will the 5 land?", DAY + 10_000);
+    const hiddenA = proseRow(1, "Internal pass A", DAY + 20_000, false);
+    const hiddenB = proseRow(2, "Internal pass B", DAY + 30_000, false);
+    const reply = bubbleRow(3, "All eight passed.", DAY + 40_000, false);
+    const rows = [prompt, hiddenA, hiddenB, reply];
+    const skeleton = rows.map((row) => skeletonForRow(row, 512, `d-${row.id}`));
+    const settled = {
+      rowCount: rows.length,
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    };
+    const drawnSpans = [span(0, [prompt.id]), span(3, [reply.id])];
+    const mounted = mount({
+      ...scene(null, rows),
+      transcriptWindow: windowOf({
+        ...settled,
+        spans: [
+          span(0, [prompt.id]),
+          span(1, [hiddenA.id, hiddenB.id]),
+          span(3, [reply.id]),
+        ],
+      }),
+    });
+    await settle();
+    const greyOrdinals = async (window: TranscriptWindow) => {
+      act(() => {
+        mounted.update({ messages: [prompt, reply], transcriptWindow: window });
+      });
+      await settle();
+      return Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '[data-testid="chat-transcript-placeholder-row"]',
+        ),
+        (node) => node.dataset.ordinal,
+      );
+    };
+    const evicted = windowOf({ ...settled, spans: drawnSpans });
+    expect(await greyOrdinals(evicted)).toEqual([]);
+
+    const voided: TranscriptWindow = {
+      ...windowOf({
+        rowCount: rows.length,
+        spans: [],
+        staleSpans: drawnSpans,
+        skeleton: [],
+        carriedSkeleton: skeleton,
+        skeletonComplete: false,
+        invalidated: true,
+      }),
+      epoch: evicted.epoch + 1,
+    };
+    expect(await greyOrdinals(voided)).toEqual([]);
+
+    const rebuilt: TranscriptWindow = { ...evicted, epoch: voided.epoch };
+    expect(await greyOrdinals(rebuilt)).toEqual([]);
+
+    const changed: TranscriptWindow = {
+      ...rebuilt,
+      epoch: rebuilt.epoch + 1,
+      skeleton: skeleton.map((entry, ordinal) =>
+        ordinal === 2 ? { ...entry, bodyDigest: "d-changed" } : entry,
+      ),
+    };
+    expect(await greyOrdinals(changed)).toEqual(["2"]);
   });
 
   it("extends the reported visible range across contiguous hydrated trailing rows collapsed into the last drawn row", async () => {

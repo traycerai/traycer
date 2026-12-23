@@ -39,6 +39,7 @@ import {
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { profileResponse } from "@/components/settings/environment/__tests__/team-chat-auto-archive-test-support";
 import { useEpicSendChatDraft } from "@/hooks/epic/use-epic-chat-mutations";
+import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { AuthService } from "@/lib/auth/auth-service";
 import { sendChatDraft } from "@/lib/bots-in-tasks/first-send";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
@@ -315,7 +316,10 @@ async function refusedThreadDraftSend() {
         ),
       ),
     );
-  const hook = renderHook(() => useEpicSendChatDraft(OWNER_ID), { wrapper });
+  const hook = renderHook(
+    () => useEpicSendChatDraft(useTabHostClient(), OWNER_ID),
+    { wrapper },
+  );
 
   const created = await createChatDraft(
     {
@@ -325,6 +329,7 @@ async function refusedThreadDraftSend() {
       thread: { botChatId: BOT_ID, anchorMessageId: null, anchorAt: null },
       fork: null,
       anchorTitle: null,
+      anchorText: null,
     },
     null,
   );
@@ -336,6 +341,7 @@ async function refusedThreadDraftSend() {
 
   const sending = sendChatDraft(draft, {
     settings: SETTINGS,
+    threadIsAway: false,
     workspaceMode: null,
     flushLocalDraft: null,
     readPendingEdit: null,

@@ -372,7 +372,7 @@ describe("agent conversation landing and tile context", () => {
     expect(graph.visible.at(-1)).toBe(true);
   });
 
-  it("excludes unlisted and ambiguous threads from the bot pair", () => {
+  it("includes a bot's thread on another computer, and excludes unlisted and ambiguous ones", () => {
     const chats = [
       chatProjection("launch", {
         title: "Launch",
@@ -393,8 +393,8 @@ describe("agent conversation landing and tile context", () => {
         hostId: "host-a",
         userId: "owner-a",
       }),
-      chatProjection("wrong-host-thread", {
-        title: "Wrong host",
+      chatProjection("moved-thread", {
+        title: "Moved thread",
         chatKind: "thread",
         threadOf: "changelog",
         hostId: "host-b",
@@ -464,7 +464,7 @@ describe("agent conversation landing and tile context", () => {
     };
     graph.events = [
       conversationEvent(1, "launch", "listed-thread"),
-      conversationEvent(2, "launch", "wrong-host-thread"),
+      conversationEvent(2, "launch", "moved-thread"),
       conversationEvent(3, "wrong-owner-thread", "launch"),
       conversationEvent(5, "launch", "changelog"),
       conversationEvent(6, "launch", "shared-bot"),
@@ -485,6 +485,7 @@ describe("agent conversation landing and tile context", () => {
     );
     expect(messageText).toEqual([
       "launch to listed-thread 1",
+      "launch to moved-thread 2",
       "launch to changelog 5",
     ]);
 

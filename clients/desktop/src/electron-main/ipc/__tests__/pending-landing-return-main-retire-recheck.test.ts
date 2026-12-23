@@ -98,6 +98,10 @@ const unconfirmed = {
 };
 const unconfirmedRaw = JSON.stringify(unconfirmed);
 const confirmedRaw = JSON.stringify({ ...unconfirmed, epicConfirmed: true });
+const returningRaw = JSON.stringify({
+  ...unconfirmed,
+  returnRequested: { saveInDrafts: true, destination: null },
+});
 const movedRaw = JSON.stringify({ ...unconfirmed, createdAt: 1_001 });
 const stageRaw = JSON.stringify({ ...stage, userId: ACCOUNT });
 
@@ -129,8 +133,18 @@ interface World {
   cancel(token: string): unknown;
   /** The renderer asking whether the unclaimed source is absent, with the same record. */
   absence(): unknown;
+  /** The landing handoff through main's removal of its source: the renderer holds its token. */
+  remove(): Promise<string>;
+  /** Main's retirement of the removed source. */
+  retireSource(token: string): Promise<unknown>;
   /** The landing handoff through main's removal and retirement of its source, saved. */
   retire(): Promise<string>;
+  /** Record the return intent and ask main to put the message back in Drafts. */
+  prepareReturn(): Promise<unknown>;
+  /** The renderer committing a prepared return. */
+  finishReturn(prepared: unknown): unknown;
+  /** The drafts the writer's window shows. */
+  drafts(): readonly PerWindowLandingDraft[];
   close(): Promise<void>;
 }
 
@@ -260,6 +274,55 @@ async function openWorld(): Promise<World> {
     expect(response).toMatchObject({ kind: "written" });
   };
 
+  const remove = async (): Promise<string> => {
+    for (const windowId of [WRITER, OTHER]) {
+      expect(accounts.bind(windowId, admission(), ACCOUNT, 0)).toBe(true);
+      expect(
+        await windows.bindLandingAccount(windowId, ACCOUNT, admission()),
+      ).toBe(true);
+    }
+    await windows.update(WRITER, {
+      landingAdmissionId: admission(),
+      landingDraftEdits: [{ kind: "create", draft, clearRevision: REVISION }],
+      landingLineageEdits: [
+        { kind: "link", draftId: draft.id, predecessor: "original-key" },
+      ],
+    });
+    put(pendingKey, unconfirmedRaw, null);
+    put(stageKey, stageRaw, null);
+    await store.flush();
+    const removed = await send(
+      invokes,
+      RunnerHostInvoke.pendingLandingReturnPrepare,
+      {
+        kind: "remove-source",
+        ...guarded(),
+        expectedSource: windows
+          .get(WRITER)
+          .landingDrafts.find(({ id }) => id === draft.id),
+        command: null,
+      },
+    );
+    expect(removed).toEqual({
+      kind: "source-removed",
+      token: expect.any(String),
+    });
+    if (
+      typeof removed !== "object" ||
+      removed === null ||
+      !("token" in removed) ||
+      typeof removed.token !== "string"
+    )
+      throw new Error("main refused the staged source removal");
+    return removed.token;
+  };
+  const retireSource = async (token: string) =>
+    send(invokes, RunnerHostInvoke.pendingLandingReturnPrepare, {
+      kind: "retire-source",
+      pendingId: PENDING_ID,
+      token,
+    });
+
   return {
     store,
     put,
@@ -298,54 +361,27 @@ async function openWorld(): Promise<World> {
         kind: "unclaimed-source-absence",
         ...unclaimed(),
       }),
+    drafts: () => windows.get(WRITER).landingDrafts,
+    prepareReturn: async () => {
+      put(pendingKey, returningRaw, unconfirmedRaw);
+      return send(invokes, RunnerHostInvoke.pendingLandingReturnPrepare, {
+        pendingId: PENDING_ID,
+        accountId: ACCOUNT,
+        clearRevision: REVISION,
+        expectedRaw: returningRaw,
+      });
+    },
+    finishReturn: (prepared: unknown) =>
+      send(syncs, RunnerHostSync.pendingLandingReturn, {
+        ...(prepared as object),
+        kind: "finish",
+        pendingId: PENDING_ID,
+      }),
+    remove,
+    retireSource,
     async retire(): Promise<string> {
-      for (const windowId of [WRITER, OTHER]) {
-        expect(accounts.bind(windowId, admission(), ACCOUNT, 0)).toBe(true);
-        expect(
-          await windows.bindLandingAccount(windowId, ACCOUNT, admission()),
-        ).toBe(true);
-      }
-      await windows.update(WRITER, {
-        landingAdmissionId: admission(),
-        landingDraftEdits: [{ kind: "create", draft, clearRevision: REVISION }],
-        landingLineageEdits: [
-          { kind: "link", draftId: draft.id, predecessor: "original-key" },
-        ],
-      });
-      put(pendingKey, unconfirmedRaw, null);
-      put(stageKey, stageRaw, null);
-      await store.flush();
-      const removed = await send(
-        invokes,
-        RunnerHostInvoke.pendingLandingReturnPrepare,
-        {
-          kind: "remove-source",
-          ...guarded(),
-          expectedSource: windows
-            .get(WRITER)
-            .landingDrafts.find(({ id }) => id === draft.id),
-          command: null,
-        },
-      );
-      expect(removed).toEqual({
-        kind: "source-removed",
-        token: expect.any(String),
-      });
-      if (
-        typeof removed !== "object" ||
-        removed === null ||
-        !("token" in removed) ||
-        typeof removed.token !== "string"
-      )
-        throw new Error("main refused the staged source removal");
-      const { token } = removed;
-      expect(
-        await send(invokes, RunnerHostInvoke.pendingLandingReturnPrepare, {
-          kind: "retire-source",
-          pendingId: PENDING_ID,
-          token,
-        }),
-      ).toEqual({ kind: "source-retired" });
+      const token = await remove();
+      expect(await retireSource(token)).toEqual({ kind: "source-retired" });
       await store.flush();
       return token;
     },
@@ -371,6 +407,46 @@ function withWorld(body: (world: World) => Promise<void>): () => Promise<void> {
     }
   };
 }
+
+describe("a first send while its window saves something else", () => {
+  it(
+    "still proves its own draft gone, so the create may go out and settle",
+    withWorld(async (w) => {
+      const token = await w.remove();
+      const queued = w.unrelated();
+      expect(w.store.durableWindowSnapshots()).toBeNull();
+      expect(w.absence()).toBe("source-absent");
+      const saving = w.store.flush();
+      expect(w.store.durableWindowSnapshots()).toBeNull();
+      expect(w.absence()).toBe("source-absent");
+      await saving;
+      await queued;
+
+      const again = w.unrelated();
+      expect(await w.retireSource(token)).toEqual({ kind: "source-retired" });
+      await again;
+    }),
+  );
+
+  it(
+    "gets its message back in Drafts when it is returned",
+    withWorld(async (w) => {
+      expect(w.cancel(await w.remove())).toBe("cancelled");
+      const queued = w.unrelated();
+      const prepared = await w.prepareReturn();
+      expect(prepared).toEqual({
+        kind: "prepared",
+        token: expect.any(String),
+      });
+      const again = w.unrelated();
+      expect(w.store.durableWindowSnapshots()).toBeNull();
+      expect(w.finishReturn(prepared)).toBe("committed");
+      expect(w.drafts()).toMatchObject([{ content, closed: true }]);
+      await queued;
+      await again;
+    }),
+  );
+});
 
 describe("source retirement recheck through the real main process", () => {
   it(

@@ -66,7 +66,7 @@ import {
   queueWithDrainingPrompts,
   type PendingTurn,
 } from "@/stores/chats/chat-send-state";
-import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
+import type { ChatMessageDeliveryV169 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type {
   ChatAccessVerdict,
   ChatPublicationFact,
@@ -200,6 +200,7 @@ import {
   appendLiveRecords,
   bodyInvalidatingOrdinals,
   classifyRewrittenRows,
+  currentRangePart,
   EAGER_TAIL_ROW_COUNT,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
@@ -297,6 +298,9 @@ import {
   useAppLocalNotificationsStore,
 } from "@/stores/notifications/app-local-notifications-store";
 import { endedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import { isChatMovingOrMovedAwayFromHost } from "@/lib/chats/chat-live-move-state";
+import { resolveCurrentChatOwnerHostId } from "@/lib/chats/chat-tab-ownership";
+import { queryClient } from "@/lib/query-client";
 import {
   liveChatCompletionAcknowledgementMatches,
   liveChatCompletionAcknowledgements,
@@ -1949,7 +1953,7 @@ export interface ChatSessionState {
    * composer is the view's own `restore`, through
    * `peekMessageDeliveryRestoration`.
    */
-  readonly messageDelivery: ChatMessageDeliveryV142 | null;
+  readonly messageDelivery: ChatMessageDeliveryV169 | null;
   /**
    * A withdrawn opening this client put back in its composer and has not yet
    * told the host about (`messageDeliveryRestored`). Kept until that action is
@@ -3216,6 +3220,14 @@ export interface ChatSessionStoreOptions {
    * build these options by hand already have.
    */
   readonly fatalCloseNotification?: "raise" | "silent";
+  /**
+   * Whether the chat's own task refuses this person too. While it does not, a
+   * chat refused before it ever loaded is still opening (a new task's computer
+   * can refuse it before the cloud has the task), so its close raises no
+   * notification. OPTIONAL for the reason {@link transportSilentFor} is:
+   * absent, every refusal is final.
+   */
+  readonly taskRefusesAccess?: () => boolean;
   /** An address-open refusal is handled by the tile that filed the expectation. */
   readonly openedByAddress?: boolean;
   /** This attempt starts as a probe until a live view takes over its open stream. */
@@ -3846,9 +3858,9 @@ function rejectionRestoration(input: {
  * Revisions are comparable only for the same message.
  */
 function latestMessageDelivery(
-  current: ChatMessageDeliveryV142 | null,
-  next: ChatMessageDeliveryV142 | null | undefined,
-): ChatMessageDeliveryV142 | null {
+  current: ChatMessageDeliveryV169 | null,
+  next: ChatMessageDeliveryV169 | null | undefined,
+): ChatMessageDeliveryV169 | null {
   return current &&
     next &&
     current.messageId === next.messageId &&
@@ -3859,7 +3871,7 @@ function latestMessageDelivery(
 
 /** The message a delivery view names, or `null` without one. */
 function deliveryMessageIdOf(
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
 ): string | null {
   return delivery === null ? null : delivery.messageId;
 }
@@ -4051,12 +4063,27 @@ function lostRequestRace(
 }
 
 /**
+ * Whether `userId` sent the opening `state.messageDelivery` describes, so its
+ * withdrawn prompt goes back to that person's composer. A chat on a Team
+ * computer belongs to the computer, so the host names the sender. A host below
+ * `chat.subscribe@1.69` does not, and the chat's owner is the sender there.
+ */
+export function messageDeliveryIsFrom(
+  state: Pick<ChatSessionState, "access" | "messageDelivery">,
+  userId: string | null,
+): boolean {
+  const senderUserId = state.messageDelivery?.senderUserId;
+  if (senderUserId !== undefined) return senderUserId === userId;
+  return state.access?.role === "owner" && state.access.ownerUserId === userId;
+}
+
+/**
  * Whether the host's delivery view names this message, in any phase - which
  * makes the view its one restorer and every local copy of it silent. See
  * {@link ChatSessionState.messageDelivery}.
  */
 function messageDeliveryNames(
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
   messageId: string | null,
 ): boolean {
   return delivery !== null && delivery.messageId === messageId;
@@ -4069,7 +4096,7 @@ function messageDeliveryNames(
  * and a resnapshot later.
  */
 export function withdrawnMessageDeliveryId(
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
 ): string | null {
   return delivery?.state.phase === "withdrawn" ? delivery.messageId : null;
 }
@@ -4080,7 +4107,7 @@ export function withdrawnMessageDeliveryId(
  * so an unconsumed handoff must not resurrect it from the client's opening copy.
  */
 export function startedMessageDeliveryId(
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
 ): string | null {
   return delivery?.state.phase === "started" ? delivery.messageId : null;
 }
@@ -4092,7 +4119,7 @@ export function startedMessageDeliveryId(
  * a composer has claimed it, an acknowledgement changes nothing.
  */
 function deliveryAwaitsRestoreAck(
-  delivery: ChatMessageDeliveryV142,
+  delivery: ChatMessageDeliveryV169,
   messageId: string,
 ): boolean {
   if (delivery.messageId !== messageId) return false;
@@ -4130,7 +4157,7 @@ type OpeningCopySlices = Pick<
  */
 function withoutWithdrawnOpeningCopies(
   slices: OpeningCopySlices,
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
 ): Partial<OpeningCopySlices> {
   const messageId = withdrawnMessageDeliveryId(delivery);
   if (messageId === null) return {};
@@ -5803,8 +5830,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     }
     if (
       state.messageDelivery === null ||
-      state.access?.role !== "owner" ||
-      state.access.ownerUserId !== options.userId
+      !messageDeliveryIsFrom(state, options.userId)
     )
       return null;
     if (!deliveryAwaitsRestoreAck(state.messageDelivery, marker.messageId)) {
@@ -10443,9 +10469,50 @@ export function createChatSessionStoreWithNotificationDependencies(
         : null;
     };
 
+    /**
+     * The rows of a rejected answer that nothing rules out, or `null`.
+     *
+     * Read while the request is still tracked. A reindex, a lost request and a
+     * partial index leave no row to judge by, so those keep the whole verdict.
+     */
+    const currentPartOfRejected = (
+      response: OpenChatRangeResponse,
+      reason: string,
+    ): OpenChatRangeResponse | null => {
+      if (
+        reason !== "updated" &&
+        reason !== "indexed-record" &&
+        reason !== "finished-turn"
+      )
+        return null;
+      const { requestId } = response;
+      const rewritten = recovery.range(requestId)?.superseded;
+      const mark = hydrationRequestMarks.get(requestId);
+      if (
+        rewritten === undefined ||
+        rewritten === "all" ||
+        mark === undefined ||
+        mark.partialRewrites !== null
+      )
+        return null;
+      const writing = writingTurnId();
+      return currentRangePart(get().transcriptWindow, response, {
+        rewritten,
+        mayPredateWrite: (message) =>
+          recovery.rangeRecordBodiesAreStale(requestId, [message]) ||
+          (message.role === "assistant" &&
+            assistantTurnKey(message) !== writing &&
+            mark.writtenTurns?.has(assistantTurnKey(message)) === true),
+        writingTurnId: writing,
+        servedRowsOnly: mustLimitCoverage(mark),
+      });
+    };
+
     const retireRangeAnswerMark = (response: OpenChatRangeResponse) => {
       const receivedAt = performance.now();
       const reason = rangeRejection(response);
+      const current =
+        reason === null ? response : currentPartOfRejected(response, reason);
       const sentUnderMark = takeHydrationRequestMark(response.requestId);
       const sentAt =
         sentUnderMark?.sentAt ??
@@ -10453,7 +10520,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       retiredRangeTimes.delete(response.requestId);
       const sendToAnswerMs =
         sentAt === undefined ? null : Math.round(receivedAt - sentAt);
-      return { reason, sentUnderMark, sendToAnswerMs };
+      return { reason, current, sentUnderMark, sendToAnswerMs };
     };
 
     const rememberRangePrefix = (
@@ -12599,7 +12666,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      * and the view restores the prompt without it.
      */
     const noteMessageDelivery = (
-      delivery: ChatMessageDeliveryV142 | null,
+      delivery: ChatMessageDeliveryV169 | null,
     ): void => {
       if (delivery === null) return;
       const phase = delivery.state.phase;
@@ -14413,7 +14480,7 @@ export function createChatSessionStoreWithNotificationDependencies(
               ? inFlightHydrationRequest
               : null;
           // Retire the mark even when the answer is stale or refused by the fold.
-          const { reason, sentUnderMark, sendToAnswerMs } =
+          const { reason, current, sentUnderMark, sendToAnswerMs } =
             retireRangeAnswerMark(frame.range);
           // This request is answered: it can neither be superseded nor seat
           // anything again, whichever way the staleness check just went.
@@ -14433,13 +14500,15 @@ export function createChatSessionStoreWithNotificationDependencies(
           // outstanding replaces the slot, so the first answer back is already
           // one this store has moved on from.
           if (tracked !== null) clearInFlightHydration();
-          if (reason !== null) {
+          if (current !== frame.range) {
             noteStaleRange(frame.range);
             retainDiscardedInterviewProgress(
               frame.range,
               answered,
               sentUnderMark,
             );
+          }
+          if (current === null) {
             reconsiderPassiveRead(answered);
             retireObservedTurnWrites();
             appLogger.warn("[transcript] discarded a range answer as stale", {
@@ -14462,8 +14531,19 @@ export function createChatSessionStoreWithNotificationDependencies(
           }
           const beforeClock = get().transcriptWindow.clock;
           const unconfirmedInterviewRows = new Set<number>();
+          if (current !== frame.range) {
+            appLogger.info(
+              "[transcript] kept the current part of a range answer",
+              {
+                ...rangeAnswerLogFields(current),
+                served: frame.range.rowIds.length,
+                reason,
+                sendToAnswerMs,
+              },
+            );
+          }
           const seated = seatAroundJoinedRewrites(
-            frame.range,
+            current,
             sentUnderMark,
             (range) =>
               seatRangeAnswer(
@@ -14474,15 +14554,20 @@ export function createChatSessionStoreWithNotificationDependencies(
               ),
           );
           setObservedInterviewEpoch(seated.epoch);
-          settlePassiveFollowReply({
-            request: answered,
-            response: frame.range,
-            window: seated,
-            sentUnderMark: sentUnderMark?.body,
-            unconfirmedInterviewRows,
-          });
+          // A passive read vouches for the row it started from.
+          if (current.fromOrdinal === frame.range.fromOrdinal) {
+            settlePassiveFollowReply({
+              request: answered,
+              response: current,
+              window: seated,
+              sentUnderMark: sentUnderMark?.body,
+              unconfirmedInterviewRows,
+            });
+          } else {
+            reconsiderPassiveRead(answered);
+          }
           rememberSeatedInterviewProgress(
-            frame.range,
+            current,
             seated,
             beforeClock,
             undefined,
@@ -14499,7 +14584,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             // no viewport to scroll away from and would loop hardest of all.
             requiredHydrationOrdinalsOf(get()).protectedOrdinals,
           );
-          waitingTriggers.observe(frame.range.messages, false);
+          waitingTriggers.observe(current.messages, false);
           rememberRangePrefix(frame.range, window);
           // Rides the same `set` as the rows it describes, so no consumer can
           // observe the rows without the fact that a range delivered them.
@@ -16262,6 +16347,24 @@ export function createChatSessionStoreWithNotificationDependencies(
         poolSessionId !== null &&
         reason?.kind === "fatalError" &&
         ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code);
+      // A fenced old host closing a migrating or already-moved tab with
+      // `CHAT_NOT_VISIBLE` is an expected handoff: the tab follows the bot to
+      // its new host silently without raising a stream-failure toast or badge.
+      const movedAwayNotVisibleClose = (reason: StreamCloseReason): boolean =>
+        reason.kind === "fatalError" &&
+        reason.details.code === "CHAT_NOT_VISIBLE" &&
+        (isChatMovingOrMovedAwayFromHost(
+          options.epicId,
+          options.chatId,
+          options.hostId,
+        ) ||
+          resolveCurrentChatOwnerHostId({
+            queryClient,
+            epicId: options.epicId,
+            chatId: options.chatId,
+            staleHostId: options.hostId,
+            ownerUserId: undefined,
+          }) !== null);
       // A sandbox a member destroyed ends its session as a revocation; the
       // chat says who destroyed it, and nothing needs attention. A refused
       // open by address closes its own tile with its own notice.
@@ -16269,12 +16372,21 @@ export function createChatSessionStoreWithNotificationDependencies(
         poolIndexCloseCode(reason) !== null ||
         endedSandboxHost(options.hostId) !== null ||
         poolExpectationClose(reason) ||
+        movedAwayNotVisibleClose(reason) ||
         (options.openedByAddress === true &&
           reason.kind === "fatalError" &&
           ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code));
-      // The set-aside card says why too (`closeExplainsItself`).
+      const refusalUnsettled = (reason: StreamCloseReason): boolean =>
+        reason.kind === "fatalError" &&
+        reason.details.code === "EPIC_ACCESS_DENIED" &&
+        !get().snapshotLoaded &&
+        options.taskRefusesAccess?.() === false;
+      // The set-aside card says why too (`closeExplainsItself`), and a chat
+      // whose refusal isn't settled still shows that it is opening.
       const closeHasOwnSurface = (reason: StreamCloseReason): boolean =>
-        fatalCloseHasOwnSurface(reason) || closeExplainsItself(reason);
+        refusalUnsettled(reason) ||
+        fatalCloseHasOwnSurface(reason) ||
+        closeExplainsItself(reason);
       const recordPoolExpectationClose = (event: ChatStreamStatus): void => {
         if (
           storeReady &&
@@ -18732,11 +18844,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (withdrawn.phase !== "withdrawn") return null;
         const messageId = delivery.messageId;
         if (handledMessageDeliveryIds.has(messageId)) return null;
-        if (
-          state.access?.role !== "owner" ||
-          state.access.ownerUserId !== options.userId
-        )
-          return null;
+        if (!messageDeliveryIsFrom(state, options.userId)) return null;
         // Another store on this device already put this prompt back in this
         // chat's composer - a window that also watched it, or this window
         // before a reload - and the host has not answered yet. Taking it again
@@ -20264,7 +20372,7 @@ export interface SeededWorktreeIntentDisplay {
  * skipped, because the placeholder binding already shows a local folder.
  */
 export function seededWorktreeIntentForDisplay(
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
   binding: WorktreeBinding | null,
 ): SeededWorktreeIntentDisplay | null {
   if (delivery === null || delivery.worktreeIntent === null) return null;

@@ -145,11 +145,7 @@ async function moveToCloudAndGetDenied(owner: HostOwnerPrincipal) {
   return opened;
 }
 
-/**
- * The computer restates the person as an editor at a new security epoch. That
- * retires the records generation, so the role shows only once the reopened
- * records stream delivers fresh records.
- */
+/** The computer names the person an editor. The open task goes on as it is. */
 async function downgradeToEditor(
   rig: WaitRig,
   computer: WaitRigComputer,
@@ -169,8 +165,6 @@ async function downgradeToEditor(
     assertPoolTaskLanes(computer.session, "expected the computer's lanes");
     computer.session.status.onTransition(editor, true);
   });
-  expect(roleOf()).not.toBe("editor");
-  rig.candidatePublishesRecords(computer);
   await waitFor(() => expect(roleOf()).toBe("editor"));
 }
 

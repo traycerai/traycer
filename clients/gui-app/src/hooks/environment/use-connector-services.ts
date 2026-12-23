@@ -627,6 +627,8 @@ export interface ConnectorServicesResult {
   readonly isError: boolean;
   readonly isSuccess: boolean;
   readonly isFetching: boolean;
+  /** False while the answer is one another view had read before this one. */
+  readonly isFetchedAfterMount: boolean;
   readonly accessRefused: boolean;
   readonly isViewAllowed: () => boolean;
   readonly fetchStatus: "fetching" | "paused" | "idle";
@@ -787,6 +789,7 @@ export function useConnectorServices(
     isError: result.isError,
     isSuccess: result.isSuccess,
     isFetching: result.isFetching,
+    isFetchedAfterMount: result.isFetchedAfterMount,
     accessRefused,
     isViewAllowed,
     fetchStatus: result.fetchStatus,

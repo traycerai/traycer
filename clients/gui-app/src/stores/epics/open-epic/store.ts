@@ -1,6 +1,11 @@
 import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
 import {
+  NO_SESSION_RECORDS,
+  readSessionRecords,
+  type SessionRecords,
+} from "./runtime/session-records";
+import {
   retireListedNewTaskBots,
   retireNewTaskBotsOf,
 } from "@/lib/bots-in-tasks/new-task-bot";
@@ -29,7 +34,6 @@ import {
   type StoreApi,
   type UseBoundStore,
 } from "zustand";
-import { replaceEqualDeep } from "@tanstack/react-query";
 import { persist, createJSONStorage } from "zustand/middleware";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
@@ -38,6 +42,7 @@ import {
   applyAwarenessUpdate,
   encodeAwarenessUpdate,
 } from "y-protocols/awareness";
+import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
 import type {
   CommentThreadWire,
@@ -126,21 +131,18 @@ import {
   type ProgressCapture,
 } from "./runtime/worker/capture-body-progress";
 import {
-  decodeReceiptSnapshot,
   positionProvesArchive,
   positionCoversAcknowledgement,
   proveAcknowledgedArchive,
   type AcknowledgedArchiveProof,
-  readReceiptedReplayBase,
 } from "./runtime/artifact-seed-coverage";
-import { snapshotContainsSnapshot } from "./runtime/body-update-coverage";
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { isUncoveredBodyCarry } from "./runtime/worker/body-carry-coverage";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   servesOnlyTheRoom,
   type DocumentStreamMinor,
 } from "./runtime/judge-successor-body";
+import { keepHeldSlice } from "./runtime/keep-held-values";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hasDirectTaskTitleReservation } from "@/lib/registries/task-title-admission";
 import { appLogger } from "@/lib/logger";
@@ -155,7 +157,7 @@ import {
   type ArtifactBodyRetention,
 } from "./runtime/worker/artifact-body-lease-bridge";
 import { createRendererRuntimeEnvironment } from "./runtime/runtime-environment";
-import { ARTIFACT_ROOM_LEASE_POLICY } from "./runtime/artifact-room-tier";
+import { ARTIFACT_BODY_LEASE_POLICY } from "./runtime/artifact-body-tier";
 import { createHotBodyBudgetAdapter } from "./runtime/worker/hot-body-budget-adapter";
 import { createMainThreadBodyDocStore } from "./runtime/worker/main-thread-body-docs";
 import {
@@ -220,7 +222,6 @@ import {
   EMPTY_RECORDS_PROJECTION,
   EMPTY_ROOMS_PROJECTION,
   INITIAL_CONTROL_PROJECTION,
-  INITIAL_HELD_ATTACHMENT_HASHES,
 } from "./runtime/epic-runtime-projection";
 import type {
   EpicMigrationSlice,
@@ -471,17 +472,6 @@ export interface OpenEpicState {
    * bytes have crossed and been installed here.
    */
   readonly bodyResidencyVersion: number;
-  /**
-   * Whether the root replica holds bytes for `hash`, SYNCHRONOUSLY.
-   *
-   * The one member of the attachment-read class that cannot become a promise:
-   * three paste handlers read it inside a ProseMirror handler that decides
-   * whether to accept a paste and cannot await. It stays on the store, as
-   * `lib/epic-replica-reads.ts`'s header always said it would - what changed
-   * is the answer's source, which is now the projected hash set rather than a
-   * live doc read.
-   */
-  hasAttachmentBytes: (hash: string) => boolean;
 
   // ── Projected slices (owned by the runtime's records plane) ───────────
   readonly epic: EpicHeader;
@@ -575,13 +565,6 @@ export interface OpenEpicState {
   readonly poolTaskUnserved: EpicRuntimeProjection["poolTaskUnserved"];
   readonly poolReplacementWriteEvidence: EpicRuntimeProjection["poolReplacementWriteEvidence"];
   readonly poolReplacementReparentFailures: readonly PoolReplacementReparentFailure[];
-  /**
-   * Every attachment hash the root replica holds, projected.
-   *
-   * The source `hasAttachmentBytes` answers from. Declared here rather than
-   * inherited because this interface names its projected fields explicitly.
-   */
-  readonly heldAttachmentHashes: readonly string[];
   /**
    * Projected incomplete-apply counters - see `EpicRecordsProjection`.
    *
@@ -750,6 +733,12 @@ export interface OpenEpicState {
   readonly liveUpdatesDelayed: boolean;
   /** Whether outbound sync is blocked by a refusal (`epic.status.subscribe@1.3`). */
   readonly outboundSyncBlocked: boolean;
+  /**
+   * The reader's own changes that were refused after they had been accepted,
+   * as the host last listed them (`epic.status.subscribe@1.3`). Empty when
+   * there are none, and when the host does not report them.
+   */
+  readonly refusedChanges: readonly RefusedChange[];
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`. Every one of
@@ -971,8 +960,9 @@ export interface OpenEpicState {
    */
   applyChatRecordSnapshot: (snapshot: ChatRecordSnapshotWrite) => void;
   /**
-   * Applies ONE `host.chatRecords.subscribe` delta - the push half of the same
-   * record table {@link OpenEpicState.applyChatRecords} fills from the poll.
+   * Applies `host.chatRecords.subscribe` deltas, in order and as one change -
+   * the push half of the same record table
+   * {@link OpenEpicState.applyChatRecords} fills from the poll.
    *
    * Push is the trigger and the poll is the backup, so both write the same
    * slice and neither owns it: a host without the stream loses latency and
@@ -991,19 +981,19 @@ export interface OpenEpicState {
    * Callers must route by `delta.epicId` before calling: the subscription is
    * host-scoped and covers every open epic, and this store is one of them.
    */
-  applyChatRecordDelta: (delta: ChatRecordDelta) => void;
+  applyChatRecordDeltas: (deltas: readonly ChatRecordDelta[]) => void;
   /**
-   * Folds ONE `host.chatRecords.subscribe` chat delta into
+   * Folds `host.chatRecords.subscribe` chat deltas into
    * {@link OpenEpicState.chatRecordRefs}, beside
-   * {@link OpenEpicState.applyChatRecordDelta}. Ordered by the stream, not by
+   * {@link OpenEpicState.applyChatRecordDeltas}. Ordered by the stream, not by
    * revision: an upsert restates its own row, its public id stated when the
    * frame's minor carries the key, and a removal drops every owner's row
    * under the chat id. `answeredForViewer` is the user the stream instance
    * that answered was built for; a frame from an unknown viewer (`null`) or
    * any but the signed-in one changes nothing.
    */
-  applyChatRecordRefDelta: (
-    delta: ChatRecordDelta,
+  applyChatRecordRefDeltas: (
+    deltas: readonly ChatRecordDelta[],
     answeredForViewer: string | null,
   ) => void;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
@@ -1205,34 +1195,6 @@ export interface OpenEpicState {
    */
   getArtifactFragment: (artifactId: string) => Y.XmlFragment | null;
   /**
-   * Live-Y escape hatch: reads content-addressed image bytes from the root
-   * doc's top-level `attachments` map (the host-deduped image store). Waits
-   * for the hash to sync in (surviving replica swaps); resolves null only when
-   * the caller's `signal` aborts.
-   */
-  readAttachmentBytes: (hash: string) => Promise<Uint8Array | null>;
-  /**
-   * WAITS for bytes that have not synced in yet; `null` only when the caller
-   * aborts or the runtime tears down.
-   *
-   * A SEPARATE member from {@link readAttachmentBytes}, not a flag on it, and
-   * the two must not be merged - `epic-replica-reads.ts` says so in its own
-   * headers. The prompt read answers "does the replica hold this NOW"; this
-   * one is the acquisition an image referenced by a still-replicating artifact
-   * depends on. Collapsing them turns "still syncing" into "missing" for
-   * exactly the images the design expects to be late.
-   *
-   * The `signal` is load-bearing here, unlike on the prompt read: it is what
-   * drives `attachment/cancel`, and without it a caller that unmounts leaves
-   * the worker holding a wait forever.
-   */
-  awaitAttachmentBytes: (
-    hash: string,
-    signal: AbortSignal,
-  ) => Promise<Uint8Array | null>;
-  /** Synchronously reports whether the root attachment map has this hash. */
-
-  /**
    * Returns the artifact-room-scoped Awareness instance hosting `artifactId`'s body
    * presence channel, or `null` when the artifactRoom is not currently `ready`.
    *
@@ -1398,6 +1360,7 @@ type StagedBodyCarries = StagedBodyCarryBatch<OpenEpicBodyCarryPlacement> & {
 /** A held carry staged on a candidate kept from one capture to the next. */
 interface HeldCarryStaging {
   readonly resident: Y.Doc;
+  readonly records: SessionRecords;
   readonly authority: Y.Snapshot | null;
   readonly binding: WriteBinding;
   readonly docGuid: string;
@@ -1520,6 +1483,15 @@ type ResolveBodyWork = (
   binding: WriteBinding,
 ) => OwedBodyWork | null;
 
+/**
+ * Notes on the device that the body's kept edits are about to be placed in
+ * `docGuid`. Null when there is nothing to wait for.
+ */
+type NotePlacing = (
+  artifactId: string,
+  docGuid: string,
+) => Promise<void> | null;
+
 export interface OpenEpicStoreHandle {
   readonly epicId: string;
   readonly userId: string | null;
@@ -1553,6 +1525,7 @@ export interface OpenEpicStoreHandle {
    */
   readonly body: EpicRuntimeBodyReturnTarget;
   readonly bindOwedBodyWork?: (resolve: ResolveBodyWork) => void;
+  readonly bindPlacingNotes?: (note: NotePlacing) => void;
   readonly getBodyWriteBinding?: () => WriteBinding;
   readonly observeBodyCuts?: (
     observer: (event: RendererBodyCutEvent) => void,
@@ -2061,14 +2034,6 @@ export function createOpenEpicStore(
     publishDirtyState();
   }
   /**
-   * Ids for pending attachment WAITS, unique per store.
-   *
-   * The worker keys its pending waits on this, and `attachment/cancel` names
-   * one - so a reused id would cancel somebody else's wait.
-   */
-  let nextAttachmentAwaitId = 1;
-
-  /**
    * Chat-record inputs sent to this session's worker - see
    * {@link PendingChatCreationsRead.isCurrent}.
    */
@@ -2272,7 +2237,7 @@ export function createOpenEpicStore(
    *
    * Keyed on AVAILABILITY rather than on `bindingEpoch`, which was the obvious
    * signal and the wrong one: the epoch advances on every room SEED
-   * (`epic-rooms-replica.ts:281`), so acting on it dropped every live body
+   * (`epic-bodies-replica.ts:281`), so acting on it dropped every live body
    * each time any room was seeded. A ready room's own GUID identifies a
    * replacement without disturbing the siblings that still match.
    *
@@ -2519,13 +2484,7 @@ export function createOpenEpicStore(
    * binding was invalidated, and only this side knows the consequence is a
    * React remount.
    *
-   * The `doc` / `awareness` republish that used to ride this write is gone
-   * with them. They were live `Y` objects the runtime exposed as getters plus
-   * a generation counter; the root replica is worker-side now, so there is no
-   * pair to republish and no generation to compare - which is why
-   * `replicaGeneration` stopped having a question to answer.
-   *
-   * Batching is gone too, and deliberately: the WORKER batches, publishing one
+   * No batching here, and deliberately: the WORKER batches, publishing one
    * coalesced slice per commit. Re-batching here would be a second window over
    * an already-windowed stream.
    */
@@ -2792,9 +2751,8 @@ export function createOpenEpicStore(
     // fresh slot and every sibling keeps its reference - and selectors skip
     // work on exactly that discipline. `structuredClone` erases it one level
     // below the wire's key-grain diff: a slice whose reference moved arrives
-    // with EVERY nested slot re-minted, changed or not. `replaceEqualDeep`
-    // (TanStack's default structural sharing, already the precedent in
-    // `worktrees-enrichment-batcher.ts`) restores it: a deep-equal subtree
+    // with EVERY nested slot re-minted, changed or not. `keepHeldSlice`
+    // restores it: a deep-equal subtree
     // keeps the object already in state, a changed one stays fresh - so
     // `===` again means "unchanged", clone or no clone.
     //
@@ -2870,7 +2828,7 @@ export function createOpenEpicStore(
   ): void {
     const incoming = projected[key];
     if (incoming === undefined) return;
-    projected[key] = replaceEqualDeep(current[key], incoming);
+    projected[key] = keepHeldSlice(current[key], incoming);
   }
 
   /**
@@ -3411,11 +3369,13 @@ export function createOpenEpicStore(
       authority,
       keepCandidate = false,
       intervals,
+      records,
     }: {
       readonly docGuid: string;
       readonly authority: Y.Snapshot | null;
       readonly keepCandidate?: boolean;
       readonly intervals?: BodyCarryIntervals;
+      readonly records?: SessionRecords;
     },
   ): StagedBodyCarries | null {
     const candidate = new Y.Doc({ guid: docGuid });
@@ -3425,7 +3385,7 @@ export function createOpenEpicStore(
       const attempt = new BodyCarryAttempt();
       const staged = stageBodyCarries(
         artifactId,
-        { candidate, authority, attempt, intervals },
+        { candidate, authority, attempt, intervals, records },
         captures,
       );
       assertOwedBodyCandidateCanInstall(artifactId, candidate);
@@ -4072,6 +4032,15 @@ export function createOpenEpicStore(
   }
 
   let resolveBodyWork: ResolveBodyWork | undefined;
+  let notePlacing: NotePlacing | undefined;
+  async function notePlacingWhile(
+    isFresh: () => boolean,
+    artifactId: string,
+    docGuid: string,
+  ): Promise<void> {
+    if (isFresh()) await notePlacing?.(artifactId, docGuid);
+  }
+
   function bodyProgressDestination(
     artifactId: string,
     heldContext: BodyProgressHeldContext,
@@ -4111,14 +4080,6 @@ export function createOpenEpicStore(
       }
       return { intervals: inspectedIntervals, unreadable: null };
     }
-    const receiptBases = new WeakMap<
-      ArtifactBodyReplaySource,
-      {
-        readonly receipt: ArtifactSeedCoverage;
-        readonly seed: Uint8Array;
-        readonly source: ArtifactBodyReplaySource | null;
-      }
-    >();
     const seedAuthorities = new WeakMap<Uint8Array, Y.Snapshot | null>();
     let keptStaging: HeldCarryStaging | null = null;
     function releaseHeldStaging(): void {
@@ -4148,7 +4109,15 @@ export function createOpenEpicStore(
     function stageOnKeptCandidate(
       resident: Y.Doc,
       carries: readonly OpenEpicBodyCarryPlacement[],
-      { docGuid, authority }: { docGuid: string; authority: Y.Snapshot | null },
+      {
+        docGuid,
+        authority,
+        records,
+      }: {
+        docGuid: string;
+        authority: Y.Snapshot | null;
+        records: SessionRecords;
+      },
     ): StagedBodyCarries | null {
       const binding = getBodyWriteBinding();
       const kept = keptStaging;
@@ -4157,10 +4126,11 @@ export function createOpenEpicStore(
         kept.candidate.isDestroyed ||
         kept.resident !== resident ||
         kept.authority !== authority ||
+        kept.records !== records ||
         kept.binding !== binding ||
         kept.docGuid !== docGuid ||
         !extendsCarries(kept.carries, carries) ||
-        !kept.batch.extends(carries[kept.carries.length]) ||
+        !kept.batch.extends(carries.slice(kept.carries.length)) ||
         !Y.equalSnapshots(
           Y.snapshot(resident),
           Y.decodeSnapshot(kept.batch.seedSnapshot),
@@ -4172,6 +4142,7 @@ export function createOpenEpicStore(
           docGuid,
           authority,
           binding,
+          records,
         }));
         const staged = stageBodyCarries(
           artifactId,
@@ -4217,13 +4188,9 @@ export function createOpenEpicStore(
       }: { staged: StagedBodyCarries; capture: ProgressCapture },
       {
         source,
-        receipted,
         seed,
       }: {
         source: OpenEpicStoreHandle;
-        receipted: (
-          carry: OpenEpicBodyCarryPlacement,
-        ) => OpenEpicBodyCarryPlacement;
         seed: ArtifactBodyTakeoverSeed;
       },
     ): StagedBodyCarries | null {
@@ -4247,20 +4214,19 @@ export function createOpenEpicStore(
         ).unreadable !== null
       )
         return null;
-      const tailCarries = added.map(receipted);
       try {
         const extended = extendBodyCarryBatch(
           artifactId,
           staging.batch,
           staging.carries,
-          tailCarries,
+          added,
         );
         if (extended === "refused") return null;
         if (extended === "partial") {
           releaseHeldStaging();
           return null;
         }
-        const carries = [...staging.carries, ...tailCarries];
+        const carries = [...staging.carries, ...added];
         staging.carries = carries;
         assertOwedBodyCandidateCanInstall(artifactId, staging.candidate);
         const { attempt, candidate } = staging;
@@ -4287,6 +4253,7 @@ export function createOpenEpicStore(
         docGuid: string;
         authority: Y.Snapshot | null;
         binding: WriteBinding;
+        records: SessionRecords;
       },
     ): HeldCarryStaging {
       const candidate = new Y.Doc({ guid: at.docGuid });
@@ -4299,7 +4266,12 @@ export function createOpenEpicStore(
         attempt,
         batch: new BodyCarryBatch(
           artifactId,
-          { candidate, authority: at.authority, attempt },
+          {
+            candidate,
+            authority: at.authority,
+            attempt,
+            records: at.records,
+          },
           inspectedIntervals,
           at.authority,
         ),
@@ -4369,6 +4341,10 @@ export function createOpenEpicStore(
     interface BodySeedReading {
       readonly seed: Promise<ArtifactBodyTakeoverSeed | null>;
       prepared?: ArchiveReading;
+      records?: {
+        readonly sessions: ReadonlySet<string>;
+        readonly answer: Promise<SessionRecords>;
+      };
     }
     function beginSeedRead(): BodySeedReading {
       return { seed: readBodyProgressSeed(artifactId, watch, null) };
@@ -4597,6 +4573,7 @@ export function createOpenEpicStore(
     function waitForPoolProof(
       prepared: ArchiveReading,
       seed: ArtifactBodyTakeoverSeed,
+      records: SessionRecords,
       resumed: boolean,
     ): boolean {
       const { sources: archives, revisions, target } = prepared;
@@ -4634,7 +4611,7 @@ export function createOpenEpicStore(
           artifactId,
           cuts,
           seed,
-          poolIds,
+          records,
         );
       }
       const awaits = [...poolIds].some((id) => !prepared.proof?.cuts.get(id));
@@ -4661,17 +4638,93 @@ export function createOpenEpicStore(
       return true;
     }
 
+    /**
+     * The documents the held edits were made in, or placed in since. None when
+     * the seed's position settles every one of them.
+     */
+    function heldSessions({
+      archives,
+      cuts,
+      sources,
+      seed,
+    }: {
+      archives: Archives;
+      cuts: readonly RendererBodyCutRef[];
+      sources: readonly OpenEpicStoreHandle[];
+      seed: ArtifactBodyTakeoverSeed;
+    }): ReadonlySet<string> {
+      const acknowledged = [...archives.values()]
+        .flat()
+        .filter(
+          (cut) =>
+            isUncoveredBodyCarry(heldContext.work, cut.binding, cut) &&
+            !positionCoversAcknowledgement(cut.publishedSeq, seed.publishedSeq),
+        );
+      if (cuts.length === 0 && acknowledged.length === 0) return new Set();
+      const sessions = heldContext.work.placedDocuments();
+      const add = (docGuid: string | undefined) => {
+        if (docGuid !== undefined) sessions.add(docGuid);
+      };
+      for (const { source } of acknowledged) add(source.sourceDocGuid);
+      for (const cut of cuts) add(cut.readHeld?.()?.docGuid);
+      for (const origin of sources)
+        add(origin.getDisplayedBodyTarget?.(artifactId)?.docGuid);
+      return sessions;
+    }
+
+    /** One question for each seed, and another when more edits are held. */
+    function recordsFor(
+      reading: BodySeedReading,
+      { docGuid }: ArtifactBodyTakeoverSeed,
+      sessions: ReadonlySet<string>,
+    ): Promise<SessionRecords> {
+      const asked = reading.records;
+      if (
+        asked &&
+        [...sessions].every((session) => asked.sessions.has(session))
+      )
+        return asked.answer;
+      const answer = askSessionRecords(artifactId, docGuid, sessions);
+      reading.records = { sessions, answer };
+      return answer;
+    }
+
+    /**
+     * A body holding content the replay schema does not declare can never be
+     * proved or placed by this app version. Said at once, instead of waiting
+     * for a proof that no later seed with the same content gives. A resumed
+     * reading was found readable when it began.
+     */
+    function undeclaredHeldContent(
+      archives: Archives,
+      seed: ArtifactBodyTakeoverSeed,
+      resumed: boolean,
+    ): string | null {
+      if (resumed) return null;
+      const outstanding = [...archives.values()]
+        .flat()
+        .filter(
+          (cut) =>
+            isUncoveredBodyCarry(heldContext.work, cut.binding, cut) &&
+            !positionCoversAcknowledgement(cut.publishedSeq, seed.publishedSeq),
+        );
+      return undeclaredBodyContentIn(artifactId, [
+        seed.update,
+        ...outstanding.flatMap(({ source }) => replaySourceUpdates(source)),
+      ]);
+    }
+
     async function qualifyBodyProgressSeed({
       held,
       target,
-      owedCuts,
+      cuts,
       isCurrent,
       sources,
       sourcesCurrent,
     }: {
       held: HeldArtifactBody | null;
       target: BodyTarget;
-      owedCuts: number;
+      cuts: readonly RendererBodyCutRef[];
       isCurrent: () => boolean;
       sources: readonly OpenEpicStoreHandle[];
       sourcesCurrent: () => boolean;
@@ -4681,12 +4734,14 @@ export function createOpenEpicStore(
           readonly seed: ArtifactBodyTakeoverSeed | null;
           readonly archives: Archives;
           readonly proof: AcknowledgedArchiveProof | null;
+          readonly records: SessionRecords;
           readonly isFresh: () => boolean;
         }
       | HeldBodyFollow
       | { readonly kind: "wait"; readonly for: "capture" | "proof" }
       | { readonly kind: "unreadable"; readonly content: string }
     > {
+      const owedCuts = cuts.length;
       const revisions = sources.map((origin) => ({
         origin,
         revision: origin.readAcknowledgedCarryRevision?.(artifactId),
@@ -4698,6 +4753,7 @@ export function createOpenEpicStore(
           seed: null,
           archives: new Map(),
           proof: null,
+          records: NO_SESSION_RECORDS,
           isFresh: isCurrent,
         };
       const reading = (seedRead ??= beginSeedRead());
@@ -4738,27 +4794,9 @@ export function createOpenEpicStore(
           // Nothing is left to settle, so the display takes the seed as served.
           awaitsService: () => false,
         };
-      // A body holding content the replay schema does not declare can never
-      // be proved or placed by this app version. Said here, instead of
-      // waiting for a proof that no later seed with the same content gives.
-      const outstanding = (cut: AcknowledgedBodyCarry) =>
-        isUncoveredBodyCarry(heldContext.work, cut.binding, cut);
-      if (!resumed) {
-        const unreadable = undeclaredBodyContentIn(artifactId, [
-          seed.update,
-          ...[...archives.values()].flatMap((archive) =>
-            archive
-              .filter(outstanding)
-              .flatMap(({ source, publishedSeq }) =>
-                positionCoversAcknowledgement(publishedSeq, seed.publishedSeq)
-                  ? []
-                  : replaySourceUpdates(source),
-              ),
-          ),
-        ]);
-        if (unreadable !== null)
-          return { kind: "unreadable", content: unreadable };
-      }
+      const unreadable = undeclaredHeldContent(archives, seed, resumed);
+      if (unreadable !== null)
+        return { kind: "unreadable", content: unreadable };
       const byPosition = followByPosition({
         held,
         owedCuts,
@@ -4767,15 +4805,29 @@ export function createOpenEpicStore(
         isFresh,
       });
       if (byPosition !== null) return byPosition;
+      const records = await recordsFor(
+        reading,
+        seed,
+        heldSessions({ archives, cuts, sources, seed }),
+      );
+      await notePlacingWhile(isFresh, artifactId, seed.docGuid);
+      if (!isFresh()) return { kind: "wait", for: "proof" };
       // Let the destination receive the pool's acknowledged words before
       // placing later typing on them. The bound preserves the replay backstop.
       const prepared = resumed
         ? previous
         : { sources: archives, target, revisions, binding, proof: null };
-      const waiting = waitForPoolProof(prepared, seed, resumed);
+      const waiting = waitForPoolProof(prepared, seed, records, resumed);
       reading.prepared = prepared;
       if (waiting) return { kind: "wait", for: "proof" };
-      return { kind: "ready", seed, archives, proof: prepared.proof, isFresh };
+      return {
+        kind: "ready",
+        seed,
+        archives,
+        proof: prepared.proof,
+        records,
+        isFresh,
+      };
     }
 
     return createBodyProgressDestination({
@@ -4932,7 +4984,7 @@ export function createOpenEpicStore(
         const qualified = await qualifyBodyProgressSeed({
           held,
           target,
-          owedCuts: cuts.length,
+          cuts,
           isCurrent,
           sources,
           sourcesCurrent,
@@ -4940,7 +4992,7 @@ export function createOpenEpicStore(
         if (qualified.kind === "follow")
           return followHeldBody(qualified, signal);
         if (qualified.kind !== "ready") return qualified;
-        const { seed, archives, proof, isFresh } = qualified;
+        const { seed, archives, proof, records, isFresh } = qualified;
         const readAcknowledged = (origin: OpenEpicStoreHandle) =>
           archives.get(origin);
         if (!isFresh()) return { kind: "wait", for: "proof" };
@@ -5084,52 +5136,6 @@ export function createOpenEpicStore(
                 settlement: { kind: "wait", for: "admission" },
               }
             );
-          /**
-           * A carry whose authored basis the successor's receipt holds is placed
-           * from the receipt's base. Each source is decided once per receipt.
-           */
-          function receiptedCarries() {
-            const receipt = seed?.receipt;
-            const snapshot =
-              receipt && decodeReceiptSnapshot(receipt.snapshotBase64);
-            return (
-              carry: OpenEpicBodyCarryPlacement,
-            ): OpenEpicBodyCarryPlacement => {
-              if (!seed || !receipt || !snapshot) return carry;
-              const known = receiptBases.get(carry.source);
-              let source = known?.source ?? null;
-              if (known?.receipt !== receipt || known.seed !== seed.update) {
-                const before = intervals.get(carry.source)?.before;
-                const baseUpdate =
-                  before && !snapshotContainsSnapshot(snapshot, before)
-                    ? null
-                    : readReceiptedReplayBase(
-                        artifactId,
-                        carry.source,
-                        receipt,
-                        seed.update,
-                      );
-                source =
-                  baseUpdate === null
-                    ? null
-                    : {
-                        sourceDocGuid: carry.source.sourceDocGuid,
-                        includedLocalSequence:
-                          carry.source.includedLocalSequence,
-                        localUpdate: carry.source.localUpdate,
-                        baseUpdate,
-                      };
-                receiptBases.set(carry.source, {
-                  receipt,
-                  seed: seed.update,
-                  source,
-                });
-              }
-              return source === null
-                ? carry
-                : { ...carry, authored: undefined, source };
-            };
-          }
           // The body the edits would be placed into, as this window holds it
           // when staging. Recorded so a refusal for undeclared content is
           // reported as that, not as a wait for a proof.
@@ -5145,18 +5151,20 @@ export function createOpenEpicStore(
               Y.encodeStateAsUpdate(resident),
             );
             if (residentRead.unreadable !== null) return null;
-            const carries = capture.placements.map(receiptedCarries());
+            const carries = capture.placements;
             const authority = seed === null ? null : seedAuthority(seed.update);
             if (keepCandidate)
               return stageOnKeptCandidate(resident, carries, {
                 docGuid: target.docGuid,
                 authority,
+                records,
               });
             return stageHeldCarryCandidate(artifactId, resident, carries, {
               docGuid: target.docGuid,
               authority,
               keepCandidate,
               intervals,
+              records,
             });
           }
           const prefix = tryAcknowledgeArchivePrefix(generation, capture);
@@ -5168,7 +5176,6 @@ export function createOpenEpicStore(
                   adoption,
                   stage,
                   capture,
-                  receipted: receiptedCarries(),
                 })
               : placeUnheld({ generation, stage, ownsPlacement, capture });
           return residentRead.unreadable === null
@@ -5186,7 +5193,6 @@ export function createOpenEpicStore(
           adoption,
           stage,
           capture,
-          receipted,
         }: {
           seed: ArtifactBodyTakeoverSeed;
           adoption: HeldBodyCarryAdoption;
@@ -5195,9 +5201,6 @@ export function createOpenEpicStore(
             keepCandidate: boolean,
           ) => StagedBodyCarries | null;
           capture: ProgressCapture;
-          receipted: (
-            carry: OpenEpicBodyCarryPlacement,
-          ) => OpenEpicBodyCarryPlacement;
         }): Promise<PlacementSettlement> {
           const result = await placeHeldBodyCarry(
             artifactId,
@@ -5212,7 +5215,7 @@ export function createOpenEpicStore(
                   extendKeptStaging(
                     tail,
                     { staged, capture },
-                    { source: adoption.source, receipted, seed },
+                    { source: adoption.source, seed },
                   ),
                 commit: (request, staged) => {
                   if (keptStaging?.candidate === staged.candidate)
@@ -5523,6 +5526,49 @@ export function createOpenEpicStore(
     return answer?.seed ?? null;
   }
 
+  /**
+   * What the server says `docGuid`, the document it serves now, took in of the
+   * documents in `sessions`. Nothing when it does not say so in time, and then
+   * every held edit is placed again.
+   */
+  async function askSessionRecords(
+    artifactId: string,
+    docGuid: string,
+    sessions: Iterable<string>,
+  ): Promise<SessionRecords> {
+    const others = [...new Set(sessions)].filter((other) => other !== docGuid);
+    if (others.length === 0) return NO_SESSION_RECORDS;
+    const answer = await callOrNullOnTeardown(() =>
+      runtime.port.call(
+        "body/session-records",
+        { artifactId, docGuid, sessions: others },
+        NO_TRANSFER,
+      ),
+    ).catch((cause: unknown) => {
+      appLogger.error(
+        "[open-epic] could not ask which held edits arrived",
+        { artifactId },
+        cause,
+      );
+      return null;
+    });
+    return readSessionRecords(answer?.records ?? []);
+  }
+
+  function withinBodyOpening(
+    answer: Promise<SessionRecords>,
+  ): Promise<SessionRecords> {
+    const { promise, resolve } = Promise.withResolvers<SessionRecords>();
+    const timer = bodyScheduler.schedule(HELD_BODY_RESTORE_HOLD_MS, () =>
+      resolve(NO_SESSION_RECORDS),
+    );
+    void answer.then((records) => {
+      timer.cancel();
+      resolve(records);
+    });
+    return promise;
+  }
+
   async function dispatchBodyProgressCarry(
     request: RuntimeWorkerCallRequest<"body/accept-carry">,
     staged: StagedBodyCarries,
@@ -5749,8 +5795,8 @@ export function createOpenEpicStore(
     docs: bodyDocs,
     budget: bodyBudget,
     scheduler: bodyScheduler,
-    lingerMs: ARTIFACT_ROOM_LEASE_POLICY.cooldownMs,
-    maxHotDocs: ARTIFACT_ROOM_LEASE_POLICY.maxMaterialized,
+    lingerMs: ARTIFACT_BODY_LEASE_POLICY.cooldownMs,
+    maxHotDocs: ARTIFACT_BODY_LEASE_POLICY.maxMaterialized,
     positionsCoverEarlierAcks: hostId === POOL_HOST_ID,
     readProof: (key) => {
       const rooms = storeApi?.getState().artifactRooms;
@@ -5792,6 +5838,7 @@ export function createOpenEpicStore(
       previousHold,
       sourceGuid: sourceDocGuid,
       completionIds,
+      heldSessions,
     }) => {
       const request = {
         artifactId,
@@ -5804,7 +5851,25 @@ export function createOpenEpicStore(
       };
       const restoring = bodyRestoreGate;
       if (restoring !== null) await restoring;
-      return runtime.port.call("body/materialize", request, NO_TRANSFER);
+      const body = await runtime.port.call(
+        "body/materialize",
+        request,
+        NO_TRANSFER,
+      );
+      if (body.docGuid === null || body.update === null) return body;
+      const answer = askSessionRecords(
+        artifactId,
+        body.docGuid,
+        heldSessions(body.sources ?? []),
+      );
+      // The person types on in the document they see. Where there is none yet,
+      // the page does not stay closed for the answer.
+      const records =
+        namedBodies.displayed(artifactId) === null
+          ? await withinBodyOpening(answer)
+          : await answer;
+      await notePlacing?.(artifactId, body.docGuid);
+      return { ...body, records };
     },
     endGrant: async (docKey, binding, hold, displayed) => {
       if (displayed === null) {
@@ -5908,6 +5973,7 @@ export function createOpenEpicStore(
                     seed.authoritySnapshot === undefined
                       ? null
                       : Y.decodeSnapshot(seed.authoritySnapshot),
+                  records: seed.records,
                   sources,
                   edits,
                   previous,
@@ -5963,10 +6029,10 @@ export function createOpenEpicStore(
     // UX property this preserves is "a tab switch must not pay to
     // re-materialize", and a second number beside the first is how one
     // silently becomes the other.
-    lingerMs: ARTIFACT_ROOM_LEASE_POLICY.cooldownMs,
+    lingerMs: ARTIFACT_BODY_LEASE_POLICY.cooldownMs,
     // Same source as the linger, and the same reason: the hot docs are here
     // now, so the ceiling on how many of them exist is here too.
-    maxHotDocs: ARTIFACT_ROOM_LEASE_POLICY.maxMaterialized,
+    maxHotDocs: ARTIFACT_BODY_LEASE_POLICY.maxMaterialized,
     // The availability map says this body's room is ready and the runtime
     // still has no bytes for it. The retry stays armed - the next projection
     // push tries again - but the disagreement is reported, because the symptom
@@ -6244,11 +6310,8 @@ export function createOpenEpicStore(
           artifactRooms: EMPTY_ROOMS_PROJECTION.artifactRooms,
           displayedWriterByArtifactId: {},
           ...INITIAL_CONTROL_PROJECTION,
-          // Its own key now, so its own seed - see the projection's comment on
-          // why it left the control slice.
-          heldAttachmentHashes: INITIAL_HELD_ATTACHMENT_HASHES,
-          // Same: its own key, so its own seed. `null` is "no arm selected
-          // yet", which is what every reader already treats it as.
+          // Not on the control slice, so it has its own seed. `null` is "no arm
+          // selected yet", which is what every reader already treats it as.
           installedArm: null,
           poolTaskStatus: null,
           poolTaskUnserved: null,
@@ -6718,29 +6781,43 @@ export function createOpenEpicStore(
               },
             });
           },
-          applyChatRecordRefDelta: (delta, answeredForViewer) => {
+          applyChatRecordRefDeltas: (deltas, answeredForViewer) => {
             const viewer =
               useAuthStore.getState().contextMetadata?.userId ?? null;
             if (answeredForViewer === null || answeredForViewer !== viewer) {
               return;
             }
             const heldRefs = get().chatRecordRefs;
-            const nextRefs =
-              delta.kind === "upsert"
-                ? applyChatRecordRefUpsert(
-                    heldRefs,
-                    delta.record,
-                    Object.hasOwn(delta.record, "publicId"),
-                  )
-                : applyChatRecordRefRemoval(heldRefs, delta);
+            const nextRefs = deltas.reduce(
+              (refs, delta) =>
+                delta.kind === "upsert"
+                  ? applyChatRecordRefUpsert(
+                      refs,
+                      delta.record,
+                      Object.hasOwn(delta.record, "publicId"),
+                    )
+                  : applyChatRecordRefRemoval(refs, delta),
+              heldRefs,
+            );
             if (nextRefs !== heldRefs) set({ chatRecordRefs: nextRefs });
           },
-          applyChatRecordDelta: (delta) => {
+          applyChatRecordDeltas: (deltas) => {
             // The main-thread caches' push half, scoped by `ChatRef` and
             // ordered by transfer watermark before each plane's own rule.
-            if (delta.kind === "upsert") {
-              writeStatePatch(mainThreadRowsPatch(get(), [delta.record], null));
-            } else {
+            // Rows between two removals land as one patch.
+            const rows: Extract<
+              ChatRecordDelta,
+              { kind: "upsert" }
+            >["record"][] = [];
+            const landRows = (): void => {
+              writeStatePatch(mainThreadRowsPatch(get(), rows.splice(0), null));
+            };
+            for (const delta of deltas) {
+              if (delta.kind === "upsert") {
+                rows.push(delta.record);
+                continue;
+              }
+              landRows();
               const removedKey = admitMainThreadRemoval(delta);
               if (removedKey !== null) {
                 const held = get().chatRecordHeads;
@@ -6758,10 +6835,11 @@ export function createOpenEpicStore(
                 }
               }
             }
+            landRows();
             chatCreationInputSeq += 1;
             runtime.command({
-              kind: "apply-chat-record-delta",
-              payload: { delta },
+              kind: "apply-chat-record-deltas",
+              payload: { deltas },
             });
           },
           republishChatRecordsForCurrentUser: () => {
@@ -6965,95 +7043,10 @@ export function createOpenEpicStore(
               ? result.value.latest
               : false;
           },
-          /**
-           * The WAITING leg. `signal` is LOAD-BEARING here.
-           *
-           * This header used to describe the prompt read and said the opposite
-           * - that the signal bounded nothing and survived only because
-           * callers held one. That was true of `readAttachmentBytes`, which
-           * has since dropped the parameter entirely; it is false of this
-           * member, whose signal is what drives `attachment/cancel`. A reader
-           * trusting the old text would delete the parameter this depends on.
-           *
-           * The two legs are deliberately separate members - see the
-           * declaration and `epic-replica-reads.ts`, whose own headers say
-           * they must not be merged.
-           */
-          awaitAttachmentBytes: async (hash, signal) => {
-            if (signal.aborted) return null;
-            const awaitId = nextAttachmentAwaitId;
-            nextAttachmentAwaitId += 1;
-            // Cancel is its own CALL, and the abort listener is what turns the
-            // caller's signal into one. Registered BEFORE the await is posted:
-            // an abort that fires between posting and subscribing would
-            // otherwise never be delivered, and the worker would hold the wait
-            // for the life of the session.
-            const onAbort = (): void => {
-              void runtime.port
-                .call("attachment/cancel", { awaitId }, NO_TRANSFER)
-                .catch(() => {
-                  // The bridge is gone, so the wait is gone with it. Nothing
-                  // to cancel and nobody to tell.
-                });
-            };
-            signal.addEventListener("abort", onAbort, { once: true });
-            try {
-              const answer = await runtime.port.call(
-                "attachment/await",
-                { awaitId, hash },
-                NO_TRANSFER,
-              );
-              return answer.bytes;
-            } catch (cause: unknown) {
-              // Teardown settles null, exactly as the prompt read does - see
-              // its comment for why this is narrowed on the error type.
-              if (cause instanceof BridgeDisposedError) return null;
-              throw cause;
-            } finally {
-              signal.removeEventListener("abort", onAbort);
-            }
-          },
-          readAttachmentBytes: async (hash) => {
-            try {
-              const answer = await runtime.port.call(
-                "attachment/read",
-                { hash },
-                NO_TRANSFER,
-              );
-              return answer.bytes;
-            } catch (cause: unknown) {
-              // TEARDOWN SETTLES NULL. Disposing the session rejects every
-              // call still in flight, but this read's contract has always been
-              // "bytes, or `null` when they are not coming" - a session going
-              // away is the second case, not an error the caller can act on.
-              //
-              // Before the relocation this was structurally impossible: the
-              // read was in-process and teardown cancelled its waiter, which
-              // resolved null. Across the bridge the same teardown arrives as
-              // a rejection, and a paste handler awaiting it would get an
-              // unhandled one instead of a decision.
-              //
-              // Narrowed to the disposal case ON THE ERROR TYPE, not a blanket
-              // catch: a decode failure or a worker that threw is a real
-              // fault, and swallowing it as "no bytes" would turn a bug into a
-              // paste that silently does nothing.
-              if (cause instanceof BridgeDisposedError) return null;
-              throw cause;
-            }
-          },
           // Answered from the MAIN-SIDE docs. Both stay SYNCHRONOUS, which
           // is the whole reason the hot half is on this thread: a
           // `Y.XmlFragment` is what Tiptap binds to by reference and cannot
           // become a promise at the binding site.
-          // Answered from the PROJECTION, one push of staleness and no call.
-          // A hash that just landed reads as absent until the next publish,
-          // and the paste path treats absent as "not ours to accept" - the
-          // fail-closed direction, which is why the staleness is acceptable.
-          // `includes` rather than a memoised `Set`: this is read once per
-          // paste against a handful of hashes, and a cache here is a
-          // cache-invalidation bug waiting for the next projection field.
-          hasAttachmentBytes: (hash) =>
-            get().heldAttachmentHashes.includes(hash),
           getArtifactFragment: (artifactId) => {
             if (servesRetiredRoom(artifactId)) return null;
             const docKey = get().getArtifactBodyDocKey(artifactId);
@@ -7069,7 +7062,7 @@ export function createOpenEpicStore(
           getArtifactBodyAvailability: (artifactId) =>
             // Zero new payload: the runtime's own implementation was already a
             // projection read - `sink.read().artifactRooms.stateByArtifactId[id]
-            // ?? "unavailable"` (`epic-rooms-replica.ts:411`). This is the same
+            // ?? "unavailable"` (`epic-bodies-replica.ts:411`). This is the same
             // expression against the same slice, one layer up, so the value and
             // its default are identical rather than merely equivalent. A retired
             // room is ready there, and is not this document.
@@ -7158,19 +7151,8 @@ export function createOpenEpicStore(
           acquireResidentArtifactBodyLease: (artifactId, retention) =>
             acquireResidentBodyLease(artifactId, retention),
           readArtifactTitle: (artifactId) => {
-            // The PROJECTION, in the doc read's own family order: artifacts,
-            // then chats, falling through on ENTRY
-            // PRESENCE exactly as the doc version falls through on a missing
-            // map entry.
-            //
-            // RESIDUAL, stated precisely rather than waved at: the projected
-            // maps carry `readMaybeString`, which collapses "no `title` key"
-            // and `""` into `""`. So the two forms differ in exactly one case -
-            // an entry that EXISTS in an earlier family with no `title` key
-            // AND the same id existing in a later family. The doc read falls
-            // through on the missing key and finds the later title; this
-            // returns `""`. For every id that lives in one family, which is
-            // every id the projector builds, the two are identical.
+            // Artifacts first, then chats, falling through on ENTRY PRESENCE:
+            // an entry with an empty title still answers.
             const state = get();
             if (Object.hasOwn(state.artifacts.byId, artifactId)) {
               return state.artifacts.byId[artifactId].title;
@@ -7273,6 +7255,9 @@ export function createOpenEpicStore(
     getBodyWriteBinding,
     bindOwedBodyWork: (resolve) => {
       resolveBodyWork = resolve;
+    },
+    bindPlacingNotes: (note) => {
+      notePlacing = note;
     },
     observeBodyCuts: (observer) => namedBodies.observeBodyCuts(observer),
     hasUnattributedWork: () => {

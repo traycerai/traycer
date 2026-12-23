@@ -4,7 +4,9 @@
  * `first-send-test-support.ts`.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
+import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
 import {
   BOT,
   BOT_TARGET,
@@ -28,6 +30,46 @@ import {
 } from "./first-send-test-support";
 
 beforeEach(startFirstSendTest);
+
+const PICKED_WORKTREE: WorktreeIntent = {
+  entries: [
+    {
+      kind: "worktree",
+      workspacePath: "/repo/app",
+      repoIdentifier: null,
+      isPrimary: true,
+      branch: {
+        type: "new",
+        name: "traycer/new-bot",
+        source: "main",
+        carryUncommittedChanges: false,
+      },
+      scripts: null,
+    },
+  ],
+};
+
+/** A Send that also carries what the draft's folder picker decided. */
+function sendWithWorkspace(
+  r: Rig,
+  draft: ChatDraft,
+  workspace: {
+    readonly worktreeIntent: WorktreeIntent | null;
+    readonly deferWorktreeProvisioning: boolean;
+  },
+  dispatch: Dispatch,
+) {
+  return r.send.sendChatDraft(draft, {
+    settings: SETTINGS,
+    threadIsAway: false,
+    workspaceMode: deriveWorkspaceMode(1, workspace.worktreeIntent),
+    ...workspace,
+    flushLocalDraft: null,
+    readPendingEdit: null,
+    onFlushError: null,
+    dispatch,
+  });
+}
 
 describe("the first Send of a thread draft", () => {
   it("is one epic.createChat carrying the proposed ids, the thread and the message", async () => {
@@ -54,6 +96,50 @@ describe("the first Send of a thread draft", () => {
       },
     });
     expect(request.workspaceMode).toBeUndefined();
+  });
+
+  it("carries its own settings and folders and the message it is from when its bot is on another computer", async () => {
+    const r = await rig();
+    const created1 = await r.store.createChatDraft(
+      { ...THREAD_TARGET, anchorText: "The export fails on Sundays" },
+      null,
+    );
+    await r.store.editChatDraft(created1, { content: doc("why?") });
+    const draft = await stored(r, created1);
+    const dispatch = vi.fn<Dispatch>(created(draft));
+
+    await r.send.sendChatDraft(draft, {
+      settings: SETTINGS,
+      threadIsAway: true,
+      workspaceMode: "folderless",
+      worktreeIntent: null,
+      flushLocalDraft: null,
+      readPendingEdit: null,
+      onFlushError: null,
+      dispatch,
+    });
+
+    const [request] = dispatch.mock.calls[0];
+    expect(request).toMatchObject({
+      thread: { botChatId: BOT },
+      settings: SETTINGS,
+      workspaceMode: "folderless",
+      initialMessage: {
+        settings: SETTINGS,
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "blockquote",
+              content: doc("The export fails on Sundays").content,
+            },
+            ...(doc("why?").content ?? []),
+          ],
+        },
+      },
+    });
+    expect(request.overrideMask).toBeUndefined();
+    expect((await stored(r, draft)).content).toEqual(doc("why?"));
   });
 
   it("omits the worktree intent and fork source of an ordinary thread", async () => {
@@ -326,15 +412,14 @@ describe("the first Send of a bot draft", () => {
     await expect(
       r.send.sendChatDraft(draft, {
         settings: null,
+        threadIsAway: false,
         workspaceMode: null,
         flushLocalDraft: null,
         readPendingEdit: null,
         onFlushError: null,
         dispatch,
       }),
-    ).rejects.toThrow(
-      "Check the bot's settings and task folders before sending.",
-    );
+    ).rejects.toThrow("Check the model and folders before sending.");
 
     expect(dispatch).not.toHaveBeenCalled();
     expect((await stored(r, draft)).submission).toBeNull();
@@ -371,6 +456,7 @@ describe("the first Send of a bot draft", () => {
 
       await r.send.sendChatDraft(draft, {
         settings: SETTINGS,
+        threadIsAway: false,
         workspaceMode: deriveWorkspaceMode(folders, null),
         flushLocalDraft: null,
         readPendingEdit: null,
@@ -381,6 +467,62 @@ describe("the first Send of a bot draft", () => {
       expect(dispatch.mock.calls[0][0].workspaceMode).toBe(mode);
     },
   );
+
+  it("freezes the picked folders and their deferral, which Retry sends whatever it is handed", async () => {
+    const r = await rig();
+    const draft = await typed(r, BOT_TARGET, "hello");
+    const first = vi.fn<Dispatch>(() =>
+      Promise.reject(rpcError(r, "RPC_ERROR")),
+    );
+    await sendWithWorkspace(
+      r,
+      draft,
+      { worktreeIntent: PICKED_WORKTREE, deferWorktreeProvisioning: true },
+      first,
+    );
+    const retry = vi.fn<Dispatch>(created(draft));
+    const laterPick: WorktreeIntent = {
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/repo/other",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    };
+
+    await sendWithWorkspace(
+      r,
+      await stored(r, draft),
+      { worktreeIntent: laterPick, deferWorktreeProvisioning: false },
+      retry,
+    );
+
+    const [request] = first.mock.calls[0];
+    expect(request).toMatchObject({
+      worktreeIntent: PICKED_WORKTREE,
+      deferWorktreeProvisioning: true,
+    });
+    expect(retry.mock.calls[0][0]).toEqual(request);
+  });
+
+  it("leaves both off the request where no folders were staged and nothing is deferred", async () => {
+    const r = await rig();
+    const draft = await typed(r, BOT_TARGET, "hello");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+
+    await sendWithWorkspace(
+      r,
+      draft,
+      { worktreeIntent: null, deferWorktreeProvisioning: false },
+      dispatch,
+    );
+
+    const [request] = dispatch.mock.calls[0];
+    expect(request).not.toHaveProperty("worktreeIntent");
+    expect(request).not.toHaveProperty("deferWorktreeProvisioning");
+  });
 });
 
 describe("Retry", () => {
@@ -487,5 +629,69 @@ describe("Retry", () => {
     expect(retry).toHaveBeenCalledTimes(1);
     expect(retry.mock.calls[0][0]).toEqual(claimed.submission?.request);
     expect((await stored(after, draft)).destination).toBe(draft.chatId);
+  });
+});
+
+describe("the computer of a thread draft", () => {
+  it("moves with the draft, which drops an account picked on the last computer", async () => {
+    const r = await rig();
+    const pick = { ...SETTINGS, model: "claude-opus", profileId: "work" };
+    const draft = await typed(r, THREAD_TARGET, "hello");
+    await r.store.recordDraftPick(
+      draft,
+      { model: pick.model, profileId: pick.profileId },
+      pick,
+    );
+
+    await r.store.setChatDraftHost(draft, "other-host");
+
+    const moved = await stored(r, draft);
+    expect(moved).toMatchObject({
+      hostId: "other-host",
+      overrideMask: { model: true, profileId: false },
+    });
+    expect(moved.overrides).toEqual({ model: "claude-opus" });
+  });
+
+  it("stays the bot's for a draft saved without the text of its message", async () => {
+    const r = await rig();
+    const draft = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        thread: { botChatId: BOT, anchorMessageId: "m-1", anchorAt: 5 },
+        anchorText: undefined,
+      },
+      null,
+    );
+
+    await r.store.setChatDraftHost(draft, "other-host");
+
+    expect((await stored(r, draft)).hostId).toBe(HOST);
+  });
+
+  it("stays its source's for a fork", async () => {
+    const r = await rig();
+    const draft = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        fork: {
+          forkSource: {
+            boundary: "assistantMessage" as const,
+            sourceChatId: BOT,
+            assistantMessageId: "a-1",
+            interviewBlockId: null,
+            carriedInterviews: "settled" as const,
+            sourceOwnerUserId: null,
+          },
+          worktreeIntent: null,
+          titlePrefix: null,
+        },
+      },
+      null,
+    );
+
+    await r.store.setChatDraftHost(draft, "other-host");
+
+    expect((await stored(r, draft)).hostId).toBe(HOST);
   });
 });

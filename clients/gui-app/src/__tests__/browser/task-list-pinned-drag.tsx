@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -46,6 +46,7 @@ import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
 import { ViewerContext } from "./viewer-context";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 interface PinnedDragProbe {
   readonly ready: boolean;
@@ -268,9 +269,7 @@ const reorderRequests: ReorderPinnedTasksRequest[] = [];
 const setPinnedRequests: SetEpicPinnedRequest[] = [];
 const detachRequests: string[] = [];
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
@@ -425,7 +424,6 @@ function seedState(): void {
     arrangement: {
       ...DEFAULT_ARRANGEMENT,
       tabStripPlacement: "left",
-      sideStripView: "layered",
     },
   });
   useSideTabStripStore.setState({

@@ -12,9 +12,6 @@ import { simulatorPlatformSchema } from "./schemas";
 
 export const SIMULATOR_CATALOG_VERSION = 1 as const;
 
-/** The task document's map the head-wake writer bumps for this catalog. */
-export const SIMULATOR_CATALOG_HEAD_WAKE_MAP_KEY = "cloudSimulatorCatalogHead";
-
 const identifier = lazySchema(() => z.string().min(1).max(191));
 const epicId = lazySchema(() => z.string().min(1).max(36));
 const epochMs = lazySchema(() =>

@@ -2,8 +2,6 @@ import "../../../../../__tests__/test-browser-apis";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   ACME_PLACE,
@@ -20,7 +18,6 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPage,
-  mountSkillsPageWithHandlers,
   taskRow,
   tooltipOf,
   UNAVAILABLE_WHILE_WAITING,
@@ -31,7 +28,6 @@ import {
 } from "./skill-store-test-support";
 
 const TYPING_PAUSE_MS = 200;
-const VIEWING_HOST = { ...reachableHost, hostId: "mock-remote" };
 
 const RELEASE_BOT: Place = {
   kind: "bot",
@@ -53,11 +49,6 @@ const HIDDEN_BOT: Place = {
   chatId: "chat-secret",
   name: null,
 };
-
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : requireViewingHostClient(),
-}));
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -135,34 +126,6 @@ async function openSkillAndPanel(
   const dialog = await screen.findByRole("dialog", { name: skillName });
   await user.click(appliesToButton(dialog, reachText));
   return screen.findByRole("dialog", { name: "Applies to" });
-}
-
-function shippedFiles(
-  name: string,
-): { readonly path: string; readonly content: string }[] {
-  return [
-    {
-      path: "SKILL.md",
-      content: btoa(`---\nname: ${name}\ndescription: Shipped.\n---\nBody.\n`),
-    },
-  ];
-}
-
-function mountBuiltInPage(shell: SkillStoreShell, name: string) {
-  return mountSkillsPageWithHandlers(shell, "team", "admin", {
-    "environment.host.list": () => ({ hosts: [VIEWING_HOST] }),
-    "environment.builtInSkills.list": () => ({
-      outcome: "listed",
-      release: "app-v1",
-      skills: [{ id: name, name, description: "Shipped instructions." }],
-    }),
-    "environment.builtInSkills.read": () => ({
-      outcome: "read",
-      id: name,
-      release: "app-v1",
-      files: shippedFiles(name),
-    }),
-  });
 }
 
 describe("Applies to in an opened skill", () => {
@@ -427,6 +390,46 @@ describe("Applies to in an opened skill", () => {
     },
   );
 
+  it("says why a bot's own copy under a Traycer skill's name cannot be widened by hand", async () => {
+    const shell = shellWithSkill(
+      teamSkill({
+        skillId: "copy-review",
+        inUse: {
+          version: "copy-review-v1",
+          name: "traycer-review",
+          description: null,
+          places: [RELEASE_BOT],
+          changedAt: minutesAgo(10),
+        },
+      }),
+    );
+    shell.onWrite = () => ({
+      status: 409,
+      body: { code: "skill_name_bots_and_tasks_only" },
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = setupUser();
+
+    const panel = await openSkillAndPanel(
+      user,
+      "traycer-review",
+      "Only Release bot",
+    );
+    await user.click(
+      within(panel).getByRole("checkbox", { name: "All of Acme" }),
+    );
+    await user.click(within(panel).getByRole("button", { name: "Apply" }));
+
+    const notice = await findNotice(
+      "Couldn't change where traycer-review applies.",
+    );
+    expect(
+      within(notice).getByText(
+        "Under this name it can apply only to bots and tasks.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("draws Applies to off, saying why, while a visible change waits, and opens no panel when it is pressed", async () => {
     const shell = shellWithSkill(
       teamSkill({
@@ -453,232 +456,5 @@ describe("Applies to in an opened skill", () => {
     expect(await tooltipOf(trigger)).toBe(UNAVAILABLE_WHILE_WAITING);
     await user.click(trigger);
     expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
-  });
-});
-
-describe("Applies to on a built-in that follows Traycer", () => {
-  it("writes directly on the copy's shared version when a copy already exists", async () => {
-    const shell = new SkillStoreShell();
-    shell.places = teamPlaces();
-    shell.skills = [
-      teamSkill({
-        skillId: "copy-1",
-        shared: "copy-v1",
-        builtIn: {
-          name: "traycer-plan",
-          settled: "app-v1",
-          places: [WHOLE_ENVIRONMENT],
-        },
-        inUse: null,
-        waiting: [],
-      }),
-    ];
-    mountBuiltInPage(shell, "traycer-plan");
-    const user = setupUser();
-
-    await user.click(await findListRow("traycer-plan"));
-    const dialog = await screen.findByRole("dialog", { name: "traycer-plan" });
-    const trigger = appliesToButton(dialog, "All of Acme");
-    await waitFor(() => {
-      expect(trigger.hasAttribute("disabled")).toBe(false);
-    });
-
-    await user.click(trigger);
-    const panel = await screen.findByRole("dialog", { name: "Applies to" });
-    await user.click(
-      await within(panel).findByRole("checkbox", { name: "Release bot" }),
-    );
-    await user.click(within(panel).getByRole("button", { name: "Apply" }));
-    const confirm = await screen.findByRole("dialog", {
-      name: "Narrow traycer-plan?",
-    });
-    await user.click(within(confirm).getByRole("button", { name: "Narrow" }));
-
-    expect(await findNotice("Applied")).toBeTruthy();
-    expect(shell.writes()).toEqual([
-      {
-        kind: "place",
-        skillId: "copy-1",
-        base: "copy-v1",
-        appliesTo: {
-          kind: "only",
-          places: [
-            { kind: "bot", taskId: "task-release", chatId: "chat-release" },
-          ],
-        },
-        reason: "Applies to: Only Release bot",
-      },
-    ]);
-  });
-
-  it("adopts first and then writes when the built-in has no copy yet", async () => {
-    const shell = new SkillStoreShell();
-    shell.places = teamPlaces();
-    shell.onWrite = (operation) => {
-      if (operation.kind === "adopt") {
-        shell.skills = [
-          teamSkill({
-            skillId: "adopted-1",
-            shared: "adopted-v1",
-            builtIn: {
-              name: "traycer-plan",
-              settled: "adopted-v1",
-              places: [WHOLE_ENVIRONMENT],
-            },
-            inUse: null,
-            waiting: [],
-          }),
-        ];
-        return answered({
-          outcome: "adopted",
-          skillId: "adopted-1",
-          version: "adopted-v1",
-        });
-      }
-      return answered({ outcome: "live", skillId: "adopted-1" });
-    };
-    mountBuiltInPage(shell, "traycer-plan");
-    const user = setupUser();
-
-    await user.click(await findListRow("traycer-plan"));
-    const dialog = await screen.findByRole("dialog", { name: "traycer-plan" });
-    const trigger = appliesToButton(dialog, "All of Acme");
-    await waitFor(() => {
-      expect(trigger.hasAttribute("disabled")).toBe(false);
-    });
-
-    await user.click(trigger);
-    const panel = await screen.findByRole("dialog", { name: "Applies to" });
-    await user.click(
-      await within(panel).findByRole("checkbox", { name: "Release bot" }),
-    );
-    await user.click(within(panel).getByRole("button", { name: "Apply" }));
-    const confirm = await screen.findByRole("dialog", {
-      name: "Narrow traycer-plan?",
-    });
-    await user.click(within(confirm).getByRole("button", { name: "Narrow" }));
-
-    expect(await findNotice("Applied")).toBeTruthy();
-    expect(shell.writes()).toEqual([
-      {
-        kind: "adopt",
-        builtInId: "traycer-plan",
-        release: "app-v1",
-        files: shippedFiles("traycer-plan"),
-      },
-      {
-        kind: "place",
-        skillId: "adopted-1",
-        base: "adopted-v1",
-        appliesTo: {
-          kind: "only",
-          places: [
-            { kind: "bot", taskId: "task-release", chatId: "chat-release" },
-          ],
-        },
-        reason: "Applies to: Only Release bot",
-      },
-    ]);
-  });
-});
-
-describe("Applies to on a built-in's copy, for the agents a narrowing leaves out", () => {
-  const BUILT_IN_COPY = {
-    name: "traycer-plan",
-    settled: "app-v1",
-    places: [WHOLE_ENVIRONMENT],
-  };
-
-  /** Narrows the built-in `traycer-plan` from all of Acme by ticking Release bot, up to the panel's Apply. */
-  async function tickReleaseBot(
-    user: UserEvent,
-  ): Promise<{ readonly panel: HTMLElement; readonly apply: HTMLElement }> {
-    await user.click(await findListRow("traycer-plan"));
-    const dialog = await screen.findByRole("dialog", { name: "traycer-plan" });
-    const trigger = appliesToButton(dialog, "All of Acme");
-    await waitFor(() => {
-      expect(trigger.hasAttribute("disabled")).toBe(false);
-    });
-    await user.click(trigger);
-    const panel = await screen.findByRole("dialog", { name: "Applies to" });
-    await user.click(
-      await within(panel).findByRole("checkbox", { name: "Release bot" }),
-    );
-    return {
-      panel,
-      apply: within(panel).getByRole("button", { name: "Apply" }),
-    };
-  }
-
-  it("names no loss and asks no question when the owner changed the built-in, since the agents left out keep Traycer's own", async () => {
-    const shell = shellWithSkill(
-      teamSkill({
-        skillId: "copy-1",
-        shared: "copy-v2",
-        builtIn: BUILT_IN_COPY,
-        inUse: {
-          version: "copy-v2",
-          name: "traycer-plan",
-          description: null,
-          places: [WHOLE_ENVIRONMENT],
-          changedAt: minutesAgo(10),
-        },
-        waiting: [],
-      }),
-    );
-    mountBuiltInPage(shell, "traycer-plan");
-    const user = setupUser();
-
-    const { panel, apply } = await tickReleaseBot(user);
-    expect(within(panel).queryByText(/Removed from/)).toBeNull();
-    await user.click(apply);
-
-    expect(
-      screen.queryByRole("dialog", { name: "Narrow traycer-plan?" }),
-    ).toBeNull();
-    expect(await findNotice("Applied")).toBeTruthy();
-    expect(shell.writes()).toEqual([
-      {
-        kind: "place",
-        skillId: "copy-1",
-        base: "copy-v2",
-        appliesTo: {
-          kind: "only",
-          places: [
-            { kind: "bot", taskId: "task-release", chatId: "chat-release" },
-          ],
-        },
-        reason: "Applies to: Only Release bot",
-      },
-    ]);
-  });
-
-  it("still says who loses an unchanged built-in, in the panel and in the question", async () => {
-    const shell = new SkillStoreShell();
-    shell.places = teamPlaces();
-    shell.skills = [
-      teamSkill({
-        skillId: "copy-1",
-        shared: "copy-v1",
-        builtIn: BUILT_IN_COPY,
-        inUse: null,
-        waiting: [],
-      }),
-    ];
-    mountBuiltInPage(shell, "traycer-plan");
-    const user = setupUser();
-
-    const { panel, apply } = await tickReleaseBot(user);
-    expect(
-      within(panel).getByText("Removed from every other agent in Acme."),
-    ).toBeTruthy();
-    await user.click(apply);
-
-    const confirm = await screen.findByRole("dialog", {
-      name: "Narrow traycer-plan?",
-    });
-    expect(
-      within(confirm).getByText("Removed from every other agent in Acme."),
-    ).toBeTruthy();
   });
 });

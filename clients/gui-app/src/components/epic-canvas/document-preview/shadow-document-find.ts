@@ -13,7 +13,7 @@
  * (paragraphs, table cells) are separated by a newline so a phrase never
  * matches across a paragraph boundary.
  */
-import { findTextMatches } from "@/lib/find-engine/find-text";
+import { findTextMatches } from "@traycer/protocol/common/find-text";
 import { RangeHighlighter } from "@/lib/find-engine/range-highlighter";
 
 /** Selector for the elements whose text is searched as one unit. */

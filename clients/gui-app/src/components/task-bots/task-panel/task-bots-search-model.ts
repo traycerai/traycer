@@ -9,9 +9,11 @@ import {
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import { displayTitle } from "@/lib/display-title";
 import type { TaskBotSummary, TaskChatRow } from "./task-bots-model";
 import type { TeammateTaskBot } from "./teammate-task-chats";
+import type { ThreadsOfOwnBots } from "./use-teammate-task-bots";
 
 /** What a search result is, as the Bots panel names and opens it. */
 export type TaskSearchSubject =
@@ -35,7 +37,6 @@ export type TaskSearchSubject =
   | {
       readonly kind: "teammate-thread";
       readonly chat: CloudChatSummaryV14;
-      readonly bot: CloudChatSummaryV14;
     }
   /**
    * A chat of the task the Bots list has no place for: an artifact's chat, an
@@ -111,6 +112,7 @@ export function taskSearchIndex(input: {
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly teammates: ReadonlyArray<TeammateTaskBot>;
+  readonly threadsOfOwnBots: ThreadsOfOwnBots;
   readonly showArchived: boolean;
 }): TaskSearchIndex {
   const subjects = taskSearchSubjects(input);
@@ -245,6 +247,7 @@ function titleCandidates(
   input: {
     readonly chats: ReadonlyArray<TaskChatRow>;
     readonly teammates: ReadonlyArray<TeammateTaskBot>;
+    readonly threadsOfOwnBots: ThreadsOfOwnBots;
     readonly showArchived: boolean;
   },
   subjects: ReadonlyMap<string, TaskSearchSubject>,
@@ -261,10 +264,20 @@ function titleCandidates(
   for (const bot of input.teammates) {
     candidates.set(bot.key, { kind: "teammate-bot", chat: bot.chat });
     for (const thread of bot.threads) {
+      // The person's own is among `chats` above once its record has arrived.
+      if (thread.isOwnedByViewer && subjects.has(thread.identity.chatId))
+        continue;
       candidates.set(`${bot.key}:${thread.identity.chatId}`, {
         kind: "teammate-thread",
         chat: thread,
-        bot: bot.chat,
+      });
+    }
+  }
+  for (const threads of input.threadsOfOwnBots.values()) {
+    for (const thread of threads) {
+      candidates.set(cloudChatRowKey(thread.identity), {
+        kind: "teammate-thread",
+        chat: thread,
       });
     }
   }

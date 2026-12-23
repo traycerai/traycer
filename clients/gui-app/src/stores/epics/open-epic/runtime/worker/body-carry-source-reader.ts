@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
+import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { SequentialRendererCut } from "./renderer-body-cut";
 import {
   findUndeclaredBodyContent,

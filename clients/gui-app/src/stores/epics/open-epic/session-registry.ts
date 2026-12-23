@@ -863,12 +863,23 @@ function handOnBodiesOnChain(
   if (onChain !== undefined) to.inheritBodiesOnChain?.(onChain);
 }
 
+/** A canvas whose edits its peer may still have to answer. The task's own store does not know them. */
+export interface CanvasEditsOwner {
+  readonly subscribe: (notify: () => void) => () => void;
+  /** Its peer has not answered them, so the canvas has to stay. */
+  readonly hasUnsentEdits: () => boolean;
+  /** Its peer has not even saved them, so closing now would lose them. */
+  readonly hasUnsavedEdits: () => boolean;
+  readonly discardUnsentEdits: () => void;
+}
+
 export class OpenEpicSessionRegistry {
   private readonly environment: RendererRuntimeEnvironment =
     createRendererRuntimeEnvironment();
   private readonly sessions: SessionRegistry<EpicRegistrySession>;
   /** Outstanding writes that hold a session, including uncommitted image bytes. */
   readonly owedWrites = new Map<string, number>();
+  private readonly canvases = new Map<string, Set<CanvasEditsOwner>>();
   private capExemptionEpisodes = new Map<string, EpicCapExemptionReason>();
   private readonly capExemptionSeenReasons = new Map<
     string,
@@ -1006,6 +1017,7 @@ export class OpenEpicSessionRegistry {
         // An idle whole-session eviction ends its takeover scope.
         isEvictable: (session) =>
           !this.bodyProgress.has(session.epicId) &&
+          this.unsentCanvases(session.epicId).length === 0 &&
           holdsNothingToLose(session.handle.store.getState()),
         onBeforeDispose: (session, cause) => {
           this.repointBodyProgress(session.epicId, null);
@@ -1090,6 +1102,54 @@ export class OpenEpicSessionRegistry {
     if (count > 0) this.owedWrites.set(epicId, count);
     else this.owedWrites.delete(epicId);
     this.sessions.notify();
+  }
+
+  /** While the canvas has unsent edits the task stays, and the person is asked before unsaved ones are lost. */
+  holdCanvasEdits(epicId: string, canvas: CanvasEditsOwner): () => void {
+    const canvases = this.canvases.get(epicId) ?? new Set<CanvasEditsOwner>();
+    this.canvases.set(epicId, canvases.add(canvas));
+    let unsent = canvas.hasUnsentEdits();
+    let unsaved = canvas.hasUnsavedEdits();
+    const unsubscribe = canvas.subscribe(() => {
+      const wasUnsent = unsent;
+      const wasUnsaved = unsaved;
+      unsent = canvas.hasUnsentEdits();
+      unsaved = canvas.hasUnsavedEdits();
+      if (unsent !== wasUnsent || unsaved !== wasUnsaved)
+        this.sessions.notify();
+    });
+    return () => {
+      unsubscribe();
+      if (!canvases.delete(canvas)) return;
+      if (canvases.size === 0) this.canvases.delete(epicId);
+      if (unsent) this.sessions.notify();
+    };
+  }
+
+  private unsentCanvases(epicId: string): readonly CanvasEditsOwner[] {
+    return [...(this.canvases.get(epicId) ?? [])].filter((canvas) =>
+      canvas.hasUnsentEdits(),
+    );
+  }
+
+  /** The canvases to ask about: a computer that saved an edit sends it on by itself. */
+  private unsavedCanvases(epicId: string): readonly CanvasEditsOwner[] {
+    return this.unsentCanvases(epicId).filter((canvas) =>
+      canvas.hasUnsavedEdits(),
+    );
+  }
+
+  /** A write that no session of the task's own store holds. */
+  private owesWork(epicId: string, forExit: boolean): boolean {
+    return (
+      this.unsavedCanvases(epicId).length > 0 ||
+      (forExit && this.owedWrites.has(epicId))
+    );
+  }
+
+  discardCanvasEdits(epicId: string): void {
+    for (const canvas of this.unsentCanvases(epicId))
+      canvas.discardUnsentEdits();
   }
 
   private publishBodyProgress(epicId: string): void {
@@ -1358,11 +1418,42 @@ export class OpenEpicSessionRegistry {
     if (room === null) return;
     this.bodyCutOrigins.set(cut, handle);
     room.driver.add(cut);
-    this.heldBodyJournal?.hold(userId, epicId, cut);
+    if (this.heldBodyJournal !== null) {
+      this.heldBodyJournal.hold(userId, epicId, cut);
+      room.work.follow(cut, this.heldBodyJournal.placements(cut));
+    }
     this.updateBodyProgress(epicId, artifactId, room);
     room.driver.repoint(
       this.bodyProgressDestination(epicId, artifactId, room, live),
     );
+  }
+
+  /** Bounded: a device that does not answer does not keep edits from arriving. */
+  private notePlacing(
+    { epicId, userId }: OpenEpicStoreHandle,
+    artifactId: string,
+    docGuid: string,
+  ): Promise<void> | null {
+    if (userId === null || this.isBodyProgressFenced(epicId)) return null;
+    const noted = this.heldBodyJournal?.beginPlacing(
+      userId,
+      { epicId, artifactId },
+      docGuid,
+    );
+    if (!noted) return null;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const bound = this.environment.scheduler.schedule(
+      HELD_BODY_RESTORE_HOLD_MS,
+      () => {
+        this.heldBodyJournal?.distrustPlaces(userId, epicId);
+        resolve();
+      },
+    );
+    void noted.finally(() => {
+      bound.cancel();
+      resolve();
+    });
+    return promise;
   }
 
   private applyBodyCutEvent(
@@ -1543,6 +1634,9 @@ export class OpenEpicSessionRegistry {
       unsubscribe: null,
     };
     this.bodyCutObservers.set(handle, observer);
+    handle.bindPlacingNotes?.((artifactId, docGuid) =>
+      this.notePlacing(handle, artifactId, docGuid),
+    );
     handle.bindOwedBodyWork?.((artifactId, sources, target, binding) => {
       if (
         handle.userId === null ||
@@ -1863,6 +1957,7 @@ export class OpenEpicSessionRegistry {
       entry !== null &&
       entry.demand === 0 &&
       !this.bodyProgress.has(epicId) &&
+      this.unsentCanvases(epicId).length === 0 &&
       this.epicCapActivityBlocker(entry.session) === null &&
       holdsNothingToLose(entry.session.handle.store.getState())
     );
@@ -1883,6 +1978,7 @@ export class OpenEpicSessionRegistry {
     for (const entry of this.sessions.entries()) {
       if (entry.demand > 0) continue;
       if (this.bodyProgress.has(entry.key)) continue;
+      if (this.unsentCanvases(entry.key).length > 0) continue;
       if (!holdsNothingToLose(entry.session.handle.store.getState())) continue;
       const sinceMs = entry.session.unknownActivitySinceMs;
       if (sinceMs === null) continue;
@@ -2200,6 +2296,7 @@ export class OpenEpicSessionRegistry {
     // rather than waiting for a fresh hide edge that may never come.
     if (epicHoldsUnsavedDraft(epicId)) return false;
     if (this.bodyProgress.has(epicId)) return false;
+    if (this.unsentCanvases(epicId).length > 0) return false;
     const entry = this.sessions.peekEntry(epicId);
     const chat = chatWorkProbe?.(epicId) ?? {
       unsettled: false,
@@ -2964,6 +3061,7 @@ export class OpenEpicSessionRegistry {
         // Ordered before the early return: a retention must not outlive the tab
         // that could have acted on it, even if the live entry is already gone.
         this.disposeRetainedForEpic(epicId);
+        this.discardCanvasEdits(epicId);
       }
       const entry = this.sessions.peekEntry(epicId);
       if (entry === null) {
@@ -3024,6 +3122,7 @@ export class OpenEpicSessionRegistry {
           ?.handle.store.getState()
           .discardUnsyncedEdits();
         this.disposeRetainedForEpic(epicId);
+        this.discardCanvasEdits(epicId);
       });
       this.sessions.notify();
     });
@@ -3061,6 +3160,8 @@ export class OpenEpicSessionRegistry {
 
   private disposeAllSessions(): void {
     this.sessions.disposeAll();
+    for (const epicId of [...this.canvases.keys()])
+      this.discardCanvasEdits(epicId);
     this.capExemptionEpisodes.clear();
     this.capExemptionSeenReasons.clear();
     Object.assign(this.capExemptionOccurrences, emptyCapExemptionCounts());
@@ -3096,6 +3197,7 @@ export class OpenEpicSessionRegistry {
       ...this.sessions.list().map((session) => session.epicId),
       ...this.retained.keys(),
       ...this.bodyProgress.keys(),
+      ...this.canvases.keys(),
       ...(forExit ? this.owedWrites.keys() : []),
     ]);
     return Array.from(epics).flatMap((epicId) => {
@@ -3105,7 +3207,7 @@ export class OpenEpicSessionRegistry {
       const handles = retained.map((buffer) => buffer.handle);
       if (live) handles.unshift(live);
       const queueSize = sumRetainedQueueSize(retained) + work.queueSize;
-      const owesWrite = forExit && this.owedWrites.has(epicId);
+      const owesWrite = this.owesWork(epicId, forExit);
       if (!owesWrite) {
         if (!this.bodyProgress.has(epicId) && !retained.length && !work.dirty)
           return [];
@@ -3412,21 +3514,8 @@ function sumRetainedQueueSize(
 }
 
 function readLiveTitle(handle: OpenEpicStoreHandle): string {
-  // The PROJECTION, not the doc. `projectEpicHeader` performs the identical
-  // read - `getEpicMap(doc)`, `readMaybeString(epic, "title")`, which is
-  // `typeof value === "string" ? value : ""` - so this is the same value by
-  // the same rule, one layer up.
-  //
-  // The `try`/`catch` that used to wrap this is gone with the doc access: it
-  // existed because `getMap` throws on a DESTROYED `Y.Doc`, and reading a
-  // projected slice cannot. Keeping it would have been a guard against a
-  // failure mode this line no longer has.
-  // Guarded, and the guard is the POINT rather than defensiveness. The doc read
-  // this replaced was total over any handle - `readMaybeString` answers `""`
-  // for a missing key, and `getMap("epic")` creates the map if absent - so it
-  // never depended on a complete projection. Three provider fixtures build a
-  // partial `OpenEpicState` with no `epic` slice, and an unguarded read threw
-  // on them: the VALUE substitution was exact, the TOTALITY was not.
+  // Guarded: a provider fixture may build a partial `OpenEpicState` with no
+  // `epic` slice.
   const state: Partial<OpenEpicState> = handle.store.getState();
   const epic = state.epic;
   return typeof epic?.title === "string" ? epic.title : "";

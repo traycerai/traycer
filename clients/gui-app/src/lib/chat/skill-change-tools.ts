@@ -1,3 +1,5 @@
+import { traycerToolName } from "@/lib/chat/traycer-tool-name";
+
 const SKILL_CHANGE_TOOLS: ReadonlySet<string> = new Set([
   "traycer_save_skill",
   "traycer_delete_skill",
@@ -13,9 +15,5 @@ const SKILL_CHANGE_TOOLS: ReadonlySet<string> = new Set([
  * refused one included.
  */
 export function isSkillChangeToolName(toolName: string): boolean {
-  const bare = toolName.replace(
-    /^(mcp__traycer_a2a__|traycer_a2a(__|[/._]))/,
-    "",
-  );
-  return SKILL_CHANGE_TOOLS.has(bare);
+  return SKILL_CHANGE_TOOLS.has(traycerToolName(toolName));
 }

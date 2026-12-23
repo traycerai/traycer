@@ -49,13 +49,6 @@ export type EdgeSide = "left" | "right";
  */
 export type TabStripPlacement = "top" | EdgeSide;
 
-/**
- * What the vertical strip shows: `layered` keeps it to tabs, `activity`
- * also lists the active task's live agents under its row. A new install
- * starts in `activity`.
- */
-export type SideStripView = "layered" | "activity";
-
 /** How the task tabs fit when there are more than the strip holds. */
 export type TaskTabLayout = "scroll" | "shrink";
 
@@ -256,12 +249,6 @@ export interface LayoutArrangement {
    * Shipped off: a new task opens with its sidebar expanded.
    */
   readonly sidebarStartCollapsed: boolean;
-  /**
-   * What the vertical strip shows; ignored while the tabs are at the top.
-   * Shipped as `activity`; an install from before that default was
-   * `layered` keeps `layered` (`layout-store.ts`).
-   */
-  readonly sideStripView: SideStripView;
   /** Tab overflow: scroll the tabs, or shrink them to fit. */
   readonly taskTabLayout: TaskTabLayout;
   /**
@@ -396,7 +383,6 @@ export const DEFAULT_ARRANGEMENT: LayoutArrangement = {
   tabStripPlacement: "left",
   sidebarSide: "left",
   sidebarStartCollapsed: false,
-  sideStripView: "activity",
   taskTabLayout: "scroll",
   readingWidth: "comfortable",
   wideReadingWidthPx: WIDE_READING_WIDTH_MIN_PX,
@@ -645,18 +631,6 @@ export function sideTabStripEdge(
   placement: TabStripPlacement,
 ): EdgeSide | null {
   return placement === "top" ? null : placement;
-}
-
-/**
- * Whether the strip lists the active task's live agents under its row (D9):
- * only the expanded vertical strip in the Activity view has room for them.
- */
-export function liveAgentsInStrip(
-  placement: TabStripPlacement,
-  stripCollapsed: boolean,
-  view: SideStripView,
-): boolean {
-  return placement !== "top" && !stripCollapsed && view === "activity";
 }
 
 /**

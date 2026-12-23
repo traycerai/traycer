@@ -2,6 +2,9 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { SETTINGS } from "@/lib/bots-in-tasks/__tests__/first-send-test-support";
+import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
+import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
 
 const USER = "user-1";
 const TARGET = {
@@ -11,6 +14,7 @@ const TARGET = {
   thread: null,
   fork: null,
   anchorTitle: null,
+  anchorText: null,
 } as const;
 
 async function loadStore(): Promise<
@@ -22,7 +26,26 @@ async function loadStore(): Promise<
 
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
+  // The staged folder picks persist here and would rehydrate the next case.
+  window.localStorage.clear();
 });
+
+type Store = typeof import("@/stores/task-bots/chat-draft-store");
+type Draft = import("@/stores/task-bots/chat-draft-store").ChatDraft;
+
+function frozenSubmission(draft: Draft): NonNullable<Draft["submission"]> {
+  return {
+    revision: 0,
+    files: [],
+    request: {
+      epicId: draft.epicId,
+      hostId: draft.hostId,
+      chatId: draft.chatId,
+      title: "",
+      parentId: null,
+    },
+  };
+}
 
 describe("a chat draft", () => {
   it("starts empty, with its own chat and message ids, and nothing sent", async () => {
@@ -215,17 +238,7 @@ describe("closing a chat draft", () => {
     const { createChatDraft, changeChatDraft, closeChatDraft, readChatDraft } =
       await loadStore();
     const draft = await createChatDraft(TARGET, null);
-    const submission = {
-      revision: 0,
-      files: [],
-      request: {
-        epicId: draft.epicId,
-        hostId: draft.hostId,
-        chatId: draft.chatId,
-        title: "",
-        parentId: null,
-      },
-    };
+    const submission = frozenSubmission(draft);
     await changeChatDraft(draft, (current) => ({
       ...current,
       submission,
@@ -238,9 +251,6 @@ describe("closing a chat draft", () => {
     );
   });
 });
-
-type Store = typeof import("@/stores/task-bots/chat-draft-store");
-type Draft = import("@/stores/task-bots/chat-draft-store").ChatDraft;
 
 const BLOB = new File([new Uint8Array([1, 2, 3])], "notes.txt", {
   type: "text/plain",
@@ -259,17 +269,7 @@ async function inState(
     files: [
       { hash: "h", fileName: "notes.txt", mediaType: "text/plain", file: BLOB },
     ],
-    submission: {
-      revision: 0,
-      files: [],
-      request: {
-        epicId: current.epicId,
-        hostId: current.hostId,
-        chatId: current.chatId,
-        title: "",
-        parentId: null,
-      },
-    },
+    submission: frozenSubmission(current),
     destination: state === "done" ? current.chatId : null,
     issue:
       state === "done"
@@ -284,6 +284,216 @@ async function inState(
   }));
   return draft;
 }
+
+/**
+ * The store and the two workspace stores it clears, from one module graph, so a
+ * case reads the same instances that closing a draft writes.
+ */
+async function loadStoreWithWorkspace() {
+  const store = await loadStore();
+  const staging =
+    await import("@/stores/worktree/worktree-intent-staging-store");
+  const snapshots =
+    await import("@/stores/worktree/seeded-workspace-snapshot-store");
+  const keyOf = (draft: Draft, hostId: string): WorktreeStagingKey => ({
+    surface: "owner",
+    hostId,
+    epicId: draft.epicId,
+    ownerKind: "chat",
+    ownerId: draft.id,
+  });
+  const stageIntent = (key: WorktreeStagingKey): void => {
+    staging.useWorktreeIntentStagingStore.getState().setIntent(key, {
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/repo/app",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    });
+  };
+  const stageSnapshot = (key: WorktreeStagingKey): void => {
+    snapshots.useSeededWorkspaceSnapshotStore.getState().setSnapshot(key, {
+      folders: ["/repo/app"],
+      folderInfoByPath: {},
+      primaryPath: "/repo/app",
+    });
+  };
+  return { store, staging, snapshots, keyOf, stageIntent, stageSnapshot };
+}
+
+describe("closing a bot draft that has folders picked", () => {
+  it("forgets them with the draft, on every computer it was pointed at", async () => {
+    const { store, staging, snapshots, keyOf, stageIntent, stageSnapshot } =
+      await loadStoreWithWorkspace();
+    const draft = await store.createChatDraft(TARGET, null);
+    const current = keyOf(draft, TARGET.hostId);
+    const switchedAwayFrom = keyOf(draft, "host-2");
+    stageIntent(current);
+    stageSnapshot(current);
+    // Leaving a computer drops its snapshot but keeps the pick staged there.
+    stageIntent(switchedAwayFrom);
+
+    await store.closeChatDraft(USER, draft.id);
+
+    expect(staging.readStagedWorktreeIntent(current)).toBeNull();
+    expect(staging.readStagedWorktreeIntent(switchedAwayFrom)).toBeNull();
+    expect(snapshots.readSeededWorkspaceSnapshot(current)).toBeNull();
+  });
+
+  it("keeps them for a draft it keeps for a retry", async () => {
+    const { store, staging, snapshots, keyOf, stageIntent, stageSnapshot } =
+      await loadStoreWithWorkspace();
+    const draft = await inState(store, USER, "unconfirmed");
+    const current = keyOf(draft, TARGET.hostId);
+    stageIntent(current);
+    stageSnapshot(current);
+
+    await store.closeChatDraft(USER, draft.id);
+
+    expect(staging.readStagedWorktreeIntent(current)).not.toBeNull();
+    expect(snapshots.readSeededWorkspaceSnapshot(current)).not.toBeNull();
+  });
+});
+
+describe("a bot draft's computer and settings", () => {
+  it("can be picked again until its send is frozen, and not after", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(TARGET, null);
+    await store.setChatDraftHost(draft, "host-2");
+    await store.recordDraftPick(draft, {}, SETTINGS);
+    const picked = await store.readChatDraft(USER, draft.id);
+    expect(picked).toMatchObject({ hostId: "host-2", settings: SETTINGS });
+    await store.changeChatDraft(draft, (current) => ({
+      ...current,
+      submission: frozenSubmission(current),
+    }));
+
+    await store.setChatDraftHost(draft, "host-3");
+    await store.recordDraftPick(
+      draft,
+      {},
+      { ...SETTINGS, model: "claude-opus" },
+    );
+
+    expect(await store.readChatDraft(USER, draft.id)).toMatchObject({
+      hostId: "host-2",
+      settings: SETTINGS,
+      revision: 2,
+    });
+  });
+});
+
+const PICKED: LandingDraftWorkspaceSnapshot = {
+  folders: ["/repo/app"],
+  folderInfoByPath: {
+    "/repo/app": {
+      path: "/repo/app",
+      name: "app",
+      repoIdentifier: null,
+      hostId: TARGET.hostId,
+    },
+  },
+  primaryPath: "/repo/app",
+};
+
+describe("a draft's task folders", () => {
+  it("are stored with the draft, an emptied pick included, and read back after a restart", async () => {
+    const first = await loadStore();
+    const draft = await first.createChatDraft(TARGET, null);
+    await first.setChatDraftWorkspace(draft, TARGET.hostId, PICKED);
+
+    const second = await loadStore();
+    expect((await second.readChatDraft(USER, draft.id))?.workspace).toEqual(
+      PICKED,
+    );
+
+    // An emptied pick is a choice of its own: `null` would seed folders again.
+    const emptied = { folders: [], folderInfoByPath: {}, primaryPath: null };
+    await second.setChatDraftWorkspace(draft, TARGET.hostId, emptied);
+
+    const third = await loadStore();
+    const stored = await third.readChatDraft(USER, draft.id);
+    expect(stored?.workspace).toEqual(emptied);
+    expect(stored?.revision).toBe(2);
+  });
+
+  it.each<{
+    readonly draftIs: string;
+    readonly arrange: (current: Draft) => Draft;
+    readonly editedOn: string;
+  }>([
+    {
+      draftIs: "on another computer than the edit",
+      arrange: (current) => current,
+      editedOn: "host-2",
+    },
+    {
+      draftIs: "a fork",
+      arrange: (current) => ({
+        ...current,
+        thread: { botChatId: "bot-1", anchorMessageId: null, anchorAt: null },
+        fork: {
+          forkSource: {
+            boundary: "assistantMessage" as const,
+            sourceChatId: "bot-1",
+            assistantMessageId: "a-1",
+            interviewBlockId: null,
+            carriedInterviews: "settled" as const,
+            sourceOwnerUserId: null,
+          },
+          worktreeIntent: null,
+          titlePrefix: null,
+        },
+      }),
+      editedOn: TARGET.hostId,
+    },
+    {
+      draftIs: "frozen for sending",
+      arrange: (current) => ({
+        ...current,
+        submission: frozenSubmission(current),
+      }),
+      editedOn: TARGET.hostId,
+    },
+    {
+      draftIs: "already delivered",
+      arrange: (current) => ({ ...current, destination: current.chatId }),
+      editedOn: TARGET.hostId,
+    },
+  ])(
+    "are not written to a draft that is $draftIs",
+    async ({ arrange, editedOn }) => {
+      const store = await loadStore();
+      const draft = await store.createChatDraft(TARGET, null);
+      const arranged = await store.changeChatDraft(draft, arrange);
+
+      await store.setChatDraftWorkspace(draft, editedOn, PICKED);
+
+      expect(await store.readChatDraft(USER, draft.id)).toEqual(arranged);
+    },
+  );
+
+  it("are dropped when the draft moves to another computer", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(TARGET, null);
+    const picked = await store.setChatDraftWorkspace(
+      draft,
+      TARGET.hostId,
+      PICKED,
+    );
+    expect(picked?.workspace).toEqual(PICKED);
+
+    await store.setChatDraftHost(draft, "host-2");
+
+    expect(await store.readChatDraft(USER, draft.id)).toMatchObject({
+      hostId: "host-2",
+      workspace: null,
+    });
+  });
+});
 
 describe("closing a chat draft the host refused for good", () => {
   it("deletes it with its local files, from storage and from the published map", async () => {

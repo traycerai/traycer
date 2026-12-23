@@ -1,4 +1,4 @@
-import { findTextMatches } from "./find-text";
+import { findTextMatches } from "@traycer/protocol/common/find-text";
 import { getHighlights, RangeHighlighter } from "./range-highlighter";
 export { getHighlights } from "./range-highlighter";
 

@@ -3,6 +3,7 @@
 // nothing here throws, logs or answers with any part of the server's body.
 import { z } from "zod";
 import {
+  CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
   connectorUsageResponseSchema,
   type ConnectorUsageResponse,
 } from "@traycer/protocol/environment/connector-bindings";
@@ -49,12 +50,18 @@ import {
   type ConnectorBotPictureResponse,
 } from "@traycer/protocol/environment/connector-bot-picture";
 import {
+  slackAppDisconnectSchema,
+  slackAppResponseReaderSchema,
+  type SlackAppState,
+} from "@traycer/protocol/environment/connector-slack-app";
+import {
   connectorTriggerDescriptorsResponseReaderSchema,
   type ConnectorTriggerDescriptors,
 } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   CONNECTOR_MENTION_CONFLICT,
   CONNECTOR_MENTION_STALE,
+  connectorChatMentionSchema,
   connectorMentionChoiceSchema,
   connectorMentionNameCheckResponseSchema,
   connectorMentionNameQuerySchema,
@@ -62,15 +69,18 @@ import {
   connectorMentionNameUpdateSchema,
   connectorMentionsResponseSchema,
   connectorMentionUpdateSchema,
+  type ConnectorChatMention,
+  type ConnectorGitlabConnected,
   type ConnectorMentionChoice,
   type ConnectorMentionProject,
   type ConnectorMentionNameResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
-import type {
-  EnvironmentHttpMethod,
-  EnvironmentTransport,
+import {
+  CAPABILITIES_HEADER,
+  type EnvironmentHttpMethod,
+  type EnvironmentTransport,
 } from "../environment/environment-cloud";
 
 /** The routes run on the server's `standard` forward tier (60 s); the margin lets its own answer arrive first. */
@@ -108,7 +118,9 @@ const mentionNameTarget = z.preprocess((value) => {
   return value;
 }, connectorMentionNameQuerySchema);
 
-const mentionAnswer = z.object({ mention: connectorMentionChoiceSchema });
+const mentionAnswer = z.object({
+  mention: z.union([connectorMentionChoiceSchema, connectorChatMentionSchema]),
+});
 
 /** One call to a bot's settings routes. Every bot is named by its full key. */
 export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
@@ -151,6 +163,18 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("channels.claim"),
     bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("slack-app.get"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("slack-app.connect"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("slack-app.disconnect"),
+    write: slackAppDisconnectSchema,
   }),
   z.strictObject({
     op: z.literal("mentions.list"),
@@ -257,12 +281,31 @@ export type BotConnectorSettingsAnswer =
       readonly url: string;
     }
   | {
+      readonly op: "slack-app.get";
+      readonly slackApp: SlackAppState;
+    }
+  | {
+      readonly op: "slack-app.connect";
+      readonly slackApp: SlackAppState;
+    }
+  | {
+      readonly op: "slack-app.disconnect";
+      readonly slackApp: SlackAppState;
+    }
+  | {
       readonly op: "mentions.list";
       readonly mentions: readonly ConnectorMentionChoice[];
       /** Null when this server cannot connect a project from here. */
       readonly gitlabProjects: readonly ConnectorMentionProject[] | null;
+      /** Null when this server's bots do not answer by name in chat. */
+      readonly chatMentions: readonly ConnectorChatMention[] | null;
+      /** Null when this server does not list the connected projects. */
+      readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
     }
-  | { readonly op: "mentions.update"; readonly mention: ConnectorMentionChoice }
+  | {
+      readonly op: "mentions.update";
+      readonly mention: ConnectorMentionChoice | ConnectorChatMention;
+    }
   | {
       readonly op: "mention-name.get";
       readonly name: ConnectorMentionNameResponse;
@@ -451,6 +494,30 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.bot,
       };
+    case "slack-app.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/slack-app",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "slack-app.connect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/slack-app/connect",
+        query: null,
+        body: request.bot,
+      };
+    case "slack-app.disconnect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/slack-app/disconnect",
+        query: null,
+        body: request.write,
+      };
     case "mentions.list":
       return {
         root: "connector-bindings",
@@ -571,9 +638,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
 
 function savedMention(
   write: ConnectorMentionUpdate,
-  choice: ConnectorMentionChoice,
+  choice: ConnectorMentionChoice | ConnectorChatMention,
 ): boolean {
   if (choice.provider !== write.provider) return false;
+  if (!("scopes" in choice))
+    return (
+      choice.installKey === write.installKey &&
+      choice.state === (write.scopeKeys.length ? "everywhere" : "removed")
+    );
   if (!write.scopeKeys.length || write.scopeKeys.includes("all"))
     return (
       choice.state === (write.scopeKeys.length ? "everywhere" : "removed") &&
@@ -662,13 +734,28 @@ function answerOf(
       const parsed = botTelegramClaimAnswerReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, url: parsed.data.url } : null;
     }
+    case "slack-app.get":
+    case "slack-app.connect":
+    case "slack-app.disconnect": {
+      const parsed = slackAppResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, slackApp: parsed.data.slackApp }
+        : null;
+    }
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
       if (!parsed.success) return null;
-      const { mentions, gitlabProjects } = parsed.data;
+      const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
+        parsed.data;
       return new Set(mentions.map((choice) => choice.provider)).size ===
         mentions.length
-        ? { op: request.op, mentions, gitlabProjects: gitlabProjects ?? null }
+        ? {
+            op: request.op,
+            mentions,
+            gitlabProjects: gitlabProjects ?? null,
+            chatMentions: chatMentions ?? null,
+            gitlabConnected: gitlabConnected ?? null,
+          }
         : null;
     }
     case "mentions.update": {
@@ -876,6 +963,8 @@ export async function botConnectorSettingsViaHttp(
   headers.Authorization = `Bearer ${bearerToken}`;
   headers.Accept = "application/json";
   if (call.body !== null) headers["Content-Type"] = "application/json";
+  if (checked.data.op === "usage.list")
+    headers[CAPABILITIES_HEADER] = CONNECTOR_USAGE_APPEARANCE_CAPABILITY;
   const abort = composeRequestAbort(null, BOT_CONNECTOR_SETTINGS_TIMEOUT_MS);
   let answer: { readonly status: number; readonly text: string | null };
   try {
@@ -895,6 +984,12 @@ export async function botConnectorSettingsViaHttp(
     abort.clear();
   }
   const body = parsedText(answer.text);
+  if (checked.data.op === "slack-app.get" && answer.status === 404) {
+    return {
+      kind: "ok",
+      answer: { op: "slack-app.get", slackApp: { state: "unavailable" } },
+    };
+  }
   if (answer.status < 200 || answer.status >= 300) {
     return failureOf(request, answer.status, body);
   }

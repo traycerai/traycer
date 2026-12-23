@@ -24,7 +24,10 @@ import {
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { HostRpcRegistry } from "@/lib/host";
 import { jsonEnvironmentAnswer } from "../../../../../../__tests__/create-fake-runner-host";
-import { listedSkill } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
+import {
+  listedSkill,
+  traycerSkill,
+} from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import { OVERRIDE_WRITE_FAILED } from "@/hooks/environment/use-host-override-mutations";
 import { useHostOverridesQuery } from "@/hooks/environment/use-host-overrides-query";
@@ -127,6 +130,7 @@ async function mountHostHarnessWithSource(
     kind: "answered",
     status: 200,
     text: JSON.stringify({
+      newSkillsMode: "self_evolving",
       skills: [listedSkill({ skillId: "cloud-visible-skill" })],
     }),
   });
@@ -1213,78 +1217,78 @@ describe("host extension segments", () => {
     await save.finish();
   });
 
-  it("uses the built-in toggle for a shipped skill and keeps edited copies separate", async () => {
+  it("switches one of Traycer's skills by its name, and a bot's own copy of it by its store id", async () => {
     const harness = await mountHostHarness({});
-    const shipped = listedSkill({
+    const copy = listedSkill({
       skillId: "20b7be99-8a63-40ed-b2d0-5aa54fe7c554",
-      builtIn: { name: "review", settled: "v1" },
-      inUse: null,
-      mode: "follows",
-    });
-    const edited = listedSkill({
-      skillId: "78110f7f-3b80-443e-acbd-adaf005473ec",
-      builtIn: { name: "plan", settled: "v1" },
+      inUse: {
+        version: "copy-v1",
+        name: "traycer-plan",
+        description: null,
+        places: [{ kind: "bot", chatId: "chat-scribe", name: "Scribe" }],
+        changedAt: 1,
+      },
     });
     harness.skillsRequest.mockResolvedValue({
       kind: "answered",
       status: 200,
-      text: JSON.stringify({ skills: [shipped, edited] }),
+      text: JSON.stringify({
+        newSkillsMode: "self_evolving",
+        skills: [copy],
+        traycerSkills: [traycerSkill({ name: "traycer-plan" })],
+      }),
     });
     const save = holdPut(harness, "skill_provider_toggle");
     render(
       <HostSkillsSegment
         {...emptySegmentProps()}
-        envItems={["review", "plan"].map((name) =>
+        envItems={[
           configurationItem({
             kind: "skill_provider_toggle",
-            key: `claude:builtin:${name}`,
+            key: "claude:builtin:traycer-plan",
             value: { enabled: false },
           }),
-        )}
+        ]}
         readiness={{ ...readiness(), liveReadable: false, client: null }}
         liveState={null}
       />,
       { wrapper: harness.Wrapper },
     );
     const toggle = within(
-      await screen.findByTestId(`host-skill-card-${shipped.skillId}`),
+      await screen.findByTestId("host-skill-card-traycer-plan"),
     ).getByRole("switch");
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(
-      within(screen.getByTestId(`host-skill-card-${edited.skillId}`))
+      within(screen.getByTestId(`host-skill-card-${copy.skillId}`))
         .getByRole("switch")
         .getAttribute("aria-checked"),
     ).toBe("true");
+
     await userEvent.setup().click(toggle);
+
     expect(await save.reached).toEqual({
-      key: "claude:builtin:review",
+      key: "claude:builtin:traycer-plan",
       value: { enabled: true },
       revision: null,
     });
     await save.finish();
   });
 
-  it("deletes a built-in skill override when its switch returns to the environment value", async () => {
+  it("deletes a Traycer skill's override when its switch returns to the environment value", async () => {
     const harness = await mountHostHarness({});
-    const skill = listedSkill({
-      skillId: "20b7be99-8a63-40ed-b2d0-5aa54fe7c554",
-      builtIn: {
-        name: "review",
-        settled: "v1",
-        places: [{ kind: "all_environments" }],
-      },
-      inUse: null,
-      mode: "follows",
-    });
     harness.skillsRequest.mockResolvedValue({
       kind: "answered",
       status: 200,
-      text: JSON.stringify({ skills: [skill] }),
+      text: JSON.stringify({
+        newSkillsMode: "self_evolving",
+        skills: [],
+        traycerSkills: [traycerSkill({ name: "traycer-review" })],
+      }),
     });
     const override: HostOverrideRow = {
       hostId: localHostId,
       kind: "skill_provider_toggle",
-      key: "claude:builtin:review",
+      key: "claude:builtin:traycer-review",
       value: { enabled: false },
       revision: "7",
       updatedAt: "2026-12-18T00:00:00.000Z",
@@ -1305,7 +1309,7 @@ describe("host extension segments", () => {
       { wrapper: harness.Wrapper },
     );
     const card = within(
-      await screen.findByTestId(`host-skill-card-${skill.skillId}`),
+      await screen.findByTestId("host-skill-card-traycer-review"),
     );
     const toggle = card.getByRole("switch", { checked: false });
 
@@ -1317,330 +1321,74 @@ describe("host extension segments", () => {
     });
   });
 
-  it("disables a following copy by name then ignores that override after an edit", async () => {
+  it("gives no switch to a system skill, though one is stored as off, nor to a Traycer skill removed here", async () => {
     const harness = await mountHostHarness({});
-    const skillId = "20b7be99-8a63-40ed-b2d0-5aa54fe7c554";
-    const builtIn = {
-      name: "review",
-      settled: "v1",
-      places: [{ kind: "all_environments" as const }],
-    };
-    const shipped = listedSkill({
-      skillId,
-      builtIn,
-      inUse: null,
-      mode: "follows",
-    });
     harness.skillsRequest.mockResolvedValue({
       kind: "answered",
       status: 200,
-      text: JSON.stringify({ skills: [shipped] }),
-    });
-    const props = {
-      ...emptySegmentProps(),
-      readiness: { ...readiness(), liveReadable: false, client: null },
-      liveState: null,
-    };
-    const first = holdPut(harness, "skill_provider_toggle");
-    const view = render(<HostSkillsSegment {...props} />, {
-      wrapper: harness.Wrapper,
-    });
-    const user = userEvent.setup();
-    await user.click(
-      await screen.findByRole("switch", {
-        name: "review for Claude Code on Mock Mac",
+      text: JSON.stringify({
+        newSkillsMode: "self_evolving",
+        skills: [],
+        traycerSkills: [
+          traycerSkill({ name: "traycer-review" }),
+          traycerSkill({
+            name: "traycer-debate",
+            off: { by: "Dana", at: 1 },
+          }),
+        ],
       }),
+    });
+    render(
+      <HostSkillsSegment
+        {...emptySegmentProps()}
+        envItems={[
+          configurationItem({
+            kind: "skill_provider_toggle",
+            key: "claude:builtin:traycer-browser",
+            value: { enabled: false },
+          }),
+        ]}
+        readiness={{ ...readiness(), liveReadable: false, client: null }}
+        liveState={null}
+        overrides={[
+          {
+            hostId: localHostId,
+            kind: "skill_provider_toggle",
+            key: "claude:builtin:traycer-browser",
+            value: { enabled: false },
+            revision: "3",
+            updatedAt: "2026-12-18T00:00:00.000Z",
+          },
+        ]}
+      />,
+      { wrapper: harness.Wrapper },
     );
-    const override: HostOverrideRow = {
-      hostId: localHostId,
-      kind: "skill_provider_toggle",
-      key: "claude:builtin:review",
-      value: { enabled: false },
-      revision: "1",
-      updatedAt: "2026-12-18T00:00:00.000Z",
-    };
-    expect(await first.reached).toEqual({
-      key: override.key,
-      value: override.value,
-      revision: null,
-    });
-    await first.finish();
-    view.rerender(<HostSkillsSegment {...props} overrides={[override]} />);
-    expect(screen.getByRole("switch", { checked: false })).toBeTruthy();
 
-    harness.skillsRequest.mockResolvedValue({
-      kind: "answered",
-      status: 200,
-      text: JSON.stringify({ skills: [listedSkill({ skillId, builtIn })] }),
+    await screen.findByRole("switch", {
+      name: "traycer-review for Claude Code on Mock Mac",
     });
-    await harness.queryClient.refetchQueries({
-      queryKey: skillStoreQueryKeys.list(TEAM_TEST_VIEWER, "env-a"),
-      exact: true,
-    });
-    const edited = await screen.findByRole("switch", { checked: true });
-    expect(screen.queryByRole("button", { name: "Use default" })).toBeNull();
-    const second = holdPut(harness, "skill_provider_toggle");
-    await user.click(edited);
-    expect(await second.reached).toEqual({
-      key: `claude:store:${skillId}`,
-      value: { enabled: false },
-      revision: null,
-    });
-    await second.finish();
+    expect(
+      screen
+        .getAllByRole("switch")
+        .map((toggle) => toggle.getAttribute("aria-label")),
+    ).toEqual(["traycer-review for Claude Code on Mock Mac"]);
   });
 
-  it.each([
-    {
-      copy: "a frozen copy offline",
-      mode: "frozen",
-      providerId: "claude-code",
-    },
-    {
-      copy: "a following copy renamed by the app",
-      mode: "follows",
-      providerId: "claude-code",
-    },
-    {
-      copy: "a renamed copy after selecting an Antigravity account",
-      mode: "follows",
-      providerId: "antigravity",
-    },
-  ] as const)(
-    "reads and disables $copy by store ID and resets it after an offline remount",
-    async ({ mode, providerId }) => {
-      const antigravityContext =
-        providerId === "antigravity" ? managedAntigravityContext() : null;
-      const liveState =
-        antigravityContext?.state ?? providerStateForTest(true, true);
-      const prefix = providerId === "antigravity" ? "antigravity" : "claude";
-      const harness = await mountHostHarness({
-        "environment.builtInSkills.list": () => ({
-          outcome: "listed",
-          release: "app-v2",
-          skills: [{ id: "review", name: "review-v2", description: "Review" }],
-        }),
-        "providers.list": (raw): ProvidersListResponse =>
-          raw.native === null
-            ? { providers: [liveState], native: null }
-            : {
-                providers: [],
-                native: { ok: true, kind: "skills", skills: [] },
-              },
-      });
-      const copy = listedSkill({
-        skillId: "20b7be99-8a63-40ed-b2d0-5aa54fe7c554",
-        builtIn: {
-          id: "review",
-          name: "review",
-          settled: "v1",
-          places: [{ kind: "all_environments" }],
-        },
-        inUse: null,
-        mode,
-      });
-      harness.skillsRequest.mockResolvedValue({
-        kind: "answered",
-        status: 200,
-        text: JSON.stringify({ skills: [copy] }),
-      });
-      const opposite: HostOverrideRow = {
-        hostId: localHostId,
-        kind: "skill_provider_toggle",
-        key: `${prefix}:builtin:review`,
-        value: { enabled: false },
-        revision: "7",
-        updatedAt: "2026-12-18T00:00:00.000Z",
-      };
-      const offline = { ...readiness(), liveReadable: false, client: null };
-      const props = {
-        ...emptySegmentProps(),
-        readiness: mode === "frozen" ? offline : readiness(),
-        providerId,
-        liveState,
-        antigravityContext,
-        antigravitySelection:
-          antigravityAccountSelectionFor(antigravityContext),
-      };
-      const save = holdPut(harness, "skill_provider_toggle");
-      const view = render(
-        <HostSkillsSegment {...props} overrides={[opposite]} />,
-        { wrapper: harness.Wrapper },
-      );
-      const user = userEvent.setup();
-      const card = within(
-        await screen.findByTestId(`host-skill-card-${copy.skillId}`),
-      );
-      const toggle = await card.findByRole("switch", { checked: true });
-      expect(harness.paramsOf("environment.builtInSkills.list")).toEqual(
-        mode === "frozen" ? [] : [{ environmentId: "env-a" }],
-      );
-      if (providerId === "antigravity") {
-        await waitFor(() =>
-          expect(harness.paramsOf("providers.list")).toContainEqual({
-            native: {
-              kind: "skills",
-              providerId,
-              scope: "global",
-              workspaceRoot: null,
-              account: { kind: "managed", profileId: "reviewer" },
-            },
-          }),
-        );
-      }
-      await user.click(toggle);
-      const key = `${prefix}:store:${copy.skillId}`;
-      expect(await save.reached).toEqual({
-        key,
-        value: { enabled: false },
-        revision: null,
-      });
-      await save.finish();
-
-      const reset = captureSkillReset(harness);
-      const callsBeforeOffline = harness.messenger.calls.length;
-      const offlineSegment = (
-        <HostSkillsSegment
-          {...props}
-          readiness={offline}
-          antigravityContext={null}
-          antigravitySelection={null}
-          liveState={null}
-          overrides={[
-            { ...opposite, value: { enabled: true } },
-            { ...opposite, key, revision: "1" },
-          ]}
-        />
-      );
-      view.rerender(offlineSegment);
-      expect(screen.getByRole("switch", { checked: false })).toBeTruthy();
-      view.unmount();
-      render(offlineSegment, { wrapper: harness.Wrapper });
-      expect(
-        await screen.findByRole("switch", { checked: false }),
-      ).toBeTruthy();
-      const button = screen.getByRole("button", { name: "Use default" });
-      await waitFor(() => expect(button).toHaveProperty("disabled", false));
-      await user.click(button);
-      await user.click(
-        await screen.findByRole("button", { name: "Turn on for Mock Mac" }),
-      );
-      expect(await reset).toEqual({ key, revision: "1" });
-      await waitFor(() => {
-        const deletion = harness.queryClient
-          .getMutationCache()
-          .find({ mutationKey: hostOverrideMutationKeys.delete() });
-        expect(deletion?.state.status).toBe("success");
-      });
-      expect(harness.messenger.calls).toHaveLength(callsBeforeOffline);
-    },
-  );
-
-  it.each(["error", "not_served"])(
-    "blocks following skill writes on catalog %s until retry resolves the rename",
-    async (outcome) => {
-      let reads = 0;
-      const harness = await mountHostHarness({
-        "environment.builtInSkills.list": () => {
-          reads += 1;
-          if (reads === 1) {
-            if (outcome === "error") throw new Error("Catalog unavailable");
-            return { outcome: "not_served" };
-          }
-          return {
-            outcome: "listed",
-            release: "app-v2",
-            skills: [
-              { id: "review", name: "review-v2", description: "Review" },
-            ],
-          };
-        },
-        "providers.list": () => ({
-          providers: [],
-          native: { ok: true, kind: "skills", skills: [] },
-        }),
-      });
-      const copy = listedSkill({
-        skillId: "20b7be99-8a63-40ed-b2d0-5aa54fe7c554",
-        builtIn: { id: "review", name: "review", settled: "v1" },
-        inUse: null,
-        mode: "follows",
-      });
-      harness.skillsRequest.mockResolvedValue({
-        kind: "answered",
-        status: 200,
-        text: JSON.stringify({
-          skills: [copy, listedSkill({ skillId: "independent" })],
-        }),
-      });
-      const save = holdPut(harness, "skill_provider_toggle");
-      render(
-        <HostSkillsSegment
-          {...emptySegmentProps()}
-          liveState={providerStateForTest(true, true)}
-          readiness={readiness()}
-          overrides={[
-            {
-              hostId: localHostId,
-              kind: "skill_provider_toggle",
-              key: "claude:builtin:review",
-              value: { enabled: false },
-              revision: "7",
-              updatedAt: "2026-12-18T00:00:00.000Z",
-            },
-          ]}
-        />,
-        { wrapper: harness.Wrapper },
-      );
-      const error = "Couldn't read this host's built-in skills.";
-      expect(await screen.findByText(error)).toBeTruthy();
-      const toggle = screen.getByRole("switch", {
-        name: "review for Claude Code on Mock Mac",
-      });
-      expect(toggle).toHaveProperty("disabled", true);
-      expect(
-        screen.getByRole("button", { name: "Use default" }),
-      ).toHaveProperty("disabled", true);
-      expect(
-        screen.getByRole("switch", {
-          name: "independent for Claude Code on Mock Mac",
-        }),
-      ).toHaveProperty("disabled", false);
-      const user = userEvent.setup();
-      await user.click(screen.getByRole("button", { name: "Retry" }));
-      await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
-      expect(screen.queryByText(error)).toBeNull();
-      expect(toggle.getAttribute("aria-checked")).toBe("true");
-      await user.click(toggle);
-      expect(await save.reached).toEqual({
-        key: `claude:store:${copy.skillId}`,
-        value: { enabled: false },
-        revision: null,
-      });
-      await save.finish();
-    },
-  );
-
-  it("gates a narrowed copy reset through a held and failed identity read", async () => {
+  it("gates a Traycer skill's reset through a held and failed list read", async () => {
     const harness = await mountHostHarness({});
-    const narrowed = listedSkill({
-      skillId: "78110f7f-3b80-443e-acbd-adaf005473ec",
-      builtIn: {
-        name: "review",
-        settled: "v1",
-        places: [{ kind: "factory", taskId: "task", name: "Task" }],
-      },
-      inUse: null,
-      mode: "follows",
-    });
     harness.skillsRequest.mockResolvedValue({
       kind: "answered",
       status: 200,
-      text: JSON.stringify({ skills: [narrowed] }),
+      text: JSON.stringify({
+        newSkillsMode: "self_evolving",
+        skills: [],
+        traycerSkills: [traycerSkill({ name: "traycer-review" })],
+      }),
     });
     const stored: HostOverrideRow = {
       hostId: localHostId,
       kind: "skill_provider_toggle",
-      key: `claude:store:${narrowed.skillId}`,
+      key: "claude:builtin:traycer-review",
       value: { enabled: false },
       revision: "4",
       updatedAt: "2026-12-18T00:00:00.000Z",
@@ -1653,7 +1401,6 @@ describe("host extension segments", () => {
         liveState={null}
         overrides={[
           stored,
-          { ...stored, key: "claude:builtin:review", value: { enabled: true } },
           {
             ...stored,
             kind: "host_skill",
@@ -1665,7 +1412,7 @@ describe("host extension segments", () => {
       { wrapper: harness.Wrapper },
     );
     const card = within(
-      await screen.findByTestId(`host-skill-card-${narrowed.skillId}`),
+      await screen.findByTestId("host-skill-card-traycer-review"),
     );
     const toggle = card.getByRole("switch", { checked: false });
     const button = card.getByRole("button", { name: "Use default" });

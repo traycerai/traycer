@@ -4,7 +4,6 @@ import type {
   OrderGroupId,
   BarHost,
   ReadingWidth,
-  SideStripView,
   TaskTabLayout,
   TabStripPlacement,
 } from "@/lib/layout/layout-arrangement";
@@ -271,24 +270,8 @@ export const TAB_STRIP_PLACEMENT_OPTIONS: ReadonlyArray<{
   { value: "right", label: "Right" },
 ];
 
-export const SIDE_STRIP_VIEW_OPTIONS: ReadonlyArray<{
-  readonly value: SideStripView;
-  readonly label: string;
-}> = [
-  { value: "layered", label: "Tabs only" },
-  { value: "activity", label: "Tabs and agents" },
-];
-
-/** Why Side tab view does nothing at the top: its row and the canvas both say it. */
-export const SIDE_STRIP_VIEW_AT_TOP =
-  "Set Placement to Left or Right to use this.";
-
 /** Why Tab overflow does nothing while the tabs are a side strip. */
 export const TAB_OVERFLOW_AT_SIDE = "Set Placement to Top to use this.";
-
-/** Why it shows nothing on the collapsed rail, which the canvas says. */
-export const SIDE_STRIP_VIEW_COLLAPSED =
-  "Shows when the tab strip is expanded.";
 
 /** How tabs fit a horizontal strip. */
 export const TAB_OVERFLOW_OPTIONS: ReadonlyArray<{

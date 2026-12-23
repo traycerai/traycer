@@ -432,7 +432,7 @@ export function buildOverviewHostFixture(options: {
   };
 }
 
-const NOT_INSTALLED_CONTROLLER_STATUS: HostControllerStatus = {
+export const NOT_INSTALLED_CONTROLLER_STATUS: HostControllerStatus = {
   download: null,
   mutation: null,
   installedVersion: null,

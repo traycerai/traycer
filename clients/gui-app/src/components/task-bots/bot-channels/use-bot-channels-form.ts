@@ -3,15 +3,16 @@ import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import type { BotBindingsList } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { bindingWrite } from "@/hooks/bot-triggers/bot-trigger-model";
-import { useContext, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   useQueryClient,
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type {
-  ConnectorBotAudience,
-  ConnectorBotAudienceResponse,
+import {
+  connectorBotWhoCanMessageSchema,
+  type ConnectorBotAudienceResponse,
+  type ConnectorBotWhoCanMessage,
 } from "@traycer/protocol/environment/connector-bot-audience";
 import type {
   BotChannel,
@@ -22,6 +23,10 @@ import type {
   SlackConnectedChannel,
   SlackChannelRefusal,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  useBotSlackApp,
+  type BotSlackApp,
+} from "@/hooks/bot-connectors/use-bot-slack-app";
 import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
@@ -37,9 +42,7 @@ import {
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
-  BotPictureRoutesContext,
-  connectPicture,
-  publishSavedLook,
+  sendBotPicture,
   type SavedBotLook,
 } from "@/hooks/bot-connectors/bot-picture-upload";
 import { useBotAudienceQuery } from "@/hooks/bot-connectors/use-bot-audience-query";
@@ -49,7 +52,6 @@ import {
   type BotChannelUpdate,
 } from "@/hooks/bot-connectors/use-bot-channel-update-mutation";
 import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
-import { useBotPictureQuery } from "@/hooks/bot-connectors/use-bot-picture-query";
 import { useSlackChannelBindingsQuery } from "@/hooks/bot-connectors/use-slack-channel-bindings-query";
 import {
   useSlackChannelOptionsQuery,
@@ -126,7 +128,6 @@ type HandleEdit = {
   readonly text: string;
 };
 
-type ChannelPanel = "add" | BotChannelProvider | null;
 type ChannelEdit = TouchedPicks | "removed";
 type ChannelEdits = Readonly<Record<string, ChannelEdit>>;
 
@@ -136,13 +137,10 @@ type ChannelEdits = Readonly<Record<string, ChannelEdit>>;
  * Only changes Save has not landed are held.
  */
 interface Draft {
-  readonly panel:
-    | "add"
-    | null
-    | {
-        readonly provider: BotChannelProvider;
-        readonly installKey: string | null;
-      };
+  readonly panel: {
+    readonly provider: BotChannelProvider;
+    readonly installKey: string | null;
+  } | null;
   readonly unavailable: readonly BotChannelProvider[];
   readonly rulesInstallKey: string | null;
   readonly installs: Partial<Record<BotChannelProvider, BotChannelUpdate>>;
@@ -157,14 +155,14 @@ interface Draft {
   } | null;
   readonly edits: ChannelEdits;
   readonly added: ReadonlyArray<AddedChannel>;
-  readonly audienceEdit: ConnectorBotAudience | null;
+  readonly audienceEdit: ConnectorBotWhoCanMessage | null;
 }
 
 export interface BotChannelsForm {
   readonly unavailable: readonly BotChannelProvider[];
   readonly discardUnavailable: () => void;
-  readonly panel: ChannelPanel;
-  readonly setPanel: (panel: ChannelPanel) => void;
+  readonly panel: BotChannelProvider | null;
+  readonly setPanel: (panel: BotChannelProvider | null) => void;
   readonly installs: Draft["installs"];
   readonly setInstall: (
     entry: ConnectedBotChannel,
@@ -173,7 +171,9 @@ export interface BotChannelsForm {
   readonly claimUrl: string | null;
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
+  /** The chat apps, without Slack where the bot has a Slack app of its own. */
   readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
+  readonly slackApp: BotSlackApp;
   /**
    * Telegram's Connect was pressed in this window for this bot and sign-in:
    * the channels read is sent again every few seconds until Telegram reads
@@ -200,8 +200,10 @@ export interface BotChannelsForm {
   readonly addChannel: (scopeKey: string) => void;
   readonly removeChannel: (id: string) => void;
   readonly setSelection: (id: string, selection: SlackChannelSelection) => void;
-  readonly audienceValue: ConnectorBotAudience | null;
-  readonly setAudience: (audience: ConnectorBotAudience) => void;
+  readonly audienceValue: ConnectorBotWhoCanMessage | null;
+  /** What the person may pick, the value shown always among them. */
+  readonly audienceChoices: ReadonlyArray<ConnectorBotWhoCanMessage>;
+  readonly setAudience: (audience: ConnectorBotWhoCanMessage) => void;
   /** What Save writes for this section, in the order they are listed. */
   readonly writes: ReadonlyArray<BotSettingsFieldWrite>;
   /**
@@ -210,15 +212,12 @@ export interface BotChannelsForm {
    */
   readonly saveBlocked: boolean;
   /**
-   * The picture step of a Save, run once the host holds the look as `saved`:
-   * while the bot is live on Slack, it sends the saved look's picture when
-   * the stored one does not show it, against the picture read as the Save
-   * is pressed. Null while the bot is not live: a Save then sends or clears
-   * no picture.
+   * The picture a Save sends once the host holds the look as `saved`: while
+   * the bot is live on Slack, the saved look's when the stored one does not
+   * show it. It reads the bot's settings version itself, so it runs after the
+   * Save's own audience write, which moves that version.
    */
-  readonly pictureStep: (
-    saved: SavedBotLook,
-  ) => (() => Promise<boolean>) | null;
+  readonly sendPicture: (saved: SavedBotLook) => Promise<void>;
 }
 
 export const HANDLE_FIELD = "Handle";
@@ -238,6 +237,21 @@ function emptyDraft(stamp: string, client: BotConnectorSettingsClient): Draft {
     renameRefusal: null,
     edits: {},
     added: [],
+    audienceEdit: null,
+  };
+}
+
+function onlyRemovals(draft: Draft): Draft {
+  return {
+    ...draft,
+    installs: Object.fromEntries(
+      Object.entries(draft.installs).filter(([, edit]) => !edit.enabled),
+    ),
+    edits: Object.fromEntries(
+      Object.entries(draft.edits).filter(([, edit]) => edit === "removed"),
+    ),
+    added: [],
+    handleEdit: null,
     audienceEdit: null,
   };
 }
@@ -268,6 +282,20 @@ function channelsFormSave(args: {
   return writes;
 }
 
+/** The list names a bot's own Slack app as a handle, for older apps. */
+function withoutOwnSlack(
+  channels: UseQueryResult<ReadonlyArray<BotChannel>>,
+  slackApp: BotSlackApp,
+): UseQueryResult<ReadonlyArray<BotChannel>> {
+  if (!slackApp.own) return channels;
+  const others = (all: ReadonlyArray<BotChannel>) =>
+    all.filter((entry) => entry.provider !== "slack");
+  if (channels.isSuccess) return { ...channels, data: others(channels.data) };
+  if (channels.isRefetchError)
+    return { ...channels, data: others(channels.data) };
+  return channels;
+}
+
 /**
  * The bot's Channels section: available providers, Slack settings and who
  * may message the bot. Server reads use the bot's full key. Edits wait for
@@ -280,9 +308,13 @@ export function useBotChannelsForm(args: {
   readonly mentionOpen: boolean;
   readonly bot: ConnectorBotKey;
   readonly botName: string;
+  /** The bot is on a team's computer, so it may be opened to anyone. */
+  readonly teamBot: boolean;
   /** The bot's look as saved, whose picture a Connect sends when needed. */
   readonly saved: SavedBotLook;
   readonly canEdit: boolean;
+  /** Drops every held edit except turning a channel off or removing one. */
+  readonly removalsOnly: boolean;
 }): BotChannelsForm {
   const { bot } = args;
   const viewer = useBotConnectorViewer();
@@ -290,31 +322,45 @@ export function useBotChannelsForm(args: {
   const queryClient = useQueryClient();
   const stamp = draftStamp(bot, viewer);
   const claim = useClaimableChannels(bot, stamp, viewer, canEdit);
-  const { channels } = claim;
+  const sendPicture = (
+    saved: SavedBotLook,
+    wanted: () => boolean,
+  ): Promise<void> =>
+    sendBotPicture({ queryClient, viewer, bot, saved, wanted });
+  // Slack is turned on only after this, so the press alone decides that the
+  // picture is wanted.
+  const connectPicture = (): Promise<void> =>
+    sendPicture(args.saved, () => true);
+  const slackApp = useBotSlackApp({
+    bot,
+    botName: args.botName,
+    stamp,
+    canEdit,
+    channels: claim.channels.data,
+    connectPicture,
+  });
+  const channels = withoutOwnSlack(claim.channels, slackApp);
   const slack = connectedSlack(channels.data);
   const installKey = slack?.installKey ?? null;
   const bindings = useSlackChannelBindingsQuery(bot, installKey);
   const options = useSlackChannelOptionsQuery(bot, installKey);
-  const offered = channelOffers(args.mentionRows, channels.data);
-  const audience = useBotAudienceQuery(bot, offered.any);
-  const pictures = useBotPictures({
+  const audience = useBotAudienceQuery(
     bot,
-    saved: args.saved,
-    viewer,
-    canEdit,
-    channels,
-    slack,
-    offered: offered.chat,
-  });
-
-  const { draft, update, updateLater, discardUnavailable } = useChannelDraft(
-    viewer,
-    stamp,
-    channels,
-    { rows: args.mentionRows === true, open: args.mentionOpen },
+    channelOffered(args.mentionRows, claim.channels.data),
   );
+
+  const {
+    draft: held,
+    update,
+    updateLater,
+    discardUnavailable,
+  } = useChannelDraft(viewer, stamp, channels, args.mentionOpen);
+  const draft = args.removalsOnly ? onlyRemovals(held) : held;
   const channelList = readStatusOf(bindings);
   const audienceRead = readStatusOf(audience);
+  const audienceValue =
+    draft.audienceEdit ??
+    (audience.data === undefined ? null : storedChoice(audience.data));
   const rows =
     channelList === "ready"
       ? channelRows(bindings.data ?? [], draft.edits, draft.added)
@@ -323,16 +369,13 @@ export function useBotChannelsForm(args: {
   const slackEdit = installs.slack;
   const handle = handleDraft(slack, draft, args.botName);
   const rename = slackEdit === undefined ? handle.rename : null;
-  const installMutation = useBotChannelUpdateMutation(
-    bot,
-    pictures.connectPicture,
-  );
+  const installMutation = useBotChannelUpdateMutation(bot, connectPicture);
   const context: WriteContext = {
     viewer,
     queryClient,
     bot,
     update: updateLater,
-    restrictAudience: draft.audienceEdit === "bot_access",
+    restriction: draft.audienceEdit === "anyone" ? null : draft.audienceEdit,
   };
   const channelUpdatePending =
     useIsMutatingOf({
@@ -388,28 +431,21 @@ export function useBotChannelsForm(args: {
     bot,
     canEdit,
     ...claim,
+    channels,
+    slackApp,
     unavailable: draft.unavailable,
     discardUnavailable,
-    panel:
-      draft.panel === null || draft.panel === "add"
-        ? draft.panel
-        : draft.panel.provider,
+    panel: draft.panel?.provider ?? null,
     setPanel: (panel) =>
       updateLater((current) => ({
         ...current,
-        panel:
-          panel === null || panel === "add"
-            ? panel
-            : { provider: panel, installKey: null },
+        panel: panel === null ? null : { provider: panel, installKey: null },
       })),
     installs,
     setInstall: (entry, edit) =>
       update((current) => {
         const next = { ...current.installs };
-        if (
-          edit === null ||
-          (edit.enabled === entry.enabled && !("scopeKey" in edit))
-        )
+        if (edit === null || edit.enabled === entry.enabled)
           delete next[entry.provider];
         else next[entry.provider] = edit;
         if (entry.provider === "slack" && edit?.enabled === false) {
@@ -514,83 +550,37 @@ export function useBotChannelsForm(args: {
         };
       });
     },
-    audienceValue: draft.audienceEdit ?? audience.data?.audience ?? null,
+    audienceValue,
+    audienceChoices: connectorBotWhoCanMessageSchema.options.filter(
+      (choice) =>
+        choice !== "anyone" ||
+        audienceValue === "anyone" ||
+        (args.teamBot && audience.data?.whoCanMessage !== undefined),
+    ),
     setAudience: (audienceEdit) =>
       update((current) => ({ ...current, audienceEdit })),
     writes,
     saveBlocked,
-    pictureStep: pictures.pictureStep,
+    sendPicture: async (saved) => {
+      const onSlack = (): boolean => slackIsOn(queryClient, viewer, bot);
+      if (canEdit && onSlack()) await sendPicture(saved, onSlack);
+    },
   };
 }
 
-/** The pictures a Save and a Connect send, while the server serves them. */
-function useBotPictures(args: {
-  readonly bot: ConnectorBotKey;
-  readonly saved: SavedBotLook;
-  readonly viewer: BotConnectorViewer;
-  readonly canEdit: boolean;
-  readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
-  /** The connected Slack the last channels answer named. */
-  readonly slack: SlackConnectedChannel | null;
-  /**
-   * The channels read names a chat platform for the bot. Mentions alone do
-   * not count: nothing but a live Slack sends a picture.
-   */
-  readonly offered: boolean;
-}): {
-  pictureStep: BotChannelsForm["pictureStep"];
-  connectPicture: (() => Promise<boolean>) | null;
-} {
-  const { bot, viewer } = args;
-  const queryClient = useQueryClient();
-  const routes = useContext(BotPictureRoutesContext);
-  const picture = useBotPictureQuery(bot, routes && args.offered);
-  const live = args.slack !== null && args.slack.enabled;
-  const channelsKey = botConnectorQueryKeys.channels(viewer, bot);
-  /**
-   * Whether Slack is on as the channels read answers now, asked as the step
-   * runs after the host write and again before its picture is named; null,
-   * with the read sent again, while it has no successful answer, including
-   * one kept through a failed refetch.
-   */
-  const liveNow = (): boolean | null => {
-    if (queryClient.getQueryState(channelsKey)?.status !== "success") {
-      void args.channels.refetch();
-      return null;
-    }
-    const now = connectedSlack(
-      queryClient.getQueryData<ReadonlyArray<BotChannel>>(channelsKey),
-    );
-    return now !== null && now.enabled;
-  };
-  return {
-    pictureStep: (saved) => {
-      if (!routes || !args.canEdit || !live) return null;
-      // The version token is the one the press read.
-      const read = picture.isSuccess ? picture.data : null;
-      return () => {
-        const now = liveNow();
-        if (now !== true) return Promise.resolve(now === false);
-        // An unread picture is not a known one: the step fails, and the
-        // next Save reads it again.
-        if (read === null) {
-          void picture.refetch();
-          return Promise.resolve(false);
-        }
-        return publishSavedLook({
-          queryClient,
-          viewer,
-          bot,
-          saved,
-          read,
-          wanted: liveNow,
-        });
-      };
-    },
-    connectPicture: routes
-      ? () => connectPicture({ queryClient, viewer, bot, saved: args.saved })
-      : null,
-  };
+/** Whether Slack is on as the last channels read answers; false if it failed. */
+function slackIsOn(
+  queryClient: QueryClient,
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+): boolean {
+  const channels = queryClient.getQueryState<ReadonlyArray<BotChannel>>(
+    botConnectorQueryKeys.channels(viewer, bot),
+  );
+  return (
+    channels?.status === "success" &&
+    connectedSlack(channels.data)?.enabled === true
+  );
 }
 
 /**
@@ -822,7 +812,11 @@ interface WriteContext {
   readonly viewer: BotConnectorViewer;
   readonly queryClient: QueryClient;
   readonly bot: ConnectorBotKey;
-  readonly restrictAudience: boolean;
+  /**
+   * The audience this Save sets, confirmed before it opens a channel. The one
+   * shown may be out of date, so any pick but the widest may narrow it.
+   */
+  readonly restriction: ConnectorBotWhoCanMessage | null;
   /** Changes the draft these writes were made from, and no later one. */
   readonly update: (change: (current: Draft) => Draft) => void;
 }
@@ -1039,36 +1033,48 @@ async function writeHandle(
   }
 }
 
+/** The stored choice; a server that knows only two answers it as `audience`. */
+function storedChoice(
+  read: ConnectorBotAudienceResponse,
+): ConnectorBotWhoCanMessage {
+  return read.whoCanMessage ?? read.audience;
+}
+
 function audienceWrites(
   context: WriteContext,
   read: ConnectorBotAudienceResponse | undefined,
-  audience: ConnectorBotAudience | null,
+  audience: ConnectorBotWhoCanMessage | null,
 ): BotSettingsFieldWrite[] {
-  if (read === undefined || audience === null || audience === read.audience) {
+  if (
+    read === undefined ||
+    audience === null ||
+    audience === storedChoice(read)
+  ) {
     return [];
   }
   return [
     {
       field: AUDIENCE_FIELD,
-      ...(audience === "bot_access" ? { phase: "restriction" as const } : {}),
+      ...(context.restriction === null
+        ? {}
+        : { phase: "restriction" as const }),
       write: () => writeAudience(context, audience, read),
     },
   ];
 }
 
 function pendingRestriction(
+  context: WriteContext,
   installs: Draft["installs"],
-  audience: ConnectorBotAudience | null,
-): ConnectorBotAudience | null {
-  return audience === "bot_access" &&
-    Object.values(installs).some((edit) => edit.enabled)
-    ? audience
+): ConnectorBotWhoCanMessage | null {
+  return Object.values(installs).some((edit) => edit.enabled)
+    ? context.restriction
     : null;
 }
 
 function audienceConfirmed(
   context: WriteContext,
-  audience: ConnectorBotAudience,
+  audience: ConnectorBotWhoCanMessage,
 ): boolean {
   const saved = context.queryClient.getQueryState<ConnectorBotAudienceResponse>(
     botConnectorQueryKeys.audience(context.viewer, context.bot),
@@ -1077,13 +1083,14 @@ function audienceConfirmed(
     saved?.status === "success" &&
     !saved.isInvalidated &&
     saved.fetchStatus === "idle" &&
-    saved.data?.audience === audience
+    saved.data !== undefined &&
+    storedChoice(saved.data) === audience
   );
 }
 
 async function writeAudience(
   context: WriteContext,
-  audience: ConnectorBotAudience,
+  audience: ConnectorBotWhoCanMessage,
   read: ConnectorBotAudienceResponse,
 ): Promise<boolean> {
   const { viewer, queryClient, bot } = context;
@@ -1106,7 +1113,7 @@ async function writeAudience(
     // until the last activation so a concurrent widening remains retryable.
     context.update((current) => ({
       ...current,
-      audienceEdit: pendingRestriction(current.installs, current.audienceEdit),
+      audienceEdit: pendingRestriction(context, current.installs),
     }));
     return true;
   } catch {
@@ -1483,8 +1490,8 @@ function installWrites(
       return false;
     if (
       change.enabled &&
-      context.restrictAudience &&
-      !audienceConfirmed(context, "bot_access")
+      context.restriction !== null &&
+      !audienceConfirmed(context, context.restriction)
     )
       return false;
     const slack = change.provider === "slack" && change.enabled;
@@ -1497,9 +1504,10 @@ function installWrites(
         return {
           ...current,
           installs: next,
-          audienceEdit: context.restrictAudience
-            ? pendingRestriction(next, current.audienceEdit)
-            : current.audienceEdit,
+          audienceEdit:
+            context.restriction === null
+              ? current.audienceEdit
+              : pendingRestriction(context, next),
         };
       });
     } catch (error) {
@@ -1553,7 +1561,7 @@ function useChannelDraft(
   viewer: BotConnectorViewer,
   stamp: string,
   channels: UseQueryResult<readonly BotChannel[]>,
-  mentions: MentionPanels,
+  mentionOpen: boolean,
 ) {
   const { client } = viewer;
   const owns = (candidate: Draft): boolean =>
@@ -1575,7 +1583,7 @@ function useChannelDraft(
   const checked = reconcilePanel(
     channels.isSuccess ? markUnavailable(draft, channels.data) : draft,
     channels,
-    mentions,
+    mentionOpen,
   );
   if (checked !== draft) setHeld(checked);
   // Keep unavailable choices in the held draft. Never apply them to the
@@ -1589,30 +1597,12 @@ function useChannelDraft(
   };
 }
 
-/** A chat platform the channels read names, and any destination at all. */
-function channelOffers(
+/** Whether any destination is offered: a chat platform or a mention. */
+function channelOffered(
   mentionRows: boolean | undefined,
   channels: readonly BotChannel[] | undefined,
-): { readonly chat: boolean; readonly any: boolean } {
-  const chat = Boolean(channels?.length);
-  return { chat, any: chat || mentionRows === true };
-}
-
-interface MentionPanels {
-  /** Mention rows are listed, so Add channel keeps an anchor. */
-  readonly rows: boolean;
-  readonly open: boolean;
-}
-
-export function hasInstalledRow(
-  entry: BotChannel,
-  installs: Draft["installs"],
-): entry is ConnectedBotChannel {
-  return (
-    entry.state === "connected" &&
-    (entry.provider === "telegram" ||
-      (installs[entry.provider]?.enabled ?? entry.enabled))
-  );
+): boolean {
+  return Boolean(channels?.length) || mentionRows === true;
 }
 
 // A menu belongs to the install it opened on. Retire it independently of
@@ -1622,19 +1612,13 @@ export function hasInstalledRow(
 function reconcilePanel(
   draft: Draft,
   channels: UseQueryResult<readonly BotChannel[]>,
-  mentions: MentionPanels,
+  mentionOpen: boolean,
 ): Draft {
   const { panel } = draft;
   if (panel === null) return draft;
-  if (mentions.open) return { ...draft, panel: null };
+  if (mentionOpen) return { ...draft, panel: null };
   if (channels.isPending) return draft;
   if (channels.isError) return { ...draft, panel: null };
-  if (panel === "add") {
-    const hasAnchor =
-      mentions.rows ||
-      channels.data.some((entry) => hasInstalledRow(entry, draft.installs));
-    return hasAnchor ? draft : { ...draft, panel: null };
-  }
   const { provider, installKey } = panel;
   const entry = channels.data.find((item) => item.provider === provider);
   if (

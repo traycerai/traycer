@@ -371,14 +371,22 @@ function showDraft(
   }
 }
 
+/**
+ * Whether the box has to be rewritten to show `draft`. A row never replaced
+ * (`resetEpoch` 0) with the box's own document is the box's first edit saved:
+ * rewriting it would drop the files of the same pick still to be added.
+ */
 function shouldSyncDraft(
   editor: ComposerPromptEditorHandle,
   draft: DraftState,
 ): boolean {
+  if (replaceEqualDeep(draft.content, editor.getJSON()) !== draft.content) {
+    return true;
+  }
   return (
-    draft[COMPOSER_HOST_REFRESH_EPOCH] !== draft.resetEpoch ||
-    !editor.hasFocus() ||
-    replaceEqualDeep(draft.content, editor.getJSON()) !== draft.content
+    draft.resetEpoch !== 0 &&
+    (draft[COMPOSER_HOST_REFRESH_EPOCH] !== draft.resetEpoch ||
+      !editor.hasFocus())
   );
 }
 

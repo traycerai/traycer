@@ -12,7 +12,7 @@ import {
   chatFindSubagentChatTaskUnitId,
 } from "@/components/chat/chat-find";
 import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
-import { findTextMatches } from "@/lib/find-engine/find-text";
+import { findTextMatches } from "@traycer/protocol/common/find-text";
 import {
   OpenSubagentAsChatContext,
   type SubagentDrillIn,

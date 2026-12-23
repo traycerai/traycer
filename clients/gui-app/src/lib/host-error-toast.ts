@@ -854,6 +854,13 @@ export function teamPlanRequiredToastMessage(message: string): string | null {
 }
 
 /**
+ * The host's `TaskNotOpenedError`, verbatim. It arrives as `RPC_ERROR`, so the
+ * sentence is what tells it from a failure.
+ */
+const TASK_NOT_OPENED_MESSAGE =
+  "Open this task in Traycer first, then try again.";
+
+/**
  * What an `E_HOST_UNSUPPORTED` rejection says: the active host predates the
  * method. Exported so a surface that renders the verdict inline (the
  * Providers card) says the same sentence as the toast.
@@ -902,11 +909,13 @@ function rereadMovesOnMovingRefusal(error: HostRpcError): void {
 
 /**
  * A write refused for the task's own state: a create while the task's chat
- * file is still in its old format, or any write while the task moves.
+ * file is still in its old format, any write while the task moves, or a rename
+ * of a task nobody has opened in the new version yet.
  */
-function taskRefusalMessage(code: string): string | null {
-  if (code === "TASK_UPDATING") return TASK_UPDATING_MESSAGE;
-  return code === TASK_MOVING_CODE ? TASK_MOVING_MESSAGE : null;
+function taskRefusalMessage(error: HostRpcError): string | null {
+  if (error.message === TASK_NOT_OPENED_MESSAGE) return error.message;
+  if (error.code === "TASK_UPDATING") return TASK_UPDATING_MESSAGE;
+  return error.code === TASK_MOVING_CODE ? TASK_MOVING_MESSAGE : null;
 }
 
 function hostErrorToastMessage(error: HostRpcError, fallback: string) {
@@ -918,7 +927,7 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
   }
   // The computer's text carries the profile id; the pin's words replace it.
   if (error.code === "removed-by-person") return REMOVED_PROFILE_PIN_TEXT;
-  const taskMessage = taskRefusalMessage(error.code);
+  const taskMessage = taskRefusalMessage(error);
   if (taskMessage !== null) return taskMessage;
   // The host refused an account its environment holds, in its own words.
   if (error.code === "environment-managed") return error.message;

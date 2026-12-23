@@ -255,6 +255,47 @@ export async function dispatchCuratedCdp(
   }
 }
 
+/**
+ * The closed shadow root `objectId` hosts, as an object in the world
+ * `executionContextId` names, or `null` when it hosts none. The browser also
+ * lists the roots of its own controls (`user-agent`) and open ones. Throws
+ * when a command fails. The caller releases the root.
+ */
+export async function resolveClosedRoot(
+  send: CuratedCdpSend,
+  objectId: string,
+  executionContextId: number,
+): Promise<string | null> {
+  const described = requireRecord(
+    await send("DOM.describeNode", { objectId }),
+    "DOM.describeNode",
+  );
+  const { shadowRoots } = requireRecord(
+    described.node,
+    "DOM.describeNode.node",
+  );
+  const closed = Array.isArray(shadowRoots)
+    ? shadowRoots.find(
+        (root: unknown) => isRecord(root) && root.shadowRootType === "closed",
+      )
+    : undefined;
+  if (closed === undefined) return null;
+  const resolved = requireRecord(
+    await send("DOM.resolveNode", {
+      backendNodeId: requireNumber(
+        requireRecord(closed, "DOM.describeNode.shadowRoot").backendNodeId,
+        "DOM.describeNode.shadowRoot.backendNodeId",
+      ),
+      executionContextId,
+    }),
+    "DOM.resolveNode",
+  );
+  return requireString(
+    requireRecord(resolved.object, "DOM.resolveNode.object").objectId,
+    "DOM.resolveNode.object.objectId",
+  );
+}
+
 function sendCommand(
   send: CuratedCdpSend,
   command: Exclude<

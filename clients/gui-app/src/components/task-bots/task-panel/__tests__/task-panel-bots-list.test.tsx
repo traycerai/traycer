@@ -35,6 +35,7 @@ import {
   listChatRecordsResponseV115Schema,
 } from "@traycer/protocol/host/epic/chat-records";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { drawnByTestId } from "./bot-marks-queries";
 import { taskPanelLayout } from "./task-panel-virtual-layout";
 import {
@@ -462,11 +463,13 @@ describe("the Bots panel lists bots and threads only", () => {
       act(() => {
         if (order === "stream-first") {
           warm.getState().applyChatRecords([botRecord], null);
-          warm.getState().applyChatRecordDelta({
-            kind: "upsert",
-            epicId: EPIC_ID,
-            record: streamThread,
-          });
+          warm.getState().applyChatRecordDeltas([
+            {
+              kind: "upsert",
+              epicId: EPIC_ID,
+              record: streamThread,
+            },
+          ]);
         } else {
           if (list113.kind !== "snapshot")
             throw new Error("Expected a snapshot");
@@ -856,11 +859,11 @@ describe("the Bots panel lists bots and threads only", () => {
     expect(within(row).getByRole("img", { name: "Slack" })).toBeTruthy();
   });
 
-  it("omits a thread whose parent bot has a different known host or owner under All threads, while keeping a legacy null-authority thread", () => {
+  it("omits a thread whose parent bot has a different known owner under All threads, while keeping one on another host and a legacy null-authority thread", () => {
     mountBotsList([
       bot("botA", 900),
-      chatProjection("th-wrong-host", {
-        title: "Thread th-wrong-host",
+      chatProjection("th-moved", {
+        title: "Thread th-moved",
         userId: OWNER,
         hostId: "other-host",
         chatKind: "thread",
@@ -895,7 +898,10 @@ describe("the Bots panel lists bots and threads only", () => {
       useTaskPanelStore.getState().setThreadFilter(botsListState.tabId, "all");
     });
 
-    expect(threadTitles()).toEqual(["Thread th-legacy"]);
+    expect(threadTitles().sort()).toEqual([
+      "Thread th-legacy",
+      "Thread th-moved",
+    ]);
   });
 
   it("lights my thread row only for my own tile, not another owner's live or published tile sharing its id", () => {
@@ -988,6 +994,61 @@ describe("Show archived", () => {
 
     setShowArchived(false);
     expect(headings()).toEqual([]);
+  });
+
+  it("restores each archived thread on its own host", async () => {
+    const moved = (id: string, botId: string) => ({
+      ...archived(thread(id, botId, 60)),
+      hostId: "other-host",
+    });
+    mountBotsList([
+      ...SEED,
+      moved("th-a-moved", "botA"),
+      archived(bot("botZ", 50)),
+      moved("th-z-moved", "botZ"),
+    ]);
+    setShowArchived(true);
+    const restoredChats = () =>
+      archiveChats.mutateAsync.mock.calls.map(([input]) => input);
+    const user = userEvent.setup();
+
+    await user.click(
+      within(screen.getByTestId("task-panel-archived-threads-row")).getByRole(
+        "button",
+        { name: "Restore" },
+      ),
+    );
+    expect(restoredChats()).toEqual([
+      expect.objectContaining({
+        chats: [
+          expect.objectContaining({
+            chatId: "th-a-moved",
+            hostId: "other-host",
+          }),
+        ],
+      }),
+    ]);
+
+    archiveChats.mutateAsync.mockClear();
+    await user.click(
+      within(screen.getByTestId("task-panel-archived-bot-row")).getByRole(
+        "button",
+        { name: "Restore" },
+      ),
+    );
+    expect(restoredChats()).toEqual([
+      expect.objectContaining({
+        chats: [expect.objectContaining({ chatId: "botZ", hostId: HOST })],
+      }),
+      expect.objectContaining({
+        chats: [
+          expect.objectContaining({
+            chatId: "th-z-moved",
+            hostId: "other-host",
+          }),
+        ],
+      }),
+    ]);
   });
 
   it("draws the Archived heading with its empty note while Show archived is on and none exist", () => {
@@ -1517,7 +1578,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
     });
 
-    it("shows a done glyph on an idle unread-done thread row, leaving the bot Idle", () => {
+    it("marks an idle thread with an unread reply by its bold name alone, leaving the bot Idle", () => {
       botsListState.unreadReplies = new Set(["th1"]);
       mountBotsList(SEED);
 
@@ -1525,10 +1586,10 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         within(botRow("botA")).getByTestId("bot-activity-word").textContent,
       ).toMatch(/^Idle/);
       const threadRow = screen.getByTestId("task-panel-thread-row");
-      expect(within(threadRow).getByTestId("thread-done-glyph")).toBeTruthy();
-
-      setWorking(["th1"]);
-      expect(within(threadRow).queryByTestId("thread-done-glyph")).toBeNull();
+      expect(threadRow.className).toContain(UNREAD_NAME_CLASS);
+      expect(
+        threadRow.querySelector(".lucide-message-square-check"),
+      ).toBeNull();
     });
 
     it.each([

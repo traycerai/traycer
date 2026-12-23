@@ -21,6 +21,8 @@ import {
   useNewSkillsSettingChanging,
 } from "@/hooks/skill-store/use-new-skills-setting-mutation";
 import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import type { NewSkillsMode } from "@/lib/skill-store/skill-store-answers";
+import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { InfoTip } from "./info-tip";
 
@@ -72,8 +74,8 @@ export function NewSkillsControl({
   );
   if (list.data === undefined || list.data === null) return null;
 
-  const { newSkillsFrozen, reviewer } = list.data;
-  const valueLabel = newSkillsFrozen ? "Frozen" : "Self-evolving";
+  const { newSkillsMode, reviewer } = list.data;
+  const valueLabel = skillModeLabel(newSkillsMode, null);
 
   if (!reviewer) {
     return (
@@ -94,7 +96,7 @@ export function NewSkillsControl({
   const adminTip = personal
     ? `Chooses whether new skills created in ${name} wait for you or apply at once. Existing skills are unchanged.`
     : `Chooses whether new skills created in ${name} wait for an admin or apply at once. Existing skills are unchanged.`;
-  const frozenDescription = personal
+  const supervisedDescription = personal
     ? "A new skill waits for you before any agent uses it."
     : "A new skill waits for an admin before any agent uses it.";
 
@@ -137,22 +139,22 @@ export function NewSkillsControl({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-[min(90vw,22rem)]">
             <DropdownMenuRadioGroup
-              value={newSkillsFrozen ? "frozen" : "self_evolving"}
+              value={newSkillsMode}
               onValueChange={(value) => {
-                const nextFrozen = value === "frozen";
-                if (nextFrozen === newSkillsFrozen) return;
-                change.mutate(nextFrozen);
+                const next: NewSkillsMode =
+                  value === "supervised" ? "supervised" : "self_evolving";
+                if (next !== newSkillsMode) change.mutate(next);
               }}
             >
               <DropdownMenuRadioItem
-                value="frozen"
+                value="supervised"
                 disabled={disabled}
                 className="items-start"
               >
                 <span className="flex min-w-0 flex-col">
-                  <span>Frozen</span>
+                  <span>{skillModeLabel("supervised", null)}</span>
                   <span className="text-ui-xs text-pretty text-muted-foreground">
-                    {frozenDescription}
+                    {supervisedDescription}
                   </span>
                 </span>
               </DropdownMenuRadioItem>
@@ -162,7 +164,7 @@ export function NewSkillsControl({
                 className="items-start"
               >
                 <span className="flex min-w-0 flex-col">
-                  <span>Self-evolving</span>
+                  <span>{skillModeLabel("self_evolving", null)}</span>
                   <span className="text-ui-xs text-pretty text-muted-foreground">
                     Agents use a new skill at once.
                   </span>

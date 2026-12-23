@@ -34,8 +34,6 @@ export const serviceOnlyCases = [
 
 /** The paths GitHub's per-account actions use in `env-a`. The app start is the v1 return wire below. */
 export const GITHUB_PATHS = {
-  unlink:
-    "/api/v3/environments/env-a/connector-installs/github/person-link/unlink",
   disconnect: (linkId: string) =>
     `/api/v3/environments/env-a/connector-installs/github/links/${linkId}/disconnect`,
 } as const;

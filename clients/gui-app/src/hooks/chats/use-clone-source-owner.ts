@@ -34,9 +34,8 @@ import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 /**
  * `""` is not an owner.
  *
- * The projection reads this field straight off the Yjs record without a
- * length check (`readMaybeNullableString`), and the record can have been
- * written by any build or by a remote writer - the host applies the same
+ * The projection carries this field without a length check, and the record can
+ * have been written by any build or by a remote writer - the host applies the same
  * non-empty guard when it reads its own copy. It matters more here than it
  * looks: the wire field is `z.string().min(1).nullable()`, so forwarding `""`
  * would fail request validation and turn a clone that should have degraded to

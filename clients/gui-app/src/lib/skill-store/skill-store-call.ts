@@ -10,11 +10,15 @@ import {
 } from "@/lib/auth/auth-service";
 import {
   skillRepositoryImportAnswerSchema,
+  skillRepositoryRefusalSchema,
   skillRepositoryScanAnswerSchema,
   skillSeenSchema,
   newSkillsSettingSchema,
   skillStaleSchema,
   skillWrittenSchema,
+  type NewSkillsMode,
+  type SkillMode,
+  traycerSkillSettingSchema,
   type SkillRepositoryImportAnswer,
   type SkillRepositoryScanAnswer,
   type SkillWritten,
@@ -58,6 +62,14 @@ export class SkillStoreNotAdmittedError extends Error {
   }
 }
 
+/** The server could not read a repository, and `message` says why. */
+export class SkillRepositoryUnreadableError extends Error {
+  constructor(cause: string) {
+    super(cause);
+    this.name = "SkillRepositoryUnreadableError";
+  }
+}
+
 /** The environment's own refusal codes, which the store answers a person who may not read it. */
 const NOT_ADMITTED_CODES: ReadonlySet<string> = new Set([
   "environment_not_found",
@@ -68,6 +80,10 @@ const NOT_ADMITTED_CODES: ReadonlySet<string> = new Set([
 const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["skill_reviewer_only", "Only an admin can do this."],
   ["skill_personal_reviewer_only", "Only an admin can do this."],
+  [
+    "skill_name_bots_and_tasks_only",
+    "Under this name it can apply only to bots and tasks.",
+  ],
 ]);
 
 interface SkillStoreAnswer {
@@ -145,12 +161,24 @@ function answerAs<T>(answer: SkillStoreAnswer, schema: z.ZodType<T>): T {
   return parsed.data;
 }
 
+/** A scan's or an import's answer. */
+function repositoryAnswerAs<T>(
+  answer: SkillStoreAnswer,
+  schema: z.ZodType<T>,
+): T {
+  const refusal = skillRepositoryRefusalSchema.safeParse(answer.body);
+  if (refusal.success)
+    throw new SkillRepositoryUnreadableError(refusal.data.error);
+  return answerAs(answer, schema);
+}
+
 /** A read's answer as `schema` holds it. Anything else fails, and the page says it could not read. */
 export async function readSkillStore<T>(
   caller: SkillStoreCaller,
   route: Exclude<
     SkillsRoute,
     | "write"
+    | "traycer-skill"
     | "places"
     | "seen"
     | "repository/scan"
@@ -211,18 +239,33 @@ export async function writeSkillsSeen(
   answerAs(answer, skillSeenSchema);
 }
 
-/** Sets how new skills start in the caller's environment, and answers whether they now start Frozen. Only the environment's reviewer is let. */
+/** Sets the mode new skills start on in the caller's environment, and answers the one now held. Only the environment's reviewer is let. */
 export async function writeNewSkillsSetting(
   caller: SkillStoreCaller,
-  frozen: boolean,
-): Promise<boolean> {
+  mode: NewSkillsMode,
+): Promise<NewSkillsMode> {
   const answer = await callSkillStore(
     caller.auth,
     caller.userId,
     "new-skills",
-    requestInEnvironment(caller, { frozen }),
+    requestInEnvironment(caller, { mode }),
   );
-  return answerAs(answer, newSkillsSettingSchema).frozen;
+  return answerAs(answer, newSkillsSettingSchema).mode;
+}
+
+/** Removes one of Traycer's skills from the caller's environment, or brings it back, for anyone in it. */
+export async function writeTraycerSkillSetting(
+  caller: SkillStoreCaller,
+  name: string,
+  enabled: boolean,
+): Promise<void> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "traycer-skill",
+    requestInEnvironment(caller, { name, enabled }),
+  );
+  answerAs(answer, traycerSkillSettingSchema);
 }
 
 export type SkillStoreWriteAnswer =
@@ -263,7 +306,7 @@ export async function scanSkillRepository(
     "repository/scan",
     requestInEnvironment(caller, { input }),
   );
-  return answerAs(answer, skillRepositoryScanAnswerSchema);
+  return repositoryAnswerAs(answer, skillRepositoryScanAnswerSchema);
 }
 
 /** Imports selected skills from a scanned GitHub repository commit. */
@@ -280,7 +323,7 @@ export async function importSkillRepository(
     };
     readonly skillNames: readonly string[];
     readonly appliesTo: object;
-    readonly mode: "follows" | "self_evolving" | "frozen";
+    readonly mode: SkillMode;
   },
 ): Promise<SkillRepositoryImportAnswer> {
   const answer = await callSkillStore(
@@ -289,5 +332,5 @@ export async function importSkillRepository(
     "repository/import",
     requestInEnvironment(caller, body),
   );
-  return answerAs(answer, skillRepositoryImportAnswerSchema);
+  return repositoryAnswerAs(answer, skillRepositoryImportAnswerSchema);
 }

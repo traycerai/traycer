@@ -10,10 +10,10 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   useBotChannelsForm,
+  type BotChannelsForm,
   type BotSettingsFieldWrite,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
-import { BotPictureRoutesContext } from "@/hooks/bot-connectors/bot-picture-upload";
 import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
@@ -28,26 +28,32 @@ async function saveAll(
   return results.join(",");
 }
 
-function readOf(read: { isSuccess: boolean; isError: boolean }): string {
-  if (read.isSuccess) return "channels loaded";
-  if (read.isError) return "channels failed";
+function loadsSlackApp({ slackApp }: BotChannelsForm): boolean {
+  return slackApp.own && slackApp.query.isPending;
+}
+
+function readOf(form: BotChannelsForm): string {
+  if (form.channels.isError) return "channels failed";
+  if (form.channels.isSuccess && !loadsSlackApp(form)) return "channels loaded";
   return "channels loading";
 }
 
 /** What the bot settings dialog does around the section: Save runs the writes. */
 function Harness(props: HarnessOptions): ReactNode {
   const [saved, setSaved] = useState("");
-  const mentions = useBotMentions(props.bot, props.canEdit);
+  const mentions = useBotMentions(props.bot, props.canEdit, false);
   const form = useBotChannelsForm({
+    removalsOnly: false,
     bot: props.bot,
     botName: props.botName,
+    teamBot: props.teamBot,
     saved: BLUE_SAVED,
     mentionRows: mentions.installed.length > 0,
     mentionOpen: mentions.active !== null,
     canEdit: props.canEdit,
   });
   const allWrites = [...form.writes, ...mentions.writes];
-  const read = readOf(form.channels);
+  const read = readOf(form);
   async function onSave(): Promise<void> {
     if (mentions.names.editing && !(await mentions.names.accept())) {
       setSaved("mention name rejected");
@@ -58,12 +64,17 @@ function Harness(props: HarnessOptions): ReactNode {
   return (
     <>
       <BotChannelsSection
+        hostId={props.hostId}
         form={form}
         mentions={mentions}
         profile={props.botName}
         disabled={props.saving}
-        onConnect={(provider, success) => {
+        onConnect={(provider, success, options) => {
           connectRequests.push(provider);
+          if (props.onConnect !== undefined) {
+            props.onConnect(provider, success, options);
+            return;
+          }
           success();
         }}
       />
@@ -99,9 +110,7 @@ export function HarnessTree(props: {
     <QueryClientProvider client={props.queryClient}>
       <RunnerHostContext value={props.runnerHost}>
         <BotConnectorSettingsClientContext value={props.server.client}>
-          <BotPictureRoutesContext value={props.options.pictureRoutes}>
-            <Harness {...props.options} />
-          </BotPictureRoutesContext>
+          <Harness {...props.options} />
         </BotConnectorSettingsClientContext>
       </RunnerHostContext>
     </QueryClientProvider>

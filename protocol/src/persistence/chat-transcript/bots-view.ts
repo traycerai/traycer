@@ -1,3 +1,4 @@
+import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type { AssistantTurnRowPlan } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 
@@ -67,7 +68,7 @@ export function focusedSandboxCard(
   if (
     (call.sandbox ?? null) === null ||
     (call.artifact ?? null) !== null ||
-    call.personReaction !== undefined ||
+    personReactionOf(call) !== null ||
     call.toolName === "image_generation" ||
     (call.feedbackDraft ?? null) !== null ||
     (call.mcpApp ?? null) !== null

@@ -222,6 +222,7 @@ export interface QuitTransactionDeps {
 }
 
 interface UserQuitEditsGate {
+  readonly allowsCommit?: () => boolean;
   readonly check: () => Promise<boolean>;
   readonly restorePresentation: () => void;
 }
@@ -968,6 +969,7 @@ class QuitTransaction {
     const authorized = await this.deps.authorizeQuitAfterFlush(() => {
       if (this.ended || this.quitting || this.relaunchTakeoverPending)
         return false;
+      if (this.editsGate.allowsCommit?.() === false) return false;
       this.quitting = true;
       this.deps.controller.quiesce();
       this.releaseHold();

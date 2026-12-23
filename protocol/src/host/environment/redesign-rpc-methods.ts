@@ -25,12 +25,6 @@ import {
   environmentConfigurationSkillsSetPolicyV10,
   environmentConfigurationSkillsSetProvidersV10,
   environmentConfigurationSkillsUploadV10,
-  environmentBuiltInSkillsListV10,
-  environmentBuiltInSkillsListV11,
-  environmentBuiltInSkillsListUpgradeV10ToV11,
-  environmentBuiltInSkillsReadV10,
-  environmentBuiltInSkillsReadV11,
-  environmentBuiltInSkillsReadUpgradeV10ToV11,
   environmentHistoryV10,
   environmentPlansListV10,
   environmentPlansListV11,
@@ -406,42 +400,6 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
         0: {
           contract: environmentConfigurationSkillsSetPolicyV10,
           upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.builtInSkills.list": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: environmentBuiltInSkillsListV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: environmentBuiltInSkillsListV11,
-          upgradeFromPreviousVersion:
-            environmentBuiltInSkillsListUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.builtInSkills.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: environmentBuiltInSkillsReadV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: environmentBuiltInSkillsReadV11,
-          upgradeFromPreviousVersion:
-            environmentBuiltInSkillsReadUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

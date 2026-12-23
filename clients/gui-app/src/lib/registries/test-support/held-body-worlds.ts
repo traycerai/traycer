@@ -35,6 +35,8 @@ export const line = (...words: readonly string[]): readonly string[] => [
 
 export interface WorldOptions {
   readonly startsOnPool?: true;
+  /** The servers serve other documents than those of the run before. */
+  readonly afterRestart?: true;
   readonly name: string;
   readonly userId: string;
   readonly companionParagraphs?: readonly string[];
@@ -43,6 +45,8 @@ export interface WorldOptions {
     paragraphs: readonly string[],
     clientId: number,
   ) => Y.Doc;
+  /** What the servers say they took in, by the document it was made in. */
+  readonly sessionRecords?: ReadonlyMap<string, Y.Snapshot>;
   readonly typeOnceShown?: BodyEdit;
   /** What the mounted editor's hand-off answers to `drain`; true when absent. */
   readonly editorDrain?: () => boolean;
@@ -115,7 +119,12 @@ export async function startWorld(options: WorldOptions): Promise<World> {
       return pending;
     };
   }
+  const kept = Object.keys(localStorage)
+    .filter((key) => key.includes("held-body-unnoted:"))
+    .map((key) => [key, localStorage.getItem(key) ?? ""] as const);
   restoreWorld = rigModule.prepareHeldBodyReleaseWorld();
+  // The rig starts on empty storage; what the journal left there stays.
+  for (const [key, value] of kept) localStorage.setItem(key, value);
   const open = () =>
     rigModule.openReleaseRig({
       name: options.name,
@@ -126,8 +135,12 @@ export async function startWorld(options: WorldOptions): Promise<World> {
       minors: MINORS,
       staysOnComputer: false,
       ...(options.startsOnPool === true ? { startsOnPool: true } : {}),
+      ...(options.afterRestart === true ? { afterRestart: true } : {}),
       userId: options.userId,
       ...(options.makeBody === undefined ? {} : { makeBody: options.makeBody }),
+      ...(options.sessionRecords === undefined
+        ? {}
+        : { sessionRecords: options.sessionRecords }),
       ...(options.typeOnceShown === undefined
         ? {}
         : { typeOnceShown: options.typeOnceShown }),

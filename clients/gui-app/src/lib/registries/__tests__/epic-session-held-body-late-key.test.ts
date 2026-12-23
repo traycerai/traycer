@@ -111,7 +111,7 @@ async function expectPlacedOnce(rig: ReleaseRig, line: string): Promise<void> {
   ).toEqual([]);
 }
 
-async function expectUnansweredBranches(
+async function expectUnansweredWordsOnce(
   rig: FocusRig,
   suffixes: readonly string[],
 ): Promise<void> {
@@ -119,16 +119,8 @@ async function expectUnansweredBranches(
     await rig.servers.drive();
     const lines = rig.text();
     const snapshot = rig.servers.snapshot();
-    expect(lines).toHaveLength(2);
-    expect(
-      lines.some(
-        (line) =>
-          line.includes("published words vn2a vn2b") && !line.includes("vn2c"),
-      ),
-    ).toBe(true);
-    expect(
-      lines.some((line) => suffixes.every((suffix) => line.includes(suffix))),
-    ).toBe(true);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("published words vn2a vn2b");
     const allText = lines.join(" ");
     for (const suffix of suffixes) {
       expect(allText.split(suffix)).toHaveLength(2);
@@ -444,6 +436,10 @@ it.each([
       minors: { pool: 5, computer: 5 },
     });
     const servers = rig.servers;
+    const expectWordsOnce = (suffixes: readonly string[]): Promise<void> =>
+      answerAll
+        ? rig.reaches([`published words vn2a vn2b ${suffixes.join(" ")}`])
+        : expectUnansweredWordsOnce(rig, suffixes);
     servers.otherWindowTypesOnPool("vn2a");
     const lagging = servers.poolSavedUpdate();
     await rig.clickInto(0, rig.text()[0]?.length ?? 0);
@@ -454,6 +450,7 @@ it.each([
       inFlight: !answerAll,
       owed: !answerAll,
     });
+    if (!answerAll) servers.serversRecordWhatArrived("answered");
     await servers.poolLeaves();
     const prepare = holdNextPrepareResult();
     await servers.computerSeeds({
@@ -488,20 +485,12 @@ it.each([
       prepare.release();
     }
     await servers.drive();
-    if (answerAll) {
-      await rig.reaches(["published words vn2a vn2b vn2c vn2d"]);
-    } else {
-      await expectUnansweredBranches(rig, ["vn2c", "vn2d"]);
-    }
+    await expectWordsOnce(["vn2c", "vn2d"]);
     expect(rig.editorRoot()).toBe(root);
     expect(servers.snapshot().computerWrites).toBe(1);
     await rig.typeKeys(" vn2e");
     await servers.send();
-    if (answerAll) {
-      await rig.reaches(["published words vn2a vn2b vn2c vn2d vn2e"]);
-    } else {
-      await expectUnansweredBranches(rig, ["vn2c", "vn2d", "vn2e"]);
-    }
+    await expectWordsOnce(["vn2c", "vn2d", "vn2e"]);
     expect(rig.editorRoot()).toBe(root);
   },
   20_000,

@@ -1,11 +1,14 @@
 import {
+  matchQuery,
   MutationCache,
   type MutationCacheNotifyEvent,
   notifyManager,
+  type Query,
   QueryCache,
   QueryClient,
   type InvalidateOptions,
   type InvalidateQueryFilters,
+  type QueryFilters,
   type QueryKey,
 } from "@tanstack/react-query";
 import {
@@ -41,6 +44,32 @@ const SAFE_QUERY_KEY_MARKERS = new Set([
   "listChangedFiles",
   "fileDiff",
 ]);
+
+class AppQueryCache extends QueryCache {
+  /**
+   * TanStack answers an exact key by hashing it again for every query in the
+   * cache. Every query here is filed under `hashAppQueryKey`, so one lookup
+   * finds the only query that can match.
+   */
+  override findAll(filters: QueryFilters | undefined): Query[] {
+    if (filters?.exact !== true || filters.queryKey === undefined)
+      return super.findAll(filters);
+    const query = this.get(hashAppQueryKey(filters.queryKey));
+    return query !== undefined && matchQuery(filters, query) ? [query] : [];
+  }
+
+  override find<TQueryFnData, TError, TData>(
+    filters: QueryFilters & { readonly queryKey: QueryKey },
+  ): Query<TQueryFnData, TError, TData> | undefined {
+    if (filters.exact === false) return super.find(filters);
+    const query = this.get<TQueryFnData, TError, TData>(
+      hashAppQueryKey(filters.queryKey),
+    );
+    return query !== undefined && matchQuery({ ...filters, exact: true }, query)
+      ? query
+      : undefined;
+  }
+}
 
 class AppMutationCache extends MutationCache {
   override notify(event: MutationCacheNotifyEvent): void {
@@ -105,7 +134,7 @@ class AppQueryClient extends QueryClient {
  */
 export function createAppQueryClient(): QueryClient {
   const client = new AppQueryClient({
-    queryCache: new QueryCache({
+    queryCache: new AppQueryCache({
       onError: (error, query) => {
         appLogger.warn("[query] request failed", {
           queryKey: summarizeQueryKey(query.queryKey),

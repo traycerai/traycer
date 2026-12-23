@@ -6,33 +6,16 @@ import {
 import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 /**
- * Pure projection + Y.Doc-mutation helpers shared between the projector
- * and the store's mutation actions. No React, no zustand, no module
- * state - every function takes its inputs explicitly so it can be
+ * Pure projection helpers for the open-epic projector. No React, no zustand,
+ * no module state - every function takes its inputs explicitly so it can be
  * exhaustively unit-tested.
- *
- * Y.Doc shape this projects from (mirrors the host V200 epic schema):
- *
- *   doc.getMap("epic") = {
- *     title:                    string,
- *     artifacts: Y.Map<string, Y.Map<{
- *        id, kind, title, parentId, createdAt, updatedAt,
- *        artifactRoomId?: string, status?: number,
- *     }>>,
- *     chats:     Y.Map<string, Y.Map<{
- *        id, title, parentId, createdAt, updatedAt, userId, ...
- *     }>>,  // messages/blocks live in flat YKeyValue collections; the GUI
- *           // never reads them from the doc (chat.subscribe streams Message[])
- *   }
  */
-import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type {
   ChatOldHistory,
   ChatRecordOrigin,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
-import * as Y from "yjs";
 import type {
   DeadPendingMutation,
   PendingMetadataOverlay,
@@ -69,107 +52,6 @@ import { displayTitle } from "@/lib/display-title";
 import { DEFAULT_SORT_MODE, makeNodeComparator } from "@/lib/epic-sort";
 
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
-
-// ─── Type-narrow Y.Doc readers ────────────────────────────────────────────
-
-export function getEpicMap(doc: Y.Doc): Y.Map<unknown> {
-  return doc.getMap("epic");
-}
-
-export function getArtifactsMap(doc: Y.Doc): Y.Map<unknown> | null {
-  const value = getEpicMap(doc).get("artifacts");
-  return value instanceof Y.Map ? (value as Y.Map<unknown>) : null;
-}
-
-export function getDeletedArtifactsMap(doc: Y.Doc): Y.Map<unknown> | null {
-  const value = getEpicMap(doc).get("deletedArtifacts");
-  return value instanceof Y.Map ? (value as Y.Map<unknown>) : null;
-}
-
-export function getDeletedArtifactEntry(
-  doc: Y.Doc,
-  id: string,
-): Y.Map<unknown> | null {
-  const map = getDeletedArtifactsMap(doc);
-  if (map === null) return null;
-  const entry = map.get(id);
-  return entry instanceof Y.Map ? (entry as Y.Map<unknown>) : null;
-}
-
-export function getChatsMap(doc: Y.Doc): Y.Map<unknown> | null {
-  const value = getEpicMap(doc).get("chats");
-  return value instanceof Y.Map ? (value as Y.Map<unknown>) : null;
-}
-
-export function getArtifactEntry(
-  doc: Y.Doc,
-  id: string,
-): Y.Map<unknown> | null {
-  const map = getArtifactsMap(doc);
-  if (map === null) return null;
-  const entry = map.get(id);
-  return entry instanceof Y.Map ? (entry as Y.Map<unknown>) : null;
-}
-
-export function getChatEntry(doc: Y.Doc, id: string): Y.Map<unknown> | null {
-  const map = getChatsMap(doc);
-  if (map === null) return null;
-  const entry = map.get(id);
-  return entry instanceof Y.Map ? (entry as Y.Map<unknown>) : null;
-}
-
-export function readMaybeString(map: Y.Map<unknown>, key: string): string {
-  const value = map.get(key);
-  return typeof value === "string" ? value : "";
-}
-
-export function readMaybeNumber(map: Y.Map<unknown>, key: string): number {
-  const value = map.get(key);
-  return typeof value === "number" ? value : 0;
-}
-
-export function readMaybeBoolean(map: Y.Map<unknown>, key: string): boolean {
-  const value = map.get(key);
-  return typeof value === "boolean" ? value : false;
-}
-
-export function readMaybeNullableString(
-  map: Y.Map<unknown>,
-  key: string,
-): string | null {
-  const value = map.get(key);
-  return typeof value === "string" ? value : null;
-}
-
-/**
- * Nullable-number reader for fields whose ABSENCE is meaningful (`archivedAt`),
- * unlike {@link readMaybeNumber}, which floors a missing value to `0`. A record
- * persisted before the field existed must project as `null` ("not archived"),
- * and `0` would read as an epoch-zero archive timestamp instead.
- */
-export function readMaybeNullableNumber(
-  map: Y.Map<unknown>,
-  key: string,
-): number | null {
-  const value = map.get(key);
-  return typeof value === "number" ? value : null;
-}
-
-export function readArtifactKind(map: Y.Map<unknown>): EpicArtifactKind | null {
-  const value = map.get("kind");
-  if (
-    value === "spec" ||
-    value === "ticket" ||
-    value === "story" ||
-    value === "review" ||
-    value === "html" ||
-    value === "canvas" ||
-    value === "file"
-  ) {
-    return value;
-  }
-  return null;
-}
 
 // ─── Per-entry projectors ─────────────────────────────────────────────────
 
@@ -391,6 +273,55 @@ export function arrayShallowEq<T>(a: readonly T[], b: readonly T[]): boolean {
     if (a[i] !== b[i]) return false;
   }
   return true;
+}
+
+function pickStableIds(
+  next: readonly string[],
+  prev: readonly string[],
+): readonly string[] {
+  if (arrayShallowEq(next, prev)) return prev;
+  if (next.length === 0) return EMPTY_ARRAY;
+  return next;
+}
+
+/**
+ * Splice previously published row references into a freshly-computed
+ * `byId`/`allIds` slice. Returns the PREVIOUS slice by reference when every
+ * row and the id order survived, so a full projection that changed nothing in
+ * this slice is invisible to its subscribers.
+ */
+export function spliceIdSlice<T>(
+  next: {
+    readonly byId: Readonly<Record<string, T>>;
+    readonly allIds: readonly string[];
+  },
+  prev: {
+    readonly byId: Readonly<Record<string, T>>;
+    readonly allIds: readonly string[];
+  },
+  eq: (a: T, b: T) => boolean,
+): {
+  readonly byId: Readonly<Record<string, T>>;
+  readonly allIds: readonly string[];
+} {
+  const nextKeys = Object.keys(next.byId);
+  let identical = nextKeys.length === Object.keys(prev.byId).length;
+  let sameAsNext = true;
+  const byId: Record<string, T> = {};
+  for (const key of nextKeys) {
+    const row = next.byId[key];
+    if (Object.hasOwn(prev.byId, key) && eq(prev.byId[key], row)) {
+      byId[key] = prev.byId[key];
+      if (prev.byId[key] !== row) sameAsNext = false;
+    } else {
+      byId[key] = row;
+      identical = false;
+    }
+  }
+  const allIds = pickStableIds(next.allIds, prev.allIds);
+  if (identical && allIds === prev.allIds) return prev;
+  if (sameAsNext && allIds === next.allIds) return next;
+  return { byId, allIds };
 }
 
 // ─── Slice builders (full-doc sweep) ──────────────────────────────────────
@@ -621,7 +552,10 @@ export function chatRecordsSlice(
 export function chatSlicesEq(a: ChatsSlice, b: ChatsSlice): boolean {
   if (a === b) return true;
   if (!arrayShallowEq(a.allIds, b.allIds)) return false;
-  return a.allIds.every((id) => chatProjectionsEq(a.byId[id], b.byId[id]));
+  return a.allIds.every(
+    (id) =>
+      a.byId[id] === b.byId[id] || chatProjectionsEq(a.byId[id], b.byId[id]),
+  );
 }
 
 /**
@@ -640,9 +574,6 @@ function ownedChatRecords(records: ChatsSlice): ChatsSlice {
   }
   return allIds.length === 0 ? EMPTY_CHATS_SLICE : { byId, allIds };
 }
-
-/** Ask the host to include document-resident chats in the list. */
-export const GUI_PROJECTS_EPIC_DOC_REPLICA = false;
 
 interface RawTreeRecord {
   readonly id: string;
@@ -845,31 +776,4 @@ export function composeEpicProjection(
     chats: overlaidChats,
     tree,
   };
-}
-
-// ─── Y.Doc mutation helpers (used by store actions) ───────────────────────
-
-export type AddableArtifactType =
-  | "chat"
-  | "spec"
-  | "ticket"
-  | "story"
-  | "review";
-
-export const NEW_ARTIFACT_TITLES: Readonly<
-  Record<AddableArtifactType, string>
-> = {
-  chat: "New agent",
-  spec: "New spec",
-  ticket: "New ticket",
-  story: "New story",
-  review: "New review",
-};
-
-export function ensureMap(parent: Y.Map<unknown>, key: string): Y.Map<unknown> {
-  const existing = parent.get(key);
-  if (existing instanceof Y.Map) return existing as Y.Map<unknown>;
-  const next = new Y.Map<unknown>();
-  parent.set(key, next);
-  return next;
 }

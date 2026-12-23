@@ -1468,8 +1468,13 @@ export function replaceTab(
   // Another tab already holding `node` takes over; the outgoing tab itself,
   // which may share `node`'s identity (a terminal giving way to the chat it
   // became), is swapped in place, keeping its pane, split and position.
+  // When closing a duplicate that is NOT the active tab, leave focus where the
+  // user is instead of stealing it to the existing tab.
   if (findPaneTabForRefExcept(state, node, instanceId) !== null) {
-    return openTile(closeTab(state, paneId, instanceId), node, false, null);
+    const wasActive =
+      state.activePaneId === paneId && pane.activeTabId === instanceId;
+    const closed = closeTab(state, paneId, instanceId);
+    return wasActive ? openTile(closed, node, false, null) : closed;
   }
   const rename = (id: string): string =>
     id === instanceId ? node.instanceId : id;

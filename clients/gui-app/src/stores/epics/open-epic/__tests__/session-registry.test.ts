@@ -98,17 +98,7 @@ function buildTestHandle(id: string, dirty: boolean): TestHandle {
     // promise that expires the next time the interface grows a member - which
     // is how this line came to need editing at all.
     ...base,
-    // Re-declared as getters ON TOP of the spread, because these three are the
-    // members a spread would get WRONG rather than merely miss: the harness
-    // declares them as getters precisely because a replica replacement swaps
-    // the live `Y.Doc` and `Awareness`, and a spread freezes whichever pair
-    // existed at wrap time. `store` follows them for the same reason.
-    get doc() {
-      return base.doc;
-    },
-    get awareness() {
-      return base.awareness;
-    },
+    // Re-declared as a getter ON TOP of the spread, which would freeze it.
     get store() {
       return base.store;
     },
@@ -171,12 +161,6 @@ function withHostId(th: TestHandle, hostId: string): TestHandle {
     handle: {
       ...th.handle,
       hostId,
-      get doc() {
-        return th.handle.doc;
-      },
-      get awareness() {
-        return th.handle.awareness;
-      },
       get store() {
         return th.handle.store;
       },
@@ -2740,12 +2724,6 @@ describe("retained unsynced buffers across a host re-point (F10)", () => {
       ...built.handle,
       get epicId() {
         return built.handle.epicId;
-      },
-      get doc() {
-        return built.handle.doc;
-      },
-      get awareness() {
-        return built.handle.awareness;
       },
       get store() {
         return built.handle.store;

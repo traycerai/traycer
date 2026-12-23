@@ -1559,39 +1559,41 @@ function foldMessageCount(folded: readonly TranscriptListRow[]): number | null {
   let messages = 0;
   for (const row of folded) {
     if (row.kind === "fold") continue;
-    const description = foldRowDescription(row);
-    if (description === null) return null;
-    if (description.role === "assistant") {
-      const turn = assistantRowTurnKey(description.rowId);
+    const described = row.kind === "placeholder" ? row.entry : row.model;
+    if (described === null) return null;
+    if (described.role === "assistant") {
+      const turn = foldedTurnKey(described);
       if (turn !== null) turns.add(turn);
-    } else if (description.role === "user" && !description.reaction) {
+    } else if (described.role === "user" && !isPersonReactionRow(row)) {
       messages += 1;
     }
   }
   return messages + turns.size;
 }
 
-/** What the fold count reads of a row, whether it is drawn or only described. */
-function foldRowDescription(
+const foldedTurnKeys = new WeakMap<
+  RowSkeletonEntry | ChatMessageModel,
+  string | null
+>();
+
+/** Held by row: the count runs over the whole old part on every delta. */
+function foldedTurnKey(
+  row: RowSkeletonEntry | ChatMessageModel,
+): string | null {
+  const held = foldedTurnKeys.get(row);
+  if (held !== undefined) return held;
+  const turn = assistantRowTurnKey("rowId" in row ? row.rowId : row.id);
+  foldedTurnKeys.set(row, turn);
+  return turn;
+}
+
+/** Whether a described row is a person's reaction, drawn or only described. */
+function isPersonReactionRow(
   row: Exclude<TranscriptListRow, { readonly kind: "fold" }>,
-): {
-  readonly rowId: string;
-  readonly role: ChatMessageModel["role"];
-  readonly reaction: boolean;
-} | null {
-  if (row.kind === "placeholder") {
-    if (row.entry === null) return null;
-    return {
-      rowId: row.entry.rowId,
-      role: row.entry.role,
-      reaction: isPersonReactionEntry(row.entry),
-    };
-  }
-  return {
-    rowId: row.model.id,
-    role: row.model.role,
-    reaction: personReactionOfRow(row.model) !== null,
-  };
+): boolean {
+  return row.kind === "placeholder"
+    ? row.entry !== null && isPersonReactionEntry(row.entry)
+    : personReactionOfRow(row.model) !== null;
 }
 
 function unfoldedTranscriptListRows(

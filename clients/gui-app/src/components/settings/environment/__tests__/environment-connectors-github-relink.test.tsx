@@ -80,7 +80,6 @@ import {
 } from "./connector-return-runtime-test-support";
 
 const LINK = "Link my account";
-const UNLINK = "Unlink";
 const OWNER_LINE =
   "Only an owner of this account on GitHub can connect it here.";
 const MISMATCH_LINE =
@@ -413,7 +412,6 @@ describe("the relink offer on the Connectors page", () => {
       result: MISMATCH,
       line: FAILED_LINE,
       links: 1,
-      unlinks: 0,
     },
     {
       title: "the viewer is linked",
@@ -424,7 +422,6 @@ describe("the relink offer on the Connectors page", () => {
       result: MISMATCH,
       line: FAILED_LINE,
       links: 0,
-      unlinks: 1,
     },
     {
       title: "the refusal names the linked login",
@@ -435,7 +432,6 @@ describe("the relink offer on the Connectors page", () => {
       result: { ...MISMATCH, linkedLogin: "octo-1" },
       line: MISMATCH_LINE,
       links: 0,
-      unlinks: 0,
     },
     {
       title: "GitHub refused for another reason",
@@ -450,7 +446,6 @@ describe("the relink offer on the Connectors page", () => {
       },
       line: OWNER_LINE,
       links: 0,
-      unlinks: 0,
     },
     {
       title: "only a status read carries the refusal",
@@ -461,7 +456,6 @@ describe("the relink offer on the Connectors page", () => {
       result: MISMATCH,
       line: FAILED_LINE,
       links: 0,
-      unlinks: 0,
     },
   ] as const)(
     "shows the failed line without a second Link my account when $title",
@@ -473,7 +467,6 @@ describe("the relink offer on the Connectors page", () => {
       result,
       line,
       links,
-      unlinks,
     }) => {
       const { harness, wire, runtime } = await mountAnswering({
         accounts,
@@ -491,9 +484,6 @@ describe("the relink offer on the Connectors page", () => {
       expect(await within(github).findByText(line)).toBeTruthy();
       await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
       expect(linkButtons(github)).toHaveLength(links);
-      expect(
-        within(github).queryAllByRole("button", { name: UNLINK }),
-      ).toHaveLength(unlinks);
       expect(wire.prepares().map((call) => call.body.purpose)).toEqual([
         "install",
       ]);
@@ -993,11 +983,15 @@ describe("GithubFeedback", () => {
     github: true,
     key: "github-install",
     name: "GitHub",
+    catalogueId: "github",
     phase: 1,
     state: { kind: "failed" },
     busy: false,
+    cancelling: false,
     exhausted: false,
     copyLimit: false,
+    workspace: null,
+    asksForEvents: false,
     line: FAILED_LINE,
     relink: true,
   };
@@ -1020,7 +1014,6 @@ describe("GithubFeedback", () => {
       person: null,
       connect: () => undefined,
       link: input.link,
-      unlink: () => undefined,
       disconnect: () => undefined,
     };
   }

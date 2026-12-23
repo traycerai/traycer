@@ -3,10 +3,10 @@
  * is not fully loaded is only a candidate - never counted in `total`, never
  * the active stop - until stepping onto it reads the row (`requestIndexRead`,
  * no viewport move) and the client scan either confirms it (it becomes a real
- * stop) or drops it (the walk continues). The census rows are index text the
+ * stop) or drops it (the walk continues). The census rows are host text the
  * transcript does not paint; each is read and dropped, never advertised.
  *
- * The harness (renderFind, transcriptOf, userSpec, assistantRecord, fakeIndex,
+ * The harness (renderFind, transcriptOf, userSpec, assistantRecord, fakeFind,
  * hostFixture, mountRow, installMockHighlights, installFrameQueue/flushFrames,
  * EXCLUSION_TAIL) is adapted from `chat-find-index-backed.test.tsx`; see that
  * file's header for its description.
@@ -33,12 +33,11 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import { findTextMatches } from "@traycer/protocol/common/find-text";
 import {
-  type ChatSearchMessageHit,
-  type ChatSearchRequest,
-  type ChatSearchResponse,
-  type ChatSearchTier,
-} from "@traycer/protocol/host/chat-search/schemas";
+  type ChatFindRequest,
+  type ChatFindResponse,
+} from "@traycer/protocol/host/chat-find/schemas";
 import {
   buildChatFindRows,
   chatFindCoverageMessage,
@@ -97,7 +96,7 @@ const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
 const EMPTY_PROMOTED: ReadonlySet<string> = new Set<string>();
 const EXCLUSION_TAIL =
-  "older reasoning, subagent and tool output are not indexed.";
+  "older reasoning, subagent and tool output are not searched.";
 
 // ---------------------------------------------------------------------------
 // The caveat copy (`chatFindIndexCoverageMessage`,
@@ -297,77 +296,39 @@ function userSpec(
 
 interface FakeDoc {
   readonly messageId: string;
-  readonly tier: ChatSearchTier;
   readonly createdAt: number;
+  /** Everything the host reads of this message. */
   readonly text: string;
 }
 
-function asciiLower(text: string): string {
-  return text.replace(/[A-Z]/g, (character) => character.toLowerCase());
-}
-
-function fakeIndex(
+/**
+ * `chat.find` over `docs`: the product's own matcher, newest first, and a
+ * cursor that is opaque to the app.
+ */
+function fakeFind(
   docs: ReadonlyArray<FakeDoc>,
-): MockMethodHandler<HostRpcRegistry, "chat.search"> {
-  return (params: ChatSearchRequest): ChatSearchResponse => {
-    expect(params.scope).toEqual({
-      kind: "chat",
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
-    });
-    expect(params.mode).toBe("substring");
-    const needle = asciiLower(params.query.trim());
-    const tiers = params.tiers ?? ["user", "assistant", "notice"];
-    const to = params.dateRange?.to ?? null;
+): MockMethodHandler<HostRpcRegistry, "chat.find"> {
+  return (params: ChatFindRequest): ChatFindResponse => {
+    expect(params).toMatchObject({ epicId: EPIC_ID, chatId: CHAT_ID });
     const matching = docs
       .filter(
         (doc) =>
-          tiers.includes(doc.tier) &&
-          (to === null || doc.createdAt <= to) &&
-          asciiLower(doc.text).includes(needle),
+          findTextMatches(doc.text, params.query, params.matchCase).length > 0,
       )
       .toSorted((left, right) => right.createdAt - left.createdAt);
-    const offset =
-      params.messageCursor === null ? 0 : Number(params.messageCursor);
-    const page = matching.slice(offset, offset + params.messageLimit);
-    const hitOf = (doc: FakeDoc): ChatSearchMessageHit => ({
-      messageId: doc.messageId,
-      tier: doc.tier,
-      createdAt: doc.createdAt,
-      interAgent: false,
-      truncated: false,
-      snippet: { text: doc.text, highlights: [] },
-    });
+    const offset = params.cursor === null ? 0 : Number(params.cursor);
+    const end = offset + params.limit;
     return {
-      chatMatches: [],
-      chatNextCursor: null,
-      messageMatches:
-        matching.length === 0
-          ? []
-          : [
-              {
-                epicId: EPIC_ID,
-                ownerUserId: "user-1",
-                chatId: CHAT_ID,
-                title: "chat",
-                lifecycleState: "active",
-                updatedAt: 1,
-                matchCount: matching.length,
-                best: hitOf(matching[0]),
-                messages: page.map(hitOf),
-              },
-            ],
-      messageNextCursor:
-        offset + params.messageLimit < matching.length
-          ? String(offset + params.messageLimit)
-          : null,
-      indexState: "partial",
+      hits: matching
+        .slice(offset, end)
+        .map(({ messageId, createdAt }) => ({ messageId, createdAt })),
+      nextCursor: end < matching.length ? String(end) : null,
     };
   };
 }
 
 function hostFixture(
-  handler: MockMethodHandler<HostRpcRegistry, "chat.search">,
+  handler: MockMethodHandler<HostRpcRegistry, "chat.find">,
 ): {
   readonly client: HostClient<HostRpcRegistry>;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
@@ -382,7 +343,7 @@ function hostFixture(
       requestCount += 1;
       return `req-${requestCount}`;
     },
-    handlers: { "chat.search": handler },
+    handlers: { "chat.find": handler },
   });
   const hostClient = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -688,7 +649,7 @@ function flushFrames(): void {
 
 const CANCELLATION_TITLE =
   "Fallback ended - no further providers will be tried for this turn";
-// The notice's message carries the query, so the index (which holds a
+// The notice's message carries the query, so the host (which reads a
 // notice's title AND message) really answers "needle" for it.
 const SETTLED_MESSAGE = "What was tried near the needle is recorded below.";
 const CANCELLATION_INDEX_TEXT = `${CANCELLATION_TITLE}\n${SETTLED_MESSAGE}`;
@@ -764,14 +725,13 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
 
   it("F14-1: an unloaded notice-only hit is a candidate, not counted, until read", async () => {
     const host = hostFixture(
-      fakeIndex([
+      fakeFind([
         {
           messageId: "a-cancel",
-          tier: "notice",
           createdAt: 20,
           text: CANCELLATION_INDEX_TEXT,
         },
-        { messageId: "u-new", tier: "user", createdAt: 100, text: NEW_TEXT },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
       ]),
     );
     const find = renderFind({
@@ -801,7 +761,7 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      // NEW CONTRACT: the candidate is never in `total` before it is read.
+      // The candidate is never in `total` before it is read.
       expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
     });
     expect(adapter.getSnapshot()).toMatchObject({
@@ -812,14 +772,13 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
 
   it("F14-2: stepping onto the candidate reads it, then DROPS on hydration (still hidden)", async () => {
     const host = hostFixture(
-      fakeIndex([
+      fakeFind([
         {
           messageId: "a-cancel",
-          tier: "notice",
           createdAt: 20,
           text: CANCELLATION_INDEX_TEXT,
         },
-        { messageId: "u-new", tier: "user", createdAt: 100, text: NEW_TEXT },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
       ]),
     );
     const totalHistory: number[] = [];
@@ -892,7 +851,7 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     });
 
     expect(requestIndexRead).toHaveBeenLastCalledWith(null);
-    // NEW CONTRACT: never advertised at any point in the recorded history.
+    // Never advertised at any point in the recorded history.
     expect(totalHistory.every((total) => total <= 1)).toBe(true);
     // The walk continues in the same direction (previous); no other older
     // stop remains, so it wraps to the loaded match.
@@ -907,14 +866,13 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
 
   function queuePausedScenario(support: boolean | null) {
     const host = hostFixture(
-      fakeIndex([
+      fakeFind([
         {
           messageId: "a-queue",
-          tier: "notice",
           createdAt: 20,
           text: QUEUE_MESSAGE,
         },
-        { messageId: "u-new", tier: "user", createdAt: 100, text: NEW_TEXT },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
       ]),
     );
     const find = renderFind({
@@ -1067,14 +1025,13 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
   it("F14-6 (control): the FALLBACK_EXHAUSTED notice is CONFIRMED and painted", async () => {
     const highlights = installMockHighlights();
     const host = hostFixture(
-      fakeIndex([
+      fakeFind([
         {
           messageId: "a-exhausted",
-          tier: "notice",
           createdAt: 20,
           text: CANCELLATION_INDEX_TEXT,
         },
-        { messageId: "u-new", tier: "user", createdAt: 100, text: NEW_TEXT },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
       ]),
     );
     const find = renderFind({
@@ -1169,20 +1126,13 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
       message: `What was tried near the ${QUERY} is recorded below.`,
     };
     const host = hostFixture(
-      fakeIndex([
+      fakeFind([
         {
           messageId: "a-both",
-          tier: "assistant",
           createdAt: 20,
-          text: errorSegment.message,
+          text: `${errorSegment.message}\n${noticeWithQuery.message ?? ""}`,
         },
-        {
-          messageId: "a-both",
-          tier: "notice",
-          createdAt: 20,
-          text: noticeWithQuery.message ?? "",
-        },
-        { messageId: "u-new", tier: "user", createdAt: 100, text: NEW_TEXT },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
       ]),
     );
     const find = renderFind({
@@ -1273,14 +1223,13 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
 
   it("F14-10: onIndexReadFailed marks the candidate unreadable and the walk continues (distinct from a hydration drop)", async () => {
     const host = hostFixture(
-      fakeIndex([
+      fakeFind([
         {
           messageId: "a-cancel",
-          tier: "notice",
           createdAt: 20,
           text: CANCELLATION_INDEX_TEXT,
         },
-        { messageId: "u-new", tier: "user", createdAt: 100, text: NEW_TEXT },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
       ]),
     );
     const totalHistory: number[] = [];
@@ -1333,7 +1282,7 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     });
 
     expect(requestIndexRead).toHaveBeenLastCalledWith(null);
-    // NEW CONTRACT: never advertised at any point in the recorded history,
+    // Never advertised at any point in the recorded history,
     // same as a hydration-based drop.
     expect(totalHistory.every((total) => total <= 1)).toBe(true);
     // The walk continues in the same direction; no other older stop remains,
@@ -1350,14 +1299,13 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     // effect: both ultimately call `onReadFailed` for one read, and the second
     // call must be inert once the first has already ended it.
     const host = hostFixture(
-      fakeIndex([
+      fakeFind([
         {
           messageId: "a-cancel",
-          tier: "notice",
           createdAt: 20,
           text: CANCELLATION_INDEX_TEXT,
         },
-        { messageId: "u-new", tier: "user", createdAt: 100, text: NEW_TEXT },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
       ]),
     );
     const find = renderFind({
@@ -1413,20 +1361,18 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
 
   it("F14-12: an errored locate on one candidate hands the step to the NEXT older candidate", async () => {
     const host = hostFixture(
-      fakeIndex([
+      fakeFind([
         {
           messageId: "a-cancel-near",
-          tier: "notice",
           createdAt: 20,
           text: CANCELLATION_INDEX_TEXT,
         },
         {
           messageId: "a-cancel-far",
-          tier: "notice",
           createdAt: 10,
           text: CANCELLATION_INDEX_TEXT,
         },
-        { messageId: "u-new", tier: "user", createdAt: 100, text: NEW_TEXT },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
       ]),
     );
     const find = renderFind({
@@ -1507,14 +1453,13 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
 
   it("F14-13: a fresh search re-treats a previously-failed candidate as an unread candidate again", async () => {
     const host = hostFixture(
-      fakeIndex([
+      fakeFind([
         {
           messageId: "a-cancel",
-          tier: "notice",
           createdAt: 20,
           text: CANCELLATION_INDEX_TEXT,
         },
-        { messageId: "u-new", tier: "user", createdAt: 100, text: NEW_TEXT },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
       ]),
     );
     const find = renderFind({
@@ -1585,16 +1530,15 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
   it("keeps a read's verdict through eviction: confirmed stays counted, dropped is never read again", async () => {
     const REAL = "an old needle that paints";
     const host = hostFixture(
-      fakeIndex([
-        { messageId: "u-real", tier: "user", createdAt: 10, text: REAL },
-        // The index holds the query; the row paints something else.
+      fakeFind([
+        { messageId: "u-real", createdAt: 10, text: REAL },
+        // The host finds the query; the row paints something else.
         {
           messageId: "u-phantom",
-          tier: "user",
           createdAt: 20,
-          text: "/needle as the index holds it",
+          text: "/needle as the host reads it",
         },
-        { messageId: "u-new", tier: "user", createdAt: 100, text: NEW_TEXT },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
       ]),
     );
     const transcript = (hydrated: boolean): TranscriptState =>
@@ -1698,14 +1642,13 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
 
   function queueHost() {
     return hostFixture(
-      fakeIndex([
+      fakeFind([
         {
           messageId: "a-queue",
-          tier: "notice",
           createdAt: 20,
           text: QUEUE_MESSAGE,
         },
-        { messageId: "u-new", tier: "user", createdAt: 100, text: NEW_TEXT },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
       ]),
     );
   }
@@ -1842,14 +1785,13 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
 
   function realOldHost() {
     return hostFixture(
-      fakeIndex([
+      fakeFind([
         {
           messageId: "u-real",
-          tier: "user",
           createdAt: 10,
           text: "an old needle that paints",
         },
-        { messageId: "u-new", tier: "user", createdAt: 100, text: NEW_TEXT },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
       ]),
     );
   }
@@ -1944,21 +1886,19 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
 
   it("does not carry a step on past a dropped read once the reader navigated away", async () => {
     const host = hostFixture(
-      fakeIndex([
+      fakeFind([
         {
           messageId: "u-real",
-          tier: "user",
           createdAt: 10,
           text: "an old needle that paints",
         },
-        // The index holds the query; the row paints something else.
+        // The host finds the query; the row paints something else.
         {
           messageId: "u-phantom",
-          tier: "user",
           createdAt: 20,
-          text: "/needle as the index holds it",
+          text: "/needle as the host reads it",
         },
-        { messageId: "u-new", tier: "user", createdAt: 100, text: NEW_TEXT },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
       ]),
     );
     const transcript = (phantomHydrated: boolean): TranscriptState =>
@@ -2028,7 +1968,7 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     return transcriptOf(
       [
         userSpec("u-real", 1, "an old needle that paints", false),
-        // Page 1: held rows the index says match and the rows do not paint.
+        // Page 1: held rows the host says match and the rows do not paint.
         ...Array.from({ length: 100 }, (_unused, index) =>
           userSpec(`u-${index}`, index + 2, `a phantom ${index}`, true),
         ),
@@ -2055,24 +1995,21 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     readonly moveWhileLoading: boolean;
   }) {
     const host = hostFixture(
-      fakeIndex([
+      fakeFind([
         {
           messageId: "u-real",
-          tier: "user",
           createdAt: 1,
           text: "an old needle that paints",
         },
         ...Array.from({ length: 100 }, (_unused, index) => ({
           messageId: `u-${index}`,
-          tier: "user" as const,
           createdAt: index + 2,
           text: `needle ${index}`,
         })),
       ]),
     );
     const searchCount = (): number =>
-      host.messenger.calls.filter((call) => call.method === "chat.search")
-        .length;
+      host.messenger.calls.filter((call) => call.method === "chat.find").length;
     const find = renderFind({
       initial: pageTwoTranscript(),
       client: host.client,
@@ -2198,8 +2135,8 @@ function assistantSegmentsRowSpec(input: {
 }
 
 // ===========================================================================
-// Census: index text the transcript does not paint, one row per case. Each
-// row precondition-checks itself: the query IS in the fake index's text, and
+// Census: host text the transcript does not paint, one row per case. Each
+// row precondition-checks itself: the query IS in the fake host's text, and
 // is NOT in any unit `buildChatFindRows` produces for the HYDRATED version of
 // the same message - so the row cannot pass vacuously.
 // ===========================================================================
@@ -2266,8 +2203,7 @@ const SUBAGENT_NESTED_TOOL_MODEL: ChatMessageModel = assistantSegmentsRow({
 
 interface CensusRow {
   readonly name: string;
-  readonly indexText: string;
-  readonly indexTier: ChatSearchTier;
+  readonly hostText: string;
   readonly query: string;
   readonly hydratedModel: ChatMessageModel;
 }
@@ -2279,8 +2215,7 @@ const CENSUS_ROWS: ReadonlyArray<CensusRow> = [
     // the block out of `visibleBlocks` before any segment is built - so the
     // hydrated row simply has no segment for it.
     name: "a Codex retry error after its turn ended",
-    indexText: "Reconnecting to Codex: needle timeout",
-    indexTier: "assistant",
+    hostText: "Reconnecting to Codex: needle timeout",
     query: "needle",
     hydratedModel: assistantSegmentsRow({
       rowId: "assistant:t-retry",
@@ -2293,8 +2228,7 @@ const CENSUS_ROWS: ReadonlyArray<CensusRow> = [
     // 2. An approval's `inputSummary` - find indexes only the verdict and
     // `toolName ?? description` (approvalHeaderSearchText).
     name: "an approval's inputSummary",
-    indexText: "reading needle.txt before approval",
-    indexTier: "card",
+    hostText: "reading needle.txt before approval",
     query: "needle",
     hydratedModel: assistantSegmentsRow({
       rowId: "assistant:t-approval",
@@ -2317,8 +2251,7 @@ const CENSUS_ROWS: ReadonlyArray<CensusRow> = [
     // 3. A markdown link target: `[text](url)` - `tokenToText` for a "link"
     // token returns the LABEL's tokens, never the href.
     name: "a markdown link's URL, [text](url)",
-    indexText: "see https://example.com/needle for details",
-    indexTier: "assistant",
+    hostText: "see https://example.com/needle for details",
     query: "needle",
     hydratedModel: assistantSegmentsRow({
       rowId: "assistant:t-link",
@@ -2338,8 +2271,7 @@ const CENSUS_ROWS: ReadonlyArray<CensusRow> = [
     // 4. A TRAYCER_NEXT_STEPS option line - find indexes only the prose
     // (`part.prose`), never an option's own `prompt` text.
     name: "a TRAYCER_NEXT_STEPS option line's own text",
-    indexText: "pick the needle option next",
-    indexTier: "assistant",
+    hostText: "pick the needle option next",
     query: "needle",
     hydratedModel: assistantSegmentsRow({
       rowId: "assistant:t-next-steps",
@@ -2365,11 +2297,10 @@ const CENSUS_ROWS: ReadonlyArray<CensusRow> = [
   },
   {
     // 5. A `$`-written skill chip - literal fixture copied from
-    // chat-find-projection.test.ts's own "$-triggered chip" cell: the index
-    // holds the canonical `/name`, the rendered chip is `$name`.
-    name: "a $-written skill chip (index holds /name, DOM paints $name)",
-    indexText: "/traycer-implement the runtime ticket",
-    indexTier: "user",
+    // chat-find-projection.test.ts's own "$-triggered chip" cell: the host
+    // reads the canonical `/name`, the rendered chip is `$name`.
+    name: "a $-written skill chip (host reads /name, DOM paints $name)",
+    hostText: "/traycer-implement the runtime ticket",
     query: "/traycer-implement",
     hydratedModel: {
       ...makeMessageAt(0, "user", 5),
@@ -2398,8 +2329,7 @@ const CENSUS_ROWS: ReadonlyArray<CensusRow> = [
     // painted (`providerNoticeSegmentSearchText`'s `fallback_applied` branch
     // discards `message`).
     name: "a fallback_applied notice's message field",
-    indexText: "Moved routing because of a needle in the pipeline",
-    indexTier: "notice",
+    hostText: "Moved routing because of a needle in the pipeline",
     query: "needle",
     hydratedModel: assistantSegmentsRow({
       rowId: "assistant:t-applied",
@@ -2428,8 +2358,7 @@ const CENSUS_ROWS: ReadonlyArray<CensusRow> = [
     // itself (`segment.id === settled.anchorId`) - its error message is
     // absorbed into the card and indexes nothing at all.
     name: "a settled card's absorbed anchor error message",
-    indexText: "Failed with a needle in the response",
-    indexTier: "assistant",
+    hostText: "Failed with a needle in the response",
     query: "needle",
     hydratedModel: assistantSegmentsRow({
       rowId: "assistant:t-settled",
@@ -2495,7 +2424,7 @@ function censusRowSpec(row: CensusRow, hydrated: boolean): RowSpec {
       };
 }
 
-describe("chat find: census of index text the transcript does not paint", () => {
+describe("chat find: census of text the host reads that the transcript does not paint", () => {
   let scroller: HTMLElement;
   let restoreFrames: () => void;
 
@@ -2526,7 +2455,7 @@ describe("chat find: census of index text the transcript does not paint", () => 
     ).flatMap((projectedRow) => projectedRow.units);
     expect(
       units.some((unit) =>
-        asciiLower(unit.text).includes("grep needle in nested tool"),
+        unit.text.toLowerCase().includes("grep needle in nested tool"),
       ),
     ).toBe(true);
   });
@@ -2534,8 +2463,10 @@ describe("chat find: census of index text the transcript does not paint", () => 
   it.each(CENSUS_ROWS.map((row) => [row.name, row] as const))(
     "%s: never counted; read, then dropped",
     async (_name, row) => {
-      // Precondition 1: the fake index really does hold the query.
-      expect(asciiLower(row.indexText)).toContain(asciiLower(row.query));
+      // Precondition 1: the fake host really does find the query.
+      expect(
+        findTextMatches(row.hostText, row.query, false).length,
+      ).toBeGreaterThan(0);
 
       // Precondition 2: the hydrated projection really does NOT produce any
       // unit containing the query - otherwise this row would pass vacuously.
@@ -2550,8 +2481,8 @@ describe("chat find: census of index text the transcript does not paint", () => 
           drawnReplyQuote: null,
         },
       ).flatMap((projectedRow) => projectedRow.units);
-      const anyUnitMatches = hydratedUnits.some((unit) =>
-        asciiLower(unit.text).includes(asciiLower(row.query)),
+      const anyUnitMatches = hydratedUnits.some(
+        (unit) => findTextMatches(unit.text, row.query, false).length > 0,
       );
       expect(anyUnitMatches).toBe(false);
 
@@ -2562,16 +2493,14 @@ describe("chat find: census of index text the transcript does not paint", () => 
       const requestIndexRead =
         vi.fn<(read: ChatFindIndexRead | null) => void>();
       const host = hostFixture(
-        fakeIndex([
+        fakeFind([
           {
             messageId,
-            tier: row.indexTier,
             createdAt: 5,
-            text: row.indexText,
+            text: row.hostText,
           },
           {
             messageId: "u-new",
-            tier: "user",
             createdAt: 100,
             text: loadedText,
           },

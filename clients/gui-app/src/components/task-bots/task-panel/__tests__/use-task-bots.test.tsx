@@ -25,7 +25,11 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
+import { noteChangedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
+import {
+  EMPTY_CHATS_SLICE,
+  type ChatProjection,
+} from "@/stores/epics/open-epic/types";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
@@ -699,6 +703,59 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     expect(task.stateOf(CHAT_ID).needsYou).toBeNull();
     expect(cleared).not.toBe(withPrompt);
     expect(secondBots()).toBe(cleared);
+  });
+
+  it("keeps every other bot's summary when one chat is renamed", () => {
+    const renamed = bot(CHAT_ID, HOST_A);
+    const task = renderTask([renamed, bot(OTHER_BOT_ID, HOST_A)]);
+    const [first, second] = task.bots();
+
+    act(() => {
+      task.handle.store.setState(({ chats }) => ({
+        chats: {
+          ...chats,
+          byId: { ...chats.byId, [CHAT_ID]: { ...renamed, title: "Renamed" } },
+        },
+      }));
+    });
+
+    const after = task.bots();
+    expect(after[0]).not.toBe(first);
+    expect(after[0].chat.title).toBe("Renamed");
+    expect(after[1]).toBe(second);
+  });
+
+  it("reads the renamed chat's row alone when the change names it", () => {
+    const task = renderTask([bot(CHAT_ID, HOST_A), bot(OTHER_BOT_ID, HOST_A)]);
+    const [, second] = task.bots();
+    const change = (row: Partial<ChatProjection>): void => {
+      act(() => {
+        task.handle.store.setState(({ chats }) => {
+          const byId = {
+            ...chats.byId,
+            [CHAT_ID]: { ...chats.byId[CHAT_ID], ...row },
+          };
+          noteChangedRows(byId, chats.byId, [CHAT_ID]);
+          return { chats: { ...chats, byId } };
+        });
+      });
+    };
+
+    change({ title: "Renamed" });
+    const renamed = task.bots();
+    expect(renamed.map((entry) => entry.chat.title)).toEqual([
+      "Renamed",
+      second.chat.title,
+    ]);
+    expect(renamed[1]).toBe(second);
+
+    // Nothing the list reads changed.
+    change({ title: "Renamed" });
+    expect(task.bots()).toBe(renamed);
+
+    change({ hostId: HOST_B });
+    expect(task.bots()[0].chat.hostId).toBe(HOST_B);
+    expect(task.bots()[1]).toBe(second);
   });
 
   it("ignores doing and awaiting reply changes but responds to working changes", () => {

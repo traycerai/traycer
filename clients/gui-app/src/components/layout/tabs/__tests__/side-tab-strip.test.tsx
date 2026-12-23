@@ -74,7 +74,6 @@ import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-q
 import type { StripTabItemInput } from "@/components/layout/tabs/use-strip-tab-item";
 import { TASK_PIN_VIEWER } from "@/components/layout/__tests__/task-pin-host-fixture";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
-import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { getDefaultBindings, type ActionId } from "@/lib/keybindings/actions";
 import {
   dispatchAction,
@@ -816,16 +815,13 @@ async function renderCloudPhoneStrip(
 
 /**
  * The shipped layout with the sidebar open in a new tab - the join cases hold
- * a task's pane with its panel open as well as collapsed -
- * and the strip in Tabs only, the view the row cases are written about;
- * `setSideStripView` picks the one listing the agents.
+ * a task's pane with its panel open as well as collapsed.
  */
 const OPEN_SIDEBAR_SNAPSHOT: LayoutSnapshot = {
   ...DEFAULT_LAYOUT_SNAPSHOT,
   arrangement: {
     ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
     sidebarStartCollapsed: false,
-    sideStripView: "layered",
   },
 };
 
@@ -910,18 +906,6 @@ function openSplitPair(focusedSide: "left" | "right"): void {
     activeItemId: "split-a",
     stripOrder: [left, right],
     systemTabs: { history: null, settings: null },
-  });
-}
-
-/** Sets the strip vertical (required for `useLiveAgentsInStrip`) and its
- * view, leaving every other arrangement field. */
-function setSideStripView(view: "layered" | "activity"): void {
-  useLayoutStore.setState({
-    arrangement: {
-      ...useLayoutStore.getState().arrangement,
-      tabStripPlacement: "left",
-      sideStripView: view,
-    },
   });
 }
 
@@ -1823,23 +1807,19 @@ describe("<SideTabStrip />", () => {
       expect(screen.queryByTestId("tab-settings-settings")).toBeNull();
     });
 
-    it.each(["layered", "activity"] as const)(
-      "keeps the fixed Settings tile outside the draggable task list in the %s rail",
-      async (view) => {
-        openEpicTabs(["Alpha", "Beta"]);
-        openHeldSettingsTab();
-        setSideStripView(view);
-        useSideTabStripStore.setState({ collapsed: true });
-        const stripOrderBefore = useTabsStore.getState().stripOrder;
-        await renderStrip("/", LEFT_STRIP);
+    it("keeps the fixed Settings tile outside the draggable task list in the rail", async () => {
+      openEpicTabs(["Alpha", "Beta"]);
+      openHeldSettingsTab();
+      useSideTabStripStore.setState({ collapsed: true });
+      const stripOrderBefore = useTabsStore.getState().stripOrder;
+      await renderStrip("/", LEFT_STRIP);
 
-        const tiles = screen.getAllByTestId("tab-settings-settings");
-        expect(tiles).toHaveLength(1);
-        expect(tiles[0]?.getAttribute("draggable")).toBeNull();
-        expect(tiles[0]?.closest("[data-strip-item-id]")).toBeNull();
-        expect(useTabsStore.getState().stripOrder).toEqual(stripOrderBefore);
-      },
-    );
+      const tiles = screen.getAllByTestId("tab-settings-settings");
+      expect(tiles).toHaveLength(1);
+      expect(tiles[0]?.getAttribute("draggable")).toBeNull();
+      expect(tiles[0]?.closest("[data-strip-item-id]")).toBeNull();
+      expect(useTabsStore.getState().stripOrder).toEqual(stripOrderBefore);
+    });
 
     it("keeps a held Settings split beside an empty side in the fixed row", async () => {
       openHeldSettingsTab();
@@ -2066,21 +2046,17 @@ describe("<SideTabStrip />", () => {
       },
     );
 
-    it.each(["layered", "activity"] as const)(
-      "draws one fixed History tile outside the draggable task list in the %s rail",
-      async (view) => {
-        openEpicTabs(["Alpha", "Beta"]);
-        openHeldHistoryTab();
-        setSideStripView(view);
-        useSideTabStripStore.setState({ collapsed: true });
-        await renderStrip("/", LEFT_STRIP);
+    it("draws one fixed History tile outside the draggable task list in the rail", async () => {
+      openEpicTabs(["Alpha", "Beta"]);
+      openHeldHistoryTab();
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/", LEFT_STRIP);
 
-        const tiles = screen.getAllByRole("tab", { name: "History" });
-        expect(tiles).toHaveLength(1);
-        expect(tiles[0]?.getAttribute("draggable")).toBeNull();
-        expect(tiles[0]?.closest("[data-strip-item-id]")).toBeNull();
-      },
-    );
+      const tiles = screen.getAllByRole("tab", { name: "History" });
+      expect(tiles).toHaveLength(1);
+      expect(tiles[0]?.getAttribute("draggable")).toBeNull();
+      expect(tiles[0]?.closest("[data-strip-item-id]")).toBeNull();
+    });
 
     it("draws an end drop after the last task when held History is last in the rail", async () => {
       const [alpha] = openEpicTabs(["Alpha", "Beta"]);
@@ -2101,7 +2077,7 @@ describe("<SideTabStrip />", () => {
         null,
         null,
       );
-      useEpicDndStore.getState().headerStripDropIndexChanged(3);
+      useEpicDndStore.getState().headerStripDropIndexChanged(2);
 
       await waitFor(() => {
         expect(
@@ -2132,7 +2108,7 @@ describe("<SideTabStrip />", () => {
         null,
         null,
       );
-      useEpicDndStore.getState().headerStripDropIndexChanged(3);
+      useEpicDndStore.getState().headerStripDropIndexChanged(2);
 
       await waitFor(() => {
         expect(
@@ -2186,7 +2162,7 @@ describe("<SideTabStrip />", () => {
         null,
         null,
       );
-      useEpicDndStore.getState().headerStripDropIndexChanged(3);
+      useEpicDndStore.getState().headerStripDropIndexChanged(2);
 
       await waitFor(() => {
         expect(
@@ -2338,7 +2314,6 @@ describe("<SideTabStrip />", () => {
 
   describe("the Activity view's nested agents (D9)", () => {
     beforeEach(() => {
-      setSideStripView("activity");
       activateSpy.mockClear();
     });
 
@@ -2527,27 +2502,6 @@ describe("<SideTabStrip />", () => {
         expect(agentIds(screen.getByTestId("strip-agent-group"))).toEqual([
           "strip-agent-c-wait",
         ]);
-      });
-
-      it("is the installed app's one view, whatever the arrangement stores, since it offers no row or editor to choose another", async () => {
-        setSideStripView("layered");
-        setPhoneLayoutOnly(true);
-        try {
-          openEpicTabs(["Alpha"]);
-          warmEpic("e-alpha", [
-            chatProjection("c-run", { title: "Runs", updatedAt: 1 }),
-          ]);
-          busy("e-alpha", ["c-run"]);
-          await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-          const group = screen.getByTestId("strip-agent-group");
-          expect(group.getAttribute("aria-labelledby")).toBe(
-            screen.getByTestId("tab-epic-e-alpha").id,
-          );
-          expect(agentIds(group)).toEqual(["strip-agent-c-run"]);
-        } finally {
-          setPhoneLayoutOnly(false);
-        }
       });
 
       it("names an agent titled like its task by its own title, in normal text", async () => {
@@ -3213,7 +3167,6 @@ describe("<SideTabStrip />", () => {
     const MINUTE_MS = 60_000;
 
     beforeEach(() => {
-      setSideStripView("activity");
       activateSpy.mockClear();
     });
 
@@ -3369,12 +3322,11 @@ describe("<SideTabStrip />", () => {
     });
 
     it.each([
-      ["layered", false],
-      ["layered", true],
-      ["activity", true],
-    ] as const)(
-      "Alt+2 opens the second drawn task in the %s %s presentation with a fixed Settings split",
-      async (view, collapsed) => {
+      { surface: "expanded list", collapsed: false },
+      { surface: "collapsed rail", collapsed: true },
+    ])(
+      "Alt+2 opens the second drawn task in the $surface with a fixed Settings split",
+      async ({ collapsed }) => {
         const [alpha, beta, gamma] = openEpicTabs(["Alpha", "Beta", "Gamma"]);
         openHeldSettingsTab();
         const settings = { kind: "settings" as const, id: "settings" };
@@ -3404,7 +3356,6 @@ describe("<SideTabStrip />", () => {
           epics: { "e-beta": { ...NO_FLAGS, pendingApproval: true } },
           chats: {},
         };
-        setSideStripView(view);
         useSideTabStripStore.setState({ collapsed });
         const router = buildRouter(
           "/epics/e-alpha/e-alpha",
@@ -3681,27 +3632,6 @@ describe("<SideTabStrip />", () => {
         }
       });
 
-      it("keeps a section folded for the session, through a change of view", async () => {
-        openSectionedTasks();
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-        fireEvent.click(sectionHeader("working"));
-
-        act(() => {
-          setSideStripView("layered");
-        });
-        expect(screen.queryByTestId("side-strip-section-working")).toBeNull();
-        act(() => {
-          setSideStripView("activity");
-        });
-
-        expect(sectionHeader("working").getAttribute("aria-expanded")).toBe(
-          "false",
-        );
-        expect(screen.queryByTestId("tab-epic-e-beta")).toBeNull();
-        fireEvent.click(sectionHeader("working"));
-        expect(screen.getByTestId("tab-epic-e-beta")).toBeTruthy();
-      });
-
       it("names the waiting agent by its chat's own title, not the name its prompt was filed under", async () => {
         openSectionedTasks();
         // The chat was titled after it asked: its prompt still carries the
@@ -3801,7 +3731,6 @@ describe("<SideTabStrip />", () => {
 
       it("uses the reply cue once on an unread task and leaves it out of the expanded hover card", async () => {
         openSectionedTasks();
-        setSideStripView("layered");
         await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
         vi.useFakeTimers({ shouldAdvanceTime: true });
 
@@ -4455,35 +4384,6 @@ describe("<SideTabStrip />", () => {
         } finally {
           useKeybindingStore.setState({ bindings: getDefaultBindings() });
         }
-      });
-
-      it("leaves the Layered view in the user's tab order, under its Tasks label", async () => {
-        openSectionedTasks();
-        setSideStripView("layered");
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        expect(screen.queryByTestId(/^side-strip-section-/)).toBeNull();
-        expect(screen.getByTestId("side-strip-tasks-label")).toBeTruthy();
-        expect(
-          screen
-            .getAllByRole("tab")
-            .map((tab) => tab.getAttribute("data-testid")),
-        ).toEqual([
-          "tab-epic-e-alpha",
-          "tab-epic-e-beta",
-          "tab-epic-e-gamma",
-          "tab-epic-e-delta",
-          "tab-epic-e-epsilon",
-          "tab-epic-e-zeta",
-        ]);
-        // One line at today's 32px, with a waiting chip and a failure ping.
-        expect(screen.queryByTestId("side-tab-section-detail")).toBeNull();
-        const waiting = screen.getByTestId("side-tab-waiting-chip");
-        expect(["Approve", "Reply"]).toContain(waiting.textContent);
-        const failed = screen.getByTestId("side-tab-failed-ping");
-        expect(failed.dataset["pingCount"]).toBe("1");
-        expect(failed.querySelector("[aria-hidden]")?.textContent).toBe("1");
-        expect(failed.querySelector(".sr-only")?.textContent).toBe("Failed");
       });
 
       it("frames the layout editor's sample task as a Needs you row with its agents nested", async () => {
@@ -5256,7 +5156,7 @@ describe("<SideTabStrip />", () => {
 
       // The sections are off on the phone for now, see useSectionedStrip.
       describe.skip("in the phone shell's rail", () => {
-        it("runs the tiles in the sections, a hairline before each run and Needs you's beaded, and in the tab order in the Layered view", async () => {
+        it("runs the tiles in the sections, a hairline before each run and Needs you's beaded", async () => {
           openSectionedTasks();
           await renderStrip("/elsewhere", PHONE_RAIL_STRIP);
 
@@ -5281,24 +5181,11 @@ describe("<SideTabStrip />", () => {
             within(first).getByTestId("side-strip-rail-needs-you-dot"),
           ).toBeTruthy();
           expect(screen.queryByTestId("side-strip-rail-divider")).toBeNull();
-
-          act(() => {
-            setSideStripView("layered");
-          });
-
-          expect(listed()).toEqual([
-            "tab-epic-e-alpha",
-            "tab-epic-e-beta",
-            "tab-epic-e-gamma",
-            "tab-epic-e-delta",
-            "tab-epic-e-epsilon",
-            "tab-epic-e-zeta",
-          ]);
         });
       });
 
       describe("on desktop with the collapsed rail", () => {
-        it("shows Activity section separators, then removes them in the Layered view", async () => {
+        it("runs the tiles in the sections, a hairline before each run and Needs you's beaded", async () => {
           openSectionedTasks();
           await renderStrip("/elsewhere", LEFT_STRIP);
 
@@ -5323,19 +5210,6 @@ describe("<SideTabStrip />", () => {
             within(first).getByTestId("side-strip-rail-needs-you-dot"),
           ).toBeTruthy();
           expect(screen.queryByTestId("side-strip-rail-divider")).toBeNull();
-
-          act(() => {
-            setSideStripView("layered");
-          });
-
-          expect(listed()).toEqual([
-            "tab-epic-e-alpha",
-            "tab-epic-e-beta",
-            "tab-epic-e-gamma",
-            "tab-epic-e-delta",
-            "tab-epic-e-epsilon",
-            "tab-epic-e-zeta",
-          ]);
         });
       });
 
@@ -5560,7 +5434,6 @@ describe("<SideTabStrip />", () => {
     ];
 
     beforeEach(() => {
-      setSideStripView("layered");
       openEpicTabs(["Alpha", "Beta"]);
     });
 
@@ -5758,17 +5631,6 @@ describe("<SideTabStrip />", () => {
       expect(unreadLetters?.classList.contains("font-bold")).toBe(true);
       expect(unreadLetters?.classList.contains("text-foreground")).toBe(true);
       expect(pipsOf(tile)).toEqual(["turn", "background"]);
-
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      fireEvent.pointerEnter(tile, { pointerType: "mouse" });
-      fireEvent.mouseEnter(tile);
-      await act(async () => vi.advanceTimersByTimeAsync(1000));
-      const card = document.querySelector<HTMLElement>(
-        '[data-slot="hover-card-content"]',
-      );
-      if (card === null) throw new Error("collapsed rail card did not open");
-      expect(within(card).getByText("Done, unread")).not.toBeNull();
-      expect(card.querySelector('[data-status-glyph="done"]')).not.toBeNull();
     });
   });
 
@@ -6352,7 +6214,6 @@ describe("<SideTabStrip />", () => {
     ])(
       "keeps the focused task node on $surface as its session and statuses arrive",
       async ({ strip, collapsed }) => {
-        setSideStripView("activity");
         useSideTabStripStore.setState({ collapsed });
         openEpicTabs(["Alpha", "Beta"]);
         await renderStrip("/elsewhere", strip);
@@ -6421,7 +6282,6 @@ describe("<SideTabStrip />", () => {
     it.each(["host-a", "host-b"] as const)(
       "updates desktop and phone rail counts when tab host is %s and chats are on host-a",
       async (tabHostId) => {
-        setSideStripView("activity");
         useSideTabStripStore.setState({ collapsed: true });
         openEpicTabs(["Alpha"]);
         warmEpicAtHost("e-alpha", [BOT, OTHER_BOT], tabHostId);
@@ -7436,12 +7296,11 @@ describe("<SideTabStrip />", () => {
   });
 
   it.each([
-    ["layered", false],
-    ["layered", true],
-    ["activity", true],
-  ] as const)(
-    "keeps Alt+7 and Next on tasks in the %s %s view with History held",
-    async (view, collapsed) => {
+    { surface: "expanded list", collapsed: false },
+    { surface: "collapsed rail", collapsed: true },
+  ])(
+    "keeps Alt+7 and Next on tasks in the $surface with History held",
+    async ({ collapsed }) => {
       openEpicTabs([
         "Alpha",
         "Beta",
@@ -7452,7 +7311,6 @@ describe("<SideTabStrip />", () => {
         "Golf",
       ]);
       openHeldHistoryTab();
-      setSideStripView(view);
       useSideTabStripStore.setState({ collapsed });
       useKeybindingStore.setState({
         bindings: { ...getDefaultBindings(), "epic.next": "alt+j" },

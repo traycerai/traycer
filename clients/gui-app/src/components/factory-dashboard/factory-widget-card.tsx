@@ -1,5 +1,6 @@
 import { DashboardRequest } from "./dashboard-request";
-import type { CSSProperties, ReactNode } from "react";
+import { DashboardRequestContext } from "./dashboard-request-context";
+import { use, type CSSProperties, type ReactNode } from "react";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { factoryWidgetSpanClass } from "@/lib/factory-dashboard/factory-dashboard-layout";
 import type {
@@ -17,32 +18,33 @@ export function FactoryWidgetCard(props: {
   readonly notes: readonly string[];
   readonly children: ReactNode;
 }): ReactNode {
+  const selecting = use(DashboardRequestContext)?.selecting;
   return (
     <section
       className={cn(
-        "flex min-w-0 flex-col gap-2 rounded-lg border border-border/60 bg-card/40 p-3",
+        "relative isolate flex min-w-0 flex-col gap-2 rounded-lg border border-border/60 bg-card/40 p-3",
         factoryWidgetSpanClass(props.span),
       )}
       aria-label={props.title}
       data-testid={`factory-widget-${props.widgetId}`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="min-w-0 truncate text-ui-sm font-medium text-foreground">
-          {props.title}
-        </h3>
-        <div className="flex min-w-0 items-center gap-1">
+      <DashboardRequest
+        widget={{ widgetId: props.widgetId, title: props.title }}
+      />
+      <div inert={selecting} className="contents">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="min-w-0 truncate text-ui-sm font-medium text-foreground">
+            {props.title}
+          </h3>
           {props.controls}
-          <DashboardRequest
-            widget={{ widgetId: props.widgetId, title: props.title }}
-          />
         </div>
+        {props.children}
+        {props.notes.map((note) => (
+          <p key={note} className="text-ui-xs text-muted-foreground/80">
+            {note}
+          </p>
+        ))}
       </div>
-      {props.children}
-      {props.notes.map((note) => (
-        <p key={note} className="text-ui-xs text-muted-foreground/80">
-          {note}
-        </p>
-      ))}
     </section>
   );
 }
@@ -116,7 +118,10 @@ export function FactoryBarsBody(props: {
     return <p className="text-ui-sm text-muted-foreground">{props.empty}</p>;
   }
   return (
-    <ul className="flex flex-col gap-2" data-testid="factory-bars">
+    <ul
+      className="usage-chart-root flex flex-col gap-2"
+      data-testid="factory-bars"
+    >
       {props.rows.map((row) => (
         <li
           key={row.key}

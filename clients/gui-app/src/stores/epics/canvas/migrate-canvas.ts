@@ -13,6 +13,7 @@
  * Per-tab drop rules: an unparsable tab is dropped without evicting its
  * siblings; a pane whose every tab failed is collapsed into its sibling.
  */
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { v4 as uuidv4 } from "uuid";
 import type { DesktopJsonValue } from "@/lib/windows/types";
 import type { EpicCanvasState, EpicCanvasTileRef } from "./types";
@@ -206,7 +207,8 @@ function parsePersistedTiles(
     const ref = parseTileRef(raw);
     if (ref === null) continue;
     if (ref.instanceId !== instanceId) continue;
-    out[instanceId] = ref;
+    out[instanceId] =
+      ref.type === "chat" ? { ...ref, id: cloudChatIdOf(ref.id) } : ref;
   }
   return out;
 }

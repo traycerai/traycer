@@ -115,6 +115,7 @@ import {
   type StreamDoorObserver,
 } from "./host-door-state";
 import { isCredentialRefusal } from "@traycer/protocol/host-transport/door-refusal";
+import { readHostRefusal } from "@traycer/protocol/host/older-host-refusal";
 import {
   isReleasedHostTokenRefusal,
   markReleasedSignInRefusal,
@@ -3808,7 +3809,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.onTransportDrop();
       return;
     }
-    const details = termParse.data.details;
+    const details = readHostRefusal(termParse.data.details);
     // `handleMessage` passed this fatal only from the instance now observed.
     const owner = this.socketOwner;
     const reason = readDoorReason(details.doorReason);

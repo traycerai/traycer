@@ -15,6 +15,7 @@ import {
 import { preservedTileRecordIsLive } from "@/lib/commands/actions/history-navigation";
 import { rejectClosedPlainTerminalRestore } from "@/lib/terminals/plain-terminal-presentation-invalidation";
 import { queryClient } from "@/lib/query-client";
+import { relocateMovedChatsInCanvas } from "@/lib/chats/chat-tab-ownership";
 import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
 import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
 import type {
@@ -68,7 +69,12 @@ function cleanCanvas(
       ([, tile]) => tile !== undefined && tileIsRecoverable(tile, tab),
     ),
   );
-  return parseEpicCanvasState({ ...canvas, tilesByInstanceId }) ?? canvas;
+  const relocated = relocateMovedChatsInCanvas(
+    { ...canvas, tilesByInstanceId },
+    tab.epicId,
+    queryClient,
+  );
+  return parseEpicCanvasState(relocated) ?? canvas;
 }
 function activateEpic(
   router: KeybindingRouter,

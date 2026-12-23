@@ -9,8 +9,8 @@ import {
   environmentConnectorsResponseReaderSchema,
   GITHUB_CONNECT_CAPABILITY,
   githubConnectorAccountSchema,
-  githubPersonUnlinkBodySchema,
-  githubPersonUnlinkResponseReaderSchema,
+  githubPersonLinkDeleteResponseReaderSchema,
+  githubPersonLinkResponseReaderSchema,
   githubConnectorDisconnectBodySchema,
   githubConnectorDisconnectResponseReaderSchema,
   slackConnectorInstallStartResponseReaderSchema,
@@ -19,6 +19,7 @@ import {
   type ConnectorServiceActionSnapshot,
   type EnvironmentConnectorsResponse,
   type GithubConnectorAccount,
+  type GithubPersonLink,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   EnvironmentCloudError,
@@ -192,21 +193,32 @@ function checkStartAnswer(
   }
 }
 
-export async function unlinkConfigurationGithubPerson(
+const GITHUB_PERSON_LINK_PATH = "/api/v3/user/github/link";
+
+/** The person's own GitHub link, in no environment. Null when there is none. */
+export async function readGithubPersonLink(
   cloud: EnvironmentCloud,
-  environmentId: string,
-  selectionVersion: string,
+  signal: AbortSignal,
+): Promise<GithubPersonLink | null> {
+  const answer = await readSettings(cloud, GITHUB_PERSON_LINK_PATH, [], signal);
+  // An older server has no such read.
+  if (answer.status === 404) return null;
+  return parseSettings(answer, githubPersonLinkResponseReaderSchema).link;
+}
+
+/** Ends the link `version` names; a link changed since is a revision conflict. */
+export async function unlinkGithubPerson(
+  cloud: EnvironmentCloud,
+  version: string,
 ): Promise<void> {
-  const body = githubPersonUnlinkBodySchema.safeParse({ selectionVersion });
-  if (!body.success)
-    throw new EnvironmentCloudError("invalid", SETTINGS_REFUSED_MESSAGE);
   const answer = await sendRemoval(
     cloud,
-    `${environmentPath(environmentId)}/connector-installs/github/person-link/unlink`,
-    body.data,
+    "DELETE",
+    GITHUB_PERSON_LINK_PATH,
+    { version },
     "unlink",
   );
-  parseSettings(answer, githubPersonUnlinkResponseReaderSchema);
+  parseSettings(answer, githubPersonLinkDeleteResponseReaderSchema);
 }
 
 /**
@@ -227,6 +239,7 @@ export async function disconnectConfigurationConnectorService(
   }
   const answer = await sendRemoval(
     cloud,
+    "POST",
     `${environmentPath(environmentId)}/connector-services/${encodeURIComponent(catalogueId)}/disconnect`,
     body.data,
     "disconnect",
@@ -254,6 +267,7 @@ export async function disconnectConfigurationGithubAccount(
   }
   const answer = await sendRemoval(
     cloud,
+    "POST",
     `${environmentPath(environmentId)}/connector-installs/github/links/${link.data}/disconnect`,
     body.data,
     "disconnect",
@@ -263,11 +277,12 @@ export async function disconnectConfigurationGithubAccount(
 
 async function sendRemoval(
   cloud: EnvironmentCloud,
+  method: "POST" | "DELETE",
   path: string,
   body: object,
   action: "disconnect" | "unlink",
 ): Promise<EnvironmentAnswer> {
-  const answer = await sendSettings(cloud, "POST", path, body);
+  const answer = await sendSettings(cloud, method, path, body);
   if (!cloud.onOriginSignIn()) {
     throw new EnvironmentCloudError(
       "no_response",

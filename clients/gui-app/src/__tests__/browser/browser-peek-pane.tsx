@@ -1,6 +1,5 @@
 import { useLayoutEffect, useState } from "react";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
-import { QueryClient } from "@tanstack/react-query";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
 import {
@@ -29,6 +28,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const tab = tabInfo({ url: "https://example.com/" });
 const session = sessionInfo({ openedBy: "user", tabs: [tab] });
@@ -52,7 +52,7 @@ runnerHost.setLocalHost({
   displayName: "fixture",
   availability: "available",
 });
-const queryClient = new QueryClient();
+const queryClient = createPageQueryClient();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "peek",
   extra: {},

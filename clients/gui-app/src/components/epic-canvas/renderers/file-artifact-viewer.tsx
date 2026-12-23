@@ -54,6 +54,18 @@ function isTooLargeForPreview(
   );
 }
 
+/**
+ * The host lists a file whose contents have not arrived as an empty one of no
+ * known type that is still to be sent.
+ */
+function contentsNotArrived(object: ArtifactObjectRef): boolean {
+  return (
+    object.byteLength === 0 &&
+    object.status === "queued" &&
+    object.mediaType === "application/octet-stream"
+  );
+}
+
 function previewFallbackMessage(
   tooLargeForPreview: boolean,
   kind: ArtifactFileViewer | null,
@@ -109,7 +121,8 @@ export function FileArtifactViewer(props: {
 }) {
   const { object, name } = props;
   const viewerUserId = useCloudChatViewerId();
-  const kind = artifactFileViewer(name, object.mediaType);
+  const notArrived = contentsNotArrived(object);
+  const kind = notArrived ? null : artifactFileViewer(name, object.mediaType);
   const mediaKind = kind === "audio" || kind === "video" ? kind : null;
   const tooLargeForPreview = isTooLargeForPreview(kind, object.byteLength);
   const fileSave = useFileSaveHost();
@@ -264,7 +277,7 @@ export function FileArtifactViewer(props: {
           <FileArtifactStatusFallback
             name={name}
             actions={actions}
-            isError={query.isError}
+            isError={query.isError || notArrived}
             tooLargeForPreview={tooLargeForPreview}
             kind={kind}
             onRetry={() => {

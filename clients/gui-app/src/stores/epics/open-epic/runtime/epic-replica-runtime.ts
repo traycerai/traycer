@@ -1,6 +1,8 @@
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   ArtifactBodyCarryManifest,
+  ArtifactBodyReplaySource,
   ArtifactPublishedSeqDemand,
   BodyCutCoverage,
   BodyOffered,
@@ -35,6 +37,7 @@ import type {
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
 import {
+  authorityEpochTransition,
   commandOwesWork,
   createCommandQueue,
   createTransactionalProjectionSink,
@@ -94,13 +97,12 @@ import type {
 import { readEpicWriteAdoptionPrefix } from "./epic-write-adoption-prefix";
 import { deliverInto } from "./projection-delivery";
 import {
-  createArtifactRoomTier,
-  type ArtifactBodyReplaySource,
-  type ArtifactRoomColdSettlement,
-  type ArtifactRoomColdState,
-} from "./artifact-room-tier";
+  createArtifactBodyTier,
+  type ArtifactBodyColdSettlement,
+  type ArtifactBodyColdState,
+} from "./artifact-body-tier";
 import { createEpicRecordsReplica } from "./epic-records-replica";
-import { createEpicRoomsReplica } from "./epic-rooms-replica";
+import { createEpicBodiesReplica } from "./epic-bodies-replica";
 import { createEpicControlReplica } from "./epic-control-replica";
 import type {
   ArtifactStreamClientFactory,
@@ -231,19 +233,6 @@ export interface EpicLaneUnaries {
 }
 
 export interface EpicReplicaRuntime {
-  /**
-   * The live root `Y.Doc`. A getter: a replica replacement mints a new one, and
-   * a captured reference would observe a destroyed doc.
-   */
-  readonly doc: Y.Doc;
-  readonly awareness: Awareness;
-  /**
-   * Bumped every time the root replica is REPLACED. The consumer compares it to
-   * decide whether the doc/awareness handles it publishes are still current -
-   * those are live objects, not projections, so they cannot cross a sink.
-   */
-  replicaGeneration(): number;
-
   /** Attach the projector and open the stream. Called once, after the consumer is live. */
   start(): void;
 
@@ -278,7 +267,7 @@ export interface EpicReplicaRuntime {
   markChatRecordListAuthoritative(): void;
   /** Withdraw the record list's authority for a new viewer. */
   markChatRecordListNotAuthoritative(): void;
-  applyChatRecordDelta(delta: ChatRecordDelta): void;
+  applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
   republishRecordsForCurrentUser(): void;
   /**
@@ -355,24 +344,7 @@ export interface EpicReplicaRuntime {
    * The runtime's face on the tier's own arithmetic. `null` is NOT empty
    * bytes: a zero-length update applies cleanly and yields an empty document.
    */
-  encodeArtifactBodyColdState(docKey: string): ArtifactRoomColdState | null;
-  /**
-   * The live body doc's bytes for a room that states NO identity.
-   *
-   * The `@1` arm's rooms are exactly that: its adapter sets `docGuid: null` by
-   * design, so `encodeArtifactBodyColdState` refuses them - "bytes whose
-   * document cannot be identified cannot be safely settled back" - and before
-   * the relocation nothing needed them, because `getArtifactFragment` returned
-   * the tier's live doc BY REFERENCE.
-   *
-   * After the relocation the main thread must build its own doc, so the bytes
-   * have to cross. This is that read, and it claims nothing: no guid is
-   * invented (`artifact-room-tier.ts:325` forbids it), and the caller marks
-   * the result forward-only so it is never settled back.
-   *
-   * `null` when the room is not materialized - there is no live doc to encode.
-   */
-  encodeArtifactBodyForwardOnly(docKey: string): Uint8Array | null;
+  encodeArtifactBodyColdState(docKey: string): ArtifactBodyColdState | null;
   /**
    * Observe a materialized body doc; returns the detach.
    *
@@ -425,13 +397,13 @@ export interface EpicReplicaRuntime {
   ): () => void;
   /**
    * Take a body doc's encoded state back. Refuses a moved identity rather than
-   * splicing two histories - see `ArtifactRoomColdSettlement`.
+   * splicing two histories - see `ArtifactBodyColdSettlement`.
    */
   settleArtifactBodyColdState(
     docKey: string,
     update: Uint8Array,
     expectedDocGuid: string,
-  ): ArtifactRoomColdSettlement;
+  ): ArtifactBodyColdSettlement;
   /** A local body edit on its way to the lane. The lane's own verdict. */
   sendArtifactBodyUpdate(
     input: RuntimeWorkerCallRequest<"body/update">,
@@ -444,6 +416,9 @@ export interface EpicReplicaRuntime {
   readArtifactBodyTakeoverSeed(
     input: RuntimeWorkerCallRequest<"body/takeover-seed">,
   ): Promise<ArtifactBodyTakeoverSeed | null>;
+  readArtifactBodySessionRecords(
+    input: RuntimeWorkerCallRequest<"body/session-records">,
+  ): Promise<readonly ArtifactSeedCoverage[]>;
   readArtifactBodyCarryManifest(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
@@ -460,11 +435,6 @@ export interface EpicReplicaRuntime {
     need: ArtifactPublishedSeqDemand | null,
   ): void;
   acquireArtifactBodyLease(artifactId: string): () => void;
-  hasAttachmentBytes(hash: string): boolean;
-  readAttachmentBytes(
-    hash: string,
-    signal: AbortSignal,
-  ): Promise<Uint8Array | null>;
 
   // ── Lifecycle ───────────────────────────────────────────────────────────
   /** Stop the socket, keep every replica and every unsynced edit addressable. */
@@ -517,11 +487,6 @@ export function createEpicReplicaRuntime(
    */
   let unservedCause: PoolTaskUnserved | null = null;
   let permissionTransition = false;
-  /**
-   * Named apart from the accessor it backs, so a reader is never asking whether
-   * the method shadows the binding inside its own body.
-   */
-  let replicaGenerationCounter = 0;
   /**
    * The authority TRANSITION this replica was last rebuilt for.
    *
@@ -650,7 +615,7 @@ export function createEpicReplicaRuntime(
     }
   }
 
-  const tier = createArtifactRoomTier({
+  const tier = createArtifactBodyTier({
     environment,
     session: control.facts,
     send: (request) => sendOutbound(request),
@@ -667,7 +632,7 @@ export function createEpicReplicaRuntime(
     budget: budgetSink,
   });
 
-  const rooms = createEpicRoomsReplica({
+  const rooms = createEpicBodiesReplica({
     environment,
     retainBodySyncOnSeed: onPool,
     session: control.facts,
@@ -675,8 +640,6 @@ export function createEpicReplicaRuntime(
     sink: roomsSink,
     publishDivergence: () => records.publishDivergence(),
     isDisposed,
-    // Keep the availability entry even if its artifact row has yet to arrive.
-    artifactIdsForRoom: (artifactId) => [artifactId],
   });
 
   const records = createEpicRecordsReplica({
@@ -688,11 +651,6 @@ export function createEpicReplicaRuntime(
     onRetainedOverlayChanged: (size) => {
       metadataOverlaySize = size;
       settleReplicaData();
-    },
-    // Published from HERE because the control slice is the runtime's; the
-    // records replica owns the doc but its sink is typed to the records slice.
-    onHeldAttachmentsChanged: (heldAttachmentHashes) => {
-      options.delivery.publish({ heldAttachmentHashes });
     },
     environment,
     session: control.facts,
@@ -1329,7 +1287,9 @@ export function createEpicReplicaRuntime(
       }
       if (
         event.kind === "room-snapshot" &&
-        (onPool || getCurrentUserId() !== null) &&
+        // A computer serves a document read only once the cloud has refused the
+        // task. It is shown in place: a new session would only be refused.
+        (onPool || (event.readOnly !== true && getCurrentUserId() !== null)) &&
         tier.replacesHeldBody(event.artifactRoomId, event.docGuid)
       ) {
         fenceTask("replace");
@@ -1403,8 +1363,23 @@ export function createEpicReplicaRuntime(
     }
     applyControlEvent(event);
     if (onPool) applyPoolLaneStatus(event);
-    else if (laneAccessRefused(event))
+    else if (laneAccessRefused(event) && !notFoundBeforeOpen(event))
       applyControlEvent({ kind: "permission-changed", role: null });
+  }
+
+  /**
+   * A new task is opened before its create reaches the computer, so its first
+   * answer can be "not found". Nobody had access to lose then: the error alone
+   * lets the access coordinator try again.
+   */
+  function notFoundBeforeOpen(
+    event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+  ): boolean {
+    return (
+      event.reason?.kind === "fatalError" &&
+      event.reason.details.code === "NOT_FOUND" &&
+      control.sink.read().confirmedPermissionRole === null
+    );
   }
 
   function laneAccessRefused(
@@ -1648,9 +1623,6 @@ export function createEpicReplicaRuntime(
    * stayed without bodies, indefinitely, while the state lane restored exactly
    * the one plane that was actually stale.
    *
-   * No generation bump either, for the same reason. The generation asks every
-   * consumer to rebuild, and a body that is still valid must not be.
-   *
    * Defined as {@link resetAllPlanes} MINUS exactly two steps, and the two it
    * keeps that look droppable are the point:
    *
@@ -1669,6 +1641,20 @@ export function createEpicReplicaRuntime(
       laneArm.reset(cause);
       records.publishFreshCycle();
     });
+  }
+
+  /**
+   * The status lane's new epoch, when the rows held here already belong to it.
+   *
+   * A records lane that held nothing before, as while its task is converted,
+   * has no change to report: its first snapshot can land ahead of the status
+   * snapshot that names the new epoch. Those rows are sent once, so they stay.
+   */
+  function resetControlOnly(): void {
+    const authority = recordsAuthority;
+    resetLaneRole(false);
+    recordsAuthority = authority;
+    control.beginAuthorityReplacementCycle();
   }
 
   function holdsNamedComputerBody(): boolean {
@@ -1723,9 +1709,19 @@ export function createEpicReplicaRuntime(
       fenceTask("replace");
       return;
     }
+    const heldEpoch = laneArm.appliedCursor()?.authorityEpoch;
+    // Once the status lane serves the epoch too, naming it again is a body
+    // lane's refusal: the host has left that epoch, and its rows go.
+    if (
+      heldEpoch !== undefined &&
+      heldEpoch !== statusAuthority &&
+      transition === authorityEpochTransition(heldEpoch)
+    ) {
+      delivery.batch(resetControlOnly);
+      return;
+    }
     delivery.batch(() => {
       resetAllPlanes({ origin: "authority", reason });
-      replicaGenerationCounter += 1;
     });
   }
 
@@ -1936,6 +1932,10 @@ export function createEpicReplicaRuntime(
       return;
     }
     delivery.batch(() => {
+      // The verdicts of the connections being replaced say nothing about the
+      // new ones.
+      poolOpenStatus = "pending";
+      poolOpenRecordsDenied = false;
       if (installedArm === "lanes") resetLaneRole(false);
       control.beginFreshCycle(false);
       // Close BEFORE discarding and open AFTER: the re-subscribe reads the
@@ -1952,7 +1952,6 @@ export function createEpicReplicaRuntime(
       // nothing downstream could tell it from a real one.
       rooms.reset({ origin: "client", intent: "fresh-snapshot-requested" });
       records.publishFreshCycle();
-      replicaGenerationCounter += 1;
     });
     laneArm.openTransport();
   }
@@ -1975,14 +1974,6 @@ export function createEpicReplicaRuntime(
   }
 
   return {
-    get doc() {
-      return records.doc;
-    },
-    get awareness() {
-      return records.awareness;
-    },
-    replicaGeneration: () => replicaGenerationCounter,
-
     start(): void {
       applySelection();
       unsubscribeLaneSupport = laneSelection.subscribeSupport(applySelection);
@@ -2065,8 +2056,8 @@ export function createEpicReplicaRuntime(
     applyConfirmedChatMutation: (mutation) => {
       records.applyConfirmedChatMutation(mutation);
     },
-    applyChatRecordDelta: (delta) => {
-      records.applyChatRecordDelta(delta);
+    applyChatRecordDeltas: (deltas) => {
+      records.applyChatRecordDeltas(deltas);
     },
     reprojectForViewerChange: () => {
       records.project();
@@ -2118,10 +2109,7 @@ export function createEpicReplicaRuntime(
      */
     getArtifactFragment(artifactId): Y.XmlFragment | null {
       if (rooms.availabilityOfArtifact(artifactId) !== "ready") return null;
-      // The ROOM is still how the `@1` arm finds the bytes - a room id is a
-      // legacy-arm-private fact now, and this is one of the two places it is
-      // still read. The lane arm replaces this lookup rather than translating
-      // it: `artifact.subscribe` serves a body addressed by artifact id.
+      // `artifact.subscribe` serves each body addressed by its artifact id.
       const docKey = artifactBodyDocKey(artifactId);
       if (docKey === null) return null;
       const entry = tier.peek(docKey);
@@ -2144,9 +2132,7 @@ export function createEpicReplicaRuntime(
       return rooms.availabilityOfArtifact(artifactId);
     },
 
-    // On the `@1` arm the body doc is the artifact's ROOM. The lane arm keys the
-    // tier by artifact id instead, because `artifact.subscribe` serves one body
-    // per doc - that arm returns the artifact id here unchanged.
+    // `artifact.subscribe` serves one body per doc keyed by artifact id.
     getArtifactBodyDocKey: (artifactId) => artifactBodyDocKey(artifactId),
     getArtifactBodyAttachment: (docKey) => tier.statedAttachment(docKey),
     noteOfferedArtifactBodyAttachment: (docKey, attachment) =>
@@ -2215,16 +2201,6 @@ export function createEpicReplicaRuntime(
     },
     observeArtifactBodyAwareness: (docKey, onFrame) =>
       tier.observeAwareness(docKey, onFrame),
-    encodeArtifactBodyForwardOnly: (docKey) => {
-      // IDENTITY-ABSENT only, checked explicitly rather than inferred from a
-      // cold refusal. `encodeColdState` refuses for two reasons, and only one
-      // of them belongs here: a room that STATED an identity and merely has no
-      // replica must answer not-held, because serving it forward-only would
-      // retire its settle path without anything saying so.
-      if (tier.statedDocGuid(docKey) !== null) return null;
-      const entry = tier.peek(docKey);
-      return entry === null ? null : Y.encodeStateAsUpdate(entry.doc);
-    },
     settleArtifactBodyColdState: (docKey, update, expectedDocGuid) =>
       tier.settleColdState(docKey, update, expectedDocGuid),
     pauseArtifactBodySending: (paused) =>
@@ -2282,6 +2258,27 @@ export function createEpicReplicaRuntime(
       disposed || transportDetached
         ? Promise.resolve(null)
         : rooms.readTakeoverSeed(artifactId, cursor),
+    readArtifactBodySessionRecords: async ({
+      artifactId,
+      docGuid,
+      sessions,
+    }) => {
+      const readReceipts = () =>
+        disposed || transportDetached || installedArm !== "lanes"
+          ? null
+          : rooms.seedReceipts(artifactId, docGuid);
+      const asked = readReceipts();
+      if (asked === null) return [];
+      const answer = await laneArm.bodies.readSessionRecords(
+        artifactId,
+        docGuid,
+        sessions,
+      );
+      // An answer says what one opening of the document holds. Another opening
+      // reads again.
+      if (readReceipts() !== asked) return [];
+      return [...asked, ...answer];
+    },
     readArtifactBodyCarryManifest: (input) => {
       const manifest = tier.readCarryManifest(input);
       const root = recordsSink.read();
@@ -2406,10 +2403,6 @@ export function createEpicReplicaRuntime(
         if (bodyDemanded) laneArm.bodies.release(artifactId, "superseded");
       };
     },
-
-    hasAttachmentBytes: (hash) => records.hasAttachmentBytes(hash),
-    readAttachmentBytes: (hash, signal) =>
-      records.readAttachmentBytes(hash, signal),
 
     detachTransport,
 

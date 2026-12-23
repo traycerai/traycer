@@ -14,7 +14,6 @@ import {
 
 const mocks = vi.hoisted(() => ({
   openOneShotStreamTransport: vi.fn(),
-  toastInfo: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   reportableWarningToast: vi.fn(),
@@ -31,7 +30,6 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
 }));
 vi.mock("sonner", () => ({
   toast: {
-    info: mocks.toastInfo,
     success: mocks.toastSuccess,
     error: mocks.toastError,
     dismiss: () => undefined,
@@ -142,7 +140,6 @@ describe("a sweep whose press's sign-in ended before its streams opened", () => 
     );
 
     expect(mocks.openOneShotStreamTransport).not.toHaveBeenCalled();
-    expect(mocks.toastInfo).not.toHaveBeenCalled();
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
     expect(mocks.toastError).not.toHaveBeenCalled();
     expect(mocks.reportableWarningToast).not.toHaveBeenCalled();

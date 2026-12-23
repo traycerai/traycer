@@ -1,5 +1,4 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -31,6 +30,7 @@ import {
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const EPIC_ID = "at-menu-task-chats-epic";
 const HOST_ID = "at-menu-task-chats-host";
@@ -82,9 +82,7 @@ declare global {
   }
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "at-menu-task-chats",

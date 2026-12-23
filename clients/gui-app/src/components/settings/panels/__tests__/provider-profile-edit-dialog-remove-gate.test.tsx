@@ -26,6 +26,7 @@ import { createTestSignIn } from "@/hooks/environment/__tests__/test-sign-in";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 
 const fixture = vi.hoisted(() => ({
   offersSignIns: false,
@@ -66,7 +67,10 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
         : undefined,
   }),
 }));
-vi.mock("@/hooks/host/use-host-supports-method", () => ({
+vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-supports-method")
+  >()),
   useHostSupportsMethod: () => false,
   useHostMethodSupport: () => true,
 }));
@@ -487,6 +491,19 @@ function renderDialogWithOauthGate(
   oauthUnavailableHint: string | null,
 ) {
   const profile = profileOfKind("managed");
+  return renderSwitchAccountDialog(
+    opencodeState(profile),
+    canOauth,
+    oauthUnavailableHint,
+  );
+}
+
+function renderSwitchAccountDialog(
+  state: ProviderCliState,
+  canOauth: boolean,
+  oauthUnavailableHint: string | null,
+) {
+  const [profile] = state.profiles;
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -497,7 +514,7 @@ function renderDialogWithOauthGate(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ProfileEditDialog
-          state={opencodeState(profile)}
+          state={state}
           profile={profile}
           profiles={[profile]}
           canOauth={canOauth}
@@ -557,5 +574,82 @@ describe("<ProfileEditDialog /> Switch account tooltip", () => {
     });
     expect(button.disabled).toBe(false);
     expect(tooltipTextNear(button)).toBeNull();
+  });
+});
+
+describe("<ProfileEditDialog /> Switch account on Antigravity", () => {
+  const OWN_ACCOUNT_HINT = "Sign in with a different account for this profile.";
+
+  function antigravityState(
+    kind: ProviderProfile["kind"],
+    status: ProviderProfile["auth"]["status"],
+  ): ProviderCliState {
+    const profile = profileOfKind(kind);
+    return {
+      ...opencodeState({ ...profile, auth: { ...profile.auth, status } }),
+      providerId: "antigravity",
+    };
+  }
+
+  afterEach(() => {
+    cleanup();
+    fixture.client = null;
+    useProviderProfileAddFlowStore.getState().close();
+  });
+
+  it("signs another account in as its own profile while the computer's account is signed in", () => {
+    installClient({});
+    renderSwitchAccountDialog(
+      antigravityState("ambient", "authenticated"),
+      true,
+      null,
+    );
+    expect(screen.queryByText(OWN_ACCOUNT_HINT)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
+
+    expect(useProviderProfileAddFlowStore.getState()).toMatchObject({
+      harnessId: "antigravity",
+      hostId: mockLocalHostEntry.hostId,
+      switchSourceProfileId: "ambient",
+    });
+  });
+
+  it.each([
+    ["the computer's account while signed out", "ambient", "unauthenticated"],
+    ["an added profile", "managed", "authenticated"],
+  ] as const)("signs in on %s itself", async (_label, kind, status) => {
+    const messenger = installClient({
+      "providers.startLogin": () => ({
+        url: null,
+        started: false,
+        profileId: null,
+        userCode: null,
+        failure: null,
+        pending: null,
+        pack: null,
+        targetRefusal: null,
+        acceptsCode: null,
+      }),
+    });
+    const state = antigravityState(kind, status);
+    renderSwitchAccountDialog(state, true, null);
+    expect(screen.getByText(OWN_ACCOUNT_HINT)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
+
+    await waitFor(() =>
+      expect(messenger.calls).toMatchObject([
+        {
+          method: "providers.startLogin",
+          params: {
+            providerId: "antigravity",
+            profileId: state.profiles[0].profileId,
+            createProfile: null,
+          },
+        },
+      ]),
+    );
+    expect(useProviderProfileAddFlowStore.getState().harnessId).toBeNull();
   });
 });

@@ -33,11 +33,9 @@ import {
   useSkillWriteOnItsWay,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import {
-  skillDisplaySourceOf,
   skillIsCustomized,
   skillSourceOf,
   type Author,
-  type ListedSkillSource,
   type SkillDerivation,
   type SkillMode,
   type SkillOwner,
@@ -48,15 +46,14 @@ import {
 import {
   authorName,
   ownerEnvironmentName,
-  sourceUpdatePublisher,
+  sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { RestoreButton } from "./deleted-skills-tab";
 import {
-  CUSTOMIZED_MARK,
   DERIVED_FROM_TOOLTIP,
   UNAVAILABLE_WHILE_WAITING,
-  customizedTooltipFor,
+  customizedMark,
   derivedFromLine,
   followAgainAction,
   followAgainDescription,
@@ -66,11 +63,12 @@ import {
   removedLine,
   sourceMark,
   waitingLine,
+  type SkillMark,
 } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
 import { SkillHistory, SkillHistoryTab } from "./skill-history-tab";
 import { SkillHeaderAppliesTo } from "./skill-header-applies-to";
-import type { DeletedRow, SkillListsStatus } from "./skill-list-model";
+import type { DeletedRow } from "./skill-list-model";
 import { SkillModeSelect } from "./skill-mode-select";
 import { unavailableAria } from "./unavailable-aria";
 
@@ -82,15 +80,13 @@ function focusPanelRatherThanAppliesTo(event: Event): void {
 }
 
 /**
- * The marks beside an opened skill's name. `source`: where updates come from
- * (built-in or imported repo), null for an ordinary or derived skill;
- * `customized`: whether the sourced skill has local text edits here.
+ * The marks beside an opened skill's name. `chips`: that it is Traycer's, or
+ * the repository it was imported from and whether it was edited here since.
  * `derivedFrom`: the skill a copy started from, with what opens it, null
  * where it cannot be opened from here.
  */
-export type SkillMarks = {
-  readonly source: SkillSource | ListedSkillSource | null;
-  readonly customized: boolean;
+type SkillMarks = {
+  readonly chips: readonly SkillMark[];
   readonly derivedFrom: {
     readonly label: string;
     readonly open: (() => void) | null;
@@ -103,16 +99,13 @@ export function SkillDialog(props: {
   readonly skill: SkillWithCopy;
   /** The version a chat's card asked for: the dialog opens on History with it chosen. */
   readonly historyAt: string | null;
-  readonly storeStatus: SkillListsStatus;
   readonly onClose: () => void;
-  readonly onRemoved: () => void;
   readonly onReview: (change: WaitingChange) => void;
   /** What opens a copy's source, or null where the source cannot be opened from here. */
   readonly openSource: (source: SkillDerivation) => (() => void) | null;
 }): ReactNode {
   const { skill } = props;
   const changeable = changeableSkill(skill);
-  const canChange = skill.builtIn === null || props.storeStatus === "ready";
   const version = useSkillVersionQuery(
     props.environmentId,
     skill.skillId,
@@ -127,21 +120,8 @@ export function SkillDialog(props: {
     base: skill.shared ?? skill.inUse.version,
   };
   const source = skillSourceOf(skill);
-  const setMode = useSkillSetMode(props.environmentId, skill, (mode) => {
-    // Switching a Customized built-in back to Follows Traycer returns it to
-    // the built-in view rather than this customized copy.
-    if (mode === "follows" && skill.builtIn !== null) props.onClose();
-  });
-  const remove = useSkillRemove(
-    props.environmentId,
-    target,
-    skill.builtIn === null
-      ? null
-      : (outcome) => {
-          if (outcome === "live") props.onRemoved();
-          else props.onClose();
-        },
-  );
+  const setMode = useSkillSetMode(props.environmentId, skill);
+  const remove = useSkillRemove(props.environmentId, target);
   const writing = useSkillWriteOnItsWay(skill.skillId);
   return (
     <SkillDialogView
@@ -153,11 +133,7 @@ export function SkillDialog(props: {
         props.openSource,
       )}
       appliesTo={
-        <CopyAppliesTo
-          pageEnvironmentId={props.environmentId}
-          skill={skill}
-          storeStatus={props.storeStatus}
-        />
+        <CopyAppliesTo pageEnvironmentId={props.environmentId} skill={skill} />
       }
       reviewer={skill.reviewer}
       personal={skill.owner.kind === "user"}
@@ -167,9 +143,7 @@ export function SkillDialog(props: {
       waiting={skill.waiting.at(0)}
       pending={writing}
       modePending={setMode.isPending}
-      canAct={skill.builtIn === null || props.storeStatus !== "failed"}
-      canChange={canChange}
-      canRemove={changeable !== null && !removeOnlyDropsChange(skill)}
+      canRemove={changeable !== null}
       removalBase={target.base}
       removeDescription={removeDescription(skill)}
       files={
@@ -183,10 +157,7 @@ export function SkillDialog(props: {
         <SkillHistoryTab
           environmentId={props.environmentId}
           skill={skill}
-          canRestore={canChange}
           openedAt={props.historyAt}
-          onClose={props.onClose}
-          onRestoredChange={null}
         />
       }
       opensOnHistory={props.historyAt !== null}
@@ -196,27 +167,11 @@ export function SkillDialog(props: {
         setMode.mutate(mode, { onSettled });
       }}
       onRemove={(base, done) => {
-        if (base === null) return;
         remove.mutate(base, {
           onSuccess: (result) => done(result.kind === "written"),
         });
       }}
     />
-  );
-}
-
-/**
- * Whether removing a built-in its owner changed would only drop the change:
- * a change for some tasks and bots only overrides Traycer's text for those
- * agents alone, so switching to Follows Traycer handles reverting it and
- * Remove is not offered.
- */
-function removeOnlyDropsChange(skill: SkillWithCopy): boolean {
-  return (
-    skill.builtIn !== null &&
-    skill.inUse.places.every(
-      (place) => place.kind === "factory" || place.kind === "bot",
-    )
   );
 }
 
@@ -228,7 +183,6 @@ function removeOnlyDropsChange(skill: SkillWithCopy): boolean {
 function CopyAppliesTo(props: {
   readonly pageEnvironmentId: string;
   readonly skill: SkillWithCopy;
-  readonly storeStatus: SkillListsStatus;
 }): ReactNode {
   const { skill } = props;
   const environment = {
@@ -242,18 +196,13 @@ function CopyAppliesTo(props: {
   });
   const writing = useSkillWriteOnItsWay(skill.skillId);
   const base = changeableSkill(skill)?.base ?? null;
-  // A built-in's copy waits for the list's read, as its other controls do.
-  const ready = skill.builtIn === null || props.storeStatus === "ready";
   return (
     <SkillHeaderAppliesTo
       name={skill.inUse.name}
       environment={environment}
       places={skill.inUse.places}
       base={base}
-      // A built-in's copy listed with a version in use is one its owner
-      // changed; one that follows the app is listed as the built-in.
-      othersKeepTraycers={skill.builtIn !== null}
-      disabled={base === null || writing || !ready}
+      disabled={base === null || writing}
       waiting={base !== null && skill.waiting.length > 0}
       pending={apply.isPending}
       onApply={(appliesTo, { base, places }) => {
@@ -271,8 +220,7 @@ function copyMarks(
 ): SkillMarks {
   const label = source === null ? null : derivedFromLine(source);
   return {
-    source: skillDisplaySourceOf(skill),
-    customized: skillIsCustomized(skill),
+    chips: importedMarks(skill.source, skill.mode),
     derivedFrom:
       source === null || label === null
         ? null
@@ -280,7 +228,16 @@ function copyMarks(
   };
 }
 
-/** Presentation and controls shared by in-use and as-shipped copies. */
+function importedMarks(
+  source: SkillWithCopy["source"],
+  mode: SkillMode,
+): readonly SkillMark[] {
+  if (source === null) return [];
+  return source.customized
+    ? [sourceMark(source), customizedMark(source, mode)]
+    : [sourceMark(source)];
+}
+
 type SkillDialogViewProps = {
   readonly name: string;
   /** Null for a version saved before descriptions were kept; may hold line breaks. */
@@ -296,23 +253,18 @@ type SkillDialogViewProps = {
   readonly waiting: WaitingChange | undefined;
   readonly pending: boolean;
   readonly modePending: boolean;
-  readonly canAct: boolean;
-  readonly canChange: boolean;
   /** Remove applies to the skill; while a change waits it is drawn off and says so. */
   readonly canRemove: boolean;
-  readonly removalBase: string | null;
+  readonly removalBase: string;
   readonly removeDescription: string;
   readonly files: ReactNode;
-  readonly history: ReactNode | null;
-  /** History is shown first rather than the Skill tab, where there is one. */
+  readonly history: ReactNode;
+  /** History is shown first rather than the Skill tab. */
   readonly opensOnHistory: boolean;
   readonly onClose: () => void;
   readonly onReview: (change: WaitingChange) => void;
   readonly onSetMode: (mode: SkillMode, onSettled: () => void) => void;
-  readonly onRemove: (
-    base: string | null,
-    done: (written: boolean) => void,
-  ) => void;
+  readonly onRemove: (base: string, done: (written: boolean) => void) => void;
 };
 
 function SkillDialogLayer(props: {
@@ -320,13 +272,12 @@ function SkillDialogLayer(props: {
   readonly personal: boolean;
   readonly pending: boolean;
   readonly modePending: boolean;
-  readonly canChange: boolean;
   readonly removeDescription: string;
-  readonly removal: { readonly base: string | null } | null;
+  readonly removal: { readonly base: string } | null;
   readonly showRemoval: boolean;
   readonly followSource: SkillSource | null;
   readonly onCancelRemoval: () => void;
-  readonly onConfirmRemoval: (base: string | null) => void;
+  readonly onConfirmRemoval: (base: string) => void;
   readonly onCancelFollow: () => void;
   readonly onConfirmFollow: () => void;
 }): ReactNode {
@@ -342,9 +293,9 @@ function SkillDialogLayer(props: {
         cascadeSummary={null}
         actionLabel="Remove"
         isPending={props.pending}
-        blockedReason={props.canChange ? null : ""}
+        blockedReason={null}
         onConfirm={() => {
-          if (props.canChange && props.removal !== null)
+          if (props.removal !== null)
             props.onConfirmRemoval(props.removal.base);
         }}
       />
@@ -362,28 +313,27 @@ function SkillDialogLayer(props: {
   );
 }
 
-export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
+function SkillDialogView(props: SkillDialogViewProps): ReactNode {
   // The base the person saw when they chose Remove, which the removal quotes.
-  const [removal, setRemoval] = useState<{
-    readonly base: string | null;
-  } | null>(null);
-  const canRemoveNow =
-    props.canAct && props.canRemove && props.waiting === undefined;
+  const [removal, setRemoval] = useState<{ readonly base: string } | null>(
+    null,
+  );
+  const canRemoveNow = props.canRemove && props.waiting === undefined;
   const showRemoval = removal !== null && canRemoveNow;
   if (removal !== null && !showRemoval) setRemoval(null);
   const [confirmFollow, setConfirmFollow] = useState(false);
   const canConfirmFollow =
-    props.reviewer && props.canAct && props.customized && props.source !== null;
+    props.reviewer && props.customized && props.source !== null;
   const showConfirmFollow = confirmFollow && canConfirmFollow;
   if (confirmFollow && !showConfirmFollow) setConfirmFollow(false);
-  const remove = (base: string | null): void =>
+  const remove = (base: string): void =>
     props.onRemove(base, (written) => {
       setRemoval(null);
       if (written) props.onClose();
     });
   const handleSelectMode = (next: SkillMode): void => {
     if (next === props.mode) return;
-    if (next === "follows" && canConfirmFollow) {
+    if (next === "auto_update" && canConfirmFollow) {
       setConfirmFollow(true);
       return;
     }
@@ -402,7 +352,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
             value={props.mode}
             source={props.source}
             personal={props.personal}
-            disabled={props.pending || !props.canAct}
+            disabled={props.pending}
             memberReadOnly={!props.reviewer}
             pending={props.modePending}
             ariaLabel="Skill setting"
@@ -411,7 +361,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
           <SkillDialogMenu
             canRemove={props.canRemove}
             waiting={props.waiting !== undefined}
-            disabled={props.pending || !props.canAct || !props.canChange}
+            disabled={props.pending}
             onRemove={() => setRemoval({ base: props.removalBase })}
           />
         </>
@@ -433,7 +383,6 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
           personal={props.personal}
           pending={props.pending}
           modePending={props.modePending}
-          canChange={props.canChange}
           removeDescription={props.removeDescription}
           removal={removal}
           showRemoval={showRemoval}
@@ -442,7 +391,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
           onConfirmRemoval={remove}
           onCancelFollow={() => setConfirmFollow(false)}
           onConfirmFollow={() => {
-            props.onSetMode("follows", () => setConfirmFollow(false));
+            props.onSetMode("auto_update", () => setConfirmFollow(false));
           }}
         />
       }
@@ -475,11 +424,7 @@ export function RemovedSkillDialog(props: {
     <SkillDialogFrame
       name={skill.name}
       description={null}
-      marks={{
-        source: skill.builtIn ? { kind: "built_in" } : null,
-        customized: false,
-        derivedFrom: null,
-      }}
+      marks={{ chips: [], derivedFrom: null }}
       appliesTo={null}
       controls={null}
       line={
@@ -510,7 +455,6 @@ export function RemovedSkillDialog(props: {
           skillId={skill.skillId}
           owner={props.owner}
           inUseVersion={removal}
-          markerVersion={null}
           openedAt={props.historyAt}
           restore={null}
         />
@@ -533,10 +477,11 @@ function RemovedLine(props: {
 /**
  * An opened skill: its name and marks with `controls` beside them, its
  * description, a `line` under it, and its Skill and History tabs, showing
- * History first when `opensOnHistory`. `layer`: a dialog raised over it,
+ * History first when `opensOnHistory`; one with no `history` has no tab for
+ * it. `layer`: a dialog raised over it,
  * such as Remove's question.
  */
-function SkillDialogFrame(props: {
+export function SkillDialogFrame(props: {
   readonly name: string;
   /** Null for a version saved before descriptions were kept; may hold line breaks. */
   readonly description: string | null;
@@ -607,17 +552,12 @@ function SkillDialogFrame(props: {
 }
 
 function SkillMarksView(props: { readonly marks: SkillMarks }): ReactNode {
-  const { source, customized, derivedFrom } = props.marks;
-  const mark = source === null ? null : sourceMark(source);
+  const { chips, derivedFrom } = props.marks;
   return (
     <>
-      {mark === null ? null : <SkillMark {...mark} />}
-      {customized ? (
-        <SkillMark
-          label={CUSTOMIZED_MARK.label}
-          tooltip={customizedTooltipFor(source)}
-        />
-      ) : null}
+      {chips.map((chip) => (
+        <SkillMarkChip key={chip.label} {...chip} />
+      ))}
       {derivedFrom === null ? null : (
         <TooltipWrapper
           label={DERIVED_FROM_TOOLTIP}
@@ -647,10 +587,7 @@ function SkillMarksView(props: { readonly marks: SkillMarks }): ReactNode {
   );
 }
 
-function SkillMark(props: {
-  readonly label: string;
-  readonly tooltip: string;
-}): ReactNode {
+function SkillMarkChip(props: SkillMark): ReactNode {
   return (
     <TooltipWrapper
       label={props.tooltip}
@@ -658,8 +595,8 @@ function SkillMark(props: {
       sideOffset={undefined}
       align="center"
     >
-      {/* A tab stop, so the tooltip shows on keyboard focus too. */}
-      <Badge variant="muted" tabIndex={0}>
+      {/* A tab stop, so a tooltip shows on keyboard focus too. */}
+      <Badge variant="muted" tabIndex={props.tooltip === null ? undefined : 0}>
         {props.label}
       </Badge>
     </TooltipWrapper>
@@ -734,7 +671,7 @@ interface SkillDialogMenuProps {
 }
 
 /** The ⋯ menu: Remove. */
-function SkillDialogMenu(props: SkillDialogMenuProps): ReactNode {
+export function SkillDialogMenu(props: SkillDialogMenuProps): ReactNode {
   if (!props.canRemove) return null;
   return (
     <DropdownMenu>
@@ -850,7 +787,7 @@ function SkillWaitingLine(props: {
 }): ReactNode {
   const { waiting } = props;
   if (waiting === undefined) return null;
-  const publisher = sourceUpdatePublisher(waiting);
+  const publisher = sourceUpdateName(waiting);
   return (
     <SkillDialogStrip
       action={

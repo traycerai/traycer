@@ -570,7 +570,7 @@ describe("CourierWorkerList windowing and count-boundary focus", () => {
 });
 
 describe("real AgentStopButton and shared directory subscription", () => {
-  it("shares 1 working directory sub and keeps Stop pending", async () => {
+  it("shares 1 directory sub across both lists and keeps Stop pending", async () => {
     const user = userEvent.setup();
     const working = makeWorkers("w", 160, { harnessId: null });
     const failed = makeWorkers("f", 70, {
@@ -580,7 +580,8 @@ describe("real AgentStopButton and shared directory subscription", () => {
     });
     const h = createHarness([HOST_A], () => null);
     h.renderLine({ working, failed }, "failed");
-    expect(h.dirStats()).toEqual([0, 0, 0]);
+    await h.waitForDirList(1);
+    expect(h.dirStats()).toEqual([1, 1, 1]);
 
     const chip = screen.getByRole("button", { name: "Workers, 160 working" });
     await user.click(chip);
@@ -588,7 +589,6 @@ describe("real AgentStopButton and shared directory subscription", () => {
     expect(
       list.querySelectorAll('[data-testid="courier-worker-row"]').length,
     ).toBeGreaterThanOrEqual(20);
-    await h.waitForDirList(1);
     expect(h.dirStats()).toEqual([1, 1, 1]);
 
     const stopDeferred = openDeferred();
@@ -636,11 +636,40 @@ describe("real AgentStopButton and shared directory subscription", () => {
       stopDeferred.resolve();
     }
 
-    const readsBefore = h.dirStats()[2];
     await user.click(screen.getByRole("button", { name: "70 failed" }));
     listEl("failed");
-    expect(h.dirStats()[0]).toBe(0);
-    expect(h.dirStats()[2]).toBe(readsBefore);
+    expect(h.dirStats()).toEqual([1, 1, 1]);
+  });
+
+  it("names a worker's computer in both lists only where it is not the bot's", async () => {
+    const h = createHarness([HOST_A, HOST_B], () => null);
+    const lists = {
+      working: [
+        courierWorker("here", { hostId: HOST_A }),
+        courierWorker("there", { hostId: HOST_B }),
+        courierWorker("unlisted", { hostId: "host-gone" }),
+        courierWorker("hostless", { hostId: null }),
+      ],
+      failed: [courierWorker("broken", { hostId: HOST_B, failed: true })],
+    };
+    const hostTexts = (list: WorkerList): ReadonlyArray<string | null> =>
+      lists[list].map(
+        ({ id }) =>
+          within(rowById(listEl(list), id)).queryByTestId("courier-worker-host")
+            ?.textContent ?? null,
+      );
+
+    h.renderLine(lists, "working");
+    await screen.findByText(mockRemoteHostEntry.label);
+    expect(hostTexts("working")).toEqual([
+      null,
+      mockRemoteHostEntry.label,
+      null,
+      null,
+    ]);
+
+    h.renderLine(lists, "failed");
+    expect(hostTexts("failed")).toEqual([mockRemoteHostEntry.label]);
   });
 });
 

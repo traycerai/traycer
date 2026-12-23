@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
-import { useLayoutSettingPart } from "@/components/layout-editor/use-layout-surface";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { NotificationChatMark } from "@/components/notifications/notification-chat-mark";
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
@@ -50,8 +49,7 @@ const NO_FOCUS = {
  * tab, so the strip stays one tablist and the selected tab is still the one
  * `aria-selected` names.
  *
- * Expanded shows five agents and then "Show N more"; the layout editor's
- * sample task's group is Side tab view's part on the canvas.
+ * Expanded shows five agents and then "Show N more".
  */
 export function StripAgentGroup(props: {
   readonly group: StripTaskGroup | null;
@@ -71,7 +69,6 @@ function StripAgentGroupBody(props: {
 }): ReactNode {
   const { group } = props;
   const activate = useNeedsYouActivation();
-  const part = useLayoutSettingPart("sideStripView");
   const fade =
     group.disclosure?.animate === true ? STRIP_AGENT_FADE_IN_CLASS : undefined;
   return (
@@ -80,11 +77,9 @@ function StripAgentGroupBody(props: {
       role="group"
       aria-labelledby={stripTaskRowId(group.tabId)}
       data-testid="strip-agent-group"
-      data-ghost={group.ghost ? "1" : undefined}
       // A collapsed task with nobody waiting keeps the group its chevron
       // controls, but out of the accessibility tree.
       hidden={group.rows.length === 0}
-      ref={group.epicId === null ? part : undefined}
       className={STRIP_AGENT_GROUP_CLASS}
     >
       {props.caption}
@@ -137,16 +132,6 @@ function GroupRow(props: {
             fallback={null}
           />
         }
-      />
-    );
-  }
-  if (group.epicId === null) {
-    return (
-      <StripAgentRow
-        agent={row.agent}
-        onScreen={false}
-        onClick={undefined}
-        onHoverChange={undefined}
       />
     );
   }

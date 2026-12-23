@@ -252,6 +252,51 @@ for (const { name, use } of VIEWPORTS) {
   });
 }
 
+declare global {
+  interface Window {
+    __plainCodeHeight?: number;
+  }
+}
+
+for (const { reply, query, language } of [
+  { reply: "a reply without a turn ID", query: "", language: "ts" },
+  {
+    reply: "an unsupported language in a turn",
+    query: "?unsupported",
+    language: "haskell",
+  },
+]) {
+  test(`${reply} keeps its code block height when highlighting loads`, async ({
+    page,
+  }) => {
+    // The grammar can finish before open() returns. Capture the plain block
+    // in the commit that inserts it, even if it lasts less than a frame.
+    await page.addInitScript(() => {
+      const observer = new MutationObserver(() => {
+        const block = document.querySelector(
+          "[data-courier-bubble] [data-quote-code-block]",
+        );
+        if (!block?.querySelector("pre:not(.shiki)")) return;
+        window.__plainCodeHeight = block.getBoundingClientRect().height;
+        observer.disconnect();
+      });
+      observer.observe(document, { childList: true, subtree: true });
+    });
+    await open(page, query);
+    const bubble = bubbleHolding(page, "Here it is:");
+    const block = bubble.locator("[data-quote-code-block]").first();
+    await expect(block).toHaveAttribute("data-language", language);
+    await expect(
+      bubble.locator('[data-language="ts"] pre.shiki'),
+    ).toBeVisible();
+    if (language === "haskell")
+      await expect(block.locator("pre:not(.shiki)")).toBeVisible();
+    const plain = await page.evaluate(() => window.__plainCodeHeight);
+    expect(plain).toBeGreaterThan(0);
+    expect((await boxOf(block)).height).toBe(plain);
+  });
+}
+
 test.describe("desktop hover", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 

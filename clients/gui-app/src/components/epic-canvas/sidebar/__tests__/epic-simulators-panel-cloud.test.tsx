@@ -52,6 +52,9 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
     ],
   }),
 }));
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: () => null,
+}));
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
   useReactiveLocalHostId: () => null,
 }));

@@ -39,7 +39,6 @@ export function makeMergedNotificationRow(
     agentSurface: null,
     hostKind: null,
     appLocalKind: null,
-    globalEntry: null,
     severity: "info",
     outcome: null,
     resolvedAt: null,

@@ -553,3 +553,74 @@ it.each(["a batched A to B to A switch", "an activity change"])(
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
   },
 );
+
+it("gives two readers one rows array per answer, keeping each row that did not change", async () => {
+  const { client, binding, mount } = accountReader();
+  signIn("user-a");
+  const kept = sandboxSummaryFixture({ hostId: "box" });
+  const moving = sandboxSummaryFixture({ id: "sbx_2", hostId: "other-box" });
+  const moved = { ...moving, state: "stopped" as const };
+  const first = { sandboxes: [kept, moving] };
+  binding.auth.listSandboxes
+    .mockResolvedValueOnce({ kind: "ok", response: first })
+    .mockResolvedValueOnce({
+      kind: "ok",
+      response: { sandboxes: [structuredClone(kept), moved] },
+    });
+  const one = mount();
+  const two = mount();
+  await waitFor(() => {
+    expect(one.result.current.rows).toBe(first.sandboxes);
+    expect(two.result.current.rows).toBe(first.sandboxes);
+  });
+
+  const own = sandboxListQueryOptions(binding.auth, "user-a", true);
+  await act(async () => {
+    await client.refetchQueries({ queryKey: own.queryKey, exact: true });
+  });
+  await waitFor(() => {
+    expect(one.result.current.rows?.[1]).toEqual(moved);
+    expect(two.result.current.rows?.[1]).toEqual(moved);
+  });
+  expect(two.result.current.rows).toBe(one.result.current.rows);
+  expect(one.result.current.rows?.[0]).toBe(kept);
+});
+
+it("starts two readers' rows fresh after a switch away and back and on another account", async () => {
+  const { client, binding, mount } = accountReader();
+  signIn("user-a");
+  // All three answers are equal, so only object identity tells them apart.
+  const first = { sandboxes: [sandboxSummaryFixture({ hostId: "box" })] };
+  const refreshed = structuredClone(first);
+  const other = structuredClone(first);
+  binding.auth.listSandboxes
+    .mockResolvedValueOnce({ kind: "ok", response: first })
+    .mockResolvedValueOnce({ kind: "ok", response: refreshed })
+    .mockResolvedValueOnce({ kind: "ok", response: other });
+  const one = mount();
+  const two = mount();
+  await waitFor(() => {
+    expect(one.result.current.rows).toBe(first.sandboxes);
+    expect(two.result.current.rows).toBe(first.sandboxes);
+  });
+  const own = sandboxListQueryOptions(binding.auth, "user-a", true);
+  await act(async () => {
+    await client.refetchQueries({ queryKey: own.queryKey, exact: true });
+  });
+  expect(client.getQueryData(own.queryKey)).toBe(refreshed);
+
+  act(() => {
+    signIn("user-b");
+    signIn("user-a");
+  });
+  expect(one.result.current.rows).toBe(refreshed.sandboxes);
+  expect(two.result.current.rows).toBe(refreshed.sandboxes);
+
+  act(() => signIn("user-b"));
+  expect(one.result.current.rows).toBeUndefined();
+  expect(two.result.current.rows).toBeUndefined();
+  await waitFor(() => {
+    expect(one.result.current.rows).toBe(other.sandboxes);
+    expect(two.result.current.rows).toBe(other.sandboxes);
+  });
+});

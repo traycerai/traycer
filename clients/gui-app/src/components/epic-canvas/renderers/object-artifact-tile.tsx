@@ -72,8 +72,8 @@ export function ObjectArtifactTile(props: {
   // though it reads no body document: on the host that lease is the demand
   // that runs the epic's file work, so the folder on disk is captured and a
   // collaborator's head is materialised while the artifact is being looked
-  // at. Without it a chat-only task never captures a hand-written folder. A
-  // canvas tile leases through its surface; a file preview needs only its comment room.
+  // at. Without it a chat-only task never captures a hand-written folder.
+  // A canvas gets layout and presence from its task subscription.
   useEpicArtifactBodyLease(artifact?.kind === "html" ? artifact.id : null);
   const artifacts = useEpicStore((state) => state.artifacts);
   const client = useTabHostClient();

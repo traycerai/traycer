@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ArrowLeft, ChevronDown, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ChevronDown, Plus, Trash2, X } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { TierCandidate } from "@traycer/protocol/host/fallback-policy";
 import { Button } from "@/components/ui/button";
@@ -85,6 +85,7 @@ function TierNameInput(props: {
     <div className="flex min-w-0 flex-1 flex-col gap-1">
       <Input
         type="text"
+        variant="title"
         aria-label="Tier name"
         placeholder="Name this tier"
         readOnly={readOnly}
@@ -168,6 +169,16 @@ function CandidateNotes(props: {
   );
 }
 
+/** Leads from the card above to the one it is drawn on. */
+function NextArrow(): ReactNode {
+  return (
+    <ArrowDown
+      aria-hidden
+      className="absolute -top-4.5 left-15 size-3.5 text-muted-foreground"
+    />
+  );
+}
+
 const CARD =
   "flex min-h-14 min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border px-2.5 py-2";
 
@@ -198,10 +209,11 @@ function CandidateRow(props: {
       ref={setNodeRef}
       style={{ transform }}
       className={cn(
-        "flex items-center gap-2 transition-transform motion-reduce:transition-none",
+        "relative flex items-center gap-2 transition-transform motion-reduce:transition-none",
         isDragging && "opacity-40",
       )}
     >
+      {index === 0 ? null : <NextArrow />}
       <span className="w-10 shrink-0 text-ui-sm text-muted-foreground">
         {index === 0 ? "First" : "Then"}
       </span>
@@ -323,8 +335,6 @@ export function RoutingTierDetail(props: {
   readonly tier: RoutingTier;
   readonly readOnly: boolean;
   readonly providerNotice: ProviderNotice;
-  readonly backClassName: string;
-  readonly onBack: () => void;
   readonly onEdit: EditRouting;
   readonly onDelete: () => void;
   readonly onRemoveModel: (index: number) => void;
@@ -347,19 +357,8 @@ export function RoutingTierDetail(props: {
   const move = (from: number, to: number): void =>
     editModels((candidates) => moveInList(candidates, from, to));
   return (
-    <div className="flex min-w-0 flex-col gap-3.5">
-      <div className="flex items-start gap-2">
-        <Button
-          type="button"
-          variant="muted"
-          size="icon"
-          className={props.backClassName}
-          aria-label="All tiers"
-          data-tier-back
-          onClick={props.onBack}
-        >
-          <ArrowLeft aria-hidden />
-        </Button>
+    <div className="flex min-w-0 flex-1 flex-col md:min-h-0">
+      <div className="flex shrink-0 items-start gap-2">
         <TierNameInput
           draft={draft}
           tier={tier}
@@ -385,82 +384,85 @@ export function RoutingTierDetail(props: {
           </TooltipWrapper>
         )}
       </div>
-      {stepIsOn(draft, "tier") ? null : (
-        <p className="text-ui-sm text-muted-foreground">
-          Moving to the next model is turned off.{" "}
-          <Button
-            type="button"
-            variant="link"
-            size="inline"
-            onClick={props.onShowSteps}
-          >
-            Change
-          </Button>
-        </p>
-      )}
-      {readOnly ? null : (
-        <span id={hintId} className="sr-only">
-          {REORDER_HINT}
-        </span>
-      )}
-      <RoutingSortable ids={sortIds} onMove={move}>
-        <ol
-          data-sort-list
-          aria-label="Models, in the order tried"
-          className={cn("flex flex-col gap-4", count === 0 && "hidden")}
-        >
-          {places.map(({ place, candidate, index }) => (
-            <CandidateRow
-              key={place}
-              client={props.client}
-              candidate={candidate}
-              sortId={sortIds[index]}
-              index={index}
-              count={count}
-              readOnly={readOnly}
-              providerNotice={props.providerNotice}
-              hintId={hintId}
-              onMove={move}
-              onRemove={() => props.onRemoveModel(index)}
-              onChange={(next, replaces) =>
-                editModels((candidates) =>
-                  // Changed in another window since: that change stands.
-                  sameCandidate(candidates[index], replaces)
-                    ? candidates.with(index, next)
-                    : candidates,
-                )
-              }
-            />
-          ))}
-        </ol>
-      </RoutingSortable>
-      {readOnly ? null : (
-        <AddModelRow client={props.client} tier={tier} onEdit={onEdit} />
-      )}
-      {count === 0 ? null : (
-        <div className="flex items-center gap-2">
-          <span className="w-10 shrink-0 text-ui-sm text-muted-foreground">
-            Finally
+      <div className="-mx-5 flex min-w-0 flex-col gap-3.5 px-5 pt-4 pb-5 md:min-h-0 md:flex-1 md:overflow-y-auto">
+        {stepIsOn(draft, "tier") ? null : (
+          <p className="text-ui-sm text-muted-foreground">
+            Moving to the next model is turned off.{" "}
+            <Button
+              type="button"
+              variant="link"
+              size="inline"
+              onClick={props.onShowSteps}
+            >
+              Change
+            </Button>
+          </p>
+        )}
+        {readOnly ? null : (
+          <span id={hintId} className="sr-only">
+            {REORDER_HINT}
           </span>
-          <div className={CARD}>
-            <span className="flex-1 text-ui-sm">
-              {waitsAfterTier(draft)
-                ? `Wait for the first reset, up to ${waitLabel(draft.maxWaitMinutes)}`
-                : "Stop and notify you"}
+        )}
+        <RoutingSortable ids={sortIds} onMove={move}>
+          <ol
+            data-sort-list
+            aria-label="Models, in the order tried"
+            className={cn("flex flex-col gap-5.5", count === 0 && "hidden")}
+          >
+            {places.map(({ place, candidate, index }) => (
+              <CandidateRow
+                key={place}
+                client={props.client}
+                candidate={candidate}
+                sortId={sortIds[index]}
+                index={index}
+                count={count}
+                readOnly={readOnly}
+                providerNotice={props.providerNotice}
+                hintId={hintId}
+                onMove={move}
+                onRemove={() => props.onRemoveModel(index)}
+                onChange={(next, replaces) =>
+                  editModels((candidates) =>
+                    // Changed in another window since: that change stands.
+                    sameCandidate(candidates[index], replaces)
+                      ? candidates.with(index, next)
+                      : candidates,
+                  )
+                }
+              />
+            ))}
+          </ol>
+        </RoutingSortable>
+        {readOnly ? null : (
+          <AddModelRow client={props.client} tier={tier} onEdit={onEdit} />
+        )}
+        {count === 0 ? null : (
+          <div className="relative mt-2 flex items-center gap-2">
+            <NextArrow />
+            <span className="w-10 shrink-0 text-ui-sm text-muted-foreground">
+              Finally
             </span>
-            {readOnly ? null : (
-              <Button
-                type="button"
-                variant="link"
-                size="sm"
-                onClick={props.onShowSteps}
-              >
-                Change
-              </Button>
-            )}
+            <div className={CARD}>
+              <span className="flex-1 text-ui-sm">
+                {waitsAfterTier(draft)
+                  ? `Wait for the first reset, up to ${waitLabel(draft.maxWaitMinutes)}`
+                  : "Stop and notify you"}
+              </span>
+              {readOnly ? null : (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  onClick={props.onShowSteps}
+                >
+                  Change
+                </Button>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

@@ -269,6 +269,7 @@ export function OpeningWorkspaceControls(props: {
             bindingResolved: binding !== null,
             onBindingCommitted: null,
             onMoveToHost: null,
+            readOnly: false,
           }}
         />
       }

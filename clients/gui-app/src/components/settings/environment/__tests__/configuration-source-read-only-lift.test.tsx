@@ -16,7 +16,7 @@ import { useCanEditConfiguration } from "@/components/settings/environment/confi
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { negotiateMethodsOn } from "./mcp-skills-test-support";
+import { negotiateMethodsOn, reachableHost } from "./mcp-skills-test-support";
 import {
   mountTeamPage,
   poolSource,
@@ -37,6 +37,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 }));
 
 const VERSION_1 = { major: 1, minor: 0 } as const;
+const GUIDE_GET_1_1 = { major: 1, minor: 1 } as const;
 
 const PERSONAL: EnvironmentDescriptorV11 = {
   environmentId: "env-personal",
@@ -144,12 +145,14 @@ function mountBoundary(options: {
   readonly environments: readonly EnvironmentDescriptorV11[];
   readonly activeHost: RemoteHostDirectoryEntry;
 }): void {
-  negotiateMethodsOn(options.activeHost.hostId, {
+  negotiateMethodsOn(reachableHost.hostId, {
+    "environment.configuration.guide.get": GUIDE_GET_1_1,
     "environment.configuration.guide.set": VERSION_1,
     "environment.configuration.guide.reset": VERSION_1,
   });
   const harness = mountTeamPage(poolSource("admin"), {
     "environment.list": () => ({ environments: [...options.environments] }),
+    "environment.host.list": () => ({ hosts: [reachableHost] }),
     "environment.configuration.guide.get": () => ({
       outcome: "unset",
       revision: "rev-1",

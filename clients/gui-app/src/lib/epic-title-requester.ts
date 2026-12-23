@@ -195,6 +195,7 @@ function titleRowFromPage(
       ? historyContribution(userId, servingPeerId, request.filters)
       : undefined;
   const page = projectHistoryPage(response, {
+    userId,
     hostId: listPeerId,
     request,
     cursorPage,

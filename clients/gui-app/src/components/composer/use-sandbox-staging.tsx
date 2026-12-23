@@ -8,6 +8,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { hostQueryEntryKey } from "@/hooks/host/use-host-query";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import { readAppServingDecision } from "@/lib/host/app-serving-decision";
+import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
 import { cloudChatListCacheKeyIdentity } from "@/lib/chats/cloud-chat-list-cache";
 import {
   authorizesCloudCapability,
@@ -750,6 +751,7 @@ export function useSandboxStaging(input: {
     sheet,
     chooseAnotherHost: () => {
       supersedeReturnedSandbox(surfaceKey);
+      letGoOfPickedSandbox(surfaceKey, null);
       void useStagedSandboxStore
         .getState()
         .pick(surfaceKey, null, memoryHostId);

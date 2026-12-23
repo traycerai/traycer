@@ -16,7 +16,6 @@
  */
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { useEpicArtifactRecords, useEpicTreeIndex } from "@/lib/epic-selectors";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
@@ -108,30 +107,33 @@ export interface ArtifactReadTarget {
 export function useUnreadArtifactReadTargets(
   epicId: string,
 ): ReadonlyArray<ArtifactReadTarget> {
-  const records = useEpicArtifactRecords();
-  const tree = useEpicTreeIndex();
   const readState = useArtifactReadStateStore(
     useShallow((s) => ({
       seedAtByEpic: s.seedAtByEpic,
       lastSeenByArtifact: s.lastSeenByArtifact,
     })),
   );
-  return useMemo(
-    () =>
-      records.flatMap((record) => {
-        if (!isEpicArtifactKind(record.type)) return [];
-        if (!Object.hasOwn(tree.nodeById, record.id)) return [];
-        const node = tree.nodeById[record.id];
+  // The nodes themselves, so the answer stays the same while a chat changes.
+  const unread = useEpicStore(
+    useShallow((s) =>
+      s.artifacts.allIds.flatMap((id) => {
+        if (!isEpicArtifactKind(s.artifacts.byId[id].kind)) return [];
+        if (!Object.hasOwn(s.tree.nodeById, id)) return [];
+        const node = s.tree.nodeById[id];
         return isArtifactUnread({
           epicId,
-          artifactId: record.id,
+          artifactId: id,
           updatedAt: node.updatedAt,
           seedAtByEpic: readState.seedAtByEpic,
           lastSeenByArtifact: readState.lastSeenByArtifact,
         })
-          ? [{ id: record.id, updatedAt: node.updatedAt }]
+          ? [node]
           : [];
       }),
-    [epicId, readState, records, tree],
+    ),
+  );
+  return useMemo(
+    () => unread.map(({ id, updatedAt }) => ({ id, updatedAt })),
+    [unread],
   );
 }

@@ -251,13 +251,15 @@ export function useTaskMoveSurroundings(
     sessionActive && handle !== null
       ? (getEpicSessionHandleHostId(handle) ?? UNKNOWN_HOST_PLACEHOLDER)
       : UNKNOWN_HOST_PLACEHOLDER;
+  // Only a move names chats. Without one, a chat that changes costs nothing.
+  const readsChats = sessionActive && move !== null;
   const contextProjected = useMaybeEpicStore(
-    sessionActive ? selectChatsById : selectNoChatsById,
+    readsChats ? selectChatsById : selectNoChatsById,
     null,
   );
   const peekedProjected = usePeekedEpicState(
     taskId,
-    sessionActive && contextProjected === null,
+    readsChats && contextProjected === null,
     selectChatsById,
     null,
   );

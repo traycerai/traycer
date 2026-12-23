@@ -166,6 +166,33 @@ describe("app-local notifications store", () => {
     expect(hasAppLocalDisplayReceipt(version)).toBe(true);
   });
 
+  it("preserves the live-end jump when decoding a completed chat from an older bucket", () => {
+    const key = appLocalNotificationsKey("user-a");
+    const done = {
+      ...entry("done", 10, null),
+      payload: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
+        outcome: "completed",
+        messageId: "obsolete",
+      },
+    };
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({
+        version: 3,
+        state: { byId: { done }, orderedIds: ["done"], unreadCount: 1 },
+      }),
+    );
+    const store = createAppLocalNotificationsStore(key);
+    expect(store.getState().byId.done.payload).toMatchObject({
+      kind: "chat",
+      chatId: "c8f38387-e5f8-5019-8f4f-a609a3f4f27e",
+      scrollToEnd: true,
+    });
+  });
+
   it("treats legacy unread rows without a receipt as already displayed", () => {
     const key = appLocalNotificationsKey("user-a");
     const persisted = {
@@ -192,6 +219,48 @@ describe("app-local notifications store", () => {
       store.getState().byId[persisted.id].displayedUpdatedAt,
     ).toBeUndefined();
   });
+
+  it.each([
+    {
+      scope: "the named host",
+      originHostId: "host-a",
+      kept: ["current", "host-error", "other-chat", "third"],
+    },
+    {
+      scope: "every host but the current one",
+      originHostId: null,
+      kept: ["current", "host-error", "other-chat"],
+    },
+  ])(
+    "withdraws a moved chat's stream failures from $scope",
+    ({ originHostId, kept }) => {
+      const store = createAppLocalNotificationsStore(
+        appLocalNotificationsKey("user-a"),
+      );
+      store.getState().activateIdentity("user-a");
+      const rows: ReadonlyArray<AppLocalNotificationEntry> = [
+        entry("left", 1, null),
+        { ...entry("third", 2, null), originHostId: "host-c" },
+        { ...entry("current", 3, null), originHostId: "host-b" },
+        {
+          ...entry("other-chat", 4, null),
+          payload: { kind: "chat", epicId: "epic-1", chatId: "chat-2" },
+        },
+        { ...entry("host-error", 5, null), kind: "host.error" },
+      ];
+      for (const row of rows) store.getState().upsert(row);
+
+      store.getState().removeChatStreamFailures({
+        epicId: "epic-1",
+        chatId: "chat-1",
+        originHostId,
+        excludeHostId: "host-b",
+      });
+
+      expect(Object.keys(store.getState().byId).sort()).toEqual(kept);
+      expect(store.getState().unreadCount).toBe(kept.length);
+    },
+  );
 
   it("does not write entries before an identity is active", () => {
     const store = createAppLocalNotificationsStore(

@@ -2,6 +2,7 @@ import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { baseMove } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import type {
   ChatRecordRef,
   ChatRecordRefRemoval,
@@ -185,10 +186,24 @@ describe("useTaskMoveSurroundings", () => {
     expect([...view.result.current.busyChatIds]).toEqual(["chat-turn"]);
   });
 
+  it("reads the task's chats only while there is a move", () => {
+    const view = renderHook(
+      ({ move }: { readonly move: TaskMove | null }) =>
+        useTaskMoveSurroundings("task-1", move, null, true),
+      { initialProps: { move: null as TaskMove | null } },
+    );
+    expect(view.result.current.agentTitles.size).toBe(0);
+
+    view.rerender({ move: baseMove({}) });
+    expect(view.result.current.agentTitles.get("chat-turn")).toBe("Turn");
+    expect(view.result.current.agentHosts.get("chat-bg")).toBe("host-b");
+    expect(view.result.current.agentAppearances.size).toBe(3);
+  });
+
   it("returns empty session-backed maps when parked and inactive", () => {
     harness.tiers = new Map([["chat-turn", "turn"]]);
     const view = renderHook(() =>
-      useTaskMoveSurroundings("task-1", null, null, false),
+      useTaskMoveSurroundings("task-1", baseMove({}), null, false),
     );
     expect([...view.result.current.busyChatIds]).toEqual([]);
     expect(view.result.current.agentTitles.size).toBe(0);

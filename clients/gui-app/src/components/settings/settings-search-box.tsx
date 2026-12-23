@@ -29,6 +29,7 @@ import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-region
 const RESULTS_SELECTOR = "[data-settings-search-results]";
 
 export interface SettingsSearchProps {
+  readonly canReviewMessages?: boolean;
   readonly query: string;
   readonly onQueryChange: (query: string) => void;
 }
@@ -68,8 +69,13 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
   const navigate = useNavigate();
 
   const results = useMemo(
-    () => searchSettings(query, availability),
-    [query, availability],
+    () =>
+      searchSettings(query, availability).filter(
+        (result) =>
+          result.entry.section !== "message-review" ||
+          props.canReviewMessages === true,
+      ),
+    [query, availability, props.canReviewMessages],
   );
   const active = isSettingsSearchActive(query);
   // Clamped rather than stored-and-corrected: `results` shrinks as the user

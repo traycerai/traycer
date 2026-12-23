@@ -659,8 +659,8 @@ describe("cancelling a refused pending message", () => {
         });
         answerSandboxRows([resting], Date.now() + 120_000);
         const receipt = occupied
-          ? "Your message wasn't sent; it's saved in your drafts."
-          : "Your message wasn't sent; it's back in the composer.";
+          ? "Your message wasn't sent. It's saved in your drafts."
+          : "Your message wasn't sent. It's back in the composer.";
         expect(screen.getByText(receipt)).toBeDefined();
         expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
         expect(
@@ -2083,7 +2083,7 @@ describe("a send whose sandbox left awake on its own after the create timed out"
 
     const line = await screen.findByTestId("sandbox-stopped-line");
     expect(line.textContent).toContain(
-      "build-box is stopped. Your message wasn't sent; it's saved in your drafts.",
+      "build-box is stopped. Your message wasn't sent. It's saved in your drafts.",
     );
     expect(line.textContent).not.toContain("is suspended");
     expect(line.textContent).not.toContain("Stopped build-box.");
@@ -2102,7 +2102,7 @@ describe("a send whose sandbox left awake on its own after the create timed out"
     });
     const line = await screen.findByTestId("sandbox-stopped-line");
     expect(line.textContent).toContain(
-      "Your message wasn't sent; it's saved in your drafts.",
+      "Your message wasn't sent. It's saved in your drafts.",
     );
     expect(line.textContent).not.toContain("this chat stays readable");
   });
@@ -2126,7 +2126,7 @@ describe("a send whose sandbox left awake on its own after the create timed out"
 
     const line = await screen.findByTestId("sandbox-stopped-line");
     expect(line.textContent).toContain(
-      "Your message wasn't sent; it's saved in your drafts.",
+      "Your message wasn't sent. It's saved in your drafts.",
     );
     expect(line.textContent).not.toContain("build-box");
   });
@@ -2571,7 +2571,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
       "build-box is suspended · your next message resumes it",
     );
     expect(line.textContent).toContain(
-      "build-box is suspended. Your message wasn't sent; it's saved in your drafts.",
+      "build-box is suspended. Your message wasn't sent. It's saved in your drafts.",
     );
     expect(
       within(line).getByRole("button", { name: "Open draft" }),
@@ -3904,7 +3904,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       ).toBeNull();
       expect(
         screen.queryByText(
-          "Your message wasn't sent; it's back in the composer.",
+          "Your message wasn't sent. It's back in the composer.",
         ),
       ).toBeNull();
       expect(mocks.wake).not.toHaveBeenCalled();
@@ -5148,7 +5148,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
   );
 
   const NO_ROOM =
-    "No room to start this sandbox right now. Try again in a few minutes.";
+    "No room to start this sandbox right now. Its files are safe.";
   const NOT_SENT = "Couldn't resume this sandbox.";
 
   /**
@@ -6129,7 +6129,7 @@ describe("a task deleted while its message waits on a sandbox", () => {
     expect(toastOptions?.duration).toBe(Infinity);
     const toastView = render(toastContent);
     expect(toastView.container.textContent).toContain(
-      "Stopped api-refactor. Your message wasn't sent; it's saved in your drafts.",
+      "Stopped api-refactor. Your message wasn't sent. It's saved in your drafts.",
     );
     fireEvent.click(
       within(toastView.container).getByRole("button", { name: "Open draft" }),
@@ -6367,7 +6367,7 @@ describe("the ready line above an agent whose first message waited", () => {
     fireEvent.click(screen.getByTestId("sandbox-ready-line-toggle"));
 
     expect(screen.getByTestId("sandbox-ready-line-detail").textContent).toBe(
-      "After 45 minutes with no agent turn, running shell or browser tab on screen, this sandbox suspends. Closing this tab does not stop running work or immediately stop charges; storage is charged while it's suspended or stopped.",
+      "After 45 minutes with no agent turn, command at work or browser tab on screen, this sandbox suspends. Closing this tab does not stop running work or immediately stop charges; storage is charged while it's suspended or stopped.",
     );
   });
 
@@ -7121,9 +7121,9 @@ describe("the record of an accepted create and the row it was seen as", () => {
 describe("a task with no chat whose message came back to its own composer on a sandbox at rest", () => {
   const FRESH = Date.now() + 60_000;
   const EXACT_SUSPENDED =
-    "build-box is suspended. Your message wasn't sent; it's in Add bot.";
+    "build-box is suspended. Your message wasn't sent. It's in Add bot.";
   const EXACT_STOPPED =
-    "build-box is stopped. Your message wasn't sent; it's in Add bot.";
+    "build-box is stopped. Your message wasn't sent. It's in Add bot.";
   const LINE = "rested-task-message-line";
 
   afterEach(() => {

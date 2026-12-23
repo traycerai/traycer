@@ -1,22 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import {
-  deletedSkillsSchema,
   skillListSchema,
   skillName,
-  type DeletedSkill as AnsweredDeletedSkill,
-  type ListedSkill as AnsweredSkill,
+  type SkillList,
+  type TraycerSkill,
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPick } from "@/lib/skill-store/skills-pick";
 import {
-  isCustomizedSourcedSkill,
   listedRows,
   listRows,
   orderedWaitingChanges,
   pickList,
-  waitingRowsFor,
+  pickListing,
   type PickList,
-  type ShippedSkill,
   type SubGroup,
   type WaitingRow,
 } from "../skill-list-model";
@@ -26,7 +23,6 @@ import {
   HOTFIX_BOT,
   HOTFIX_TASK,
   HOTFIX_TASK_ID,
-  PERSONAL_ENVIRONMENT,
   PERSONAL_OWNER,
   PERSONAL_PICK,
   RELEASE_BOT,
@@ -34,10 +30,10 @@ import {
   RELEASE_TASK,
   RELEASE_TASK_ID,
   RELEASE_TASK_PICK,
-  SHIPPED,
   TEAM_ENVIRONMENT,
   TEAM_OWNER,
   TEAM_PICK,
+  TRAYCER_SKILLS,
   WHOLE_ENVIRONMENT,
   newSkillWaiting,
   skillOn,
@@ -46,49 +42,42 @@ import {
   withWaiting,
 } from "./skill-list-world";
 import {
-  BY_TRAYCER,
   byBot,
-  deletedSkill,
+  bySource,
   listedSkill,
   minutesAgo,
+  traycerSkill,
   waitingChange,
   type ListedSkill,
   type Place,
 } from "./skill-store-test-support";
 
-/** The environment's skills as the app reads them, once parsed. */
-function answered(skills: readonly ListedSkill[]): readonly AnsweredSkill[] {
-  return skillListSchema.parse({ reviewer: true, skills }).skills;
+/** The environment's list as the app reads it, once parsed. */
+function answered(
+  skills: readonly ListedSkill[],
+  traycerSkills: readonly TraycerSkill[],
+): SkillList {
+  return skillListSchema.parse({
+    reviewer: true,
+    newSkillsMode: "self_evolving",
+    skills,
+    traycerSkills,
+  });
 }
 
-function answeredDeleted(
-  skills: readonly Parameters<typeof deletedSkill>[0][],
-): readonly AnsweredDeletedSkill[] {
-  return deletedSkillsSchema.parse({ skills: skills.map(deletedSkill) }).skills;
-}
-
-/** What the page lists for `pick`, with Traycer's one shipped built-in and nothing removed. */
+/** What the page lists for `pick`, with Traycer's one skill on. */
 function listFor(pick: SkillsPick, skills: readonly ListedSkill[]): PickList {
   return pickList(
     pick,
-    listRows(pick.environment, answered(skills), SHIPPED, []),
-    false,
+    listRows(pick.environment, answered(skills, TRAYCER_SKILLS)),
   );
 }
 
-/** The owner's changed copy of Traycer's one shipped built-in, in use on `places`. */
-function changedCopyOn(places: readonly Place[]): ListedSkill {
-  return listedSkill({
-    skillId: "copy-review",
-    owner: TEAM_OWNER,
-    builtIn: { name: "traycer-review", settled: "s1" },
-    inUse: {
-      version: "copy-review-v1",
-      name: "traycer-review",
-      description: "The team's text.",
-      places,
-      changedAt: minutesAgo(10),
-    },
+/** A bot's or a task's own copy of Traycer's one skill, under its name, in use on `places`. */
+function ownCopyOn(places: readonly Place[]): ListedSkill {
+  return skillWithCopy(TEAM_OWNER, "copy-review", {
+    name: "traycer-review",
+    places,
   });
 }
 
@@ -305,16 +294,28 @@ describe("what a pick's list holds", () => {
     expect(fromOutside?.notInUse).toEqual({ usedInstead: tasksOwn?.skill });
   });
 
-  it("marks Traycer's own row not in use on the bot a changed copy covers, and on no other pick", () => {
-    const skills = [changedCopyOn([RELEASE_BOT])];
-    const stockOn = (pick: SkillsPick) =>
+  it("marks Traycer's skill not in use on the bot whose own copy has its name, and on no other pick", () => {
+    const skills = [ownCopyOn([RELEASE_BOT])];
+    const traycersOn = (pick: SkillsPick) =>
       listedRows(listFor(pick, skills)).find((row) => row.skill === null);
 
-    expect(stockOn(RELEASE_BOT_PICK)?.notInUse?.usedInstead?.skillId).toBe(
+    expect(traycersOn(RELEASE_BOT_PICK)?.notInUse?.usedInstead?.skillId).toBe(
       "copy-review",
     );
-    expect(stockOn(OPS_BOT_PICK)?.notInUse).toBeNull();
-    expect(stockOn(TEAM_PICK)?.notInUse).toBeNull();
+    expect(traycersOn(OPS_BOT_PICK)?.notInUse).toBeNull();
+    expect(traycersOn(TEAM_PICK)?.notInUse).toBeNull();
+  });
+
+  it("marks Traycer's skill not in use on a task with its own copy, and on that task's bots", () => {
+    const skills = [ownCopyOn([RELEASE_TASK])];
+    const traycersOn = (pick: SkillsPick) =>
+      listedRows(listFor(pick, skills)).find((row) => row.skill === null);
+
+    for (const pick of [RELEASE_TASK_PICK, RELEASE_BOT_PICK])
+      expect(traycersOn(pick)?.notInUse?.usedInstead?.skillId).toBe(
+        "copy-review",
+      );
+    expect(traycersOn(TEAM_PICK)?.notInUse).toBeNull();
   });
 });
 
@@ -377,7 +378,7 @@ describe("what pressing a sub-heading picks", () => {
     });
   });
 
-  it("picks the task or environment a bot's outside group is named for, and nothing for Traycer's built-ins", () => {
+  it("picks the task or environment a bot's outside group is named for, and nothing for Traycer's skills", () => {
     const list = listFor(RELEASE_BOT_PICK, teamSkills());
 
     expect(picksBy(list.outside)).toEqual({
@@ -388,415 +389,26 @@ describe("what pressing a sub-heading picks", () => {
   });
 });
 
-describe("where Traycer's built-ins are listed", () => {
-  it("lists an untouched built-in and a customized one under Traycer, a following copy on one bot under that bot, and none that was removed here", () => {
-    const shipped: readonly ShippedSkill[] = [
-      ...SHIPPED,
-      {
-        id: "traycer-custom",
-        name: "traycer-custom",
-        description: "Shipped text.",
-      },
-      {
-        id: "traycer-follow",
-        name: "traycer-follow",
-        description: "Shipped text.",
-      },
-      {
-        id: "traycer-gone",
-        name: "traycer-gone",
-        description: "Shipped text.",
-      },
-    ];
-    const customized = listedSkill({
-      skillId: "copy-custom",
-      owner: TEAM_OWNER,
-      builtIn: { name: "traycer-custom", settled: "s1" },
-      inUse: {
-        version: "copy-custom-v1",
-        name: "traycer-custom",
-        description: "The team's text.",
-        places: [WHOLE_ENVIRONMENT],
-        changedAt: minutesAgo(10),
-      },
-    });
-    // The owner's copy that still follows the app: nothing in use, but it applies to one bot.
-    const following = listedSkill({
-      skillId: "copy-follow",
-      owner: TEAM_OWNER,
-      builtIn: { name: "traycer-follow", settled: "s1", places: [RELEASE_BOT] },
-      inUse: null,
-    });
+describe("where Traycer's skills are listed", () => {
+  it("lists only those that are on, each opening as Traycer's", () => {
     const rows = listRows(
       TEAM_ENVIRONMENT,
-      answered([customized, following]),
-      shipped,
-      answeredDeleted([
-        { skillId: "copy-gone", name: "traycer-gone", builtIn: true },
-      ]),
-    );
-
-    expect(namesIn(pickList(TEAM_PICK, rows, false))).toEqual({
-      own: [],
-      inside: [{ heading: "Bot · Release bot", rows: ["traycer-follow"] }],
-      outside: [
-        {
-          heading: "From Traycer · built-in",
-          rows: ["traycer-custom", "traycer-review"],
-        },
-      ],
-    });
-    expect(
-      Object.fromEntries(
-        rows.map((row) => [row.name, row.builtIn?.customized]),
-      ),
-    ).toEqual({
-      "traycer-review": false,
-      "traycer-custom": true,
-      "traycer-follow": false,
-    });
-  });
-
-  it("opens a following built-in's first waiting change as its fallback review, and a plain one as its detail", () => {
-    const shipped: readonly ShippedSkill[] = [
-      { id: "traycer-follow", name: "traycer-follow", description: "Shipped." },
-      { id: "traycer-quiet", name: "traycer-quiet", description: "Shipped." },
-    ];
-    const following = withWaiting(
-      listedSkill({
-        skillId: "copy-follow",
-        owner: TEAM_OWNER,
-        builtIn: { name: "traycer-follow", settled: "s1" },
-        inUse: null,
-      }),
-      "change-v1",
-      5,
-    );
-    const rows = listRows(TEAM_ENVIRONMENT, answered([following]), shipped, []);
-
-    expect(
-      Object.fromEntries(rows.map((row) => [row.name, row.opens])),
-    ).toEqual({
-      "traycer-follow": {
-        kind: "built-in",
-        name: "traycer-follow",
-        fallbackReview: {
-          kind: "review",
-          skillId: "copy-follow",
-          version: "change-v1",
-        },
-      },
-      "traycer-quiet": { kind: "built-in", name: "traycer-quiet" },
-    });
-  });
-
-  it("omits fallbackReview for a pinned Frozen built-in with a waiting update while keeping it for a Follows built-in", () => {
-    const shipped: readonly ShippedSkill[] = [
-      { id: "traycer-pinned", name: "traycer-pinned", description: "Shipped." },
-      {
-        id: "traycer-follows",
-        name: "traycer-follows",
-        description: "Shipped.",
-      },
-    ];
-    const pinnedFrozen = withWaiting(
-      listedSkill({
-        skillId: "copy-pinned",
-        owner: TEAM_OWNER,
-        builtIn: { name: "traycer-pinned", settled: "s1" },
-        shared: "s1",
-        mode: "frozen",
-        inUse: null,
-      }),
-      "update-v2",
-      5,
-    );
-    const followsWaiting = withWaiting(
-      listedSkill({
-        skillId: "copy-follows",
-        owner: TEAM_OWNER,
-        builtIn: { name: "traycer-follows", settled: "s1" },
-        shared: "s1",
-        mode: "follows",
-        inUse: null,
-      }),
-      "change-v1",
-      5,
-    );
-    const rows = listRows(
-      TEAM_ENVIRONMENT,
-      answered([pinnedFrozen, followsWaiting]),
-      shipped,
-      [],
-    );
-
-    expect(
-      Object.fromEntries(rows.map((row) => [row.name, row.opens])),
-    ).toEqual({
-      "traycer-pinned": { kind: "built-in", name: "traycer-pinned" },
-      "traycer-follows": {
-        kind: "built-in",
-        name: "traycer-follows",
-        fallbackReview: {
-          kind: "review",
-          skillId: "copy-follows",
-          version: "change-v1",
-        },
-      },
-    });
-  });
-
-  it("follows a built-in by its fixed id when the app renames it, keying a shipped row by that id", () => {
-    const shipped: readonly ShippedSkill[] = [
-      {
-        id: "traycer-first-name",
-        name: "traycer-renamed",
-        description: "Shipped under a new name.",
-      },
-      {
-        id: "traycer-dropped",
-        name: "traycer-dropped-renamed",
-        description: "Shipped under a new name.",
-      },
-      { id: "traycer-plain", name: "traycer-plain", description: "Shipped." },
-    ];
-    const customized = listedSkill({
-      skillId: "copy-first-name",
-      owner: TEAM_OWNER,
-      builtIn: {
-        id: "traycer-first-name",
-        name: "traycer-first-name",
-        settled: "s1",
-      },
-      inUse: {
-        version: "copy-first-name-v1",
-        name: "traycer-first-name",
-        description: "The team's text.",
-        places: [WHOLE_ENVIRONMENT],
-        changedAt: minutesAgo(10),
-      },
-    });
-    const rows = listRows(
-      TEAM_ENVIRONMENT,
-      answered([customized]),
-      shipped,
-      answeredDeleted([
-        {
-          skillId: "copy-dropped",
-          name: "traycer-dropped",
-          builtIn: true,
-          builtInId: "traycer-dropped",
-        },
-      ]),
-    );
-
-    expect(rows.map((row) => [row.key, row.name, row.builtIn])).toEqual([
-      [
-        "copy-first-name",
-        "traycer-first-name",
-        { id: "traycer-first-name", customized: true },
-      ],
-      [
-        "built-in:traycer-plain",
-        "traycer-plain",
-        { id: "traycer-plain", customized: false },
-      ],
-    ]);
-  });
-
-  it("marks a stock built-in not in use when a same-name skill reaches the whole environment, and leaves it active when scoped only to a task or bot", () => {
-    const shipped: readonly ShippedSkill[] = [
-      { id: "traycer-env", name: "traycer-env", description: "Shipped env." },
-      {
-        id: "traycer-everywhere",
-        name: "traycer-everywhere",
-        description: "Shipped everywhere.",
-      },
-      {
-        id: "traycer-task",
-        name: "traycer-task",
-        description: "Shipped task.",
-      },
-      { id: "traycer-bot", name: "traycer-bot", description: "Shipped bot." },
-    ];
-    const rows = listRows(
-      TEAM_ENVIRONMENT,
-      answered([
-        skillOn(TEAM_OWNER, "traycer-env", [WHOLE_ENVIRONMENT]),
-        skillOn(TEAM_OWNER, "traycer-everywhere", [EVERYWHERE]),
-        skillOn(TEAM_OWNER, "traycer-task", [RELEASE_TASK]),
-        skillOn(TEAM_OWNER, "traycer-bot", [RELEASE_BOT]),
-      ]),
-      shipped,
-      [],
-    );
-
-    const stockNotInUse = Object.fromEntries(
-      rows
-        .filter((row) => row.skill === null)
-        .map((row) => [row.name, row.notInUse]),
-    );
-    expect(stockNotInUse).toEqual({
-      "traycer-env": { usedInstead: null },
-      "traycer-everywhere": { usedInstead: null },
-      "traycer-task": null,
-      "traycer-bot": null,
-    });
-  });
-
-  it("keeps a stock built-in's notInUse generic in Personal when both a team Everywhere copy and a Personal copy share its name", () => {
-    const rows = listRows(
-      PERSONAL_ENVIRONMENT,
-      answered([
-        {
-          ...skillWithCopy(TEAM_OWNER, "team-review", {
-            name: "traycer-review",
-            places: [EVERYWHERE],
+      answered(
+        [],
+        [
+          traycerSkill({ name: "traycer-debate" }),
+          traycerSkill({
+            name: "traycer-execute",
+            off: { by: "Dana", at: minutesAgo(10) },
           }),
-          usedInstead: "personal-review",
-        },
-        skillWithCopy(PERSONAL_OWNER, "personal-review", {
-          name: "traycer-review",
-          places: [WHOLE_ENVIRONMENT],
-        }),
-      ]),
-      SHIPPED,
-      [],
+          traycerSkill({ name: "traycer-review", off: { by: null, at: null } }),
+        ],
+      ),
     );
 
-    const stock = rows.find((row) => row.skill === null);
-    expect(stock?.notInUse).toEqual({ usedInstead: null });
-  });
-
-  it("keeps Traycer's own row beside a changed copy that covers only some bots", () => {
-    const rows = listRows(
-      TEAM_ENVIRONMENT,
-      answered([changedCopyOn([RELEASE_BOT])]),
-      SHIPPED,
-      [],
-    );
-
-    expect(rows.map((row) => [row.key, row.notInUse])).toEqual([
-      ["copy-review", null],
-      ["built-in:traycer-review", null],
+    expect(rows.map((row) => [row.name, row.opens])).toEqual([
+      ["traycer-debate", { kind: "traycer-skill", name: "traycer-debate" }],
     ]);
-  });
-
-  it("lists no row of Traycer's own beside a changed copy that covers the whole environment", () => {
-    const rows = listRows(
-      TEAM_ENVIRONMENT,
-      answered([changedCopyOn([WHOLE_ENVIRONMENT])]),
-      SHIPPED,
-      [],
-    );
-
-    expect(rows.map((row) => row.key)).toEqual(["copy-review"]);
-  });
-
-  it("starts an untouched shipped built-in as Follows Traycer, keeps a pinned Frozen built-in even when no longer shipped, and preserves repo source metadata", () => {
-    const pinnedFrozen = listedSkill({
-      skillId: "copy-retired-frozen",
-      owner: TEAM_OWNER,
-      builtIn: {
-        name: "traycer-retired",
-        settled: "s1",
-        places: [WHOLE_ENVIRONMENT],
-      },
-      shared: "s1",
-      mode: "frozen",
-      inUse: null,
-      waiting: [],
-    });
-    const repoSkill = {
-      ...skillOn(TEAM_OWNER, "deploy-checks", [WHOLE_ENVIRONMENT]),
-      mode: "frozen" as const,
-      source: {
-        kind: "repo" as const,
-        label: "acme/skills",
-        customized: true,
-      },
-    };
-    const untouchedRepoSkill = {
-      ...skillOn(TEAM_OWNER, "untouched-repo", [WHOLE_ENVIRONMENT]),
-      mode: "frozen" as const,
-      source: { kind: "repo" as const, label: "acme/skills" },
-    };
-    const rows = listRows(
-      TEAM_ENVIRONMENT,
-      answered([pinnedFrozen, repoSkill, untouchedRepoSkill]),
-      SHIPPED,
-      [],
-    );
-
-    const byName = new Map(rows.map((row) => [row.name, row]));
-    expect(byName.get("traycer-review")).toMatchObject({
-      mode: "follows",
-      source: { kind: "built_in" },
-      customized: false,
-    });
-    expect(byName.get("traycer-retired")).toMatchObject({
-      mode: "frozen",
-      source: { kind: "built_in" },
-      customized: false,
-    });
-    expect(byName.get("deploy-checks")).toMatchObject({
-      mode: "frozen",
-      source: { kind: "repo", label: "acme/skills" },
-      customized: true,
-    });
-    expect(byName.get("untouched-repo")).toMatchObject({
-      mode: "frozen",
-      source: { kind: "repo", label: "acme/skills" },
-      customized: false,
-    });
-  });
-
-  it("treats a pinned Frozen built-in at its stored environment level rather than app-folder level on a bot pick", () => {
-    const everywhere = skillWithCopy(TEAM_OWNER, "everywhere-review", {
-      name: "traycer-review",
-      places: [EVERYWHERE],
-    });
-    const pinnedFrozen = listedSkill({
-      skillId: "copy-frozen",
-      owner: TEAM_OWNER,
-      builtIn: {
-        name: "traycer-review",
-        settled: "s1",
-        places: [WHOLE_ENVIRONMENT],
-      },
-      shared: "s1",
-      mode: "frozen",
-      inUse: null,
-    });
-    const following = listedSkill({
-      skillId: "copy-follows",
-      owner: TEAM_OWNER,
-      builtIn: {
-        name: "traycer-review",
-        settled: "s1",
-        places: [WHOLE_ENVIRONMENT],
-      },
-      shared: "s1",
-      mode: "follows",
-      inUse: null,
-    });
-
-    const frozenList = listFor(RELEASE_BOT_PICK, [pinnedFrozen, everywhere]);
-    const frozenRows = listedRows(frozenList);
-    expect(
-      frozenRows.find((row) => row.skill?.skillId === "copy-frozen")?.notInUse,
-    ).toBeNull();
-    expect(
-      frozenRows.find((row) => row.skill?.skillId === "everywhere-review")
-        ?.notInUse?.usedInstead?.skillId,
-    ).toBe("copy-frozen");
-
-    const followingList = listFor(RELEASE_BOT_PICK, [following, everywhere]);
-    const followingRows = listedRows(followingList);
-    expect(
-      followingRows.find((row) => row.skill?.skillId === "copy-follows")
-        ?.notInUse?.usedInstead?.skillId,
-    ).toBe("everywhere-review");
   });
 });
 
@@ -805,10 +417,7 @@ describe("what Needs approval holds for a pick", () => {
     pick: SkillsPick,
     skills: readonly ListedSkill[],
   ): readonly WaitingRow[] {
-    const answeredSkills = answered(skills);
-    const rows = listRows(pick.environment, answeredSkills, SHIPPED, []);
-    const list = pickList(pick, rows, false);
-    return waitingRowsFor(pick, rows, list, answeredSkills);
+    return pickListing(pick, answered(skills, TRAYCER_SKILLS)).waiting;
   }
 
   /** Each row as "skill:[v1,v2]", longest-waiting first. */
@@ -877,32 +486,35 @@ describe("what Needs approval holds for a pick", () => {
   it("orders competing changes newest first, placing an agent proposal ahead of a source update on the same timestamp", () => {
     const sameMoment = minutesAgo(25);
     const earlier = minutesAgo(180);
-    const [skill] = answered([
-      {
-        ...skillOn(TEAM_OWNER, "deploy-checklist", [WHOLE_ENVIRONMENT]),
-        waiting: [
-          waitingChange({
-            version: "v-traycer-tie",
-            by: BY_TRAYCER,
-            at: sameMoment,
-          }),
-          waitingChange({
-            version: "v-bot-tie",
-            by: byBot("Release bot"),
-            at: sameMoment,
-          }),
-          waitingChange({
-            version: "v-older",
-            by: byBot("Other bot"),
-            at: earlier,
-          }),
-        ],
-      },
-    ]);
+    const [skill] = answered(
+      [
+        {
+          ...skillOn(TEAM_OWNER, "deploy-checklist", [WHOLE_ENVIRONMENT]),
+          waiting: [
+            waitingChange({
+              version: "v-source-tie",
+              by: bySource("acme/skills"),
+              at: sameMoment,
+            }),
+            waitingChange({
+              version: "v-bot-tie",
+              by: byBot("Release bot"),
+              at: sameMoment,
+            }),
+            waitingChange({
+              version: "v-older",
+              by: byBot("Other bot"),
+              at: earlier,
+            }),
+          ],
+        },
+      ],
+      [],
+    ).skills;
 
     expect(
       orderedWaitingChanges(skill.waiting).map((change) => change.version),
-    ).toEqual(["v-bot-tie", "v-traycer-tie", "v-older"]);
+    ).toEqual(["v-bot-tie", "v-source-tie", "v-older"]);
   });
 
   it("carries a new skill's waiting description, collapses multiline descriptions, and tracks oldestAt vs latestAt", () => {
@@ -924,17 +536,20 @@ describe("what Needs approval holds for a pick", () => {
         ],
       },
       {
-        ...changedCopyOn([WHOLE_ENVIRONMENT]),
+        ...skillWithCopy(TEAM_OWNER, "deploy-checks", {
+          places: [WHOLE_ENVIRONMENT],
+          description: "The team's text.",
+        }),
         waiting: [
           waitingChange({
-            version: "w-traycer",
-            name: "traycer-review",
-            by: BY_TRAYCER,
+            version: "w-source",
+            name: "deploy-checks",
+            by: bySource("acme/skills"),
             at: olderAt + 1000,
           }),
           waitingChange({
             version: "w-bot",
-            name: "traycer-review",
+            name: "deploy-checks",
             by: byBot("Release bot"),
             at: newerAt,
           }),
@@ -944,40 +559,13 @@ describe("what Needs approval holds for a pick", () => {
 
     expect(rowNew.descriptionLine).toBe("First line second line");
     expect(rowNew.places).toEqual([{ ...RELEASE_BOT, appearance: null }]);
-    expect(rowNew.customized).toBe(false);
     expect(rowCompeting.descriptionLine).toBe("The team's text.");
-    expect(rowCompeting.customized).toBe(true);
     expect(rowCompeting.oldestAt).toBe(olderAt + 1000);
     expect(rowCompeting.latestAt).toBe(newerAt);
     expect(rowCompeting.changes.map((c) => c.version)).toEqual([
       "w-bot",
-      "w-traycer",
+      "w-source",
     ]);
-  });
-
-  it("marks only sourced skills with an in-use copy as customized", () => {
-    const [customBuiltIn, uncustomizedBuiltIn, derivedCopy, ordinary] =
-      answered([
-        changedCopyOn([WHOLE_ENVIRONMENT]),
-        listedSkill({
-          skillId: "follow-review",
-          owner: TEAM_OWNER,
-          builtIn: { name: "traycer-review", settled: "s1" },
-          inUse: null,
-        }),
-        listedSkill({
-          skillId: "derived-review",
-          owner: TEAM_OWNER,
-          builtIn: null,
-          followsBuiltIn: "traycer-review",
-        }),
-        skillOn(TEAM_OWNER, "ordinary", [WHOLE_ENVIRONMENT]),
-      ]);
-
-    expect(isCustomizedSourcedSkill(customBuiltIn)).toBe(true);
-    expect(isCustomizedSourcedSkill(uncustomizedBuiltIn)).toBe(false);
-    expect(isCustomizedSourcedSkill(derivedCopy)).toBe(true);
-    expect(isCustomizedSourcedSkill(ordinary)).toBe(false);
   });
 
   it("lists a waiting restore of a removed skill, which has no row, only where it would apply", () => {

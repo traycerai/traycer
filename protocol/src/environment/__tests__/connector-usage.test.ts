@@ -86,6 +86,42 @@ describe("connector usage projection", () => {
     ]);
   });
 
+  it("keeps a bot's chosen picture, and lists a bot whose picture it cannot read without one", () => {
+    const chosen = {
+      ...BOT,
+      botChatId: "chat-b",
+      appearance: {
+        mark: { kind: "mascot", shape: "cat" },
+        color: "#e5484d",
+      },
+    };
+    const rows = (appearance: unknown) => [
+      {
+        provider: "slack",
+        installKey: INSTALL_KEY,
+        ownershipGeneration: OWNERSHIP_GENERATION,
+        complete: true,
+        total: 2,
+        bots: [{ ...chosen, appearance }, BOT],
+      },
+    ];
+
+    expect(
+      connectorUsageBots(
+        service("slack", "connected"),
+        usage(rows(chosen.appearance)),
+      ),
+    ).toEqual([chosen, BOT]);
+    const { appearance: _unread, ...unpictured } = chosen;
+    const unreadable = usage(
+      rows({ mark: { kind: "photo", shape: "cat" }, color: null }),
+    );
+    expect(unreadable.installs[0]?.total).toBe(2);
+    expect(
+      connectorUsageBots(service("slack", "connected"), unreadable),
+    ).toEqual([unpictured, BOT]);
+  });
+
   it("keeps usage unknown for an incomplete current install", () => {
     const answer = usage([
       {

@@ -11,13 +11,17 @@ import {
   courierWorkerLists,
   CourierWorkersContext,
   NO_WORKER_LISTS,
+  NO_WORKER_MODELS,
   NO_WORKER_ROWS,
+  PreloadedWorkerModelsContext,
   sameWorkerLists,
   sameWorkerRows,
   type CourierWorkerLists,
+  type WorkerModels,
   type WorkerRows,
 } from "@/components/courier/courier-worker-lists";
 import { useCourierLine } from "@/components/courier/courier-skin-context";
+import { WorkerModelsPreload } from "@/components/courier/worker-models";
 import { useChatFailuresIn } from "@/components/notifications/notification-indicator-context";
 import { useChatIndicatorHostScopes } from "@/components/notifications/use-chat-indicator-host-scopes";
 import {
@@ -62,6 +66,7 @@ export function CourierWorkersProvider(props: {
   const enabled = useCourierLine();
   const rows = useChatWorkerRows(chatId, enabled);
   const [read, setRead] = useState<CourierWorkerLists | null>(null);
+  const [models, setModels] = useState<WorkerModels>(NO_WORKER_MODELS);
   const hasWorkers = rows.chats.length > 0;
   const lists = hasWorkers ? (read ?? NO_WORKER_LISTS) : NO_WORKER_LISTS;
   // Known once the reader has answered, or at once for a chat with none.
@@ -70,11 +75,20 @@ export function CourierWorkersProvider(props: {
   return (
     <>
       {hasWorkers ? (
-        <WorkerListsReader epicId={epicId} rows={rows} onLists={setRead} />
+        <>
+          <WorkerListsReader epicId={epicId} rows={rows} onLists={setRead} />
+          <WorkerModelsPreload
+            epicId={epicId}
+            lists={lists}
+            onModels={setModels}
+          />
+        </>
       ) : null}
-      <CourierWorkersContext value={lists}>
-        {props.children}
-      </CourierWorkersContext>
+      <PreloadedWorkerModelsContext value={models}>
+        <CourierWorkersContext value={lists}>
+          {props.children}
+        </CourierWorkersContext>
+      </PreloadedWorkerModelsContext>
     </>
   );
 }

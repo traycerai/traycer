@@ -18,7 +18,6 @@ import {
   reorderedGroups,
   revertLayoutChange,
   sidebarSideChanged,
-  sideStripViewChanged,
   tabStripPlacementChanged,
   usageProvidersChanged,
 } from "@/lib/layout/layout-diff";
@@ -120,7 +119,6 @@ const SURFACE_FIELDS_CHANGED: Readonly<
 > = {
   topBar: (arrangement) =>
     tabStripPlacementChanged(arrangement, DEFAULT_ARRANGEMENT) ||
-    sideStripViewChanged(arrangement, DEFAULT_ARRANGEMENT) ||
     arrangement.taskTabLayout !== DEFAULT_ARRANGEMENT.taskTabLayout,
   sidebar: (arrangement) =>
     sidebarSideChanged(arrangement, DEFAULT_ARRANGEMENT) ||

@@ -52,12 +52,14 @@ import type {
   EpicDurabilityStatusV15,
   EpicLocalProtection,
 } from "@traycer/protocol/host/epic/subscribe";
+import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { EpicWriteCommandRow } from "@/lib/epic-write-command-copy";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
 import { displayTitle } from "@/lib/display-title";
+import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
@@ -607,6 +609,29 @@ export function useEpicSyncPillState(): EpicSyncPillState {
   );
 }
 
+/**
+ * The link the pill reports. The records of a task that is not migrated yet
+ * are withheld, so their lane says nothing about the connection. The control
+ * lane does, with `reconnecting` for a cloud that cannot be reached.
+ */
+function pillTransportStatus(
+  s: OpenEpicState,
+  servedByPool: boolean,
+): StreamConnectionStatus {
+  if (s.migration.status !== "idle")
+    return s.controlTransportStatus === "open" &&
+      s.hasFreshCloudSyncStatus &&
+      s.cloudSyncStatus === "reconnecting"
+      ? "reconnecting"
+      : s.controlTransportStatus;
+  if (s.hostTransportStatus !== "open") return s.hostTransportStatus;
+  const bodiesBehind =
+    hasUnprovenArtifactBody(s.artifactRooms, s.isArtifactBodyReconnecting) ||
+    (servedByPool &&
+      Object.keys(s.artifactRooms.bodySyncingByArtifactId).length > 0);
+  return bodiesBehind ? "reconnecting" : "open";
+}
+
 function selectEpicSyncPillState(
   s: OpenEpicState,
   servedByPool: boolean,
@@ -614,15 +639,11 @@ function selectEpicSyncPillState(
   return deriveEpicSyncPillState({
     servedByPool,
     hasPendingPoolCommentWrite: servedByPool && s.poolCommentWrites.size > 0,
-    hostTransportStatus:
-      s.hostTransportStatus === "open" &&
-      (hasUnprovenArtifactBody(s.artifactRooms, s.isArtifactBodyReconnecting) ||
-        (servedByPool &&
-          Object.keys(s.artifactRooms.bodySyncingByArtifactId).length > 0))
-        ? "reconnecting"
-        : s.hostTransportStatus,
+    hostTransportStatus: pillTransportStatus(s, servedByPool),
     cloudSyncStatus: s.cloudSyncStatus,
-    hasFreshCloudSyncStatus: s.hasFreshCloudSyncStatus,
+    // Until a task is migrated its cloud sync is not stated, only the link.
+    hasFreshCloudSyncStatus:
+      s.hasFreshCloudSyncStatus && s.migration.status === "idle",
     hostDirtyState: selectHostDirtyState(s),
     hasUnsyncedDocClassChanges:
       s.isDirty || (servedByPool && s.unsyncedQueueSize > 0),
@@ -640,6 +661,7 @@ function selectEpicSyncPillState(
     cloudFreshness: s.cloudFreshness ?? undefined,
     artifactSync: s.artifactSync ?? undefined,
     outboundSyncBlocked: s.outboundSyncBlocked,
+    hasRefusedChanges: s.refusedChanges.length > 0,
   });
 }
 
@@ -661,6 +683,11 @@ export function useEpicLiveUpdatesDelayed(): boolean {
 /** Whether outbound sync for the open epic is blocked by a refusal. */
 export function useEpicOutboundSyncBlocked(): boolean {
   return useEpicStore((s) => s.outboundSyncBlocked);
+}
+
+/** The reader's changes to the open epic that were refused after the fact. */
+export function useEpicRefusedChanges(): readonly RefusedChange[] {
+  return useEpicStore((s) => s.refusedChanges);
 }
 
 /**
@@ -873,10 +900,17 @@ export function useEpicCloudFreshnessView(): EpicCloudFreshnessView {
 const selectWriteCommandRows = createSelector(
   (s: OpenEpicState) => s.writeCommands,
   (s: OpenEpicState) => s.poolReplacementReparentFailures,
-  (commands, failures): readonly EpicWriteCommandRow[] =>
-    failures.length === 0 ? commands : [...commands, ...failures],
+  (commands, failures): readonly EpicWriteCommandRow[] => [
+    ...commands.filter((command) => command.state !== "committed"),
+    ...failures,
+  ],
 );
 
+/**
+ * The changes a person may still have to wait for or look at. An applied one
+ * is neither. It stays in the queue, and is back here if another device's
+ * change replaces it later.
+ */
 export function useEpicWriteCommands(): readonly EpicWriteCommandRow[] {
   return useEpicStore(selectWriteCommandRows);
 }
@@ -920,12 +954,6 @@ export function useEpicPermissionRole(): PermissionRole | null {
   return useMaybeEpicStore(actingPermissionRole, null);
 }
 
-function actingPermissionRole(
-  state: Pick<OpenEpicState, "permissionRole" | "confirmedPermissionRole">,
-): PermissionRole | null {
-  return state.permissionRole ?? state.confirmedPermissionRole;
-}
-
 export function useEpicSnapshotLoaded(): boolean {
   return useMaybeEpicStore((s) => s.snapshotLoaded, false);
 }
@@ -966,6 +994,53 @@ export function useEpicRequestFreshSnapshot(): () => void {
   return useEpicStore((s) => s.requestFreshSnapshot);
 }
 
+const WAITING_FOR_MIGRATION_CONNECTION: EpicMigrationSlice = {
+  status: "running",
+  phase: "prepare",
+  chunksDone: 0,
+  chunksTotal: 1,
+  waitingForConnection: true,
+};
+
+export type EpicMigrationSelectionState = Pick<
+  OpenEpicState,
+  | "migration"
+  | "controlTransportStatus"
+  | "cloudSyncStatus"
+  | "snapshotLoaded"
+  | "accessLost"
+  | "epicDeleted"
+  | "snapshotFetchError"
+>;
+
+export function selectEpicMigrationState(
+  s: EpicMigrationSelectionState,
+): EpicMigrationSlice {
+  const { migration, controlTransportStatus, cloudSyncStatus } = s;
+  if (
+    !s.snapshotLoaded &&
+    !s.accessLost &&
+    s.epicDeleted === null &&
+    s.snapshotFetchError === null &&
+    migration.status === "running" &&
+    (controlTransportStatus === "reconnecting" ||
+      (migration.phase === "prepare" && cloudSyncStatus === "reconnecting"))
+  )
+    return migration.phase !== null
+      ? { ...migration, waitingForConnection: true }
+      : WAITING_FOR_MIGRATION_CONNECTION;
+  return migration;
+}
+
+/**
+ * Whether the task is being converted, or its conversion failed. Its host
+ * refuses reads of the task's chats until the conversion is done. `false` with
+ * no session above, or before the host has said anything about a conversion.
+ */
+export function useEpicAwaitsConversion(): boolean {
+  return useMaybeEpicStore((s) => s.migration.status !== "idle", false);
+}
+
 /**
  * Reactive view of the per-epic major-migration slice. The modal subscribes
  * here to decide between idle (don't render), running (show step list), and
@@ -973,7 +1048,7 @@ export function useEpicRequestFreshSnapshot(): () => void {
  * leave the slice unchanged.
  */
 export function useEpicMigrationState(): EpicMigrationSlice {
-  return useEpicStore((s) => s.migration);
+  return useEpicStore(useShallow(selectEpicMigrationState));
 }
 
 /**

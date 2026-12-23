@@ -740,6 +740,13 @@ describe("surface pin IPC", () => {
       expected: {},
     },
     {
+      cause: "prune of a host a window's composer picked",
+      live: { slot: "removed", "composer\u001fwindow-1": "removed" },
+      departed: "removed",
+      operation: { kind: "pin-prune", hostId: "removed" },
+      expected: { "composer\u001fwindow-1": "removed" },
+    },
+    {
       cause: "latch after a sibling fills the slot",
       live: { slot: "replacement" },
       departed: null,

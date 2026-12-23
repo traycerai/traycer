@@ -513,11 +513,14 @@ describe("the view eye in a chat tile's lower surface", () => {
     function mountSimple(
       overrides: Partial<ChatLowerInteractionSurfacesProps>,
     ) {
+      const base = props({}, { interview: SIMPLE });
       render(
         <>
           <CourierFloatingEye hidden={false} dock={null} />
           <ChatLowerInteractionSurfaces
-            {...props({}, { interview: SIMPLE, ...overrides })}
+            {...base}
+            turn={{ ...base.turn, activeTurnStatus: "running" }}
+            {...overrides}
           />
         </>,
         "bot",

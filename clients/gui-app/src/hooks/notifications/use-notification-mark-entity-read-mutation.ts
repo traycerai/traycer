@@ -1,6 +1,10 @@
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markAllReadFloor } from "@/lib/notifications/notification-feed-mode";
+import {
+  HostMethodVersionUnsatisfiedError,
+  type HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostNotificationsEntityRef } from "@traycer/protocol/host/notifications/contracts";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -30,6 +34,9 @@ export function useNotificationMarkEntityRead(
   >({
     client,
     method: "host.notifications.markRead",
+    // Focus acknowledges every matching row on this origin. A replacement
+    // peer must still be eligible for bulk reads when the frame is sent.
+    requiredHostMethodVersion: markAllReadFloor,
     mapVariables: (entity) => ({ kind: "entity", entity }),
     options: {
       mutationKey: notificationsMutationKeys.markEntityRead(),
@@ -45,6 +52,7 @@ export function useNotificationMarkEntityRead(
         );
       },
       onError: (error) => {
+        if (error instanceof HostMethodVersionUnsatisfiedError) return;
         toastFromBackgroundHostError(
           error,
           "Couldn't mark viewed notifications as read.",

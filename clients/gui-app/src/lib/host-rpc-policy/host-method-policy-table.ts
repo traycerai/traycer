@@ -756,6 +756,7 @@ export const HOST_METHOD_POLL_TABLE = {
   "chat.locateRow": { ...LATEST_SCHEDULING, poll: null },
   // Search as you type: a newer query supersedes an older one, and never
   // polled - the caller asks again when the query changes.
+  "chat.find": { ...LATEST_SCHEDULING, poll: null },
   "chat.search": { ...LATEST_SCHEDULING, poll: null },
   // Settings are successive intents for one chat's runtime. Keep one active
   // request and replace its waiting tail with the newest complete payload.
@@ -1171,12 +1172,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Migrating a phase changes the epic's persisted workflow state.
-  "phase.migrateToEpic": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   // A pure read of whether an import run is in flight. `latest` because only
   // the newest answer means anything to the surface that shows it, and no
   // fixed poll: the wizard subscribes to `sessionImport.run` while it is open,
@@ -1273,6 +1268,11 @@ export const HOST_METHOD_POLL_TABLE = {
       staleDataErrorLane: ARTIFACT_OBJECT_ERROR_POLL_LANE,
       resetLaneIds: new Set(),
     }),
+  },
+  "epic.refusedChanges.dismiss": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
   },
   "epic.artifactVersions.restore": {
     mode: "fifo",
@@ -2562,9 +2562,8 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // The environments redesign: the move, a configuration through the server
-  // pool, members and the retrospective sheet. Reads take the latest answer;
-  // every write is ordered and never joined.
+  // Environment settings include the guide on the selected computer.
+  // Reads take the latest answer and writes are ordered and never joined.
   "environment.move.plan": { ...LATEST_SCHEDULING, poll: null },
   "environment.move.stopPreview": { ...LATEST_SCHEDULING, poll: null },
   "environment.configuration.revision": {
@@ -2601,10 +2600,6 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: CONFIGURATION_READ_POLL,
   },
-  // What the app on a computer ships changes only when that app updates: read
-  // when asked, never polled.
-  "environment.builtInSkills.list": { ...LATEST_SCHEDULING, poll: null },
-  "environment.builtInSkills.read": { ...LATEST_SCHEDULING, poll: null },
   "environment.move.accept": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

@@ -100,7 +100,8 @@ export function HostBusyForceDeferDialog(props: HostBusyForceDeferDialogProps) {
       <DialogContent
         layout="banded"
         showCloseButton={false}
-        className="flex w-[min(92vw,28rem)] flex-col overflow-hidden sm:max-w-md"
+        // Above the window's own "Host update needed" dialog, which opens it.
+        className="z-60 flex w-[min(92vw,28rem)] flex-col overflow-hidden sm:max-w-md"
         data-testid="host-busy-force-defer-dialog"
         data-purpose={props.purpose}
       >

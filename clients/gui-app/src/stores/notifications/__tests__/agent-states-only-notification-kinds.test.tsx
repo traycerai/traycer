@@ -24,7 +24,6 @@ import {
   useMergedNotificationUnreadCount,
   useNotificationBellState,
 } from "@/stores/notifications/merged-notifications";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 
@@ -588,7 +587,6 @@ function resetStores(): void {
   });
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
-  __resetNotificationsStoreForTests();
   useCloudNotificationsStore.getState().reset();
   applyHost([], { unreadCount: 0, attentionCount: 0 });
 }

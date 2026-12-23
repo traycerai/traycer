@@ -583,21 +583,27 @@ describe("the person link over the return wire", () => {
 
   it("believes a link only when the fresh read says linked on a moved selection version", async () => {
     const world = newWorld([githubAccount(1, {})]);
-    const { github } = await pressedLink(world, GITHUB_LINKED_RESULT, () => {
-      world.personLinked = true;
-      world.selectionVersion = MOVED_SELECTION_VERSION;
-    });
+    const { harness, github } = await pressedLink(
+      world,
+      GITHUB_LINKED_RESULT,
+      () => {
+        world.personLinked = true;
+        world.selectionVersion = MOVED_SELECTION_VERSION;
+      },
+    );
 
     act(() => {
       refreshConnectorReturns();
     });
 
-    expect(
-      await within(github).findByRole("button", { name: "Unlink" }),
-    ).toBeTruthy();
-    expect(
-      within(github).queryByRole("button", { name: "Link my account" }),
-    ).toBeNull();
+    await waitFor(() =>
+      expect(
+        within(github).queryByRole("button", { name: "Link my account" }),
+      ).toBeNull(),
+    );
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    expect(within(github).queryByText(CHANGED_LINE)).toBeNull();
+    expect(within(github).queryByText(FAILED_LINE)).toBeNull();
   });
 
   it.each([

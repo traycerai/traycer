@@ -119,10 +119,10 @@ function SkillChangeCardAt(props: {
 /**
  * The card of a change whose wait has ended, as History says: declined when
  * the settling that ended it settled on something else, plain otherwise
- * (taken as it was, made live by an unfreeze, replaced by a later change from
- * the same environment, or taken into a merge). A delete that took effect,
- * accepted or made live, reads as removed, as an immediate one does. Until
- * History holds the change, which of these it is is unknown.
+ * (taken as it was, made live by a move to Self-evolving, replaced by a later
+ * change from the same environment, or taken into a merge). A delete that took
+ * effect, accepted or made live, reads as removed, as an immediate one does.
+ * Until History holds the change, which of these it is is unknown.
  */
 function DecidedSkillCard(props: {
   readonly change: ToolCallSkillChange;
@@ -497,7 +497,7 @@ function skillCardState(
   return {
     name: listed === undefined ? change.name : skillName(listed),
     gone: deletedAtOnce(change),
-    openable: listed !== undefined && opensIn(listed),
+    openable: listed !== undefined && listed.inUse !== null,
     waiting: false,
     decided: false,
     unknown: change.waiting && listed === undefined,
@@ -517,7 +517,8 @@ function seenState(
   return {
     name: skillName(listed),
     gone: deletedAtOnce(change),
-    openable: opensIn(listed),
+    // A new skill that only waits has nothing to open yet; Review shows it.
+    openable: listed.inUse !== null,
     waiting,
     decided: change.waiting && !waiting,
     unknown: false,
@@ -528,9 +529,4 @@ function seenState(
 
 function deletedAtOnce(change: ToolCallSkillChange): boolean {
   return change.operation === "delete" && !change.waiting;
-}
-
-/** A new skill that only waits has nothing to open yet; Review shows it. */
-function opensIn(listed: ListedSkill): boolean {
-  return listed.inUse !== null || listed.builtIn !== null;
 }

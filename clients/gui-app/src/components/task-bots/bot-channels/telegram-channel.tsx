@@ -13,6 +13,7 @@ export function TelegramChannel(props: {
   readonly form: BotChannelsForm;
   readonly entry: BotChannel;
   readonly locked: boolean;
+  readonly switchLocked: boolean;
 }): ReactNode {
   const { form, entry, locked } = props;
   const dmId = useId();
@@ -46,7 +47,7 @@ export function TelegramChannel(props: {
           <Switch
             id={dmId}
             checked={form.installs.telegram?.enabled ?? entry.enabled}
-            disabled={locked}
+            disabled={props.switchLocked}
             onCheckedChange={(enabled) =>
               form.setInstall(entry, {
                 provider: "telegram",
