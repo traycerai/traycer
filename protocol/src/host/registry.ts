@@ -1129,6 +1129,7 @@ import {
   artifactSubscribeV15,
   artifactSubscribeV16,
   artifactSubscribeV17,
+  artifactSubscribeV18,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   canvasSubscribeV10,
@@ -16766,8 +16767,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       // position on `doc`, `docUpdate` and `docAck`. Producers gate each
       // addition on the negotiated minor. @1.6 lets the client state the
       // minimum chain position it needs on the established subscription, and
-      // @1.7 ask what saved revisions hold of its earlier documents.
-      latestMinor: 7,
+      // @1.7 ask what saved revisions hold of its earlier documents. @1.8 lets
+      // it state what it placed again, and the server refuse such a placing.
+      latestMinor: 8,
       versions: {
         0: {
           contract: artifactSubscribeV10,
@@ -16792,6 +16794,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         7: {
           contract: artifactSubscribeV17,
+        },
+        8: {
+          contract: artifactSubscribeV18,
         },
       },
     },
