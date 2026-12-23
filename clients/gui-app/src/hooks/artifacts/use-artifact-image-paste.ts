@@ -153,11 +153,15 @@ function refusesPicture(error: unknown): error is Error {
   );
 }
 
-/** The host could not store the picture. It is asked again, which can take long. */
-function reportArtifactImageDelay(error: ArtifactImagePrepareRefusal): void {
+/** The host could not store the picture. It is asked again while the artifact
+ * is open. The pool's own words tell the person to try again, so they are left out. */
+function reportArtifactImageDelay(
+  error: ArtifactImagePrepareRefusal,
+  hostId: string | null,
+): void {
   reportableErrorToast(
-    "The image isn't in this artifact yet. Traycer keeps trying.",
-    { description: error.message },
+    "The image isn't in this artifact yet. Keep the artifact open while Traycer tries again.",
+    hostId === POOL_HOST_ID ? {} : { description: error.message },
     {
       title: "Could not store artifact image",
       message: error.message,
@@ -634,7 +638,7 @@ export function useArtifactImagePaste(
                   error.state === "io-error"
                 ) {
                   delayReported = true;
-                  reportArtifactImageDelay(error);
+                  reportArtifactImageDelay(error, client.getActiveHostId());
                 }
                 throw error;
               },
