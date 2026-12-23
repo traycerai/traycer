@@ -2,11 +2,12 @@ import {
   inspectBodyCarrySources,
   type BodyCarryIntervals,
 } from "./body-carry-source-reader";
+import { readBodyBatchProof } from "../body-update-coverage";
 import {
+  authoredUpdate,
   BodyCarryStaging,
   PassOutput,
   type BodyCarryAttempt,
-  type HeldPlacement,
   type OwedBodyWork,
 } from "./owed-body-work";
 import * as Y from "yjs";
@@ -17,10 +18,14 @@ import {
 } from "./renderer-body-cut";
 import {
   readArtifactBodyReplayProof,
-  readHeldBlockKeys,
   stageArtifactBodyReplay,
 } from "./stage-artifact-body-replay";
-import { HeldBodyStates } from "./held-body-states";
+import {
+  ArrivedEdits,
+  NO_SESSION_RECORDS,
+  type SessionRecords,
+} from "../session-records";
+import { ServedBody } from "./served-body";
 
 interface BodyCarryPlacement {
   readonly sourceBinding?: string;
@@ -42,6 +47,17 @@ interface CarryCandidate {
   readonly authority: Y.Snapshot | null;
   readonly attempt?: BodyCarryAttempt;
   readonly intervals?: BodyCarryIntervals | undefined;
+  readonly records?: SessionRecords | undefined;
+}
+
+/** The bytes of the one edit a carry holds, or undefined when it holds more. */
+function carriedUpdate({
+  source,
+  authored,
+}: BodyCarryPlacement): Uint8Array | undefined {
+  return authored !== undefined && source instanceof SequentialRendererCut
+    ? source.rawUpdate
+    : (authored?.capture()?.rawUpdate ?? source.workerUpdate);
 }
 
 /**
@@ -61,13 +77,14 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
   readonly seedSnapshot: Uint8Array;
   private readonly complete: boolean;
   private readonly staging: BodyCarryStaging;
-  private readonly states: HeldBodyStates;
-  // Each carry's position in the pass's held sequence, across steps.
-  private readonly heldIndex = new Map<Placement, number>();
+  private readonly served: ServedBody;
+  private readonly arrived: ArrivedEdits;
   private readonly output = new PassOutput();
   // A placement that accounted bytes the authority lacks makes the batch a write.
   private readonly accounted = { wrote: false };
   private readonly sequenceBytes: Uint8Array[] = [];
+  /** The server's document already has these: nothing to write. */
+  private readonly arrivedCarries: Placement[] = [];
   private readonly placedCarries: Placement[] = [];
   private readonly unplacedCarries: Placement[] = [];
   private tail: { readonly last: Placement; readonly phase: RunPhase } | null =
@@ -86,9 +103,10 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
     this.complete =
       doc.store.pendingStructs === null && doc.store.pendingDs === null;
     this.staging = new BodyCarryStaging(doc, intervals, doc.guid, false);
-    this.states = new HeldBodyStates(
-      readHeldBlockKeys(artifactId),
-      server && { authority: server, start },
+    this.served = new ServedBody(server && { authority: server, start });
+    this.arrived = new ArrivedEdits(
+      target.records ?? NO_SESSION_RECORDS,
+      server && { docGuid: doc.guid, holds: server },
     );
   }
 
@@ -103,20 +121,15 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
     );
   }
 
-  stage(carries: readonly Placement[]): void {
+  stage(offered: readonly Placement[]): void {
     if (!this.complete) {
-      for (const carry of carries) this.unplacedCarries.push(carry);
+      for (const carry of offered) this.unplacedCarries.push(carry);
       return;
     }
-    const first = this.states.extend(
-      carries.map(
-        ({ source }) =>
-          () =>
-            source,
-      ),
-    );
-    for (const [index, carry] of carries.entries())
-      this.heldIndex.set(carry, first + index);
+    this.holdDeletions(offered);
+    const carries: Placement[] = [];
+    for (const carry of offered)
+      (this.hasArrived(carry) ? this.arrivedCarries : carries).push(carry);
     try {
       let index = this.continueRun(carries);
       while (index < carries.length)
@@ -133,18 +146,41 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
         this.accounted.wrote || this.sequenceBytes.length > 0
           ? this.output.merged(this.sequenceBytes)
           : null,
-      placedCarries: [...this.placedCarries],
+      placedCarries: [...this.arrivedCarries, ...this.placedCarries],
       unplacedCarries: [...this.unplacedCarries],
     };
   }
 
+  private holdDeletions(offered: readonly Placement[]): void {
+    for (const carry of offered)
+      this.arrived.hold(
+        carry.source.sourceDocGuid,
+        () =>
+          readBodyBatchProof(authoredUpdate(carry.source, carriedUpdate(carry)))
+            .deletes,
+      );
+    for (const work of new Set(offered.map((carry) => carry.work)))
+      work.holdPlaced(this.arrived);
+  }
+
+  private hasArrived(carry: Placement): boolean {
+    return (
+      carry.isCurrent?.() !== false &&
+      carry.work.hasArrived(
+        carry.sourceBinding,
+        carry.source,
+        carriedUpdate(carry),
+        this.arrived,
+      )
+    );
+  }
+
   private stageOne(carry: Placement): void {
     if (carry.isCurrent?.() === false) return;
-    const index = this.heldIndex.get(carry);
     const placed = stageCarry(this.artifactId, carry, this.target, {
       staging: this.staging,
       output: this.output,
-      held: index === undefined ? undefined : { states: this.states, index },
+      served: this.served,
     });
     if (placed.kind === "unplaced") {
       this.unplacedCarries.push(carry);
@@ -241,7 +277,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
           attempt,
           binding: first.sourceBinding,
           continues: true,
-          client: this.states.client,
+          client: this.served.client,
         },
         this.output,
       )
@@ -272,7 +308,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
         attempt,
         binding: first.sourceBinding,
         continues,
-        client: this.states.client,
+        client: this.served.client,
       },
     );
     if (bytes === null) return 0;
@@ -300,7 +336,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
           attempt,
           binding: first.sourceBinding,
           continues: false,
-          client: this.states.client,
+          client: this.served.client,
         },
         this.output,
       );
@@ -434,11 +470,11 @@ function stageCarry(
   {
     staging,
     output,
-    held,
+    served,
   }: {
     staging: BodyCarryStaging;
     output: PassOutput;
-    held: HeldPlacement | undefined;
+    served: ServedBody;
   },
 ) {
   return carry.work.place(
@@ -450,14 +486,10 @@ function stageCarry(
       attempt,
       readSource: (source) =>
         readArtifactBodyReplayProof(source, artifactId)?.snapshot ?? null,
-      raw:
-        carry.authored !== undefined &&
-        carry.source instanceof SequentialRendererCut
-          ? carry.source.rawUpdate
-          : (carry.authored?.capture()?.rawUpdate ?? carry.source.workerUpdate),
+      raw: carriedUpdate(carry),
       staging,
       output,
-      held,
+      served,
       authority,
       binding: carry.sourceBinding,
     },

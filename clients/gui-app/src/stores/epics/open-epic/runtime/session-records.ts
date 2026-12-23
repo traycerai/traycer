@@ -1,0 +1,162 @@
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
+import * as Y from "yjs";
+import {
+  containsDeleteRanges,
+  intersectRanges,
+  snapshotContainsBodyProof,
+  type BodyBatchProof,
+  type ClockRange,
+} from "./body-update-coverage";
+
+/**
+ * What the server says the document it serves took in of other documents, by
+ * the document the edits were made in. Only this shows that a held edit
+ * arrived. An edit it does not name is placed again, whatever the text says.
+ */
+export type SessionRecords = ReadonlyMap<string, readonly Y.Snapshot[]>;
+
+export const NO_SESSION_RECORDS: SessionRecords = new Map();
+
+/** Null for anything but the exact encoding of one snapshot. */
+function decodeSnapshot(base64: string): Y.Snapshot | null {
+  try {
+    const decoded = atob(base64);
+    if (btoa(decoded) !== base64) return null;
+    const bytes = Uint8Array.from(decoded, (character) =>
+      character.charCodeAt(0),
+    );
+    const snapshot = Y.decodeSnapshot(bytes);
+    const encoded = Y.encodeSnapshot(snapshot);
+    if (
+      encoded.length !== bytes.length ||
+      encoded.some((byte, index) => byte !== bytes[index])
+    ) {
+      return null;
+    }
+    return snapshot;
+  } catch {
+    return null;
+  }
+}
+
+/** A record this app cannot read is left out, and then names nothing. */
+export function readSessionRecords(
+  records: readonly ArtifactSeedCoverage[],
+): SessionRecords {
+  const read = new Map<string, Y.Snapshot[]>();
+  for (const { docGuid, snapshotBase64 } of records) {
+    const snapshot = decodeSnapshot(snapshotBase64);
+    if (snapshot === null) continue;
+    read.set(docGuid, [...(read.get(docGuid) ?? []), snapshot]);
+  }
+  return read;
+}
+
+/** The records, and the one a seed frame brought with it. */
+export function withReceipt(
+  records: SessionRecords,
+  receipt: ArtifactSeedCoverage | undefined,
+): SessionRecords {
+  if (receipt === undefined) return records;
+  const read = new Map(records);
+  for (const [docGuid, snapshots] of readSessionRecords([receipt]))
+    read.set(docGuid, [...(read.get(docGuid) ?? []), ...snapshots]);
+  return read;
+}
+
+/** The document held edits are placed in, and what it holds now. */
+interface ServedDocument {
+  readonly docGuid: string;
+  readonly holds: Y.Snapshot;
+}
+
+/**
+ * The letters, blocks, images and the like an edit brought in. Marks and
+ * attributes are left out: Yjs removes those by itself when someone types or
+ * formats next to them.
+ */
+function broughtIn(update: Uint8Array): Map<number, ClockRange[]> {
+  const content = new Map<number, ClockRange[]>();
+  for (const struct of Y.decodeUpdate(update).structs) {
+    if (
+      !(struct instanceof Y.Item) ||
+      !(
+        struct.content instanceof Y.ContentString ||
+        struct.content instanceof Y.ContentType ||
+        struct.content instanceof Y.ContentEmbed
+      )
+    )
+      continue;
+    const { client, clock } = struct.id;
+    const ranges = content.get(client) ?? [];
+    ranges.push({ clock, len: struct.length });
+    content.set(client, ranges);
+  }
+  return content;
+}
+
+/** Which of a pass's held edits the document it places them in already has. */
+export class ArrivedEdits {
+  /** What the held edits themselves deleted, by the document they are of. */
+  private readonly deleted = new Map<string, Y.Snapshot["ds"][]>();
+
+  constructor(
+    private readonly records: SessionRecords,
+    private readonly served: ServedDocument | null,
+  ) {}
+
+  /** Whether anything is known of edits made in `docGuid`. */
+  knows(docGuid: string): boolean {
+    return this.records.has(docGuid) || this.served?.docGuid === docGuid;
+  }
+
+  /** Every held edit's deletions are told before the first question. */
+  hold(docGuid: string, readDeletes: () => Y.Snapshot["ds"]): void {
+    if (!this.records.has(docGuid)) return;
+    const deleted = this.deleted.get(docGuid) ?? [];
+    deleted.push(readDeletes());
+    this.deleted.set(docGuid, deleted);
+  }
+
+  /**
+   * Whether the edit made in `docGuid` is in the document. A record names an
+   * edit by its clocks, also when another version of the words won over it and
+   * its letters were deleted: then the edit is not in the document, unless the
+   * writer deleted them.
+   */
+  has(
+    docGuid: string,
+    edit: BodyBatchProof,
+    update: () => Uint8Array,
+  ): boolean {
+    if (
+      this.served?.docGuid === docGuid &&
+      snapshotContainsBodyProof(this.served.holds, edit)
+    )
+      return true;
+    return (this.records.get(docGuid) ?? []).some(
+      (record) =>
+        snapshotContainsBodyProof(record, edit) &&
+        this.keepsContent(docGuid, record, update()),
+    );
+  }
+
+  private keepsContent(
+    docGuid: string,
+    record: Y.Snapshot,
+    update: Uint8Array,
+  ): boolean {
+    const gone = new Map<number, ClockRange[]>();
+    for (const [client, ranges] of broughtIn(update)) {
+      const deletions = record.ds.clients.get(client) ?? [];
+      const shared = intersectRanges(ranges, deletions);
+      if (shared.length > 0) gone.set(client, shared);
+    }
+    return (
+      gone.size === 0 ||
+      containsDeleteRanges(Y.mergeDeleteSets(this.deleted.get(docGuid) ?? []), {
+        clients: gone,
+      })
+    );
+  }
+}

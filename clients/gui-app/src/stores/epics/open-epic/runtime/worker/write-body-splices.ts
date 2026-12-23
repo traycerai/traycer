@@ -192,30 +192,18 @@ function markChanges(
 }
 
 /** Text both changed: the seed's characters stay, with their identities, and
- * the writer's additions, deletions and marks are written among them. What of
- * the writer's `landed` in the seed counts as text both started from. */
+ * the writer's additions, deletions and marks are written among them. */
 function writeJoinedText(
   schema: Schema,
   {
     base,
     local,
     leaves: seed,
-    landed,
   }: Omit<Extract<ChildPlacement, { kind: "joined-run" }>, "kind" | "seed">,
 ): void {
   const noMarks: CharacterMarks = new Map();
   const ours = markedCharacters(schema, local);
-  const start = markedCharacters(schema, base);
-  const before =
-    landed === null
-      ? start
-      : [
-          ...start.slice(0, landed.from),
-          ...ours
-            .slice(landed.from, landed.to)
-            .map((typed) => ({ ...typed, marks: noMarks })),
-          ...start.slice(landed.from),
-        ];
+  const before = markedCharacters(schema, base);
   const theirs = markedCharacters(schema, seed);
   const characters = (list: readonly MarkedCharacter[]): string[] =>
     list.map(({ character }) => character);
@@ -309,7 +297,6 @@ function recordClone(
   translated.set(bodyChildIdentity(source), {
     id: bodyChildIdentity(clone),
     kind: "write",
-    text: "write",
   });
   for (const [i, child] of source.toArray().entries()) {
     const inserted = clone.get(i);
@@ -329,33 +316,7 @@ function recordPeerMatch(
     translated?.set(bodyChildIdentity(part.coalesced), {
       id: bodyChildIdentity(part.seed),
       kind: "peer-match",
-      text: "peer-match",
     });
-}
-
-/** The characters and elements in `node`, without formatting or attributes.
- * Characters are escaped: a person can type what reads like an element. */
-function contentOf(node: Y.XmlElement | Y.XmlText): string {
-  if (node instanceof Y.XmlText)
-    return characterText(node).replaceAll("&", "&amp;").replaceAll("<", "&lt;");
-  const inner = node
-    .toArray()
-    .map((child) =>
-      child instanceof Y.XmlElement || child instanceof Y.XmlText
-        ? contentOf(child)
-        : "",
-    );
-  return `<${node.nodeName}>${inner.join("")}</>`;
-}
-
-function characterText(text: Y.XmlText): string {
-  const delta: unknown = text.toDelta();
-  if (!Array.isArray(delta)) return "";
-  return delta
-    .map((op: unknown) =>
-      isRecord(op) && typeof op.insert === "string" ? op.insert : "",
-    )
-    .join("");
 }
 
 /** The planner emits survivors in seed order; a Yjs move is a deletion
@@ -387,13 +348,11 @@ export function writeBodyChildren(
         break;
       }
       case "element": {
-        const content = contentOf(part.seed);
         writeAttributes(part.base, part.local, part.seed);
         writeBodyChildren(schema, part.seed, part.children, translated);
         translated?.set(bodyChildIdentity(part.local), {
           id: bodyChildIdentity(part.seed),
           kind: "write",
-          text: contentOf(part.seed) === content ? null : "write",
         });
         break;
       }
@@ -409,7 +368,7 @@ export function writeBodyChildren(
       case "typed-run": {
         const leaf = new Y.XmlText();
         parent.insert(index, [leaf]);
-        writeJoinedText(schema, { ...part, leaves: [leaf], landed: null });
+        writeJoinedText(schema, { ...part, leaves: [leaf] });
         break;
       }
       case "keep":

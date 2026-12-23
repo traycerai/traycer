@@ -177,6 +177,7 @@ describe("the pool never answered the window's last typing", () => {
 
   it("the computer's copy has the word and another person's: the window takes it, and what it typed since goes out", async () => {
     const rig = await sentAndLeft(edits.append(0, B));
+    rig.serversRecordWhatArrived("sent");
     rig.typeWithoutSending(edits.append(0, C));
     await rig.computerSeeds({ paragraphs: line(B, A), position: 72 });
 

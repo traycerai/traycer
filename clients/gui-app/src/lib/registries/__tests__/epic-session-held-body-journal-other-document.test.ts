@@ -43,6 +43,7 @@ async function typeThroughAReturn(world: World): Promise<void> {
   await world.rig.type(world.edits.append(0, WORD_1));
   await world.rig.poolAnswers(undefined, undefined);
   await world.rig.poolLeaves();
+  world.rig.serversRecordWhatArrived("answered");
   await world.rig.computerSeeds({
     paragraphs: line(WORD_1),
     position: 72,
@@ -91,12 +92,15 @@ describe("kept words restored onto another computer's document", () => {
       );
     });
     const saved = first.rig.computerSaved();
+    first.rig.serversRecordWhatArrived("answered");
+    const { sessionRecords } = first.rig.transportSpy;
     endProcess();
 
     const second = await startWorld({
       name,
       userId: FIRST_ACCOUNT,
       makeBody: otherComputer(first, saved),
+      sessionRecords,
     });
 
     await waitFor(() =>
@@ -117,6 +121,8 @@ describe("kept words restored onto another computer's document", () => {
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
     await typeThroughAReturn(first);
     const saved = first.rig.computerSaved();
+    first.rig.serversRecordWhatArrived("answered");
+    const { sessionRecords } = first.rig.transportSpy;
     endProcess();
     const withTheirs = [`${saved[0]} zz`];
 
@@ -124,6 +130,7 @@ describe("kept words restored onto another computer's document", () => {
       name,
       userId: FIRST_ACCOUNT,
       makeBody: otherComputer(first, withTheirs),
+      sessionRecords,
     });
 
     await waitFor(() =>

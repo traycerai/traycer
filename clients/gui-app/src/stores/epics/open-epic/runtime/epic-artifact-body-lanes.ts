@@ -45,7 +45,12 @@ import type {
 import { createArtifactLaneAdapter } from "@traycer-clients/shared/epic-lanes";
 import type { ArtifactPublishedSeqDemand } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
-import type { ArtifactSubscribeSeedOffer } from "@traycer/protocol/host/epic/artifact-subscribe";
+import type {
+  ArtifactSeedCoverage,
+  ArtifactSubscribeSeedOffer,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
+import { MAX_ARTIFACT_SESSION_RECORDS } from "@traycer/protocol/host/epic/artifact-subscribe";
+import { HELD_BODY_RESTORE_HOLD_MS } from "../held-body-restore-hold";
 import type { EpicRoomEvent } from "./epic-runtime-events";
 import { isMethodIncompatibleClose } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -166,6 +171,16 @@ export interface EpicArtifactBodyLanes {
     artifactId: string,
     need: ArtifactPublishedSeqDemand | null,
   ): void;
+  /**
+   * What saved revisions hold of the documents in `sessions`, the oldest first,
+   * as the host says of `docGuid`, the one it serves. Empty when it says
+   * nothing in time.
+   */
+  readSessionRecords(
+    artifactId: string,
+    docGuid: string,
+    sessions: readonly string[],
+  ): Promise<readonly ArtifactSeedCoverage[]>;
   detachAll(reason: AdapterDetachReason): void;
   closeTransport(): void;
   openTransport(): void;
@@ -705,6 +720,21 @@ export function createEpicArtifactBodyLanes(
       }
       publishedSeqDemands.set(artifactId, need);
       if (lane !== undefined) statePublishedSeqNeed(artifactId, lane);
+    },
+
+    async readSessionRecords(artifactId, docGuid, sessions) {
+      const lane = open.get(artifactId);
+      if (lane?.docGuid !== docGuid || sessions.length === 0) return [];
+      const answer = await lane.adapter.readSessionRecords({
+        docGuid,
+        sessions: sessions.slice(-MAX_ARTIFACT_SESSION_RECORDS),
+        waitMs: HELD_BODY_RESTORE_HOLD_MS,
+      });
+      return answer.flatMap((record) =>
+        record?.result === "record"
+          ? [{ docGuid: record.docGuid, snapshotBase64: record.snapshotBase64 }]
+          : [],
+      );
     },
 
     sendAwareness(artifactId, frame): SendOutcome {

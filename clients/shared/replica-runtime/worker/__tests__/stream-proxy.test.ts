@@ -192,7 +192,8 @@ describe("the bridge vocabulary and its version", () => {
     // 27 returns only captured bodies and their completeness in a carry
     // manifest. 28 sends the chat migration's Try again.
     // 30 separates remote archive confirmation from confirmed removal.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(31);
+    // 32 asks what the server holds of the documents held edits were made in.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(32);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -240,6 +241,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/demote",
       "body/accept-carry",
       "body/takeover-seed",
+      "body/session-records",
       "body/read-carry",
       "body/pause-sending",
       "body/update",

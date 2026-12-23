@@ -251,6 +251,7 @@ describe("an independent seed with no certified prefix", () => {
     await rig.type(edits.append(0, B));
     await rig.poolAnswers(undefined, undefined);
     await rig.poolLeaves();
+    rig.serversRecordWhatArrived("answered");
     await rig.computerSeeds({
       paragraphs: line(B),
       typedBeforeSeed: edits.append(0, "vn2c"),

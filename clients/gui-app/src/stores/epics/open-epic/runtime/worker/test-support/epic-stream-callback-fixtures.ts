@@ -26,6 +26,7 @@ export const INERT_ARTIFACT_CALLBACKS: ArtifactStreamCallbacks = {
   onDocAck: () => {},
   onAwareness: () => {},
   onUnavailable: () => {},
+  onSessionRecords: () => {},
   onBodySync: () => {},
   onConnectionStatus: () => {},
 };

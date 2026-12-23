@@ -78,6 +78,7 @@ import type { HeaderTab } from "@/stores/tabs/types";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
+  type BodyTarget,
   CALL_RESPONSE_PARSERS,
   RUNTIME_BRIDGE_PROTOCOL_VERSION,
   isMainToWorkerFrame,
@@ -276,7 +277,9 @@ import {
   artifactSubscribeServerFrameSchemaV12,
   artifactSubscribeServerFrameSchemaV13,
   artifactSubscribeServerFrameSchemaV14,
+  artifactSubscribeClientFrameSchemaV17,
   artifactSubscribeServerFrameSchemaV15,
+  artifactSubscribeServerFrameSchemaV17,
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
@@ -2670,6 +2673,17 @@ async function checkConcurrentPoolReplacement(
     successor.handle.store.getState().artifactRooms
       .bodyGenerationByArtifactId?.[rig.artifactId],
   ).toBe(generation);
+}
+
+/** The pool says what a seed of `shape` has of the computer's document. */
+function recordSeededEdits(
+  rig: DirtyComputerBodyRig,
+  shape: string,
+  sourceGuid: string,
+  saved: { readonly prefix: Y.Doc; readonly terminal: Y.Doc },
+): void {
+  if (shape === "prefix" || shape === "terminal")
+    rig.spy.sessionRecords.set(sourceGuid, Y.snapshot(saved[shape]));
 }
 
 function seedAcknowledgedCarrySuccessor({
@@ -6032,9 +6046,31 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           if (json.method === "artifact.subscribe")
             serveBody(socket, streamId, nextEpoch, nextDoc);
         },
-        onClientStreamFrame: (_socket, _streamId, json, binary) => {
+        onClientStreamFrame: (socket, streamId, json, binary) => {
           if (json.kind === "applyUpdate" && binary !== null)
             Y.applyUpdate(nextDoc, binary);
+          if (json.kind === "needSessionRecords") {
+            const question = artifactSubscribeClientFrameSchemaV17.parse(json);
+            if (question.kind !== "needSessionRecords")
+              throw new Error("expected a question for session records");
+            const { docGuid, requestId, sessions } = question;
+            socket.sendStreamFrame(
+              streamId,
+              artifactSubscribeServerFrameSchemaV17.parse({
+                kind: "sessionRecords",
+                hasBinaryPayload: false,
+                authorityEpoch: nextEpoch,
+                artifactId,
+                docGuid,
+                requestId,
+                records: sessions.map((session) => ({
+                  result: "none",
+                  docGuid: session,
+                })),
+              }),
+              null,
+            );
+          }
         },
       };
 
@@ -6124,6 +6160,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           onDocAck: () => undefined,
           onAwareness: () => undefined,
           onUnavailable: () => undefined,
+          onSessionRecords: () => {},
           onBodySync: () => undefined,
           onConnectionStatus: () => undefined,
         },
@@ -12267,6 +12304,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       ["published words", "tk1"],
       987,
     );
+    rig.spy.sessionRecords.set(
+      `${name}-computer-guid`,
+      Y.snapshot(computerBody),
+    );
     onTestFinished(() => returned.destroy());
     await act(async () => {
       deliverArtifactDoc(computerLane, returnEpoch, returnGuid, returned);
@@ -12416,6 +12457,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       rig.artifactId,
       ["published words", "tk1"],
       983,
+    );
+    rig.spy.sessionRecords.set(
+      `${name}-computer-guid`,
+      Y.snapshot(computerBody),
     );
     onTestFinished(() => returned.destroy());
     await act(async () => {
@@ -12890,6 +12935,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expectCurrentTakeoverOwner(rig);
     expect(rig.sourceHandle.getBodyWriteBinding?.()).toBe(sourceBinding);
 
+    recordSeededEdits(rig, shape, SOURCE_GUID, {
+      prefix: sourceAuthority,
+      terminal: acknowledged,
+    });
     const writesBeforeSeed = successor.firstLane.updates.length;
     const poolBase = seedAcknowledgedCarrySuccessor({
       rig,
@@ -13145,13 +13194,34 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     };
   }
 
+  async function expectMovedBodyInstalled(moved: {
+    readonly rig: DirtyComputerBodyRig;
+    readonly artifactId: string;
+    readonly sourceTarget: BodyTarget;
+    readonly renewed: CapturedPoolBodyLane;
+  }): Promise<void> {
+    await waitFor(() => {
+      expect(
+        moved.rig.registry.bodyProgressForTests(
+          moved.rig.epicId,
+          moved.artifactId,
+        ),
+      ).toBeNull();
+      expect(moved.rig.registry.hasUnsyncedEdits(moved.rig.epicId)).toBe(false);
+      expect(moved.rig.registry.unsyncableWork()).toEqual([]);
+      const resumed = moved.rig.sourceHandle.getBodyTarget?.(moved.artifactId);
+      assertTestFixture(resumed, "expected a usable moved body");
+      expect(resumed.attachment).not.toBe(moved.sourceTarget.attachment);
+    });
+    expect(moved.renewed.updates).toHaveLength(0);
+  }
+
   // The before-chain row with a node no contract declares in the body from
   // the start. After the computer acknowledges W1, the body moves on the same
   // computer and the moved body's seed still holds the node, so its install
-  // is refused and this window has no write target for the body. The
-  // acknowledged archive the seed was to prove stays here, and was cut from a
-  // body holding the node, so a later seed cannot make it readable.
-  it("holds a same-host move's acknowledged archive as unreadable when the moved seed holds content no contract declares", async () => {
+  // is refused. The acknowledged edit was made in this very document and is in
+  // it, so nothing has to be read from the archive once the node is gone.
+  it("installs a same-host move's body once the computer removed the content no contract declares", async () => {
     const moved = await moveAcknowledgedBodyOnSameComputer({
       name: "same-host-move-unreadable",
       sourceClientId: 921,
@@ -13159,22 +13229,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       addToMoved: () => undefined,
     });
 
-    // The computer removes the node. The room reads the body again and finds
-    // the node in the archive it was to replay.
     await moved.changeMoved((body) => {
       const paragraph = body.get(0);
       if (!(paragraph instanceof Y.XmlElement))
         throw new Error("expected the paragraph holding the node");
       paragraph.delete(1, 1);
     });
-    await expectUnreadableHold(
-      moved.rig,
-      moved.artifactId,
-      { firstLane: moved.renewed, worker: moved.sourceWorker },
-      0,
-    );
-    expect(moved.archivedCuts()).toEqual(moved.archived);
-    expect(moved.rig.sourceHandle.getBodyTarget?.(moved.artifactId)).toBeNull();
+    await expectMovedBodyInstalled(moved);
   });
 
   it("reads a same-host move's refused body again when a later seed no longer holds the undeclared content, and installs it", async () => {
@@ -13196,20 +13257,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await moved.changeMoved((body) => {
       body.delete(body.length - 1, 1);
     });
-    await waitFor(() => {
-      expect(
-        moved.rig.registry.bodyProgressForTests(
-          moved.rig.epicId,
-          moved.artifactId,
-        ),
-      ).toBeNull();
-      expect(moved.rig.registry.hasUnsyncedEdits(moved.rig.epicId)).toBe(false);
-      expect(moved.rig.registry.unsyncableWork()).toEqual([]);
-      const resumed = moved.rig.sourceHandle.getBodyTarget?.(moved.artifactId);
-      assertTestFixture(resumed, "expected a usable moved body");
-      expect(resumed.attachment).not.toBe(moved.sourceTarget.attachment);
-    });
-    expect(moved.renewed.updates).toHaveLength(0);
+    await expectMovedBodyInstalled(moved);
   });
 
   it("publishes a held prepare only on the replacement body lane", async () => {
@@ -24368,7 +24416,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       readonly word: string | null;
       readonly publishedSeq: number | undefined;
     }[],
-  ): Promise<void> {
+  ): Promise<Y.Doc> {
     const sourceWorker = rig.spy.workers.at(0);
     assertTestFixture(sourceWorker, "expected the computer's worker");
     const fragment = rig.sourceHandle.store
@@ -24404,6 +24452,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         0,
       ),
     );
+    return copy;
   }
 
   /**
@@ -24926,12 +24975,16 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       ).toHaveLength(1);
     });
 
-    it("coalesces equal content on an independent writable seed without positions", async () => {
+    it("writes nothing on an independent writable seed without positions that records the word", async () => {
       const name = "positioned-none";
       const rig = await openRig(name, 1161);
-      await acknowledgeWords(rig, name, 1161, [
+      const confirmed = await acknowledgeWords(rig, name, 1161, [
         { word: null, publishedSeq: undefined },
       ]);
+      rig.spy.sessionRecords.set(
+        `${name}-computer-guid`,
+        Y.snapshot(confirmed),
+      );
       expect(archivedPositions(rig)).toEqual([null]);
       const {
         pool,
@@ -24951,8 +25004,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         ),
       ).toEqual([PUBLISHED, "tk1", "other window"]);
       expectSuccessorBody(rig, pool, [PUBLISHED, "tk1", "other window"]);
-      // This seed was constructed independently by the host fixture; equal
-      // content is proof even though neither side supplied a sequence.
       await expectCarrySettled(rig);
     });
 
@@ -24984,12 +25035,16 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       ).toHaveLength(1);
     });
 
-    it("coalesces equal content for an unpositioned acknowledgement on a positioned seed", async () => {
+    it("writes nothing for an unpositioned acknowledgement on a positioned seed that records the word", async () => {
       const name = "positioned-seed-only";
       const rig = await openRig(name, 1171);
-      await acknowledgeWords(rig, name, 1171, [
+      const confirmed = await acknowledgeWords(rig, name, 1171, [
         { word: null, publishedSeq: undefined },
       ]);
+      rig.spy.sessionRecords.set(
+        `${name}-computer-guid`,
+        Y.snapshot(confirmed),
+      );
       expect(archivedPositions(rig)).toEqual([null]);
       const {
         pool,
@@ -25000,8 +25055,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         words: ["tk1", "other window"],
         publishedSeq: 99,
       });
-      // Independent but text-equal seed is an equality control, not receipt of
-      // the source's Yjs update; it requires no host write.
       expect(
         pool.firstLane.updates.filter((write) => write.docGuid === guid),
       ).toHaveLength(0);

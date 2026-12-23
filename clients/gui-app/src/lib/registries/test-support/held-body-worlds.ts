@@ -43,6 +43,8 @@ export interface WorldOptions {
     paragraphs: readonly string[],
     clientId: number,
   ) => Y.Doc;
+  /** What the servers say they took in, by the document it was made in. */
+  readonly sessionRecords?: ReadonlyMap<string, Y.Snapshot>;
   readonly typeOnceShown?: BodyEdit;
   /** What the mounted editor's hand-off answers to `drain`; true when absent. */
   readonly editorDrain?: () => boolean;
@@ -128,6 +130,9 @@ export async function startWorld(options: WorldOptions): Promise<World> {
       ...(options.startsOnPool === true ? { startsOnPool: true } : {}),
       userId: options.userId,
       ...(options.makeBody === undefined ? {} : { makeBody: options.makeBody }),
+      ...(options.sessionRecords === undefined
+        ? {}
+        : { sessionRecords: options.sessionRecords }),
       ...(options.typeOnceShown === undefined
         ? {}
         : { typeOnceShown: options.typeOnceShown }),

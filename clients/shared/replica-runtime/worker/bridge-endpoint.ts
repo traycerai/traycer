@@ -616,6 +616,13 @@ async function serve(
           transfer: reply.transfer,
         };
       }
+      case "body/session-records": {
+        const reply = await handlers["body/session-records"](call.request);
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
       case "body/pause-sending": {
         const reply = await handlers["body/pause-sending"](call.request);
         return {
