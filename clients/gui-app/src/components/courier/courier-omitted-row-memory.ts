@@ -2,6 +2,7 @@ import { isBotGreetingMessageId } from "@traycer/protocol/host/courier/constants
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { freshSpanNamesRow } from "@/components/chat/chat-follow-window-proof";
 import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
+import { exchangeChatIdsOf } from "@/components/courier/courier-transcript-projection";
 import {
   courierGreetingEndRowId,
   isBotGreetingRow,
@@ -29,8 +30,7 @@ const MAX_REMEMBERED_OMITTED_ROWS = 4000;
 /**
  * Remembers settled rows that the bot-view projection dropped on their own
  * (`projectCourierTranscript` / `withholdPersonReactionRows`), keyed by row id
- * and the skeleton `bodyDigest` observed on a fresh unfenced span in the
- * current transcript epoch and peer set.
+ * and the skeleton `bodyDigest` observed on a fresh unfenced span.
  *
  * Without this memory, evicting a hidden tool-only assistant row drops its
  * message out of `withheldRowIds` and resurrects it as an unloaded placeholder.
@@ -38,9 +38,14 @@ const MAX_REMEMBERED_OMITTED_ROWS = 4000;
  * visible range off the drawn chat rows, hydrates, vanishes again, and triggers
  * an eviction/re-hydration livelock.
  *
- * Any change to the row's body or context updates `bodyDigest` (or fences the
- * row or bumps the epoch), and a changed `exchangePeers` map invalidates the
- * remembered set immediately so newly visible bot/thread exchanges reload.
+ * Any change to the row's body or context updates `bodyDigest` or fences the
+ * row. A row hidden because it was exchanged with a chat outside
+ * `exchangePeers` reloads once that chat joins them, and only that row does.
+ *
+ * The remembered set outlives a new epoch and the void before it: rows are
+ * keyed by id, not ordinal, and a body that changed with the epoch has a new
+ * digest. Forgetting there would draw every evicted hidden row as a
+ * placeholder until it reloads.
  */
 export interface CourierOmittedRowMemory {
   observe(input: {
@@ -119,23 +124,28 @@ function freshRememberableEntry(input: {
   return freshSpanNamesRow(transcript, ordinal, entry.rowId) ? entry : null;
 }
 
-function rememberDigest(
-  digestsByRowId: Map<string, string>,
-  entry: RowSkeletonEntry,
+interface RememberedOmittedRow {
+  readonly bodyDigest: string;
+  /** The chats that would make the row drawn by joining `exchangePeers`. */
+  readonly undrawnChatIds: readonly string[];
+}
+
+function rememberOmittedRow(
+  rememberedByRowId: Map<string, RememberedOmittedRow>,
+  rowId: string,
+  row: RememberedOmittedRow,
 ): void {
-  digestsByRowId.delete(entry.rowId);
-  digestsByRowId.set(entry.rowId, entry.bodyDigest);
-  while (digestsByRowId.size > MAX_REMEMBERED_OMITTED_ROWS) {
-    const oldest = digestsByRowId.keys().next();
+  rememberedByRowId.delete(rowId);
+  rememberedByRowId.set(rowId, row);
+  while (rememberedByRowId.size > MAX_REMEMBERED_OMITTED_ROWS) {
+    const oldest = rememberedByRowId.keys().next();
     if (oldest.done) break;
-    digestsByRowId.delete(oldest.value);
+    rememberedByRowId.delete(oldest.value);
   }
 }
 
 export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
-  let epoch: number | null = null;
-  let peers: CourierExchangePeers | null = null;
-  const digestsByRowId = new Map<string, string>();
+  const rememberedByRowId = new Map<string, RememberedOmittedRow>();
   let lastFencedMap: ReadonlyMap<number, string> | null = null;
   let fencedRowIds: ReadonlySet<string> | null = null;
   let lastWithheldMap: ReadonlyMap<number, string> | null = null;
@@ -164,25 +174,11 @@ export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
     return false;
   };
 
-  const reset = (): void => {
-    epoch = null;
-    peers = null;
-    digestsByRowId.clear();
-  };
-
   return {
     observe(input): void {
       const { transcript, messages, keptBeforeJoin, exchangePeers, cut } =
         input;
-      if (transcript === null || transcript.invalidated) {
-        reset();
-        return;
-      }
-      if (epoch !== transcript.epoch || peers !== exchangePeers) {
-        digestsByRowId.clear();
-        epoch = transcript.epoch;
-        peers = exchangePeers;
-      }
+      if (transcript === null || transcript.invalidated) return;
       const keptIds = new Set(keptBeforeJoin.map((row) => row.id));
       const ordinals = skeletonOrdinalByRowId(transcript.skeleton);
       const greetingEndOrdinal = greetingBoundaryOrdinal(transcript, ordinals);
@@ -197,7 +193,7 @@ export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
           message.runState !== null ||
           hasUnsettledCourierSegment(message)
         ) {
-          digestsByRowId.delete(message.id);
+          rememberedByRowId.delete(message.id);
           continue;
         }
         if (
@@ -214,20 +210,30 @@ export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
           greetingEndOrdinal,
           cut,
         });
-        if (entry !== null) rememberDigest(digestsByRowId, entry);
+        if (entry === null) continue;
+        rememberOmittedRow(rememberedByRowId, entry.rowId, {
+          bodyDigest: entry.bodyDigest,
+          undrawnChatIds: exchangeChatIdsOf(message).filter(
+            (chatId) => !exchangePeers.has(chatId),
+          ),
+        });
       }
     },
 
     isOmitted(input): boolean {
       const { entry, transcript, exchangePeers } = input;
       if (entry.personReaction === true) return false;
-      if (transcript === null || transcript.invalidated) return false;
-      if (epoch !== transcript.epoch || peers !== exchangePeers) return false;
+      if (transcript === null) return false;
       if (transcript.untrackedRetainedSiblingRows.has(entry.rowId)) {
         return false;
       }
       if (isRowFenced(transcript, entry.rowId)) return false;
-      return digestsByRowId.get(entry.rowId) === entry.bodyDigest;
+      const remembered = rememberedByRowId.get(entry.rowId);
+      return (
+        remembered !== undefined &&
+        remembered.bodyDigest === entry.bodyDigest &&
+        !remembered.undrawnChatIds.some((chatId) => exchangePeers.has(chatId))
+      );
     },
   };
 }

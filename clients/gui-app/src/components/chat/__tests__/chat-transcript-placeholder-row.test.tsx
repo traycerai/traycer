@@ -1,6 +1,9 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { PlaceholderPaintLogContext } from "@/components/chat/chat-placeholder-paint-log";
+import { appLogger } from "@/lib/logger";
+import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
 import { ChatTranscriptPlaceholderRow } from "@/components/chat/chat-transcript-placeholder-row";
 import {
   placeholderRowHeight,
@@ -237,5 +240,64 @@ describe("ChatTranscriptPlaceholderRow", () => {
       />,
     );
     expect(screen.queryByText("agent delivery")).toBeNull();
+  });
+});
+
+describe("placeholder paint log", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  function paintRow(atEnd: boolean) {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "performance"] });
+    const info = vi.spyOn(appLogger, "info").mockImplementation(() => {});
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 100, 100),
+    );
+    const view = render(
+      <PlaceholderPaintLogContext
+        value={{
+          epicId: "epic-1",
+          chatId: "chat-1",
+          botView: true,
+          atEndRef: { current: atEnd },
+          transcriptRef: { current: emptyTranscriptWindow() },
+          getScroller: () => document.body,
+        }}
+      >
+        <ChatTranscriptPlaceholderRow
+          entry={entry({ role: "assistant", byteLength: 10 })}
+          ordinal={3}
+          heightMemory={null}
+        />
+      </PlaceholderPaintLogContext>,
+    );
+    vi.advanceTimersByTime(16);
+    vi.advanceTimersByTime(250);
+    view.unmount();
+    return info;
+  }
+
+  it("records what a reader at the end saw and for how long", () => {
+    const info = paintRow(true);
+    expect(info.mock.calls).toEqual([
+      [
+        "[transcript] placeholder on screen",
+        expect.objectContaining({
+          chatId: "chat-1",
+          ordinal: 3,
+          botView: true,
+        }),
+      ],
+      [
+        "[transcript] placeholder cleared",
+        expect.objectContaining({ rowId: "row-1", shownMs: 250 }),
+      ],
+    ]);
+  });
+
+  it("records nothing for a reader who scrolled into history", () => {
+    expect(paintRow(false)).not.toHaveBeenCalled();
   });
 });
