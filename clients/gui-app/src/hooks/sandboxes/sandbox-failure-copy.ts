@@ -18,6 +18,7 @@ import {
   SANDBOX_REFUSAL_CODE_TEAM_PODS_FULL,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   SANDBOX_REFUSAL_CODE_VERB_NOT_AVAILABLE,
+  sandboxSuspendUnansweredMessage,
 } from "@traycer/protocol/host/sandbox-control";
 import { formatCreditsRequired } from "@/lib/sandboxes/sandbox-pricing";
 import {
@@ -143,6 +144,7 @@ export function sandboxFailureMessage(failure: SandboxControlFailure): string {
       return (
         sandboxWakeRefusalMessage(failure.failureCode) ??
         sandboxCapacityFailureMessage(failure.failureCode) ??
+        sandboxSuspendUnansweredMessage(failure.failureCode) ??
         "Couldn't complete the sandbox action."
       );
     case SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT:

@@ -1260,6 +1260,15 @@ export function sandboxNoRoomMessage(
     : null;
 }
 
+/** The sentence for a Suspend the sandbox never answered, or null for another failure. */
+export function sandboxSuspendUnansweredMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === "suspend-unanswered"
+    ? "The sandbox didn't answer, so it stays awake. Try again, or stop it."
+    : null;
+}
+
 export const SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT =
   "sandbox_transition_conflict";
 export const SANDBOX_REFUSAL_CODE_BUSY = "sandbox_busy";
