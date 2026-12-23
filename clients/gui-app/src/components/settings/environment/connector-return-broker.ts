@@ -139,6 +139,8 @@ export interface ReturnView {
   readonly phase: number;
   readonly state: State;
   readonly busy: boolean;
+  /** A cancel is on its way to the server. Another press would do nothing. */
+  readonly cancelling: boolean;
   readonly exhausted: boolean;
   readonly copyLimit: boolean;
   readonly line: string | null;
@@ -159,6 +161,9 @@ type NextAttempt = NonNullable<
   Extract<ConnectorReturnResult, { kind: "connected" }>["next"]
 >;
 const RETENTION_MS = 86_400_000;
+const RECHECK_MS = 3_000;
+const SLOW_RECHECK_MS = 15_000;
+const SLOW_RECHECK_AFTER_MS = 30_000;
 
 export function connectorKey(
   environmentId: string,
@@ -336,6 +341,7 @@ export function selectConnectorReturn(
 export function canCancelReturn(view: ReturnView): boolean {
   const { kind } = view.state;
   return (
+    (kind === "pending" && !view.busy && !view.cancelling) ||
     kind === "waiting" ||
     kind === "sites" ||
     kind === "choose-github" ||
@@ -674,6 +680,9 @@ class Connection {
   /** Why the app, not the person, cancelled this attempt. */
   private withdrawn: string | null = null;
   private retirement: number | undefined;
+  private recheck: number | undefined;
+  /** When the server first left this attempt's status undecided. */
+  private undecidedSince: number | null = null;
   private queuedReceipt: string | null = null;
   private claimingReceipt: string | null = null;
   private checking: number | null = null;
@@ -713,6 +722,7 @@ class Connection {
       copyLimit: false,
       state: { kind: "starting" },
       busy: true,
+      cancelling: false,
       line: null,
       workspace: null,
       asksForEvents: false,
@@ -749,13 +759,44 @@ class Connection {
       ...this.view,
       state,
       busy,
+      cancelling: this.cancelling,
       line,
       catalogueId: this.attempt?.selection.catalogueId ?? null,
       asksForEvents: this.askedForEvents,
       relink: state.kind === "failed" && this.relink,
       copyLimit: (this.attempt?.copies ?? 0) >= 5,
     };
+    this.watch();
     publish();
+  }
+  /**
+   * Reads an undecided status again with no press, until it changes or the
+   * attempt expires. Returns whether the next read is due.
+   */
+  private watch(): boolean {
+    window.clearTimeout(this.recheck);
+    this.recheck = undefined;
+    const now = Date.now();
+    if (
+      this.view.state.kind !== "pending" ||
+      this.view.busy ||
+      !this.attempt ||
+      this.attempt.expiresAtMs <= now ||
+      !this.live()
+    ) {
+      this.undecidedSince = null;
+      return false;
+    }
+    this.undecidedSince ??= now;
+    this.recheck = window.setTimeout(
+      () => {
+        if (this.watch()) this.refresh();
+      },
+      now - this.undecidedSince < SLOW_RECHECK_AFTER_MS
+        ? RECHECK_MS
+        : SLOW_RECHECK_MS,
+    );
+    return true;
   }
   private retain(attempt: Attempt): void {
     forgetCancelledAttempt(attempt.attemptId);
@@ -812,6 +853,8 @@ class Connection {
     }
   }
   remove(): void {
+    window.clearTimeout(this.recheck);
+    this.recheck = undefined;
     if (owners.get(this.key) !== this) return;
     this.forget();
     this.firstAttemptId = null;

@@ -99,6 +99,7 @@ interface RequestRecord {
   readonly path: string;
   readonly body: unknown;
   readonly headers: Readonly<Record<string, string>>;
+  readonly atMs: number;
 }
 
 class MemoryStore implements ConnectorReturnStore {
@@ -137,6 +138,10 @@ interface HarnessOptions {
   /** What a status answers for one attempt id, ahead of `statusResult`. */
   readonly statusResults: ReadonlyMap<string, unknown>;
   readonly statusPhaseId: string;
+  /** How the first status reads fail, in order, ahead of any result. */
+  readonly statusFailures: Array<"lost" | "unavailable">;
+  /** The deadline every answer names, when it must not move with the clock. */
+  readonly expiresAtMs: number;
   readonly previewError: {
     readonly statusCode: number;
     readonly code: string;
@@ -232,7 +237,7 @@ function envelope(
   return answer({
     attemptId: state.attemptId,
     phaseId,
-    expiresAtMs: expiry(),
+    expiresAtMs: state.options.expiresAtMs ?? expiry(),
     result,
   });
 }
@@ -429,6 +434,11 @@ const routeStatus: WireRoute = ({ path }, state) => {
     ...(state.options.otherAttemptIds ?? []),
   ].find((candidate) => path.endsWith(`/${candidate}/status`));
   if (attemptId === undefined) return null;
+  const failure = state.options.statusFailures?.shift();
+  if (failure === "lost")
+    return Promise.reject(new Error("The transport did not answer."));
+  if (failure === "unavailable")
+    return { status: 503, text: JSON.stringify({ code: "server_error" }) };
   return envelope(
     { ...state, attemptId },
     state.options.statusResults?.get(attemptId) ??
@@ -588,6 +598,7 @@ function harness(options: Partial<HarnessOptions>): Harness {
         path,
         body: request.body,
         headers: request.headers,
+        atMs: Date.now(),
       });
       for (const route of ROUTES) {
         const routed = route({ request, path }, state);
@@ -642,9 +653,79 @@ function harness(options: Partial<HarnessOptions>): Harness {
   };
 }
 
+/** Slack's row once its bot approval is committed at this revision. */
+function installRow(
+  installKey: string,
+  credentialRevision: number,
+): EnvironmentConnectorSummary {
+  return {
+    catalogueId: "slack",
+    tools: null,
+    events: {
+      status: "connected",
+      installs: [
+        {
+          id: installKey,
+          environmentId: ENVIRONMENT_ID,
+          provider: "slack",
+          vendorAccountId: null,
+          vendorAccountLabel: null,
+          botAddress: null,
+          status: "connected",
+          statusReason: null,
+        },
+      ],
+    },
+    actionSnapshot: {
+      tools: null,
+      install: {
+        installKey,
+        ownershipGeneration: "88888888-8888-4888-8888-888888888888",
+        credentialRevision,
+      },
+    },
+  };
+}
+
 function ReturnPanel(props: { readonly catalogueId: string }) {
   const view = useConnectorReturn(ENVIRONMENT_ID, props.catalogueId, null);
   return view === null ? null : <ConnectorReturnControls view={view} />;
+}
+
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+/**
+ * Starts the clock at zero and shows the row of an attempt whose claim the
+ * server has yet to decide. Returns the attempt's id.
+ */
+async function claimUndecided(
+  test: Harness,
+  press: ConnectorPress,
+  catalogueId: string,
+): Promise<string> {
+  vi.useFakeTimers({ now: 0 });
+  await beginConnector(press, test.runtime);
+  render(<ReturnPanel catalogueId={catalogueId} />);
+  const attemptId = ownedAttempts().at(0) ?? "";
+  act(() => {
+    deliverConnectorReturn({ attemptId, receipt: "A".repeat(43) });
+  });
+  await advance(0);
+  expect(screen.getByRole("status").textContent).toBe(
+    `We're checking whether ${press.name} connected.`,
+  );
+  return attemptId;
+}
+
+/** When each status read went out, in seconds on the fake clock. */
+function statusSeconds(test: Harness): number[] {
+  return test.requests
+    .filter(({ path }) => path.endsWith("/status"))
+    .map(({ atMs }) => atMs / 1_000);
 }
 
 afterEach(() => {
@@ -1460,33 +1541,6 @@ describe("unified connector return broker", () => {
   it("refuses a committed result whose install identity differs from the readback", async () => {
     const committedInstall = "77777777-7777-4777-8777-777777777777";
     const readInstall = "99999999-9999-4999-8999-999999999999";
-    const ownershipGeneration = "88888888-8888-4888-8888-888888888888";
-    const installRow = (
-      installKey: string,
-      credentialRevision: number,
-    ): EnvironmentConnectorSummary => ({
-      catalogueId: "slack",
-      tools: null,
-      events: {
-        status: "connected",
-        installs: [
-          {
-            id: installKey,
-            environmentId: ENVIRONMENT_ID,
-            provider: "slack",
-            vendorAccountId: null,
-            vendorAccountLabel: null,
-            botAddress: null,
-            status: "connected",
-            statusReason: null,
-          },
-        ],
-      },
-      actionSnapshot: {
-        tools: null,
-        install: { installKey, ownershipGeneration, credentialRevision },
-      },
-    });
     const test = harness({
       readbackRow: installRow(readInstall, 5),
       startResult: {
@@ -2470,6 +2524,127 @@ describe("unified connector return broker", () => {
   });
 });
 
+describe("a claim the server has yet to decide", () => {
+  const PENDING = { kind: "pending" };
+
+  it("goes back to waiting by itself once a status read says so", async () => {
+    const test = harness({ statusResult: { kind: "waiting" } });
+    await claimUndecided(test, test.press, "slack");
+
+    await advance(3_000);
+
+    expect(screen.getByRole("status").textContent).toBe("Waiting for Slack");
+  });
+
+  it("finishes by itself once a status read answers connected, and claims only once", async () => {
+    const installKey = "77777777-7777-4777-8777-777777777777";
+    const committed = installRow(installKey, 3);
+    const test = harness({
+      readbackRow: committed,
+      statusResult: {
+        kind: "connected",
+        actionSnapshot: committed.actionSnapshot,
+        githubLink: null,
+      },
+    });
+    await claimUndecided(test, test.press, "slack");
+
+    await advance(3_000);
+
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(test.writes).toContain("refresh:true");
+    expect(
+      test.requests.filter(({ path }) => path.endsWith("/redeem")),
+    ).toHaveLength(1);
+  });
+
+  it("cancels from the row, and reads nothing after it", async () => {
+    const test = harness({ statusResult: PENDING });
+    await claimUndecided(test, test.press, "slack");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await advance(60_000);
+
+    expect(
+      test.requests.filter(({ path }) => path.endsWith("/cancel")),
+    ).toHaveLength(1);
+    expect(test.store.records.size).toBe(0);
+    expect(returnView(key)).toBeNull();
+    expect(statusSeconds(test)).toEqual([]);
+  });
+
+  it("offers no second Cancel while the first is undecided, and ends once a status read says cancelled", async () => {
+    const statusResults = new Map<string, unknown>();
+    const test = harness({
+      cancelResult: PENDING,
+      statusResult: PENDING,
+      statusResults,
+    });
+    const attemptId = await claimUndecided(test, test.press, "slack");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await advance(3_000);
+
+    expect(screen.getByRole("button", { name: "Refresh" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+
+    statusResults.set(attemptId, { kind: "cancelled" });
+    await advance(3_000);
+
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("reads every 3 s for 30 s, then every 15 s, and stops when the attempt expires", async () => {
+    const test = harness({ statusResult: PENDING, expiresAtMs: 70_000 });
+    await claimUndecided(test, test.press, "slack");
+
+    await advance(300_000);
+
+    expect(statusSeconds(test)).toEqual([
+      3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 45, 60,
+    ]);
+  });
+
+  it("restarts its one wait after a read on focus", async () => {
+    const test = harness({ statusResult: PENDING });
+    await claimUndecided(test, test.press, "slack");
+
+    await advance(1_000);
+    act(() => refreshConnectorReturns());
+    await advance(7_000);
+
+    expect(statusSeconds(test)).toEqual([1, 4, 7]);
+  });
+
+  it("reads nothing more once the sign-in ends", async () => {
+    const test = harness({ statusResult: PENDING });
+    await claimUndecided(test, test.press, "slack");
+    await advance(3_000);
+
+    test.live.value = false;
+    await advance(60_000);
+
+    expect(statusSeconds(test)).toEqual([3]);
+  });
+
+  it("keeps checking after a status read is lost or unavailable", async () => {
+    const test = harness({ statusFailures: ["lost", "unavailable"] });
+    await claimUndecided(test, test.press, "slack");
+
+    await advance(6_000);
+    expect(screen.getByRole("status").textContent).toBe(
+      "We're checking whether Slack connected.",
+    );
+
+    await advance(3_000);
+    expect(screen.getByRole("status").textContent).toBe("Waiting for Slack");
+    expect(statusSeconds(test)).toEqual([3, 6, 9]);
+  });
+});
+
 describe("GitHub through the unified return broker", () => {
   const OWN_ROW = githubRow([githubAccount(1, {})], false);
   const COMMITTED = githubAccount(2, { revision: 6 });
@@ -2860,6 +3035,20 @@ describe("GitHub through the unified return broker", () => {
       phaseId: PHASE_ID,
       choice: { kind: "github", installationId: candidates[1].installationId },
     });
+  });
+
+  it("offers the candidates by itself once a status read after an undecided claim names them", async () => {
+    const candidate = githubCandidate(1);
+    const test = githubHarness({
+      statusResult: githubChooseResult([candidate], false),
+    });
+    await claimUndecided(test, githubPress(test, "install", vi.fn()), "github");
+
+    await advance(3_000);
+
+    expect(
+      screen.getByRole("button", { name: candidate.accountLogin }),
+    ).toBeTruthy();
   });
 
   it("ends the attempt with the update line and reads no status after a redeem refused with 409 connector_app_update_required", async () => {
