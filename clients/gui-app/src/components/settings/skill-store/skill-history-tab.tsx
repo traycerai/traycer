@@ -51,15 +51,7 @@ const OPEN_IN_CHAT = "Open in chat";
 export function SkillHistoryTab(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
-  readonly canRestore: boolean;
   readonly openedAt: string | null;
-  readonly onClose: () => void;
-  /**
-   * What turns a dialog showing Traycer's own to the owner's copy once a
-   * restore here makes it a change of its own; null where the dialog shows
-   * the copy already.
-   */
-  readonly onRestoredChange: ((version: string) => void) | null;
 }): ReactNode {
   const { skill } = props;
   const changeable = changeableSkill(skill);
@@ -69,25 +61,17 @@ export function SkillHistoryTab(props: {
       skillId={skill.skillId}
       owner={skill.owner}
       inUseVersion={skill.inUse?.version ?? skill.shared ?? ""}
-      markerVersion={skill.builtIn?.settled ?? null}
-      builtInCopy={skill.builtIn !== null}
       openedAt={props.openedAt}
       restore={
         changeable === null
           ? null
           : {
               skill: changeable,
-              available: props.canRestore,
               unavailable: restoreUnavailable(skill),
               confirmStopsFollowing:
                 skill.mode === "auto_update" && skill.reviewer,
               personal: skill.owner.kind === "user",
-              markerVersion:
-                skill.builtIn?.settled ?? skill.source?.settled ?? null,
-              onRestored: (restored) => {
-                if (skill.builtIn?.settled === restored) props.onClose();
-                else props.onRestoredChange?.(restored);
-              },
+              markerVersion: skill.source?.settled ?? null,
             }
       }
     />
@@ -101,18 +85,17 @@ function restoreUnavailable(skill: ListedSkill): string | null {
 }
 
 /**
- * What "Restore this version" writes to: the skill as it can change, whether
- * the person may restore now, what about the skill turns it off, which draws
- * it off and says so, and what follows a restore.
+ * What "Restore this version" writes to: the skill as it can change, what
+ * about it turns the button off, which then says so, and whether a
+ * restore stops it taking its repository's updates: any version but the
+ * repository's own (`markerVersion`).
  */
 type RestoreTarget = {
   readonly skill: ChangeableSkill;
-  readonly available: boolean;
   readonly unavailable: string | null;
   readonly confirmStopsFollowing: boolean;
   readonly personal: boolean;
   readonly markerVersion: string | null;
-  readonly onRestored: (version: string) => void;
 };
 
 /**
@@ -127,8 +110,6 @@ export function SkillHistory(props: {
   readonly skillId: string;
   readonly owner: SkillOwner;
   readonly inUseVersion: string;
-  readonly markerVersion: string | null;
-  readonly builtInCopy?: boolean;
   readonly openedAt: string | null;
   readonly restore: RestoreTarget | null;
 }): ReactNode {
@@ -140,7 +121,7 @@ export function SkillHistory(props: {
     read === null || read === undefined
       ? null
       : {
-          ...historyEntries(read, props.inUseVersion, props.markerVersion),
+          ...historyEntries(read, props.inUseVersion),
           derivedFrom: read.derivedFrom,
         };
   const opened =
@@ -217,7 +198,6 @@ export function SkillHistory(props: {
             environmentId={props.environmentId}
             skillId={props.skillId}
             owner={props.owner}
-            builtInCopy={props.builtInCopy ?? props.markerVersion !== null}
             entry={chosen}
             restore={chosen.version === currentVersion ? null : props.restore}
           />
@@ -324,7 +304,6 @@ function ChosenEntry(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly owner: SkillOwner;
-  readonly builtInCopy: boolean;
   readonly entry: HistoryEntry;
   readonly restore: RestoreTarget | null;
 }): ReactNode {
@@ -344,7 +323,6 @@ function ChosenEntry(props: {
       environmentId={props.environmentId}
       skillId={props.skillId}
       owner={props.owner}
-      builtInCopy={props.builtInCopy}
       beforeVersion={entry.beforeVersion}
       version={entry.version}
       action={
@@ -353,11 +331,9 @@ function ChosenEntry(props: {
             environmentId={props.environmentId}
             skill={props.restore.skill}
             version={entry.version}
-            available={props.restore.available}
             unavailable={props.restore.unavailable}
             confirmStopsFollowing={confirmStopsFollowing}
             personal={props.restore.personal}
-            onRestored={props.restore.onRestored}
           />
         )
       }
@@ -370,7 +346,6 @@ function EntryComparison(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly owner: SkillOwner;
-  readonly builtInCopy: boolean;
   readonly beforeVersion: string | null;
   readonly version: string;
   readonly action: ReactNode;
@@ -381,7 +356,6 @@ function EntryComparison(props: {
     beforeVersion: props.beforeVersion,
     afterVersion: props.version,
     keepPlaces: false,
-    builtInCopy: props.builtInCopy,
   });
   return (
     <SkillVersionComparison
@@ -463,32 +437,25 @@ function RestoreThisVersion(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
   readonly version: string;
-  readonly available: boolean;
   readonly unavailable: string | null;
   readonly confirmStopsFollowing: boolean;
   readonly personal: boolean;
-  readonly onRestored: (version: string) => void;
 }): ReactNode {
   const [confirmTarget, setConfirmTarget] = useState<{
     readonly base: string;
   } | null>(null);
-  const restore = useSkillRestore(props.environmentId, props.skill, (request) =>
-    props.onRestored(request.version),
-  );
+  const restore = useSkillRestore(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const reason = props.unavailable;
-  const canRestore = props.available && reason === null;
-  // Keep the confirmation open across brief background list refreshes
-  // (`props.available` temporarily false while `storeStatus === "reading"`),
-  // disabling only the Restore button meanwhile, and close it if the skill
-  // turns restoring off or no longer needs the notice.
+  // A skill that turns restoring off, or no longer needs the notice, closes
+  // the confirmation.
   const showConfirm =
     confirmTarget !== null &&
     (restore.isPending || (props.confirmStopsFollowing && reason === null));
   if (confirmTarget !== null && !showConfirm) setConfirmTarget(null);
   const activeConfirm = showConfirm ? confirmTarget : null;
   const runRestore = (base: string): void => {
-    if (!canRestore) return;
+    if (reason !== null) return;
     restore.mutate(
       { base, version: props.version },
       { onSettled: () => setConfirmTarget(null) },
@@ -506,11 +473,11 @@ function RestoreThisVersion(props: {
           type="button"
           variant="outline"
           size="sm"
-          disabled={reason === null && (writing || !props.available)}
+          disabled={reason === null && writing}
           {...unavailableAria(reason)}
           className="aria-disabled:opacity-50"
           onClick={() => {
-            if (!canRestore) return;
+            if (reason !== null) return;
             if (props.confirmStopsFollowing)
               setConfirmTarget({ base: props.skill.base });
             else runRestore(props.skill.base);
@@ -524,7 +491,7 @@ function RestoreThisVersion(props: {
         <RestoreStopsFollowingDialog
           personal={props.personal}
           pending={restore.isPending}
-          confirmDisabled={writing || !canRestore}
+          confirmDisabled={writing || reason !== null}
           onCancel={() => setConfirmTarget(null)}
           onConfirm={() => runRestore(activeConfirm.base)}
         />

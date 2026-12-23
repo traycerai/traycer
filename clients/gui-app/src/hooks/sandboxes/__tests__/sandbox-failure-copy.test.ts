@@ -57,6 +57,20 @@ describe("sandboxFailureMessage", () => {
     );
   });
 
+  it.each([
+    "start:firecracker-node-slot-unavailable",
+    "resume:firecracker-node-slot-unavailable",
+  ] as const)("words a no-room wake refusal for %s", (failureCode) => {
+    const failure = {
+      ...refused("provider_failed", NO_DETAIL),
+      status: 502,
+      failureCode,
+    };
+    expect(sandboxFailureMessage(failure)).toBe(
+      "No room to start this sandbox right now. Its files are safe.",
+    );
+  });
+
   it.each(["firecracker-no-capacity", "no_capacity"])(
     "names unavailable room for a failed create with %s",
     (failureCode) => {
@@ -66,7 +80,7 @@ describe("sandboxFailureMessage", () => {
         failureCode,
       };
       expect(sandboxCreateFailureMessage(failure, null)).toBe(
-        "No room for this sandbox right now. Try again in a few minutes.",
+        "No room for this sandbox right now.",
       );
     },
   );
@@ -340,7 +354,7 @@ describe("sandboxCreateFailureMessage", () => {
       };
 
       expect(sandboxCreateFailureMessage(failure, null)).toBe(
-        "No room for this sandbox right now. Try again in a few minutes.",
+        "No room for this sandbox right now.",
       );
     },
   );

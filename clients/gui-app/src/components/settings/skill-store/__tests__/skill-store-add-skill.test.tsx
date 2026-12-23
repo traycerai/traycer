@@ -9,12 +9,11 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { zipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
+import { RELEASE_BOT, TEAM_OWNER, skillOn } from "./skill-list-world";
 import {
   ACME_PLACE,
   ENVIRONMENT_ID,
@@ -41,12 +40,6 @@ import {
 } from "./skill-store-test-support";
 
 const encoder = new TextEncoder();
-const VIEWING_HOST = { ...reachableHost, hostId: "mock-remote" };
-
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : requireViewingHostClient(),
-}));
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -192,23 +185,10 @@ describe("Add skill dialog", () => {
     ]);
   });
 
-  it("blocks adding a name the environment already uses, including a built-in", async () => {
+  it("blocks adding a name the environment already uses", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [listedSkill({ skillId: "existing-skill" })];
-    mountSkillsPageWithHandlers(shell, "team", "admin", {
-      "environment.host.list": () => ({ hosts: [VIEWING_HOST] }),
-      "environment.builtInSkills.list": () => ({
-        outcome: "listed",
-        release: "app-v1",
-        skills: [
-          {
-            id: "traycer-plan",
-            name: "traycer-plan",
-            description: "Built-in.",
-          },
-        ],
-      }),
-    });
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
     const dialog = await openAddDialog(user);
@@ -227,24 +207,40 @@ describe("Add skill dialog", () => {
         .getByRole("button", { name: "Add" })
         .hasAttribute("disabled"),
     ).toBe(true);
-
-    await user.click(within(dialog).getByRole("button", { name: "Replace" }));
-    dropFiles(dialog, [
-      makeFile(
-        "SKILL.md",
-        encoder.encode(skillMarkdown("traycer-plan", "Duplicate built-in.")),
-      ),
-    ]);
-
-    expect(
-      await within(dialog).findByText("Already here. Rename it in the file."),
-    ).toBeTruthy();
-    expect(
-      within(dialog)
-        .getByRole("button", { name: "Add" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
   });
+
+  it.each([
+    { name: "traycer-review", held: "a bot's own copy has" },
+    { name: "traycer-browser", held: "no row has" },
+  ])(
+    "says $name is one of Traycer's names, which $held, and blocks adding it",
+    async ({ name }) => {
+      const shell = new SkillStoreShell();
+      shell.skills = [skillOn(TEAM_OWNER, "traycer-review", [RELEASE_BOT])];
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      await findListRow("traycer-review");
+
+      const dialog = await openAddDialog(user);
+      dropFiles(dialog, [
+        makeFile("SKILL.md", encoder.encode(skillMarkdown(name, "Mine."))),
+      ]);
+
+      expect(
+        await within(dialog).findByText(
+          "Names that start with traycer- are Traycer's. Rename it in the file.",
+        ),
+      ).toBeTruthy();
+      expect(
+        within(dialog).queryByText("Already here. Rename it in the file."),
+      ).toBeNull();
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Add" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    },
+  );
 
   it("keeps Add disabled and shows no Already here until the environment's skill list is read, then enables Add for a free name", async () => {
     const shell = new SkillStoreShell();

@@ -71,6 +71,7 @@ import {
   type BotChannelConnectOptions,
 } from "./slack-app-channel";
 import { TelegramChannel } from "./telegram-channel";
+import { BotAddToTeam } from "@/components/settings/environment/add-to-team-button";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
 
@@ -473,6 +474,8 @@ function ChannelSheet(props: {
 }
 
 interface ChannelSectionProps {
+  /** The bot's own computer. */
+  readonly hostId: string;
   readonly mentions: BotMentionsForm;
   readonly profile?: string;
   readonly renamed?: boolean;
@@ -600,6 +603,9 @@ function ownSlackShown(
   return data === undefined || "installKey" in data;
 }
 
+/** Tall enough for a finger without making the row taller. */
+const CONNECT_CLASS = "pointer-coarse:-my-2 pointer-coarse:min-h-11";
+
 interface ServiceRow {
   readonly provider: BotChannelProvider | MentionProvider;
   readonly connected: boolean;
@@ -645,24 +651,40 @@ function ChannelList(
   ): ServiceRow | null {
     if (sandboxRemoved) return null;
     const expanded = panel === provider;
+    const connect = (
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        className={CONNECT_CLASS}
+        aria-label={`Connect ${connectorProviderLabel(provider)}`}
+        aria-expanded={provider === "telegram" ? expanded : undefined}
+        ref={expanded ? setAnchor : undefined}
+        disabled={disabled}
+        onClick={onPress}
+      >
+        {BOT_CHANNELS_COPY.connect}
+      </Button>
+    );
     return {
       provider,
       connected: false,
       row: (
         <ChannelRow provider={provider} menu={null}>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            className="ml-auto pointer-coarse:-my-2 pointer-coarse:min-h-11"
-            aria-label={`Connect ${connectorProviderLabel(provider)}`}
-            aria-expanded={provider === "telegram" ? expanded : undefined}
-            ref={expanded ? setAnchor : undefined}
-            disabled={disabled}
-            onClick={onPress}
-          >
-            {BOT_CHANNELS_COPY.connect}
-          </Button>
+          <div className="ml-auto flex items-center gap-2">
+            {provider === "teams" && form.canEdit ? (
+              <BotAddToTeam
+                hostId={props.hostId}
+                disabled={disabled}
+                buttonClassName={CONNECT_CLASS}
+                onAdded={mentions.retry}
+              >
+                {connect}
+              </BotAddToTeam>
+            ) : (
+              connect
+            )}
+          </div>
         </ChannelRow>
       ),
     };

@@ -3,11 +3,12 @@ import {
   type SkillsPick,
   type SkillsPickEnvironment,
 } from "@/lib/skill-store/skills-pick";
-import type { ShippedSkill } from "../skill-list-model";
+import type { TraycerSkill } from "@/lib/skill-store/skill-store-answers";
 import {
   ENVIRONMENT_ID,
   listedSkill,
   minutesAgo,
+  traycerSkill,
   waitingChange,
   type ListedSkill,
   type Owner,
@@ -97,13 +98,9 @@ export const RELEASE_BOT_PICK: SkillsPick = {
   environment: TEAM_ENVIRONMENT,
 };
 
-/** What the app on a computer of the environment ships: one built-in the environment never touched. */
-export const SHIPPED: readonly ShippedSkill[] = [
-  {
-    id: "traycer-review",
-    name: "traycer-review",
-    description: "Reviews a change.",
-  },
+/** Traycer's skills as this environment has them: one, which is on. */
+export const TRAYCER_SKILLS: readonly TraycerSkill[] = [
+  traycerSkill({ name: "traycer-review", description: "Reviews a change." }),
 ];
 
 type CopyInUse = NonNullable<ListedSkill["inUse"]>;

@@ -16,10 +16,7 @@ const FALLBACK = '<span data-fallback="true"></span>';
 /** Ids the catalogue lists that legitimately carry no mark. */
 const IDS_WITHOUT_MARK: ReadonlySet<string> = new Set(["webhook"]);
 /** Provider ids with no mark. */
-const PROVIDERS_WITHOUT_MARK: ReadonlySet<string> = new Set([
-  "jira",
-  "webhook",
-]);
+const PROVIDERS_WITHOUT_MARK: ReadonlySet<string> = new Set(["webhook"]);
 
 function render(id: string): string {
   return renderToStaticMarkup(

@@ -1274,6 +1274,8 @@ export const connectRequests: (
 )[] = [];
 
 export interface HarnessOptions {
+  /** The bot's computer. */
+  readonly hostId: string;
   /** Whether the server serves the bot picture routes. */
   readonly pictureRoutes: boolean;
   readonly bot: ConnectorBotKey;
@@ -1340,6 +1342,7 @@ export function mount(server: Server, options: HarnessOptions): Mounted {
 }
 
 export const EDITABLE: HarnessOptions = {
+  hostId: "host-1",
   pictureRoutes: false,
   bot: BOT,
   botName: "Triage Bot",

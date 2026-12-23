@@ -26,6 +26,7 @@ import type { PreSnapshotRetryEvidence } from "@/stores/chats/chat-session-store
 import type { ChatOwnerRetryScope } from "@/stores/chats/chat-tile-load-waits";
 import { tileDeadMessage, tileHostName } from "./tile-host-load-copy";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import { chatNoun } from "@/lib/display-title";
 
 /**
@@ -462,7 +463,7 @@ export function describeChatPreContent(
   switch (kind) {
     case "failed":
     case "failed-host-update":
-      return failedView(kind, fatalCloseOf(input), hasHandle, input.chatKind);
+      return failedView(kind, fatalCloseOf(input), input);
     case "host-gone":
       return hostGoneView(input, axes, host, code);
     case "taking-too-long":
@@ -559,14 +560,9 @@ function stalledView(
 function failedView(
   kind: "failed" | "failed-host-update",
   fatal: ChatTileFatalDetails,
-  hasHandle: boolean,
-  chatKind: ChatTitleKind,
+  input: ChatPreContentInput,
 ): ChatPreContentView {
-  const copy = describeFatalCopy(
-    fatal,
-    kind === "failed-host-update",
-    chatKind,
-  );
+  const copy = describeFatalCopy(fatal, kind === "failed-host-update", input);
   return {
     kind,
     headline: copy.paneTitle,
@@ -575,7 +571,7 @@ function failedView(
     spinner: false,
     layout: "card",
     offersHostUpdate: copy.offersHostUpdate,
-    offersTryAgain: hasHandle && copy.offersTryAgain,
+    offersTryAgain: input.session !== null && copy.offersTryAgain,
     offersReport: true,
     code: fatal.code,
   };
@@ -600,7 +596,7 @@ export function chatPreContentReport(
       title: describeFatalCopy(
         fatalClose,
         chatPreContentAxes(input).fatal === "host-update",
-        input.chatKind,
+        input,
       ).reportTitle,
       message: "The agent could not be opened.",
       code: fatalClose.code,
@@ -808,14 +804,18 @@ interface ChatTileFatalCopy {
 function describeFatalCopy(
   details: ChatTileFatalDetails,
   offersHostUpdate: boolean,
-  chatKind: ChatTitleKind,
+  { chatKind, hostLabel }: Pick<ChatPreContentInput, "chatKind" | "hostLabel">,
 ): ChatTileFatalCopy {
   // The reason's `CODE: ` prefix repeats the code the report carries.
   const reason = details.reason.replace(/^[A-Z_]+:\s*/, "");
   if (offersHostUpdate) {
     return {
       paneTitle: HOST_UPDATE_SKEW_COPY.title,
-      detail: reason,
+      // An incompatible host's reason is a list of internal method names.
+      detail:
+        details.code === "INCOMPATIBLE"
+          ? olderComputerNotice(hostLabel, chatKind)
+          : reason,
       reportTitle: HOST_UPDATE_SKEW_COPY.title,
       offersHostUpdate: true,
       offersTryAgain: true,

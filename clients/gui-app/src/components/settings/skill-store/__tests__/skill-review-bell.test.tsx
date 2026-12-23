@@ -982,7 +982,7 @@ describe("the bell row's line for a waiting change", () => {
     {
       what: "a skill nobody has shared",
       change: { changes: { text: true, places: true } },
-      skill: { shared: null, inUse: null, builtIn: null },
+      skill: { shared: null, inUse: null },
       line: "New skill · Scribe",
     },
     {
@@ -992,16 +992,13 @@ describe("the bell row's line for a waiting change", () => {
       line: "Removal · Scribe",
     },
     {
-      what: "Traycer's update on a built-in's copy",
+      what: "an update from the repository it was imported from",
       change: {
-        by: { person: null, bot: null, traycer: true },
+        by: { person: null, bot: null, source: "acme/skills" },
         changes: { text: true, places: false },
       },
-      skill: {
-        builtIn: { name: "traycer-update", settled: "s1" },
-        inUse: null,
-      },
-      line: "Update · Traycer",
+      skill: {},
+      line: "Update · acme/skills",
     },
   ])("says $line for $what", async ({ change, skill, line }) => {
     const [row] = await rowsFor([waitingFromScribe("notes", change, skill)]);

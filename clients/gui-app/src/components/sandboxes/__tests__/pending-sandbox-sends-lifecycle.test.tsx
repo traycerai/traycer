@@ -5148,7 +5148,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
   );
 
   const NO_ROOM =
-    "No room to start this sandbox right now. Try again in a few minutes.";
+    "No room to start this sandbox right now. Its files are safe.";
   const NOT_SENT = "Couldn't resume this sandbox.";
 
   /**

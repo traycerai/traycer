@@ -44,7 +44,6 @@ import {
   pickInPicker,
   placesInTwoEnvironments,
   said,
-  shippedSkillsHandlers,
   spriteIn,
   taskBotRow,
   unmountSkillsPage,
@@ -264,24 +263,14 @@ describe("a picked bot follows its row", () => {
   ): MountedSkillsPage {
     const shell = shellOfTwoEnvironments();
     shell.places = [...answer];
-    return mountSkillsPageForPick(
-      shell,
-      pick,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    return mountSkillsPageForPick(shell, pick, "admin", {});
   }
 
   it("draws the look and the task its row has now when they changed since it was picked, as the picker's row for it does", async () => {
     const shell = shellOfTwoEnvironments();
     shell.places = [scribeRowNow(CHANGED_LOOK)];
     const rowRead = shell.hold("places");
-    mountSkillsPageForPick(
-      shell,
-      pickedEarlier,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, pickedEarlier, "admin", {});
     const user = userEvent.setup();
     const asPicked = await screen.findByRole("button", { name: /^Scribe/ });
     expect(said(asPicked)).toBe("ScribeAcme");
@@ -333,12 +322,7 @@ describe("a picked bot follows its row", () => {
     const shell = shellOfTwoEnvironments();
     shell.places = [scribeRowNow(CHANGED_LOOK)];
     shell.failing.set("places", { kind: "no_response" });
-    const mounted = mountSkillsPageForPick(
-      shell,
-      pickedEarlier,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    const mounted = mountSkillsPageForPick(shell, pickedEarlier, "admin", {});
 
     await afterRoadmapBotsRead(mounted, 1, "error");
 
@@ -460,7 +444,7 @@ describe("a bot picked from its sub-heading", () => {
       }),
     ];
     const answerSearch = shell.hold("places");
-    mountSkillsPageForPick(shell, pick, "admin", shippedSkillsHandlers([]));
+    mountSkillsPageForPick(shell, pick, "admin", {});
     const user = userEvent.setup();
 
     await user.click(

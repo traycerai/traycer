@@ -686,7 +686,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           }
         }
         expect(await receipt).toBe(
-          lane === "original" || lane === "moved in" || lane === "busy save",
+          lane === "original" || lane === "moved in" || hasUnrelated,
         );
         if (lane === "busy save")
           expect(store.durableWindowSnapshots()?.[owner]).toMatchObject({
@@ -696,9 +696,10 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           });
         if (lane === "second busy save") {
           expect(competing).toHaveLength(2);
-          expect(store.lookupPendingLandingReturn("alice", draft.id).kind).toBe(
-            "held",
-          );
+          expect(store.durableWindowSnapshots()).toBeNull();
+          expect(store.lookupPendingLandingReturn("alice", draft.id)).toEqual({
+            kind: "absent",
+          });
         }
         if (lane === "replacement removed again")
           expect(store.lookupPendingLandingReturn("alice", draft.id)).toEqual({
@@ -1680,7 +1681,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     },
   );
 
-  it("reoffers only the original closed owner row after a second competing save", async () => {
+  it("offers only the original closed owner row, during and after a second competing save", async () => {
     const { accounts, bind, close, sends, store, windows } =
       await openReturnWindows(join(tempDir, "desktop-windows.json"));
     const draft = pendingReturnDraft("delayed-recovery");
@@ -1719,12 +1720,13 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
             draft,
             () => true,
           ),
-        ).toBe(false);
+        ).toBe(true);
         expect(writes).toHaveLength(2);
+        expect(store.durableWindowSnapshots()).toBeNull();
         expect(store.lookupPendingLandingReturn("alice", draft.id).kind).toBe(
-          "held",
+          "saved",
         );
-        expect(restores).toEqual([]);
+        expect(restores).toHaveLength(1);
       } finally {
         stop();
         await Promise.all(writes);
@@ -1745,17 +1747,16 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       ).toBe(false);
       expect(restore()).toBe(true);
       expect(store.changeCount()).toBe(before);
-      expect(restores).toMatchObject([
-        {
-          windowId: "owner",
-          snapshot: {
-            landingDraftsRestored: [draft.id],
-            landingDraftsRestoredIfMissing: true,
-            landingDrafts: [draft],
-            activeLandingDraftId: null,
-          },
+      const offer = {
+        windowId: "owner",
+        snapshot: {
+          landingDraftsRestored: [draft.id],
+          landingDraftsRestoredIfMissing: true,
+          landingDrafts: [draft],
+          activeLandingDraftId: null,
         },
-      ]);
+      };
+      expect(restores).toMatchObject([offer, offer]);
       expect(windows.get("reader").landingDrafts).toEqual([]);
 
       const edited = {
@@ -1778,7 +1779,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       });
       await store.flush();
       expect(restore()).toBe(false);
-      expect(restores).toHaveLength(1);
+      expect(restores).toHaveLength(2);
       const latest = store.lookupPendingLandingReturn("alice", draft.id);
       expect(latest).toMatchObject({
         kind: "saved",

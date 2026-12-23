@@ -2,7 +2,6 @@ import "../../../../../__tests__/test-browser-apis";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   HOTFIX_BOT,
   RELEASE_BOT,
@@ -20,6 +19,7 @@ import {
   answered,
   byBot,
   byPerson,
+  bySource,
   listedSkill,
   minutesAgo,
   labeledModeSelectOf,
@@ -29,7 +29,6 @@ import {
   needsApprovalRowButtons,
   needsApprovalRowOf,
   said,
-  shippedSkillsHandlers,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -42,11 +41,6 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
     DiffContentPrimitive: DiffStandIn,
   };
 });
-
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : requireViewingHostClient(),
-}));
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
@@ -93,12 +87,7 @@ describe("the Needs approval strip", () => {
         at: minutesAgo(2),
       }),
     ];
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
@@ -137,12 +126,7 @@ describe("the Needs approval strip", () => {
         at: minutesAgo(3),
       }),
     ];
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     const bot = needsApprovalRowOf(strip, "alpha");
@@ -177,12 +161,7 @@ describe("the Needs approval strip", () => {
       { "SKILL.md": "# Alpha updated\n" },
       { name: "alpha" },
     );
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
@@ -234,12 +213,7 @@ describe("the Needs approval strip", () => {
       { "SKILL.md": "second line\n" },
       { name: "brand-new" },
     );
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
@@ -326,12 +300,7 @@ describe("the Needs approval strip", () => {
       );
       return answered({ outcome: "live", skillId, version: `${skillId}-v1` });
     };
-    mountSkillsPageForPick(
-      shell,
-      RELEASE_BOT_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, RELEASE_BOT_PICK, "admin", {});
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     await user.click(needsApprovalRowButtons(strip, false)[0]);
@@ -350,7 +319,7 @@ describe("the Needs approval strip", () => {
     ).toBeTruthy();
   });
 
-  it("gives an admin row checkboxes and header actions, reads only a never-shared skill as a new skill, and Traycer's update as Update · Traycer", async () => {
+  it("gives an admin row checkboxes and header actions, reads only a never-shared skill as a new skill, and a repository's update as Update · <repository>", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       waitingOn("style-guide", {
@@ -364,28 +333,13 @@ describe("the Needs approval strip", () => {
         ...newSkillWaiting("restoring-one", [WHOLE_ENVIRONMENT], 15),
         shared: "restoring-one-v1",
       },
-      listedSkill({
-        skillId: "copy-traycer-update",
-        owner: TEAM_OWNER,
-        builtIn: { name: "traycer-update", settled: "s1" },
-        inUse: null,
-        waiting: [
-          waitingChange({
-            version: "w-update",
-            by: { person: null, bot: null, traycer: true },
-            at: minutesAgo(2 * 60),
-          }),
-        ],
+      waitingOn("imported-one", {
+        version: "w-update",
+        by: bySource("acme/skills"),
+        at: minutesAgo(2 * 60),
       }),
     ];
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([
-        { name: "traycer-update", description: "Shipped text." },
-      ]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
@@ -409,8 +363,8 @@ describe("the Needs approval strip", () => {
     expect(said(needsApprovalRowOf(strip, "restoring-one"))).toMatch(
       /^Change.*restoring-one.*Scribe · 15m$/,
     );
-    expect(said(needsApprovalRowOf(strip, "traycer-update"))).toMatch(
-      /^Update · Traycer.*traycer-update.*Traycer · 2h$/,
+    expect(said(needsApprovalRowOf(strip, "imported-one"))).toMatch(
+      /^Update · acme\/skills.*imported-one.*acme\/skills · 2h$/,
     );
   });
 
@@ -423,12 +377,7 @@ describe("the Needs approval strip", () => {
         reviewer: false,
       },
     ];
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "viewer",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "viewer", {});
     const user = userEvent.setup();
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });

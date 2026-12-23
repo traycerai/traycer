@@ -39,6 +39,7 @@ import {
   splitConnectionManifest,
   SERVES_EVERY_INSTALLED_MAJOR,
 } from "@traycer/protocol/framework/capability-manifest";
+import { readHostRefusal } from "@traycer/protocol/host/older-host-refusal";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   HOST_TUNNEL_OPEN_METHOD,
@@ -7539,7 +7540,7 @@ export class RemoteSession<
       this.handleUnauthorizedSessionFatal(generation, details, auth);
       return;
     }
-    this.goTerminalFatal(details, null);
+    this.goTerminalFatal(readHostRefusal(details), null);
   }
 
   /**

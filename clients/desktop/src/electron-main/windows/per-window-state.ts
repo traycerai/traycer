@@ -1288,8 +1288,12 @@ export class PerWindowState {
       return { kind: "held" };
 
     const row =
-      removed?.retirement === "retired" && removed.file === "busy-file"
-        ? this.store.lookupRetiredLandingSource(accountId, draftId)
+      removed !== null && removed.retirement !== "live"
+        ? this.store.lookupRetiredLandingSource(
+            accountId,
+            draftId,
+            removed.file,
+          )
         : this.store.lookupPendingLandingReturn(accountId, draftId);
     if (row.kind === "absent") {
       // Removal leaves a moved row's epoch in memory to fence stale writers.
