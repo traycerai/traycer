@@ -1,11 +1,4 @@
-import {
-  useId,
-  useImperativeHandle,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useId, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -26,27 +19,16 @@ import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { InfoTip } from "./info-tip";
 
-export interface NewSkillsControlHandle {
-  readonly open: () => void;
-}
-
-/**
- * How a new skill starts in the picked environment, shown on the picker row.
- * Always names the environment even when a task or bot inside it is picked,
- * because the setting applies to the whole environment.
- */
+/** How a new skill starts in the environment, on the page's Settings tab. */
 export function NewSkillsControl({
   environment,
-  controlRef,
 }: {
   readonly environment: SkillsPickEnvironment;
-  readonly controlRef: RefObject<NewSkillsControlHandle | null>;
 }): ReactNode {
   const { environmentId, name, personal } = environment;
   const labelId = useId();
   const valueId = useId();
   const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
   const change = useNewSkillsSettingChange(environmentId);
   const changing = useNewSkillsSettingChanging(environmentId);
   const list = useSkillListQuery(environmentId);
@@ -59,19 +41,6 @@ export function NewSkillsControl({
   // Clear open state whenever the control can no longer stay open, so a later
   // recovery (such as Retry after a failed re-read) never pops it back open.
   if (open && !canOpen) setOpen(false);
-  useImperativeHandle(
-    controlRef,
-    () => ({
-      open: () => {
-        const trigger = triggerRef.current;
-        if (!canOpen || trigger === null || trigger.disabled) return;
-        trigger.scrollIntoView({ block: "nearest" });
-        trigger.focus();
-        setOpen(true);
-      },
-    }),
-    [canOpen],
-  );
   if (list.data === undefined || list.data === null) return null;
 
   const { newSkillsMode, reviewer } = list.data;
@@ -118,7 +87,6 @@ export function NewSkillsControl({
         >
           <DropdownMenuTrigger asChild>
             <Button
-              ref={triggerRef}
               type="button"
               variant="outline"
               size="xs"

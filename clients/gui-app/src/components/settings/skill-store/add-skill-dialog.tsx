@@ -25,10 +25,7 @@ import {
   useSkillRepositoryImport,
   useSkillRepositoryScan,
 } from "@/hooks/skill-store/use-skill-store-writes";
-import {
-  appliesToPick,
-  type AppliesTo,
-} from "@/lib/skill-store/skill-applies-to";
+import type { AppliesTo } from "@/lib/skill-store/skill-applies-to";
 import {
   isLeftOut,
   notASkill,
@@ -47,10 +44,7 @@ import {
   type SkillRepositorySource,
 } from "@/lib/skill-store/skill-store-answers";
 import { SkillRepositoryUnreadableError } from "@/lib/skill-store/skill-store-call";
-import type {
-  SkillsPick,
-  SkillsPickEnvironment,
-} from "@/lib/skill-store/skills-pick";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { AppliesToPopover } from "./applies-to-panel";
@@ -110,10 +104,12 @@ function unreadableRepositoryMessage(
  * folder URL, or fixed commit URL).
  */
 export function AddSkillDialog(props: {
-  readonly pick: SkillsPick;
+  readonly environment: SkillsPickEnvironment;
+  /** A skill added here is in use, and in the list. */
+  readonly onAdded: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const { environment } = props.pick;
+  const { environment } = props;
   const [drop, setDrop] = useState<SkillDrop | null>(null);
   const [repoInput, setRepoInput] = useState("");
   const [scanResult, setScanResult] =
@@ -122,9 +118,9 @@ export function AddSkillDialog(props: {
   // What was given last: a slower file read or repository scan started before
   // a later action is dropped when it ends.
   const latestRead = useRef(0);
-  const [appliesTo, setAppliesTo] = useState<AppliesTo>(() =>
-    appliesToPick(props.pick),
-  );
+  const [appliesTo, setAppliesTo] = useState<AppliesTo>({
+    kind: "environment",
+  });
   const [repoAppliesTo, setRepoAppliesTo] = useState<AppliesTo>({
     kind: "environment",
   });
@@ -212,7 +208,11 @@ export function AddSkillDialog(props: {
         // After the list is read again, so the new row's tint starts as the row shows.
         onSettled: (result) => {
           if (result?.kind !== "written") return;
-          if ("skillId" in result.answer) mark(result.answer.skillId);
+          const { answer } = result;
+          if (answer.outcome === "live" || answer.outcome === "live_here") {
+            mark(answer.skillId);
+            props.onAdded();
+          }
           props.onClose();
         },
       },
@@ -247,7 +247,10 @@ export function AddSkillDialog(props: {
           const liveIds = result.skills
             .filter((item) => item.status === "live")
             .map((item) => item.skillId);
-          if (liveIds.length > 0) markMany(liveIds);
+          if (liveIds.length > 0) {
+            markMany(liveIds);
+            props.onAdded();
+          }
           props.onClose();
         },
       },

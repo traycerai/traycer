@@ -119,18 +119,11 @@ export function taskOrBotOf(pick: SkillsPick): TaskOrBotPlace | null {
         kind: "bot",
         chatId: pick.chatId,
         taskId: pick.taskId,
+        taskName: pick.taskName,
         name: pick.name,
         appearance: pick.appearance,
       };
   }
-}
-
-/** Where a skill added for this pick starts out applying: all of the picked environment, or only the picked task or bot. */
-export function appliesToPick(pick: SkillsPick): AppliesTo {
-  const place = taskOrBotOf(pick);
-  return place === null
-    ? { kind: "environment" }
-    : { kind: "only", places: [place] };
 }
 
 export function isTicked(
