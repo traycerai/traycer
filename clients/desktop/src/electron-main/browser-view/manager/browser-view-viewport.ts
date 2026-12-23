@@ -326,8 +326,7 @@ export class BrowserViewViewport {
       mouse.type === "mouseUp" && state?.personMouse?.buttonDown === true;
     if (
       state === undefined ||
-      state.confirmed?.phoneDensity !== true ||
-      !state.confirmed.remoteHolder ||
+      !isPhoneHeld(state.confirmed) ||
       !(isOwnRelease || isPersonMouse(mouse, pointer, hasMoved))
     ) {
       return false;
@@ -545,6 +544,9 @@ export class BrowserViewViewport {
         await this.annotations.preserveBeforeViewportChange(entry);
       }
       this.requireCurrent(entry, state, input);
+      // Since a phone last held the tab its mouse went unread: a button that
+      // was down then may be up.
+      if (!isPhoneHeld(state.confirmed)) forgetPersonMouse(state);
       state.unenlarged = state.personMouse !== null;
       const before = this.asRequested(state) ?? {
         ...input,
@@ -748,7 +750,7 @@ export class BrowserViewViewport {
     const state = this.states.get(entry);
     this.states.delete(entry);
     if (state !== undefined) {
-      if (state.personMouse?.timer) clearTimeout(state.personMouse.timer);
+      forgetPersonMouse(state);
       state.density = null;
       const lease = state.densityLease;
       state.densityLease = null;
@@ -1201,6 +1203,18 @@ export class BrowserViewViewport {
 
 function isSamePoint(a: Point, b: Point): boolean {
   return a.x === b.x && a.y === b.y;
+}
+
+/** Whether a phone holds the tab with a density of its own. */
+function isPhoneHeld(
+  confirmed: BrowserViewElectronViewport | null,
+): confirmed is BrowserViewElectronViewport {
+  return confirmed?.phoneDensity === true && confirmed.remoteHolder;
+}
+
+function forgetPersonMouse(state: ViewportEntry): void {
+  if (state.personMouse?.timer) clearTimeout(state.personMouse.timer);
+  state.personMouse = null;
 }
 
 function isWithin(box: Rectangle, point: Point): boolean {

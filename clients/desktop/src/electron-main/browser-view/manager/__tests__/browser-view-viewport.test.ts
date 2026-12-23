@@ -3172,6 +3172,104 @@ describe("BrowserViewViewport phone density", () => {
     },
   );
 
+  /** The person presses, the desktop takes the tab, and the press may end. */
+  async function pressedAsTheDesktopTookTheTab(release: boolean) {
+    const tab = await phoneHeldTab(false);
+    const { viewport, entry } = tab.harness;
+    tab.move();
+    await tab.settled();
+    tab.mouse("mouseDown", ON_POINTER);
+    await viewport.apply(entry, {
+      ...PHONE_INPUT,
+      revision: 2,
+      remoteHolder: false,
+      phoneDensity: false,
+    });
+    if (release) tab.mouse("mouseUp", ON_POINTER);
+    const phoneTakesTheTab = () =>
+      viewport.apply(entry, { ...PHONE_INPUT, revision: 3 });
+    return { tab, phoneTakesTheTab };
+  }
+
+  it.each([
+    { label: "its release, which goes unread", release: true },
+    { label: "no release at all", release: false },
+  ])(
+    "gives the phone its enlargement back after a press the desktop took the tab under, with $label",
+    async ({ release }) => {
+      const { tab, phoneTakesTheTab } =
+        await pressedAsTheDesktopTookTheTab(release);
+      tab.pointTo(OFF_THE_TAB);
+
+      await phoneTakesTheTab();
+
+      expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+      expect(tab.harness.presentations.at(-1)?.densityScale).toBeCloseTo(
+        ENLARGED,
+        6,
+      );
+    },
+  );
+
+  it("enlarges for the phone that takes the tab back with the mouse still over it, until the mouse moves", async () => {
+    const { tab, phoneTakesTheTab } = await pressedAsTheDesktopTookTheTab(true);
+
+    await phoneTakesTheTab();
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+
+    tab.move();
+    await tab.settled();
+    expect(tab.scale()).toBe(1);
+  });
+
+  it("gives the phone its enlargement back after a release that went unread because a change failed altogether", async () => {
+    const tab = await phoneHeldTab(false);
+    const { viewport, entry } = tab.harness;
+    tab.move();
+    await tab.settled();
+    tab.mouse("mouseDown", ON_POINTER);
+    // The phone is turned, and the window refuses that and the way back.
+    refuseBoxes(viewport, 2);
+    await expect(
+      viewport.apply(entry, {
+        ...PHONE_INPUT,
+        revision: 2,
+        geometry: { width: 844, height: 390, dpr: PHONE_DENSITY_DPR },
+      }),
+    ).rejects.toThrow("could not be restored");
+    tab.mouse("mouseUp", ON_POINTER);
+    tab.pointTo(OFF_THE_TAB);
+
+    await viewport.apply(entry, { ...PHONE_INPUT, revision: 3 });
+
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+  });
+
+  it("keeps the mouse in use through a new request from the phone that holds the tab", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    const { viewport, entry, presentations } = tab.harness;
+    tab.move();
+    await tab.settled();
+
+    // The phone is turned.
+    await viewport.apply(entry, {
+      ...PHONE_INPUT,
+      revision: 2,
+      geometry: { width: 844, height: 390, dpr: PHONE_DENSITY_DPR },
+    });
+
+    expect(tab.scale()).toBe(1);
+    expect(presentations.at(-1)).toMatchObject({
+      width: 844,
+      height: 390,
+      densityScale: 1,
+    });
+    // And it is still watched.
+    tab.pointTo(OFF_THE_TAB);
+    expect(await tab.after(1_500)).toBeCloseTo(ENLARGED, 6);
+  });
+
   it("does not switch under a finger that is down, and makes one change once it lifts", async () => {
     const tab = await phoneHeldTab(false);
     tab.finger.land();
