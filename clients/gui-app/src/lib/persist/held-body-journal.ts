@@ -240,12 +240,14 @@ function lacksPlaces(writer: string): boolean {
   }
 }
 
-function markLacksPlaces(writer: string, lacking: boolean): void {
+/** Whether the device took it. Nothing else there can say it. */
+function markLacksPlaces(writer: string, lacking: boolean): boolean {
   try {
     if (lacking) localStorage.setItem(UNNOTED_PREFIX + writer, "1");
     else localStorage.removeItem(UNNOTED_PREFIX + writer);
+    return true;
   } catch {
-    // Nothing else on the device can say it.
+    return false;
   }
 }
 
@@ -349,6 +351,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
   const lacking = new Set<Batch>();
   /** The writers marked on the device for such a batch. */
   const unnoted = new Set<string>();
+  /** Those of them the device did not take the mark for. */
+  const unmarked = new Set<string>();
   let draining = false;
   let wake = 0;
   const listeners = new Set<JournalObserver>();
@@ -453,6 +457,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
 
   async function openTransaction(
     mode: IDBTransactionMode,
+    durability: IDBTransactionDurability,
   ): Promise<IDBTransaction> {
     if (!database) {
       const request = indexedDB.open(HELD_BODY_JOURNAL_DB_NAME, 1);
@@ -486,7 +491,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
     }
     const opening = database;
     try {
-      return (await opening).transaction(CUTS_STORE, mode);
+      return (await opening).transaction(CUTS_STORE, mode, { durability });
     } catch (error: unknown) {
       if (database === opening) database = null;
       throw error;
@@ -512,6 +517,14 @@ function createHeldBodyJournal(): HeldBodyJournal {
     }
   }
 
+  /**
+   * An edit is about to be placed on the strength of its note, so a power loss
+   * must not take the note back. Typing does not wait for the disk.
+   */
+  function durabilityOf(changed: readonly Batch[]): IDBTransactionDurability {
+    return changed.some((batch) => lacking.has(batch)) ? "strict" : "default";
+  }
+
   async function writeChanged(changed: readonly Batch[]): Promise<void> {
     const writable = new Set(
       await Promise.all(
@@ -522,7 +535,10 @@ function createHeldBodyJournal(): HeldBodyJournal {
     );
     changed = changed.filter((b) => writable.has(b.key[3]));
     if (!changed.length && !purges.size) return;
-    const transaction = await openTransaction("readwrite");
+    const transaction = await openTransaction(
+      "readwrite",
+      durabilityOf(changed),
+    );
     const store = transaction.objectStore(CUTS_STORE);
     const removing = new Map(purges);
     const revision = currentClearRevision();
@@ -572,6 +588,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
     for (const writer of unnoted) {
       if ([...lacking].some((batch) => batch.key[3] === writer)) continue;
       unnoted.delete(writer);
+      unmarked.delete(writer);
       markLacksPlaces(writer, false);
     }
   }
@@ -587,7 +604,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
 
   function distrustWriter(writer: string): void {
     unnoted.add(writer);
-    markLacksPlaces(writer, true);
+    if (markLacksPlaces(writer, true)) unmarked.delete(writer);
+    else unmarked.add(writer);
   }
 
   /** Marks the writers of the task's records the device has yet to take. */
@@ -806,6 +824,14 @@ function createHeldBodyJournal(): HeldBodyJournal {
     placements(cut) {
       return {
         earlier: entries.get(cut)?.placedEarlier ?? [],
+        areLost() {
+          const batch = entries.get(cut)?.batch;
+          return (
+            batch !== undefined &&
+            lacking.has(batch) &&
+            unmarked.has(batch.key[3])
+          );
+        },
         add(placement) {
           const kept = entries.get(cut);
           if (kept === undefined) return;
@@ -919,7 +945,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
           ),
         );
         for (const id of live) watch(id, accountSubject, epicId);
-        const lookup = await openTransaction("readonly");
+        const lookup = await openTransaction("readonly", "default");
         const headers = await new Promise<JournalKey[]>((resolve, reject) => {
           const keys: JournalKey[] = [];
           const request = lookup
@@ -955,7 +981,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
           ),
         );
         const owners = new Map(claims);
-        const tx = await openTransaction("readonly");
+        const tx = await openTransaction("readonly", "default");
         const store = tx.objectStore(CUTS_STORE);
         const found: Batch[] = [];
         for (const key of headers) {

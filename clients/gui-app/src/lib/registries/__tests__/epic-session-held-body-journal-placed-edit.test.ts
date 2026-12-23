@@ -8,8 +8,11 @@
  * `held-body-journal-suite.ts`.
  */
 import { waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import { installFaultyIndexedDb } from "@/lib/persist/test-support/faulty-indexed-db";
+import { describe, expect, it, vi } from "vitest";
+import {
+  installFaultyIndexedDb,
+  type FaultyIndexedDb,
+} from "@/lib/persist/test-support/faulty-indexed-db";
 import {
   editJournalHeaders,
   forgetPlaces,
@@ -77,6 +80,25 @@ async function placeOnTheComputer(
   await seedSilentComputer(world, line(), () => undefined);
   await waitFor(() => expect(world.rig.computerSaved()).toEqual(shown));
   await waitFor(async () => expect(await knowsAPlace()).toBe(true));
+}
+
+/** From now on the device refuses the notes, or the mark that one is missing. */
+function deviceRefuses(
+  faulty: FaultyIndexedDb,
+  refused: { readonly notes: boolean; readonly mark: boolean },
+): () => void {
+  faulty.arm(() => refused.notes);
+  const setItem = Storage.prototype.setItem.bind(window.localStorage);
+  const marks = vi.spyOn(Storage.prototype, "setItem");
+  marks.mockImplementation((key, value) => {
+    if (refused.mark && key.includes("held-body-unnoted:"))
+      throw new DOMException("The quota is exceeded.", "QuotaExceededError");
+    setItem(key, value);
+  });
+  return () => {
+    marks.mockRestore();
+    faulty.arm(() => false);
+  };
 }
 
 /** The next run of the app, on a computer with a document of its own. */
@@ -233,6 +255,75 @@ describe("the app closes after a kept edit was placed in another document", () =
     const second = await startNext(name, first, line(), sessionRecords);
 
     await staysAt(second, line());
+  }, 20_000);
+
+  it.each([
+    ["the note and the mark", { notes: false, mark: false }],
+    ["only the note", { notes: false, mark: true }],
+    ["only the mark", { notes: true, mark: false }],
+  ])(
+    "A deletion is made at once when the device takes %s",
+    async (_taken, refused) => {
+      const faulty = installFaultyIndexedDb("cuts");
+      suite.faulty = faulty;
+      const world = await startWorld({
+        name: nextName(),
+        userId: FIRST_ACCOUNT,
+      });
+      await typeOnThePool(world, [world.edits.remove(0, "words")]);
+      await waitFor(async () =>
+        expect(await journalHeaders()).toMatchObject([{ pending: [true] }]),
+      );
+      let deviceRecovers = (): void => undefined;
+      await seedSilentComputer(world, line(), () => {
+        world.rig.serversRecordWhatArrived("answered");
+        deviceRecovers = deviceRefuses(faulty, refused);
+      });
+      await waitFor(async () => {
+        await world.rig.drive();
+        expect(world.rig.computerSaved()).toEqual(["published"]);
+      });
+      deviceRecovers();
+    },
+    20_000,
+  );
+
+  it("A deletion waits for the next start when the device can keep neither the note nor that it is missing", async () => {
+    const name = nextName();
+    const faulty = installFaultyIndexedDb("cuts");
+    suite.faulty = faulty;
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeOnThePool(first, [
+      first.edits.append(0, WORD_1),
+      first.edits.remove(0, "words"),
+    ]);
+    await waitFor(async () =>
+      expect(await journalHeaders()).toMatchObject([{ pending: [true, true] }]),
+    );
+    let sessionRecords: Records = new Map();
+    let deviceRecovers = (): void => undefined;
+    await seedSilentComputer(first, line(), () => {
+      first.rig.serversRecordWhatArrived("answered");
+      sessionRecords = new Map(first.rig.transportSpy.sessionRecords);
+      deviceRecovers = deviceRefuses(faulty, { notes: true, mark: true });
+    });
+    await waitFor(() =>
+      expect(first.rig.computerSaved().join()).toContain(WORD_1),
+    );
+    await first.rig.drive();
+
+    // The next run would not know of the deletion and make it once more.
+    expect(first.rig.computerSaved()).toEqual(line(WORD_1));
+
+    deviceRecovers();
+    expect(await journalHeaders()).toMatchObject([
+      { notesEveryPlace: true, placed: [[], []] },
+    ]);
+    endProcess();
+
+    const second = await startNext(name, first, line(), sessionRecords);
+
+    await staysAt(second, [`published ${WORD_1}`]);
   }, 20_000);
 
   it("Two moves in a row: words placed twice come back once", async () => {
