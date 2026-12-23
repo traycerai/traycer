@@ -87,7 +87,7 @@ export function TaskListSectionHeading(props: {
 function useSectionHostWord(hostId: string | null): string | null {
   const lease = useHostLease(hostId);
   const health =
-    hostId === null ? null : hostHealthOf(lease?.status ?? null, null);
+    hostId === null ? null : hostHealthOf(lease?.status ?? null, false);
   return health === "pending" || health === "down"
     ? HOST_HEALTH_WORD[health]
     : null;
