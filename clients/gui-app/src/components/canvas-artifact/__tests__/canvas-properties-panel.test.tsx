@@ -27,6 +27,7 @@ interface PendingSave {
 // Each save is a promise the test settles by hand, so the panel can be
 // observed while the host is still answering.
 const pendingSaves = vi.hoisted((): PendingSave[] => []);
+const NO_ANSWER = vi.hoisted(() => new Error("no answer"));
 
 vi.mock("../use-artboard-edit", async () => {
   const { useState } = await import("react");
@@ -35,6 +36,7 @@ vi.mock("../use-artboard-edit", async () => {
       const [inFlight, setInFlight] = useState(0);
       return {
         isPending: inFlight > 0,
+        mayBeSaved: (error: unknown) => error === NO_ANSWER,
         mutateAsync: (variables: CanvasEditVariables) => {
           setInFlight((count) => count + 1);
           return new Promise<EpicEditArtboardResponse>((resolve, reject) => {
@@ -281,6 +283,19 @@ describe("CanvasPropertiesPanel while a save is pending", () => {
       screen.queryByText("Ask the agent to change this element."),
     ).not.toBeNull();
   });
+  it("says a style may be saved when no answer comes", async () => {
+    render(<CanvasPropertiesPanel artifactId={ARTIFACT_ID} />);
+    fireEvent.change(inputLabelled("Width"), { target: { value: "200px" } });
+    advance(DEBOUNCE_MS);
+    await act(async () => {
+      pendingSaves[0].fail(NO_ANSWER);
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("status").textContent).toBe(
+      "The change may have been saved. Check the page before making another edit.",
+    );
+  });
+
   // A field is "saved" only once the host accepted it. A refusal or a failed
   // request leaves the person's text retryable instead of treating it as sent.
   for (const failure of ["refused", "failed"] as const) {
