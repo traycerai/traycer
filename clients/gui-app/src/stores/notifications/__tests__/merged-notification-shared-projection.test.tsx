@@ -256,6 +256,7 @@ describe("shared merged notification projection", () => {
     expect(blocking.result.current.projection).toBe(1);
     expect(unreadBySource.result.current.projection).toEqual({
       cloud: 1,
+      cloudServerEnded: 0,
       host: 0,
       appLocal: 0,
     });

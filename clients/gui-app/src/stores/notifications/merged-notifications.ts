@@ -1014,6 +1014,8 @@ export function useCloudModeHostUnreadCount(): number {
 /** Unread rows the list shows, by source. */
 export interface ListedNotificationUnreadCounts {
   readonly cloud: number;
+  /** Of `cloud`, the server-ended rows. */
+  readonly cloudServerEnded: number;
   readonly host: number;
   readonly appLocal: number;
 }
@@ -1027,12 +1029,17 @@ export function useListedNotificationUnreadCounts(): ListedNotificationUnreadCou
 
 const listedCounts = weakMapMemoize(
   (rows: readonly MergedNotificationRow[]) => {
-    const counts = { cloud: 0, host: 0, appLocal: 0 };
+    const counts = { cloud: 0, cloudServerEnded: 0, host: 0, appLocal: 0 };
     for (const row of rows) {
       if (row.readAt !== null) continue;
       switch (row.source) {
         case "cloud":
           counts.cloud += 1;
+          if (
+            row.hostKind !== null &&
+            isServerEndedCloudNotificationKind(row.hostKind)
+          )
+            counts.cloudServerEnded += 1;
           break;
         case "host":
           counts.host += 1;
@@ -1370,6 +1377,25 @@ function cloudFeedAuthorizedNow(originatingAccountId: string | null): boolean {
 /** A host write can replicate a marker into the account's cloud feed. */
 function hostOriginWriteAuthorized(): boolean {
   return cloudAuthorizedNow();
+}
+
+/**
+ * Keeps a read the cloud did not take: the row stays read and the mark goes
+ * out when the feed serves this account again. A server-ended row goes back
+ * to what the cloud has.
+ */
+function oweCloudEntryRead(entryId: string, accountId: string | null): void {
+  const store = useCloudNotificationsStore.getState();
+  const row = store.rows[cloudNotificationFeedId(entryId)];
+  if (
+    accountId === null ||
+    store.accountId !== accountId ||
+    (useAuthStore.getState().contextMetadata?.userId ?? null) !== accountId ||
+    row === undefined ||
+    isServerEndedCloudNotificationKind(row.entry.kind)
+  )
+    return;
+  store.queueOccurrenceRead(entryId, accountId);
 }
 
 type NotificationReadActions = Pick<
@@ -1750,11 +1776,12 @@ function useNotificationReadDispatch() {
           return;
         }
         if (parsed.source === "cloud") {
-          if (
-            typeof target === "string" ||
-            !canMutateCloudEntry(parsed.sourceId, originatingAccountId)
-          )
+          if (typeof target === "string") return;
+          if (!canMutateCloudEntry(parsed.sourceId, originatingAccountId)) {
+            if (liveFeedMode.current === "cloud")
+              oweCloudEntryRead(parsed.sourceId, originatingAccountId);
             return;
+          }
           const readAt = Date.now();
           const overlayToken = nextCloudEntryReadOverlayToken();
           const cloudStore = useCloudNotificationsStore.getState();
@@ -1766,14 +1793,23 @@ function useNotificationReadDispatch() {
             accountId: originatingAccountId,
             overlayEpoch: cloudStore.overlayEpoch,
           });
-          cloudMarkRead.mutate({
-            entryId: target.sourceId,
-            readAt,
-            overlayToken,
-            bulkFeed: null,
-            byOccurrence: false,
-            mutationContext: { originatingAccountId, current: null },
-          });
+          void cloudMarkRead
+            .mutateAsync({
+              entryId: target.sourceId,
+              readAt,
+              overlayToken,
+              bulkFeed: null,
+              byOccurrence: false,
+              mutationContext: { originatingAccountId, current: null },
+            })
+            .then(
+              (result) => result.status === "applied",
+              () => false,
+            )
+            .then((applied) => {
+              if (!applied)
+                oweCloudEntryRead(target.sourceId, originatingAccountId);
+            });
           return;
         }
         markHostRowRead(feedId, parsed);
@@ -2533,10 +2569,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           markOtherOriginsAllRead(beforeUpdatedAt, renderedFeed);
           // The cloud leg, and only it, is gated on the live verdict: the
           // lanes above are local state and the host plane.
-          if (!cloudFeedAuthorizedNow(originatingAccountId)) return;
-          if (cloudConnectionState !== "connected" || cloudVersion === null) {
-            return;
-          }
+          //
           // `cloudVersion` belongs to the rendered action closure, whereas a
           // frame can update the store before the click reaches this handler.
           // Do not locally consume rows that the versioned bulk command will
@@ -2544,6 +2577,18 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           const cloudState = useCloudNotificationsStore.getState();
           if (cloudState.version !== cloudVersion) return;
           const unreadEntryIds = selectCloudUnreadEntryIds(cloudState);
+          const oweFallbackReads = (): void => {
+            for (const entryId of unreadEntryIds.fallback)
+              oweCloudEntryRead(entryId, originatingAccountId);
+          };
+          if (
+            !cloudFeedAuthorizedNow(originatingAccountId) ||
+            cloudConnectionState !== "connected" ||
+            cloudVersion === null
+          ) {
+            oweFallbackReads();
+            return;
+          }
           const readAt = Date.now();
           const entryContext = captureCloudMutationContext();
           cloudState.markAllReadLocally(readAt);
@@ -2558,11 +2603,15 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             showReadUntilAnswered: boolean,
           ): Promise<void> => {
             for (const entryId of entryIds) {
-              if (!isCurrentCloudMutation(entryContext)) return;
               // Re-read per entry: this loop outlives the click by one
               // round-trip per row, which is longer than a demotion takes.
-              if (!cloudFeedAuthorizedNow(originatingAccountId)) return;
-              if (!canMutateCloudEntry(entryId, originatingAccountId)) continue;
+              if (
+                !isCurrentCloudMutation(entryContext) ||
+                !canMutateCloudEntry(entryId, originatingAccountId)
+              ) {
+                oweCloudEntryRead(entryId, originatingAccountId);
+                continue;
+              }
               const overlayToken = nextCloudEntryReadOverlayToken();
               if (showReadUntilAnswered) {
                 const currentStore = useCloudNotificationsStore.getState();
@@ -2574,21 +2623,23 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
                   overlayEpoch: currentStore.overlayEpoch,
                 });
               }
-              try {
-                await cloudMarkRead.mutateAsync({
+              // Each per-entry marker is independent and idempotent. A
+              // transient failure must not prevent later entries from being
+              // persisted.
+              const applied = await cloudMarkRead
+                .mutateAsync({
                   entryId,
                   readAt,
                   overlayToken,
                   bulkFeed: renderedFeed,
                   byOccurrence: false,
                   mutationContext: { originatingAccountId, current: null },
-                });
-              } catch {
-                // Each per-entry marker is independent and idempotent. A
-                // transient failure must not prevent later entries from being
-                // persisted.
-                continue;
-              }
+                })
+                .then(
+                  (result) => result.status === "applied",
+                  () => false,
+                );
+              if (!applied) oweCloudEntryRead(entryId, originatingAccountId);
             }
           };
           // The cloud's mark-all-read never reaches a server-ended row, so
@@ -2608,10 +2659,15 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             .then(async (result) => {
               if (result.status === "unsupported") {
                 await markEntriesRead(unreadEntryIds.fallback, true);
+              } else if (result.status === "unavailable") {
+                oweFallbackReads();
               }
             })
             .catch(async (error: unknown) => {
-              if (!isHostUnsupportedError(error)) return;
+              if (!isHostUnsupportedError(error)) {
+                oweFallbackReads();
+                return;
+              }
               await markEntriesRead(unreadEntryIds.fallback, true);
             });
           return;

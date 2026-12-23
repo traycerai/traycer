@@ -391,6 +391,7 @@ describe("NotificationFocusBridge", () => {
     expect(markCloudEntryRead).not.toHaveBeenCalled();
     expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
       "removed-row": {
+        readAt: expect.any(Number) as number,
         accountId: "user-a",
         delivery: "pending",
         attempt: null,
@@ -659,14 +660,22 @@ describe("NotificationFocusBridge", () => {
     expect(markCloudEntryRead).not.toHaveBeenCalled();
     expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
       "painted-row": {
+        readAt: expect.any(Number) as number,
         accountId: "user-a",
         delivery: "pending",
         attempt: null,
         sentInGeneration: null,
       },
     });
+    const paintedReadAt = (): number | null | undefined =>
+      useCloudNotificationsStore.getState().rows[
+        cloudNotificationFeedId("painted-row")
+      ]?.entry.readAt;
+    expect(paintedReadAt()).toBeTypeOf("number");
+    expect(useCloudNotificationsStore.getState().summary?.unreadCount).toBe(0);
 
     serveCloudLane("user-a", [painted]);
+    expect(paintedReadAt()).toBeTypeOf("number");
     await settleMarks();
 
     expect(markCloudEntryRead).toHaveBeenCalledOnce();
@@ -683,6 +692,7 @@ describe("NotificationFocusBridge", () => {
     act(() => useCloudNotificationsStore.getState().reset());
     expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
       "cold-start-row": {
+        readAt: expect.any(Number) as number,
         accountId: "user-a",
         delivery: "pending",
         attempt: null,
@@ -703,6 +713,7 @@ describe("NotificationFocusBridge", () => {
     recordSuccessfulCloudClick("pre-sign-in-row");
     expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
       "pre-sign-in-row": {
+        readAt: expect.any(Number) as number,
         accountId: null,
         delivery: "pending",
         attempt: null,

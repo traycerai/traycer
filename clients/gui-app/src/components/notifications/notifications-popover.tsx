@@ -227,11 +227,13 @@ function isMarkAllReadDisabled(input: {
       listed.appLocal;
     const cloudWork = input.unreadCount + listed.cloud;
     if (cloudWork === 0 && cloudIndependentWork === 0) return true;
-    // Only the cloud LEG needs its connection: with no cloud-independent work
-    // left, a disconnected relay is the one thing standing between the click
-    // and a no-op.
+    // Without the cloud's connection a listed row's read is kept and sent
+    // later. Only a server-ended row, and one this client lists none of, need
+    // the connection.
     return (
-      cloudIndependentWork === 0 && input.cloudConnectionState !== "connected"
+      cloudIndependentWork === 0 &&
+      listed.cloud === listed.cloudServerEnded &&
+      input.cloudConnectionState !== "connected"
     );
   }
   return (
