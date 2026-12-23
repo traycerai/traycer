@@ -30,6 +30,7 @@ import {
   ConnectorCatalogueRow,
   ConnectorUsage,
 } from "./connector-catalogue-row";
+import { GitlabProjects } from "./gitlab-projects";
 import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import {
@@ -867,7 +868,15 @@ function ListedConnectorRow(props: {
             <ConnectorReturnControls view={row.controls} />
           ) : null}
           {row.showUsage ? (
-            <ConnectorUsage usage={props.usage} service={model.service} />
+            <>
+              <ConnectorUsage usage={props.usage} service={model.service} />
+              <GitlabProjects
+                service={model.service}
+                environmentId={props.environmentId}
+                canEdit={props.canEdit}
+                held={row.held}
+              />
+            </>
           ) : null}
           {row.showButtons && offersConnect(model, catalogue) ? (
             <ListedConnectorButtons
@@ -1919,64 +1928,73 @@ function EnvironmentMcpServers({
                     service={service}
                     usage={usage}
                     actions={
-                      canEdit && source.kind === "pool" ? (
-                        <>
-                          <Button
-                            type="button"
-                            size="sm"
-                            data-connects={connectsMark(
-                              entry.id,
-                              ownedService,
-                              connected,
-                            )}
-                            variant={connected ? "outline" : "default"}
-                            disabled={
-                              actionsHeld ||
-                              serviceActionUnavailable(
-                                ownedService,
-                                foldedServer,
-                              ) ||
-                              query.data.some(
-                                (server) =>
-                                  catalogueEntry(server.url)?.id === entry.id &&
-                                  toolsReadsDisagree({
-                                    url: server.url,
-                                    combined: combined.rows,
-                                    listed: query.data,
-                                  }),
-                              )
-                            }
-                            onClick={() => {
-                              const name = availableConnectorName(
+                      <>
+                        <GitlabProjects
+                          service={service}
+                          environmentId={environmentId}
+                          canEdit={canEdit}
+                          held={actionsHeld}
+                        />
+                        {canEdit && source.kind === "pool" ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              data-connects={connectsMark(
                                 entry.id,
-                                query.data.map((server) => server.name),
-                              );
-                              if (entry.id === "square") {
-                                startPress();
-                                setFallback({ entry, name, failed: null });
-                                return;
+                                ownedService,
+                                connected,
+                              )}
+                              variant={connected ? "outline" : "default"}
+                              disabled={
+                                actionsHeld ||
+                                serviceActionUnavailable(
+                                  ownedService,
+                                  foldedServer,
+                                ) ||
+                                query.data.some(
+                                  (server) =>
+                                    catalogueEntry(server.url)?.id ===
+                                      entry.id &&
+                                    toolsReadsDisagree({
+                                      url: server.url,
+                                      combined: combined.rows,
+                                      listed: query.data,
+                                    }),
+                                )
                               }
-                              if (service !== undefined) {
-                                runService(service, entry);
-                                return;
-                              }
-                            }}
-                          >
-                            <ServiceActionLabel
-                              connected={connected}
-                              disconnecting={disconnectingId === entry.id}
-                              connectLabel={connectLabel(entry)}
+                              onClick={() => {
+                                const name = availableConnectorName(
+                                  entry.id,
+                                  query.data.map((server) => server.name),
+                                );
+                                if (entry.id === "square") {
+                                  startPress();
+                                  setFallback({ entry, name, failed: null });
+                                  return;
+                                }
+                                if (service !== undefined) {
+                                  runService(service, entry);
+                                  return;
+                                }
+                              }}
+                            >
+                              <ServiceActionLabel
+                                connected={connected}
+                                disconnecting={disconnectingId === entry.id}
+                                connectLabel={connectLabel(entry)}
+                              />
+                            </Button>
+                            <DisconnectEventsButton
+                              service={ownedService}
+                              pending={disconnectingId === entry.id}
+                              disabled={actionsHeld}
+                              onPress={disconnectService}
+                              environmentId={environmentId}
                             />
-                          </Button>
-                          <DisconnectEventsButton
-                            service={ownedService}
-                            pending={disconnectingId === entry.id}
-                            disabled={actionsHeld}
-                            onPress={disconnectService}
-                            environmentId={environmentId}
-                          />
-                        </>
-                      ) : null
+                          </>
+                        ) : null}
+                      </>
                     }
                   />
                 ),
