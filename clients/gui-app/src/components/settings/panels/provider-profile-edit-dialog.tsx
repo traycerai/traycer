@@ -488,33 +488,18 @@ function ProfileApiKeyForm(props: {
 }
 
 /**
- * Why this account cannot be switched here, or null when it can. The host
- * names a sign-in method on the computer's own Antigravity account only while
- * the Antigravity CLI is signed in, and refuses another sign-in there.
+ * The computer's own Antigravity account, signed in. Its CLI takes no second
+ * sign-in, so another account is signed in as a profile of its own.
  */
-function switchAccountHeldReason(props: {
-  readonly providerId: ProviderId;
-  readonly profile: ProviderProfile;
-  readonly offersSignIns: boolean;
-  readonly canOauth: boolean;
-  readonly oauthUnavailableHint: string | null;
-}): string | null {
-  if (!props.canOauth) {
-    return (
-      props.oauthUnavailableHint ??
-      (props.offersSignIns
-        ? "Switch account requires a local computer with browser sign-in available."
-        : "Switch account requires a local host with browser sign-in available.")
-    );
-  }
-  if (
-    props.providerId === "antigravity" &&
-    props.profile.kind === "ambient" &&
-    (props.profile.antigravityAuthMethod ?? null) !== null
-  ) {
-    return "To use another account, sign out in the Antigravity CLI or add a profile.";
-  }
-  return null;
+function ownAntigravitySignIn(
+  providerId: ProviderId,
+  profile: ProviderProfile,
+): boolean {
+  return (
+    providerId === "antigravity" &&
+    profile.kind === "ambient" &&
+    profile.auth.status === "authenticated"
+  );
 }
 
 function ProfileEditAccountSection(props: {
@@ -522,7 +507,7 @@ function ProfileEditAccountSection(props: {
   readonly state: ProviderCliState;
   readonly profile: ProviderProfile;
   readonly switchingAccount: boolean;
-  readonly offersSignIns: boolean;
+  readonly switchAddsProfile: boolean;
   readonly startInReauth: boolean;
   readonly isLocalHost: boolean;
   readonly canOauth: boolean;
@@ -558,7 +543,6 @@ function ProfileEditAccountSection(props: {
     );
   }
 
-  const heldReason = switchAccountHeldReason(props);
   return (
     <>
       <ProfileLaunchCommandBlock
@@ -566,7 +550,14 @@ function ProfileEditAccountSection(props: {
         launchCommand={props.profile.launchCommand}
       />
       <TooltipWrapper
-        label={heldReason}
+        label={
+          props.canOauth
+            ? null
+            : (props.oauthUnavailableHint ??
+              (props.switchAddsProfile
+                ? "Switch account requires a local computer with browser sign-in available."
+                : "Switch account requires a local host with browser sign-in available."))
+        }
         side="top"
         sideOffset={6}
         align={undefined}
@@ -577,9 +568,9 @@ function ProfileEditAccountSection(props: {
             aria-label="Switch account"
             className="group flex w-full items-center gap-3 rounded-lg border border-border/60 bg-foreground/3 p-3 text-left transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-50"
             disabled={
-              heldReason !== null ||
+              !props.canOauth ||
               props.savePending ||
-              (!props.offersSignIns && props.invalid)
+              (!props.switchAddsProfile && props.invalid)
             }
             onClick={props.onStartSwitchingAccount}
           >
@@ -590,7 +581,7 @@ function ProfileEditAccountSection(props: {
               <span className="block text-ui-sm font-medium text-foreground">
                 Switch account
               </span>
-              {props.offersSignIns ? null : (
+              {props.switchAddsProfile ? null : (
                 <span className="block text-ui-xs text-muted-foreground">
                   Sign in with a different account for this profile.
                 </span>
@@ -912,8 +903,10 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
   const openSwitchFlow = useProviderProfileAddFlowStore(
     (state) => state.openForSwitch,
   );
+  const switchAddsProfile =
+    signInOutcomes !== null || ownAntigravitySignIn(providerId, props.profile);
   const startSwitch = (): void => {
-    if (signInOutcomes === null) {
+    if (!switchAddsProfile) {
       setSwitchingAccount(true);
       return;
     }
@@ -1177,7 +1170,7 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
         oauthUnavailableHint={props.oauthUnavailableHint}
         savePending={savePending}
         invalid={invalid}
-        offersSignIns={signInOutcomes !== null}
+        switchAddsProfile={switchAddsProfile}
         onStartSwitchingAccount={startSwitch}
         onCancelSwitchingAccount={() => setSwitchingAccount(false)}
         onCloseAfterSignIn={closeAfterSignIn}
