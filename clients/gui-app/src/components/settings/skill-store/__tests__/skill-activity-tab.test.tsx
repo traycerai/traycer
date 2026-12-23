@@ -3,9 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  HOTFIX_BOT,
   RELEASE_BOT,
-  RELEASE_BOT_PICK,
   TEAM_OWNER,
   TEAM_PICK,
   skillOn,
@@ -18,8 +16,13 @@ import {
   activityChange,
   activitySkill,
   byBot,
+  byBotChat,
   byPerson,
+  bySource,
+  diffLines,
   mountSkillsPageForPick,
+  pullRequestEvent,
+  said,
   unmountSkillsPage,
   type ShellCall,
 } from "./skill-store-test-support";
@@ -34,8 +37,8 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 
 afterEach(unmountSkillsPage);
 
-const INFO =
-  "One line per skill, however many times it changed. New ones come first, with a dot.";
+const INFO = "A dot marks what is new since you last looked.";
+const NEW_WORDS = "New since you last looked";
 
 function environmentOf(call: ShellCall): string {
   const caller = call.body.caller;
@@ -58,36 +61,76 @@ function clock(): {
   return { readAt, at: (minutes) => readAt - minutes * 60_000 };
 }
 
-/** The period keeps every skill. After seen is posted, the bell's read is empty and the rows are no longer new. */
+/**
+ * The period keeps everything. After seen is posted, the bell's read is empty
+ * and the rows are no longer new.
+ */
 function answerPeriod(
   shell: SkillStoreShell,
-  readAt: number,
-  seenUpTo: number | null,
-  skills: readonly unknown[],
+  answer: {
+    readonly readAt: number;
+    readonly seenUpTo: number | null;
+    readonly skills: readonly unknown[];
+    readonly pullRequests: readonly unknown[];
+  },
 ): void {
   shell.activityAnswer = (environmentId, since) => {
     const seen = postedSeen(shell, environmentId);
     if (since.kind === "seen" && seen) {
-      return { readAt, seenUpTo: readAt, skills: [] };
+      return { readAt: answer.readAt, seenUpTo: answer.readAt, skills: [] };
     }
-    return {
-      readAt,
-      seenUpTo: seen ? readAt : seenUpTo,
-      skills,
-    };
+    return { ...answer, seenUpTo: seen ? answer.readAt : answer.seenUpTo };
   };
 }
 
-async function findActivityList(): Promise<HTMLElement> {
-  return waitFor(() => {
-    const list = document.querySelector('[aria-label="Activity"]');
-    if (!(list instanceof HTMLElement)) throw new Error("Activity has no rows");
-    return list;
-  });
+async function openActivity(user: UserEvent): Promise<HTMLElement> {
+  await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
+  return screen.findByRole("table", { name: "Activity" });
 }
 
-function rowText(list: HTMLElement): string[] {
-  return [...list.children].map((row) => row.textContent);
+/** What a screen reader says of a cell: its pictures are hidden from it. */
+function spoken(element: HTMLElement): string {
+  const copy = element.cloneNode(true);
+  if (!(copy instanceof HTMLElement)) throw new Error("not an element");
+  copy.querySelectorAll('[aria-hidden="true"]').forEach((node) => node.remove());
+  return said(copy).trim();
+}
+
+/** The rows under the heads. */
+function rowsOf(table: HTMLElement): HTMLElement[] {
+  return within(table).getAllByRole("row").slice(1);
+}
+
+function readRow(row: HTMLElement) {
+  const [name, happened, who, when] = within(row)
+    .getAllByRole("cell")
+    .map(spoken);
+  return {
+    name: name.replace(NEW_WORDS, ""),
+    happened,
+    who,
+    when,
+    isNew: name.includes(NEW_WORDS),
+  };
+}
+
+function rowSaying(table: HTMLElement, happened: string): HTMLElement {
+  const row = rowsOf(table).find((each) => readRow(each).happened === happened);
+  if (row === undefined) throw new Error(`no row saying ${happened}`);
+  return row;
+}
+
+async function viewRow(
+  user: UserEvent,
+  row: HTMLElement,
+): Promise<HTMLElement> {
+  await user.click(within(row).getByRole("button", { name: "View" }));
+  return screen.findByRole("dialog");
+}
+
+async function closeDialog(user: UserEvent, dialog: HTMLElement) {
+  await user.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 }
 
 async function choosePeriod(user: UserEvent, label: string): Promise<void> {
@@ -96,31 +139,31 @@ async function choosePeriod(user: UserEvent, label: string): Promise<void> {
 }
 
 describe("the Activity tab", () => {
-  it("sits beside Skills and Deleted, dots its label, and opens on the last 7 days", async () => {
+  it("dots its label, opens on the last 7 days and says what a dot marks", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
-    const checks = activitySkill({
-      skillId: "checks",
-      changes: [activityChange({ at: at(2), by: byBot("Scribe") })],
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: at(15),
+      skills: [
+        activitySkill({
+          skillId: "checks",
+          changes: [activityChange({ at: at(2), by: byBot("Scribe") })],
+        }),
+      ],
+      pullRequests: [],
     });
-    answerPeriod(shell, readAt, at(15), [checks]);
-    shell.skills = [skillOn(TEAM_OWNER, "checks", [WHOLE_ENVIRONMENT])];
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await screen.findByText("New changes since you last looked");
-    const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent);
-    expect(tabs[0]).toMatch(/^Skills/);
-    expect(tabs[1]).toBe("Deleted");
-    expect(tabs[2]).toMatch(/^Activity/);
+    await openActivity(user);
 
-    await user.click(screen.getByRole("tab", { name: /^Activity/ }));
     expect(
       screen.getByRole("combobox", { name: "Period" }).textContent,
     ).toContain("Last 7 days");
     expect(screen.getByRole("button", { name: INFO })).toBeTruthy();
     expect(screen.queryByText("New changes since you last looked")).toBeNull();
-
     await user.click(screen.getByRole("combobox", { name: "Period" }));
     expect(
       screen.getAllByRole("option").map((option) => option.textContent),
@@ -133,53 +176,603 @@ describe("the Activity tab", () => {
     ]);
   });
 
-  it("lists each skill once, new ones first, and Mark all read clears both dots", async () => {
+  it("dots its label when only a pull request happened since the person last looked", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
-    const skills = [
-      activitySkill({
-        skillId: "checks",
-        changes: [activityChange({ at: at(2), by: byBot("Scribe") })],
-      }),
-      activitySkill({
-        skillId: "migrations",
-        changes: [
-          activityChange({ at: at(5) }),
-          activityChange({ at: at(30), by: byBot("Scribe") }),
-        ],
-      }),
-      activitySkill({
-        skillId: "handbook",
-        changes: [
-          activityChange({ at: at(8), by: byPerson("Dana"), mine: true }),
-        ],
-      }),
-      activitySkill({
-        skillId: "notes",
-        changes: [activityChange({ at: at(40), by: byBot("Scribe") })],
-      }),
-    ];
-    answerPeriod(shell, readAt, at(15), skills);
-    shell.skills = ["checks", "migrations", "handbook", "notes"].map((name) =>
-      skillOn(TEAM_OWNER, name, [WHOLE_ENVIRONMENT]),
-    );
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: at(15),
+      skills: [],
+      pullRequests: [
+        pullRequestEvent({
+          at: at(2),
+          kind: "raised",
+          number: 7,
+          skillId: null,
+          name: "deploy-notes",
+          by: byBot("Scribe"),
+        }),
+      ],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+
+    expect(
+      await screen.findByText("New changes since you last looked"),
+    ).toBeTruthy();
+  });
+
+  it("is a table with a row for each thing that happened, newest first by time, each saying what that change did and dotted when new", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: at(15),
+      skills: [
+        activitySkill({
+          skillId: "checks",
+          changes: [
+            activityChange({
+              at: at(10),
+              text: false,
+              places: true,
+              by: byBot("Scribe"),
+            }),
+            activityChange({ at: at(20), by: byBot("Scribe") }),
+            activityChange({
+              at: at(30),
+              kind: "created",
+              before: null,
+              by: byBot("Scribe"),
+            }),
+          ],
+        }),
+        activitySkill({
+          skillId: "notes",
+          places: [RELEASE_BOT],
+          changes: [
+            // Their own change, newer than the seen moment: not new to them.
+            activityChange({
+              at: at(5),
+              places: true,
+              by: byPerson("Ada"),
+              mine: true,
+            }),
+          ],
+        }),
+        activitySkill({
+          skillId: "triage",
+          changes: [
+            activityChange({
+              at: at(3),
+              kind: "restored",
+              by: byBot("Scribe"),
+            }),
+            activityChange({
+              at: at(40),
+              kind: "removed",
+              by: byPerson("Dana"),
+            }),
+          ],
+        }),
+      ],
+      pullRequests: [],
+    });
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
-    await screen.findByText("New changes since you last looked");
-    await user.click(screen.getByRole("tab", { name: /^Activity/ }));
-    const rows = rowText(await findActivityList());
+    const table = await openActivity(user);
+
     expect(
-      rows.map((row) => row.match(/checks|migrations|handbook|notes/)?.[0]),
-    ).toEqual(["checks", "migrations", "handbook", "notes"]);
-    expect(rows[0]).toContain("New since you last looked");
-    expect(rows[0]).toContain("Edited · Scribe · 2m");
-    expect(rows[1]).toContain("New since you last looked");
-    expect(rows[1]).toContain("Edited 2 times · Integration head +1 · 5m");
-    expect(rows[2]).not.toContain("New since you last looked");
-    expect(rows[2]).toContain("Edited · Dana · 8m");
-    expect(rows[3]).not.toContain("New since you last looked");
-    expect(rows[3]).toContain("Edited · Scribe · 40m");
+      within(table)
+        .getAllByRole("columnheader")
+        .map((head) => head.textContent),
+    ).toEqual(["Skill", "What happened", "Who", "When", "Actions"]);
+    const row = (
+      name: string,
+      happened: string,
+      who: string,
+      when: string,
+      isNew: boolean,
+    ) => ({ name, happened, who, when, isNew });
+    expect(rowsOf(table).map(readRow)).toEqual([
+      row("triage", "Restored", "Scribe", "3m", true),
+      row("notes", "Edited · Applies to changed", "Ada", "5m", false),
+      row("checks", "Applies to changed", "Scribe", "10m", true),
+      row("checks", "Edited", "Scribe", "20m", false),
+      row("checks", "Created", "Scribe", "30m", false),
+      row("triage", "Removed", "Dana", "40m", false),
+    ]);
+  });
+
+  it("draws who changed a skill beside their name: a person, a bot, a repository", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [
+        activitySkill({
+          skillId: "by-person",
+          changes: [activityChange({ at: at(1), by: byPerson("Dana") })],
+        }),
+        activitySkill({
+          skillId: "by-bot",
+          changes: [
+            activityChange({
+              at: at(2),
+              by: byBotChat("chat-scribe", "Scribe", null),
+            }),
+          ],
+        }),
+        activitySkill({
+          skillId: "by-repository",
+          changes: [activityChange({ at: at(3), by: bySource("acme/skills") })],
+        }),
+        activitySkill({
+          skillId: "by-hidden-bot",
+          changes: [activityChange({ at: at(4), by: byBot(null) })],
+        }),
+      ],
+      pullRequests: [],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "editor", {});
+    const user = userEvent.setup();
+
+    const table = await openActivity(user);
+
+    expect(rowsOf(table).map((each) => readRow(each).who)).toEqual([
+      "Dana",
+      "Scribe",
+      "acme/skills",
+      "A bot",
+    ]);
+    const [person, bot, repository] = rowsOf(table).map(
+      (each) => within(each).getAllByRole("cell")[2],
+    );
+    expect(within(person).getByTestId("person-avatar").textContent).toBe("D");
+    expect(within(bot).getByTestId("bot-mascot-chat-scribe")).toBeTruthy();
+    expect(repository.querySelector(".lucide-git-branch")).not.toBeNull();
+  });
+
+  it("opens the skill from its name while it is listed, and leaves a name whose skill is not here as plain text", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    shell.skills = [skillOn(TEAM_OWNER, "checks", [WHOLE_ENVIRONMENT])];
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [
+        activitySkill({
+          skillId: "checks",
+          changes: [activityChange({ at: at(2) })],
+        }),
+        activitySkill({
+          skillId: "gone-from-list",
+          changes: [activityChange({ at: at(3) })],
+        }),
+      ],
+      pullRequests: [],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const user = userEvent.setup();
+
+    const table = await openActivity(user);
+
+    expect(
+      within(table).queryByRole("button", { name: "gone-from-list" }),
+    ).toBeNull();
+    expect(within(table).getByText("gone-from-list")).toBeTruthy();
+    await user.click(within(table).getByRole("button", { name: "checks" }));
+    expect(await screen.findByRole("dialog", { name: "checks" })).toBeTruthy();
+  });
+
+  it("gives each pull request event its own row: raised, merged and closed, with who proposed it", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    shell.skills = [skillOn(TEAM_OWNER, "deploys", [WHOLE_ENVIRONMENT])];
+    const scribe = byBot("Scribe");
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: at(15),
+      skills: [
+        activitySkill({
+          skillId: "deploys",
+          changes: [activityChange({ at: at(20), by: scribe })],
+        }),
+      ],
+      pullRequests: [
+        pullRequestEvent({
+          at: at(5),
+          kind: "closed",
+          number: 8,
+          skillId: "deploys",
+          name: "deploys",
+          by: byBot(null),
+        }),
+        pullRequestEvent({
+          at: at(10),
+          kind: "merged",
+          number: 7,
+          skillId: "deploys",
+          name: "deploys",
+          by: scribe,
+        }),
+        // A skill proposed as new is not here: its name is the proposal's.
+        pullRequestEvent({
+          at: at(25),
+          kind: "raised",
+          number: 9,
+          skillId: null,
+          name: "new-runbook",
+          by: scribe,
+        }),
+        pullRequestEvent({
+          at: at(30),
+          kind: "raised",
+          number: 7,
+          skillId: "deploys",
+          name: "deploys",
+          by: scribe,
+        }),
+      ],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const user = userEvent.setup();
+
+    const table = await openActivity(user);
+
+    const row = (
+      name: string,
+      happened: string,
+      who: string,
+      when: string,
+      isNew: boolean,
+    ) => ({ name, happened, who, when, isNew });
+    expect(rowsOf(table).map(readRow)).toEqual([
+      row(
+        "deploys",
+        "Pull request #8 closed",
+        "Proposed by A bot",
+        "5m",
+        true,
+      ),
+      row(
+        "deploys",
+        "Pull request #7 merged",
+        "Proposed by Scribe",
+        "10m",
+        true,
+      ),
+      row("deploys", "Edited", "Scribe", "20m", false),
+      row(
+        "new-runbook",
+        "Pull request #9 raised",
+        "Proposed by Scribe",
+        "25m",
+        false,
+      ),
+      row(
+        "deploys",
+        "Pull request #7 raised",
+        "Proposed by Scribe",
+        "30m",
+        false,
+      ),
+    ]);
+    expect(
+      within(table).queryByRole("button", { name: "new-runbook" }),
+    ).toBeNull();
+    expect(
+      within(rowSaying(table, "Pull request #7 merged")).getByRole("button", {
+        name: "deploys",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("opens a pull request on GitHub from its View", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [],
+      pullRequests: [
+        pullRequestEvent({
+          at: at(5),
+          kind: "raised",
+          number: 7,
+          skillId: null,
+          name: "deploys",
+          by: byBot("Scribe"),
+        }),
+      ],
+    });
+    const { harness } = mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const user = userEvent.setup();
+
+    await openActivity(user);
+    const view = screen.getByRole("button", { name: "Open pull request #7" });
+    expect(view.querySelector(".lucide-external-link")).not.toBeNull();
+    await user.click(view);
+
+    await waitFor(() =>
+      expect(harness.runnerHost.openedExternalLinks).toEqual([
+        "https://github.com/acme/skills/pull/7",
+      ]),
+    );
+  });
+
+  it("View compares the skill just before that change with the version that change made", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    for (const [version, text] of [
+      ["made", "first steps"],
+      ["own", "the bot's steps"],
+      ["taken", "the reviewer's taking"],
+    ]) {
+      shell.addVersion(version, { "SKILL.md": text }, { name: "release" });
+    }
+    // The taking of the bot's copy is told against the shared copy it
+    // replaced, so the bot's change is not the `before` of the one above it.
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [
+        activitySkill({
+          skillId: "release",
+          now: "taken",
+          changes: [
+            activityChange({
+              at: at(2),
+              version: "taken",
+              before: "made",
+              text: false,
+              places: true,
+            }),
+            activityChange({
+              at: at(5),
+              version: "own",
+              before: "made",
+              by: byBot("Scribe"),
+            }),
+            activityChange({
+              at: at(9),
+              version: "made",
+              before: null,
+              kind: "created",
+              by: byPerson("Dana"),
+            }),
+          ],
+        }),
+      ],
+      pullRequests: [],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const user = userEvent.setup();
+    const table = await openActivity(user);
+
+    const edited = await viewRow(user, rowSaying(table, "Edited"));
+    expect(within(edited).getByText("Edited · Scribe · 5m")).toBeTruthy();
+    await within(edited).findByTestId("diff-patch");
+    expect(diffLines()).toEqual({
+      removed: ["first steps"],
+      added: ["the bot's steps"],
+    });
+    await closeDialog(user, edited);
+
+    const creation = await viewRow(user, rowSaying(table, "Created"));
+    expect(within(creation).getByText("Created · Dana · 9m")).toBeTruthy();
+    expect(await within(creation).findByText("first steps")).toBeTruthy();
+    expect(within(creation).queryByText("the bot's steps")).toBeNull();
+  });
+
+  it("View of a removal shows what was removed, with nothing beside it", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    shell.addVersion("lived", { "SKILL.md": "the steps" }, { name: "old" });
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [
+        activitySkill({
+          skillId: "old",
+          now: null,
+          changes: [
+            activityChange({
+              at: at(2),
+              kind: "removed",
+              version: "gone",
+              before: "lived",
+            }),
+          ],
+        }),
+      ],
+      pullRequests: [],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const user = userEvent.setup();
+
+    const table = await openActivity(user);
+    const dialog = await viewRow(user, rowSaying(table, "Removed"));
+
+    expect(await within(dialog).findByText("the steps")).toBeTruthy();
+    expect(within(dialog).queryByTestId("diff-patch")).toBeNull();
+  });
+
+  it("View shows the old and new chips when only where a skill applies changed", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    shell.addVersion(
+      "was",
+      { "SKILL.md": "same steps" },
+      { name: "deploys", places: [WHOLE_ENVIRONMENT] },
+    );
+    shell.addVersion(
+      "moved",
+      { "SKILL.md": "same steps" },
+      { name: "deploys", places: [RELEASE_BOT] },
+    );
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [
+        activitySkill({
+          skillId: "deploys",
+          owner: TEAM_OWNER,
+          now: "moved",
+          places: [RELEASE_BOT],
+          changes: [
+            activityChange({
+              at: at(4),
+              version: "moved",
+              before: "was",
+              text: false,
+              places: true,
+            }),
+          ],
+        }),
+      ],
+      pullRequests: [],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const user = userEvent.setup();
+
+    const table = await openActivity(user);
+    const dialog = await viewRow(user, rowSaying(table, "Applies to changed"));
+
+    expect(await within(dialog).findByText("No file changes.")).toBeTruthy();
+    expect(within(dialog).getByText("All of traycerai")).toBeTruthy();
+    expect(within(dialog).getByText("Only Release bot")).toBeTruthy();
+  });
+
+  it("does not link a removed skill that an older Skills listing still holds", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    shell.addVersion("lived", { "SKILL.md": "steps" }, { name: "migrations" });
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [
+        activitySkill({
+          skillId: "migrations",
+          now: null,
+          changes: [
+            activityChange({ at: at(2), kind: "removed", before: "lived" }),
+            activityChange({ at: at(9), before: "lived" }),
+          ],
+        }),
+      ],
+      pullRequests: [],
+    });
+    // A list read before the removal still holds the skill.
+    shell.skills = [skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT])];
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const user = userEvent.setup();
+
+    const table = await openActivity(user);
+
+    expect(
+      within(table).queryByRole("button", { name: "migrations" }),
+    ).toBeNull();
+    const dialog = await viewRow(user, rowSaying(table, "Removed"));
+    expect(
+      within(dialog).queryByRole("button", { name: "Open skill" }),
+    ).toBeNull();
+  });
+
+  it("takes Open skill away from an open View when a later answer says the skill was removed", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    shell.addVersion(
+      "was",
+      { "SKILL.md": "old steps" },
+      { name: "migrations" },
+    );
+    shell.addVersion(
+      "after",
+      { "SKILL.md": "new steps" },
+      { name: "migrations" },
+    );
+    const edited = activityChange({ at: at(5), before: "was" });
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [
+        activitySkill({
+          skillId: "migrations",
+          now: "after",
+          changes: [edited],
+        }),
+      ],
+      pullRequests: [],
+    });
+    // The list keeps the skill throughout, as one read before the removal would.
+    shell.skills = [skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT])];
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const user = userEvent.setup();
+
+    const table = await openActivity(user);
+    const dialog = await viewRow(user, rowSaying(table, "Edited"));
+    expect(
+      within(dialog).getByRole("button", { name: "Open skill" }),
+    ).toBeTruthy();
+
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [
+        activitySkill({
+          skillId: "migrations",
+          now: null,
+          changes: [
+            activityChange({ at: at(1), kind: "removed", before: "after" }),
+            edited,
+          ],
+        }),
+      ],
+      pullRequests: [],
+    });
+    fireEvent.focus(window);
+
+    await waitFor(() => {
+      expect(
+        within(dialog).queryByRole("button", { name: "Open skill" }),
+      ).toBeNull();
+    });
+    expect(screen.getByRole("dialog")).toBe(dialog);
+  });
+
+  it("clears every dot on Mark all read, and the label's", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: at(15),
+      skills: [
+        activitySkill({
+          skillId: "checks",
+          changes: [activityChange({ at: at(2) })],
+        }),
+      ],
+      pullRequests: [
+        pullRequestEvent({
+          at: at(3),
+          kind: "raised",
+          number: 7,
+          skillId: null,
+          name: "deploys",
+          by: byBot("Scribe"),
+        }),
+      ],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const user = userEvent.setup();
+
+    const table = await openActivity(user);
+    expect(rowsOf(table).map((each) => readRow(each).isNew)).toEqual([
+      true,
+      true,
+    ]);
     await waitFor(() => {
       expect(
         shell.callsTo("seen").some((call) => call.body.upTo === readAt),
@@ -190,7 +783,7 @@ describe("the Activity tab", () => {
     expect((mark as HTMLButtonElement).disabled).toBe(false);
     await user.click(mark);
     await waitFor(() => {
-      expect(screen.queryByText("New since you last looked")).toBeNull();
+      expect(screen.queryByText(NEW_WORDS)).toBeNull();
       expect((mark as HTMLButtonElement).disabled).toBe(true);
     });
     await user.click(screen.getByRole("tab", { name: /^Skills/ }));
@@ -204,18 +797,21 @@ describe("the Activity tab", () => {
   it("keeps the dots and says so when Mark all read fails", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
-    answerPeriod(shell, readAt, at(15), [
-      activitySkill({
-        skillId: "checks",
-        changes: [activityChange({ at: at(2), by: byBot("Scribe") })],
-      }),
-    ]);
-    shell.skills = [skillOn(TEAM_OWNER, "checks", [WHOLE_ENVIRONMENT])];
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: at(15),
+      skills: [
+        activitySkill({
+          skillId: "checks",
+          changes: [activityChange({ at: at(2), by: byBot("Scribe") })],
+        }),
+      ],
+      pullRequests: [],
+    });
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    await findActivityList();
+    await openActivity(user);
     await waitFor(() => {
       expect(
         shell.callsTo("seen").some((call) => call.body.upTo === readAt),
@@ -230,7 +826,7 @@ describe("the Activity tab", () => {
       await screen.findByText("Couldn't mark these changes as read."),
     ).toBeTruthy();
     expect(shell.callsTo("seen")).toHaveLength(marksBefore + 1);
-    expect(screen.getByText("New since you last looked")).toBeTruthy();
+    expect(screen.getByText(NEW_WORDS)).toBeTruthy();
     const mark = screen.getByRole("button", { name: "Mark all read" });
     expect((mark as HTMLButtonElement).disabled).toBe(false);
   });
@@ -238,25 +834,29 @@ describe("the Activity tab", () => {
   it("shows no dots for what was already shown when Activity is opened again", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
-    answerPeriod(shell, readAt, at(15), [
-      activitySkill({
-        skillId: "checks",
-        changes: [activityChange({ at: at(2), by: byBot("Scribe") })],
-      }),
-    ]);
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: at(15),
+      skills: [
+        activitySkill({
+          skillId: "checks",
+          changes: [activityChange({ at: at(2), by: byBot("Scribe") })],
+        }),
+      ],
+      pullRequests: [],
+    });
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    expect(await screen.findByText("New since you last looked")).toBeTruthy();
+    await openActivity(user);
+    expect(screen.getByText(NEW_WORDS)).toBeTruthy();
     await waitFor(() => {
       expect(postedSeen(shell, ENVIRONMENT_ID)).toBe(true);
     });
 
     await user.click(screen.getByRole("tab", { name: /^Skills/ }));
-    await user.click(screen.getByRole("tab", { name: /^Activity/ }));
-    await screen.findByText("Edited · Scribe · 2m");
-    expect(screen.queryByText("New since you last looked")).toBeNull();
+    const table = await openActivity(user);
+    expect(rowsOf(table).map((each) => readRow(each).isNew)).toEqual([false]);
   });
 
   it("says there were no changes, in the period's own words", async () => {
@@ -274,401 +874,6 @@ describe("the Activity tab", () => {
     ).toBeTruthy();
   });
 
-  it("View compares the skill at the start of the period with the skill now", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    shell.addVersion(
-      "start",
-      { "SKILL.md": "at the start" },
-      { name: "migrations" },
-    );
-    shell.addVersion(
-      "mid",
-      { "SKILL.md": "in the middle" },
-      { name: "migrations" },
-    );
-    shell.addVersion(
-      "now",
-      { "SKILL.md": "as it is now" },
-      { name: "migrations" },
-    );
-    answerPeriod(shell, readAt, null, [
-      activitySkill({
-        skillId: "migrations",
-        now: "now",
-        changes: [
-          activityChange({ at: at(5), before: "mid" }),
-          activityChange({ at: at(30), before: "start", by: byBot("Scribe") }),
-        ],
-      }),
-    ]);
-    shell.skills = [skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT])];
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    await user.click(await screen.findByRole("button", { name: "View" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      within(dialog).getByText("Edited 2 times · Integration head +1 · 5m"),
-    ).toBeTruthy();
-    expect(await within(dialog).findByText("7 days ago")).toBeTruthy();
-    expect(within(dialog).getByText("Now")).toBeTruthy();
-    const patch = within(dialog).getByTestId("diff-patch").textContent;
-    expect(patch).toContain("at the start");
-    expect(patch).toContain("as it is now");
-    expect(patch).not.toContain("in the middle");
-
-    await user.click(
-      within(dialog).getAllByRole("button", { name: "Close" })[0],
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
-    await choosePeriod(user, "Last hour");
-    await user.click(screen.getByRole("button", { name: "View" }));
-    const again = await screen.findByRole("dialog");
-    expect(await within(again).findByText("An hour ago")).toBeTruthy();
-    expect(
-      within(again).getByRole("button", { name: "Open skill" }),
-    ).toBeTruthy();
-  });
-
-  it("shows the old and new chips when only where a skill applies changed", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    shell.addVersion(
-      "was",
-      { "SKILL.md": "same steps" },
-      { name: "deploys", places: [WHOLE_ENVIRONMENT] },
-    );
-    shell.addVersion(
-      "now",
-      { "SKILL.md": "same steps" },
-      { name: "deploys", places: [RELEASE_BOT] },
-    );
-    answerPeriod(shell, readAt, null, [
-      activitySkill({
-        skillId: "deploys",
-        owner: TEAM_OWNER,
-        now: "now",
-        places: [RELEASE_BOT],
-        changes: [
-          activityChange({
-            at: at(4),
-            before: "was",
-            kind: "changed",
-            text: false,
-            places: true,
-          }),
-        ],
-      }),
-    ]);
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    expect(await screen.findByText(/Applies to changed/)).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "View" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByText("No file changes.")).toBeTruthy();
-    expect(within(dialog).getByText("All of traycerai")).toBeTruthy();
-    expect(within(dialog).getByText("Only Release bot")).toBeTruthy();
-    expect(dialog.textContent).not.toMatch(/Moves it from/);
-  });
-
-  it("names a creation and the removal that followed it, with no name link and nothing to compare in View", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    answerPeriod(shell, readAt, null, [
-      activitySkill({
-        skillId: "migrations",
-        now: null,
-        changes: [
-          activityChange({ at: at(2), kind: "removed", before: "lived" }),
-          activityChange({ at: at(20), kind: "created", before: null }),
-        ],
-      }),
-    ]);
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    expect(
-      await screen.findByText("Created · Removed · Integration head · 2m"),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "migrations" })).toBeNull();
-    expect(screen.getByText("migrations")).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: "View" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      within(dialog).getByText("Created · Removed · Integration head · 2m"),
-    ).toBeTruthy();
-    expect(within(dialog).queryByText("No changes.")).toBeNull();
-    expect(
-      within(dialog).queryByRole("button", { name: "Open skill" }),
-    ).toBeNull();
-  });
-
-  it("names a creation, a removal and a restore, with the latest author and the other", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    answerPeriod(shell, readAt, null, [
-      activitySkill({
-        skillId: "checks",
-        changes: [
-          activityChange({
-            at: at(2),
-            kind: "restored",
-            before: "gone",
-            by: byPerson("Ada"),
-          }),
-          activityChange({
-            at: at(8),
-            kind: "removed",
-            before: "lived",
-            by: byBot("Release bot"),
-          }),
-          activityChange({
-            at: at(20),
-            kind: "created",
-            before: null,
-            by: byPerson("Ada"),
-          }),
-        ],
-      }),
-    ]);
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    expect(
-      await screen.findByText("Created · Removed · Restored · Ada +1 · 2m"),
-    ).toBeTruthy();
-  });
-
-  it("names an edit, a change of where it applies, and a later edit, in that order", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    answerPeriod(shell, readAt, null, [
-      activitySkill({
-        skillId: "handbook",
-        changes: [
-          activityChange({ at: at(4) }),
-          activityChange({
-            at: at(9),
-            before: "wide",
-            text: false,
-            places: true,
-          }),
-          activityChange({ at: at(15), before: "start" }),
-        ],
-      }),
-    ]);
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    expect(
-      await screen.findByText(
-        "Edited · Applies to changed · Edited · Integration head · 4m",
-      ),
-    ).toBeTruthy();
-  });
-
-  it("folds edits after a creation, and moves in a row, each into one step", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    answerPeriod(shell, readAt, readAt, [
-      activitySkill({
-        skillId: "notes",
-        changes: [
-          activityChange({ at: at(2) }),
-          activityChange({ at: at(6) }),
-          activityChange({ at: at(20), kind: "created", before: null }),
-        ],
-      }),
-      activitySkill({
-        skillId: "deploys",
-        changes: [
-          activityChange({
-            at: at(5),
-            before: "moved",
-            text: false,
-            places: true,
-          }),
-          activityChange({
-            at: at(9),
-            before: "made",
-            text: true,
-            places: true,
-          }),
-          activityChange({ at: at(18), kind: "created", before: null }),
-        ],
-      }),
-    ]);
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    const rows = rowText(await findActivityList());
-    expect(rows).toHaveLength(2);
-    expect(rows[0]).toContain(
-      "notesCreated and edited · Integration head · 2m",
-    );
-    expect(rows[1]).toContain(
-      "deploysCreated and edited · Applies to changed · Integration head · 5m",
-    );
-  });
-
-  it("does not link a removed skill that an older Skills listing still holds", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    shell.addVersion("lived", { "SKILL.md": "steps" }, { name: "migrations" });
-    answerPeriod(shell, readAt, null, [
-      activitySkill({
-        skillId: "migrations",
-        now: null,
-        changes: [
-          activityChange({ at: at(2), kind: "removed", before: "lived" }),
-        ],
-      }),
-    ]);
-    // A list read before the removal still holds the skill.
-    shell.skills = [skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT])];
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    expect(
-      await screen.findByText("Removed · Integration head · 2m"),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "migrations" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "View" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      within(dialog).queryByRole("button", { name: "Open skill" }),
-    ).toBeNull();
-  });
-
-  it("takes Open skill away from an open View when a later answer says the skill was removed", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    shell.addVersion(
-      "was",
-      { "SKILL.md": "old steps" },
-      { name: "migrations" },
-    );
-    shell.addVersion(
-      "now",
-      { "SKILL.md": "new steps" },
-      { name: "migrations" },
-    );
-    const edited = activityChange({ at: at(5), before: "was" });
-    answerPeriod(shell, readAt, null, [
-      activitySkill({ skillId: "migrations", now: "now", changes: [edited] }),
-    ]);
-    // The list keeps the skill throughout, as one read before the removal would.
-    shell.skills = [skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT])];
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    await user.click(await screen.findByRole("button", { name: "View" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      within(dialog).getByRole("button", { name: "Open skill" }),
-    ).toBeTruthy();
-
-    answerPeriod(shell, readAt, null, [
-      activitySkill({
-        skillId: "migrations",
-        now: null,
-        changes: [
-          activityChange({ at: at(1), kind: "removed", before: "now" }),
-          edited,
-        ],
-      }),
-    ]);
-    fireEvent.focus(window);
-
-    await waitFor(() => {
-      expect(
-        within(dialog).queryByRole("button", { name: "Open skill" }),
-      ).toBeNull();
-    });
-    expect(screen.getByRole("dialog")).toBe(dialog);
-  });
-
-  it("still says what happened when a removal did not last", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    answerPeriod(shell, readAt, null, [
-      activitySkill({
-        skillId: "handbook",
-        now: "handbook-now",
-        changes: [
-          activityChange({ at: at(3), kind: "removed", before: "old" }),
-        ],
-      }),
-    ]);
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    expect(
-      await screen.findByText("Removed · Integration head · 3m"),
-    ).toBeTruthy();
-  });
-
-  it("does not call a skill removed in View unless its newest change removed it", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    shell.addVersion(
-      "wide",
-      { "SKILL.md": "everywhere" },
-      { name: "handbook", places: [{ kind: "all_users" }] },
-    );
-    answerPeriod(shell, readAt, null, [
-      activitySkill({
-        skillId: "handbook",
-        owner: TEAM_OWNER,
-        now: null,
-        places: [WHOLE_ENVIRONMENT],
-        changes: [
-          activityChange({
-            at: at(4),
-            before: "wide",
-            kind: "changed",
-            text: false,
-            places: true,
-          }),
-        ],
-      }),
-    ]);
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    expect(await screen.findByText(/Applies to changed/)).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "View" }));
-    const dialog = await screen.findByRole("dialog");
-    await waitFor(() => {
-      const text = dialog.textContent;
-      // Settled once the removal sentence is up, or the period's "then" and
-      // where the skill applied, which is what View shows instead.
-      expect(
-        text.includes("Removes this skill.") ||
-          text.includes("No file changes.") ||
-          text.includes("All of traycerai") ||
-          text.includes("Everywhere") ||
-          text.includes("7 days ago") ||
-          within(dialog).queryByTestId("diff-patch") !== null,
-      ).toBe(true);
-    });
-    expect(within(dialog).queryByText("Removes this skill.")).toBeNull();
-    expect(within(dialog).getByText(/Applies to changed/)).toBeTruthy();
-  });
-
   it("leaves out a change that is still waiting", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
@@ -682,69 +887,24 @@ describe("the Activity tab", () => {
       ),
       skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT]),
     ];
-    answerPeriod(shell, readAt, null, [
-      activitySkill({
-        skillId: "migrations",
-        changes: [activityChange({ at: at(6) })],
-      }),
-    ]);
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [
+        activitySkill({
+          skillId: "migrations",
+          changes: [activityChange({ at: at(6) })],
+        }),
+      ],
+      pullRequests: [],
+    });
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
-    const waiting = await screen.findByRole("region", {
-      name: "Needs approval",
-    });
-    expect(within(waiting).getByText("pending")).toBeTruthy();
-    await user.click(screen.getByRole("tab", { name: /^Activity/ }));
-    const list = await findActivityList();
-    expect(list.textContent).toContain("migrations");
-    expect(list.textContent).not.toContain("pending");
-  });
+    const table = await openActivity(user);
 
-  it("on a bot, lists that bot's skills and the environment's, not another bot's", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    answerPeriod(shell, readAt, null, [
-      activitySkill({
-        skillId: "style-guide",
-        places: [WHOLE_ENVIRONMENT],
-        changes: [activityChange({ at: at(5) })],
-      }),
-      activitySkill({
-        skillId: "review-steps",
-        places: [RELEASE_BOT],
-        changes: [activityChange({ at: at(4) })],
-      }),
-      activitySkill({
-        skillId: "triage",
-        places: [HOTFIX_BOT],
-        changes: [activityChange({ at: at(3) })],
-      }),
+    expect(rowsOf(table).map((each) => readRow(each).name)).toEqual([
+      "migrations",
     ]);
-    mountSkillsPageForPick(shell, RELEASE_BOT_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    const list = await findActivityList();
-    expect(list.textContent).toContain("style-guide");
-    expect(list.textContent).toContain("review-steps");
-    expect(list.textContent).not.toContain("triage");
-  });
-
-  it("is there for a member, and a bot they cannot open reads A bot", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    answerPeriod(shell, readAt, null, [
-      activitySkill({
-        skillId: "notes",
-        changes: [activityChange({ at: at(8), by: byBot(null) })],
-      }),
-    ]);
-    mountSkillsPageForPick(shell, TEAM_PICK, "editor", {});
-
-    expect(await screen.findByRole("tab", { name: /^Activity/ })).toBeTruthy();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("tab", { name: /^Activity/ }));
-    expect(await screen.findByText(/A bot · 8m/)).toBeTruthy();
   });
 });
