@@ -221,6 +221,7 @@ import {
   holdMarkedPendingStop,
   canCancelMarkedPendingSandboxSend,
   canWithdrawPendingSandboxSend,
+  endMarkedPendingSandboxSend,
   landingGiveBackShape,
   returnMarkedPendingSandboxSend,
   stagedSandboxDestination,
@@ -727,32 +728,35 @@ interface MarkedReturnNotice {
   readonly line: string;
 }
 
-/** Gives a marked send back to Drafts and says why and where; resolves whether it went back. */
+/**
+ * Gives a marked send back to Drafts and says why and where. Resolves whether
+ * it goes back: once main recorded the return, its own driver finishes it.
+ */
 async function returnMarkedSendToDrafts(
   send: PendingSandboxSend,
   stage: StagedSandbox | null,
   notice: MarkedReturnNotice | null,
 ): Promise<boolean> {
-  const returned = await returnMarkedPendingSandboxSend(
+  const sameAccount = (): boolean =>
+    (useAuthStore.getState().profile?.userId ?? null) === send.userId;
+  const end = await endMarkedPendingSandboxSend(
     send.id,
     {
       ended: null,
       destination: stage === null ? null : stagedSandboxDestination(stage),
     },
-    () => (useAuthStore.getState().profile?.userId ?? null) === send.userId,
+    sameAccount,
   );
-  logLandingSendStop("left-send", {
-    pendingId: send.id,
-    step: "return",
-    returned,
-  });
-  if (!returned) return false;
-  if (notice !== null) toastSendRefusal(notice.error, notice.line);
+  logLandingSendStop("left-send", { pendingId: send.id, step: "return", end });
+  if (end === "held") return false;
+  if (notice !== null && sameAccount())
+    toastSendRefusal(notice.error, notice.line);
   // Nobody may be looking at its task: say where the message went.
-  recordRecoveredSandboxSend(send, {
-    kind: "landing-draft",
-    draftId: pendingSandboxRecoveryDraftId(send.id),
-  });
+  if (end === "returned")
+    recordRecoveredSandboxSend(send, {
+      kind: "landing-draft",
+      draftId: pendingSandboxRecoveryDraftId(send.id),
+    });
   return true;
 }
 

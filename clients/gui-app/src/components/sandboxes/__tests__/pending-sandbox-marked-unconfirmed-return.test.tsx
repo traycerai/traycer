@@ -443,6 +443,29 @@ describe("a marked send an older version confirmed before its task was attached"
   });
 
   it.each([
+    ["holds the draft at first", () => main.holdPrepares(1)],
+    [
+      "cannot say that it did",
+      () => main.script("return-driver", "uncertain", true),
+    ],
+  ] as const)(
+    "gives the reason once when main records the return but %s",
+    async (_name, delayReturn) => {
+      mocks.attachTask.mockResolvedValue({ kind: "team_plan_required" });
+      delayReturn();
+      const { said } = await leftConfirmed();
+
+      await waitFor(() => {
+        expect(said.mock.calls.map(([message]) => message)).toEqual([
+          TEAM_PLAN_STAGED_SEND_COPY,
+        ]);
+      });
+      expect(syncCount("return-driver")).toBe(1);
+      expect(createChatCalls()).toHaveLength(0);
+    },
+  );
+
+  it.each([
     ["attached", { kind: "ok" }],
     ["checked without an answer", { kind: "no_response" }],
   ] as const)(
