@@ -160,18 +160,25 @@ function CanvasBoardButtons({
           </Button>
         </TooltipWrapper>
       ) : (
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={`Play ${title} on canvas`}
-          onClick={(event) => {
-            event.stopPropagation();
-            actions.startPlay(path);
-          }}
+        <TooltipWrapper
+          label="Play"
+          side="bottom"
+          sideOffset={undefined}
+          align={undefined}
         >
-          <Play />
-        </Button>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={`Play ${title} on canvas`}
+            onClick={(event) => {
+              event.stopPropagation();
+              actions.startPlay(path);
+            }}
+          >
+            <Play />
+          </Button>
+        </TooltipWrapper>
       )}
       <TooltipWrapper
         label="Open board"
