@@ -102,18 +102,19 @@ export function sharedRowHint(
   selectedEpicIds: ReadonlySet<string>,
 ): string {
   const count = externalOwnerCount(row, selectedEpicIds);
-  const unit = count === 1 ? "Task" : "Tasks";
-  return `Also used by ${String(count)} ${unit} outside this sweep — their worktree binding will be removed`;
+  return count === 1
+    ? "Also used by 1 other task. That task will lose access to this worktree."
+    : `Also used by ${String(count)} other tasks. Those tasks will lose access to this worktree.`;
 }
 
 export function unprovenRowHint(row: EpicSweepWorktreeRow): string {
   const reasons = describeReviewReasons(row.entry);
   if (reasons.length === 0) {
-    return "Not proven landed — work here may be lost.";
+    return "Review before removing. Changes could be lost.";
   }
   const joined = reasons.join("; ");
   const punctuated = joined.endsWith(".") ? joined : `${joined}.`;
-  return `Not proven landed — ${punctuated}`;
+  return `Review before removing: ${punctuated}`;
 }
 
 export function selectAllCountCopy(input: {

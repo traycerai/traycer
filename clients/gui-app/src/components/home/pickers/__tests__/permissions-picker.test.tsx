@@ -515,7 +515,7 @@ describe("<PermissionsPicker /> - removed modes notice", () => {
     useFeatureAnnouncementsStore.setState({ consumed: {} });
   });
 
-  it("tells a person whose saved default was removed, until they close the menu that says so", () => {
+  it("tells a person whose saved default was removed, until they say they got it", () => {
     useSettingsStore.setState({ defaultPermissionWasRemoved: true });
     renderPicker({ value: "auto" });
     openMenu();
@@ -525,7 +525,19 @@ describe("<PermissionsPicker /> - removed modes notice", () => {
     ).toBe(
       "Supervised and Auto-accept edits are gone. Auto replaces them: it runs routine commands and asks you about risky ones.",
     );
+    // Read with the menu's name, since focus starts on the first choice.
+    expect(screen.getByRole("menu").getAttribute("aria-describedby")).toBe(
+      screen.getByTestId("removed-permission-modes-notice").id,
+    );
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    cleanup();
+
+    renderPicker({ value: "auto" });
+    openMenu();
+    expect(
+      screen.getByTestId("removed-permission-modes-notice"),
+    ).not.toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Got it" }));
     cleanup();
 
     renderPicker({ value: "auto" });

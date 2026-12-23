@@ -458,8 +458,12 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
     // The opt-out still appears - it defaults to CHECKED, so hiding it would
     // revert artifacts with nothing having offered the choice - but without a
     // number, which would be counted off one row out of four.
-    expect(screen.getByTestId("revert-artifacts-checkbox")).not.toBeNull();
-    expect(dialog.textContent).not.toMatch(/also revert \d+ artifact/i);
+    expect(
+      screen.getByRole("checkbox", {
+        name: "Also undo artifacts changed since this message",
+      }),
+    ).toBe(screen.getByTestId("revert-artifacts-checkbox"));
+    expect(dialog.textContent).not.toMatch(/also undo \d+ artifact/i);
   });
 
   describe("with three files of one canvas", () => {

@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
-import { useRef } from "react";
+import { useId, useRef } from "react";
 import { ChevronDown } from "lucide-react";
 import {
   DropdownMenu,
@@ -154,6 +154,7 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
     enabled: interactive && hostKnowsAutoMode !== false,
     currentMode: value,
   });
+  const removedModesNoticeId = useId();
   // Layout ▸ Composer's floor for this picker, never `hidden`: the pill reports
   // the permission the next send will run under, so `compact` takes it to the
   // shape a narrow composer already puts it in - icon alone, name on hover -
@@ -189,12 +190,7 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
   );
 
   return (
-    <DropdownMenu
-      onOpenChange={(open) => {
-        // Closing the menu that showed it counts as having read the notice.
-        if (!open) dismissRemovedModesNotice?.();
-      }}
-    >
+    <DropdownMenu>
       {compact ? (
         <TooltipWrapper
           label={accessibleLabel}
@@ -210,6 +206,9 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
       <DropdownMenuContent
         align="start"
         className="min-w-[min(90vw,20rem)]"
+        aria-describedby={
+          dismissRemovedModesNotice === null ? undefined : removedModesNoticeId
+        }
         // Return focus to the composer editor instead of the trigger pill so
         // the user can keep typing after picking a mode. Without this Radix
         // restores focus to the trigger, leaving the caret out of the textbox.
@@ -310,12 +309,19 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
           })}
         </DropdownMenuRadioGroup>
         {dismissRemovedModesNotice === null ? null : (
-          <p
-            className="max-w-80 px-2 py-1.5 text-ui-sm text-muted-foreground"
-            data-testid="removed-permission-modes-notice"
-          >
-            {REMOVED_PERMISSION_MODES_NOTICE}
-          </p>
+          <>
+            <DropdownMenuSeparator />
+            <p
+              id={removedModesNoticeId}
+              className="max-w-80 px-2 py-1.5 text-ui-sm text-muted-foreground"
+              data-testid="removed-permission-modes-notice"
+            >
+              {REMOVED_PERMISSION_MODES_NOTICE}
+            </p>
+            <DropdownMenuItem onSelect={dismissRemovedModesNotice}>
+              Got it
+            </DropdownMenuItem>
+          </>
         )}
         {onOpenPermissionSettings !== null ? (
           <>

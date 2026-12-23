@@ -144,6 +144,7 @@ function Harness(props: {
           effectiveScope={null}
           pinnedIds={[]}
           recentIds={[]}
+          pinBlocked={false}
           onSelect={() => undefined}
           onTogglePin={() => undefined}
         />

@@ -91,8 +91,9 @@ export function DeleteTasksDialog(props: DeleteTasksDialogProps) {
               id="delete-tasks-worktree-description"
               className="mt-1 text-ui-xs leading-relaxed text-muted-foreground"
             >
-              Worktrees on this host that no other task uses. The ones with
-              nothing to lose are selected.
+              Worktrees on this host that no other task uses. Check the selected
+              ones: removing a worktree also deletes its local files, including
+              ones Git ignores.
             </p>
             <ul className="mt-3 flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain rounded-lg border border-border/60 bg-background/40 p-1">
               {candidates.map((candidate) => (
@@ -107,7 +108,7 @@ export function DeleteTasksDialog(props: DeleteTasksDialogProps) {
           </section>
         ) : null}
 
-        <div className="grid min-w-0 shrink-0 grid-cols-2 gap-2 border-t border-border/60 bg-foreground/3 px-5 py-3 sm:flex sm:justify-end">
+        <div className="flex min-w-0 shrink-0 flex-col gap-2 border-t border-border/60 bg-foreground/3 px-5 py-3 sm:flex-row sm:justify-end">
           <Button
             type="button"
             variant="ghost"
@@ -211,7 +212,7 @@ function WorktreeCleanupRow(props: {
     hint = (
       <span className="mt-0.5 flex items-center gap-1 text-ui-xs text-warning-foreground">
         <AlertTriangle className="size-3 shrink-0" aria-hidden />
-        Has commits that were never pushed
+        Couldn't verify whether its commits were pushed
       </span>
     );
   } else if (status === null) {

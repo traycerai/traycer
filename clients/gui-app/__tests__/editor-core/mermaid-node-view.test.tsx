@@ -288,7 +288,7 @@ describe("MermaidNodeView", () => {
     const alert = await screen.findByRole("alert", undefined, {
       timeout: 2000,
     });
-    expect(alert.textContent).toMatch(/mermaid parse error/i);
+    expect(alert.textContent).toMatch(/can't draw this diagram/i);
     expect(alert.textContent).toMatch(/bad token/i);
     editor.destroy();
   });

@@ -19,6 +19,7 @@ import {
   type HarnessOption,
   type ModelOption,
 } from "@/components/home/data/landing-options";
+import { COMPOSER_ROW_LABELS } from "@/lib/commands/composer-row-labels";
 import { modelLabelForDisplay } from "@/lib/model-label";
 import {
   useGuiHarnessCatalogForClientLine,
@@ -152,7 +153,7 @@ export const composerSource: ReactCommandSource = {
 function buildDraftsItem(shortcut: ChordString | null): CommandItem {
   return {
     id: "composer:drafts",
-    label: "Drafts",
+    label: COMPOSER_ROW_LABELS["composer:drafts"],
     description: "Browse saved drafts.",
     keywords: ["drafts", "saved", "prompt"],
     group: "suggested",
@@ -180,7 +181,7 @@ function buildChangeModelItem(
 ): CommandItem {
   return {
     id: "composer:open-model-picker",
-    label: "Change model…",
+    label: COMPOSER_ROW_LABELS["composer:open-model-picker"],
     description,
     keywords: [
       "model",
@@ -209,7 +210,7 @@ function buildChangeModelItem(
 function buildSwitchProviderItem(): CommandItem {
   return {
     id: "composer:switch-provider",
-    label: "Change provider…",
+    label: COMPOSER_ROW_LABELS["composer:switch-provider"],
     description: "For the message you are writing",
     keywords: ["provider", "switch", "change"],
     group: "suggested",
@@ -224,7 +225,7 @@ function buildSwitchProviderItem(): CommandItem {
 function buildSwitchModelItem(): CommandItem {
   return {
     id: "composer:switch-model",
-    label: "Change model…",
+    label: COMPOSER_ROW_LABELS["composer:switch-model"],
     description: "For the message you are writing",
     keywords: ["model", "switch", "change"],
     group: "suggested",
@@ -263,7 +264,7 @@ function buildNewChatReplaceItem(args: {
   const { epicId, tabId } = args;
   return {
     id: "composer:new-chat:replace",
-    label: "New bot",
+    label: COMPOSER_ROW_LABELS["composer:new-chat:replace"],
     description:
       "Compose a new bot; it lands where the conversation tile-placement setting says.",
     keywords: ["new", "chat", "agent", "replace"],

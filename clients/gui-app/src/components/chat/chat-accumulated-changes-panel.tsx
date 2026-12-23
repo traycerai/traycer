@@ -76,10 +76,10 @@ interface ChatAccumulatedChangesPanelProps {
   readonly scrollRegionMaxHeightClass?: string;
 }
 
-interface RevertGate {
-  readonly enabled: boolean;
-  readonly tooltip: string;
-}
+/** Whether an undo can run now, and why not. */
+type RevertGate =
+  | { readonly enabled: true }
+  | { readonly enabled: false; readonly tooltip: string };
 
 const LOADING_CHANGES_TOOLTIP = "Still loading the full list of changes";
 
@@ -207,7 +207,10 @@ export function ChatAccumulatedChangesPanel(
     <>
       {reviewAll === null ? null : <ReviewAllButton target={reviewAll} />}
       <TooltipWrapper
-        label={hasUndoable ? gate.tooltip : undoableTooltip}
+        label={undoTooltip(gate, {
+          unavailable: hasUndoable ? null : undoableTooltip,
+          enabled: "Review changes to undo",
+        })}
         side="top"
         sideOffset={undefined}
         align={undefined}
@@ -462,8 +465,8 @@ function UndoAllDialogContent(props: UndoAllDialogProps) {
             {files === null ? "Undo all changes?" : `Undo changes to ${files}?`}
           </DialogTitle>
           <DialogDescription>
-            Each file goes back to how it was before this {chatNoun(chatKind)}{" "}
-            first edited it.
+            Files that can be undone go back to how they were before this{" "}
+            {chatNoun(chatKind)} first edited them.
           </DialogDescription>
         </div>
         <div className="-m-1 min-h-0 min-w-0 overflow-y-auto px-6 pt-1 pb-6">
@@ -559,6 +562,11 @@ function AccumulatedChangeRow(props: AccumulatedChangeRowProps) {
         undoable={change.undoable}
         gate={gate}
         pending={pending}
+        tooltip={
+          change.artifact === null
+            ? "Undo changes to this file"
+            : "Undo changes to this artifact"
+        }
         ariaLabel={`Undo changes to ${change.filePath}`}
         testId="accumulated-undo-file"
         onUndo={onUndo}
@@ -649,6 +657,7 @@ function AccumulatedArtifactFolderRow(
           undoable={memberChanges.some((change) => change.undoable)}
           gate={props.artifactUndoGate}
           pending={pending}
+          tooltip="Undo changes to this artifact"
           ariaLabel={`Undo changes to ${bundle.title ?? "this artifact"}`}
           testId="accumulated-undo-artifact"
           onUndo={() => onUndo(memberChanges.map((change) => change.filePath))}
@@ -676,6 +685,8 @@ function RowUndoButton(props: {
   readonly undoable: boolean;
   readonly gate: RevertGate;
   readonly pending: boolean;
+  /** What the enabled button does, for its tooltip. */
+  readonly tooltip: string;
   readonly ariaLabel: string;
   readonly testId: string;
   readonly onUndo: () => void;
@@ -684,7 +695,10 @@ function RowUndoButton(props: {
   const undoEnabled = gate.enabled && undoable && !props.pending;
   return (
     <TooltipWrapper
-      label={undoable ? gate.tooltip : "This change can't be undone"}
+      label={undoTooltip(gate, {
+        unavailable: undoable ? null : "This change can't be undone",
+        enabled: props.tooltip,
+      })}
       side="top"
       sideOffset={undefined}
       align={undefined}
@@ -878,8 +892,14 @@ function revertGate(
   if (restore.restoreActionPending) {
     return { enabled: false, tooltip: "Undoing…" };
   }
-  return {
-    enabled: true,
-    tooltip: `Undo everything this ${chatNoun(chatKind)} changed`,
-  };
+  return { enabled: true };
+}
+
+/** `unavailable` says why there is nothing to undo here; it wins. */
+function undoTooltip(
+  gate: RevertGate,
+  copy: { readonly unavailable: string | null; readonly enabled: string },
+): string {
+  if (copy.unavailable !== null) return copy.unavailable;
+  return gate.enabled ? copy.enabled : gate.tooltip;
 }

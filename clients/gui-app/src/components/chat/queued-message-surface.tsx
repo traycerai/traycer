@@ -1938,7 +1938,7 @@ function QueuedMessageRowActions(props: {
             </span>
           </TooltipTrigger>
           <TooltipContent sideOffset={6}>
-            Steer: send this to the agent now, without waiting in the queue
+            Steer this message ahead of the queue
           </TooltipContent>
         </Tooltip>
       ) : null}

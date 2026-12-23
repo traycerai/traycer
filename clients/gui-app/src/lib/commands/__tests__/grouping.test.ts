@@ -95,6 +95,15 @@ describe("buildRecentsBucket", () => {
     expect(bucket?.items.map((i) => i.id)).toEqual(["beta", "alpha"]);
   });
 
+  it("shows a recent saved under a merged row's old id as that row, once", () => {
+    const history = stub({ id: "action:app.history.open", label: "History" });
+    const bucket = buildRecentsBucket(
+      ["nav:epics", "beta", "action:app.history.open"],
+      [...pool, history],
+    );
+    expect(bucket?.items).toEqual([history, pool[1]]);
+  });
+
   it("returns null when every recent id is missing from the pool", () => {
     expect(buildRecentsBucket(["gone"], pool)).toBeNull();
   });

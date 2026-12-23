@@ -1,6 +1,12 @@
 import { bareToolName } from "@traycer/protocol/host/agent/gui/activity-step-label";
 import { typedCommand } from "@traycer/protocol/host/agent/gui/shell-invocation";
 import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/browser-tools";
+import {
+  isAbsolutePath,
+  lastSeparatorIndex,
+  rootLengthOf,
+} from "@traycer/protocol/host/agent/gui/path-display";
+import type { ToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 
 /**
  * The name a generic tool row draws for a call. A subagent card's header line
@@ -27,67 +33,91 @@ export function commandRowText(command: string): string {
   return typedCommand("command", { command }) ?? command;
 }
 
-interface PathTextPart {
-  /** Where the part starts in the text. */
-  readonly offset: number;
-  readonly text: string;
-  /** The folder's own path, which the row leaves out of sight. */
-  readonly hidden: boolean;
+/** Detail fields that hold one path, whichever tool sent them. */
+const PATH_KEYS: ReadonlySet<string> = new Set([
+  "path",
+  "filePath",
+  "file_path",
+  "absolute_path",
+  "notebook_path",
+  "file",
+  "directory",
+  "dir",
+]);
+
+/**
+ * Whether a tool row's title is a path the call was given, with or without the
+ * line range a file read adds. Any other title (a search, a message, a
+ * pattern) can hold a path too, but its text is not the row's to shorten.
+ */
+export function isPathTitle(
+  title: string | null,
+  detail: ToolInputDetail | null,
+): boolean {
+  if (title === null || detail === null || detail.kind !== "fields") {
+    return false;
+  }
+  return detail.entries.some(
+    ({ key, value }) =>
+      PATH_KEYS.has(key) &&
+      value.length > 0 &&
+      title.startsWith(value) &&
+      /^(:\d+(-\d+)?)?$/.test(title.slice(value.length)),
+  );
 }
 
 /**
- * `text` cut at each path under one of `roots`, the longest root first. With
- * several folders the folder's name stays in sight, so `config.json` in two of
- * them stays two different labels.
+ * How many characters of `path` a row can leave out of sight: the workspace
+ * folder it is under. With several folders enough of that folder's own path
+ * stays to tell it from the others. 0 where the path is under none of them.
  */
-export function splitWorkspacePrefixes(
-  text: string,
+export function hiddenPathPrefixLength(
+  path: string,
   roots: ReadonlyArray<string>,
-): ReadonlyArray<PathTextPart> {
-  const prefixes = roots
-    .map((root) => root.replace(/[/\\]+$/, ""))
-    .filter((root) => root.length > 0)
-    .toSorted((left, right) => right.length - left.length);
-  const parts: PathTextPart[] = [];
-  let shownFrom = 0;
-  let at = 0;
-  while (at < text.length) {
-    const root = startsPath(text, at)
-      ? prefixes.find(
-          (prefix) =>
-            text.startsWith(prefix, at) &&
-            /[/\\]/.test(text[at + prefix.length] ?? ""),
-        )
-      : undefined;
-    if (root === undefined) {
-      at += 1;
-      continue;
-    }
-    const leafStart =
-      Math.max(root.lastIndexOf("/"), root.lastIndexOf("\\")) + 1;
-    const hiddenEnd = at + (prefixes.length > 1 ? leafStart : root.length + 1);
-    if (at > shownFrom) {
-      parts.push({
-        offset: shownFrom,
-        text: text.slice(shownFrom, at),
-        hidden: false,
-      });
-    }
-    parts.push({ offset: at, text: text.slice(at, hiddenEnd), hidden: true });
-    shownFrom = hiddenEnd;
-    at += root.length + 1;
-  }
-  if (shownFrom < text.length) {
-    parts.push({
-      offset: shownFrom,
-      text: text.slice(shownFrom),
-      hidden: false,
-    });
-  }
-  return parts;
+): number {
+  const folders = [...new Set(roots.map(withoutTrailingSeparator))].toSorted(
+    (left, right) => right.length - left.length,
+  );
+  const root = folders.find((folder) => isInside(path, folder));
+  if (root === undefined) return 0;
+  const others = folders.filter((folder) => folder !== root);
+  if (others.length === 0) return root.length + 1;
+  let shownFrom = root.length;
+  let shown: string;
+  do {
+    shownFrom = lastSeparatorIndex(root.slice(0, shownFrom));
+    if (shownFrom < rootLengthOf(root) - 1) return 0;
+    shown = comparable(root.slice(shownFrom), root);
+  } while (others.some((other) => comparable(other, other).endsWith(shown)));
+  return shownFrom + 1;
 }
 
-/** Whether a path can begin here: at the start, or after a space, quote or `(`. */
-function startsPath(text: string, at: number): boolean {
-  return at === 0 || /[\s"'`(=]/.test(text[at - 1] ?? "");
+function isInside(path: string, folder: string): boolean {
+  // A bare `/` or `C:\`, cut to `` or `C:`, is not a folder worth leaving out.
+  if (!isAbsolutePath(folder)) return false;
+  const inside = path.slice(folder.length + 1);
+  const separators = isWindowsPath(folder) ? /[\\/]/ : /\//;
+  return (
+    comparable(path.slice(0, folder.length), folder) ===
+      comparable(folder, folder) &&
+    separators.test(path.charAt(folder.length)) &&
+    inside.length > 0 &&
+    // `..` can lead back out of the folder.
+    !inside.split(separators).includes("..")
+  );
+}
+
+/** Windows paths match in any case and with either separator; others exactly. */
+function comparable(text: string, folder: string): string {
+  return isWindowsPath(folder)
+    ? text.replaceAll("\\", "/").toLowerCase()
+    : text;
+}
+
+function isWindowsPath(path: string): boolean {
+  return rootLengthOf(path) > 1;
+}
+
+function withoutTrailingSeparator(root: string): string {
+  return root.replace(isWindowsPath(root) ? /[\\/]+$/ : /\/+$/, "");
 }

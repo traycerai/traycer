@@ -35,8 +35,8 @@ Sweep lists each worktree with its branch, repository, path, status, and availab
 |---|---|
 | **Landed** | Traycer has evidence that the current work landed, such as a merged PR matching the current commit or commits contained in the default branch. A merged PR alone does not prove later changes are safe to remove. |
 | **At base commit** | No committed work has been added beyond the starting point, and no uncommitted changes were found. |
-| **Review** / **May hold work that is not merged** | There may be uncommitted changes, unmerged or unpushed commits, unmerged submodule work, a detached HEAD, or information Traycer could not verify. Read the row's explanation before selecting it. |
-| **Also used by a task outside this sweep** | Removing this worktree also leaves that other Task's saved run location pointing to a missing checkout. It starts unchecked even if its work has landed. |
+| **Review** / **Review before removing** | There may be uncommitted changes, unmerged or unpushed commits, unmerged submodule work, a detached HEAD, or information Traycer could not verify. Read the row's explanation before selecting it. |
+| **Also used by N other tasks** | Removing this worktree also leaves that other Task's saved run location pointing to a missing checkout. It starts unchecked even if its work has landed. |
 | **In use** | Something is using the worktree. It starts unchecked; selecting it requires reviewing what will be stopped. |
 | **Orphaned** | The directory or Git metadata is missing or broken. Cleanup requires forced removal and is not preselected. |
 | **Still checking** | Facts are not verified yet. Wait for the check or use **Refresh**. |

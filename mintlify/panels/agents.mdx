@@ -29,7 +29,7 @@ The composer is the prompt area for an agent. See [Composer](/panels/agents/comp
 | **Coding agent / model** | Pick the coding agent and model. ⌃⌥M / Alt+Shift+M opens the model picker.                              |
 | **Permissions**          | Decide what the agent can do before asking. See [Permissions](#permissions).                             |
 | **Effort**               | Choose reasoning depth when the selected model supports it.                                              |
-| **Fast mode**            | Use a faster service tier when the selected model offers one.                                            |
+| **Speed**                | Use a faster service tier when the selected model offers one.                                            |
 | **Ultracode**            | Request Claude Code's multi-agent mode for this agent, where offered. See [Ultracode](#ultracode). |
 | **Attach**               | Attach images and files. Add files and folders with `@` mentions, drag and drop, or paste. See [Attachments and voice](#attachments-and-voice). |
 | **Skills and commands**  | Type `/` or `$` to use the coding agent's commands and skills. See [Artifact workflow](/concepts/artifact-workflow) for Traycer's planning skills. |
@@ -79,7 +79,7 @@ The picker's Auto option shows a short description only. Which judge reviews and
 
 ### Approvals
 
-When an agent needs your OK, a **Permission needed** card appears in the composer area with **Allow** and **Deny**. When two or more requests are waiting, the card also offers **Allow all** and **Deny all**. File edits waiting for permission get their own **Allow this edit?** card with the same controls.
+When an agent needs your OK, a **Permission needed** card appears in the composer area with **Allow** and **Deny**. When two or more requests are waiting, the card also offers **Allow all** and **Deny all**. File edits get their own card: use **Allow** or **Deny** on it. **Allow all** skips requests that need their own answer.
 
 When the card shortens the input or shows only a summary, expand **Full command** (**Full input** for tools other than commands) to read all of it before you decide. A command keeps its original line breaks. The card leaves this out when it already shows the whole input.
 
@@ -89,9 +89,9 @@ When Auto mode sends a command to you, the card can offer **Allow from now on…
 
 **Effort** controls the reasoning level for models that support it. The available levels depend on the selected coding agent and model.
 
-**Fast mode** appears only when the selected model offers a faster service tier. Its button is named after the provider's tier, for example **Fast**.
+**Speed** appears only when the selected model offers a faster service tier. Its button is named after the provider's tier, for example **Fast**.
 
-Both live in the footer of the model picker: drag the **Effort** slider to change the effort, and click the fast-mode button to turn it on. The model chip shows the effort you picked. While the picker is open, ⌥1–9 / Alt+1–9 sets the effort and ⌥0 / Alt+0 toggles fast mode. To pick the effort from a list of buttons instead of a slider, change **Reasoning control** in [Layout](/settings/layout) › **Composer**.
+Both live in the footer of the model picker: drag the **Effort** slider to change the effort, and click the speed button to turn the faster tier on. The model chip shows the effort you picked. While the picker is open, ⌥1–9 / Alt+1–9 sets the effort and ⌥0 / Alt+0 toggles the faster tier. To pick the effort from a list of buttons instead of a slider, change **Reasoning control** in [Layout](/settings/layout) › **Composer**.
 
 <FeatureVideo src="https://assets.traycer.ai/docs/videos/thinking-effort-fast-mode.mp4" label="Raise the thinking effort and turn on fast mode" />
 
@@ -170,7 +170,7 @@ A fork is a new agent that starts with a copy of the conversation up to a chosen
 Click **Fork conversation** under a finished reply to open the fork dialog:
 
 - **Title** names the fork. It starts as "Fork - " plus the original title.
-- **Harness** picks the coding agent, model, thinking effort, and fast mode. The fork can use a different coding agent from the original.
+- **Model** picks the coding agent, model, effort, and speed. The fork can use a different coding agent from the original.
 - The host and workspace controls choose where the fork runs.
 
 Click **Fork**, or press ⌘Enter / Ctrl+Enter. Where the new tile opens follows **Open new tiles** in [Opening behavior](/settings/opening-behavior).

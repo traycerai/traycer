@@ -258,10 +258,10 @@ function analyticsCommandForItem(
   if (item.id.startsWith("open:terminals:")) return "open_terminal";
   if (item.id.startsWith("epic:")) return "open_task";
   if (item.id.startsWith("bot:")) return "open_bot";
+  if (item.id.startsWith("nav:settings/")) return "open_settings";
   if (item.id === "help:report-issue") return "report_issue";
   if (item.actionId === "epic.new") return "create_task";
   if (item.actionId === "epic.duplicate-tab") return "duplicate_tab";
-  if (item.actionId === "app.settings.open") return "open_settings";
   if (item.actionId === "app.history.open") return "open_task";
   if (item.actionId === "app.terminal.new") return "open_terminal";
   return null;

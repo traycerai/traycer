@@ -1,21 +1,20 @@
 import { use } from "react";
 import { ChatWorkspaceRootsContext } from "@/components/chat/chat-workspace-roots-context";
-import { splitWorkspacePrefixes } from "./tool-row-display";
+import { FIND_TEXT_ATTR } from "@/lib/find-engine/find-blocks";
+import { hiddenPathPrefixLength } from "./tool-row-display";
 
 /**
- * Text whose paths under the chat's folders are drawn from the folder on. The
- * hidden part stays in the DOM: a screen reader and a copy get the whole path,
- * and find paints what its index counted.
+ * A path drawn from the chat's folder on. The rest stays in the DOM for a
+ * screen reader and a copy, and find matches the whole path on the drawn part.
  */
-export function ShortPathText(props: { readonly text: string }) {
-  const roots = use(ChatWorkspaceRootsContext);
-  return splitWorkspacePrefixes(props.text, roots).map((part) =>
-    part.hidden ? (
-      <span key={part.offset} className="sr-only">
-        {part.text}
-      </span>
-    ) : (
-      part.text
-    ),
+export function ShortPathText(props: { readonly path: string }) {
+  const { path } = props;
+  const hidden = hiddenPathPrefixLength(path, use(ChatWorkspaceRootsContext));
+  if (hidden === 0) return path;
+  return (
+    <>
+      <span className="sr-only">{path.slice(0, hidden)}</span>
+      <span {...{ [FIND_TEXT_ATTR]: path }}>{path.slice(hidden)}</span>
+    </>
   );
 }

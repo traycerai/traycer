@@ -3,6 +3,7 @@ import {
   FIND_BLOCK_ATTR,
   FIND_HIT_ATTR,
   FIND_MIRROR_ATTR,
+  FIND_TEXT_ATTR,
   FIND_VISIBLE_ATTR,
   type FindBlockHit,
 } from "@/lib/find-engine/find-blocks";
@@ -319,10 +320,13 @@ function collectRanges(
 
   let node = walker.nextNode() as Text | null;
   while (node !== null) {
-    for (const match of findTextMatches(node.data, query, matchCase)) {
+    const text = node.parentElement?.getAttribute(FIND_TEXT_ATTR) ?? node.data;
+    const undrawn = text.length - node.data.length;
+    for (const match of findTextMatches(text, query, matchCase)) {
       const range = new Range();
-      range.setStart(node, match.offset);
-      range.setEnd(node, match.offset + match.length);
+      const end = match.offset + match.length - undrawn;
+      range.setStart(node, Math.max(0, match.offset - undrawn));
+      range.setEnd(node, end > 0 ? end : node.data.length);
       ranges.push(range);
     }
     node = walker.nextNode() as Text | null;

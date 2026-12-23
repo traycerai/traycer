@@ -418,7 +418,7 @@ export function FileChangeHeader(props: FileChangeHeaderProps) {
       {target === null ? (
         <FilePathTooltip content={filePath} side="bottom">
           <StartTruncatedText className="min-w-0 flex-1 font-mono text-code text-foreground/85">
-            <ShortPathText text={label} />
+            <ShortPathText path={label} />
           </StartTruncatedText>
         </FilePathTooltip>
       ) : (
@@ -495,7 +495,7 @@ function OpenableFilePath(props: {
           isDraggable ? grabCursor : "cursor-pointer",
         )}
       >
-        <ShortPathText text={props.label} />
+        <ShortPathText path={props.label} />
       </StartTruncatedText>
     </FilePathTooltip>
   );

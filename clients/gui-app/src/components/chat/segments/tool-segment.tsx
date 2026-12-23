@@ -83,7 +83,7 @@ import type {
 import { ArtifactRow } from "./artifact-row";
 import { ShortPathText } from "./short-path-text";
 import { ToolImageGallery } from "./tool-image-gallery";
-import { genericToolRowName } from "./tool-row-display";
+import { genericToolRowName, isPathTitle } from "./tool-row-display";
 import {
   ExternalReplyStatus,
   NotDeliveredBadge,
@@ -158,7 +158,7 @@ interface GenericToolHeaderProps {
   readonly toolName: string;
   readonly summary: string | null;
   /** The summary is a command line, whose paths are part of what was run. */
-  readonly summaryIsCommand: boolean;
+  readonly summaryIsPath: boolean;
   readonly progress: string | null;
   readonly badgeState: ToolBadgeState;
   readonly endState: SegmentEndState;
@@ -511,7 +511,7 @@ function GenericToolSegment(props: ToolSegmentProps) {
     <GenericToolHeader
       toolName={toolName}
       summary={headerLine}
-      summaryIsCommand={inputDetail?.kind === "command"}
+      summaryIsPath={isPathTitle(headerLine, inputDetail)}
       progress={progress}
       badgeState={badgeState}
       endState={endState}
@@ -626,7 +626,6 @@ function GenericToolHeader(props: GenericToolHeaderProps) {
   );
 
   if (props.layout === "stacked") {
-    const runningLine = runningToolLine(props.summary, props.progress);
     return (
       <>
         <Icon
@@ -646,11 +645,11 @@ function GenericToolHeader(props: GenericToolHeaderProps) {
               className="mt-[0.2rem] h-2.5 w-3 shrink-0 rounded-bl-sm border-b border-l border-muted-foreground/35"
             />
             <span className="min-w-0 flex-1 truncate font-mono text-code">
-              {props.summaryIsCommand ? (
-                runningLine
-              ) : (
-                <ShortPathText text={runningLine} />
-              )}
+              <RunningToolLine
+                summary={props.summary}
+                summaryIsPath={props.summaryIsPath}
+                progress={props.progress}
+              />
             </span>
           </span>
         </span>
@@ -673,10 +672,10 @@ function GenericToolHeader(props: GenericToolHeaderProps) {
             ·
           </span>
           <span className="min-w-0 flex-1 truncate font-mono text-code text-muted-foreground">
-            {props.summaryIsCommand ? (
-              props.summary
+            {props.summaryIsPath ? (
+              <ShortPathText path={props.summary} />
             ) : (
-              <ShortPathText text={props.summary} />
+              props.summary
             )}
           </span>
         </>
@@ -720,15 +719,20 @@ function ToolHeaderElapsedLabel(props: {
   return null;
 }
 
-function runningToolLine(
-  summary: string | null,
-  progress: string | null,
-): string {
+function RunningToolLine(props: {
+  readonly summary: string | null;
+  readonly summaryIsPath: boolean;
+  readonly progress: string | null;
+}): ReactNode {
+  const { progress, summary } = props;
   if (progress !== null && progress.trim().length > 0) return progress;
-  if (summary !== null && summary.trim().length > 0) {
-    return `Running ${summary}`;
-  }
-  return "Running";
+  if (summary === null || summary.trim().length === 0) return "Running";
+  if (!props.summaryIsPath) return `Running ${summary}`;
+  return (
+    <>
+      Running <ShortPathText path={summary} />
+    </>
+  );
 }
 
 function ToolSegmentBody(props: ToolSegmentBodyProps) {

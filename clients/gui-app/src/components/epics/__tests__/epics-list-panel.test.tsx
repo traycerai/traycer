@@ -1514,10 +1514,23 @@ describe("<EpicsListPanel />", () => {
       });
       fireEvent.change(input, { target: { value: "picked" } });
 
-      fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+      fireEvent.click(screen.getByRole("button", { name: "Clear" }));
 
       expect((input as HTMLInputElement).value).toBe("");
       expect(useHistorySearchStore.getState().search.query).toBe("ambient");
+    });
+
+    it("offers no delete and no new task, which the split's own chooser has", async () => {
+      renderPickerPanel();
+      fireEvent.contextMenu(await screen.findByTestId("epics-list-row-card"));
+      expect(await screen.findByTestId("epics-list-row-open")).toBeTruthy();
+      expect(screen.queryByTestId("epics-list-row-delete-menu")).toBeNull();
+      cleanup();
+
+      testState.items = [];
+      renderPickerPanel();
+      expect(await screen.findByTestId("epics-list-empty")).toBeTruthy();
+      expect(screen.queryByTestId("epics-list-empty-new-task")).toBeNull();
     });
 
     it("starts from the default search on every mount", async () => {
@@ -3492,15 +3505,22 @@ describe("<EpicsListPanel />", () => {
 
     fireEvent.contextMenu(await screen.findByTestId("epics-list-row-card"));
 
-    const labels = (await screen.findAllByRole("menuitem")).map(
-      (item) => item.textContent,
-    );
-    expect(labels[0]).toBe("Open");
-    expect(labels.indexOf("Pin")).toBeLessThan(labels.indexOf("Rename"));
-    expect(labels.at(-1)).toBe("Delete task…");
-    const menu = screen.getByRole("menu");
-    const last = menu.lastElementChild;
-    expect(last?.getAttribute("role")).toBe("menuitem");
+    const menu = await screen.findByRole("menu");
+    expect(
+      Array.from(menu.children).map((child) =>
+        child.getAttribute("role") === "separator" ? "—" : child.textContent,
+      ),
+    ).toEqual([
+      "Open",
+      "Open in backgroundAlready open",
+      "—",
+      "Pin",
+      "Rename",
+      "Type",
+      "Move to…",
+      "—",
+      "Delete task…",
+    ]);
     fireEvent.click(screen.getByTestId("epics-list-row-delete-menu"));
     expect(await screen.findByTestId("delete-tasks-dialog")).toBeTruthy();
   });
@@ -5580,7 +5600,7 @@ describe("<EpicsListPanel />", () => {
       "delete-tasks-worktree-checkbox",
     );
     expect(checkbox.getAttribute("aria-checked")).toBe("false");
-    screen.getByText(/commits that were never pushed/i);
+    screen.getByText(/couldn't verify whether its commits were pushed/i);
   });
 
   it("includes a dirty worktree once its warning row is checked", async () => {
@@ -6056,7 +6076,7 @@ describe("<EpicsListPanel />", () => {
     });
     expect(await within(filterButton).findByText("2")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     await waitFor(() => {
       expect(useHistorySearchStore.getState().search).toMatchObject({
         taskKinds: [],

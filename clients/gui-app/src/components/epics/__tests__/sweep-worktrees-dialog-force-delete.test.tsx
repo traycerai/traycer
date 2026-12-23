@@ -513,6 +513,54 @@ describe("SweepWorktreesDialog ergonomics", () => {
     ).toContain(formatUnknownHolderConsequence("feat-octopus"));
   });
 
+  it("says what an unproven and a shared row put at risk", () => {
+    const row = {
+      tier: "review",
+      defaultChecked: false,
+      disabled: false,
+      holders: [],
+      holdersStatus: "ready",
+    } as const;
+    testState.rows = [
+      {
+        ...row,
+        entry: worktreeEntry({
+          worktreePath: "/wt/dirty",
+          branch: "feat-dirty",
+          inUse: false,
+          uncommittedCount: 2,
+        }),
+        note: "not-landed",
+      },
+      {
+        ...row,
+        entry: worktreeEntry({
+          worktreePath: "/wt/shared",
+          branch: "feat-shared",
+          inUse: false,
+          owners: [
+            {
+              epicId: "epic-2",
+              ownerKind: "chat",
+              ownerId: "chat-2",
+              updatedAt: 1,
+            },
+          ],
+        }),
+        note: "shared",
+      },
+    ];
+    renderDialog();
+    expect(
+      screen
+        .getAllByTestId("sweep-worktrees-hint")
+        .map((hint) => hint.textContent),
+    ).toEqual([
+      "Review before removing: 2 uncommitted changes.",
+      "Also used by 1 other task. That task will lose access to this worktree.",
+    ]);
+  });
+
   it("does not treat a loading holder inventory as unknown", () => {
     testState.rows = [
       {

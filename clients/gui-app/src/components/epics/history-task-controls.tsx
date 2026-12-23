@@ -105,7 +105,6 @@ export function HistoryTaskControls(
               search={props.search}
               onSearchChange={props.onSearchChange}
               facets={props.facets}
-              onClearFilters={props.filters.onClear}
             />
           </div>
           <div className="flex shrink-0 items-center gap-1">

@@ -7,8 +7,29 @@ import { ContextMenuItem } from "@/components/ui/context-menu";
 // The open actions of a task row's right-click menu, shared by History and the
 // start page's Current tasks so a task behaves the same wherever it is listed.
 
+/** `onOpenInNewWindow` is `null` where the app cannot open one. */
+export function HistoryOpenMenuItems(props: {
+  readonly item: HistoryItem;
+  readonly isOpen: boolean;
+  readonly onOpen: () => void;
+  readonly onOpenInNewWindow: (() => void) | null;
+}): ReactNode {
+  return (
+    <>
+      <HistoryOpenMenuItem onSelect={props.onOpen} />
+      <HistoryOpenInBackgroundMenuItem
+        item={props.item}
+        isOpen={props.isOpen}
+      />
+      {props.onOpenInNewWindow === null ? null : (
+        <HistoryOpenInNewWindowMenuItem onSelect={props.onOpenInNewWindow} />
+      )}
+    </>
+  );
+}
+
 /** Opens the task as a click on its row does. */
-export function HistoryOpenMenuItem(props: {
+function HistoryOpenMenuItem(props: {
   readonly onSelect: () => void;
 }): ReactNode {
   return (
@@ -26,7 +47,7 @@ export function HistoryOpenMenuItem(props: {
 // route (migrationSource=phase), which a plain canvas tab can't carry, so it
 // would activate into the wrong (non-migration) surface. New Window stays
 // available - it goes through the route.
-export function HistoryOpenInBackgroundMenuItem(props: {
+function HistoryOpenInBackgroundMenuItem(props: {
   readonly item: HistoryItem;
   readonly isOpen: boolean;
 }): ReactNode {
@@ -48,7 +69,7 @@ export function HistoryOpenInBackgroundMenuItem(props: {
   );
 }
 
-export function HistoryOpenInNewWindowMenuItem(props: {
+function HistoryOpenInNewWindowMenuItem(props: {
   readonly onSelect: () => void;
 }): ReactNode {
   return (

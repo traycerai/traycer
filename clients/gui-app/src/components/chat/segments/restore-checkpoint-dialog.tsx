@@ -271,7 +271,7 @@ function RestoreProgressBar(props: {
         />
       </div>
       <p className="text-ui-xs text-muted-foreground">
-        Undone {processed} of {total}
+        Undoing changes · {processed} of {total} files processed
       </p>
     </div>
   );

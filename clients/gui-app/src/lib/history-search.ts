@@ -172,12 +172,12 @@ export function isHistoryPath(pathname: string): boolean {
 /** Delay before flushing typed `/epics` search queries into the URL and server request. */
 export const HISTORY_SEARCH_DEBOUNCE_MS = 250;
 
-export const DEFAULT_HISTORY_SEARCH: HistorySearchState = {
+/** Every filter off, leaving the typed search and the sort alone. */
+export const NO_HISTORY_FILTERS = {
   taskKinds: [],
   labelNames: [],
   labelMode: "any",
   environmentIds: [],
-  query: "",
   repos: [],
   repoMode: "any",
   workspaces: [],
@@ -185,6 +185,11 @@ export const DEFAULT_HISTORY_SEARCH: HistorySearchState = {
   chatHosts: [],
   chatHostMode: "any",
   ownershipScopes: [],
+} satisfies HistorySearchPatch;
+
+export const DEFAULT_HISTORY_SEARCH: HistorySearchState = {
+  ...NO_HISTORY_FILTERS,
+  query: "",
   sort: "recent",
   sortExplicit: false,
 };

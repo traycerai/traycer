@@ -25,7 +25,7 @@ import {
   registerActiveDraftsControl,
   resetActiveDraftsControlForTests,
 } from "@/lib/commands/active-drafts-control-registry";
-import { resolvePins } from "@/lib/commands/grouping";
+import { resolveSavedRows } from "@/lib/commands/grouping";
 import { composerSource } from "@/lib/commands/sources/composer.source";
 import { useRegisterActiveModelPicker } from "@/hooks/command-palette/use-register-active-model-picker";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -585,26 +585,29 @@ describe("composerSource", () => {
     expect(item?.description).toBe("Claude Opus 4.8");
   });
 
-  it("shows a pin saved as the model list as Change model…, or as the list where there is no picker", () => {
-    registerFocusedComposerControls(
-      "landing",
-      stubControls({}),
-      TEST_HOST_CLIENT,
-      null,
-    );
-    const pinnedRows = (): ReadonlyArray<string> => [
-      ...resolvePins(
-        ["composer:switch-model"],
-        captureItems(null, "landing"),
-      ).savedIdsByRowId.keys(),
-    ];
-    expect(pinnedRows()).toEqual(["composer:switch-model"]);
-    registerActiveModelPicker({
-      toggle: () => undefined,
-      getSelectionSummary: () => "Claude Opus 4.8",
-    });
-    expect(pinnedRows()).toEqual(["composer:open-model-picker"]);
-  });
+  it.each(["composer:switch-model", "composer:open-model-picker"])(
+    "shows a pin saved as %s on whichever model row the composer lists",
+    (savedId) => {
+      registerFocusedComposerControls(
+        "landing",
+        stubControls({}),
+        TEST_HOST_CLIENT,
+        null,
+      );
+      const pinnedRows = (): ReadonlyArray<string> => [
+        ...resolveSavedRows(
+          [savedId],
+          captureItems(null, "landing"),
+        ).savedIdsByRowId.keys(),
+      ];
+      expect(pinnedRows()).toEqual(["composer:switch-model"]);
+      registerActiveModelPicker({
+        toggle: () => undefined,
+        getSelectionSummary: () => "Claude Opus 4.8",
+      });
+      expect(pinnedRows()).toEqual(["composer:open-model-picker"]);
+    },
+  );
 
   it("refreshes the Change model… summary when the top picker is swapped", () => {
     registerFocusedComposerControls(

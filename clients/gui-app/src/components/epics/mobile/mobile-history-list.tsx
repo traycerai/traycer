@@ -293,6 +293,7 @@ function MobileHistoryListBody(props: MobileHistoryListBodyProps): ReactNode {
   if (props.items.length === 0) {
     return (
       <EpicsListNoRows
+        offersNewTask
         cloudPagePending={props.cloudPagePending}
         cloudPageUnavailable={props.completeness?.cloudPage === "unavailable"}
         hasActiveFilters={props.hasActiveFilters}

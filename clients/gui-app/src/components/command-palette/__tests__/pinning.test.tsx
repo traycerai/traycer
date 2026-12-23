@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -11,6 +11,9 @@ import {
 import type { ReactNode } from "react";
 import { CommandPaletteRoot } from "@/providers/command-palette-provider";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
+import { LIST_FULL } from "@/lib/persist/device-preference-lists";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
+import type { PreferenceOperation } from "@traycer-clients/shared/preference-field-edits";
 import { useCommandPaletteStore } from "@/stores/command-palette/command-palette-store";
 
 function noopRouter(): KeybindingRouter {
@@ -46,14 +49,31 @@ function resetStore(): void {
   });
 }
 
+const navigation = vi.fn<(where: string) => void>();
+
+/** A router every merged row can run on, reporting what it ran. */
+function navigableRouter(): KeybindingRouter {
+  return {
+    ...noopRouter(),
+    navigateToTabIntent: () => navigation("tab"),
+    goBack: () => navigation("back"),
+    goForward: () => navigation("forward"),
+    isHistoryNavAvailable: () => true,
+    canGoBack: () => true,
+    canGoForward: () => true,
+  };
+}
+
 describe("pinning in palette shell", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    navigation.mockClear();
     resetStore();
   });
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     resetStore();
   });
 
@@ -87,21 +107,19 @@ describe("pinning in palette shell", () => {
   });
 
   it.each([
-    ["nav:epics", "Open history", "action:app.history.open"],
-    ["action:app.settings.open", "Open settings…", "nav:settings"],
-    ["history:back", "Go back", "action:nav.back"],
-    ["history:forward", "Go forward", "action:nav.forward"],
+    ["nav:epics", "Open history", "action:app.history.open", null],
+    ["action:app.settings.open", "Open settings…", "nav:settings", null],
+    ["history:back", "Go back", "action:nav.back", "back"],
+    ["history:forward", "Go forward", "action:nav.forward", "forward"],
   ])(
     "a pin saved as %s shows as one %s row, runs it, and unpins",
-    async (savedId, label, rowId) => {
+    async (savedId, label, rowId, navigated) => {
       useCommandPaletteStore.setState({
         open: true,
         pinnedIds: [savedId, "theme:change"],
       });
       const palette = (
-        <CommandPaletteRoot
-          adapter={{ ...noopRouter(), isHistoryNavAvailable: () => true }}
-        >
+        <CommandPaletteRoot adapter={navigableRouter()}>
           <div>app</div>
         </CommandPaletteRoot>
       );
@@ -114,6 +132,9 @@ describe("pinning in palette shell", () => {
       await waitFor(() => {
         expect(useCommandPaletteStore.getState().recentIds).toEqual([rowId]);
       });
+      if (navigated !== null) {
+        expect(navigation).toHaveBeenCalledExactlyOnceWith(navigated);
+      }
 
       unmount();
       useCommandPaletteStore.setState({ open: true, recentIds: [] });
@@ -161,31 +182,77 @@ describe("pinning in palette shell", () => {
   it("offers pins with no row for unpinning once they block a pin", async () => {
     useCommandPaletteStore.setState({
       open: true,
-      pinnedIds: ["nav:epics", "x:1", "x:2", "x:3", "x:4"],
+      pinnedIds: [
+        "nav:epics",
+        "composer:switch-provider",
+        "epic:1",
+        "bot:task-2:chat",
+        "x:4",
+      ],
+      query: "settings",
     });
     render(wrap(<div>app</div>));
     const settingsPin = await screen.findByTestId(
       "command-palette-pin-nav:settings",
     );
-    expect(screen.queryByText("Unpin command")).toBeNull();
+    expect(screen.queryByText(/^Unpin/)).toBeNull();
 
     fireEvent.pointerDown(settingsPin);
     const missing = await screen.findByRole("group", {
       name: "Pinned, not available here",
     });
-    expect(within(missing).getAllByRole("option")).toHaveLength(4);
-    fireEvent.click(within(missing).getAllByText("Unpin command")[1]);
+    // The search that found the row to pin does not hide the way to make room.
+    expect(
+      within(missing)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual([
+      "Unpin Change provider…",
+      "Unpin a task",
+      "Unpin a bot",
+      "Unpin a command",
+    ]);
+    fireEvent.click(within(missing).getByText("Unpin a task"));
     expect(useCommandPaletteStore.getState().open).toBe(true);
     fireEvent.pointerDown(
       screen.getByTestId("command-palette-pin-nav:settings"),
     );
     expect(useCommandPaletteStore.getState().pinnedIds).toEqual([
       "nav:epics",
-      "x:1",
-      "x:3",
+      "composer:switch-provider",
+      "bot:task-2:chat",
       "x:4",
       "nav:settings",
     ]);
+  });
+
+  it("offers them too when another window took the last slot", async () => {
+    let refuse: (operation: PreferenceOperation, reason: string) => void = () =>
+      undefined;
+    vi.spyOn(preferenceStorage, "subscribeRefusals").mockImplementation(
+      (_key, listener) => {
+        refuse = listener;
+        return () => undefined;
+      },
+    );
+    useCommandPaletteStore.setState({
+      open: true,
+      pinnedIds: ["x:1", "x:2", "x:3", "x:4", "x:5"],
+    });
+    render(wrap(<div>app</div>));
+    await screen.findByTestId("command-palette-pin-nav:settings");
+
+    act(() => {
+      refuse(
+        { kind: "list-add", list: "palette-pins", item: "nav:settings" },
+        LIST_FULL,
+      );
+    });
+
+    const missing = await screen.findByRole("group", {
+      name: "Pinned, not available here",
+    });
+    expect(within(missing).getAllByRole("option")).toHaveLength(5);
   });
 
   it("pin action does not dispatch the underlying command", async () => {

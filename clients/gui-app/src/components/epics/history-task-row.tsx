@@ -84,7 +84,7 @@ export interface HistoryTaskRowProps {
   /**
    * The row's right-click menu, in three groups: ways to open it, then pin,
    * rename and labels, then what removes something. Pin comes from
-   * `onSetPinned`.
+   * `onSetPinned`. No menu at all where `openMenuItems` is null.
    */
   readonly openMenuItems: ReactNode;
   readonly organizeMenuItems: ReactNode;
@@ -251,33 +251,39 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
           {props.selectionControl}
         </div>
       )}
-      {isDeleting ? (
-        rowCard
-      ) : (
-        <ContextMenu>
-          <ContextMenuTrigger asChild>{rowCard}</ContextMenuTrigger>
-          <ContextMenuContent
-            onCloseAutoFocus={(event) => event.preventDefault()}
-          >
-            {props.openMenuItems}
-            <ContextMenuSeparator className="last:hidden" />
-            {props.onSetPinned === null || props.selectionMode ? null : (
-              <HistoryPinMenuItem
-                item={props.item}
-                isPending={props.isPinPending}
-                onSetPinned={props.onSetPinned}
-              />
-            )}
-            {props.organizeMenuItems}
-            {props.removeMenuItems === null ||
-            props.item.taskType === "phase" ? null : (
-              <ContextMenuSeparator className="last:hidden" />
-            )}
-            {props.removeMenuItems}
-          </ContextMenuContent>
-        </ContextMenu>
-      )}
+      <HistoryRowContextMenu row={props}>{rowCard}</HistoryRowContextMenu>
     </li>
+  );
+}
+
+/** The row's right-click menu, around the row; the row alone where it has none. */
+function HistoryRowContextMenu(props: {
+  readonly row: HistoryTaskRowProps;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { row } = props;
+  if (row.isDeleting || row.openMenuItems === null) return props.children;
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{props.children}</ContextMenuTrigger>
+      <ContextMenuContent onCloseAutoFocus={(event) => event.preventDefault()}>
+        {row.openMenuItems}
+        <ContextMenuSeparator className="last:hidden" />
+        {row.onSetPinned === null || row.selectionMode ? null : (
+          <HistoryPinMenuItem
+            item={row.item}
+            isPending={row.isPinPending}
+            onSetPinned={row.onSetPinned}
+          />
+        )}
+        {row.organizeMenuItems}
+        {row.removeMenuItems === null ||
+        row.item.taskType === "phase" ? null : (
+          <ContextMenuSeparator className="last:hidden" />
+        )}
+        {row.removeMenuItems}
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 

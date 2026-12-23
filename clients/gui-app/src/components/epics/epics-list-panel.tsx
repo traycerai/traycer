@@ -34,11 +34,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useShallow } from "zustand/react/shallow";
 import { Check, Paintbrush, Pencil, Search, Trash2, X } from "lucide-react";
 import { ContextMenuItem } from "@/components/ui/context-menu";
-import {
-  HistoryOpenInBackgroundMenuItem,
-  HistoryOpenInNewWindowMenuItem,
-  HistoryOpenMenuItem,
-} from "@/components/epics/history-row-open-menu-items";
+import { HistoryOpenMenuItems } from "@/components/epics/history-row-open-menu-items";
 import { openHistoryItemInBackground } from "@/components/epics/open-history-item-in-background";
 import {
   useHistoryOpenInNewWindowFlow,
@@ -1983,6 +1979,7 @@ function EpicsListBody(props: EpicsListBodyProps): ReactNode {
   if (items.length === 0) {
     return (
       <EpicsListNoRows
+        offersNewTask={selectionEnabled}
         cloudPagePending={cloudPagePending}
         cloudPageUnavailable={completeness?.cloudPage === "unavailable"}
         hasActiveFilters={hasActiveFilters}
@@ -2257,6 +2254,12 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
       <TooltipContent>{deleteDisabledTooltip}</TooltipContent>
     </Tooltip>
   );
+  const { canRequestDelete, hasOpenMenu } = historyRowMenuGate({
+    isPhase,
+    openInNewWindowAvailable,
+    canDelete: selectionEnabled && canDeleteItem,
+    selectionMode,
+  });
   const deleteControl = selectionMode ? null : (
     <HistoryRowDeleteControl
       item={item}
@@ -2333,13 +2336,16 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
       }
       hasSweepControl={rowSweep.isVisible}
       openMenuItems={
-        <>
-          <HistoryOpenMenuItem onSelect={openEpic} />
-          <HistoryOpenInBackgroundMenuItem item={item} isOpen={isOpen} />
-          {openInNewWindowAvailable ? (
-            <HistoryOpenInNewWindowMenuItem onSelect={openInNewWindow} />
-          ) : null}
-        </>
+        hasOpenMenu ? (
+          <HistoryOpenMenuItems
+            item={item}
+            isOpen={isOpen}
+            onOpen={openEpic}
+            onOpenInNewWindow={
+              openInNewWindowAvailable ? openInNewWindow : null
+            }
+          />
+        ) : null
       }
       organizeMenuItems={
         isPhase ? null : (
@@ -2364,7 +2370,7 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
             <HistorySweepMenuItem sweep={rowSweep} />
             <HistoryDeleteMenuItem
               epicId={item.epicId}
-              canDelete={canDeleteItem}
+              canDelete={canRequestDelete}
               onRequestDelete={onRequestDelete}
             />
           </>
@@ -2381,6 +2387,21 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
     />
   );
 });
+
+function historyRowMenuGate(args: {
+  readonly isPhase: boolean;
+  readonly openInNewWindowAvailable: boolean;
+  readonly canDelete: boolean;
+  readonly selectionMode: boolean;
+}): { readonly canRequestDelete: boolean; readonly hasOpenMenu: boolean } {
+  const canRequestDelete = args.canDelete && !args.selectionMode;
+  return {
+    canRequestDelete,
+    // A phase the app cannot open in a new window has only its row's press.
+    hasOpenMenu:
+      !args.isPhase || args.openInNewWindowAvailable || canRequestDelete,
+  };
+}
 
 function historySelectionDisabled(
   selectionMode: boolean,

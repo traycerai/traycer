@@ -51,7 +51,7 @@ describe("<StopChildrenDialog />", () => {
   it.each(KINDS)("names a %s tile's chat as %s", (kind, noun) => {
     render(inTile(kind, stopDialog([row("a"), row("b")])));
     expect(screen.getByRole("dialog").textContent).toContain(
-      `This ${noun} started 2 workers that are still running.`,
+      `Choose whether to stop this ${noun} alone or stop its running workers too.`,
     );
     expect(
       screen.getByRole("button", { name: `Stop only this ${noun}` }),
@@ -60,9 +60,6 @@ describe("<StopChildrenDialog />", () => {
 
   it("says the singular, and counts the bot itself in what Stop all stops", () => {
     render(inTile("bot", stopDialog([row("a")])));
-    expect(screen.getByRole("dialog").textContent).toContain(
-      "This bot started 1 worker that is still running.",
-    );
     expect(screen.getByText("Stop 1 worker too?")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Stop all 2" })).toBeTruthy();
   });

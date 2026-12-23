@@ -37,9 +37,9 @@ The **Files changed** panel above the composer lists every file the agent has ch
 | Control          | What it does                                                                                                                          |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | **Review all**   | Opens every changed file in one diff view. It is hidden while a turn is running.                                                      |
-| **Undo all**     | Asks **Undo changes to N files?**, then puts back every changed file to its state before this agent first edited it. Artifacts are included unless you clear the checkbox. |
-| Per-file undo    | Hover a file and click its undo icon to revert only that file. It does not ask for confirmation.                                     |
+| **Undo all**     | Asks first, then puts back files that can be undone to their state before this agent first edited them. Artifacts are included unless you clear the checkbox. |
+| Per-file undo    | Hover a file and click its undo icon to undo only that file. It does not ask for confirmation.                                     |
 
-The same limits apply: only the agent's owner can revert, only on the host that captured the changes, and not while a turn is running.
+The same limits apply: only the agent's owner can undo, only on the host that captured the changes, and not while a turn is running.
 
 To fold the panel into a small chip, set **Files changed** in [Layout](/settings/layout) › **Composer**.
