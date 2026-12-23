@@ -1977,6 +1977,24 @@ describe("what leaves the phone", () => {
     expect(eventWire(sent)).not.toContain("secret plan");
   });
 
+  it("sends a computer's error without its text", async () => {
+    const sent = startClient("production");
+    const failure = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "could not open the secret plan for the launch",
+      requestId: "req-77",
+      method: "epic.get",
+      fatalDetails: null,
+    });
+    captureException(failure);
+    await flushed();
+
+    expect(fieldOf(exceptionOf(eventsFrom(sent)[0]), "value")).toBe(
+      `code=RPC_ERROR method=epic.get requestId=req-77 <${failure.message.length} chars>`,
+    );
+    expect(eventWire(sent)).not.toContain("secret plan");
+  });
+
   it("masks a console line the same way at record time and on the wire", async () => {
     const punctuation = Array.from({ length: 1_400 }, () => "a1").join(" ");
     const options = sentryInitOptions(phoneConfig(""), NETWORK, true);

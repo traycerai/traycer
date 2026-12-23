@@ -9,8 +9,9 @@
  *
  * What the bar keeps out: an email address, a credential, a raw object dumped
  * into a report, and the path and query of a URL in the trail. What it keeps
- * in: an error's own wording as written, ids included, except in a console
- * line for one a host wrote (a computer's own words), and everything else a
+ * in: an error's own wording as written, ids included, unless a host wrote it
+ * (another computer's own words; `beforeSend` cuts it from the error a report
+ * is about, and the projection from a console line), and everything else a
  * report needs to be read - the trail, the build and phone it came from, the
  * tags gui-app and push registration set.
  *
@@ -59,10 +60,8 @@ import {
   type SessionItem,
   type SessionStatus,
 } from "@sentry/core";
-import {
-  STRUCTURED_LOG_PREFIX,
-  hostErrorLabels,
-} from "@traycer-clients/shared/platform/console-breadcrumb";
+import { STRUCTURED_LOG_PREFIX } from "@traycer-clients/shared/platform/console-breadcrumb";
+import { hostErrorLabels } from "@traycer-clients/shared/platform/host-error-report";
 import type { PushRegistrationFailure } from "./push-registration";
 import { REDACTED, maskReportText, originOf } from "./report-text-mask";
 

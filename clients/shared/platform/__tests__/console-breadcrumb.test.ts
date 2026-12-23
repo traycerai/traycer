@@ -40,6 +40,21 @@ describe("reduceConsoleBreadcrumbInPlace", () => {
     expect(breadcrumb.data?.arguments).toEqual(["label", "[error]", bare]);
   });
 
+  it("names an error held in an argument's plain object", () => {
+    const failure = new Error("a whole sentence");
+    const breadcrumb: ConsoleBreadcrumb = {
+      category: "console",
+      data: { arguments: ["label", { error: failure }] },
+    };
+
+    reduceConsoleBreadcrumbInPlace(breadcrumb);
+
+    expect(breadcrumb.data?.arguments).toEqual([
+      "label",
+      { error: `Error <${failure.message.length} chars>` },
+    ]);
+  });
+
   it("leaves a breadcrumb that is not a console one as it is", () => {
     const line = `[traycer-gui] {"fields":{"error":"a whole sentence"}}`;
     const failure = new Error("a whole sentence");

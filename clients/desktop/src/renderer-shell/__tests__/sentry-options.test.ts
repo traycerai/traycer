@@ -4,6 +4,7 @@ import { flush } from "@sentry/browser";
 import { captureException, init } from "@sentry/electron/renderer";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createAppQueryClient } from "@/lib/query-client";
+import { captureReportIssueError } from "@/lib/report-issue-error-capture";
 import { rendererSentryOptions } from "../sentry-options";
 
 // The log itself masks a path and what follows it, so the words that must stay
@@ -27,10 +28,10 @@ function hostFailure(): HostRpcError {
   });
 }
 
-/** Sends an unrelated error, and returns the event it left with, as text. */
-async function sentEvent(error: Error): Promise<string> {
+/** Reports one error, and returns the event it left with, as text. */
+async function sentEvent(report: () => void): Promise<string> {
   envelopes.length = 0;
-  captureException(error);
+  report();
   expect(await flush(2_000)).toBe(true);
   const events = envelopes.filter((envelope) =>
     envelope[1].some(([header]) => header.type === "event"),
@@ -101,7 +102,9 @@ describe("the app window's crash reports", () => {
     expect(warned.join("\n")).toContain("[query] request failed");
     expect(warned.join("\n")).toContain(HOST_WORDS);
 
-    const event = await sentEvent(new Error("an unrelated failure"));
+    const event = await sentEvent(() => {
+      captureException(new Error("an unrelated failure"));
+    });
     // The SDK moves each breadcrumb to the main process, whose next report
     // carries it, and keeps none for the window's own events.
     const mainProcess = scopes.join("\n");
@@ -124,8 +127,61 @@ describe("the app window's crash reports", () => {
     expect(mainProcess).toContain(`<${PROSE.length} chars>`);
   });
 
+  it.each([
+    {
+      name: "an unhandled rejection",
+      report: (): void => {
+        const rejection = new Event("unhandledrejection");
+        Object.defineProperty(rejection, "reason", { value: hostFailure() });
+        window.dispatchEvent(rejection);
+      },
+      appWords: [],
+    },
+    {
+      name: "an error screen's capture",
+      report: (): void => {
+        captureReportIssueError({
+          error: hostFailure(),
+          componentStack: null,
+          errorCode: null,
+          sourceAction: null,
+        });
+      },
+      appWords: [],
+    },
+    {
+      name: "an app error that has it as its cause",
+      report: (): void => {
+        captureException(new Error("app words", { cause: hostFailure() }));
+      },
+      appWords: ["app words"],
+    },
+  ])(
+    "reports $name without the computer's text",
+    async ({ report, appWords }) => {
+      scopes.length = 0;
+      const summary = `code=RPC_ERROR method=epic.get requestId=req-77 <${HOST_TEXT.length} chars>`;
+
+      const event = await sentEvent(report);
+
+      const mainProcess = scopes.join("\n");
+      for (const left of [event, mainProcess]) {
+        expect(left).not.toContain("secret plan");
+        expect(left).not.toContain("/Users/ann");
+        expect(left).toContain(summary);
+      }
+      // The SDK's own breadcrumb for the report did reach the main process.
+      expect(mainProcess).toContain('"category":"sentry.event"');
+      for (const words of appWords) {
+        expect(event).toContain(words);
+      }
+    },
+  );
+
   it("scrubs a credential out of the error it reports", async () => {
-    const event = await sentEvent(new Error(`sync failed for ${CREDENTIAL}`));
+    const event = await sentEvent(() => {
+      captureException(new Error(`sync failed for ${CREDENTIAL}`));
+    });
 
     expect(event).toContain("sync failed for csrftoken=<redacted>");
     expect(event).not.toContain("made-up-value");

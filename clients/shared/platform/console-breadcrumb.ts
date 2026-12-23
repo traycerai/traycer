@@ -8,7 +8,11 @@
  * a breadcrumb keeps what names a failure, and a text's length in its place.
  */
 
-import { isPlainRecord } from "@traycer/protocol/utils/text/sentry-scrub";
+import {
+  MAX_SCRUB_DEPTH,
+  isPlainRecord,
+} from "@traycer/protocol/utils/text/sentry-scrub";
+import { hostErrorSummary, lengthOf } from "./host-error-report";
 
 /** Starts every line gui-app's logger writes, before its record as JSON. */
 export const STRUCTURED_LOG_PREFIX = "[traycer-gui]";
@@ -21,35 +25,6 @@ const NAME_LIKE = /^[A-Za-z0-9_.:-]{1,80}$/;
 
 /** The fields that hold an error's own text, even when it is a single word. */
 const ERROR_TEXT_KEYS: ReadonlySet<string> = new Set(["message", "stack"]);
-
-export interface HostErrorLabels {
-  readonly code: string;
-  readonly method: string;
-  readonly requestId: string;
-}
-
-/**
- * The labels of an error a host answered a request with (`HostRpcError`), or
- * of its log record, and `null` for any other. Read from the fields, so that
- * the logger and the report filters need no part of the RPC framework.
- */
-export function hostErrorLabels(error: unknown): HostErrorLabels | null {
-  if (typeof error !== "object" || error === null) return null;
-  try {
-    if (!("code" in error && "method" in error && "requestId" in error)) {
-      return null;
-    }
-    const { code, method, requestId } = error;
-    return typeof code === "string" &&
-      typeof method === "string" &&
-      typeof requestId === "string"
-      ? { code, method, requestId }
-      : null;
-  } catch {
-    // Any console argument is asked, and reading one may throw.
-    return null;
-  }
-}
 
 export interface ConsoleBreadcrumb {
   category?: string | undefined;
@@ -81,13 +56,33 @@ export function reduceConsoleBreadcrumbInPlace(
 
 function reduceArgument(argument: unknown): unknown {
   if (typeof argument === "string") return reduceLogLine(argument);
-  if (argument instanceof Error) return errorNameOf(argument);
-  if (Array.isArray(argument)) {
-    return argument.map((entry: unknown) =>
-      entry instanceof Error ? errorNameOf(entry) : entry,
+  try {
+    return nameErrors(argument, 0);
+  } catch {
+    return `[${typeof argument}]`;
+  }
+}
+
+/** The value with every `Error` in its arrays and plain objects named. */
+function nameErrors(value: unknown, depth: number): unknown {
+  if (value instanceof Error) return errorNameOf(value);
+  if (depth >= MAX_SCRUB_DEPTH) return value;
+  if (Array.isArray(value)) {
+    return value.map((entry: unknown) => nameErrors(entry, depth + 1));
+  }
+  // A plain object only: an element or a class instance can be a whole graph.
+  if (
+    isPlainRecord(value) &&
+    Object.getPrototypeOf(value) === Object.prototype
+  ) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        key,
+        nameErrors(entry, depth + 1),
+      ]),
     );
   }
-  return argument;
+  return value;
 }
 
 // These run inside the app's own console call, where an object that throws
@@ -102,12 +97,8 @@ function textOf(value: unknown): string {
 
 function errorNameOf(error: Error): string {
   try {
-    const labels = hostErrorLabels(error);
-    const host =
-      labels === null
-        ? ""
-        : ` code=${labels.code} method=${labels.method} requestId=${labels.requestId}`;
-    return `${error.name}${host} ${lengthOf(String(error.message))}`;
+    const summary = hostErrorSummary(error) ?? lengthOf(String(error.message));
+    return `${error.name} ${summary}`;
   } catch {
     return "[error]";
   }
@@ -149,8 +140,4 @@ function reduceField(key: string, value: unknown): unknown {
     );
   }
   return value;
-}
-
-function lengthOf(text: string): string {
-  return `<${text.length} chars>`;
 }

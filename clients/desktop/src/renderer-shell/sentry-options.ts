@@ -1,5 +1,6 @@
 import type { BrowserOptions } from "@sentry/browser";
 import { reduceConsoleBreadcrumbInPlace } from "@traycer-clients/shared/platform/console-breadcrumb";
+import { cutHostErrorTextInPlace } from "@traycer-clients/shared/platform/host-error-report";
 import {
   scrubSentryBreadcrumbInPlace,
   scrubSentryEventInPlace,
@@ -24,10 +25,12 @@ export function rendererSentryOptions(
     // The renderer's own egress filter, and not just a URL rewrite: an
     // unhandled error uploads its message verbatim in
     // `exception.values[].value`, which is routinely a credential a page or
-    // an RPC error rendered into text. This is the same shaping the main
-    // process applies, from the same detection leaf.
-    beforeSend: (event) => {
+    // an RPC error rendered into text, and for an error a computer sent is
+    // that computer's own words. This is the same shaping the main process
+    // applies, from the same detection leaf.
+    beforeSend: (event, hint) => {
       if (isElectronWebviewDetachNoise(event)) return null;
+      cutHostErrorTextInPlace(event, hint.originalException);
       scrubSentryEventInPlace(event);
       return event;
     },

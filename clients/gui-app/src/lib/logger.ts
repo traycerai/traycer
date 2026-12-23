@@ -1,7 +1,5 @@
-import {
-  STRUCTURED_LOG_PREFIX,
-  hostErrorLabels,
-} from "@traycer-clients/shared/platform/console-breadcrumb";
+import { STRUCTURED_LOG_PREFIX } from "@traycer-clients/shared/platform/console-breadcrumb";
+import { hostErrorLabels } from "@traycer-clients/shared/platform/host-error-report";
 import { readRunnerHostFailure } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import {
