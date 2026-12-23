@@ -17,7 +17,8 @@ function compareKeys(a: string, b: string): number {
   return a > b ? 1 : 0;
 }
 
-function isPlainObject(value: object): boolean {
+/** An object literal, not a class instance, a `Map` or an array. */
+export function isPlainObject(value: object): boolean {
   const prototype: unknown = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }

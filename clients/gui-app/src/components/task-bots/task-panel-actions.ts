@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createsThreads } from "@/lib/bots-in-tasks";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { startNewBot } from "./new-conversation-actions";
@@ -18,5 +20,15 @@ export function botStartsThreads(
 ): boolean {
   return createsThreads(
     readNegotiatedMethodVersion(botHostId ?? sessionHostId, "epic.createChat"),
+  );
+}
+
+/** The same, followed: the host may be reached only after the row is drawn. */
+export function useBotStartsThreads(
+  botHostId: string | null,
+  sessionHostId: string,
+): boolean {
+  return useSyncExternalStore(subscribeNegotiatedManifests, () =>
+    botStartsThreads(botHostId, sessionHostId),
   );
 }

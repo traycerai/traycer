@@ -498,3 +498,26 @@ test.describe("ordinary data on a phone", () => {
     );
   });
 });
+
+test("inline review follows the settings pane width even on a wide desktop", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`${fixture("a2a-review-desk-layout")}?data=normal&inline`);
+  const pane = page.getByTestId("inline-review-queue");
+  const first = pane.locator("[data-a2a-review-row-open]").first();
+  await expect(first).toBeVisible();
+  await expect(pane.getByTestId("a2a-review-queue-message")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await first.click();
+  await pane.evaluate((node) => {
+    node.style.width = "390px";
+  });
+  await pane.getByTestId("a2a-review-queue-back").click();
+  await first.click();
+  await expect(first).toBeHidden();
+  await pane.getByTestId("a2a-review-queue-approve").click();
+  await expect(pane.getByTestId("a2a-review-queue-receipt")).toContainText(
+    "Approved",
+  );
+});

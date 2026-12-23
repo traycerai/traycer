@@ -1281,7 +1281,7 @@ describe("readyTaskSandbox", () => {
           ).toEqual([true]);
           expect(verbMock).toHaveBeenCalledTimes(1);
           expect(messages).toContain(
-            `Waiting for room in this region. To cancel, run traycer sandbox cancel-wake ${supported.id} ${OPERATION_ID}`,
+            `Waiting for room. To cancel, run traycer sandbox cancel-wake ${supported.id} ${OPERATION_ID}`,
           );
         });
 
@@ -1436,9 +1436,7 @@ describe("readyTaskSandbox", () => {
           );
 
           expect(verbMock.mock.calls[0]).not.toContain(true);
-          expect(messages.join("\n")).not.toContain(
-            "Waiting for room in this region",
-          );
+          expect(messages.join("\n")).not.toContain("Waiting for room");
         });
 
         it("points a person at the queued-waits listing when the wake times out", async () => {
@@ -1626,7 +1624,7 @@ describe("readyTaskSandbox", () => {
     [
       "stopped",
       "start:firecracker-node-slot-unavailable",
-      "No room to start this sandbox right now. Try again in a few minutes.",
+      "No room to start this sandbox right now. Its files are safe.",
     ],
     [
       "stopped",
@@ -1636,7 +1634,7 @@ describe("readyTaskSandbox", () => {
     [
       "suspended",
       "resume:firecracker-node-slot-unavailable",
-      "No room to start this sandbox right now. Try again in a few minutes.",
+      "No room to start this sandbox right now. Its files are safe.",
     ],
   ] as const)(
     "reports a typed wake refusal to task-sandbox for a %s sandbox with %s",

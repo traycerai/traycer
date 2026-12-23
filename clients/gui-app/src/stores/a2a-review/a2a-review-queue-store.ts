@@ -10,6 +10,8 @@ export interface A2aReviewQueueTarget {
    * serving this window (`useHostClientForHostId(null)` follows it).
    */
   readonly hostId: string | null;
+  /** Only the mounting Settings pane can render or retire its inline opening. */
+  readonly inlineOwner?: symbol;
   readonly environmentId: string;
 }
 
@@ -60,9 +62,8 @@ interface A2aReviewQueueState {
 }
 
 /**
- * The review queue dialog's target, and each opening's lifetime. A store
- * so Settings and notification activation can open the dialog from outside
- * its subtree. Closing ends the opening synchronously.
+ * Notification activation replaces an inline opening synchronously, ending
+ * its reads and decisions before the new queue opens.
  */
 export const useA2aReviewQueueStore = create<A2aReviewQueueState>(
   (set, get) => {

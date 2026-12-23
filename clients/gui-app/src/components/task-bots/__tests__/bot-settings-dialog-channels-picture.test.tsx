@@ -28,6 +28,8 @@ import {
   isChecked,
   opsOf,
   type Server,
+  UNCONNECTED_GITHUB,
+  chatMention,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import {
@@ -415,18 +417,9 @@ describe("the picture a Save of a changed look sends", () => {
 
   it("sends the picture beside a refused who can message, which the next Save sends at the version the picture moved before it turns a channel on", async () => {
     const server = newServer({
-      channels: [
-        ENABLED_SLACK,
-        {
-          provider: "discord",
-          state: "connected",
-          installKey: "D1",
-          enabled: false,
-        },
-      ],
-      optionsByProvider: {
-        discord: { root: [{ key: "channel:D1", label: "announcements" }] },
-      },
+      channels: [ENABLED_SLACK],
+      descriptors: [UNCONNECTED_GITHUB],
+      chatMentions: [{ ...chatMention("discord"), state: "removed" }],
       audience: {
         audience: "bot_access",
         whoCanMessage: "bot_access",
@@ -437,18 +430,8 @@ describe("the picture a Save of a changed look sends", () => {
     const user = userEvent.setup();
     const dialog = await openReady(server, true);
     await user.click(
-      within(dialog).getByRole("button", { name: "Add channel" }),
+      await within(dialog).findByRole("switch", { name: "Discord" }),
     );
-    await user.click(
-      within(screen.getByRole("dialog", { name: "Add channel" })).getByRole(
-        "button",
-        { name: "Discord" },
-      ),
-    );
-    await user.click(
-      await screen.findByRole("checkbox", { name: "announcements" }),
-    );
-    await user.click(screen.getByRole("button", { name: "Close Discord" }));
     await user.click(
       within(dialog).getByRole("combobox", { name: "Who can message" }),
     );
@@ -469,7 +452,7 @@ describe("the picture a Save of a changed look sends", () => {
 
     await screen.findByText(/Couldn't save/);
     expect(server.state.picture.pictureId).toBe("picture-1");
-    expect(opsOf(server, "channels.update")).toEqual([]);
+    expect(opsOf(server, "mentions.update")).toEqual([]);
 
     server.state.audienceUpdateFailure = null;
     const moved = server.state.picture.updatedAt;
@@ -480,8 +463,8 @@ describe("the picture a Save of a changed look sends", () => {
       opsOf(server, "audience.update").map(({ write }) => write.updatedAt),
     ).toEqual([STAMP, moved]);
     expect(server.state.audience.whoCanMessage).toBe("environment");
-    expect(opsOf(server, "channels.update")).toMatchObject([
-      { write: { provider: "discord", enabled: true } },
+    expect(opsOf(server, "mentions.update")).toMatchObject([
+      { write: { provider: "discord", scopeKeys: ["all"] } },
     ]);
   });
 

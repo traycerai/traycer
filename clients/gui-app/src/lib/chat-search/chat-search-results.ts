@@ -59,9 +59,9 @@ export interface ChatSearchMergedResults {
  * the dialog renders.
  *
  * `moreChats` pages contribute only their title rows and `moreMessages` pages
- * only their message groups: each such request also answers a first page of
- * the other section, which is already on screen. A page still in flight is
- * `undefined`.
+ * only their message groups: a host before `chat.search@1.2` answers rows of
+ * the other section with each, which are not asked for. A page still in flight
+ * is `undefined`.
  */
 export function mergeChatSearchPages(input: {
   readonly first: ChatSearchResponse;

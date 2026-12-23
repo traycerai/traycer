@@ -133,6 +133,7 @@ import {
   HOST_UPDATE_RESUME_ACTIVATION_WHEN_IDLE,
   noteHostUpdateIdleCapability,
 } from "@traycer/protocol/framework/host-update-idle-capability";
+import { readHostRefusal } from "@traycer/protocol/host/older-host-refusal";
 import { resolveUnavailableMethodDegrade } from "./unavailable-method-degrade";
 import {
   localUnarySessionKey,
@@ -2915,7 +2916,7 @@ export function hostFatalError(
   method: string,
   phase: "beforeRequest" | "afterRequest",
 ): HostRpcError {
-  const details = frame.details;
+  const details = readHostRefusal(frame.details);
   // Before the request, every host-marked transient is safe to retry. After the
   // local send, retry only the post-open timeout: that fatal is host attestation
   // that it remained `awaitingRequest` and never dispatched the call. The legacy

@@ -55,6 +55,7 @@ export function A2aReviewQueueDesk(props: {
   readonly bodies: ReadonlyMap<string, A2aReviewBodyState>;
   readonly onRetryBody: (reviewId: string) => void;
   readonly narrow: boolean;
+  readonly inline: boolean;
   /** The host serves `a2aReview.decide`. */
   readonly canDecide: boolean;
   /** The decision being sent, or `null`. */
@@ -117,6 +118,7 @@ export function A2aReviewQueueDesk(props: {
             environmentLabels: props.environmentLabels,
             bodies: props.bodies,
             onRetryBody: props.onRetryBody,
+            inline: props.inline,
             narrow,
             waitingCount,
             canDecide: props.canDecide,

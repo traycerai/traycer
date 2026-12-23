@@ -19,8 +19,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
-import { useShippedSkillsQuery } from "@/hooks/skill-store/use-shipped-skills-query";
 import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   useSkillAdd,
@@ -56,7 +54,11 @@ import type {
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { AppliesToPopover } from "./applies-to-panel";
-import { NAME_ALREADY_HERE, notASkillLine } from "./skill-dialog-words";
+import {
+  NAME_ALREADY_HERE,
+  NAME_IS_TRAYCERS,
+  notASkillLine,
+} from "./skill-dialog-words";
 import { SkillModeSelect } from "./skill-mode-select";
 
 const MAX_IMPORT_SELECTION = 64;
@@ -368,8 +370,8 @@ function AddSkillDialogBody(props: {
         mode={props.addMode}
         memberReadOnly={props.memberReadOnly}
         namesRead={props.names !== null}
-        taken={
-          !props.adding && props.names !== null && props.names.has(skill.name)
+        nameRefused={
+          props.adding ? null : whyNameRefused(skill.name, props.names)
         }
         pending={props.adding || props.importing}
         onAppliesTo={props.onAppliesTo}
@@ -429,25 +431,28 @@ function AddSkillDialogBody(props: {
 }
 
 /**
- * Every name the environment's skills go by, as the page lists them: each
- * listed skill's, and each built-in's the app on its computer ships. Null
- * until the environment's own list is read: the store does not refuse a name
- * already in use, so Add waits for it. A built-in's name needs no wait, as the
- * store keeps names starting `traycer-` for the built-ins.
+ * Why a skill cannot be added under `name`; null when it can. `taken` is null
+ * until the environment's names are read.
+ */
+function whyNameRefused(
+  name: string,
+  taken: ReadonlySet<string> | null,
+): string | null {
+  if (name.startsWith("traycer-")) return NAME_IS_TRAYCERS;
+  return taken?.has(name) === true ? NAME_ALREADY_HERE : null;
+}
+
+/**
+ * Every name the environment's skills go by, as the page lists them. Null
+ * until the list is read: the store does not refuse a name already in use, so
+ * Add waits for it.
  */
 function useEnvironmentSkillNames(
   environmentId: string,
 ): ReadonlySet<string> | null {
   const list = useSkillListQuery(environmentId);
-  const scope = useTeamViewingHost();
-  const shipped = useShippedSkillsQuery(environmentId, scope.client);
   if (list.data === undefined || list.data === null) return null;
-  return new Set([
-    ...list.data.skills.map(skillName),
-    ...(shipped.data?.outcome === "listed"
-      ? shipped.data.skills.map((skill) => skill.name)
-      : []),
-  ]);
+  return new Set(list.data.skills.map(skillName));
 }
 
 function DropArea(props: {
@@ -810,7 +815,6 @@ function RepositoryImportForm(props: {
               environment={props.environment}
               appliesTo={props.appliesTo}
               appliesNow={null}
-              othersKeepTraycers={false}
               place={{ labelledBy: appliesToLabel }}
               trigger={null}
               open={choosing}
@@ -877,10 +881,10 @@ function ReadSkillForm(props: {
   readonly appliesTo: AppliesTo;
   readonly mode: SkillMode;
   readonly memberReadOnly: boolean;
-  /** The environment already has a skill of this name. */
   /** The environment's skill names are read, so whether the name is taken is known. */
   readonly namesRead: boolean;
-  readonly taken: boolean;
+  /** Why the skill cannot be added under its name; null when it can. */
+  readonly nameRefused: string | null;
   readonly pending: boolean;
   readonly onAppliesTo: (appliesTo: AppliesTo) => void;
   readonly onMode: (mode: SkillMode) => void;
@@ -922,11 +926,11 @@ function ReadSkillForm(props: {
           <dt className="text-muted-foreground">Name</dt>
           <dd className="flex min-w-0 flex-col gap-1">
             <span className="font-mono wrap-anywhere">{skill.name}</span>
-            {props.taken ? (
+            {props.nameRefused === null ? null : (
               <span className="text-ui-xs text-destructive">
-                {NAME_ALREADY_HERE}
+                {props.nameRefused}
               </span>
-            ) : null}
+            )}
           </dd>
           <dt className="text-muted-foreground">Description</dt>
           <dd className="min-w-0 whitespace-pre-line wrap-anywhere">
@@ -940,7 +944,6 @@ function ReadSkillForm(props: {
               environment={props.environment}
               appliesTo={props.appliesTo}
               appliesNow={null}
-              othersKeepTraycers={false}
               place={{ labelledBy: appliesToLabel }}
               trigger={null}
               open={choosing}
@@ -984,7 +987,9 @@ function ReadSkillForm(props: {
         <Button
           type="button"
           size="default-touch"
-          disabled={!props.namesRead || props.taken || props.pending}
+          disabled={
+            !props.namesRead || props.nameRefused !== null || props.pending
+          }
           onClick={props.onAdd}
         >
           {props.pending ? <MutedAgentSpinner /> : null}

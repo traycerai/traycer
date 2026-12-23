@@ -1,9 +1,4 @@
 import {
-  host,
-  PUSH_SCHEMA,
-  deferred,
-  type Deferred,
-  triggerInput,
   EPIC_ID,
   HOST_ID,
   OWNER_ID,
@@ -16,25 +11,15 @@ import {
   saveButton,
   setupDialogChannelsHooks,
 } from "./bot-settings-dialog-channels-support";
-import { GITHUB_DESCRIPTOR } from "./bot-settings-dialog-trigger-support";
-import { useEffect } from "react";
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRouter,
-  RouterProvider,
-} from "@tanstack/react-router";
 import {
   act,
   fireEvent,
-  render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent-store";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   DISABLED_SLACK,
@@ -47,43 +32,27 @@ import {
   opsOf,
   isChecked,
   type Server,
+  UNCONNECTED_GITHUB,
+  chatMention,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   closeBotSettings,
   openBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
-import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   installHostDirectoryRows,
   resetHostDirectoryRows,
   sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
-import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
-import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import {
   installPhoneViewport,
   resizePhoneViewport,
   restorePhoneViewport,
 } from "@/components/settings/__tests__/phone-viewport";
-import {
-  getSystemTabModalApi,
-  setSystemModalsAvailable,
-  setSystemTabModalApi,
-} from "@/stores/tabs/system-tab-modal-bridge";
-import { useSystemTabModalController } from "@/stores/tabs/use-system-tab-modal";
+import { connectorVisit } from "./connector-settings-visit-mock";
 
 setupDialogChannelsHooks();
-
-const connectorVisit = vi.hoisted(() => ({
-  calls: [] as Array<{
-    readonly intent: ConnectorSettingsIntent;
-    readonly reconnect?: boolean;
-    readonly onReturn: (connected: boolean) => void;
-  }>,
-}));
 
 /** The cancel of each trip the Slack row asked for, counted as it is called. */
 const slackTrips = vi.hoisted(() => ({
@@ -116,25 +85,10 @@ vi.mock(
   },
 );
 
-vi.mock("@/components/settings/environment/connector-settings-visit", () => ({
-  default: (props: {
-    readonly intent: ConnectorSettingsIntent;
-    readonly reconnect?: boolean;
-    readonly onReturn: (connected: boolean) => void;
-  }) => {
-    connectorVisit.calls.push(props);
-    return (
-      <div data-testid="connector-settings-visit">
-        <button type="button" onClick={() => props.onReturn(true)}>
-          Finish connection
-        </button>
-        <button type="button" onClick={() => props.onReturn(false)}>
-          Back
-        </button>
-      </div>
-    );
-  },
-}));
+vi.mock(
+  "@/components/settings/environment/connector-settings-visit",
+  () => import("./connector-settings-visit-mock"),
+);
 
 /** The bindings read fails from now on, and the app reads it again. */
 async function takeBindingsDown(server: Server): Promise<void> {
@@ -166,18 +120,6 @@ async function openGeneralRule(
   });
   await user.click(rule);
   return screen.findByRole("group", { name: "Starts on for #general" });
-}
-
-async function editTriggerService(
-  user: UserEvent,
-  dialog: HTMLElement,
-  provider: string,
-): Promise<HTMLElement> {
-  const service = await within(dialog).findByTestId(
-    `bot-trigger-service-${provider}`,
-  );
-  await user.click(within(service).getByRole("button", { name: "Edit" }));
-  return service;
 }
 
 describe("the bot settings dialog's Channels section", () => {
@@ -223,14 +165,9 @@ describe("the bot settings dialog's Channels section", () => {
       expect(screen.queryByTestId("connector-settings-visit")).toBeNull();
     });
     expect(
-      await screen.findByRole("button", { name: "Add Slack" }),
-    ).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Done" }));
-    await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "Add Slack" })).toBeNull();
-    });
-    act(() => originalOnReturn(true));
-    expect(screen.queryByRole("button", { name: "Add Slack" })).toBeNull();
+      isChecked(await screen.findByRole("switch", { name: "Slack" })),
+    ).toBe(false);
+    expect(screen.queryByRole("textbox", { name: "Handle" })).toBeNull();
     const returnedDialog = await screen.findByRole("dialog");
     expect(
       within(returnedDialog)
@@ -346,18 +283,12 @@ describe("the bot settings dialog's Channels section", () => {
       },
     },
   ] as const)(
-    "activates the selected Discord channel only once $pick is saved, after a $failure.kind answer",
+    "switches Discord on only once $pick is saved, after a $failure.kind answer",
     async ({ pick, failure, shown, stored }) => {
       const server = createServer({
-        channels: [
-          {
-            provider: "discord",
-            state: "connected",
-            installKey: "D1",
-            enabled: false,
-          },
-        ],
-        options: [{ key: "channel:D1", label: "announcements" }],
+        channels: [NOT_CONNECTED_SLACK],
+        descriptors: [UNCONNECTED_GITHUB],
+        chatMentions: [{ ...chatMention("discord"), state: "removed" }],
         audience: shown,
         audienceUpdateFailure: failure,
       });
@@ -365,11 +296,9 @@ describe("the bot settings dialog's Channels section", () => {
       openDialogAtTab(server, OWNER_ID, false, "channels");
       const dialog = await screen.findByRole("dialog");
 
-      await user.click(within(dialog).getByRole("button", { name: "Discord" }));
       await user.click(
-        await screen.findByRole("checkbox", { name: "announcements" }),
+        await within(dialog).findByRole("switch", { name: "Discord" }),
       );
-      await user.click(screen.getByRole("button", { name: "Close Discord" }));
       await user.click(
         await screen.findByRole("combobox", { name: "Who can message" }),
       );
@@ -383,23 +312,22 @@ describe("the bot settings dialog's Channels section", () => {
       await user.click(saveButton());
       await screen.findByText(/Couldn't save/);
       expect(opsOf(server, "audience.update")).toHaveLength(1);
-      expect(opsOf(server, "channels.update")).toEqual([]);
+      expect(opsOf(server, "mentions.update")).toEqual([]);
 
       server.state.audienceUpdateFailure = null;
       await user.click(saveButton());
       await waitFor(() =>
-        expect(opsOf(server, "channels.update")).toHaveLength(1),
+        expect(opsOf(server, "mentions.update")).toHaveLength(1),
       );
       expect(
         opsOf(server, "audience.update").map(({ write }) => write.updatedAt),
       ).toEqual([STAMP, stored.updatedAt]);
-      expect(opsOf(server, "channels.update")).toMatchObject([
+      expect(opsOf(server, "mentions.update")).toMatchObject([
         {
           write: {
             provider: "discord",
-            installKey: "D1",
-            enabled: true,
-            scopeKey: "channel:D1",
+            installKey: "discord-install",
+            scopeKeys: ["all"],
           },
         },
       ]);
@@ -427,8 +355,8 @@ describe("the bot settings dialog's Channels section", () => {
         previousReads,
       ),
     );
+    await user.click(within(dialog).getByRole("switch", { name: "Slack" }));
     await user.click(within(dialog).getByRole("button", { name: "Slack" }));
-    await user.click(await screen.findByRole("button", { name: "Add Slack" }));
     await screen.findByText("Couldn't load Channels.");
     await user.click(screen.getByRole("button", { name: "Close Slack" }));
     expect(saveButton().disabled).toBe(true);
@@ -458,21 +386,17 @@ describe("the bot settings dialog's Channels section", () => {
     [undefined, "People with access to this bot", "bot_access"],
     ["anyone", "Everyone in the environment", "environment"],
   ] as const)(
-    "re-sends the refreshed restriction and activates only Teams after Discord widens the audience (stored: %s, pick: %s)",
+    "re-sends the refreshed restriction and activates only Telegram after Slack widens the audience (stored: %s, pick: %s)",
     async (whoCanMessage, pick, sent) => {
       const server = createServer({
         channels: [
+          DISABLED_SLACK,
           {
-            provider: "discord",
+            provider: "telegram",
             state: "connected",
-            installKey: "D1",
+            installKey: "TG1",
             enabled: false,
-          },
-          {
-            provider: "teams",
-            state: "connected",
-            installKey: "M1",
-            enabled: false,
+            handle: "triage_bot",
           },
         ],
         audience: {
@@ -480,36 +404,21 @@ describe("the bot settings dialog's Channels section", () => {
           whoCanMessage,
           updatedAt: "2026-12-12T08:30:00.000Z",
         },
-        optionsByProvider: {
-          discord: { root: [{ key: "channel:D1", label: "announcements" }] },
-          teams: {
-            root: [{ key: "team:alpha", label: "Alpha" }],
-            "team:alpha": [{ key: "channel:M1", label: "general" }],
-          },
-        },
-        widenAudienceAfterProvider: "discord",
+        widenAudienceAfterProvider: "slack",
       });
       const user = userEvent.setup();
       openDialogAtTab(server, OWNER_ID, false, "channels");
       const dialog = await screen.findByRole("dialog");
-      await user.click(within(dialog).getByRole("button", { name: "Discord" }));
       await user.click(
-        await screen.findByRole("checkbox", { name: "announcements" }),
-      );
-      await user.click(screen.getByRole("button", { name: "Close Discord" }));
-      await user.click(
-        within(dialog).getByRole("button", { name: "Add channel" }),
+        await within(dialog).findByRole("switch", { name: "Slack" }),
       );
       await user.click(
-        within(screen.getByRole("dialog", { name: "Add channel" })).getByRole(
-          "button",
-          { name: "Teams" },
-        ),
+        within(dialog).getByRole("button", { name: "Telegram" }),
       );
       await user.click(
-        await screen.findByRole("checkbox", { name: "general" }),
+        await screen.findByRole("switch", { name: "Direct messages" }),
       );
-      await user.click(screen.getByRole("button", { name: "Close Teams" }));
+      await user.click(screen.getByRole("button", { name: "Close Telegram" }));
       await user.click(
         await screen.findByRole("combobox", { name: "Who can message" }),
       );
@@ -534,9 +443,7 @@ describe("the bot settings dialog's Channels section", () => {
         },
       ]);
       expect(opsOf(server, "channels.update")).toMatchObject([
-        {
-          write: { provider: "discord", enabled: true, scopeKey: "channel:D1" },
-        },
+        { write: { provider: "slack", enabled: true } },
       ]);
 
       await user.click(saveButton());
@@ -552,21 +459,9 @@ describe("the bot settings dialog's Channels section", () => {
         opsOf(server, "channels.update").map(
           (request) => request.write.provider,
         ),
-      ).toEqual(["discord", "teams"]);
-      expect(
-        new Set(
-          opsOf(server, "options.list")
-            .filter((request) => request.query.provider === "teams")
-            .map((request) => request.query.cursor ?? null),
-        ),
-      ).toEqual(new Set([null, "team:alpha"]));
+      ).toEqual(["slack", "telegram"]);
       expect(opsOf(server, "channels.update")[1]).toMatchObject({
-        write: {
-          provider: "teams",
-          enabled: true,
-          teamKey: "team:alpha",
-          scopeKey: "channel:M1",
-        },
+        write: { provider: "telegram", enabled: true },
       });
     },
   );
@@ -607,8 +502,8 @@ describe("the bot settings dialog's Channels section", () => {
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "channels");
     const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("switch", { name: "Slack" }));
     await user.click(within(dialog).getByRole("button", { name: "Slack" }));
-    await user.click(await screen.findByRole("button", { name: "Add Slack" }));
     await screen.findByText("Couldn't load Channels.");
     expect(opsOf(server, "bindings.update")).toEqual([]);
     expect(opsOf(server, "bindings.remove")).toEqual([]);
@@ -936,7 +831,7 @@ describe("the bot settings dialog's Channels section", () => {
       name: "Channels",
     });
     await user.click(
-      within(channels).getByRole("button", { name: "Telegram" }),
+      within(channels).getByRole("button", { name: "Connect Telegram" }),
     );
     const telegram = await screen.findByRole("dialog", { name: "Telegram" });
     await user.click(
@@ -964,7 +859,7 @@ describe("the bot settings dialog's Channels section", () => {
     expect(screen.getByRole("dialog")).not.toBeNull();
     expect(opsOf(server, "channels.list")).toHaveLength(readsBeforeClaimAnswer);
     const telegramButton = within(reopened).getByRole("button", {
-      name: "Telegram",
+      name: "Connect Telegram",
     });
     await user.click(telegramButton);
     const reopenedTelegram = await screen.findByRole("dialog", {
@@ -1151,681 +1046,6 @@ describe("a Save that lost to another writer in another workspace", () => {
   });
 });
 
-const LINEAR_DESCRIPTOR: ConnectorTriggerDescriptor = {
-  provider: "linear",
-  bindingSchema: PUSH_SCHEMA,
-  installs: [{ installKey: "L1", accountDisplayName: null }],
-};
-
-const LINEAR_ROW: ConnectorBindingWrite = {
-  ...binding("lt1", "repo:1", [
-    { kind: "push", parameters: { branch: "main" } },
-  ]),
-  provider: "linear",
-  installKey: "L1",
-  ...KEY,
-};
-
-const JIRA_DESCRIPTOR: ConnectorTriggerDescriptor = {
-  provider: "jira",
-  bindingSchema: PUSH_SCHEMA,
-  installs: [{ installKey: "J1", accountDisplayName: null }],
-};
-
-const JIRA_ROW: ConnectorBindingWrite = {
-  ...binding("jt1", "repo:9", [
-    { kind: "push", parameters: { branch: "main" } },
-  ]),
-  provider: "jira",
-  installKey: "J1",
-  ...KEY,
-};
-
-/** Route the real settings command without mounting the live settings panels. */
-function SettingsBridge() {
-  const modal = useSystemTabModalController();
-  useEffect(() => {
-    setSystemTabModalApi(modal);
-    return () => setSystemTabModalApi(null);
-  }, [modal]);
-  return null;
-}
-
-it.each([
-  { section: "Channels", service: "Slack" },
-  { section: "Triggers", service: "Jira" },
-])(
-  "opens $service Connectors setup from $section with another team selected",
-  async ({ section, service }) => {
-    const picks = useSettingsEnvironmentPickStore.getState();
-    const hosts = useSettingsHostScopeStore.getState();
-    const settings = useSettingsSectionStore.getState();
-    onTestFinished(() => {
-      useSettingsEnvironmentPickStore.setState(picks);
-      useSettingsHostScopeStore.setState(hosts);
-      useSettingsSectionStore.setState(settings);
-      setSystemModalsAvailable(false);
-    });
-    // The app is up past the readiness gate, where Settings opens as the modal.
-    setSystemModalsAvailable(true);
-    hosts.selectHost(
-      { kind: "team", environmentId: "team-a" },
-      { hostId: HOST_ID, name: "Bot computer" },
-    );
-    const previousTeam = { kind: "team", environmentId: "team-b" } as const;
-    picks.setPick(previousTeam);
-    settings.setSection("general");
-    const router = createRouter({
-      routeTree: createRootRoute({
-        validateSearch: (raw) => systemTabOverlaySearchSchema.parse(raw),
-        component: SettingsBridge,
-      }),
-      history: createMemoryHistory({ initialEntries: ["/"] }),
-    });
-    render(<RouterProvider router={router} />);
-    await waitFor(() => expect(getSystemTabModalApi()).not.toBeNull());
-
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK],
-      descriptors: [JIRA_DESCRIPTOR],
-      optionsClosed: ["J1"],
-    });
-    const user = userEvent.setup();
-    connectorVisit.calls.length = 0;
-    openDialogAtTab(
-      server,
-      OWNER_ID,
-      false,
-      section === "Triggers" ? "triggers" : "channels",
-    );
-    const region = within(await screen.findByRole("region", { name: section }));
-    if (section === "Triggers") {
-      await user.click(region.getByRole("button", { name: "Add by hand" }));
-    }
-    const setup = await region.findByRole("button", {
-      name: `Connect ${service}`,
-    });
-    await user.click(setup);
-    const visit = await screen.findByTestId("connector-settings-visit");
-    expect(visit).toBeTruthy();
-    expect(connectorVisit.calls.at(-1)?.intent.catalogueId).toBe(
-      service === "Jira" ? "atlassian" : "slack",
-    );
-    await user.click(
-      within(visit).getByRole("button", { name: "Finish connection" }),
-    );
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
-      previousTeam,
-    );
-  },
-);
-
-describe("the bot settings dialog's Triggers section", () => {
-  it("keeps a Linear Add by hand draft available after Connect returns across the phone breakpoint", async () => {
-    connectorVisit.calls.length = 0;
-    installPhoneViewport(1024);
-    onTestFinished(restorePhoneViewport);
-    const server = createServer({
-      channels: [DISABLED_SLACK],
-      descriptors: [{ ...LINEAR_DESCRIPTOR, installs: [] }],
-      bindings: [],
-      options: [{ key: "repo:1", label: "Release repo" }],
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "triggers");
-    const dialog = await screen.findByRole("dialog");
-    await user.click(
-      within(dialog).getByRole("button", { name: "Add by hand" }),
-    );
-    await user.click(
-      within(dialog).getByRole("button", { name: "Connect Linear" }),
-    );
-
-    await screen.findByTestId("connector-settings-visit");
-    const opened = connectorVisit.calls.at(-1);
-    if (opened === undefined)
-      throw new Error("Linear Connect did not open Settings");
-    expect(opened.intent.catalogueId).toBe("linear");
-    const originalOnReturn = opened.onReturn;
-    resizePhoneViewport(390);
-    server.state.descriptors = [LINEAR_DESCRIPTOR];
-    await act(async () => {
-      await dialogState.queryClient.invalidateQueries({
-        queryKey: ["bot-connector-settings", "descriptors"],
-      });
-    });
-    act(() => originalOnReturn(true));
-
-    await waitFor(() => {
-      expect(screen.queryByTestId("connector-settings-visit")).toBeNull();
-    });
-    const returnedDialog = await screen.findByRole("dialog");
-    expect(
-      within(returnedDialog)
-        .getByRole("tab", { name: "Triggers" })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
-    const trigger = await within(returnedDialog).findByRole("group", {
-      name: "New Linear trigger",
-    });
-    expect(
-      await within(trigger).findByRole("combobox", { name: "Scope" }),
-    ).toBeTruthy();
-    expect(
-      within(returnedDialog).queryByRole("button", { name: "Connect Linear" }),
-    ).toBeNull();
-    expect(opsOf(server, "bindings.create")).toEqual([]);
-    expect(opsOf(server, "bindings.update")).toEqual([]);
-  });
-
-  it("returns from a card's Connect with that service open", async () => {
-    connectorVisit.calls.length = 0;
-    const server = createServer({
-      channels: [DISABLED_SLACK],
-      descriptors: [JIRA_DESCRIPTOR],
-      bindings: [],
-      optionsClosed: ["J1"],
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "triggers");
-    const dialog = await screen.findByRole("dialog");
-    await user.click(
-      await within(dialog).findByRole("button", { name: "Connect Jira" }),
-    );
-    await screen.findByTestId("connector-settings-visit");
-    const opened = connectorVisit.calls.at(-1);
-    if (opened === undefined)
-      throw new Error("Jira Connect did not open Settings");
-    expect(
-      screen.queryByRole("group", { name: "New Jira trigger" }),
-    ).toBeNull();
-
-    server.state.optionsClosed = [];
-    await act(async () => {
-      await dialogState.queryClient.invalidateQueries({
-        queryKey: ["bot-connector-settings", "options"],
-      });
-    });
-    act(() => opened.onReturn(true));
-
-    expect(
-      await screen.findByRole("group", { name: "New Jira trigger" }),
-    ).toBeTruthy();
-    expect(opsOf(server, "bindings.create")).toEqual([]);
-  });
-
-  it("lists the accounts when Connect brings several of one service", async () => {
-    connectorVisit.calls.length = 0;
-    const server = createServer({
-      channels: [DISABLED_SLACK],
-      descriptors: [{ ...GITHUB_DESCRIPTOR, installs: [] }],
-      bindings: [],
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "triggers");
-    const dialog = await screen.findByRole("dialog");
-    await user.click(
-      await within(dialog).findByRole("button", { name: "Add by hand" }),
-    );
-    await user.click(
-      within(dialog).getByRole("button", { name: "Connect GitHub" }),
-    );
-    await screen.findByTestId("connector-settings-visit");
-    const opened = connectorVisit.calls.at(-1);
-    if (opened === undefined)
-      throw new Error("GitHub Connect did not open Settings");
-    server.state.descriptors = [GITHUB_DESCRIPTOR];
-    await act(async () => {
-      await dialogState.queryClient.invalidateQueries({
-        queryKey: ["bot-connector-settings", "descriptors"],
-      });
-    });
-    act(() => opened.onReturn(true));
-
-    const list = await screen.findByRole("list", { name: "Services" });
-    await user.click(
-      within(list).getByRole("button", { name: "GitHub (octo-org)" }),
-    );
-    expect(
-      screen
-        .getAllByRole("group", { name: /^New / })
-        .map((group) => group.getAttribute("aria-label")),
-    ).toEqual(["New GitHub (octo-org) trigger"]);
-  });
-
-  it.each([
-    ["serves no descriptors route", { kind: "not_found" }],
-    ["refuses the descriptors read", { kind: "forbidden" }],
-  ] as const)(
-    "offers no provider fields when the server %s, and Save writes none",
-    async (_name, failure) => {
-      const server = createServer({
-        channels: [DISABLED_SLACK],
-        bindings: [LINEAR_ROW],
-        descriptors: [LINEAR_DESCRIPTOR],
-        descriptorsFailure: failure,
-      });
-      const user = userEvent.setup();
-      openDialogAtTab(server, OWNER_ID, false, "triggers");
-
-      const dialog = await screen.findByRole("dialog");
-      await waitFor(() => {
-        expect(opsOf(server, "descriptors.list").length).toBeGreaterThan(0);
-      });
-      await waitFor(() => {
-        expect(saveButton().disabled).toBe(false);
-      });
-      expect(
-        within(dialog).queryByTestId("bot-trigger-service-linear"),
-      ).toBeNull();
-      expect(within(dialog).queryByText("Couldn't load Triggers.")).toBeNull();
-      expect(
-        within(dialog).queryByRole("textbox", { name: "Branch" }),
-      ).toBeNull();
-      await user.click(saveButton());
-
-      await waitFor(() => {
-        expect(useBotSettingsDialogStore.getState().target).toBeNull();
-      });
-      expect(opsOf(server, "bindings.update")).toHaveLength(0);
-      expect(opsOf(server, "bindings.create")).toHaveLength(0);
-      expect(opsOf(server, "bindings.remove")).toHaveLength(0);
-    },
-  );
-
-  it("sends a trigger edit on the dialog Save and closes", async () => {
-    const server = createServer({
-      channels: [DISABLED_SLACK],
-      bindings: [LINEAR_ROW],
-      descriptors: [LINEAR_DESCRIPTOR],
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "triggers");
-
-    const dialog = await screen.findByRole("dialog");
-    await editTriggerService(user, dialog, "linear");
-    const branch = await within(dialog).findByRole("textbox", {
-      name: "Branch",
-    });
-    fireEvent.change(branch, { target: { value: "release" } });
-    await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
-    });
-    await user.click(saveButton());
-
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
-    expect(opsOf(server, "descriptors.list").length).toBeGreaterThan(0);
-    expect(opsOf(server, "bindings.update")).toEqual([
-      {
-        op: "bindings.update",
-        binding: {
-          ...LINEAR_ROW,
-          triggers: [{ kind: "push", parameters: { branch: "release" } }],
-        },
-      },
-    ]);
-    expect(opsOf(server, "bindings.create")).toHaveLength(0);
-  });
-
-  it("draws a stored row when the provider is listed with no installs, and draws GitHub beside it", async () => {
-    const server = createServer({
-      channels: [DISABLED_SLACK],
-      bindings: [LINEAR_ROW],
-      descriptors: [
-        {
-          provider: "github",
-          bindingSchema: PUSH_SCHEMA,
-          installs: [{ installKey: "G1", accountDisplayName: "octocat" }],
-        },
-        { ...LINEAR_DESCRIPTOR, installs: [] },
-      ],
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "triggers");
-
-    const dialog = await screen.findByRole("dialog");
-    await user.click(
-      within(dialog).getByRole("button", { name: "Add by hand" }),
-    );
-    const linear = await within(dialog).findByTestId(
-      "bot-trigger-service-linear",
-    );
-    expect(within(linear).getByText("Push")).toBeTruthy();
-    expect(
-      within(linear)
-        .getByRole("button", { name: "Edit" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    expect(
-      within(linear).queryByRole("textbox", { name: "Branch" }),
-    ).toBeNull();
-    expect(
-      within(dialog).getByTestId("bot-trigger-connectors-linear"),
-    ).toBeTruthy();
-    expect(within(dialog).getByText("GitHub")).toBeTruthy();
-    expect(within(dialog).getByText("octocat")).toBeTruthy();
-    await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
-    });
-    await user.click(saveButton());
-
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
-    expect(opsOf(server, "bindings.remove")).toHaveLength(0);
-    expect(opsOf(server, "bindings.update")).toHaveLength(0);
-    expect(opsOf(server, "bindings.create")).toHaveLength(0);
-  });
-
-  it("does not draw a provider row the descriptor omits or delete its stored row", async () => {
-    const server = createServer({
-      channels: [DISABLED_SLACK],
-      bindings: [LINEAR_ROW],
-      descriptors: [],
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "triggers");
-
-    const dialog = await screen.findByRole("dialog");
-    await waitFor(() => {
-      expect(opsOf(server, "descriptors.list").length).toBeGreaterThan(0);
-    });
-    expect(
-      within(dialog).queryByTestId("bot-trigger-service-linear"),
-    ).toBeNull();
-    expect(within(dialog).queryByText("Linear")).toBeNull();
-    await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
-    });
-    await user.click(saveButton());
-
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
-    expect(opsOf(server, "bindings.remove")).toHaveLength(0);
-    expect(opsOf(server, "bindings.update")).toHaveLength(0);
-    expect(opsOf(server, "bindings.create")).toHaveLength(0);
-  });
-
-  it("shows the load failure when the descriptor read is unavailable, and writes nothing", async () => {
-    const server = createServer({
-      channels: [DISABLED_SLACK],
-      bindings: [LINEAR_ROW],
-      descriptorsFailure: { kind: "unavailable" },
-    });
-    openDialogAtTab(server, OWNER_ID, false, "triggers");
-
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      await within(dialog).findByText("Couldn't load Triggers."),
-    ).toBeTruthy();
-    expect(
-      within(dialog).queryByRole("textbox", { name: "Branch" }),
-    ).toBeNull();
-    expect(opsOf(server, "bindings.remove")).toHaveLength(0);
-    expect(opsOf(server, "bindings.update")).toHaveLength(0);
-    expect(opsOf(server, "bindings.create")).toHaveLength(0);
-  });
-
-  it("keeps a closed provider's edit when another provider's save lands", async () => {
-    const server = createServer({
-      channels: [DISABLED_SLACK],
-      bindings: [LINEAR_ROW, JIRA_ROW],
-      descriptors: [LINEAR_DESCRIPTOR, JIRA_DESCRIPTOR],
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "triggers");
-
-    const dialog = await screen.findByRole("dialog");
-    await editTriggerService(user, dialog, "linear");
-    await editTriggerService(user, dialog, "jira");
-    const linear = await within(dialog).findByTestId(
-      "bot-trigger-param-lt1-push-branch",
-    );
-    const jira = await within(dialog).findByTestId(
-      "bot-trigger-param-jt1-push-branch",
-    );
-    fireEvent.change(linear, { target: { value: "release" } });
-    fireEvent.change(jira, { target: { value: "held" } });
-    server.state.optionsClosed = ["J1"];
-    await act(async () => {
-      await dialogState.queryClient.invalidateQueries({
-        queryKey: ["bot-connector-settings", "options"],
-      });
-    });
-
-    await waitFor(() => {
-      expect(triggerInput("bot-trigger-param-jt1-push-branch").disabled).toBe(
-        true,
-      );
-    });
-    expect(triggerInput("bot-trigger-param-jt1-push-branch").value).toBe(
-      "held",
-    );
-    expect(triggerInput("bot-trigger-param-lt1-push-branch").value).toBe(
-      "release",
-    );
-    await user.click(saveButton());
-
-    expect(
-      await screen.findByText("Couldn't save Triggers. Save again to retry."),
-    ).toBeTruthy();
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
-    expect(opsOf(server, "bindings.update")).toEqual([
-      {
-        op: "bindings.update",
-        binding: {
-          ...LINEAR_ROW,
-          triggers: [{ kind: "push", parameters: { branch: "release" } }],
-        },
-      },
-    ]);
-    expect(triggerInput("bot-trigger-param-jt1-push-branch").value).toBe(
-      "held",
-    );
-    expect(opsOf(server, "bindings.create")).toHaveLength(0);
-    expect(opsOf(server, "bindings.remove")).toHaveLength(0);
-
-    server.state.optionsClosed = [];
-    await act(async () => {
-      await dialogState.queryClient.invalidateQueries({
-        queryKey: ["bot-connector-settings", "options"],
-      });
-    });
-    await waitFor(() => {
-      expect(triggerInput("bot-trigger-param-jt1-push-branch").disabled).toBe(
-        false,
-      );
-      expect(saveButton().disabled).toBe(false);
-    });
-    expect(triggerInput("bot-trigger-param-jt1-push-branch").value).toBe(
-      "held",
-    );
-    await user.click(saveButton());
-
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
-    expect(opsOf(server, "bindings.update")).toHaveLength(2);
-    expect(opsOf(server, "bindings.update")[0]).toMatchObject({
-      op: "bindings.update",
-      binding: { id: "lt1", installKey: "L1" },
-    });
-    expect(opsOf(server, "bindings.update")[1]).toMatchObject({
-      op: "bindings.update",
-      binding: {
-        id: "jt1",
-        installKey: "J1",
-        triggers: [{ kind: "push", parameters: { branch: "held" } }],
-      },
-    });
-  });
-
-  it("does not close a reopened dialog when an older save answers", async () => {
-    const { server, held } = await saveWithHeldAnswer(null);
-
-    act(() => {
-      closeBotSettings();
-    });
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-
-    act(() => {
-      openBotSettings(EPIC_ID, BOT_ID, null, null);
-    });
-    const reopened = await screen.findByRole("dialog");
-    const user = userEvent.setup();
-    await user.click(within(reopened).getByRole("tab", { name: "Triggers" }));
-    await within(reopened).findByRole("region", { name: "Triggers" });
-    await editTriggerService(user, reopened, "linear");
-    await waitFor(() => {
-      expect(triggerInput("bot-trigger-param-lt1-push-branch").value).toBe(
-        "old",
-      );
-    });
-    fireEvent.change(
-      within(reopened).getByTestId("bot-trigger-param-lt1-push-branch"),
-      { target: { value: "fresh" } },
-    );
-
-    server.state.bindingUpdateGate = null;
-    held.resolve();
-    await waitFor(() => {
-      expect(dialogState.queryClient.isMutating()).toBe(0);
-    });
-
-    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(triggerInput("bot-trigger-param-lt1-push-branch").value).toBe(
-      "fresh",
-    );
-    expect(
-      screen.queryByText("Couldn't save Triggers. Save again to retry."),
-    ).toBeNull();
-    expect(opsOf(server, "bindings.update")).toHaveLength(1);
-  });
-
-  it("gives a dialog opened again over a pending save its own form, which the old save's failure does not reach", async () => {
-    const { server, held } = await saveWithHeldAnswer({ kind: "unavailable" });
-    const pressedOn = useBotSettingsDialogStore.getState().target;
-
-    act(() => {
-      openBotSettings(EPIC_ID, BOT_ID, null, null);
-    });
-    const opening = useBotSettingsDialogStore.getState().target;
-    expect(opening?.opening).not.toBe(pressedOn?.opening);
-    const dialog = screen.getByRole("dialog");
-    const name = within(dialog).getByRole("textbox", { name: "Name" });
-    expect(name).toHaveProperty("disabled", false);
-
-    server.state.bindingUpdateGate = null;
-    held.resolve();
-    await waitFor(() => {
-      expect(dialogState.queryClient.isMutating()).toBe(0);
-    });
-
-    expect(useBotSettingsDialogStore.getState().target).toBe(opening);
-    expect(screen.getByRole("dialog")).toBe(dialog);
-    expect(screen.queryByText(/^Couldn't save/)).toBeNull();
-    expect(opsOf(server, "bindings.update")).toHaveLength(1);
-  });
-
-  it("drops an Archive confirm when the same bot is opened again, so it cannot archive", async () => {
-    dialogState.secondBot = true;
-    host.methods.add("epic.setChatArchived");
-    const server = createServer({ channels: [DISABLED_SLACK], bindings: [] });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "triggers");
-
-    await openArchiveConfirm(user);
-    act(() => {
-      openBotSettings(EPIC_ID, BOT_ID, null, null);
-    });
-
-    expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(host.archived).toEqual([]);
-  });
-
-  it("keeps a dialog opened again open when an Archive confirmed on the earlier opening finishes", async () => {
-    dialogState.secondBot = true;
-    host.methods.add("epic.setChatArchived");
-    const gate = deferred();
-    host.archiveGate = gate.promise;
-    const server = createServer({ channels: [DISABLED_SLACK], bindings: [] });
-    const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
-
-    await user.click(await openArchiveConfirm(user));
-    await waitFor(() => {
-      expect(host.archived).toEqual([BOT_ID]);
-    });
-    act(() => {
-      openBotSettings(EPIC_ID, BOT_ID, null, null);
-    });
-    const opening = useBotSettingsDialogStore.getState().target;
-
-    gate.resolve();
-    await waitFor(() => {
-      expect(dialogState.queryClient.isMutating()).toBe(0);
-    });
-
-    expect(useBotSettingsDialogStore.getState().target).toBe(opening);
-    expect(screen.getByRole("dialog")).toBeTruthy();
-  });
-});
-
-/**
- * Opens the dialog, edits the Linear branch, and presses Save; the server
- * answers the update with `failure` (null: stores it) and holds that answer.
- */
-async function saveWithHeldAnswer(
-  failure: Server["state"]["bindingUpdateFailure"],
-): Promise<{
-  readonly server: Server;
-  readonly held: Deferred;
-}> {
-  const held = deferred();
-  const server = createServer({
-    channels: [DISABLED_SLACK],
-    bindings: [LINEAR_ROW],
-    descriptors: [LINEAR_DESCRIPTOR],
-    bindingUpdateFailure: failure,
-    bindingUpdateGate: held.promise,
-  });
-  const user = userEvent.setup();
-  openDialogAtTab(server, OWNER_ID, false, "triggers");
-
-  const dialog = await screen.findByRole("dialog");
-  await editTriggerService(user, dialog, "linear");
-  const branch = await within(dialog).findByRole("textbox", {
-    name: "Branch",
-  });
-  fireEvent.change(branch, { target: { value: "old" } });
-  await waitFor(() => {
-    expect(saveButton().disabled).toBe(false);
-  });
-  await user.click(saveButton());
-  await waitFor(() => {
-    expect(opsOf(server, "bindings.update")).toHaveLength(1);
-  });
-  return { server, held };
-}
-
-/** Presses Archive bot; answers the confirm's action button. */
-async function openArchiveConfirm(user: UserEvent): Promise<HTMLElement> {
-  const archiveBot = await screen.findByRole("button", { name: "Archive bot" });
-  await waitFor(() => {
-    expect(archiveBot).toHaveProperty("disabled", false);
-  });
-  await user.click(archiveBot);
-  return screen.findByRole("button", { name: "Archive" });
-}
-
 describe("the Connectors visit a bot's Slack switch opens", () => {
   /** A bot without an app, whose Connect has to pass Slack's page first. */
   async function openVisit(
@@ -1839,6 +1059,8 @@ describe("the Connectors visit a bot's Slack switch opens", () => {
         { provider: "discord", state: "not_connected" },
       ],
       slackApp: { state: "sign_in" },
+      chatMentions: [],
+      descriptors: [UNCONNECTED_GITHUB],
     });
     openDialog(server, OWNER_ID, false);
     const dialog = await screen.findByRole("dialog");
@@ -1904,10 +1126,7 @@ describe("the Connectors visit a bot's Slack switch opens", () => {
     const { dialog } = await openVisit(user);
 
     await user.click(
-      within(dialog).getByRole("button", { name: "Add channel" }),
-    );
-    await user.click(
-      await screen.findByRole("button", { name: "Connect Discord" }),
+      within(dialog).getByRole("button", { name: "Connect Discord" }),
     );
 
     await waitFor(() => {

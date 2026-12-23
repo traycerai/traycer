@@ -18,6 +18,7 @@ import {
   skillWrittenSchema,
   type NewSkillsMode,
   type SkillMode,
+  traycerSkillSettingSchema,
   type SkillRepositoryImportAnswer,
   type SkillRepositoryScanAnswer,
   type SkillWritten,
@@ -79,6 +80,10 @@ const NOT_ADMITTED_CODES: ReadonlySet<string> = new Set([
 const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["skill_reviewer_only", "Only an admin can do this."],
   ["skill_personal_reviewer_only", "Only an admin can do this."],
+  [
+    "skill_name_bots_and_tasks_only",
+    "Under this name it can apply only to bots and tasks.",
+  ],
 ]);
 
 interface SkillStoreAnswer {
@@ -173,6 +178,7 @@ export async function readSkillStore<T>(
   route: Exclude<
     SkillsRoute,
     | "write"
+    | "traycer-skill"
     | "places"
     | "seen"
     | "repository/scan"
@@ -245,6 +251,21 @@ export async function writeNewSkillsSetting(
     requestInEnvironment(caller, { mode }),
   );
   return answerAs(answer, newSkillsSettingSchema).mode;
+}
+
+/** Removes one of Traycer's skills from the caller's environment, or brings it back, for anyone in it. */
+export async function writeTraycerSkillSetting(
+  caller: SkillStoreCaller,
+  name: string,
+  enabled: boolean,
+): Promise<void> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "traycer-skill",
+    requestInEnvironment(caller, { name, enabled }),
+  );
+  answerAs(answer, traycerSkillSettingSchema);
 }
 
 export type SkillStoreWriteAnswer =

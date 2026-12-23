@@ -1359,8 +1359,23 @@ export function createEpicReplicaRuntime(
     }
     applyControlEvent(event);
     if (onPool) applyPoolLaneStatus(event);
-    else if (laneAccessRefused(event))
+    else if (laneAccessRefused(event) && !notFoundBeforeOpen(event))
       applyControlEvent({ kind: "permission-changed", role: null });
+  }
+
+  /**
+   * A new task is opened before its create reaches the computer, so its first
+   * answer can be "not found". Nobody had access to lose then: the error alone
+   * lets the access coordinator try again.
+   */
+  function notFoundBeforeOpen(
+    event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+  ): boolean {
+    return (
+      event.reason?.kind === "fatalError" &&
+      event.reason.details.code === "NOT_FOUND" &&
+      control.sink.read().confirmedPermissionRole === null
+    );
   }
 
   function laneAccessRefused(

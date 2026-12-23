@@ -673,4 +673,125 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
     expect(requestsTo("/status")).toHaveLength(1);
     client.clear();
   });
+
+  it("absorbs cold, late and repeated deliveries for a cancelled attempt until sign-out while notifying for unknown attempts", async () => {
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    store.seed(verifiedScope(), seededRecord());
+    const runner = connectorRunner(store, events);
+    runner.bufferColdDelivery({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
+    const client = newClient();
+    const notice = vi.spyOn(toast, "info").mockImplementation(() => "toast-id");
+    transport?.restore();
+    transport = installOwnEnvironmentTransport((request) => {
+      if (request.url.pathname.endsWith("/" + ATTEMPT_ID + "/status")) {
+        events.push("status");
+        return jsonResponse(200, {
+          attemptId: ATTEMPT_ID,
+          phaseId: PHASE_ID,
+          expiresAtMs: seededDeadline,
+          result: { kind: "cancelled" },
+        });
+      }
+      return undefined;
+    }, DIRECTORY);
+
+    const mounted = renderMount(runner, client, false);
+    await waitFor(() =>
+      expect(screen.getByTestId("proposal-connect").textContent).toBe(
+        "published",
+      ),
+    );
+
+    expect(returnView(connectorKey(ENVIRONMENT_ID, "slack", null))).toBeNull();
+    expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]);
+    expect(requestsTo("/status")).toHaveLength(1);
+    expect(requestsTo("/redeem")).toHaveLength(0);
+    expect(notice).not.toHaveBeenCalled();
+
+    act(() => {
+      runner.deliver({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
+      runner.deliver({ attemptId: UNKNOWN_ATTEMPT_ID, receipt: RECEIPT });
+    });
+    await waitFor(() => expect(notice).toHaveBeenCalledWith(UNMATCHED_NOTICE));
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(requestsTo("/status")).toHaveLength(1);
+    expect(requestsTo("/redeem")).toHaveLength(0);
+
+    if (authRuntime === null) throw new Error("missing auth runtime");
+    await act(async () => {
+      if (authRuntime === null) throw new Error("missing auth runtime");
+      await signInOwnEnvironmentAs(
+        authRuntime,
+        USER_ID,
+        familyToken("other-session-family"),
+      );
+    });
+    await waitFor(() => expect(runner.publishedOwners.at(-1)).toEqual([]));
+
+    act(() => {
+      runner.deliver({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
+    });
+    await waitFor(() => expect(notice).toHaveBeenCalledTimes(2));
+
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("absorbs a second Open Traycer press after the first redeem settles as cancelled", async () => {
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    store.seed(verifiedScope(), seededRecord());
+    const runner = connectorRunner(store, events);
+    const client = newClient();
+    const notice = vi.spyOn(toast, "info").mockImplementation(() => "toast-id");
+    transport?.restore();
+    transport = installOwnEnvironmentTransport((request) => {
+      if (request.url.pathname.endsWith("/" + ATTEMPT_ID + "/status")) {
+        events.push("status");
+        return jsonResponse(200, {
+          attemptId: ATTEMPT_ID,
+          phaseId: PHASE_ID,
+          expiresAtMs: seededDeadline,
+          result: { kind: "waiting" },
+        });
+      }
+      if (request.url.pathname.endsWith("/" + ATTEMPT_ID + "/redeem")) {
+        events.push("redeem");
+        return jsonResponse(200, {
+          attemptId: ATTEMPT_ID,
+          phaseId: PHASE_ID,
+          expiresAtMs: seededDeadline,
+          result: { kind: "cancelled" },
+        });
+      }
+      return undefined;
+    }, DIRECTORY);
+
+    const mounted = renderMount(runner, client, false);
+    await waitFor(() =>
+      expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]),
+    );
+
+    act(() => {
+      runner.deliver({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
+    });
+    await waitFor(() =>
+      expect(
+        returnView(connectorKey(ENVIRONMENT_ID, "slack", null)),
+      ).toBeNull(),
+    );
+    expect(requestsTo("/redeem")).toHaveLength(1);
+
+    act(() => {
+      runner.deliver({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
+      runner.deliver({ attemptId: UNKNOWN_ATTEMPT_ID, receipt: RECEIPT });
+    });
+    await waitFor(() => expect(notice).toHaveBeenCalledWith(UNMATCHED_NOTICE));
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(requestsTo("/redeem")).toHaveLength(1);
+
+    mounted.unmount();
+    client.clear();
+  });
 });

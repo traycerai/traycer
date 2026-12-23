@@ -773,8 +773,10 @@ import { chatForkGetV10 } from "@traycer/protocol/host/chat-fork/contracts";
 import { chatFindV10 } from "@traycer/protocol/host/chat-find/contracts";
 import {
   chatSearchUpgradeV10ToV11,
+  chatSearchUpgradeV11ToV12,
   chatSearchV10,
   chatSearchV11,
+  chatSearchV12,
 } from "@traycer/protocol/host/chat-search/contracts";
 import {
   a2aReviewDecideV10,
@@ -9094,7 +9096,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.search": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: chatSearchV10, upgradeFromPreviousVersion: null },
         // The `reply` tier and the `person` role filter. Response growth is
@@ -9104,6 +9106,11 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: chatSearchV11,
           upgradeFromPreviousVersion: chatSearchUpgradeV10ToV11,
           responseGrowthProjectionGated: true,
+        },
+        // A request can leave out either list.
+        2: {
+          contract: chatSearchV12,
+          upgradeFromPreviousVersion: chatSearchUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},

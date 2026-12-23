@@ -167,6 +167,7 @@ function storeSkillList(): SkillList {
   return {
     reviewer: false,
     newSkillsMode: "self_evolving",
+    traycerSkills: [],
     skills: [
       {
         skillId: "skill-1",
@@ -175,9 +176,7 @@ function storeSkillList(): SkillList {
         source: null,
         reviewer: false,
         shared: null,
-        followsBuiltIn: null,
         usedInstead: null,
-        builtIn: null,
         inUse: {
           version: "v1",
           name: "triage-bugs",

@@ -28,14 +28,20 @@ import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 import { EMPTY_CHAT_RECORD_STARTERS } from "@/stores/epics/open-epic/chat-record-starters";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useMaybeEpicStore, useEpicStore } from "@/hooks/use-epic-store";
-import { censusOf, taskArtifactIds } from "@/lib/bots-in-tasks";
+import {
+  censusOf,
+  taskArtifactIds,
+  type TaskChatCensus,
+} from "@/lib/bots-in-tasks";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   EMPTY_PROJECTED_SLICES,
+  type ChatProjection,
   type ChatsSlice,
 } from "@/stores/epics/open-epic/types";
+import { keepHeldValues } from "@/stores/epics/open-epic/runtime/keep-held-values";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
@@ -75,6 +81,19 @@ const rowsByChats = new WeakMap<
     readonly starters: Readonly<Record<string, string>>;
     readonly rows: ReadonlyArray<TaskChatRow>;
   }
+>();
+/** Each chat's row, the same one while the chat and the starters are. */
+const rowByChat = new WeakMap<
+  ChatProjection,
+  {
+    readonly starters: Readonly<Record<string, string>>;
+    readonly row: TaskChatRow;
+  }
+>();
+/** The last bots derived for each census, which a changed chat leaves as it is. */
+const summariesByCensus = new WeakMap<
+  TaskChatCensus,
+  ReadonlyArray<TaskBotSummary>
 >();
 const entitiesByRows = new WeakMap<
   ReadonlyArray<TaskChatRow>,
@@ -225,10 +244,31 @@ export function taskChatRows(
   const rows: TaskChatRow[] = [];
   for (const id of chats.allIds) {
     if (!Object.hasOwn(chats.byId, id)) continue;
-    rows.push(taskChatRowOf(chats.byId[id], starters));
+    rows.push(heldChatRow(chats.byId[id], starters));
   }
   rowsByChats.set(chats, { starters, rows });
   return rows;
+}
+
+function heldChatRow(
+  chat: ChatProjection,
+  starters: Readonly<Record<string, string>>,
+): TaskChatRow {
+  const held = rowByChat.get(chat);
+  if (held !== undefined && held.starters === starters) return held.row;
+  const row = taskChatRowOf(chat, starters);
+  rowByChat.set(chat, { starters, row });
+  return row;
+}
+
+/** `bots`, each bot that reads as it did before kept as the same object. */
+function heldSummaries(
+  census: TaskChatCensus,
+  bots: ReadonlyArray<TaskBotSummary>,
+): ReadonlyArray<TaskBotSummary> {
+  const held = keepHeldValues(summariesByCensus.get(census), bots);
+  summariesByCensus.set(census, held);
+  return held;
 }
 
 /**
@@ -391,14 +431,17 @@ export function useOpenTaskBotSummaries(
         rows,
         [activity, census, epicId, failures, needsYou],
         () =>
-          writtenThreadsOnly(
-            summarizeTaskBots({
-              chats: rows,
-              census,
-              activity,
-              needsYou,
-              failures,
-            }),
+          heldSummaries(
+            census,
+            writtenThreadsOnly(
+              summarizeTaskBots({
+                chats: rows,
+                census,
+                activity,
+                needsYou,
+                failures,
+              }),
+            ),
           ),
       ),
     [activity, census, epicId, failures, needsYou, rows],

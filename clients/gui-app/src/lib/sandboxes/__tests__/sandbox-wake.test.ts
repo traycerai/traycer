@@ -1309,9 +1309,7 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
 
       expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
       expect(mocks.toastError.mock.calls).toEqual([
-        [
-          "No room to start this sandbox right now. Try again in a few minutes.",
-        ],
+        ["No room to start this sandbox right now. Its files are safe."],
       ]);
     });
 
@@ -1627,13 +1625,13 @@ describe("wakeSandboxOnPick across accounts", () => {
     [
       "stopped",
       "start:firecracker-node-slot-unavailable",
-      "No room to start this sandbox right now. Try again in a few minutes.",
+      "No room to start this sandbox right now. Its files are safe.",
     ],
     ["stopped", "start:provider-capacity", null],
     [
       "suspended",
       "resume:firecracker-node-slot-unavailable",
-      "No room to start this sandbox right now. Try again in a few minutes.",
+      "No room to start this sandbox right now. Its files are safe.",
     ],
     [
       "stopped",
