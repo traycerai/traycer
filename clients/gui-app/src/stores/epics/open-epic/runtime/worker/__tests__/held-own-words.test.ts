@@ -1639,6 +1639,83 @@ describe.each(paths)(
       );
     });
 
+    const single = {
+      paragraph: P,
+      heading,
+      "code block": code,
+      list: (text: string) => list(text),
+    };
+    const changesOfKind: readonly (readonly [
+      keyof typeof single,
+      keyof typeof single,
+    ])[] = [
+      ["paragraph", "heading"],
+      ["paragraph", "code block"],
+      ["paragraph", "list"],
+      ["heading", "paragraph"],
+      ["code block", "paragraph"],
+      ["list", "paragraph"],
+    ];
+    describe.each(changesOfKind)("a %s the writer made a %s", (from, to) => {
+      const change = (keys: string): Writer => {
+        const writer = writerOf(body([single[from]("alpha")]));
+        writer.edit(() => {
+          const fragment = writer.doc.getXmlFragment(bodyName);
+          fragment.delete(1, 1);
+          fragment.insert(1, [build(single[to]("alpha"))]);
+        });
+        writer.type(to === "list" ? [1, 0, 0] : [1], keys);
+        return writer;
+      };
+
+      it.each([
+        ["an empty one", ""],
+        ["a filled one", "other"],
+        ["one that begins alike", "apple"],
+      ])(
+        "stays one where it had arrived and %s of the old kind stands below it",
+        (_name, text) => {
+          for (const keys of ["", " local"]) {
+            const nodes = body([
+              single[to](`alpha${keys}`),
+              single[from](text),
+            ]);
+            const { after } = stage(
+              path,
+              replica(201, nodes),
+              change(keys).held,
+              new OwedBodyWork(),
+            );
+            expect(shape(after)).toEqual(nodes.map(html));
+          }
+        },
+      );
+
+      it("is made where it had not arrived and another person has the same one above", () => {
+        const above = single[to]("alpha");
+        const { after } = stage(
+          path,
+          replica(201, body([above, single[from]("alpha")])),
+          change("").held,
+          new OwedBodyWork(),
+        );
+        expect(shape(after)).toEqual(body([above, above]).map(html));
+      });
+
+      it("is made where it had not arrived and one of the new kind stands below it", () => {
+        const below = single[to]("apple");
+        const { after } = stage(
+          path,
+          replica(201, body([single[from]("alpha"), below])),
+          change(" local").held,
+          new OwedBodyWork(),
+        );
+        expect(shape(after)).toEqual(
+          body([single[to]("alpha local"), below]).map(html),
+        );
+      });
+    });
+
     describe.each(kinds)("a %s", (_, block, at) => {
       const above = block("ship it");
       const added = block("ask again");
@@ -1663,9 +1740,7 @@ describe.each(paths)(
         },
       );
 
-      it.each(
-        Object.entries(others).filter(([name]) => !name.startsWith("moved")),
-      )(
+      it.each(Object.entries(others))(
         "stays one where the typing had arrived and they %s",
         (_name, change) => {
           const writer = typeIn(" local");
