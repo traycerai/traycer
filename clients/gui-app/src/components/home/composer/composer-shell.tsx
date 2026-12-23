@@ -354,6 +354,25 @@ function isDesktopExpandShortcut(event: globalThis.KeyboardEvent): boolean {
   );
 }
 
+function shouldCollapseOnShellEscapeCapture(
+  event: globalThis.KeyboardEvent,
+  shell: HTMLDivElement | null,
+  pickerStore: ComposerPickerStore,
+): boolean {
+  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) {
+    return false;
+  }
+  if (
+    shell === null ||
+    !isShellVisibleAndInteractive(shell) ||
+    !(event.target instanceof Node) ||
+    !shell.contains(event.target)
+  ) {
+    return false;
+  }
+  return !pickerStore.getState().open && !hasOpenFloatingLayer();
+}
+
 function useDesktopComposerExpansionKeys(params: {
   readonly enabled: boolean;
   readonly expanded: boolean;
@@ -373,8 +392,27 @@ function useDesktopComposerExpansionKeys(params: {
   useEffect(() => {
     if (!enabled || onExpandedChange === null) return;
     if (!expanded && !overflows) return;
+    // ProseMirror calls `preventDefault()` on Escape inside the editor before
+    // window bubble listeners run; intercept Escape in capture phase only when
+    // the event originates inside this expanded sheet (so outside controls
+    // like queued-message edit or the turn minimap keep first claim on Escape).
+    const onShellEscapeCapture = (event: globalThis.KeyboardEvent): void => {
+      if (!expanded) return;
+      if (
+        !shouldCollapseOnShellEscapeCapture(
+          event,
+          sheetRef.current,
+          pickerStore,
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      onExpandedChange(false);
+    };
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || event.isComposing) return;
       if (event.key === "Escape" && expanded) {
         if (
           !isEscapeTargetShell(sheetRef.current) ||
@@ -396,8 +434,10 @@ function useDesktopComposerExpansionKeys(params: {
       event.stopPropagation();
       onExpandedChange(!expanded);
     };
+    window.addEventListener("keydown", onShellEscapeCapture, true);
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      window.removeEventListener("keydown", onShellEscapeCapture, true);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [enabled, expanded, overflows, sheetRef, pickerStore, onExpandedChange]);

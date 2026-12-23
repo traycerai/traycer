@@ -14,7 +14,13 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { use, useCallback, useState, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { isMac } from "@/lib/keybindings/platform";
@@ -1010,5 +1016,53 @@ describe("ComposerShell desktop expansion and scroll fades", () => {
     expect(hiddenExpansion.onExpandedChange).not.toHaveBeenCalled();
     expect(visibleExpansion.onExpandedChange).toHaveBeenCalledTimes(1);
     expect(visibleExpansion.onExpandedChange).toHaveBeenCalledWith(false);
+  });
+
+  it("collapses on Escape from an editor inside the sheet that calls preventDefault, while ignoring composing events and outside preventDefault", () => {
+    const expansion = makeExpansion(true);
+    const outsidePrevent = vi.fn((event: KeyboardEvent) => {
+      event.preventDefault();
+    });
+    render(
+      <div>
+        <button
+          type="button"
+          data-testid="outside-control"
+          onKeyDown={outsidePrevent}
+        >
+          Outside
+        </button>
+        {shellWith(
+          expansion,
+          <div
+            data-testid="prosemirror-like-editor"
+            data-composer-editor=""
+            contentEditable
+            suppressContentEditableWarning
+            role="textbox"
+            aria-label="Message"
+            tabIndex={0}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") event.preventDefault();
+            }}
+          />,
+        )}
+      </div>,
+    );
+
+    const outside = screen.getByTestId("outside-control");
+    outside.focus();
+    fireEvent.keyDown(outside, { key: "Escape" });
+    expect(outsidePrevent).toHaveBeenCalledTimes(1);
+    expect(expansion.onExpandedChange).not.toHaveBeenCalled();
+
+    const editor = screen.getByTestId("prosemirror-like-editor");
+    editor.focus();
+    fireEvent.keyDown(editor, { key: "Escape", isComposing: true });
+    expect(expansion.onExpandedChange).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(expansion.onExpandedChange).toHaveBeenCalledTimes(1);
+    expect(expansion.onExpandedChange).toHaveBeenCalledWith(false);
   });
 });
