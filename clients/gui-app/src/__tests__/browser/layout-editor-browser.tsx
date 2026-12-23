@@ -675,7 +675,6 @@ function applyPlacementQuery(): void {
     ...arrangement,
     tabStripPlacement: tabs === "left" || tabs === "right" ? tabs : "top",
     sidebarSide: sidebar === "right" ? "right" : "left",
-    sideStripView: params.get("view") === "activity" ? "activity" : "layered",
   });
   useSideTabStripStore.getState().setCollapsed(params.get("collapsed") === "1");
 }

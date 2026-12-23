@@ -1,6 +1,8 @@
 import { Profiler, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { NotificationChatMark } from "@/components/notifications/notification-chat-mark";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -17,9 +19,19 @@ import * as taskChatMarkModule from "@/components/task-bots/task-chat-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import {
+  BOT_ID,
+  OWN_LOOK,
+  expectSavedLook,
+  mascotMarkup,
   warmTask,
   watchStoreListeners,
 } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import {
+  beginChatLiveMove,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import {
   chatProjection,
   coolAllEpics,
@@ -981,5 +993,181 @@ describe("useTaskBotAppearances", () => {
     expect(storeWatch.listeners()).toBe(0);
     unmount();
     expect(storeWatch.listeners()).toBe(0);
+  });
+});
+
+describe("TaskChatTabIcon for a bot that moved to another computer", () => {
+  // The task still holds the bot's record on the computer it left.
+  const LEFT_BEHIND = chat(BOT_ID, {
+    chatKind: "bot",
+    appearance: OWN_LOOK,
+    hostId: "host-a",
+  });
+  const MOVED_TAB: TaskChatTabIdentity = {
+    chatId: BOT_ID,
+    ownerUserId: null,
+    hostId: "host-b",
+  };
+
+  afterEach(() => {
+    resetChatLiveMovesForTests();
+  });
+
+  /** The task holding `LEFT_BEHIND`, showing `tab`'s icon. */
+  function renderTab(
+    tab: TaskChatTabIdentity,
+    queryClient: QueryClient | null,
+  ): HTMLElement {
+    const handle = warmTask(EPIC_ID, [LEFT_BEHIND]);
+    const icon = (
+      <EpicSessionContext.Provider value={handle}>
+        <TaskChatTabIcon
+          tab={tab}
+          thread={null}
+          worker={<span data-testid="worker-node" />}
+          fallback={<span data-testid="existing-icon" />}
+        />
+      </EpicSessionContext.Provider>
+    );
+    return render(
+      queryClient === null ? (
+        icon
+      ) : (
+        <QueryClientProvider client={queryClient}>{icon}</QueryClientProvider>
+      ),
+    ).container;
+  }
+
+  function cloudRowOnNewHost(
+    chatId: string,
+    ownerUserId: string,
+    facts: Partial<CloudChatSummaryV16>,
+  ): CloudChatSummaryV16 {
+    return {
+      ...cloudRowOwnedBy({
+        taskId: EPIC_ID,
+        chatId,
+        ownerUserId,
+        isOwnedByViewer: ownerUserId === OWNER_ID,
+        ownerHostId: "host-b",
+      }),
+      ...facts,
+    };
+  }
+
+  function cacheCloudList(
+    queryClient: QueryClient,
+    row: CloudChatSummaryV16,
+  ): void {
+    queryClient.setQueryData(
+      cloudChatListQueryKey({
+        hostId: "host-b",
+        viewerUserId: OWNER_ID,
+        taskId: EPIC_ID,
+      }),
+      { chats: [row] },
+    );
+  }
+
+  it.each([{ cached: "before" }, { cached: "after" }])(
+    "draws the bot's saved look when the cloud list naming its new computer is cached $cached the tab is drawn",
+    async ({ cached }) => {
+      const queryClient = new QueryClient();
+      const row = cloudRowOnNewHost(BOT_ID, OWNER_ID, { chatKind: "bot" });
+      if (cached === "before") cacheCloudList(queryClient, row);
+      const container = renderTab(MOVED_TAB, queryClient);
+      if (cached === "after") {
+        expect(screen.queryByTestId("existing-icon")).not.toBeNull();
+        act(() => {
+          cacheCloudList(queryClient, row);
+        });
+      }
+
+      await waitFor(() => {
+        expectSavedLook(container, "xs");
+      });
+    },
+  );
+
+  it("draws the saved look as soon as a live move names the new computer, with no cloud list at all", () => {
+    const container = renderTab(MOVED_TAB, null);
+    expect(screen.queryByTestId("existing-icon")).not.toBeNull();
+
+    act(() => {
+      beginChatLiveMove({
+        epicId: EPIC_ID,
+        chatId: BOT_ID,
+        sourceHostId: "host-a",
+        targetHostId: "host-b",
+        targetLabel: null,
+        carriedMessages: null,
+        carriedTranscriptWindow: null,
+        retry: null,
+      });
+    });
+
+    expectSavedLook(container, "xs");
+  });
+
+  it.each<{
+    readonly stated: string;
+    readonly facts: Partial<CloudChatSummaryV16>;
+    readonly drawn: string;
+  }>([
+    {
+      stated: "a bot",
+      facts: { chatKind: "bot" },
+      drawn: "bot-mascot-cloud-only",
+    },
+    {
+      stated: "a thread",
+      facts: { chatKind: "thread", threadOf: BOT_ID },
+      drawn: "thread-mark",
+    },
+    { stated: "an agent", facts: { chatKind: "agent" }, drawn: "worker-node" },
+    {
+      stated: "no kind, under a chat of the task",
+      facts: { parentChatId: BOT_ID },
+      drawn: "worker-node",
+    },
+    {
+      stated: "no kind and no parent",
+      facts: {},
+      drawn: "bot-mascot-cloud-only",
+    },
+  ])(
+    "draws a chat the task holds no record of from its cloud row, which states $stated",
+    ({ facts, drawn }) => {
+      const queryClient = new QueryClient();
+      cacheCloudList(
+        queryClient,
+        cloudRowOnNewHost("cloud-only", OWNER_ID, facts),
+      );
+
+      renderTab(
+        { chatId: "cloud-only", ownerUserId: null, hostId: "host-b" },
+        queryClient,
+      );
+
+      expect(screen.queryByTestId(drawn)).not.toBeNull();
+      expect(screen.queryByTestId("existing-icon")).toBeNull();
+    },
+  );
+
+  it("never lends the viewer's saved look to a collaborator's bot that shares the id", () => {
+    const queryClient = new QueryClient();
+    cacheCloudList(
+      queryClient,
+      cloudRowOnNewHost(BOT_ID, "collaborator", { chatKind: "bot" }),
+    );
+
+    const container = renderTab(
+      { ...MOVED_TAB, ownerUserId: "collaborator" },
+      queryClient,
+    );
+
+    expect(
+      container.querySelector('svg[data-slot="bot-mascot"]')?.innerHTML,
+    ).toBe(mascotMarkup(BOT_ID, null, "xs"));
   });
 });

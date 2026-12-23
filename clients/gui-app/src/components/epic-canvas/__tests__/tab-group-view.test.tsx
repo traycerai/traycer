@@ -34,6 +34,10 @@ import { useLayoutEffect, type ComponentProps, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import {
+  beginChatLiveMove,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
@@ -310,6 +314,10 @@ interface TestState {
   readonly cloudKnownChatIds: Set<string>;
   /** Rows the same mock lists after the viewer's own. */
   readonly otherCloudRows: CloudChatSummary[];
+  /** The list's `refetch`. */
+  refetchCloudChats: () => Promise<void>;
+  /** The one host `fatalCloseCodeByChatId` speaks for; null speaks for any. */
+  fatalCloseHostId: string | null;
   /** Rows a query holds in its cache and still returns as `data` while its
    * `enabled` flag is false, as a disabled React Query does; `null` holds none. */
   retainedCloudRows: CloudChatSummary[] | null;
@@ -370,6 +378,8 @@ const testState = vi.hoisted((): TestState => ({
   fatalCloseByChatId: new Map(),
   cloudKnownChatIds: new Set(),
   otherCloudRows: [],
+  refetchCloudChats: () => Promise.resolve(),
+  fatalCloseHostId: null,
   retainedCloudRows: null,
   sessionHostClient: null,
   collaboratorChatHostById: new Map(),
@@ -701,7 +711,11 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
       if (hostId !== null && full !== undefined) {
         const held = readChatOpenExpectation({ epicId, chatId, hostId });
         if (held?.token === full.token) fatalClose = full.details;
-      } else if (hostId !== null && code !== undefined) {
+      } else if (
+        hostId !== null &&
+        code !== undefined &&
+        (testState.fatalCloseHostId ?? hostId) === hostId
+      ) {
         fatalClose = {
           code,
           reason: code,
@@ -837,6 +851,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
       isSuccess,
       isPending: isEnabled && testState.cloudListState === "pending",
       isFetching: false,
+      refetch: testState.refetchCloudChats,
     };
   },
 }));
@@ -3513,6 +3528,99 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     expect(
       container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
     ).toBeNull();
+  });
+
+  describe("when the bot may have moved to another computer", () => {
+    const NEW_HOST = "host-new";
+
+    afterEach(() => {
+      testState.refetchCloudChats = () => Promise.resolve();
+      testState.fatalCloseHostId = null;
+      resetChatLiveMovesForTests();
+    });
+
+    /** The open tab's chat, refused by its own host, over a held cloud read. */
+    function renderRefusedChat(): PromiseWithResolvers<void> {
+      const answer = Promise.withResolvers<void>();
+      testState.refetchCloudChats = vi.fn(() => answer.promise);
+      testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
+      testState.fatalCloseHostId = CHAT.hostId;
+      testState.sessionHostId = "host-B";
+      seedCanvas([CHAT], CHAT.instanceId);
+      render(
+        <QueryClientProvider client={routingMenuQueryClient}>
+          <TooltipProvider>
+            <PaneVisibilityContext.Provider value>
+              <LivePaneView />
+            </PaneVisibilityContext.Provider>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+      return answer;
+    }
+
+    function tabHostIds(): ReadonlyArray<string | undefined> {
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+      return Object.values(canvas?.tilesByInstanceId ?? {}).map(
+        (tile) => tile?.hostId,
+      );
+    }
+
+    it("keeps the source tab's live surface, reading nothing, while its own move is in flight", () => {
+      beginChatLiveMove({
+        epicId: "epic-1",
+        chatId: CHAT.id,
+        sourceHostId: CHAT.hostId,
+        targetHostId: NEW_HOST,
+        targetLabel: null,
+        carriedMessages: null,
+        carriedTranscriptWindow: null,
+        retry: null,
+      });
+
+      renderRefusedChat();
+
+      expect(screen.getByTestId(`tile-${CHAT.id}`)).toBeTruthy();
+      expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
+      expect(testState.refetchCloudChats).not.toHaveBeenCalled();
+    });
+
+    it("follows it to the new computer without ever drawing the published copy", async () => {
+      const answer = renderRefusedChat();
+      expect(screen.getByTestId(`tile-${CHAT.id}`)).toBeTruthy();
+
+      testState.otherCloudRows.push(
+        cloudRow(CHAT.id, "user-1", NEW_HOST, true),
+      );
+      await act(async () => {
+        answer.resolve();
+        await answer.promise;
+      });
+
+      await waitFor(() => {
+        expect(tabHostIds()).toEqual([NEW_HOST]);
+      });
+      expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
+      expect(screen.queryByTestId(`chat-dead-tile-${CHAT.id}`)).toBeNull();
+      expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
+    });
+
+    it("draws the published copy only once the read finds no other owner", async () => {
+      const answer = renderRefusedChat();
+      expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
+
+      await act(async () => {
+        answer.resolve();
+        await answer.promise;
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId(`tile-${PUBLISHED_COPY_TILE_ID}`),
+        ).toBeTruthy();
+      });
+      expect(tabHostIds()).toEqual([CHAT.hostId]);
+    });
   });
 
   it("keeps the live (generic-error) surface for a SAME-HOST confirmed-absent chat", async () => {

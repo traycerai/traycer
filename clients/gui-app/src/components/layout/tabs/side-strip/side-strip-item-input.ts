@@ -59,12 +59,12 @@ export interface SideStripItemProps {
   readonly dropIndicator: DropIndicator;
   readonly variant: SideTabRowVariant;
   /**
-   * The section this item is drawn in (the Activity view's, or the task
+   * The section this item is drawn in (the strip's own, or the task
    * list's), which is also the lane it drags in: a drop outside it is never
-   * offered. `null` in the Layered view.
+   * offered. `null` in a list with no sections.
    */
   readonly lane: string | null;
-  /** What each of the item's tabs draws in that section; `null` in the Layered view. */
+  /** What each of the item's tabs draws in that section; `null` in a list with no sections. */
   readonly members: ReadonlyArray<StripTabMember> | null;
   readonly handlers: SideStripHandlers;
 }

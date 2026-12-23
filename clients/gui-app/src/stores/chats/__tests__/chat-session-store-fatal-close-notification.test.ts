@@ -11,6 +11,15 @@ import {
   CHAT_EXPECTATION_UNCONFIRMED_CODE,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import {
+  beginChatLiveMove,
+  clearChatLiveMove,
+  completeChatLiveMoveRequest,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
+import { queryClient } from "@/lib/query-client";
 import { createLiveChatCompletionAcknowledgementTransport } from "@/lib/notifications/live-chat-completion-acknowledgements";
 import {
   createChatSessionStoreWithNotificationDependencies,
@@ -201,5 +210,100 @@ describe("a chat session's fatal close notification", () => {
     expect(session.failureIds()).toEqual([
       `stream.transport.error:host-1:chat-1:CHAT_STORE_UNUSABLE`,
     ]);
+  });
+});
+
+describe("a moved chat's old host closing it CHAT_NOT_VISIBLE", () => {
+  const move = {
+    epicId: "epic-1",
+    chatId: "chat-1",
+    sourceHostId: "host-1",
+    targetLabel: null,
+  };
+
+  function beginMove(): void {
+    beginChatLiveMove({
+      ...move,
+      targetHostId: "host-2",
+      carriedMessages: null,
+      carriedTranscriptWindow: null,
+      retry: null,
+    });
+  }
+
+  function settleMove(): void {
+    beginMove();
+    completeChatLiveMoveRequest({ ...move, ownerHostId: "host-2" });
+    clearChatLiveMove(move.epicId, move.chatId);
+  }
+
+  function cloudListNamesNewHost(): void {
+    queryClient.setQueryData(
+      cloudChatListQueryKey({
+        hostId: "host-1",
+        viewerUserId: "user-1",
+        taskId: move.epicId,
+      }),
+      {
+        chats: [
+          cloudRowOwnedBy({
+            taskId: move.epicId,
+            chatId: move.chatId,
+            ownerUserId: "user-1",
+            isOwnedByViewer: true,
+            ownerHostId: "host-2",
+          }),
+        ],
+      },
+    );
+  }
+
+  afterEach(() => {
+    resetChatLiveMovesForTests();
+    queryClient.clear();
+  });
+
+  it.each([
+    { when: "its move is in flight", arrange: beginMove },
+    { when: "its move has settled", arrange: settleMove },
+    {
+      when: "the cloud list names another host",
+      arrange: cloudListNamesNewHost,
+    },
+  ])("raises nothing when $when", ({ arrange }) => {
+    arrange();
+    const session = buildSession("host-1", {});
+
+    closeFatally(session.callbacks(), "CHAT_NOT_VISIBLE");
+
+    expect(session.failureIds()).toEqual([]);
+  });
+
+  it.each([
+    {
+      close: "CHAT_NOT_VISIBLE for a chat that has not moved",
+      arrange: () => undefined,
+      hostId: "host-1",
+      code: "CHAT_NOT_VISIBLE",
+    },
+    {
+      close: "CHAT_NOT_VISIBLE from the move's destination",
+      arrange: beginMove,
+      hostId: "host-2",
+      code: "CHAT_NOT_VISIBLE",
+    },
+    {
+      close: "another fatal close from the host being left",
+      arrange: beginMove,
+      hostId: "host-1",
+      code: "CONNECTION_LOST",
+    },
+  ])("still raises $close", ({ arrange, hostId, code }) => {
+    arrange();
+    const session = buildSession(hostId, {});
+
+    closeFatally(session.callbacks(), code);
+
+    expect(session.failureIds()).toEqual([failureId(hostId, code)]);
   });
 });

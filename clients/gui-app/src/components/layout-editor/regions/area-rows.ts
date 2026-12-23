@@ -1,5 +1,4 @@
 import {
-  SIDE_STRIP_VIEW_AT_TOP,
   TAB_OVERFLOW_AT_SIDE,
   type SurfaceGroupId,
 } from "@/components/layout-editor/regions/region-grammar";
@@ -33,7 +32,6 @@ import { isMobileFooterRowAvailable } from "@/lib/settings/settings-availability
 export type AreaRowId =
   | "tabStripPlacement"
   | "taskTabLayout"
-  | "sideStripView"
   | "sidebarSide"
   | "sidebarStartCollapsed"
   | "resourceReadings"
@@ -77,21 +75,6 @@ export const AREA_ROWS: ReadonlyArray<AreaRow> = [
           context.arrangement.tabStripPlacement === "top"
             ? LIVE
             : disabledBy(TAB_OVERFLOW_AT_SIDE, null),
-        ]),
-    },
-  },
-  {
-    id: "sideStripView",
-    surface: "topBar",
-    place: "leading",
-    depends: {
-      under: "tabStripPlacement",
-      availability: (context) =>
-        strictest([
-          desktopLayoutRow(context),
-          context.arrangement.tabStripPlacement === "top"
-            ? disabledBy(SIDE_STRIP_VIEW_AT_TOP, null)
-            : LIVE,
         ]),
     },
   },

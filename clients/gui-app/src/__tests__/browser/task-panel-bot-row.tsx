@@ -1081,19 +1081,9 @@ function connectorAnswer(
           audience: { audience: "bot_access", updatedAt: CONNECTOR_STAMP },
         },
       };
+    // A server without the picture routes.
     case "picture.get":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          picture: {
-            pictureId: null,
-            pictureUrl: null,
-            source: null,
-            updatedAt: CONNECTOR_STAMP,
-          },
-        },
-      };
+      return { kind: "not_found" };
     case "webhook.get":
       return { kind: "ok", answer: { op: request.op, webhook: null } };
     case "descriptors.list":

@@ -518,21 +518,6 @@
   animation: layout-region-materialise 180ms var(--layout-editor-ease) both;
 }
 
-/* A setting's part shown in the value that hides it: Side tab view's live
-   agents while the row is pointed at in Tabs only. It arrives as a hidden
-   region does, and on a switch between the two values it eases between the
-   preview and the real thing rather than popping, so the toggle reads as
-   "these rows are what changed". The same 180ms as the ring's travel and the
-   materialise, from the editor's own curve. */
-[data-layout-editing="1"] [data-layout-setting] {
-  transition: opacity 180ms var(--layout-editor-ease);
-}
-
-[data-layout-editing="1"] [data-layout-setting][data-ghost="1"] {
-  opacity: 0.55;
-  animation: layout-region-materialise 180ms var(--layout-editor-ease) both;
-}
-
 @keyframes layout-region-materialise {
   from {
     opacity: 0;

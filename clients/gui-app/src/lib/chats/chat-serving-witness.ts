@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   chatServingHostId,
   isMachineHostDirectoryEntry,
@@ -21,6 +22,11 @@ import {
   subscribeChatsContinuingOnItsHost,
   useChatContinuingOnItsHost,
 } from "@/lib/chats/chat-continuing-on-host";
+import {
+  isChatLiveMoveActiveForHost,
+  subscribeChatLiveMoves,
+  useChatLiveMoveActiveForHost,
+} from "@/lib/chats/chat-live-move-state";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -229,21 +235,62 @@ function isMachineArm(arm: ChatServingWitnessArm | null): boolean {
 }
 
 /**
+ * Whether `serving` is the short hydration window of a live move onto an
+ * awake, reachable host (`catchingUp === "transfer"`). The destination host
+ * already pauses `chat.subscribe` via `awaitPendingTransfer`, so keeping the
+ * route on the destination avoids detouring through a read-only pool copy.
+ * Sleeping sandboxes (`at-rest` or non-awake) and non-transfer catchups
+ * (`indexing`, `final-publication`) are unaffected.
+ */
+function isActiveLiveTransferCatchUp(
+  arm: ChatServingWitnessArm | null,
+  serving: ChatServing | null,
+  chatHost: HostDirectoryEntry | null,
+): boolean {
+  if (
+    serving?.state !== "catching-up" ||
+    serving.catchingUp !== "transfer" ||
+    chatHost === null ||
+    chatHost.transportDialability !== "dialable"
+  ) {
+    return false;
+  }
+  if (isMachineArm(arm)) return true;
+  return (
+    arm === "team-sandbox" &&
+    isRemoteHostDirectoryEntry(chatHost) &&
+    chatHost.sandbox?.state === "awake" &&
+    !chatHost.sandbox.frozen
+  );
+}
+
+/**
+ * Whether the serving witness currently reports an active live-host transfer
+ * catchup for `chat` (used to keep the composer locked cleanly even in windows
+ * that did not initiate `chat.continueHere`).
+ */
+export function useChatLiveTransferCatchingUp(chat: ChatServingKey): boolean {
+  const reading = useChatServingReading(chat);
+  const chatHost = useHostDirectoryEntry(chat.hostId);
+  return isActiveLiveTransferCatchUp(reading.arm, reading.serving, chatHost);
+}
+
+/**
  * Whether the peer {@link useChatServingHostId} names is decided: always for
  * a chat the witness is not asked about or only asked about across hosts, for
- * a machine's chat its host brought back, and for a team sandbox's or an
- * evicted chat once the server's first state arrived. A stream is opened only
- * on a decided peer, so opening a live chat never first subscribes on the
- * pool, and an evicted one never first subscribes on a machine that has
- * dropped its records.
+ * a machine's chat its host brought back, for an in-flight live move targeting
+ * this host, and for a team sandbox's or an evicted chat once the server's
+ * first state arrived.
  */
 export function useChatServingSettled(chat: ChatServingKey): boolean {
   const reading = useChatServingReading(chat);
   const continuing = useChatContinuingOnItsHost(chat);
+  const liveMoveActive = useChatLiveMoveActiveForHost(chat);
   return (
     reading.arm === null ||
     reading.arm === "cross-host" ||
     (continuing && isMachineArm(reading.arm)) ||
+    liveMoveActive ||
     reading.serving !== null
   );
 }
@@ -260,8 +307,9 @@ interface ChatServingDecision {
  * The witness's verdict for `chat` as a value, re-read whenever the witness
  * reports a change. Callers decide on this value and never on the witness,
  * whose identity does not move with its verdicts. A cross-host chat with no
- * answer yet reads as not asked, so it stays on its machine, and a machine's
- * chat its host brought back reads live (`holdChatOnItsHost`).
+ * answer yet reads as not asked, so it stays on its machine; a machine's
+ * chat its host brought back (`holdChatOnItsHost`) or an active live transfer
+ * onto an awake target reads live.
  */
 function useChatServingDecision(chat: ChatServingKey): ChatServingDecision {
   const applicable = useApplicableWitness(chat);
@@ -274,12 +322,21 @@ function useChatServingDecision(chat: ChatServingKey): ChatServingDecision {
   const raw = useSyncExternalStore(subscribe, () =>
     witness === null ? null : witness.verdictFor(chat),
   );
+  const serving = useSyncExternalStore(subscribe, () =>
+    witness === null ? null : witness.servingFor(chat),
+  );
+  const chatHost = useHostDirectoryEntry(chat.hostId);
   const arm = applicable?.arm ?? null;
   const continuing = useChatContinuingOnItsHost(chat);
+  const liveMoveActive = useChatLiveMoveActiveForHost(chat);
+  const stayOnHost =
+    (continuing && isMachineArm(arm)) ||
+    liveMoveActive ||
+    isActiveLiveTransferCatchUp(arm, serving, chatHost);
   const witnessVerdict = arm === "cross-host" && raw === "unknown" ? null : raw;
   return {
     arm,
-    verdict: continuing && isMachineArm(arm) ? "live" : witnessVerdict,
+    verdict: stayOnHost ? "live" : witnessVerdict,
     witnessVerdict,
   };
 }
@@ -332,21 +389,22 @@ export function readChatServingNow(input: {
   if (witness === null || plan.pool === null) {
     return { kind: "served", hostId: chat.hostId };
   }
-  const arm = servingArmOf(chat, input.readFacts());
+  const facts = input.readFacts();
+  const arm = servingArmOf(chat, facts);
   if (arm === null) return { kind: "served", hostId: chat.hostId };
-  const continuing = isChatContinuingOnItsHost(chat) && isMachineArm(arm);
-  if (
-    arm !== "cross-host" &&
-    !continuing &&
-    witness.servingFor(chat) === null
-  ) {
+  const serving = witness.servingFor(chat);
+  const stayOnHost =
+    (isChatContinuingOnItsHost(chat) && isMachineArm(arm)) ||
+    isChatLiveMoveActiveForHost(chat) ||
+    isActiveLiveTransferCatchUp(arm, serving, facts.chatHost);
+  if (arm !== "cross-host" && !stayOnHost && serving === null) {
     return witness.endedUnservedFor(chat) ? { kind: "unserved" } : null;
   }
   const raw = witness.verdictFor(chat);
   const witnessVerdict = arm === "cross-host" && raw === "unknown" ? null : raw;
   return {
     kind: "served",
-    hostId: chatServingHostId(chat, continuing ? "live" : witnessVerdict, plan),
+    hostId: chatServingHostId(chat, stayOnHost ? "live" : witnessVerdict, plan),
   };
 }
 
@@ -405,6 +463,7 @@ export async function readChatServingForOpen(input: {
       unsubscribes.push(
         witness.subscribe(check),
         subscribeChatsContinuingOnItsHost(check),
+        subscribeChatLiveMoves(check),
         input.subscribeFacts(check),
       );
       signal.addEventListener("abort", check);

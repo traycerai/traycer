@@ -42,14 +42,14 @@ const CONNECT = {
 
 interface HookProps {
   readonly bot: ConnectorBotKey;
-  readonly connectPicture: (() => Promise<boolean>) | null;
+  readonly connectPicture: () => Promise<void>;
 }
 
 let queryClient: QueryClient;
 
 function mountHook(
   server: Server,
-  connectPicture: (() => Promise<boolean>) | null,
+  connectPicture: () => Promise<void>,
 ): RenderHookResult<
   UseMutationResult<ConnectedBotChannel, Error, BotChannelUpdate>,
   HookProps
@@ -108,8 +108,8 @@ describe("a Connect pressed on a mounted mutation", () => {
   it("runs wholly for the bot it was pressed for, though the same hook is drawn for another bot before it answers", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({ channelUpdateGate: gate.promise });
-    const pictureA = vi.fn<() => Promise<boolean>>(() => Promise.resolve(true));
-    const pictureB = vi.fn<() => Promise<boolean>>(() => Promise.resolve(true));
+    const pictureA = vi.fn<() => Promise<void>>(() => Promise.resolve());
+    const pictureB = vi.fn<() => Promise<void>>(() => Promise.resolve());
     const hook = mountHook(server, pictureA);
     const pressed = clientSignIn(server);
 
@@ -142,7 +142,7 @@ describe("a Connect pressed on a mounted mutation", () => {
   it("puts its answer under the session it was pressed in when the same person signs in again before it answers", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({ channelUpdateGate: gate.promise });
-    const hook = mountHook(server, null);
+    const hook = mountHook(server, () => Promise.resolve());
     const pressed = clientSignIn(server);
 
     act(() => {

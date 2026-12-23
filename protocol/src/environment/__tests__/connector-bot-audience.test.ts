@@ -37,6 +37,30 @@ describe("connector bot audience schemas", () => {
     }
   });
 
+  it("saves and reads back anyone, beside the audience an older app reads", () => {
+    expect(
+      connectorBotAudienceWriteSchema.parse({
+        ...query,
+        audience: "anyone",
+        updatedAt: null,
+      }).audience,
+    ).toBe("anyone");
+    const answer = {
+      audience: "environment",
+      whoCanMessage: "anyone",
+      updatedAt: null,
+    };
+    expect(connectorBotAudienceResponseReaderSchema.parse(answer)).toEqual(
+      answer,
+    );
+    expect(
+      connectorBotAudienceResponseReaderSchema.safeParse({
+        ...answer,
+        audience: "anyone",
+      }).success,
+    ).toBe(false);
+  });
+
   it("requires nonempty offset-aware timestamps when updatedAt is present", () => {
     for (const updatedAt of ["", "2026-12-12T08:30:00", "not-a-timestamp"]) {
       expect(

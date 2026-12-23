@@ -159,7 +159,7 @@ function working(...ids: string[]): EpicAgentActivity {
 }
 
 describe("taskBotAgents: whose agent a chat is", () => {
-  it("keeps bare-id thread grouping when identity is incomplete and rejects known host or owner mismatches", () => {
+  it("keeps bare-id thread grouping when identity is incomplete or the hosts differ, and rejects a known owner mismatch", () => {
     const chats = [
       bot("known-parent", {}),
       thread("matching-thread", "known-parent", {}),
@@ -198,6 +198,7 @@ describe("taskBotAgents: whose agent a chat is", () => {
     );
     expect(threadsByBot.get("known-parent")).toEqual([
       "matching-thread",
+      "different-host-thread",
       "missing-thread-host",
       "missing-thread-owner",
     ]);
