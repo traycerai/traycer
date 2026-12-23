@@ -13,6 +13,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import {
   afterEach,
   beforeEach,
@@ -116,10 +117,8 @@ function storeDraft(overrides: Partial<AnchoredCommentDraft>): void {
   });
 }
 
-function renderPopover(
-  captureFrameDocument: (path: string) => () => boolean,
-): void {
-  render(
+function popover(captureFrameDocument: (path: string) => () => boolean) {
+  return (
     <QueryClientProvider
       client={
         new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -135,8 +134,14 @@ function renderPopover(
         captureFrameDocument={captureFrameDocument}
         sendToChat={null}
       />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+}
+
+function renderPopover(
+  captureFrameDocument: (path: string) => () => boolean,
+): void {
+  render(popover(captureFrameDocument));
   typeIntoEditor(composerEditorAt(0), "Needs attention");
   fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
 }
@@ -308,6 +313,44 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
         ?.authority.endpoint.hostId,
     ).toBe(POOL_HOST_ID);
   });
+});
+
+it("stops a declined middle press too, which closes a tab, and only that one", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  onTestFinished(() => confirm.mockRestore());
+  const closed = vi.fn();
+  render(<button onAuxClick={closed}>Tab</button>);
+  storeDraft({});
+  render(popover(() => () => true));
+  typeIntoEditor(composerEditorAt(0), "Needs attention");
+  const middlePress = () =>
+    userEvent.pointer({
+      keys: "[MouseMiddle]",
+      target: screen.getByRole("button", { name: "Tab" }),
+    });
+
+  await middlePress();
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(closed).not.toHaveBeenCalled();
+  expect(composerEditorAt(0).getText()).toBe("Needs attention");
+
+  confirm.mockReturnValue(true);
+  await middlePress();
+  expect(closed).toHaveBeenCalledOnce();
+});
+
+it("leaves a click elsewhere alone, and asks nothing, while the comment is being saved", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  onTestFinished(() => confirm.mockRestore());
+  const clicked = vi.fn();
+  render(<button onClick={clicked}>Elsewhere</button>);
+  storeDraft({ submitting: true });
+  renderPopover(() => () => true);
+
+  await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+
+  expect(clicked).toHaveBeenCalledOnce();
+  expect(confirm).not.toHaveBeenCalled();
 });
 
 /** Opens a comment on the paragraph at `marker`, as a pick in the page does. */
