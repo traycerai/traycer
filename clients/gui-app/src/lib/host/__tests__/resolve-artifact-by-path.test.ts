@@ -27,7 +27,25 @@ function makeArgs(queryClient: QueryClient, request: Mock<ResolveRequest>) {
 }
 
 describe("fetchResolveArtifactByPath", () => {
-  it("serves a resolved artifact from cache on a repeat click within the stale window", async () => {
+  it("reports an artifact deleted between two clicks as gone on the second", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const request = vi.fn<ResolveRequest>();
+    request
+      .mockResolvedValueOnce({ artifact: { artifactId: "a1", kind: "spec" } })
+      .mockResolvedValueOnce({ artifact: null });
+    const args = makeArgs(queryClient, request);
+
+    expect(await fetchResolveArtifactByPath(args)).toEqual({
+      artifactId: "a1",
+      kind: "spec",
+    });
+    expect(await fetchResolveArtifactByPath(args)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("makes one request for two clicks at once", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -35,34 +53,15 @@ describe("fetchResolveArtifactByPath", () => {
     request.mockResolvedValue({ artifact: { artifactId: "a1", kind: "spec" } });
     const args = makeArgs(queryClient, request);
 
-    const first = await fetchResolveArtifactByPath(args);
-    const second = await fetchResolveArtifactByPath(args);
+    const answers = await Promise.all([
+      fetchResolveArtifactByPath(args),
+      fetchResolveArtifactByPath(args),
+    ]);
 
-    expect(first).toEqual({ artifactId: "a1", kind: "spec" });
-    expect(second).toEqual({ artifactId: "a1", kind: "spec" });
-    // A real id is stable until rename/delete, so the repeat click is served
-    // from cache without a second host round-trip.
+    expect(answers).toEqual([
+      { artifactId: "a1", kind: "spec" },
+      { artifactId: "a1", kind: "spec" },
+    ]);
     expect(request).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not cache a null (not-yet-minted) resolve, so the next click re-asks the host", async () => {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const request = vi.fn<ResolveRequest>();
-    request
-      .mockResolvedValueOnce({ artifact: null })
-      .mockResolvedValueOnce({ artifact: { artifactId: "a1", kind: "spec" } });
-    const args = makeArgs(queryClient, request);
-
-    // First click: the path is not yet an artifact.
-    expect(await fetchResolveArtifactByPath(args)).toBeNull();
-    // The artifact is minted moments later; the second click must re-request
-    // (the null was evicted) rather than serving the stale cached null.
-    expect(await fetchResolveArtifactByPath(args)).toEqual({
-      artifactId: "a1",
-      kind: "spec",
-    });
-    expect(request).toHaveBeenCalledTimes(2);
   });
 });

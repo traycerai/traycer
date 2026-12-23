@@ -28,9 +28,9 @@ import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The real `HtmlArtifactFrame` showing a page at tree path `a/b` that links to
- * other artifacts in the tree, under a context that records what the frame
- * hands the app. Only a real browser can make a click trusted, and the prelude
- * reports only trusted clicks.
+ * other artifacts in the tree, one of them nested inside it, under a context
+ * that records what the frame hands the app. Only a real browser can make a
+ * click trusted, and the prelude reports only trusted clicks.
  */
 interface ProbeWindow extends Window {
   __treeLinks?: {
@@ -43,7 +43,7 @@ interface ProbeWindow extends Window {
   };
 }
 const probeWindow: ProbeWindow = window;
-const PAGE_HTML = `<!doctype html><html><head><meta charset="utf-8"></head><body><h1>Tree links page</h1><p><a id="sibling" href="../sibling/index.html">Sibling</a> <a id="top" href="../../top/">Top</a> <a id="self" href="?tab=2">This page</a></p></body></html>`;
+const PAGE_HTML = `<!doctype html><html><head><meta charset="utf-8"></head><body><h1>Tree links page</h1><p><a id="sibling" href="../sibling/index.html">Sibling</a> <a id="top" href="../../top/">Top</a> <a id="child" href="2-child/">Child</a> <a id="self" href="?tab=2">This page</a></p></body></html>`;
 const pageBytes = new TextEncoder().encode(PAGE_HTML);
 const PAGE_SHA = "b".repeat(64);
 const manifest: ArtifactManifest = {
