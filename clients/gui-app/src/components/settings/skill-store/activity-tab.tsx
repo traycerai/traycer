@@ -273,7 +273,7 @@ function ActivityToolbar(props: {
 }
 
 const COLUMNS: TableColumns = {
-  grid: "@xl/skills:grid-cols-[minmax(0,1.2fr)_minmax(0,1.2fr)_minmax(0,1fr)_minmax(3.5rem,0.3fr)_minmax(4.5rem,0.4fr)]",
+  grid: "@xl/skills:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1.2fr)_minmax(3.5rem,0.3fr)_minmax(4.5rem,0.4fr)]",
   count: 5,
 };
 
