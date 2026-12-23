@@ -797,6 +797,7 @@ describe("DesktopTouchZoom", () => {
       height: 844,
       deviceScaleFactor: 2.5,
       scale: 2.5,
+      boxScale: 2.5,
     });
     harness.webContents.debugger.commands.length = 0;
 
@@ -844,6 +845,8 @@ describe("DesktopTouchZoom", () => {
     expect(harness.touchEventsSent().map((c) => c.params["type"])).toEqual([
       "touchStart",
       "touchStart",
+      // The finger the debugger counted twice, evened out.
+      "touchEnd",
       "touchMove",
       "touchCancel",
     ]);
@@ -872,6 +875,7 @@ describe("DesktopTouchZoom", () => {
     expect(harness.touchEventsSent().map((c) => c.params["type"])).toEqual([
       "touchStart",
       "touchStart",
+      "touchEnd",
       "touchMove",
       "touchCancel",
     ]);
@@ -1272,6 +1276,7 @@ describe("DesktopTouchZoom", () => {
         height: 800,
         deviceScaleFactor: 2.5,
         scale: 2.5,
+        boxScale: 2.5,
       });
       const at = (id: number, x: number) => ({ id, x, y: 400 });
       const session = harness.session;
@@ -1325,6 +1330,7 @@ describe("DesktopTouchZoom", () => {
           height: 800,
           deviceScaleFactor: 2.5,
           scale: 2.5,
+          boxScale: 2.5,
         });
         const at = (id: number, x: number) => ({ id, x: x / 0.4, y: 1000 });
         if (gesture === "double tap") {
@@ -1531,6 +1537,8 @@ describe("DesktopTouchZoom", () => {
       ).toEqual([
         "touchStart",
         "touchStart",
+        // The finger the debugger counted twice, evened out.
+        "touchEnd",
         "touchMove",
         "touchMove",
         "touchEnd",
@@ -1793,6 +1801,7 @@ describe("DesktopTouchZoom", () => {
           height: 600,
           deviceScaleFactor: densityScale,
           scale: densityScale,
+          boxScale: densityScale,
         });
       }
 
@@ -1851,6 +1860,7 @@ describe("DesktopTouchZoom", () => {
         height: 600,
         deviceScaleFactor: densityScale,
         scale: densityScale,
+        boxScale: densityScale,
       });
 
       const cx = 300;

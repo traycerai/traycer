@@ -1423,6 +1423,11 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     bridge.refreshBrowserDisplayScale();
     bridge.fanOut(RunnerHostEvent.displayTopologyChange, { reason, topology });
   });
+  bridge.disposeFns.push(
+    createdZoomController.onChange(() => {
+      bridge.refreshBrowserDisplayScale();
+    }),
+  );
   // A window dragged to a display of another scale changes no display.
   const refreshMovedWindowScale = (): void => {
     bridge.refreshBrowserDisplayScale();

@@ -30,6 +30,7 @@ const PHONE_DENSITY = {
   height: 844,
   deviceScaleFactor: 2.5,
   scale: 2.5,
+  boxScale: 2.5,
 } as const;
 
 async function recordRootFrame(

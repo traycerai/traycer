@@ -943,9 +943,10 @@ export class DesktopTouchGestures {
     this.contextId = null;
     this.installing = null;
     this.cancelLongPressHold();
+    this.contact = null;
     this.longPressConsumedHold = false;
     this.setGliding(false);
-    this.menu = null;
+    this.dismissMenu();
     this.opening = null;
     this.dropHandleDrag();
     this.invalidatePendingSelection();
@@ -961,6 +962,7 @@ export class DesktopTouchGestures {
   reset(): void {
     this.resetGeneration += 1;
     this.cancelLongPressHold();
+    this.contact = null;
     this.longPressConsumedHold = false;
     this.setGliding(false);
     this.dismissMenu();
@@ -1606,15 +1608,17 @@ export class DesktopTouchGestures {
     return result;
   }
 
-  private resetAttachment(): void {
+  /** The debugger went away, and with it the page's script and binding. */
+  resetAttachment(): void {
     this.documentGeneration += 1;
     this.contextId = null;
     this.scriptId = null;
     this.installing = null;
     this.cancelLongPressHold();
+    this.contact = null;
     this.longPressConsumedHold = false;
     this.setGliding(false);
-    this.menu = null;
+    this.dismissMenu();
     this.opening = null;
     this.dropHandleDrag();
     this.invalidatePendingSelection();

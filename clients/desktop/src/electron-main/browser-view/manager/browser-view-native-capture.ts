@@ -482,6 +482,8 @@ export class BrowserViewNativeCapture {
     if (event === "commit") {
       state.outstanding = Math.max(0, state.outstanding - 1);
       state.committedAtMs = performance.now();
+      // The old page took touches until now.
+      entry.debugSession?.notifyTouchNavigationStarted();
     }
     if (event === "stop") state.outstanding = 0;
     if (

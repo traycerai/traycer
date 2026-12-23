@@ -2699,6 +2699,11 @@ describe("BrowserViewManager native tab lifecycle", () => {
               result: { value: { allowed: true, clientX: 40, clientY: 55 } },
             };
           }
+          if (expression.includes("?.pinchPolicy(")) {
+            return {
+              result: { value: { allowed: true, minScale: 1, maxScale: 5 } },
+            };
+          }
           if (expression.includes("?.doubleTapPolicy(")) {
             return { result: { value: { allowed: true, nextScale: 2 } } };
           }
@@ -2719,8 +2724,16 @@ describe("BrowserViewManager native tab lifecycle", () => {
 
       const sentOf = (method: string) =>
         view.debugger.commands.filter((command) => command.method === method);
+      const nextUrl = "https://example.com/next";
       return {
         preparedPresses,
+        /** The guest starts loading another page, the old one still up. */
+        startNavigation: (): void => {
+          view.emit("did-start-navigation", {}, nextUrl, false, true);
+        },
+        commitNavigation: (): void => {
+          view.emit("did-frame-navigate", {}, nextUrl, 200, "OK", true, 1, 1);
+        },
         blockPage: (): void => {
           const answered = Promise.withResolvers<void>();
           free = answered.promise;
@@ -2797,6 +2810,39 @@ describe("BrowserViewManager native tab lifecycle", () => {
         }
       },
     );
+
+    it("sends no context click for a press the old page allowed once the new one commits", async () => {
+      const tab = await phoneTab();
+      tab.startNavigation();
+      await tab.touch("touchStart", [FINGER], 10);
+      tab.blockPage();
+      await vi.advanceTimersByTimeAsync(500);
+
+      tab.commitNavigation();
+      tab.freePage();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.preparedPresses).toHaveLength(1);
+      expect(tab.rightClicks()).toEqual([]);
+    });
+
+    it("leaves the new page's scale alone for a pinch begun on the old one", async () => {
+      const tab = await phoneTab();
+      const second = { id: 2, x: 140, y: 55 };
+      tab.startNavigation();
+      await tab.touch("touchStart", [FINGER], 10);
+      await tab.touch("touchStart", [FINGER, second], 10.02);
+      await tab.touch("touchMove", [FINGER, { ...second, x: 240 }], 10.04);
+      await vi.advanceTimersByTimeAsync(100);
+      const onOldPage = tab.scalesSet();
+      expect(onOldPage).not.toEqual([]);
+
+      tab.commitNavigation();
+      await tab.touch("touchMove", [FINGER, { ...second, x: 340 }], 10.2);
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(tab.scalesSet()).toEqual(onOldPage);
+    });
 
     it("opens the menu for a real long press whose lift waits on a busy page", async () => {
       const tab = await phoneTab();

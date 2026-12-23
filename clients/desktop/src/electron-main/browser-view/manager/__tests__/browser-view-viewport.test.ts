@@ -4138,6 +4138,139 @@ describe("BrowserViewViewport phone density", () => {
     expect(await tab.after(10_500)).toBe(1);
   });
 
+  it.each([1, 1.25])(
+    "has the debugger scale scroll by the box without the window's zoom, at window zoom %s",
+    async (windowZoom) => {
+      const tab = await phoneHeldTabInWindow(false, windowZoom);
+
+      expect(tab.harness.entry.debugSession?.currentGuestScale()).toBeCloseTo(
+        windowZoom / ENLARGED,
+        6,
+      );
+    },
+  );
+
+  it("lands once more when the app's zoom changes under a phone-held tab", async () => {
+    const tab = await phoneHeldTab(false);
+    const { viewport, presentations } = tab.harness;
+    const before = presentations.length;
+    tab.harness.setWindowZoom(1.25);
+
+    viewport.refreshDisplayScale();
+    await tab.settled();
+    viewport.refreshDisplayScale();
+    await tab.settled();
+
+    const boxScale = ENLARGED / 1.25;
+    expect(presentations.slice(before)).toEqual([
+      expect.objectContaining({
+        width: Math.round(PHONE_INPUT.geometry.width * boxScale),
+        height: Math.round(PHONE_INPUT.geometry.height * boxScale),
+        densityScale: expect.closeTo(boxScale, 6),
+      }),
+    ]);
+  });
+
+  it.each([
+    {
+      change: "the app's zoom",
+      make: (harness: { setWindowZoom: (zoom: number) => void }): void => {
+        harness.setWindowZoom(1.25);
+      },
+      densityScale: ENLARGED / 1.25,
+    },
+    {
+      change: "the display's scale",
+      make: (harness: { setDisplayScale: (scale: number) => void }): void => {
+        harness.setDisplayScale(1);
+      },
+      densityScale: PHONE_DENSITY_DPR,
+    },
+  ])(
+    "lands a change of $change only after the finger lifts",
+    async ({ make, densityScale }) => {
+      const tab = await phoneHeldTab(true);
+      const { viewport, presentations } = tab.harness;
+      const before = presentations.length;
+      tab.finger.land();
+
+      make(tab.harness);
+      viewport.refreshDisplayScale();
+      await tab.settled();
+      expect(presentations).toHaveLength(before);
+
+      await tab.finger.lift();
+      await tab.settled();
+
+      expect(presentations.slice(before)).toEqual([
+        expect.objectContaining({
+          densityScale: expect.closeTo(densityScale, 6),
+        }),
+      ]);
+    },
+  );
+
+  it("starts no debugger for a tab closed while its density change was failing", async () => {
+    const tab = await phoneHeldTab(false);
+    const { viewport, entry, entries, rescales } = tab.harness;
+    const session = entry.debugSession;
+    const rescaledBefore = rescales.length;
+    tab.harness.onPresentation(() => {
+      tab.harness.onPresentation(null);
+      viewport.forget(entry);
+      entries.remove(entry);
+      session?.dispose();
+      entry.debugSession = null;
+    });
+
+    tab.harness.setDisplayScale(1);
+    viewport.refreshDisplayScale();
+    await vi.waitFor(() =>
+      expect(rescales.length).toBeGreaterThan(rescaledBefore),
+    );
+
+    expect(entry.debugSession).toBeNull();
+    expect(viewport.landedSize(entry)).toBeNull();
+  });
+
+  it("gives a new hold's first refusal its retry after three in the hold before", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    const { viewport, entry, presentations } = tab.harness;
+    const before = presentations.length;
+    // Every other box, so that each way back lands.
+    const report = viewport.reportPresentation.bind(viewport);
+    let answered = 0;
+    const refusing = vi
+      .spyOn(viewport, "reportPresentation")
+      .mockImplementation((windowId, result) => {
+        report(windowId, { ...result, applied: answered % 2 === 1 });
+        answered += 1;
+      });
+    tab.move();
+    await tab.settled();
+    await tab.settled();
+    await tab.settled();
+    // Three tries and their ways back, and no fourth.
+    expect(presentations.length - before).toBe(6);
+    refusing.mockRestore();
+
+    // The phone lets the tab go and takes it again.
+    await viewport.apply(entry, {
+      ...PHONE_INPUT,
+      revision: 2,
+      remoteHolder: false,
+    });
+    await viewport.apply(entry, { ...PHONE_INPUT, revision: 3 });
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+    refuseBoxes(viewport, 1);
+    tab.move();
+    await tab.settled();
+    await tab.settled();
+
+    expect(tab.scale()).toBe(1);
+  });
+
   it("stops waiting for the mouse to rest once the tab is forgotten", async () => {
     vi.useFakeTimers();
     const tab = await phoneHeldTab(false);

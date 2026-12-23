@@ -327,6 +327,15 @@ class TouchGesturesVmHarness {
     this.unsubGestures?.();
   }
 
+  /** Contexts before this one died with an attachment the debugger lost. */
+  private firstLiveContextId = 0;
+
+  /** Chromium takes the debugger away, and the isolated worlds with it. */
+  loseDebugger(): void {
+    this.firstLiveContextId = this.nextContextId;
+    this.webContents.debugger.emitDetach("target closed");
+  }
+
   async ready(): Promise<() => void> {
     const lease = this.session.acquire();
     await lease.ready();
@@ -823,6 +832,13 @@ class TouchGesturesVmHarness {
       return { executionContextId: id };
     }
     if (method === "Runtime.evaluate") {
+      const contextId = params["contextId"];
+      if (
+        typeof contextId === "number" &&
+        contextId < this.firstLiveContextId
+      ) {
+        throw new Error("Cannot find context with specified id");
+      }
       const expression = params["expression"];
       if (
         typeof expression === "string" &&
@@ -1311,6 +1327,108 @@ describe("DesktopTouchGestures", () => {
       { clientX: 40, clientY: 170, issuedAt: before },
     ]);
     await dispatchTouch(harness.session, "touchEnd", []);
+    release();
+  });
+
+  it.each([
+    {
+      change: "the tab was handed back and taken again",
+      interrupt: async (harness: TouchGesturesVmHarness): Promise<void> => {
+        await harness.session.resetTouchViewport();
+        await harness.session.setTouchEmulation(true);
+      },
+    },
+    {
+      change: "a navigation started",
+      interrupt: (harness: TouchGesturesVmHarness): Promise<void> => {
+        harness.session.notifyTouchNavigationStarted();
+        return Promise.resolve();
+      },
+    },
+  ])(
+    "does not ask the page about a finger whose start was still being sent when $change",
+    async ({ interrupt }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      const sent = harness.holdAnswer(
+        ({ method }) => method === "Input.dispatchTouchEvent",
+      );
+      const fingerDown = dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 170 },
+      ]);
+      await sent.reached;
+
+      await interrupt(harness);
+      sent.release();
+      await fingerDown;
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(
+        harness.webContents.debugger.commands.filter((command) =>
+          String(command.params["expression"]).includes("?.prepareLongPress("),
+        ),
+      ).toEqual([]);
+      expect(harness.contextMenuClicks).toEqual([]);
+      release();
+    },
+  );
+
+  /** A finger held on the link long enough to open its menu, then lifted. */
+  async function longPressLink(harness: TouchGesturesVmHarness): Promise<void> {
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    // The page's report of the menu lands a timer later.
+    await vi.advanceTimersByTimeAsync(501);
+    await dispatchTouch(harness.session, "touchEnd", []);
+  }
+
+  function menuReports(harness: TouchGesturesVmHarness) {
+    return harness.gestureEvents.flatMap((report) =>
+      report.kind === "touchContextMenu" ? [report.menu] : [],
+    );
+  }
+
+  it("tells the viewer once that the menu is gone when a navigation starts", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await longPressLink(harness);
+    const open = expect.objectContaining({ target: "link" });
+    expect(menuReports(harness)).toEqual([open]);
+
+    harness.session.notifyTouchNavigationStarted();
+    harness.session.notifyTouchNavigationStarted();
+
+    expect(menuReports(harness)).toEqual([open, null]);
+    release();
+  });
+
+  it("says nothing of a menu when a navigation starts with none open", async () => {
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+
+    harness.session.notifyTouchNavigationStarted();
+
+    expect(menuReports(harness)).toEqual([]);
+    release();
+  });
+
+  it("opens the menu again on the same page after the debugger was detached", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await longPressLink(harness);
+    expect(harness.contextMenuClicks).toHaveLength(1);
+
+    harness.loseDebugger();
+    const releaseAgain = await harness.ready();
+    await longPressLink(harness);
+
+    expect(harness.contextMenuClicks).toHaveLength(2);
+    expect(menuReports(harness).at(-1)).toMatchObject({ target: "link" });
+    releaseAgain();
     release();
   });
 

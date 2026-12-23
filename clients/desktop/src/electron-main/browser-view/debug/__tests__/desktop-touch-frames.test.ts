@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BrowserCdpTarget } from "@traycer/protocol/host/browser/contracts";
+import type {
+  BrowserCdpCommand,
+  BrowserCdpTarget,
+} from "@traycer/protocol/host/browser/contracts";
 import { BrowserDebugSession } from "../browser-debug-session";
 import {
   DesktopTouchFrames,
@@ -359,6 +362,11 @@ function twoOopifScenes(): readonly DocumentScene[] {
     },
   ];
 }
+
+type TouchCommand = Extract<
+  BrowserCdpCommand,
+  { readonly kind: "cdpDispatchTouchEvent" }
+>;
 
 function touchCommand(
   type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
@@ -1394,6 +1402,7 @@ describe("DesktopTouchFrames", () => {
       height: 844,
       deviceScaleFactor: 2.5,
       scale: 2.5,
+      boxScale: 2.5,
     });
     harness.webContents.debugger.commands.length = 0;
 
@@ -1532,5 +1541,142 @@ describe("DesktopTouchFrames", () => {
         2.5,
       ),
     ).toEqual([{ id: 1, x: 80, y: 60 }]);
+  });
+});
+
+describe("the finger count after the debugger puts fingers down", () => {
+  const first = { id: 1, x: 40, y: 50 };
+  const second = { id: 2, x: 60, y: 50 };
+  const third = { id: 3, x: 80, y: 50 };
+  /** The lift of a finger that never was down, its id one no phone uses. */
+  const evening = (sessionId: string | undefined) => ({
+    type: "touchEnd",
+    ids: [1_000_000],
+    sessionId,
+  });
+  const sent = (
+    type: string,
+    ids: readonly number[],
+    sessionId: string | undefined,
+  ) => ({ type, ids, sessionId });
+
+  async function readyTouches() {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    await harness.ready();
+    const dispatch = async (step: TouchCommand): Promise<void> => {
+      await expect(
+        harness.session.dispatch(ROOT_TARGET, step),
+      ).resolves.toMatchObject({ ok: true });
+    };
+    const touches = () =>
+      harness.touchCommands().map((command) => {
+        const points = command.params["touchPoints"];
+        return {
+          type: command.params["type"],
+          ids: Array.isArray(points)
+            ? points.map((point: { readonly id: number }) => point.id)
+            : [],
+          sessionId: command.sessionId,
+        };
+      });
+    return { harness, dispatch, touches };
+  }
+
+  it("sends nothing more for one finger", async () => {
+    const { dispatch, touches } = await readyTouches();
+
+    await dispatch(touchCommand("touchStart", [first]));
+
+    expect(touches()).toEqual([sent("touchStart", [1], undefined)]);
+  });
+
+  it.each([
+    { fingers: [first, second], extra: 1 },
+    { fingers: [first, second, third], extra: 2 },
+  ])(
+    "lifts a finger that was never down for each beyond the first put down together, $extra here",
+    async ({ fingers, extra }) => {
+      const { dispatch, touches } = await readyTouches();
+
+      await dispatch(touchCommand("touchStart", fingers));
+
+      expect(touches()).toEqual([
+        sent(
+          "touchStart",
+          fingers.map((finger) => finger.id),
+          undefined,
+        ),
+        ...Array.from({ length: extra }, () => evening(undefined)),
+      ]);
+    },
+  );
+
+  it("lifts one unused finger for each finger that joins", async () => {
+    const { dispatch, touches } = await readyTouches();
+
+    await dispatch(touchCommand("touchStart", [first]));
+    await dispatch(touchCommand("touchStart", [first, second]));
+    await dispatch(touchCommand("touchStart", [first, second, third]));
+
+    expect(touches()).toEqual([
+      sent("touchStart", [1], undefined),
+      sent("touchStart", [1, 2], undefined),
+      evening(undefined),
+      sent("touchStart", [1, 2, 3], undefined),
+      evening(undefined),
+    ]);
+  });
+
+  it("sends nothing more for two fingers' moves and lifts", async () => {
+    const { dispatch, touches } = await readyTouches();
+    await dispatch(touchCommand("touchStart", [first, second]));
+    const down = touches().length;
+
+    await dispatch(touchCommand("touchMove", [first, second]));
+    await dispatch(touchCommand("touchEnd", [first]));
+    await dispatch(touchCommand("touchEnd", []));
+
+    expect(touches().slice(down)).toEqual([
+      sent("touchMove", [1, 2], undefined),
+      sent("touchEnd", [1], undefined),
+      sent("touchEnd", [], undefined),
+    ]);
+  });
+
+  it("lifts the unused finger in the embedded page the two went down in", async () => {
+    const { harness, dispatch, touches } = await readyTouches();
+
+    await dispatch(
+      touchCommand("touchStart", [
+        { id: 1, x: 100, y: 260 },
+        { id: 2, x: 120, y: 260 },
+      ]),
+    );
+
+    const page = harness.sessionByFrameId.get("oopif-a");
+    expect(page).toEqual(expect.any(String));
+    expect(touches()).toEqual([
+      sent("touchStart", [1, 2], page),
+      evening(page),
+    ]);
+  });
+
+  it("does not fail the touch when the lift of the unused finger fails", async () => {
+    const { harness, dispatch, touches } = await readyTouches();
+    const send = harness.webContents.debugger.sendCommand;
+    harness.webContents.debugger.sendCommand = async (
+      method,
+      params,
+      sessionId,
+    ) => {
+      const answer = await send(method, params, sessionId);
+      if (params["type"] === "touchEnd") throw new Error("The page is gone.");
+      return answer;
+    };
+
+    await dispatch(touchCommand("touchStart", [first, second]));
+    await dispatch(touchCommand("touchMove", [first, second]));
+
+    expect(touches()).toContainEqual(evening(undefined));
   });
 });

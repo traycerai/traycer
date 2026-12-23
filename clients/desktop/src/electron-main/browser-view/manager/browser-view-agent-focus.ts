@@ -528,7 +528,7 @@ export class BrowserViewAgentFocus {
         target,
         command,
         issuedAt,
-        (send) => send(1 / session.currentViewportDensityScale()),
+        (send) => send(session.currentGuestScale()),
         refusal,
       );
     }
@@ -1479,7 +1479,7 @@ export class BrowserViewAgentFocus {
     });
     const guard = this.guards.get(window.windowId);
     if (guard === undefined)
-      finish(1 / (entry.debugSession?.currentViewportDensityScale() ?? 1));
+      finish(entry.debugSession?.currentGuestScale() ?? 1);
     else if (guard === "replaced" || !sent) finish("abandoned");
     return promise;
   }

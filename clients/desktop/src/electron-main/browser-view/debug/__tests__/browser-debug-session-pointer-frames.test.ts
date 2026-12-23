@@ -2511,6 +2511,7 @@ describe("BrowserDebugSession phone viewport density override", () => {
     height: 844,
     deviceScaleFactor: 2.5,
     scale: 2.5,
+    boxScale: 2.5,
   } as const;
 
   it("replays Emulation.setDeviceMetricsOverride across detach for acquireBare and enableWhileLeased, and clears on null", async () => {
@@ -2789,19 +2790,19 @@ describe("BrowserDebugSession phone viewport density override", () => {
   it.each([
     {
       label: "only the app window's zoom",
-      override: { ...DENSITY_OVERRIDE, scale: 1.25 },
+      override: { ...DENSITY_OVERRIDE, scale: 1.25, boxScale: 1 },
       zoom: 1.25,
       sent: { x: 24, y: 152 },
     },
     {
       label: "a zoom above the density's scale",
-      override: { ...DENSITY_OVERRIDE, scale: 1.25 },
+      override: { ...DENSITY_OVERRIDE, scale: 1.25, boxScale: 1.25 },
       zoom: 1.5,
       sent: { x: 20, y: 126.67 },
     },
     {
       label: "an unzoomed tab",
-      override: { ...DENSITY_OVERRIDE, scale: 1.25 },
+      override: { ...DENSITY_OVERRIDE, scale: 1.25, boxScale: 1.25 },
       zoom: 1,
       sent: { x: 30, y: 190 },
     },
@@ -2880,4 +2881,61 @@ describe("BrowserDebugSession phone viewport density override", () => {
     expect(await touchSentFrom(harness)).toEqual([{ x: 24, y: 152 }]);
     releaseLease();
   });
+
+  it.each([
+    {
+      label: "only the tab zoomed",
+      override: { ...DENSITY_OVERRIDE, scale: 1.25, boxScale: 1.25 },
+      zoom: 1.25,
+      point: { x: 24, y: 152 },
+      travel: 80,
+    },
+    {
+      label: "only the app window zoomed",
+      override: { ...DENSITY_OVERRIDE, scale: 1.25, boxScale: 1 },
+      zoom: 1.25,
+      point: { x: 24, y: 152 },
+      travel: 100,
+    },
+    {
+      label: "nothing zoomed",
+      override: { ...DENSITY_OVERRIDE, scale: 1.25, boxScale: 1.25 },
+      zoom: 1,
+      point: { x: 30, y: 190 },
+      travel: 80,
+    },
+    {
+      label: "no density",
+      override: null,
+      zoom: 1.25,
+      point: { x: 24, y: 152 },
+      travel: 100,
+    },
+  ])(
+    "sends a touch to its point and a wheel's travel by the box's scale, with $label",
+    async ({ override, zoom, point, travel }) => {
+      const harness = simpleCrossOriginHarness();
+      vi.spyOn(harness.webContents, "getZoomFactor").mockReturnValue(zoom);
+      const releaseLease = await harness.ready();
+      await harness.session.setViewportDensityOverride(override);
+
+      expect(await touchSentFrom(harness)).toEqual([point]);
+      harness.webContents.debugger.commands.length = 0;
+      await harness.session.dispatch(
+        ROOT_TARGET,
+        pointerCommand("mouseWheel", 24, 152, {
+          button: "none",
+          buttons: 0,
+          clickCount: null,
+          deltaX: 0,
+          deltaY: 100,
+        }),
+      );
+      expect(
+        harness.dispatchedMouseCommands().map((cmd) => cmd.params),
+      ).toEqual([expect.objectContaining({ ...point, deltaY: travel })]);
+
+      releaseLease();
+    },
+  );
 });

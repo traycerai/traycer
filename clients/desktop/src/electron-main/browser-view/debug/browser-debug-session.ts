@@ -32,6 +32,8 @@ import {
   DesktopTouchFrames,
   mapTouchPointsForDispatch,
   type DesktopTouchInput,
+  type DesktopTouchPlan,
+  type DesktopTouchPoint,
 } from "./desktop-touch-frames";
 import {
   DesktopTouchZoom,
@@ -54,6 +56,8 @@ const INPUT_RESET_MESSAGE = "The tab's input was reset before this was sent.";
 const FRESH_VISIT_WORLD = "traycerFreshVisit";
 const SET_DEVICE_METRICS = "Emulation.setDeviceMetricsOverride";
 const CLEAR_DEVICE_METRICS = "Emulation.clearDeviceMetricsOverride";
+/** An id no phone gives a finger. */
+const UNUSED_TOUCH_ID = 1_000_000;
 
 interface BrowserDebugSessionOptions {
   readonly webContents: BrowserDebugWebContents;
@@ -91,6 +95,8 @@ export interface BrowserViewportDensityOverride {
   readonly height: number;
   readonly deviceScaleFactor: number;
   readonly scale: number;
+  /** How much the window enlarges the page's box, its own zoom left out. */
+  readonly boxScale: number;
 }
 
 /** One consumer's claim on the guest's attached debugger. */
@@ -633,6 +639,14 @@ export class BrowserDebugSession {
     );
   }
 
+  /**
+   * What scroll travel is multiplied by where the window reports no scale of
+   * its own: Chromium divides it by the box's.
+   */
+  currentGuestScale(): number {
+    return 1 / (this.viewportDensityOverride?.boxScale ?? 1);
+  }
+
   dispatch(
     target: BrowserCdpTarget,
     command: BrowserCdpCommand,
@@ -641,7 +655,7 @@ export class BrowserDebugSession {
       target,
       command,
       this.inputResets,
-      (send) => send(1 / this.currentViewportDensityScale()),
+      (send) => send(this.currentGuestScale()),
       () => null,
     );
   }
@@ -939,8 +953,8 @@ export class BrowserDebugSession {
         );
         plan.commit();
         return this.touchFrames
-          .whileUnanswered(plan.sessionId, () =>
-            this.webContents.debugger.sendCommand(
+          .whileUnanswered(plan.sessionId, () => {
+            const sent = this.webContents.debugger.sendCommand(
               method,
               {
                 ...params,
@@ -948,8 +962,11 @@ export class BrowserDebugSession {
                 touchPoints: mappedPoints,
               },
               plan.sessionId,
-            ),
-          )
+            );
+            if (touchInput.type === "touchStart")
+              this.balanceFingerCount(plan, mappedPoints[0]);
+            return sent;
+          })
           .catch((error: unknown) => {
             plan.rollback();
             throw error;
@@ -970,6 +987,31 @@ export class BrowserDebugSession {
       appliedDensityScale,
       this.isPhoneLayoutHeld(),
     );
+  }
+
+  /**
+   * Chromium counts each finger after the first twice when the debugger sends
+   * it, and once when it lifts. It would take a finger to be down from then on
+   * and look up each gesture by its point in the window, which finds the app's
+   * page for a tab that is hidden or cut off there. The lift of a finger that
+   * never was down sets the count right, and no page hears of it.
+   */
+  private balanceFingerCount(
+    plan: DesktopTouchPlan,
+    at: DesktopTouchPoint | undefined,
+  ): void {
+    if (at === undefined) return;
+    const countedTwice =
+      plan.nextContactCount - Math.max(1, plan.previousContactCount);
+    for (let i = 0; i < countedTwice; i += 1) {
+      void this.webContents.debugger
+        .sendCommand(
+          "Input.dispatchTouchEvent",
+          { type: "touchEnd", touchPoints: [{ ...at, id: UNUSED_TOUCH_ID }] },
+          plan.sessionId,
+        )
+        .catch(() => undefined);
+    }
   }
 
   private async dispatchAimedPointer(
@@ -1959,6 +2001,8 @@ export class BrowserDebugSession {
     this.frameRoutes.resetForNewAttachment();
     this.pointerFrames.reset();
     this.touchFrames.reset();
+    this.touchZoom.resetAttachment();
+    this.touchGestures.resetAttachment();
     // The attachment took every child session with it.
     this.claimedSessionIds.clear();
   }

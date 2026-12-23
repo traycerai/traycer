@@ -75,6 +75,8 @@ export interface BrowserViewPhoneDensityOptions {
 interface LandedDensity {
   /** How much the guest's box is enlarged; 1 while the person uses the mouse. */
   readonly scale: number;
+  /** How much the window enlarges the box, its own zoom left out. */
+  readonly boxScale: number;
   readonly dpr: number;
   /** The dpr the phone gets once enlarged, which is the one the host is told. */
   readonly fullDpr: number;
@@ -530,6 +532,7 @@ export class BrowserViewViewport {
       next === null || landed === null
         ? next === landed
         : Math.abs(next.scale - landed.scale) <= DENSITY_EPSILON &&
+          Math.abs(next.boxScale - landed.boxScale) <= DENSITY_EPSILON &&
           Math.abs(next.dpr - landed.dpr) <= DENSITY_EPSILON;
     return same ? null : requested;
   }
@@ -547,7 +550,7 @@ export class BrowserViewViewport {
       // A finger's points are scaled by the enlargement: one that is down
       // would jump, and a tap still on its way would land elsewhere.
       const debug = entry.debugSession;
-      if (unenlarged !== state.unenlarged && debug?.isTouchBusy() === true) {
+      if (debug?.isTouchBusy() === true) {
         const touchSettled = debug.whenTouchSettled();
         if (state.touchSettled === touchSettled) return;
         state.touchSettled = touchSettled;
@@ -567,6 +570,8 @@ export class BrowserViewViewport {
         await this.landDensity(entry, state, requested);
         state.refusedChanges = 0;
       } catch (error) {
+        if (!this.entries.isCurrent(entry) || this.states.get(entry) !== state)
+          return;
         log.warn("[browser-view] phone density refresh failed", {
           error: describeLogError(error),
         });
@@ -705,6 +710,7 @@ export class BrowserViewViewport {
         this.requireCurrent(entry, state, input);
         state.confirmed = { ...input, geometry, touch: appliedTouch };
         state.requestedDpr = input.geometry.dpr;
+        state.refusedChanges = 0;
         state.unconfirmedAfterFailure = false;
         state.confirmedZoom = entry.webContents.getZoomFactor();
         return geometry;
@@ -992,6 +998,7 @@ export class BrowserViewViewport {
     const scale = unenlarged ? 1 : enlarged;
     return {
       scale,
+      boxScale: scale / this.windowZoom(entry),
       dpr: embedderDpr * scale,
       fullDpr: embedderDpr * enlarged,
       width: input.geometry.width,
@@ -1047,9 +1054,7 @@ export class BrowserViewViewport {
     const isRemoteChange =
       state.confirmed?.remoteHolder === true || input.remoteHolder;
     if (density !== null && this.phoneDensity !== null) {
-      const { scale: densityScale, dpr: targetDpr } = density;
-      // The window enlarges the box by its own zoom.
-      const boxScale = densityScale / windowZoom;
+      const { scale: densityScale, boxScale, dpr: targetDpr } = density;
       const debug = this.phoneDensity.ensureDebugSession(entry);
       if (state.densityLease === null) {
         state.densityLease = debug.acquireBare();
@@ -1068,6 +1073,7 @@ export class BrowserViewViewport {
         height: target.height,
         deviceScaleFactor: targetDpr,
         scale: densityScale,
+        boxScale,
       });
       signal.throwIfAborted();
       if (!this.entries.isCurrent(entry))

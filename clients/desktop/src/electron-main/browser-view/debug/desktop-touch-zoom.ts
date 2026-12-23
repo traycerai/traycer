@@ -1076,7 +1076,8 @@ export class DesktopTouchZoom {
       .catch(() => undefined);
   }
 
-  private resetAttachment(): void {
+  /** The debugger went away, and with it the page's script and binding. */
+  resetAttachment(): void {
     this.documentGeneration += 1;
     this.contextId = null;
     this.scriptId = null;

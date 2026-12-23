@@ -1637,6 +1637,43 @@ describe("BrowserViewAgentFocus", () => {
     ]);
   });
 
+  it.each([
+    {
+      path: "in a window that runs no guard",
+      arrange: (h: FocusHarness): void => {
+        h.stopGuard();
+      },
+    },
+    {
+      path: "with no app host to send it through",
+      arrange: (h: FocusHarness): void => {
+        h.stopGuard();
+        h.refuseHostAttachment();
+      },
+    },
+  ])(
+    "scales a wheel's travel by the density's box, and leaves its point, $path",
+    async ({ arrange }) => {
+      const h = new FocusHarness();
+      h.entry.debugSession = h.session;
+      vi.spyOn(h.entryContents, "getZoomFactor").mockReturnValue(1.25);
+      await h.session.setViewportDensityOverride({
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 2.5,
+        scale: 1.25,
+        boxScale: 1.25,
+      });
+      arrange(h);
+
+      await h.dispatch(POINTER_WHEEL);
+
+      expect(h.matching("agent", "Input.dispatchMouseEvent")).toMatchObject([
+        { type: "mouseWheel", x: 4, y: 5, deltaX: 32, deltaY: -96 },
+      ]);
+    },
+  );
+
   it("treats touchStart as a document-gated press", async () => {
     const h = new FocusHarness();
     await expect(
