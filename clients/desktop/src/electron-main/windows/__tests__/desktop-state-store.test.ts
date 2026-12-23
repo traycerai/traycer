@@ -28,6 +28,7 @@ const faults = vi.hoisted(() => ({
   tempOpens: 0,
   reads: 0,
   holdRead: null as Promise<void> | null,
+  syncDirectory: null as (() => Promise<void>) | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -43,6 +44,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         );
       }
     }
+    // The state file's directory is opened only to sync a finished rename.
+    if (faults.syncDirectory !== null && !String(path).endsWith(".tmp"))
+      return faults.syncDirectory().then(() => actual.open(path, ...rest));
     return actual.open(path, ...rest);
   };
   const readFileWithFaults = ((path: string, options: "utf8") => {
@@ -142,6 +146,7 @@ beforeEach(async () => {
   faults.tempOpens = 0;
   faults.reads = 0;
   faults.holdRead = null;
+  faults.syncDirectory = null;
   tempDir = await mkdtemp(join(tmpdir(), "traycer-desktop-state-store-"));
   filePath = join(tempDir, "desktop-windows.json");
   logger.warn.mockClear();
@@ -262,6 +267,33 @@ describe("DesktopStateStore writes", () => {
     await writing;
     await store.flush();
     await Promise.all(saves);
+    expect(lookup()).toEqual(saved);
+
+    // Renamed but not yet synced: the file holds this batch or the last one.
+    const syncing = Promise.withResolvers<void>();
+    const synced = Promise.withResolvers<void>();
+    faults.syncDirectory = () => {
+      syncing.resolve();
+      return synced.promise;
+    };
+    save(elsewhere("Delta"));
+    writing = store.flush();
+    await syncing.promise;
+    expect(store.durableWindowSnapshots()).toBeNull();
+    expect(lookup()).toEqual(saved);
+    expect(store.lookupPendingLandingReturn("alice", "removed")).toEqual({
+      kind: "absent",
+    });
+    synced.resolve();
+    await writing;
+
+    // A failed sync leaves the file open until a later write succeeds.
+    faults.syncDirectory = () => Promise.reject(new Error("injected EIO"));
+    save(elsewhere("Epsilon"));
+    await expect(Promise.all([store.flush(), saves.at(-1)])).rejects.toThrow();
+    expect(lookup().kind).toBe("held");
+    faults.syncDirectory = null;
+    await store.flush();
     expect(lookup()).toEqual(saved);
   });
 
