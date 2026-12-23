@@ -27,6 +27,7 @@ import {
 } from "@/hooks/environment/use-environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { environmentQueryKeys } from "@/lib/query-keys";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -97,12 +98,10 @@ export function useGitlabProjectChoicesQuery(
     // `source` is the sign-in of the viewer the key already names.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions({
-      queryKey: [
-        "environment",
-        "gitlab-project-choices",
+      queryKey: environmentQueryKeys.gitlabProjectChoices(
         environmentId,
         viewerId,
-      ] as const,
+      ),
       meta: signInReadMeta(viewerId, null),
       retry: false,
       staleTime: Infinity,

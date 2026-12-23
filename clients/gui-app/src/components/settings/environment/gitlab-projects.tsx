@@ -65,6 +65,7 @@ export function GitlabProjects(props: {
     return null;
   return (
     <ConnectedGitlabProjects
+      key={environmentId}
       environmentId={environmentId}
       canEdit={props.canEdit}
       held={props.held}
@@ -77,39 +78,28 @@ function ConnectedGitlabProjects(props: {
   readonly canEdit: boolean;
   readonly held: boolean;
 }): ReactNode {
-  const { environmentId } = props;
-  const projects = useGitlabProjectsQuery(environmentId);
-  const [opened, setOpened] = useState<{
-    readonly environmentId: string;
-    readonly opener: HTMLButtonElement;
-  } | null>(null);
+  const projects = useGitlabProjectsQuery(props.environmentId);
+  const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
   // A reread that fails keeps the last count, and with it an open list.
   const count = projects.data ?? null;
-  const open =
-    props.canEdit && count !== null && opened?.environmentId === environmentId
-      ? opened
-      : null;
+  const open = props.canEdit && count !== null;
   // Only a press opens the list: one that closed under the person stays closed.
-  if (opened !== null && open === null) setOpened(null);
+  if (opener !== null && !open) setOpener(null);
   if (count === null) return null;
   return (
     <>
       <ConnectorCountButton
         label={countLabel(count)}
-        onPress={
-          props.canEdit
-            ? (opener) => setOpened({ environmentId, opener })
-            : null
-        }
+        onPress={props.canEdit ? setOpener : null}
         disabled={props.held}
       />
-      {open === null ? null : (
+      {open && opener !== null ? (
         <GitlabProjectsDialog
-          environmentId={environmentId}
-          opener={open.opener}
-          onClose={() => setOpened(null)}
+          environmentId={props.environmentId}
+          opener={opener}
+          onClose={() => setOpener(null)}
         />
-      )}
+      ) : null}
     </>
   );
 }
@@ -328,10 +318,10 @@ function ProjectChoices(props: {
         <Button
           type="button"
           disabled={
+            saving ||
             (ticked.size === 0 && !all) ||
             (props.issue === "changed" && !changed)
           }
-          aria-disabled={saving}
           onClick={() =>
             props.onSave(
               all

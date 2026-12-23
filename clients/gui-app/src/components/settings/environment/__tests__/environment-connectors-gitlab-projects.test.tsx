@@ -358,6 +358,7 @@ describe("the list of GitLab projects", () => {
 
     for (const box of within(dialog()).getAllByRole("checkbox"))
       expect(box).toHaveProperty("disabled", true);
+    expect(button("Save")).toHaveProperty("disabled", true);
     expect(
       within(button("Save")).getByTestId("muted-agent-spinner"),
     ).toBeTruthy();
