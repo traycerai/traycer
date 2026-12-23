@@ -28,6 +28,7 @@ import {
   endsRemoved,
   isNewChange,
   noChangesIn,
+  viewOf,
   type ActivityPeriod,
 } from "@/lib/skill-store/skill-activity";
 import type {
@@ -42,6 +43,7 @@ import { cn } from "@/lib/utils";
 import {
   ActivityChangeDialog,
   type SkillChange,
+  type ViewedChange,
 } from "./activity-change-dialog";
 import { AuthorPicture } from "./author-picture";
 import { InfoTip } from "./info-tip";
@@ -71,7 +73,7 @@ export function ActivityTab(props: {
     hours: period.hours,
   });
   const look = useActivityLook(environmentId, read);
-  const [viewing, setViewing] = useState<SkillChange | null>(null);
+  const [viewing, setViewing] = useState<ViewedChange | null>(null);
   const skills = (look.shown?.answer.skills ?? []).filter(appliesHere);
   // A Skills listing read before a removal can still hold the skill's row: a
   // skill the period left removed opens nothing.
@@ -331,9 +333,10 @@ function ChangeRow(props: {
   readonly isNew: boolean;
   readonly opens: OpenOverList | null;
   readonly onOpen: (selection: OpenOverList) => void;
-  readonly onView: (changed: SkillChange) => void;
+  readonly onView: (viewed: ViewedChange) => void;
 }): ReactNode {
   const { skill, change } = props.changed;
+  const view = viewOf(change);
   return (
     <ActivityRow
       isNew={props.isNew}
@@ -345,13 +348,12 @@ function ChangeRow(props: {
       who={authorName(change.by)}
       at={change.at}
     >
-      {/* A store that does not say what the change made has nothing to show. */}
-      {change.version === null ? null : (
+      {view === null ? null : (
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          onClick={() => props.onView(props.changed)}
+          onClick={() => props.onView({ skill, change, view })}
         >
           View
         </Button>
