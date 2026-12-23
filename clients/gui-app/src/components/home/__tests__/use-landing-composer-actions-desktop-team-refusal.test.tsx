@@ -216,10 +216,11 @@ describe("a desktop Send its team refuses", () => {
     );
     expect(toast).toHaveBeenCalledExactlyOnceWith(
       "Your message wasn't sent; it's saved in your drafts.",
-      expect.objectContaining({
-        action: expect.objectContaining({ label: "Open draft" }),
-      }),
+      expect.anything(),
     );
+    expect(vi.mocked(toast).mock.calls[0]?.[1]?.action).toMatchObject({
+      label: "Open draft",
+    });
     expect(vi.mocked(toast.error).mock.calls.map(([line]) => line)).toEqual([
       REFUSAL_LINE,
     ]);
