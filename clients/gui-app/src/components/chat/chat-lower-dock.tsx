@@ -20,7 +20,11 @@ import { ChatCodexGoalPanel } from "@/components/chat/chat-codex-goal-panel";
 import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import { ChatAccumulatedChangesPanel } from "@/components/chat/chat-accumulated-changes-panel";
 import { ActiveAgentsPanel } from "@/components/chat/chat-active-agents-panel";
-import { BackgroundItemsPanel } from "@/components/chat/chat-background-items-panel";
+import { AgentStopButton } from "@/components/chat/agent-stop-button";
+import {
+  BackgroundItemsPanel,
+  BackgroundStopAllButton,
+} from "@/components/chat/chat-background-items-panel";
 import { ChatSandboxesPanel } from "@/components/chat/chat-sandboxes-panel";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
@@ -235,6 +239,75 @@ function planDockRow(
   return { section, hotspot, showRow: unfolded && hotspot.hasContent };
 }
 
+/** What stops everything a running Workers or Background chip counts. */
+function useChipStops(
+  dock: ChatLowerDockProps,
+  /** A bot's chat, whose worker list's "Stop all" names the bot. */
+  botChat: boolean,
+): ChatDockCompactStripValue["stops"] {
+  const {
+    epicId,
+    chatId,
+    selfAgent,
+    backgroundItems,
+    canAct,
+    readOnly,
+    backgroundStopAllPending,
+    backgroundSessionStopPending,
+    onBackgroundItemsStopAll,
+    onBackgroundSessionStop,
+  } = dock;
+  const turnActive = dock.activeTurnStatus !== null;
+  return useMemo(
+    () => ({
+      activeAgents:
+        selfAgent === null ? null : (
+          <AgentStopButton
+            epicId={epicId}
+            agentId={selfAgent.id}
+            hostId={selfAgent.hostId}
+            label={
+              botChat
+                ? "Stop this bot and its workers"
+                : "Stop this chat and its workers"
+            }
+            iconOnly
+            scope={null}
+            testId="chat-dock-stop-activeAgents"
+          />
+        ),
+      background: readOnly ? null : (
+        <BackgroundStopAllButton
+          items={backgroundItems ?? []}
+          epicId={epicId}
+          chatId={chatId}
+          canAct={canAct}
+          readOnly={readOnly}
+          stopAllPending={backgroundStopAllPending}
+          sessionStopPending={backgroundSessionStopPending}
+          turnActive={turnActive}
+          onStopAll={onBackgroundItemsStopAll}
+          onStopSession={onBackgroundSessionStop}
+        />
+      ),
+    }),
+    [
+      botChat,
+      epicId,
+      chatId,
+      selfAgent,
+      backgroundItems,
+      canAct,
+      readOnly,
+      backgroundStopAllPending,
+      backgroundSessionStopPending,
+      turnActive,
+      onBackgroundItemsStopAll,
+      onBackgroundSessionStop,
+    ],
+  );
+}
+
 export function ChatLowerDock(props: ChatLowerDockProps) {
   // The pills are dock members too, now that they stand above the composer
   // rather than inside its workspace row: a fully compact chat has no row at
@@ -339,9 +412,10 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   // The strip below reads the corrected answer, so the open pill's
   // `aria-pressed`, its `aria-controls` and the panels' own
   // `useChatDockSectionAttached` all agree with what was drawn.
+  const stops = useChipStops(props, lead !== null);
   const drawnStrip = useMemo<ChatDockCompactStripValue | null>(
-    () => (strip === null ? null : { ...strip, openSection }),
-    [strip, openSection],
+    () => (strip === null ? null : { ...strip, openSection, stops }),
+    [strip, openSection, stops],
   );
 
   if (!anyRowVisible && !pillShown && !queueVisible && lead === null) {

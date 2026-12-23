@@ -27,7 +27,10 @@ import {
 import { ChatDockRowLeadContext } from "@/components/chat/chat-dock-compact-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
-import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
+import type {
+  ChatDockPanel,
+  ChatDockSection,
+} from "@/lib/chat/chat-dock-sections";
 import type { AccumulatedChangeRow } from "@/lib/chat/accumulated-change-rows";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
@@ -578,6 +581,53 @@ describe("<ChatLowerDock />", () => {
   // taking the only affordance that clears a hold off screen. The count is the
   // parent's to compute (the surfaces below size themselves from the same one);
   // what this pins is that the dock opens the section on it.
+  it("stops everything a running chip counts from its own button, without opening its list", () => {
+    const onBackgroundItemsStopAll = vi.fn(() => null);
+    const onToggle = vi.fn();
+    renderDock({
+      ...emptyDock(),
+      chips: [
+        { ...compactChip("activeAgents"), awake: true },
+        { ...compactChip("background"), awake: true },
+      ],
+      folded: new Set<ChatDockSection>(["activeAgents", "background"]),
+      selfAgent: agentRow("parent", "Parent agent", true),
+      backgroundItems: [
+        {
+          taskId: "task-1",
+          kind: "command",
+          title: "bun test",
+          blockId: "tool-1",
+          parentTaskId: null,
+          scheduledFor: null,
+          individualStopUnavailable: null,
+        },
+      ],
+      onBackgroundItemsStopAll,
+      onToggle,
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Stop this chat and its workers" }),
+    ).toBeDefined();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Stop all background tasks" }),
+    );
+    expect(onBackgroundItemsStopAll).toHaveBeenCalledTimes(1);
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+
+  it("puts no stop on a chip with nothing running", () => {
+    renderDock({
+      ...emptyDock(),
+      chips: [compactChip("activeAgents"), compactChip("background")],
+      folded: new Set<ChatDockSection>(["activeAgents", "background"]),
+      selfAgent: agentRow("parent", "Parent agent", false),
+    });
+
+    expect(screen.queryByRole("button", { name: /^Stop / })).toBeNull();
+  });
+
   it("opens the Background section on the held count alone", () => {
     renderDock({
       folded: undefined,
@@ -891,6 +941,8 @@ interface DockInput {
   readonly codexGoal?: CodexGoal | null;
   /** The dock's member order; `DEFAULT_DOCK_ORDER` when omitted. */
   readonly dockOrder?: ReadonlyArray<ChatDockSection>;
+  /** The strip's own press on a chip; ignored when omitted. */
+  readonly onToggle?: (section: ChatDockPanel) => void;
   /** Whether the chat's snapshot has landed; it has when omitted. */
   readonly snapshotLoaded?: boolean;
   readonly readOnly?: boolean;
@@ -996,7 +1048,7 @@ function dockElement(input: DockInput) {
               chips: input.chips ?? [],
               openSection: input.openSection ?? null,
               panelId: "dock-panel-1",
-              onToggle: () => undefined,
+              onToggle: input.onToggle ?? (() => undefined),
             }}
           >
             <ChatLowerDock

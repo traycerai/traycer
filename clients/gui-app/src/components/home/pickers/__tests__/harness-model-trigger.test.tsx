@@ -110,15 +110,15 @@ describe("<HarnessModelTrigger />", () => {
   });
 
   // jsdom applies no CSS, so the container-query contract is asserted on the
-  // class itself: "responsive" opts the label into the narrow-collapse, and
-  // "always" (the phone toolbar, which has room) must not.
-  it("collapses the label in a narrow container only when responsive", () => {
+  // class itself: "responsive" opts the label into the collapse, long after
+  // the effort's, and "model-only" (the phone toolbar) must not.
+  it("gives up the effort first and the name last, only when responsive", () => {
     render(
       <HarnessModelTrigger
         ultracode={null}
         selection={SELECTION}
         label="GPT-5.5"
-        reasoningLabel={null}
+        reasoningLabel="High"
         reasoningStep={null}
         reasoningIndicator="text"
         serviceTierLabel={null}
@@ -130,7 +130,8 @@ describe("<HarnessModelTrigger />", () => {
         labelDisplay="responsive"
       />,
     );
-    expect(screen.getByText("GPT-5.5").className).toContain("@max-md:hidden");
+    expect(screen.getByText("High").className).toContain("@max-md:hidden");
+    expect(screen.getByText("GPT-5.5").className).toContain("@max-3xs:hidden");
   });
 
   it("shows the model name at every width when labelDisplay is model-only", () => {
@@ -151,9 +152,7 @@ describe("<HarnessModelTrigger />", () => {
         labelDisplay="model-only"
       />,
     );
-    expect(screen.getByText("GPT-5.5").className).not.toContain(
-      "@max-md:hidden",
-    );
+    expect(screen.getByText("GPT-5.5").className).not.toContain("hidden");
   });
 
   it("drops the thinking-effort suffix in model-only, but still announces it", () => {

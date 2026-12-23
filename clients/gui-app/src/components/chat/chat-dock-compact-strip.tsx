@@ -361,6 +361,9 @@ function useEscapeClosesOpen(
 
 function ChatDockCompactPillItem(props: {
   readonly chip: ChatDockCompactChipModel;
+  /** The section's "Stop all", a button of its own after the chip. */
+  readonly stop: ReactNode;
+  readonly stopShown: boolean;
   readonly wordsShown: boolean;
   readonly editing: boolean;
   readonly expanded: boolean;
@@ -397,7 +400,35 @@ function ChatDockCompactPillItem(props: {
         controls={props.controls}
         onToggle={close}
       />
+      <ChipStop stop={props.stop} shown={props.stopShown} />
     </m.span>
+  );
+}
+
+/** A chip's "Stop all" after it, drawn quieter than the panel's own. */
+function ChipStop(props: {
+  readonly stop: ReactNode;
+  /** Whether there is room for it; laid out unseen without, to be measured. */
+  readonly shown: boolean;
+}): ReactNode {
+  if (props.stop === null) return null;
+  return (
+    <span
+      className={cn(
+        props.shown
+          ? "contents"
+          : "pointer-events-none invisible absolute size-0 overflow-hidden",
+      )}
+    >
+      {/* Narrower than the button, which reaches into the chip's own side
+          padding: the square sits as far from the dot as from the edge. */}
+      <span
+        data-chip-stop=""
+        className="flex w-5 shrink-0 items-center justify-end [&_button:not(:hover)]:text-muted-foreground [&_svg]:size-2.5 [&_svg]:fill-current"
+      >
+        {props.stop}
+      </span>
+    </span>
   );
 }
 
@@ -410,6 +441,8 @@ function ChatDockCompactPillItem(props: {
 export function ChatDockLineSegment(props: {
   readonly section: ChatDockLineSection;
   readonly wordsShown: boolean;
+  /** Its "Stop all", after the chip; none when omitted. */
+  readonly stop?: ReactNode;
 }): ReactNode {
   const { section } = props;
   const ref = useRef<HTMLSpanElement | null>(null);
@@ -429,6 +462,7 @@ export function ChatDockLineSegment(props: {
         more: 0,
         onClick: section.toggle,
       })}
+      {props.stop}
     </span>
   );
 }
@@ -1155,13 +1189,24 @@ function borderWidth(element: HTMLElement): number {
   return element.offsetWidth - element.clientWidth;
 }
 
+/** What the chips' stop buttons take together, drawn or only laid out. */
+function chipStopsWidth(pill: HTMLElement): number {
+  let width = 0;
+  for (const stop of pill.querySelectorAll<HTMLElement>("[data-chip-stop]")) {
+    width += stop.offsetWidth;
+  }
+  return width;
+}
+
 /**
  * The width the pill would take if nothing in it were clipped or scrolled:
  * its own frame, the pinned chip (or the phone's one chip) as drawn, and the
- * run of other segments at its full content width.
+ * run of other segments at its full content width. The chips' stop buttons do
+ * not count: they are the first to go (`chipStopsNeeded`).
  */
 function pillNaturalWidth(pill: HTMLElement): number {
   let width = borderWidth(pill);
+  if (pill.matches("[data-chip-stops-shown]")) width -= chipStopsWidth(pill);
   for (const child of pill.children) {
     if (!(child instanceof HTMLElement)) continue;
     width += child.matches("[data-pill-run]")
@@ -1198,14 +1243,14 @@ function chipWordsDrawn(pill: HTMLElement): boolean {
  * The least of a caption, in ems of its own text, that the folded members'
  * words leave it: past that the words go before the caption shrinks further.
  */
-const CAPTION_FLOOR_EM = 7;
+const CAPTION_FLOOR_EM = 6;
 
 /**
  * The width the pill needs with every folded member's words in place of its
  * count, from what is drawn now, whichever form that is. A caption counts for
  * its floor, since it shrinks to whatever the line leaves it.
  */
-function chipWordsNeeded(pill: HTMLElement): number | null {
+function chipWordsNeeded(pill: HTMLElement): number {
   let needed = pillNaturalWidth(pill);
   if (!chipWordsDrawn(pill)) needed += chipTextSwapWidth(pill);
   const view = pill.ownerDocument.defaultView;
@@ -1221,6 +1266,11 @@ function chipWordsNeeded(pill: HTMLElement): number | null {
       caption.clientWidth;
   }
   return needed;
+}
+
+/** The width the pill needs with its words and the stop buttons after them. */
+function chipStopsNeeded(pill: HTMLElement): number {
+  return chipWordsNeeded(pill) + chipStopsWidth(pill);
 }
 
 /**
@@ -1316,6 +1366,48 @@ function useWordsFit(
 
 const SECTION_WORDS = { neededWidth: wordsNeeded, shownFirst: true };
 const CHIP_WORDS = { neededWidth: chipWordsNeeded, shownFirst: false };
+const CHIP_STOPS = { neededWidth: chipStopsNeeded, shownFirst: false };
+
+/** A running section's "Stop all", or `null` for a chip that has none. */
+function chipStop(
+  value: ChatDockCompactStripValue,
+  chip: ChatDockCompactChipModel,
+): ReactNode {
+  return (chip.awake ? value.stops?.[chip.section] : null) ?? null;
+}
+
+/** The same for a bot's chat's own Workers section, or `null`. */
+function sectionStop(
+  value: ChatDockCompactStripValue | null,
+  section: ChatDockLineSection,
+): ReactNode {
+  if (section.key !== "working" || !section.awake) return null;
+  return value?.stops?.activeAgents ?? null;
+}
+
+function hasChipStops(
+  value: ChatDockCompactStripValue | null,
+  sections: ReadonlyArray<ChatDockLineSection>,
+): boolean {
+  return (
+    sections.some((section) => sectionStop(value, section) !== null) ||
+    (value !== null &&
+      value.chips.some((chip) => chipStop(value, chip) !== null))
+  );
+}
+
+/** Which forms the pill draws, as the measuring functions read them back. */
+function pillFormAttributes(form: {
+  readonly wordsShown: boolean;
+  readonly chipWordsShown: boolean;
+  readonly stopsShown: boolean;
+}) {
+  return {
+    "data-words-shown": form.wordsShown ? "" : undefined,
+    "data-chip-words-shown": form.chipWordsShown ? "" : undefined,
+    "data-chip-stops-shown": form.stopsShown ? "" : undefined,
+  };
+}
 
 /**
  * The dock's ONE pill, at the right end of the line above the composer, with
@@ -1428,6 +1520,11 @@ export function ChatDockCompactStrip(props: {
       value.chips.some((chip) => chip.words !== undefined),
     CHIP_WORDS,
   );
+  const stopsShown = useWordsFit(
+    pill,
+    phoneLine === null && hasChipStops(value, running),
+    CHIP_STOPS,
+  );
   const empty =
     phoneLine === null
       ? props.workerSections.length === 0 && !hasChips
@@ -1438,8 +1535,7 @@ export function ChatDockCompactStrip(props: {
       <div
         ref={setPill}
         data-testid="chat-dock-compact-strip"
-        data-words-shown={wordsShown ? "" : undefined}
-        data-chip-words-shown={chipWordsShown ? "" : undefined}
+        {...pillFormAttributes({ wordsShown, chipWordsShown, stopsShown })}
         data-dock-pill={props.join}
         {...{ [LAYOUT_CLUSTER_ATTRIBUTE]: "" }}
         // The pill takes the pointer, hairlines included, in the bots view
@@ -1485,6 +1581,12 @@ export function ChatDockCompactStrip(props: {
                     key={section.key}
                     section={section}
                     wordsShown={false}
+                    stop={
+                      <ChipStop
+                        stop={sectionStop(value, section)}
+                        shown={stopsShown}
+                      />
+                    }
                   />
                 ))}
                 {value === null ? null : (
@@ -1500,6 +1602,8 @@ export function ChatDockCompactStrip(props: {
                       <ChatDockCompactPillItem
                         key={chip.section}
                         chip={chip}
+                        stop={chipStop(value, chip)}
+                        stopShown={stopsShown}
                         wordsShown={chipWordsShown}
                         editing={editing}
                         expanded={value.openSection === chip.section}

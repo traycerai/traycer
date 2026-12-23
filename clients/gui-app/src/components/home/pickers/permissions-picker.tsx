@@ -386,8 +386,8 @@ export function PermissionsTrigger({
   experimental?: boolean;
   /**
    * Full access keeps its name in a narrow composer, down to the width that
-   * no longer holds it whole: the person should not have to hover to learn
-   * that the next send can do anything.
+   * holds it beside the model's own name: the person should not have to hover
+   * to learn that the next send can do anything.
    */
   labelWhenNarrow: boolean;
   icon: ReactNode;
@@ -407,7 +407,7 @@ export function PermissionsTrigger({
         "min-w-0",
         experimental ? "max-w-full" : "max-w-[min(32cqw,13rem)]",
         labelWhenNarrow
-          ? "@max-md:max-w-none @max-3xs:size-7 @max-3xs:justify-center @max-3xs:px-0"
+          ? "@max-md:max-w-none @max-sm:size-7 @max-sm:justify-center @max-sm:px-0"
           : "@max-lg:size-7 @max-lg:justify-center @max-lg:px-0",
         compact && "size-7 justify-center px-0",
       )}
@@ -416,7 +416,7 @@ export function PermissionsTrigger({
       <span
         className={cn(
           "min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap",
-          labelWhenNarrow ? "@max-3xs:hidden" : "@max-lg:hidden",
+          labelWhenNarrow ? "@max-sm:hidden" : "@max-lg:hidden",
           compact ? "hidden" : "inline-flex",
         )}
       >
@@ -430,8 +430,7 @@ export function PermissionsTrigger({
       <ChevronDown
         className={cn(
           "size-3.5 shrink-0 text-muted-foreground",
-          // The kept name takes the chevron's room before it is cut.
-          labelWhenNarrow ? "@max-md:hidden" : "@max-lg:hidden",
+          labelWhenNarrow ? "@max-sm:hidden" : "@max-lg:hidden",
           compact && "hidden",
         )}
       />

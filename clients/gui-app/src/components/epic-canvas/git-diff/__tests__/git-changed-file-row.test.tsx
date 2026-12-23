@@ -105,7 +105,7 @@ describe("GitChangedFileRow panel density", () => {
     );
   });
 
-  it("middle-truncates filenames so the extension remains separate", () => {
+  it("keeps the whole file name in the row beside its folder", () => {
     renderRow({
       file: makeFile({
         path: "clients/gui-app/src/components/epic-canvas/git-diff/selected-repo-changes-section-state.test.tsx",
@@ -116,11 +116,12 @@ describe("GitChangedFileRow panel density", () => {
       pathRanges: NO_HIGHLIGHT,
     });
 
-    const extension = screen.getByText(".tsx");
+    expect(
+      screen.getByText("selected-repo-changes-section-state.test.tsx"),
+    ).toBeDefined();
     const directory = screen.getByText(
       "clients/gui-app/src/components/epic-canvas/git-diff",
     );
-    expect(extension.className).toContain("shrink-0");
     // The folder gives up its start, so its last part stays in view.
     expect(directory.parentElement?.style.direction).toBe("rtl");
   });
@@ -168,39 +169,43 @@ describe("GitChangedFileRow panel density", () => {
     );
   });
 
-  it("keeps dotfiles as one truncating filename segment", () => {
+  it("keeps a matched dotfile as one truncating filename segment", () => {
     renderRow({
       file: makeFile({ path: ".env", previousPath: null }),
       density: "panel",
       active: false,
-      pathRanges: NO_HIGHLIGHT,
+      pathRanges: [[0, 3]],
     });
 
-    expect(screen.getByText(".env").className).toContain("truncate");
+    expect(screen.getByText(".env").parentElement?.className).toContain(
+      "truncate",
+    );
   });
 
-  it("keeps trailing-dot filenames as one truncating filename segment", () => {
+  it("keeps a matched trailing-dot filename as one truncating segment", () => {
     renderRow({
       file: makeFile({ path: "README.", previousPath: null }),
       density: "panel",
       active: false,
-      pathRanges: NO_HIGHLIGHT,
+      pathRanges: [[0, 6]],
     });
 
-    expect(screen.getByText("README.").className).toContain("truncate");
+    expect(screen.getByText("README.").parentElement?.className).toContain(
+      "truncate",
+    );
   });
 
-  it("splits multi-dot filenames at the final extension", () => {
+  it("splits matched multi-dot filenames at the final extension", () => {
     renderRow({
       file: makeFile({ path: "src/vite.config.local.ts", previousPath: null }),
       density: "panel",
       active: false,
-      pathRanges: NO_HIGHLIGHT,
+      pathRanges: [[4, 20]],
     });
 
-    expect(screen.getByText("vite.config.local").className).toContain(
-      "truncate",
-    );
+    expect(
+      screen.getByText("vite.config.local").parentElement?.className,
+    ).toContain("truncate");
     expect(screen.getByText(".ts").className).toContain("shrink-0");
   });
 
@@ -238,7 +243,7 @@ describe("GitChangedFileRow panel density", () => {
     const row = screen.getByRole("button", {
       name: "Modified index.ts in src/routes/epic",
     });
-    expect(row.className).toContain("pl-10");
+    expect(row.className).toContain("pl-9");
     expect(row.className).toContain("pr-3");
     expect(row.className).not.toContain("px-3");
   });

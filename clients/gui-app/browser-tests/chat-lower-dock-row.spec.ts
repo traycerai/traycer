@@ -443,11 +443,11 @@ test.describe("the bots view, at desktop width", () => {
     const line = await boxOf(workingLine(page));
     const chips = await chipBoxes(page);
     expect(chips.length).toBeGreaterThan(1);
-    const lastChip = chips[chips.length - 1];
-    // The chips end where the message box ends.
+    const pill = await boxOf(page.locator(PILL));
+    // The pill ends where the message box ends.
     expect(
-      near(right(lastChip), right(frame), RIGHT_END_SLACK),
-      `the last chip ends at ${String(right(lastChip))}, the message box at ${String(right(frame))}`,
+      near(right(pill), right(frame), RIGHT_END_SLACK),
+      `the pill ends at ${String(right(pill))}, the message box at ${String(right(frame))}`,
     ).toBe(true);
     // One row: each chip's box overlaps the line's, top to bottom, and sits
     // after it.

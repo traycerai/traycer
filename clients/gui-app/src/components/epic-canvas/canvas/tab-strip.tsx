@@ -46,6 +46,10 @@ import {
   horizontalScrollFadeClass,
   useHorizontalScrollEdges,
 } from "@/hooks/ui/use-horizontal-scroll-edges";
+import {
+  tabStripScrollTarget,
+  type TabSpan,
+} from "@/lib/canvas/tab-strip-scroll-target";
 import { mergeRefs } from "@/lib/merge-refs";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -308,7 +312,7 @@ export function TabStrip(props: TabStripProps) {
   );
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const rowRef = useRef<HTMLDivElement | null>(null);
-  const scrollEdges = useHorizontalScrollEdges(scrollerRef, rowRef);
+  const scrollEdges = useHorizontalScrollEdges(scrollerRef, rowRef, true);
   const { setNodeRef: stripEndDropRef } = useDroppable({
     id: getArtifactTabStripEndDropId(groupId),
     data: stripEndDropData,
@@ -320,12 +324,60 @@ export function TabStrip(props: TabStripProps) {
     [stripEndDropRef],
   );
 
-  // Auto-scroll active tab into view when it changes.
+  // Scrolls the active tab into view, resting the strip on the start of a tab.
+  // A resize repeats it unless the strip was scrolled by hand in between.
   useEffect(() => {
-    if (activeTabId === null) return;
-    const el = getTabElement(activeTabId);
-    if (el === undefined) return;
-    el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const scroller = scrollerRef.current;
+    const row = rowRef.current;
+    if (activeTabId === null || scroller === null || row === null) return;
+    let landed: number | null = null;
+    const land = () => {
+      const activeEl = getTabElement(activeTabId);
+      const viewport = scroller.clientWidth;
+      if (activeEl === undefined || viewport === 0) return;
+      const current = scroller.scrollLeft;
+      const maxScroll = scroller.scrollWidth - viewport;
+      const scrolledByHand =
+        landed !== null && Math.abs(current - Math.min(landed, maxScroll)) > 1;
+      const rowLeft = row.getBoundingClientRect().left;
+      const spanOf = (el: Element): TabSpan => {
+        const rect = el.getBoundingClientRect();
+        return { start: rect.left - rowLeft, end: rect.right - rowLeft };
+      };
+      const spans = Array.from(row.children, spanOf);
+      const last = spans.at(-1);
+      if (last === undefined) return;
+      const overflows = last.end > viewport;
+      const restFor = (active: TabSpan, from: number): number => {
+        if (!overflows) return 0;
+        // More tabs to the right means a fade there, which the active tab
+        // stays clear of.
+        const fade =
+          active.end < last.end - 1
+            ? Number.parseFloat(getComputedStyle(scroller).scrollPaddingRight)
+            : 0;
+        return Math.ceil(
+          tabStripScrollTarget({
+            tabs: spans,
+            active,
+            viewport: viewport - fade,
+            current: from,
+          }),
+        );
+      };
+      // The strip's own end is the start of a tab too, which takes room after
+      // the last one to scroll against.
+      const room = overflows ? restFor(last, 0) + viewport - last.end : 0;
+      row.style.marginInlineEnd = `${room}px`;
+      if (scrolledByHand) return;
+      scroller.scrollLeft = restFor(spanOf(activeEl), current);
+      landed = scroller.scrollLeft;
+    };
+    land();
+    const observer = new ResizeObserver(land);
+    observer.observe(scroller);
+    observer.observe(row);
+    return () => observer.disconnect();
   }, [activeTabId, getTabElement]);
 
   // Double-clicking the empty area after the tabs opens a blank tab in this
@@ -406,7 +458,7 @@ export function TabStrip(props: TabStripProps) {
             onWheel={handleWheel}
             onDoubleClick={handleStripEndDoubleClick}
             className={cn(
-              "no-scrollbar flex min-w-0 flex-1 touch-pan-x scroll-px-8 items-stretch overflow-x-auto overscroll-x-contain",
+              "no-scrollbar flex min-w-0 flex-1 touch-pan-x scroll-pr-8 items-stretch overflow-x-auto overscroll-x-contain",
               "[--scroll-fade:2rem]",
               horizontalScrollFadeClass(scrollEdges),
             )}

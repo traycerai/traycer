@@ -902,70 +902,45 @@ function BackgroundPanelActions(props: {
   );
 }
 
-export function BackgroundItemsPanel(props: {
+/** What "Stop all" stops, and what it needs to do it. */
+interface BackgroundStopAllProps {
   readonly items: ReadonlyArray<BackgroundItem>;
   readonly epicId: string;
   readonly chatId: string;
-  /** The canvas view a dragged-out shell window lands in. */
-  readonly viewTabId: string;
   readonly canAct: boolean;
   readonly readOnly: boolean;
-  readonly pendingStopTaskIds: ReadonlySet<string>;
   readonly stopAllPending: boolean;
   /** The in-flight session-scoped stop (both its phases) - see the store. */
   readonly sessionStopPending: boolean;
   /** Feeds the confirm dialog's "the active turn will also be stopped" line. */
   readonly turnActive: boolean;
-  readonly scrollRegionMaxHeightClass: string;
-  /** A hairline above this panel, because a sibling drew before it in the
-   *  dock's shared frame (L-97). */
-  readonly separated: boolean;
-  readonly onItemClick: (item: BackgroundItem) => void;
-  readonly onStopItem: (taskId: string) => string | null;
   readonly onStopAll: () => string | null;
   readonly onStopSession: () => string | null;
-}) {
-  const extraRows = useContext(ChatStatusExtraRowsContext);
+}
+
+/**
+ * The section's one "Stop all", for the panel's button and the chip's: when it
+ * is offered, what it is called, what a press does, and the dialog that asks
+ * first when the press would end the whole provider session.
+ */
+function useBackgroundStopAll(props: BackgroundStopAllProps): {
+  readonly shown: boolean;
+  readonly label: string;
+  readonly disabled: boolean;
+  readonly stopAll: () => void;
+  readonly dialog: ReactNode;
+} {
   const fresh = useContext(ChatStatusFreshContext);
-  // Attached above the composer because its pill is the open one (L-142).
-  const attached = useChatDockSectionAttached("background");
-  const [open, setOpen] = useState(false);
-  const [committedRememberedByTaskId, setCommittedRememberedByTaskId] =
-    useState<ReadonlyMap<string, RememberedBackgroundNode>>(() => new Map());
-  // A harness background item is stopped over the chat's own stream, so it
-  // needs that stream open. A managed command is stopped by an RPC to its
-  // host, which a reconnecting chat has no bearing on - gating it on `canAct`
-  // too left a reconnecting chat with no way to stop a runaway shell. Read-only
-  // views must still suppress both actions.
+  const hostId = useTabHostId();
+  const items = useMemo(() => dedupeByTaskId(props.items), [props.items]);
   const managedStoppable = !props.readOnly;
   const stoppable = props.canAct && managedStoppable;
-  // Deliver takes `managedStoppable`'s rule and not `stoppable`'s, for the
-  // reason written above it: it is an RPC to the shell's own host, so a
-  // reconnecting chat stream has no bearing on it. A viewer is a different
-  // matter - the host refuses their Deliver, so offering it could only ever
-  // produce an error toast.
-  const managedDeliverable = managedStoppable;
-  const items = useMemo(() => dedupeByTaskId(props.items), [props.items]);
-  const rememberedByTaskId = useMemo(
-    () => buildRememberedBackgroundNodes(items, committedRememberedByTaskId),
-    [items, committedRememberedByTaskId],
+  const { commands: managedCommands } = useFreshChatBackgroundState(
+    props.epicId,
+    props.chatId,
+    hostId,
+    fresh,
   );
-  // Adjust state during render (React-endorsed pattern for "remember the
-  // latest derived value once inputs settle") instead of an effect: an
-  // effect-based setState here would cascade an extra commit/paint on every
-  // items change, whereas this conditional update resolves within the same
-  // render pass before anything is painted.
-  const [previousItemsForRemembering, setPreviousItemsForRemembering] =
-    useState<typeof items | null>(null);
-  if (items !== previousItemsForRemembering) {
-    setPreviousItemsForRemembering(items);
-    setCommittedRememberedByTaskId(rememberedByTaskId);
-  }
-  const tree = useMemo(
-    () => buildBackgroundTree(items, rememberedByTaskId),
-    [items, rememberedByTaskId],
-  );
-  const hostId = useTabHostId();
   // The version gate, read off the items themselves: any command the host
   // flagged as not individually stoppable turns "Stop all" into the
   // session-scoped escalation, which asks first - the click would otherwise
@@ -980,14 +955,6 @@ export function BackgroundItemsPanel(props: {
     }
     return null;
   }, [items]);
-  // Read from the same store the rows below read, so the header can never
-  // claim a count the list does not show. Scoped to the TAB's bound host,
-  // which is the host this panel's chat session was opened under.
-  const {
-    commands: managedCommands,
-    held: heldManagedCommands,
-    forwards: portForwards,
-  } = useFreshChatBackgroundState(props.epicId, props.chatId, hostId, fresh);
   const { scheduledJobCount, harnessStopAllReady, showStopAll, stopAllLabel } =
     cronStopControlState({
       items,
@@ -996,43 +963,6 @@ export function BackgroundItemsPanel(props: {
       stopAllPending: props.stopAllPending,
       hasSessionStopEscalation: sessionStopEscalation !== null,
     });
-  // The two lists OVERLAP, which is the one thing about them that is easy to
-  // get wrong. `managedCommands` is what is running now and a hold usually
-  // outlives the process, so most held shells are absent from it - but the host
-  // filters holds by no status at all, and a running shell keeps its hold until
-  // it next prints. A watcher that went quiet before the Stop is therefore in
-  // both, and rendering the lists whole put it on screen twice: a "Held" row
-  // and a live row with a running timer, over a header that said one shell was
-  // running. Held wins the row - it is the state a person has to act on, and
-  // the only one of the two that will never clear itself.
-  const heldCommandIds = useMemo(
-    () => new Set(heldManagedCommands.map((held) => held.commandId)),
-    [heldManagedCommands],
-  );
-  const runningManagedCommandById = useMemo(
-    () => new Map(managedCommands.map((command) => [command.id, command])),
-    [managedCommands],
-  );
-  const runningOnlyManagedCommands = useMemo(
-    () => managedCommands.filter((command) => !heldCommandIds.has(command.id)),
-    [managedCommands, heldCommandIds],
-  );
-  // The chip's number comes from the same helper, so the two cannot disagree.
-  const counts = backgroundSectionCounts({
-    tree,
-    runningManagedCommandIds: managedCommands.map((command) => command.id),
-    heldManagedCommandIds: heldManagedCommands.map((held) => held.commandId),
-    portForwardCount: portForwards.length,
-  });
-  const baseSummary = backgroundHeaderSummary(counts);
-  const extraCount = extraRows.filter((row) => row.countable).length;
-  const headerSummary = statusSummary(fresh, baseSummary, extraCount);
-  const deliverHeld = useManagedCommandDeliverHeld(props.chatId);
-  const deliverHeldPending = useManagedCommandDeliverHeldIsPending(
-    props.chatId,
-  );
-  // Each shell opens against its own host (`command.hostId ?? tabHostId`).
-  const openManagedCommand = useManagedCommandDoor();
   const stopAllManagedCommands = useManagedCommandStopAll(props.chatId);
   // Cross-instance: the same chat can be open in two tiles, and each panel
   // owns its own mutation observer - the shared read is what keeps the second
@@ -1109,15 +1039,158 @@ export function BackgroundItemsPanel(props: {
     items.filter((item) => item.kind !== "wakeup").length +
     managedCommands.length;
 
+  const dialog = (
+    <SessionStopConfirmDialog
+      escalation={sessionStopEscalation}
+      open={confirmingSessionStop}
+      onOpenChange={setConfirmingSessionStop}
+      itemCount={panelItemCount}
+      scheduledJobCount={scheduledJobCount}
+      turnActive={props.turnActive}
+      isPending={props.sessionStopPending}
+      onConfirm={confirmSessionStop}
+    />
+  );
+
+  return {
+    shown: showStopAll,
+    label: stopAllLabel,
+    disabled: stopAllDisabled,
+    stopAll,
+    dialog,
+  };
+}
+
+/** The Background chip's own stop: the panel's "Stop all" as an icon. */
+export function BackgroundStopAllButton(
+  props: BackgroundStopAllProps,
+): ReactNode {
+  const { shown, label, disabled, stopAll, dialog } =
+    useBackgroundStopAll(props);
+  if (!shown) return null;
+  return (
+    <>
+      <BackgroundStopButton
+        label={label === "Stop all" ? "Stop all background tasks" : label}
+        iconOnly
+        disabled={disabled}
+        testId="chat-dock-stop-background"
+        onClick={stopAll}
+      />
+      {dialog}
+    </>
+  );
+}
+
+export function BackgroundItemsPanel(
+  props: BackgroundStopAllProps & {
+    /** The canvas view a dragged-out shell window lands in. */
+    readonly viewTabId: string;
+    readonly pendingStopTaskIds: ReadonlySet<string>;
+    readonly scrollRegionMaxHeightClass: string;
+    /** A hairline above this panel, because a sibling drew before it in the
+     *  dock's shared frame (L-97). */
+    readonly separated: boolean;
+    readonly onItemClick: (item: BackgroundItem) => void;
+    readonly onStopItem: (taskId: string) => string | null;
+  },
+) {
+  const extraRows = useContext(ChatStatusExtraRowsContext);
+  const fresh = useContext(ChatStatusFreshContext);
+  // Attached above the composer because its pill is the open one (L-142).
+  const attached = useChatDockSectionAttached("background");
+  const [open, setOpen] = useState(false);
+  const [committedRememberedByTaskId, setCommittedRememberedByTaskId] =
+    useState<ReadonlyMap<string, RememberedBackgroundNode>>(() => new Map());
+  // A harness background item is stopped over the chat's own stream, so it
+  // needs that stream open. A managed command is stopped by an RPC to its
+  // host, which a reconnecting chat has no bearing on - gating it on `canAct`
+  // too left a reconnecting chat with no way to stop a runaway shell. Read-only
+  // views must still suppress both actions.
+  const managedStoppable = !props.readOnly;
+  const stoppable = props.canAct && managedStoppable;
+  // Deliver takes `managedStoppable`'s rule and not `stoppable`'s, for the
+  // reason written above it: it is an RPC to the shell's own host, so a
+  // reconnecting chat stream has no bearing on it. A viewer is a different
+  // matter - the host refuses their Deliver, so offering it could only ever
+  // produce an error toast.
+  const managedDeliverable = managedStoppable;
+  const items = useMemo(() => dedupeByTaskId(props.items), [props.items]);
+  const rememberedByTaskId = useMemo(
+    () => buildRememberedBackgroundNodes(items, committedRememberedByTaskId),
+    [items, committedRememberedByTaskId],
+  );
+  // Adjust state during render (React-endorsed pattern for "remember the
+  // latest derived value once inputs settle") instead of an effect: an
+  // effect-based setState here would cascade an extra commit/paint on every
+  // items change, whereas this conditional update resolves within the same
+  // render pass before anything is painted.
+  const [previousItemsForRemembering, setPreviousItemsForRemembering] =
+    useState<typeof items | null>(null);
+  if (items !== previousItemsForRemembering) {
+    setPreviousItemsForRemembering(items);
+    setCommittedRememberedByTaskId(rememberedByTaskId);
+  }
+  const tree = useMemo(
+    () => buildBackgroundTree(items, rememberedByTaskId),
+    [items, rememberedByTaskId],
+  );
+  const hostId = useTabHostId();
+  // Read from the same store the rows below read, so the header can never
+  // claim a count the list does not show. Scoped to the TAB's bound host,
+  // which is the host this panel's chat session was opened under.
+  const {
+    commands: managedCommands,
+    held: heldManagedCommands,
+    forwards: portForwards,
+  } = useFreshChatBackgroundState(props.epicId, props.chatId, hostId, fresh);
+  // The two lists OVERLAP, which is the one thing about them that is easy to
+  // get wrong. `managedCommands` is what is running now and a hold usually
+  // outlives the process, so most held shells are absent from it - but the host
+  // filters holds by no status at all, and a running shell keeps its hold until
+  // it next prints. A watcher that went quiet before the Stop is therefore in
+  // both, and rendering the lists whole put it on screen twice: a "Held" row
+  // and a live row with a running timer, over a header that said one shell was
+  // running. Held wins the row - it is the state a person has to act on, and
+  // the only one of the two that will never clear itself.
+  const heldCommandIds = useMemo(
+    () => new Set(heldManagedCommands.map((held) => held.commandId)),
+    [heldManagedCommands],
+  );
+  const runningManagedCommandById = useMemo(
+    () => new Map(managedCommands.map((command) => [command.id, command])),
+    [managedCommands],
+  );
+  const runningOnlyManagedCommands = useMemo(
+    () => managedCommands.filter((command) => !heldCommandIds.has(command.id)),
+    [managedCommands, heldCommandIds],
+  );
+  // The chip's number comes from the same helper, so the two cannot disagree.
+  const counts = backgroundSectionCounts({
+    tree,
+    runningManagedCommandIds: managedCommands.map((command) => command.id),
+    heldManagedCommandIds: heldManagedCommands.map((held) => held.commandId),
+    portForwardCount: portForwards.length,
+  });
+  const baseSummary = backgroundHeaderSummary(counts);
+  const extraCount = extraRows.filter((row) => row.countable).length;
+  const headerSummary = statusSummary(fresh, baseSummary, extraCount);
+  const deliverHeld = useManagedCommandDeliverHeld(props.chatId);
+  const deliverHeldPending = useManagedCommandDeliverHeldIsPending(
+    props.chatId,
+  );
+  // Each shell opens against its own host (`command.hostId ?? tabHostId`).
+  const openManagedCommand = useManagedCommandDoor();
+  const stop = useBackgroundStopAll(props);
   const actions = (
     <BackgroundPanelActions
       heldCount={heldManagedCommands.length}
       managedDeliverable={managedDeliverable}
       deliverHeldPending={deliverHeldPending}
-      showStopAll={showStopAll}
-      stopAllLabel={stopAllLabel}
-      stopAllDisabled={stopAllDisabled}
-      onStopAll={stopAll}
+      showStopAll={stop.shown}
+      stopAllLabel={stop.label}
+      stopAllDisabled={stop.disabled}
+      onStopAll={stop.stopAll}
       onDeliver={() => {
         deliverHeld.mutate({
           hostId,
@@ -1187,19 +1260,6 @@ export function BackgroundItemsPanel(props: {
     </ul>
   );
 
-  const sessionStopDialog = (
-    <SessionStopConfirmDialog
-      escalation={sessionStopEscalation}
-      open={confirmingSessionStop}
-      onOpenChange={setConfirmingSessionStop}
-      itemCount={panelItemCount}
-      scheduledJobCount={scheduledJobCount}
-      turnActive={props.turnActive}
-      isPending={props.sessionStopPending}
-      onConfirm={confirmSessionStop}
-    />
-  );
-
   if (attached) {
     return (
       <>
@@ -1210,7 +1270,7 @@ export function BackgroundItemsPanel(props: {
         >
           {list}
         </ChatDockAttachedPanelBody>
-        {sessionStopDialog}
+        {stop.dialog}
       </>
     );
   }
@@ -1243,7 +1303,7 @@ export function BackgroundItemsPanel(props: {
           {list}
         </div>
       </CollapsibleContent>
-      {sessionStopDialog}
+      {stop.dialog}
     </Collapsible>
   );
 }

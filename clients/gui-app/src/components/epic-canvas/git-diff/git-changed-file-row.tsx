@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { GitStatusBadge } from "./git-status-badge";
 import { HighlightedText } from "./highlighted-text";
 
+import { MiddleTruncatedText } from "@/components/ui/middle-truncated-text";
 import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 export type GitChangedFileRowDensity = "panel" | "tile";
@@ -102,6 +103,15 @@ function MiddleTruncatedFileName(props: {
   readonly ranges: HighlightRanges;
   readonly className: string;
 }): ReactNode {
+  if (props.ranges.length === 0) {
+    return (
+      <MiddleTruncatedText
+        text={props.fileName}
+        className={props.className}
+        data-testid={undefined}
+      />
+    );
+  }
   const parts = splitFileNameExtension(props.fileName);
   if (parts.extension === null) {
     return (
@@ -160,15 +170,12 @@ function PanelRowContent(props: {
         className={hasDirectory ? "shrink" : "flex-1"}
       />
       {hasDirectory ? (
-        // Never narrower than its own text, up to five rem: a long file name
-        // gives up its middle before the folder that tells it apart is gone.
-        <span className="block min-w-min flex-1 text-ui-xs text-muted-foreground">
-          <span
-            aria-hidden
-            data-directory={metadata.directoryName}
-            className="block h-0 w-max max-w-20 overflow-hidden whitespace-nowrap before:content-[attr(data-directory)]"
-          />
-          <StartTruncatedText className="block w-0 min-w-full">
+        // The file name comes first: the folder takes only what is left over,
+        // and wraps out of this one-line box when that is under six
+        // characters.
+        <span className="flex h-lh min-w-0 flex-1 basis-0 flex-wrap overflow-hidden text-ui-xs text-muted-foreground">
+          <span aria-hidden className="h-lh w-0" />
+          <StartTruncatedText className="block w-0 min-w-[6ch] flex-1">
             <HighlightedText
               text={metadata.directoryName}
               ranges={directoryRanges}
@@ -207,12 +214,12 @@ function gitChangedFileRowClassName(args: {
     // tap target that opens the diff (or collapses the bundle section), so it
     // takes the 44px guideline height; the fine-pointer list is untouched.
     "pointer-coarse:min-h-11",
-    args.isPanel && args.nested && "min-h-6 gap-1.5 py-0.5 pl-10 pr-3",
+    args.isPanel && args.nested && "min-h-6 gap-1.5 py-0.5 pl-9 pr-3",
     args.isPanel && !args.nested && "min-h-6 gap-1.5 px-3 py-0.5",
     !args.isPanel && "min-h-7 gap-2 px-2 py-1",
     args.isConflict &&
       (args.nested
-        ? "border-l-2 border-l-destructive pl-9"
+        ? "border-l-2 border-l-destructive pl-8"
         : "border-l-2 border-l-destructive pl-2"),
     args.active && "bg-accent text-accent-foreground",
     args.className,

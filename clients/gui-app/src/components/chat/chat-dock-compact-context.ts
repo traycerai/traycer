@@ -197,6 +197,8 @@ export interface ChatDockCompactStripValue {
   /** The DOM id of the attached panel, for the open pill's `aria-controls`. */
   readonly panelId: string;
   readonly onToggle: (section: ChatDockPanel) => void;
+  /** The "Stop all" a running section's chip carries at its end, as an icon. */
+  readonly stops?: Partial<Record<ChatDockPanel, ReactNode>>;
 }
 
 /**

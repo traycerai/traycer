@@ -14,7 +14,7 @@ interface TableProps {
 export function TableWrapper({ children }: TableProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
-  const edges = useHorizontalScrollEdges(scrollerRef, tableRef);
+  const edges = useHorizontalScrollEdges(scrollerRef, tableRef, false);
   return (
     <div
       ref={scrollerRef}

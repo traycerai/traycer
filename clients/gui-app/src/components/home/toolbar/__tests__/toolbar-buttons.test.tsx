@@ -187,15 +187,46 @@ describe("composer toolbar chips (L-88)", () => {
     expect(classes).not.toContain("@max-lg:size-8");
   });
 
+  it("gives up the effort, then the Full access words, then the model name", () => {
+    render(
+      <PermissionsTrigger
+        label="Full access"
+        disabled={false}
+        compact={false}
+        labelWhenNarrow
+        icon={<ShieldCheck className="size-4 shrink-0" />}
+      />,
+    );
+    const access = screen.getByRole("button", { name: "Full access" });
+    const model = renderModelTrigger("text");
+    const chevronOf = (chip: HTMLElement): Element => {
+      const chevron = chip.querySelector(".lucide-chevron-down");
+      if (chevron === null) throw new Error("the chip has no chevron");
+      return chevron;
+    };
+
+    const words = within(access).getByText("Full access").parentElement;
+    if (words === null) throw new Error("access label has no group");
+    expect(classesOf(within(model).getByText("High"))).toContain(
+      "@max-md:hidden",
+    );
+    for (const part of [words, chevronOf(access)]) {
+      expect(classesOf(part)).toContain("@max-sm:hidden");
+    }
+    for (const part of [within(model).getByText("GPT-5.5"), chevronOf(model)]) {
+      expect(classesOf(part)).toContain("@max-3xs:hidden");
+    }
+  });
+
   it("draws the model chip flat by default, whichever thinking-effort style is chosen", () => {
     for (const style of ["text", "bars", "bars-text"] as const) {
       const classes = classesOf(renderModelTrigger(style));
       expect(classes).not.toContain("border");
       expect(classes).not.toContain("bg-background");
       expect(classes).toContain("h-7");
-      // The narrow collapse is the chip's own height, not the old 32px circle.
-      expect(classes).toContain("@max-md:size-7");
-      expect(classes).not.toContain("@max-md:size-8");
+      // The last collapse is the chip's own height, not the old 32px circle.
+      expect(classes).toContain("@max-3xs:size-7");
+      expect(classes).not.toContain("@max-3xs:size-8");
       cleanup();
     }
   });

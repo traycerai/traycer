@@ -411,7 +411,7 @@ test("the desktop chip reads model, effort, then Ultracode, and the name truncat
   expect(await inside(text, longChip)).toBe(true);
 });
 
-test("a narrow desktop composer keeps Ultracode beside the harness glyph", async ({
+test("a narrow desktop composer drops the effort and keeps the name and Ultracode", async ({
   page,
 }) => {
   // A desktop window whose composer is 400px wide: a 400px window would be a
@@ -422,7 +422,9 @@ test("a narrow desktop composer keeps Ultracode beside the harness glyph", async
   const text = chip.getByText("Ultracode", { exact: true });
 
   await expect(text).toBeVisible();
-  await expect(chip.getByText("Opus 5.5", { exact: true })).toBeHidden();
+  const name = chip.getByText("Opus 5.5", { exact: true });
+  await expect(name).toBeVisible();
+  expect(await unclipped(name)).toBe(true);
   await expect(chip.getByText("High", { exact: true })).toBeHidden();
   expect(await unclipped(text)).toBe(true);
   expect(await inside(text, chip)).toBe(true);

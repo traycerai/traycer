@@ -54,6 +54,10 @@ vi.mock("@/components/chat/chat-stop-children-dialog", () => ({
   StopChildrenDialog: () => null,
 }));
 
+vi.mock("@/components/chat/agent-stop-button", () => ({
+  AgentStopButton: () => null,
+}));
+
 vi.mock("@/hooks/agent/use-stop-agent-mutation", () => ({
   useAgentStop: () => ({ mutate: () => undefined }),
 }));

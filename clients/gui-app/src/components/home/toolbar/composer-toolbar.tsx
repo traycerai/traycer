@@ -225,7 +225,7 @@ function ComposerToolbarView(
         "min-w-0 items-center",
         focusRow
           ? "flex shrink-0 pr-1.5"
-          : "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-2 gap-y-1.5 px-2.5 pb-2.5 pt-1",
+          : "grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1.5 px-2.5 pb-2.5 pt-1",
       )}
     >
       {recordingDictation !== null ? (

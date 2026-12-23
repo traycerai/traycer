@@ -75,8 +75,10 @@ function readLayout(page: Page): Promise<Layout> {
           maskImage: getComputedStyle(s).maskImage,
         },
         fade: {
-          left: className.includes("to_right,transparent,black_1.5rem"),
-          right: className.includes("black_calc(100%-1.5rem),transparent"),
+          left: className.includes("to_right,transparent,black_var("),
+          right: className.includes(
+            "black_calc(100%-var(--scroll-fade,1.5rem)),transparent",
+          ),
         },
         resources: {
           left: rRect.left,

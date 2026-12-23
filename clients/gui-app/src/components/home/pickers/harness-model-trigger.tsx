@@ -48,11 +48,12 @@ interface HarnessModelTriggerProps extends Omit<
   disabled: boolean;
   /**
    * `"responsive"` is the desktop toolbar: the full pill (model, thinking
-   * effort, chevron), then the model's family name alone in a narrow
-   * container, then the harness glyph alone in a very narrow one. `"model-only"` is the phone toolbar: the model name and nothing
-   * else, at any width - the thinking effort is noise on a row that narrow, and
-   * an unlabelled glyph would be worse. Both keep the same accessible name, so
-   * the effort is still announced either way.
+   * effort, chevron), then the pill without the effort in a narrow container,
+   * then the harness glyph alone in a very narrow one, where the access chip
+   * is its shield alone too. `"model-only"` is the phone toolbar: the model
+   * name and nothing else, at any width - the thinking effort is noise on a
+   * row that narrow, and an unlabelled glyph would be worse. Both keep the
+   * same accessible name, so the effort is still announced either way.
    */
   labelDisplay: "responsive" | "model-only";
   ref?: Ref<HTMLButtonElement>;
@@ -102,10 +103,10 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
     ref,
     ...rest
   } = props;
-  // Applied to the label and the chevron together: the pill shows its
-  // content or shrinks to the harness glyph, never part of a name.
   const collapseWhenNarrow = labelDisplay === "responsive";
   const narrowHidden = cn(collapseWhenNarrow && "@max-md:hidden");
+  // The name and the chevron leave together, long after the effort.
+  const tinyHidden = cn(collapseWhenNarrow && "@max-3xs:hidden");
   const showsReasoning = collapseWhenNarrow && reasoningLabel !== null;
   const reasoningParts = reasoningChipParts(
     showsReasoning,
@@ -128,7 +129,7 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
       ref={ref}
       aria-label={summary}
       disabled={disabled}
-      // The narrow collapse is a SQUARE of the chip's own height, so the
+      // The last collapse is a SQUARE of the chip's own height, so the
       // harness glyph sits in the same box attach and the access shield do.
       // It is a different axis from `reasoningIndicator`: "this tile is
       // narrow" versus "the user asked for bars", and both survive.
@@ -136,7 +137,7 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
         "max-w-[min(50cqw,18rem)] min-w-0 justify-start",
         collapseWhenNarrow &&
           ultracode === null &&
-          "@max-md:size-7 @max-md:justify-center @max-md:px-0",
+          "@max-3xs:size-7 @max-3xs:justify-center @max-3xs:px-0",
       )}
       {...rest}
     >
@@ -177,7 +178,7 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
           />
         )}
       </span>
-      <span className={cn("min-w-0 truncate whitespace-nowrap", narrowHidden)}>
+      <span className={cn("min-w-0 truncate whitespace-nowrap", tinyHidden)}>
         {label}
       </span>
       {!showsReasoning ? null : (
@@ -207,10 +208,10 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
         </span>
       )}
       {ultracode === null ? null : (
-        <UltracodeMark variant={ultracode} narrowHidden={narrowHidden} />
+        <UltracodeMark variant={ultracode} separatorClass={tinyHidden} />
       )}
       <ChevronDown
-        className={cn("size-3.5 shrink-0 text-muted-foreground", narrowHidden)}
+        className={cn("size-3.5 shrink-0 text-muted-foreground", tinyHidden)}
       />
     </ToolbarPillButton>
   );
@@ -224,14 +225,14 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
  */
 function UltracodeMark(props: {
   readonly variant: UltracodeStyle;
-  readonly narrowHidden: string;
+  readonly separatorClass: string;
 }) {
-  const { variant, narrowHidden } = props;
+  const { variant, separatorClass } = props;
   return (
     <>
       <span
         aria-hidden="true"
-        className={cn("shrink-0 text-muted-foreground/70", narrowHidden)}
+        className={cn("shrink-0 text-muted-foreground/70", separatorClass)}
       >
         ·
       </span>

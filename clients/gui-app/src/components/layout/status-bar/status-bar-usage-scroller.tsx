@@ -90,7 +90,7 @@ export function StatusBarUsageScroller(props: {
 }): ReactNode {
   const scrollerRef = useRef<HTMLSpanElement | null>(null);
   const rowRef = useRef<HTMLSpanElement | null>(null);
-  const edges = useHorizontalScrollEdges(scrollerRef, rowRef);
+  const edges = useHorizontalScrollEdges(scrollerRef, rowRef, false);
   const handleWheel = useHorizontalWheelScroll();
   const scrollKey = statusBarUsageScrollKey(props.hostId, props.cluster);
   const { ref: regionRef } = useLayoutRegion({

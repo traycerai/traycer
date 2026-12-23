@@ -232,7 +232,7 @@ function ReasoningLevelList(props: ReasoningLevelStripProps) {
   const { value, options, disabled, onChange } = props.config;
   const scrollerRef = useRef<HTMLDivElement>(null);
   const optionsRef = useRef<HTMLDivElement>(null);
-  const edges = useHorizontalScrollEdges(scrollerRef, optionsRef);
+  const edges = useHorizontalScrollEdges(scrollerRef, optionsRef, false);
 
   return (
     <>
