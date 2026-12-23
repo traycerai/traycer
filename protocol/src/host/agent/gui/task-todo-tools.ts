@@ -223,6 +223,55 @@ export function applyParsedTaskTodoItems(
   return Array.from(state.taskTodoItemsById.values());
 }
 
+/** What one task step does to a fold of the pinned to-do list. */
+export interface TaskTodoStep {
+  /** The task list the step pins, or `null` when it pins nothing. */
+  readonly pinned: TaskTodoItem[] | null;
+  /** Whether the step started the task list over. */
+  readonly startedOver: boolean;
+}
+
+/**
+ * Applies one task step to `state` for a fold of the pinned to-do list.
+ *
+ * A step pins the task list only when it names a task: one of its items has a
+ * text, or an id `state` holds. Any other step says nothing about the list, as
+ * when its input could not be read, so it pins nothing and leaves the tasks
+ * alone. A `list` call still empties them.
+ *
+ * With `startOverOnCreate`, a step that creates a task with a text starts the
+ * list over.
+ */
+export function applyTaskTodoStep(
+  state: TaskTodoState,
+  toolUseId: string,
+  parsedItems: ReadonlyArray<ParsedTaskTodo>,
+  startOverOnCreate: boolean,
+): TaskTodoStep {
+  const startedOver =
+    startOverOnCreate &&
+    parsedItems.some(
+      (parsed) => parsed.action === "create" && parsed.text !== null,
+    );
+  if (startedOver) {
+    state.taskTodoItemsById.clear();
+    state.taskTodoToolItemIds.clear();
+  }
+  const namesTask = parsedItems.some(
+    (parsed) =>
+      parsed.text !== null ||
+      (parsed.id !== null && state.taskTodoItemsById.has(parsed.id)),
+  );
+  if (!namesTask && parsedItems[0]?.action !== "list") {
+    return { pinned: null, startedOver };
+  }
+  const items = applyParsedTaskTodoItems(state, toolUseId, parsedItems);
+  return {
+    pinned: namesTask && items.length > 0 ? items : null,
+    startedOver,
+  };
+}
+
 export function runtimeTodoItemsFromTaskTodoItems(
   items: ReadonlyArray<TaskTodoItem>,
 ): RuntimeTodoItem[] {
