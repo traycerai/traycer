@@ -1220,6 +1220,7 @@ function preSplitSkeletonTurnRows(input: {
  * split records arrive.
  */
 function seatUnsplitTurns(input: {
+  readonly rowCount: number;
   readonly rendered: readonly ChatMessageModel[];
   readonly skeletonOrdinals: ReadonlyMap<string, number>;
   readonly modelByOrdinal: Map<number, ChatMessageModel>;
@@ -1239,7 +1240,14 @@ function seatUnsplitTurns(input: {
     const sliceOrdinal = (slice: number): number | undefined =>
       skeletonOrdinals.get(assistantSliceRowId(turnKey, slice, true));
     const first = sliceOrdinal(0);
-    if (first === undefined || modelByOrdinal.has(first)) continue;
+    // A stale entry past `rowCount` draws nothing, so a row seated there would
+    // leave the screen instead of falling to the tail.
+    if (
+      first === undefined ||
+      first >= input.rowCount ||
+      modelByOrdinal.has(first)
+    )
+      continue;
     modelByOrdinal.set(first, model);
     input.placedRowIds.add(model.id);
     let slice = 1;
@@ -1498,6 +1506,7 @@ function invalidatedTranscriptListRows(
   const staleByOrdinal = new Map<number, ChatMessageModel>();
   const staleSeatedRowIds = new Set<string>();
   seatUnsplitTurns({
+    rowCount: window.rowCount,
     rendered,
     skeletonOrdinals: skeletonOrdinalByRowId(window.skeleton),
     modelByOrdinal: staleByOrdinal,
@@ -1824,6 +1833,7 @@ function unfoldedTranscriptListRows(
   }
 
   seatUnsplitTurns({
+    rowCount: window.rowCount,
     rendered,
     skeletonOrdinals,
     modelByOrdinal,

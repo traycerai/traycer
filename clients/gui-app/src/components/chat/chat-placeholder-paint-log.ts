@@ -1,4 +1,11 @@
-import { createContext, use, useEffect, type RefObject } from "react";
+import {
+  createContext,
+  use,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type RefObject,
+} from "react";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { appLogger } from "@/lib/logger";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
@@ -41,6 +48,12 @@ export function usePlaceholderPaintLog(
   const source = use(PlaceholderPaintLogContext);
   const rowId = entry?.rowId ?? null;
   const role = entry?.role ?? null;
+  // Read when the row comes on screen. Observing again on a change would record
+  // a row the reader had already scrolled to.
+  const paintedRef = useRef(painted);
+  useLayoutEffect(() => {
+    paintedRef.current = painted;
+  }, [painted]);
   useEffect(() => {
     const row = rowRef.current;
     if (source === null || !source.visible || row === null) return;
@@ -55,7 +68,7 @@ export function usePlaceholderPaintLog(
         ordinal,
         rowId,
         role,
-        painted,
+        painted: paintedRef.current,
         rowCount: transcript.rowCount,
         epoch: transcript.epoch,
         invalidated: transcript.invalidated,
@@ -84,5 +97,5 @@ export function usePlaceholderPaintLog(
       observer.disconnect();
       clear?.();
     };
-  }, [ordinal, painted, role, rowId, rowRef, source]);
+  }, [ordinal, role, rowId, rowRef, source]);
 }

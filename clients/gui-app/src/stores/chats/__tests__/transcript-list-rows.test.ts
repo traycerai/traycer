@@ -2784,6 +2784,32 @@ describe("the carried skeleton through a void", () => {
     expect(kinds(rows)).toEqual(["P:0", `H:${unsplitId}`, "P:2", "P:4"]);
   });
 
+  it.each([false, true])(
+    "keeps a turn held whole on screen when its first slice is indexed past the end, index void %s",
+    (invalidated) => {
+      const turnId = "turn-slice-past-end";
+      const unsplitId = assistantRowId(turnId);
+      const transientId = transientLiveAssistantMessageId(turnId);
+      const rows = transcriptListRows({
+        splitLongTurns: true,
+        oldHistory: null,
+        window: windowOf({
+          rowCount: 1,
+          spans: [],
+          skeleton: [
+            skeletonEntry("prior-user"),
+            skeletonEntry(assistantSliceRowId(turnId, 0, true)),
+          ],
+          skeletonComplete: true,
+          invalidated,
+          liveMessages: [liveSplitAssistant(turnId, "queue-past-end")],
+        }),
+        rendered: [modelWithPersistentMessageId(unsplitId, transientId)],
+      });
+      expect(kinds(rows)).toEqual(["P:0", `H:${unsplitId}`]);
+    },
+  );
+
   it("never draws a live turn twice when the carry also names it", () => {
     // `voidedTranscriptWindow` keeps the transient live assistant so the
     // streaming turn stays on screen, and the index it voided named that

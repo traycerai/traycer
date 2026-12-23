@@ -728,6 +728,30 @@ describe("the bots view over the session store", () => {
           (row) => row.dataset.rowKey ?? `grey ${row.dataset.ordinal}`,
         ).sort();
       };
+      const steerSubmitted = (): void =>
+        callbacks.onBlockDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "steer.submitted",
+            blockId: "steer:q",
+            timestamp: 9,
+            queueItemId: "q",
+            messageId: "p-steer",
+            content: doc("p-steer"),
+            mode: "safe_point",
+            sender: { type: "user", userId: OWNER_ID },
+          },
+        });
+      const expectEveryRowOnce = (rows: readonly string[]): void => {
+        expect(rows).toEqual(
+          expect.arrayContaining(["assistant:sent", "p-1", "p-steer"]),
+        );
+        expect(new Set(rows).size).toBe(rows.length);
+        expect(rows.filter((row) => row.startsWith("grey"))).toEqual([]);
+      };
       const indexChanged = (
         rowCount: number,
         indexRevision: number,
@@ -793,31 +817,8 @@ describe("the bots view over the session store", () => {
           message: person("p-steer", 9),
         }),
       );
-      if (steer === "live") {
-        drawn = await step(() =>
-          callbacks.onBlockDelta({
-            kind: "blockDelta",
-            hasBinaryPayload: false,
-            epicId: EPIC_ID,
-            chatId: CHAT_ID,
-            event: {
-              type: "steer.submitted",
-              blockId: "steer:q",
-              timestamp: 9,
-              queueItemId: "q",
-              messageId: "p-steer",
-              content: doc("p-steer"),
-              mode: "safe_point",
-              sender: { type: "user", userId: OWNER_ID },
-            },
-          }),
-        );
-      }
-      expect(drawn).toEqual(
-        expect.arrayContaining(["assistant:sent", "p-1", "p-steer"]),
-      );
-      expect(new Set(drawn).size).toBe(drawn.length);
-      expect(drawn.filter((row) => row.startsWith("grey"))).toEqual([]);
+      if (steer === "live") drawn = await step(steerSubmitted);
+      expectEveryRowOnce(drawn);
 
       expect(
         await step(() => indexChanged(4, 2, [{ type: "reindexed" }])),
@@ -850,6 +851,14 @@ describe("the bots view over the session store", () => {
           ),
         ),
       ).toEqual(drawn);
+      if (steer === "late") {
+        const split = await step(steerSubmitted);
+        expectEveryRowOnce(split);
+        // The reply is still on screen, now in parts.
+        expect(split.some((row) => row.startsWith("assistant:running"))).toBe(
+          drawn.some((row) => row.startsWith("assistant:running")),
+        );
+      }
       opened.handle.dispose();
     },
   );
