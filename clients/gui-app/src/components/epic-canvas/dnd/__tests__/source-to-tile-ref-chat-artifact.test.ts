@@ -14,6 +14,7 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { htmlVersionCapturedAt } from "./html-version-selection";
 
 const CHAT_ARTIFACT_SOURCE: EpicCanvasChatArtifactDragData = {
   kind: CHAT_ARTIFACT_DND_TYPE,
@@ -38,6 +39,35 @@ describe("sourceToTileRef - chat-artifact branch", () => {
       hostId: "host-1",
     });
     expect(ref === null ? "" : ref.instanceId).not.toBe("");
+  });
+
+  it("opens the tile on the older version the source shows", () => {
+    const shownHtmlVersion = htmlVersionCapturedAt(1_000);
+
+    expect(
+      sourceToTileRef({
+        ...CHAT_ARTIFACT_SOURCE,
+        artifact: {
+          ...CHAT_ARTIFACT_SOURCE.artifact,
+          type: "html",
+          shownHtmlVersion,
+        },
+      }),
+    ).toMatchObject({ type: "html", htmlVersion: shownHtmlVersion });
+  });
+
+  it("pins no version on the tile when the source shows Latest", () => {
+    const ref = sourceToTileRef({
+      ...CHAT_ARTIFACT_SOURCE,
+      artifact: {
+        ...CHAT_ARTIFACT_SOURCE.artifact,
+        type: "html",
+        shownHtmlVersion: null,
+      },
+    });
+
+    expect(ref).toMatchObject({ type: "html" });
+    expect(ref).not.toHaveProperty("htmlVersion");
   });
 
   it("mints a fresh instanceId on every call (C2)", () => {

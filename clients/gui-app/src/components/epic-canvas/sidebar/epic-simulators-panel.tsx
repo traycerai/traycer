@@ -25,6 +25,7 @@ import {
   revealSidebarNode,
   SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import { useTaskPanelDrawerClose } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useSimulatorCatalogActions } from "@/hooks/simulator/use-simulator-catalog-actions";
 import { useSimulatorInstanceOpen } from "@/hooks/simulator/use-simulator-instance-open";
@@ -249,13 +250,17 @@ function SimulatorLiveRowItem(props: {
   const { row, epicId, tabId } = props;
   const isActive = useIsActiveTile(tabId, row.tileId, row.hostId);
   const { openTile } = useEpicTileNavigation();
+  const closeDrawer = useTaskPanelDrawerClose();
   const { closeRecords, closing } = useSimulatorCatalogActions(epicId);
   const { open } = useSimulatorInstanceOpen(epicId);
   const place = useCallback(
     (ref: SimulatorTileRef) => {
       openTile(tileIntent(ref, { tabId }, "explicit", "direct_ui"), "user");
+      // The phone's drawer gets out of the way even of the simulator already in
+      // front, whose tile does not change.
+      closeDrawer?.();
     },
-    [openTile, tabId],
+    [closeDrawer, openTile, tabId],
   );
   // A watch is a session of the person's own, so the row sends the open and
   // the tile lands on its answer - the picker's and the switcher's path. A

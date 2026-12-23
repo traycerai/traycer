@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import {
+  Factory,
+  Layers,
   Monitor,
-  Pin,
   Share2,
   User,
   Users,
@@ -22,7 +23,8 @@ const SECTION_ICON: Readonly<Record<TaskListHeadingKind, LucideIcon>> = {
   shared: Share2,
   mine: User,
   others: Users,
-  pinned: Pin,
+  factories: Factory,
+  tasks: Layers,
 };
 
 /**
@@ -40,14 +42,8 @@ export function TaskListSectionHeading(props: {
 }): ReactNode {
   const { heading } = props;
   const word = useSectionHostWord(heading.hostId);
-  // One text run for a screen reader ("Personal, 5 open", or "Pinned, 3"
-  // since Pinned counts rows that are not open here as well): the drawn parts
-  // are separate boxes, which it would read with a gap before the comma.
-  const countWords =
-    heading.kind === "pinned"
-      ? String(props.count)
-      : `${String(props.count)} open`;
-  const spoken = [heading.title, countWords, word]
+  // One text run for a screen reader ("Factories, 3", "Personal, 5").
+  const spoken = [heading.title, String(props.count), word]
     .filter((part) => part !== null)
     .join(", ");
   return (

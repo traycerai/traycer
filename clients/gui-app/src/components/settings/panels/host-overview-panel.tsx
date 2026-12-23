@@ -94,9 +94,11 @@ import {
   useConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
+import { useHostsListNavigation } from "@/components/settings/hosts/hosts-list-navigation";
 import { useHostOverviewPageContext } from "@/components/settings/hosts/host-overview-page-context";
 import {
   HostOverviewMainTab,
+  HostOverviewUpdatesTab,
   type HostVersionFallback,
 } from "@/components/settings/hosts/tabs/host-overview-main-tab";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
@@ -273,6 +275,7 @@ export function HostOverviewPanel(props: {
 }): ReactNode {
   const { scope } = props;
   const isMobile = useIsMobileViewport();
+  const embedded = useHostsListNavigation() !== null && !isMobile;
   const servedByCloud = useServedByCloud();
   const canEdit = useCanEditConfiguration();
   const canEditNow = useCanEditConfigurationNow();
@@ -2023,6 +2026,10 @@ export function HostOverviewPanel(props: {
               //
               // Otherwise today's staged-wait force.
               onForceUpdate: localForegroundRun ? null : parkForceControl,
+              onInstallationHelp:
+                cliFloorBlocked && props.tab !== "updates"
+                  ? () => setDoctorOpen(true)
+                  : null,
               foregroundHeldFinish,
             }
       }
@@ -2059,16 +2066,14 @@ export function HostOverviewPanel(props: {
       (operationView?.kind === "restarting" ||
         operationView?.kind === "reconnecting" ||
         operationView?.kind === "verifying"));
-  // The installation section already draws the connecting shape while the
-  // scope is connecting or the host is restarting. A second one on the
-  // updates card is the same wait twice. The updates card keeps it only for
-  // a usable host whose own operation is restarting, reconnecting, or verifying.
+  // Show the connecting shape whenever the scope or host is connecting or
+  // restarting, now that Updates is a dedicated tab without Installation.
   const connecting =
     scope.status === "connecting" || host.health.state === "restarting";
   let versionFallback: HostVersionFallback = null;
-  if (!connecting && versionConnecting) {
+  if (versionConnecting) {
     versionFallback = { kind: "connecting", hostName: displayName };
-  } else if (!connecting && !usable) {
+  } else if (!usable) {
     versionFallback = { kind: "unreachable", hostName: displayName };
   }
   const effectiveEnvironmentId =
@@ -2103,6 +2108,24 @@ export function HostOverviewPanel(props: {
       isTeamEnvironment={isTeamEnvironment}
       isLocalSettingsHost={isLocalSettingsHost}
       retryInventory={retryInventory}
+      sandbox={host.sandbox}
+      inventoryBinding={inventoryBinding}
+      about={
+        registryItem === null
+          ? null
+          : { item: registryItem, nowMs: scope.nowMs }
+      }
+      installInfoDegrade={installInfoDegrade}
+      record={
+        managedInstallation(installationQuery.data)?.installRecord ?? null
+      }
+      recordLoading={installationQuery.isPending}
+      recordReadFailed={installationQuery.isError}
+      service={usable ? { ...service, busy: anyPending || !canEdit } : null}
+    />
+  );
+  const updatesTab = (
+    <HostOverviewUpdatesTab
       answerCard={
         !usable
           ? null
@@ -2131,25 +2154,11 @@ export function HostOverviewPanel(props: {
             }
       }
       versions={
-        !connecting && versionFallback === null && updates.degrade === null
+        versionFallback === null && updates.degrade === null
           ? updates.picker
           : null
       }
       versionFallback={versionFallback}
-      sandbox={host.sandbox}
-      inventoryBinding={inventoryBinding}
-      about={
-        registryItem === null
-          ? null
-          : { item: registryItem, nowMs: scope.nowMs }
-      }
-      installInfoDegrade={installInfoDegrade}
-      record={
-        managedInstallation(installationQuery.data)?.installRecord ?? null
-      }
-      recordLoading={installationQuery.isPending}
-      recordReadFailed={installationQuery.isError}
-      service={usable ? { ...service, busy: anyPending || !canEdit } : null}
       showPackageManagerHint={props.hasLocalBridge}
     />
   );
@@ -2307,6 +2316,7 @@ export function HostOverviewPanel(props: {
         }
         healthAction={<HostUpdateRequiredSlot host={host} />}
         lifecycleLine={host.isLocalMachine ? <HostLifecycleModeLine /> : null}
+        embedded={embedded}
       >
         {notices}
         {host.sandbox === null ? null : (
@@ -2322,7 +2332,7 @@ export function HostOverviewPanel(props: {
           isMobile={isMobile}
           badges={{
             ...NO_HOST_OVERVIEW_TAB_BADGES,
-            overview: props.hasLocalBridge ? (
+            updates: props.hasLocalBridge ? (
               <LocalPackageManagerUpgradeDot />
             ) : null,
             ports:
@@ -2338,6 +2348,7 @@ export function HostOverviewPanel(props: {
           }}
           bodies={{
             overview: overviewTab,
+            updates: updatesTab,
             providers: providersTab,
             variables: variablesTab,
             worktrees: worktreesTab,

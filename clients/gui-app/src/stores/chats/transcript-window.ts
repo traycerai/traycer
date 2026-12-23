@@ -5667,47 +5667,86 @@ export function bodyInvalidatingOrdinals(
 const STEER_ROW_ID_PREFIX = queueSteerRowId("");
 
 /**
- * Is this `updated` frame the index's own echo of the turn the client is
- * already streaming?
+ * How the rows an index frame rewrote relate to the turn being streamed.
  *
- * While a turn streams, the host emits `blockDelta` frames per token batch and,
- * on the same ordered stream, an `updated` index frame naming the growing
- * assistant slice. By the time that `updated` arrives, every delta that
- * produced it has already been applied in place ({@link streamWindowMessage}
- * rewrites the record wherever the window holds it, live or span), so the
- * client's copy of the turn's records is at least as fresh as the body the
- * index frame describes. Dropping spans and superseding in-flight hydration
- * for such a frame buys nothing - and on a chat dominated by one long-running
- * turn it is a starvation loop: the per-token-batch `updated` widens to the
- * whole turn, so every hydration answer for the turn's rows is discarded on
- * arrival and every span that does seat is destroyed before the next frame,
- * leaving the entire mid-transcript as placeholders (and a continuous
- * request/discard traffic loop) for as long as the turn streams.
+ * `echoed` is the index's own echo of that turn. While a turn streams, the host
+ * emits `blockDelta` frames per token batch and, on the same ordered stream, an
+ * `updated` index frame naming the growing assistant slice. By the time that
+ * `updated` arrives, every delta that produced it has already been applied in
+ * place ({@link streamWindowMessage} rewrites the record wherever the window
+ * holds it, live or span), so the client's copy of the turn's records is at
+ * least as fresh as the body the index frame describes. Dropping spans and
+ * superseding in-flight hydration for such a row buys nothing - and on a chat
+ * dominated by one long-running turn it is a starvation loop: the
+ * per-token-batch `updated` widens to the whole turn, so every hydration answer
+ * for the turn's rows is discarded on arrival and every span that does seat is
+ * destroyed before the next frame, leaving the entire mid-transcript as
+ * placeholders for as long as the turn streams.
  *
- * The judgement is deliberately strict: every `updated` entry must name a row
- * of the ACTIVE turn, matched through the same canonical row-turn identity the
- * rest of this module uses. A frame naming any other row - a steer body, an
- * event row, a historical turn - keeps today's drop-and-refetch, because those
- * rewrites are not mirrored by the delta stream. A `reindexed` in the frame
- * disqualifies it outright; that path voids the window before this question is
- * ever asked, and answering `true` for it here would be a lie waiting for a
- * reordering.
+ * `joined` is a person's or an agent's message that joined that turn. Its row
+ * draws its own record and its own block, so its rewrite stales that one row.
+ * The slices around it are still the delta stream's, and widening the rewrite
+ * to them is the same starvation loop.
+ *
+ * `other` is every row the delta stream does not mirror. Those rewrites reach
+ * whatever shares their records - see {@link recordSharingOrdinals}.
+ *
+ * Judged per row, because one frame routinely names all three. Reads the
+ * window the frame was already folded into, so a row the frame itself appended
+ * can place its neighbour.
  */
-export function isActiveTurnStreamingEcho(
+export interface RewrittenRows {
+  readonly echoed: readonly number[];
+  readonly joined: readonly number[];
+  readonly other: readonly number[];
+}
+
+export function classifyRewrittenRows(
+  window: TranscriptWindow,
   changes: readonly ChatIndexChange[],
   activeTurnId: string | null,
-): boolean {
-  if (activeTurnId === null) return false;
-  let sawUpdated = false;
+): RewrittenRows {
+  const echoed: number[] = [];
+  const joined: number[] = [];
+  const other: number[] = [];
   for (const change of changes) {
-    if (change.type === "reindexed") return false;
     if (change.type !== "updated") continue;
-    for (const { entry } of change.entries) {
-      sawUpdated = true;
-      if (assistantRowTurnKey(entry.rowId) !== activeTurnId) return false;
+    for (const { ordinal, entry } of change.entries) {
+      if (activeTurnId === null) other.push(ordinal);
+      else if (assistantRowTurnKey(entry.rowId) === activeTurnId)
+        echoed.push(ordinal);
+      else if (joinsTurn(window, ordinal, entry, activeTurnId))
+        joined.push(ordinal);
+      else other.push(ordinal);
     }
   }
-  return sawUpdated;
+  return { echoed, joined, other };
+}
+
+/**
+ * Every row of a turn carries the turn's anchor time, so a message that joined
+ * it reaches one of its slices without crossing another time or a hole.
+ */
+function joinsTurn(
+  window: TranscriptWindow,
+  ordinal: number,
+  message: RowSkeletonEntry,
+  turnId: string,
+): boolean {
+  if (message.role !== "user") return false;
+  for (const step of [-1, 1]) {
+    for (let probe = ordinal + step; ; probe += step) {
+      const entry = window.skeleton[probe];
+      if (
+        entry === undefined ||
+        entry.role === "system" ||
+        entry.createdAt !== message.createdAt
+      )
+        break;
+      if (assistantRowTurnKey(entry.rowId) === turnId) return true;
+    }
+  }
+  return false;
 }
 
 function turnKeyAt(window: TranscriptWindow, ordinal: number): string | null {
@@ -6299,6 +6338,7 @@ function voidedTranscriptWindow(
       (message.role === "user" ||
         isTransientLiveAssistantMessageId(message.messageId)),
   );
+  const liveEvents = input.rowCount > 0 ? window.liveEvents : [];
   const carriedStaleSpans = input.rowCount > 0 ? staleCarrySpans(window) : [];
   const records = retainLedgerForSpans(window.records, carriedStaleSpans);
   return {
@@ -6327,7 +6367,8 @@ function voidedTranscriptWindow(
     // owned no ordinal yet was discarded here and stayed gone until the
     // replacement index named it. Gated on `rowCount` for the same reason the
     // records are: a zero-row authority says those rows no longer exist.
-    liveEvents: input.rowCount > 0 ? window.liveEvents : [],
+    liveEvents,
+    hydratedBytes: recordsByteLength(liveMessages, liveEvents),
     // The discarded bodies stay renderable while the replacement index
     // streams in - see {@link TranscriptWindow.staleSpans}. A zero-row
     // authority means the rows themselves are gone, so nothing is carried.
@@ -6520,10 +6561,9 @@ export function applyIndexChange(
     readonly indexRevision: number;
     readonly changes: readonly ChatIndexChange[];
     /**
-     * The turn currently streaming, if any - the store's `activeTurn`. An
-     * `updated` frame that is purely that turn's streaming echo skips the
-     * span drop (see {@link isActiveTurnStreamingEcho}); the skeleton entries
-     * it carries are folded either way.
+     * The turn currently streaming, if any - the store's `activeTurn`. It
+     * decides what an `updated` row's rewrite reaches (see
+     * {@link RewrittenRows}); its skeleton entry is folded either way.
      */
     readonly activeTurnId: string | null;
   },
@@ -6698,47 +6738,26 @@ export function applyIndexChange(
       ? reconcileSpansWithSkeleton(fenced, appendBase, appendCursor, undefined)
       : fenced;
   return finishIndexedBodySeats(
-    reconcileUpdatedBodies(reconciled, input, invalidated),
+    reconcileUpdatedBodies(reconciled, input),
     namesNewRow || !window.skeletonComplete,
   );
 }
 
 /**
- * The `updated` half of a delta's fold: drop the rewritten bodies' spans -
- * unless the frame is the ACTIVE turn's own streaming echo, whose deltas have
- * already rewritten the held records in place, in which case there is nothing
- * stale to drop and dropping anyway starves the turn's hydration for as long
- * as it streams. See {@link isActiveTurnStreamingEcho}.
+ * The `updated` half of a delta's fold, by what each rewritten row is to the
+ * turn being streamed (see {@link RewrittenRows}).
  *
- * Widened to the turn BEFORE the reach is computed: the containing-span seed
- * inside the drop is exact only when the rewritten row is hydrated, and a
- * sibling slice holding the same turn's records is the case where it is not.
- * See {@link recordSharingOrdinals}.
+ * An echoed slice drops nothing: its deltas have already rewritten the held
+ * records in place. A message that joined the turn retires its own row alone.
+ * Every other row drops the spans its records reach, widened to the turn BEFORE
+ * the reach is computed: the containing-span seed inside the drop is exact only
+ * when the rewritten row is hydrated, and a sibling slice holding the same
+ * turn's records is the case where it is not. See {@link recordSharingOrdinals}.
  *
- * ## The echo test alone, on both halves of the decision
- *
- * The store's half - whether to supersede in-flight hydration - asks exactly
- * this same question and nothing more. It once carried a second conjunct,
- * {@link holdsActiveTurnAssistantMessage}, on the reasoning that an unheld copy
- * is not being rewritten so an answer generated before those deltas must be
- * discarded. That conjunct was the starvation loop it was meant to prevent:
- * unheld is precisely the state each supersede re-created, so every echo of a
- * long turn discarded the answer for its own row and the row never hydrated.
- * The store now supersedes on the echo test alone and repairs the trailing body
- * a different way - see `chat-session-store`'s dropped-write mark, which asks
- * whether the ANSWER predates a write this client dropped rather than whether a
- * copy happens to be held at fold time.
- *
- * Holding is still what decides whether such a write was dropped at all, so the
- * scan survives in the store on that path. It is deliberately absent HERE, and
- * would be a no-op if added: {@link dropSpansForUpdatedOrdinals} drops by
- * ordinal containment, every ordinal it is given names an `assistant:` row of
- * the active turn (the entry test in {@link isActiveTurnStreamingEcho}, widened
- * along the same axis by {@link recordSharingOrdinals}), and a span covering
- * such an ordinal was served the records backing it - so "no span holds the
- * turn's assistant message" already implies "no span contains one of these
- * ordinals". Adding the scan would buy no behavioural change and would put an
- * O(records held) walk on the per-token path.
+ * Whether the window HOLDS the active turn is deliberately not asked here.
+ * Unheld is the state each drop re-creates, so gating on it starves the turn's
+ * hydration. The store repairs a body that trails a dropped write instead - see
+ * `chat-session-store`'s dropped-write mark.
  */
 function reconcileUpdatedBodies(
   window: TranscriptWindow,
@@ -6746,22 +6765,60 @@ function reconcileUpdatedBodies(
     readonly changes: readonly ChatIndexChange[];
     readonly activeTurnId: string | null;
   },
-  invalidated: readonly number[],
 ): TranscriptWindow {
-  if (
-    input.activeTurnId !== null &&
-    isActiveTurnStreamingEcho(input.changes, input.activeTurnId)
-  ) {
-    return withholdUnavailableProofForTurn(window, input.activeTurnId);
-  }
-  const affected = recordSharingOrdinals(window, invalidated);
-  if (window.skeletonComplete || invalidated.length === 0)
-    return dropSpansForUpdatedOrdinals(window, affected);
+  const { activeTurnId } = input;
+  const { echoed, joined, other } = classifyRewrittenRows(
+    window,
+    input.changes,
+    activeTurnId,
+  );
+  const written =
+    activeTurnId === null || echoed.length === 0
+      ? window
+      : withholdUnavailableProofForTurn(window, activeTurnId);
+  const retired = retireRows(written, joined);
+  if (other.length === 0) return retired;
+  const affected = recordSharingOrdinals(retired, other);
+  if (retired.skeletonComplete)
+    return dropSpansForUpdatedOrdinals(retired, affected);
   // Before the index is complete a hole can also hide a sibling whose
   // range already landed. Retire that span by the same rule as a late read.
-  const shares = partialRewriteMatcher(window, invalidated);
-  const held = window.spans.filter(shares).map((span) => span.fromOrdinal);
-  return dropSpansForUpdatedOrdinals(window, [...affected, ...held]);
+  const shares = partialRewriteMatcher(retired, other);
+  const held = retired.spans.filter(shares).map((span) => span.fromOrdinal);
+  return dropSpansForUpdatedOrdinals(retired, [...affected, ...held]);
+}
+
+/** Whether a current body is seated at this ordinal. */
+export function isOrdinalSeated(
+  window: TranscriptWindow,
+  ordinal: number,
+): boolean {
+  return window.spans.some(
+    (span) => ordinal >= span.fromOrdinal && ordinal < spanEnd(span),
+  );
+}
+
+/**
+ * Move just these rows to the stale tier: they stay drawn and read as gaps, so
+ * the planner asks for them again, while the rows beside them keep their seats.
+ */
+export function retireRows(
+  window: TranscriptWindow,
+  ordinals: readonly number[],
+): TranscriptWindow {
+  if (ordinals.length === 0) return window;
+  const retired = new Set(ordinals);
+  const kept: HydratedSpan[] = [];
+  const dropped: HydratedSpan[] = [];
+  for (const span of window.spans) {
+    partitionSpanRows(
+      window,
+      span,
+      (index) => retired.has(span.fromOrdinal + index),
+      { kept, dropped },
+    );
+  }
+  return demoteHydratedSpans(window, kept, dropped);
 }
 
 /**
@@ -6947,19 +7004,29 @@ function finishRetainedBodyRestream(
     }
     const changedAt = (index: number) =>
       restream.changed.get(span.fromOrdinal + index) === span.rowIds[index];
-    if (!span.rowIds.some((_rowId, index) => changedAt(index))) {
-      kept.push(span);
-      continue;
-    }
-    if (span.rowIds.every((_rowId, index) => changedAt(index))) {
-      dropped.push(span);
-      continue;
-    }
-    splitRetainedBodySpan(window, span, changedAt, (run, stale) => {
-      (stale ? dropped : kept).push(run);
-    });
+    partitionSpanRows(window, span, changedAt, { kept, dropped });
   }
   return demoteHydratedSpans(completed, kept, dropped);
+}
+
+/** Sort one span's rows into the tiers, splitting it only when it holds both. */
+function partitionSpanRows(
+  window: TranscriptWindow,
+  span: HydratedSpan,
+  changedAt: (index: number) => boolean,
+  tiers: { readonly kept: HydratedSpan[]; readonly dropped: HydratedSpan[] },
+): void {
+  if (!span.rowIds.some((_rowId, index) => changedAt(index))) {
+    tiers.kept.push(span);
+    return;
+  }
+  if (span.rowIds.every((_rowId, index) => changedAt(index))) {
+    tiers.dropped.push(span);
+    return;
+  }
+  splitRetainedBodySpan(window, span, changedAt, (run, stale) => {
+    (stale ? tiers.dropped : tiers.kept).push(run);
+  });
 }
 
 function splitRetainedBodySpan(
@@ -7198,7 +7265,7 @@ function demoteHydratedSpans(
  * span's" - so the live set answers only for an id the ledger does not hold.
  * It is a fallback, not a first look.
  */
-function heldMessageCopy(
+export function heldMessageCopy(
   window: TranscriptWindow,
   messageId: string,
 ): OpenMessage | null {
@@ -8085,6 +8152,196 @@ export function applyRangeResponse(
       setupEventsForServe(window, response, response.events, true),
       response,
     ),
+  });
+}
+
+/** What the store knows of an answer's rows that it cannot read off the answer. */
+export interface RangeAnswerDoubts {
+  /** Ordinals an index frame rewrote after the request went out. */
+  readonly rewritten: ReadonlySet<number>;
+  /** Whether this record's body may predate a write to it. */
+  readonly mayPredateWrite: (message: OpenMessage) => boolean;
+  readonly writingTurnId: string | null;
+  /** Whether the answer may seat only the rows it serves, never a whole turn. */
+  readonly servedRowsOnly: boolean;
+}
+
+/**
+ * The longest run of a range answer whose rows are all current.
+ *
+ * An answer is read once, but its rows are rewritten one turn at a time, so a
+ * rewrite of one turn says nothing about the rows of another. A row in doubt is
+ * still current when its body is the one the index now describes: the host can
+ * slice an answer after the rewrite whose frame overtook it.
+ *
+ * What is returned is a smaller answer of the same kind, as if the host had
+ * stopped there. The rows left out stay gaps and are asked for again. `null`
+ * when no row is current.
+ */
+export function currentRangePart(
+  window: TranscriptWindow,
+  response: OpenChatRangeResponse,
+  doubts: RangeAnswerDoubts,
+): OpenChatRangeResponse | null {
+  const doubted = doubtedRowOffsets(window, response, doubts);
+  if (doubted.size === 0) return response;
+  let best = { from: 0, to: 0 };
+  let from = 0;
+  for (let offset = 0; offset <= response.rowIds.length; offset += 1) {
+    if (offset < response.rowIds.length && !doubted.has(offset)) continue;
+    if (offset - from > best.to - best.from) best = { from, to: offset };
+    from = offset + 1;
+  }
+  return best.to === best.from
+    ? null
+    : rangeResponsePart(window, response, best);
+}
+
+function rangeResponsePart(
+  window: TranscriptWindow,
+  response: OpenChatRangeResponse,
+  part: { readonly from: number; readonly to: number },
+): OpenChatRangeResponse {
+  const fromOrdinal = response.fromOrdinal + part.from;
+  const rowIds = response.rowIds.slice(part.from, part.to);
+  const kept = new Set(rowIds);
+  const { messages, events } = recordsForRowIds(
+    response.messages,
+    response.events,
+    { fromOrdinal, rowIds },
+    setupEventsForServe(window, response, response.events, true),
+  );
+  return {
+    ...response,
+    fromOrdinal,
+    rowIds,
+    messages,
+    events,
+    incompleteRowIds: response.incompleteRowIds?.filter((id) => kept.has(id)),
+    rowContext: Object.fromEntries(
+      Object.entries(response.rowContext).filter(([id]) => kept.has(id)),
+    ),
+    reachedStart: response.reachedStart && part.from === 0,
+    reachedEnd: response.reachedEnd && part.to === response.rowIds.length,
+  };
+}
+
+function doubtedRowOffsets(
+  window: TranscriptWindow,
+  response: OpenChatRangeResponse,
+  doubts: RangeAnswerDoubts,
+): ReadonlySet<number> {
+  const projected = projectRangeRecordRows(response.messages, response.events);
+  const byRowId = new Map(projected.map((row) => [row.rowId, row]));
+  const stale = new Set(
+    response.messages
+      .filter(doubts.mayPredateWrite)
+      .map((message) => message.messageId),
+  );
+  const provenTurns = new Map<string, boolean>();
+  const doubted = new Set<number>();
+  for (const [offset, rowId] of response.rowIds.entries()) {
+    const source = byRowId.get(rowId)?.source;
+    // A row its records do not project cannot be told apart from their turn.
+    const inDoubt =
+      doubts.rewritten.has(response.fromOrdinal + offset) ||
+      (source === undefined
+        ? stale.size > 0
+        : rowRecordIds(source).messageIds.some((id) => stale.has(id)));
+    if (!inDoubt) continue;
+    if (source?.kind !== "assistant-slice" && source?.kind !== "steer") {
+      doubted.add(offset);
+      continue;
+    }
+    let proven = provenTurns.get(source.turnKey);
+    if (proven === undefined) {
+      proven =
+        source.turnKey !== doubts.writingTurnId &&
+        servedTurnMatchesIndex(window, response, {
+          turnRows: projected.filter(
+            (row) =>
+              (row.source.kind === "assistant-slice" ||
+                row.source.kind === "steer") &&
+              row.source.turnKey === source.turnKey,
+          ),
+          rowId,
+          ordinal: response.fromOrdinal + offset,
+          servedRowsOnly: doubts.servedRowsOnly,
+        });
+      provenTurns.set(source.turnKey, proven);
+    }
+    if (!proven) doubted.add(offset);
+  }
+  return doubted;
+}
+
+/**
+ * Whether the index now describes exactly the turn this answer carries.
+ *
+ * The whole turn, because its rows share records: one slice can match while
+ * the record behind it still holds a sibling's earlier body.
+ *
+ * A turn that asked a question is never proven this way. The answer to it can
+ * reach this client before the index does, and an index behind it would vouch
+ * for the question as still open.
+ */
+function servedTurnMatchesIndex(
+  window: TranscriptWindow,
+  response: OpenChatRangeResponse,
+  turn: {
+    readonly turnRows: readonly TranscriptRowDescriptor[];
+    /** One of the turn's rows, and where the answer served it. */
+    readonly rowId: string;
+    readonly ordinal: number;
+    readonly servedRowsOnly: boolean;
+  },
+): boolean {
+  if (!window.skeletonComplete) return false;
+  const { turnRows, rowId, ordinal, servedRowsOnly } = turn;
+  const recordIds = new Set(
+    turnRows.flatMap((row) => rowRecordIds(row.source).messageIds),
+  );
+  if (
+    response.messages.some(
+      (message) =>
+        message.role === "assistant" &&
+        recordIds.has(message.messageId) &&
+        message.blocks.some((block) => block.type === "interview"),
+    )
+  )
+    return false;
+  const fromOrdinal =
+    ordinal - turnRows.findIndex((row) => row.rowId === rowId);
+  const toOrdinal = fromOrdinal + turnRows.length;
+  // Seating part of a turn too large for one frame stops a later answer from
+  // seating all of it, and every row left out downloads the turn again.
+  if (
+    servedRowsOnly &&
+    (fromOrdinal < response.fromOrdinal ||
+      toOrdinal > response.fromOrdinal + response.rowIds.length)
+  )
+    return false;
+  const anchor = window.skeleton[ordinal]?.createdAt;
+  if (
+    [fromOrdinal - 1, toOrdinal].some((edge) => {
+      const entry = window.skeleton[edge];
+      return entry?.role !== "system" && entry?.createdAt === anchor;
+    })
+  )
+    return false;
+  const context = response.rowContext[rowId] ?? EMPTY_ROW_CONTEXT;
+  const digests = transcriptRowBodyDigests(
+    turnRows.map((row) => ({
+      ...row,
+      context: response.rowContext[row.rowId] ?? context,
+    })),
+    response,
+  );
+  return turnRows.every((row, index) => {
+    const entry = window.skeleton[fromOrdinal + index];
+    return (
+      entry?.rowId === row.rowId && entry.bodyDigest === digests.get(row.rowId)
+    );
   });
 }
 
@@ -10285,33 +10542,41 @@ function evictTranscriptWindowWithRecordOverhead(
     return members;
   };
   let sawUnbreakableGroup = false;
-  for (const span of candidates) {
-    if (bytes <= maxBytes) break;
-    if (dropped.has(span)) continue;
-    const saving = marginalSaving(span);
-    if (saving > 0) {
-      evictSpan(span);
-      bytes -= saving;
-      continue;
+  let madeProgress = false;
+  do {
+    sawUnbreakableGroup = false;
+    madeProgress = false;
+    for (const span of candidates) {
+      if (bytes <= maxBytes) break;
+      if (dropped.has(span)) continue;
+      const saving = marginalSaving(span);
+      if (saving > 0) {
+        evictSpan(span);
+        bytes -= saving;
+        madeProgress = true;
+        continue;
+      }
+      const closure = aliasClosure(span);
+      if ([...closure].some((member) => isProtected(member))) {
+        // Genuinely unevictable while its closure still reaches a protected
+        // span. If a warmer bridge span drops later in this pass, the outer
+        // loop revisits this span so it is not stranded behind a broken bridge.
+        sawUnbreakableGroup = true;
+        continue;
+      }
+      // Every member unprotected: evict the closure as one unit and charge the
+      // union saving.
+      const saved = evictClosureUnit(closure, window.records, evictSpan, {
+        recordOverheadBytes,
+        staleRefs,
+        includeStaleBytes,
+      });
+      if (saved > 0) {
+        bytes -= saved;
+        madeProgress = true;
+      }
     }
-    const closure = aliasClosure(span);
-    if ([...closure].some((member) => isProtected(member))) {
-      // Genuinely unevictable: what it retains is bounded, not an open leak -
-      // the protected anchor's charge is capped by the merge ceiling (tail)
-      // or finite (viewport), and the chain part by sharing locality. If that
-      // locality ever drifts, the growth lands in the terminal below,
-      // observable rather than silent.
-      sawUnbreakableGroup = true;
-      continue;
-    }
-    // Every member unprotected: evict the closure as one unit and charge the
-    // union saving.
-    bytes -= evictClosureUnit(closure, window.records, evictSpan, {
-      recordOverheadBytes,
-      staleRefs,
-      includeStaleBytes,
-    });
-  }
+  } while (madeProgress && bytes > maxBytes);
   let evictionTerminal: TranscriptWindow["evictionTerminal"] = "none";
   if (bytes > maxBytes) {
     evictionTerminal = sawUnbreakableGroup

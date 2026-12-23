@@ -92,6 +92,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { holdEpicBatchDelete } from "@/hooks/epic/__tests__/hold-epic-batch-delete";
 import { ownTaskLabel } from "@/__tests__/organization-label-fixtures";
 import type { UseHistoryQueryParams } from "@/hooks/home/use-history-query";
+import type { UnsupportedHistoryFilterReason } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -149,6 +150,7 @@ interface StagedOrganization {
 const testState = vi.hoisted(() => ({
   items: [] as HistoryItem[],
   completeness: null as ListTasksCompleteness | null,
+  filterUnsupported: null as UnsupportedHistoryFilterReason | null,
   cloudPagePending: false,
   mutate: vi.fn<(variables: DeleteEpicsMutationVariables) => void>(),
   titleClient: null as HostClient<HostRpcRegistry> | null,
@@ -211,6 +213,7 @@ vi.mock("@/hooks/home/use-history-query", () => ({
       facets: { repos: [], workspaces: [], ownershipScopes: [] },
       worktreesByEpicId: new Map<string, readonly WorktreeHostEntryV12[]>(),
       completeness: testState.completeness,
+      filterUnsupported: testState.filterUnsupported,
     },
     sort: params.search.sort,
     createdSortAvailable: true,
@@ -603,6 +606,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
     window.localStorage.clear();
     testState.items = [historyItem({})];
     testState.completeness = null;
+    testState.filterUnsupported = null;
     testState.cloudPagePending = false;
     testState.mutate.mockReset();
     testState.titleClient = null;
@@ -2004,7 +2008,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(screen.queryByRole("tablist")).toBeNull();
       expect(screen.queryByRole("tab")).toBeNull();
       expect(
-        screen.queryByRole("region", { name: /^Message matches/ }),
+        screen.queryByRole("region", { name: /^Agent matches/ }),
       ).toBeNull();
       const chrome = screen.getByTestId("panel-chrome-bar");
       expect(
@@ -2193,6 +2197,27 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       ).toBeTruthy();
       expect(busyRow.querySelector("svg.lucide-layers")).toBeNull();
       expect(findFactoryBadge(busyRow)).toBeNull();
+    });
+  });
+
+  describe("unsupported history filter", () => {
+    it("renders the unsupported filter message and withholds rows on mobile", async () => {
+      testState.items = [
+        historyItem({
+          id: "h-1",
+          epicId: "epic-1",
+          title: "Hidden Mobile Task",
+        }),
+      ];
+      testState.filterUnsupported = "environment";
+      useHistorySearchStore.setState({
+        search: { ...DEFAULT_HISTORY_SEARCH, environmentIds: ["env-a"] },
+      });
+      renderPanel("page", "/");
+
+      const banner = await screen.findByTestId("epics-list-filter-unsupported");
+      expect(banner.getAttribute("data-reason")).toBe("environment");
+      expect(screen.queryByText("Hidden Mobile Task")).toBeNull();
     });
   });
 });

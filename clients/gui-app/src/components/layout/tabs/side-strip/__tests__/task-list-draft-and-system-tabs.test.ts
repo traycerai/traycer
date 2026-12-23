@@ -76,7 +76,7 @@ function rowsWith(activeItemId: string | null) {
     rows,
     environments,
     viewerId: VIEWER,
-    groupBy: "none",
+    groupBy: "kind",
   });
   return { rows, model };
 }

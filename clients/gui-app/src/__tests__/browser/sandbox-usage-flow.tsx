@@ -6,7 +6,7 @@ import {
   createRootRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
@@ -59,6 +59,7 @@ import nativeStylesheet from "../../../../mobile/src/web/index.native.css?raw";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * `?native=1` loads the installed app's rules for a dialog's width, the ones
@@ -205,9 +206,7 @@ const router = createRouter({
  */
 const USAGE = new URLSearchParams(window.location.search).get("usage") === "1";
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const usageClient = USAGE
   ? createUsageHostClient(
       () =>
@@ -251,8 +250,6 @@ export function Surface(): ReactNode {
         >
           <LiveSandboxStatusRow
             summary={row}
-            density="card"
-            creatingSince={null}
             readOnly={false}
             className="p-3"
             testId={undefined}

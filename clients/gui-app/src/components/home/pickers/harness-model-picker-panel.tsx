@@ -50,6 +50,7 @@ import {
   use,
   useCallback,
   useRef,
+  type ComponentProps,
   useState,
   type KeyboardEvent,
   type ReactElement,
@@ -172,9 +173,18 @@ export interface HarnessModelPickerPanelBodyProps {
     string | null,
     ProfileRowAdmission
   > | null;
+  /** No account dropdown, sign-in line or account dot on the rail: for a
+   *  picker whose list is every account's. */
+  readonly hideAccountControls?: boolean;
+  /** Above the search field. */
+  readonly header?: ReactNode;
+  /** In place of the search field and everything beside the rail. */
+  readonly content?: ReactNode;
 }
 
 interface HarnessModelPickerPanelProps extends HarnessModelPickerPanelBodyProps {
+  /** Which of the trigger's edges the popover lines up with. */
+  readonly align: "start" | "end";
   readonly sandboxPicker: ReactNode;
   readonly trimmedQuery: string;
   readonly onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
@@ -213,6 +223,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
   const { contentRef, onOpenAutoFocus: coarseOpenAutoFocus } =
     useCoarsePointerOpenAutoFocus();
   const {
+    align,
     sandboxPicker,
     trimmedQuery,
     onQueryChange,
@@ -228,9 +239,10 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
     <PickerPopoverContent
       sheetTitle="Model"
       // Above the composer, clear of the rows under it. A dialog's prompt has
-      // nothing under it to cover, and would be covered itself.
-      side={insideDialog ? "bottom" : "top"}
-      align="end"
+      // nothing under it to cover, and would be covered itself; a settings
+      // field's picker (`align="start"`) hangs under its field.
+      side={insideDialog || align === "start" ? "bottom" : "top"}
+      align={align}
       sideOffset={8}
       collisionPadding={{
         top: PICKER_EDGE_PX,
@@ -376,6 +388,9 @@ export function HarnessModelPickerPanelBody(
     createProfileDisabled,
     createProfileDisabledReason,
     profileAdmission,
+    hideAccountControls = false,
+    header,
+    content,
   } = props;
   const openAddProfile = useProviderProfileAddFlowStore(
     (state) => state.openForHarness,
@@ -393,14 +408,14 @@ export function HarnessModelPickerPanelBody(
     resolvedActiveProviderId,
   );
   const profileDropdown = useRef<ProfileDropdownOpenHandle>(null);
-  const showsProfileDropdown =
-    localPinLabel !== null ||
-    profileDropdownShown(
-      guiHarnessIdToProviderId(resolvedActiveProviderId),
-      profilesByHarnessId.get(resolvedActiveProviderId),
-      activeRemovedProfiles,
-      activeProfileId,
-    );
+  const showsProfileDropdown = pickerShowsProfileDropdown({
+    hideAccountControls,
+    localPinLabel,
+    harnessId: resolvedActiveProviderId,
+    profiles: profilesByHarnessId.get(resolvedActiveProviderId),
+    removedProfiles: activeRemovedProfiles,
+    activeProfileId,
+  });
   const browsedProfileRow = resolvedProfileRow(
     activeProviderProfiles,
     activeRemovedProfiles,
@@ -409,14 +424,17 @@ export function HarnessModelPickerPanelBody(
 
   return (
     <>
-      <HarnessModelPickerSearch
-        inputRef={inputRef}
-        value={query}
-        onChange={onQueryChange}
-        providerLabel={activeProviderLabel}
-        listboxId={listboxId}
-        activeDescendant={activeDescendant}
-      />
+      {header}
+      {content === undefined ? (
+        <HarnessModelPickerSearch
+          inputRef={inputRef}
+          value={query}
+          onChange={onQueryChange}
+          providerLabel={activeProviderLabel}
+          listboxId={listboxId}
+          activeDescendant={activeDescendant}
+        />
+      ) : null}
       {/* The provider rail stays mounted while searching: search is local to the
           active harness, so the rail keeps its role as the only way to switch
           scope. The grid is always two columns - no width jump on query. */}
@@ -436,147 +454,188 @@ export function HarnessModelPickerPanelBody(
           onRefresh={onRefreshCatalog}
           refreshDisabledReason={hostUnavailableLabel ?? undefined}
           onOpenProviderSettings={onOpenProviderSettings}
+          hideAccountDots={hideAccountControls}
         />
         <div
           ref={bindProfileDropdownContainer}
           className="flex min-h-0 min-w-0 flex-col overflow-hidden"
         >
-          {/* The dropdown is the picker's second interaction level: only when
-              `profileDropdownShown` (a removed pin, a pin the answered list
-              does not resolve, one row of a provider that can have
-              profiles, two rows of any other), and
-              it persists while typing - search stays scoped to the active
-              provider+profile pair. Otherwise the same slot carries the
-              ambient-auth line instead, so account identity has one home
-              either way. */}
-          {showsProfileDropdown ? (
+          {content === undefined ? (
             <>
-              <div className="shrink-0 border-b p-2">
-                <PickerProfileDropdown
-                  key={resolvedActiveProviderId}
-                  onManageProfiles={() => onOpenProviderSettings("usage")}
-                  onSignInProfile={onSignInProfile}
-                  providerId={resolvedActiveProviderId}
-                  providerLabel={activeProviderLabel}
-                  profiles={activeProviderProfiles}
-                  activeProfileId={activeProfileId}
-                  localPinLabel={localPinLabel}
-                  computerName={runTargetComputerName}
-                  onSelectProfile={(profileId) =>
-                    onProfileChange(resolvedActiveProviderId, profileId)
-                  }
-                  onCreateProfile={() => {
-                    onClosePicker();
-                    // The sign-in can outlast a Clear or an account switch.
-                    const lifetime = captureAccountWriteLifetime();
-                    openAddProfile(
-                      resolvedActiveProviderId,
-                      createProfileHostId,
-                      (profileId) => {
-                        applyAccountWrite(lifetime, () =>
-                          onProfileChange(resolvedActiveProviderId, profileId),
+              {/* The dropdown is the picker's second interaction level: only when
+                `profileDropdownShown` (a removed pin, a pin the answered list
+                does not resolve, one row of a provider that can have
+                profiles, two rows of any other), and
+                it persists while typing - search stays scoped to the active
+                provider+profile pair. Otherwise the same slot carries the
+                ambient-auth line instead, so account identity has one home
+                either way. */}
+              {showsProfileDropdown ? (
+                <>
+                  <div className="shrink-0 border-b p-2">
+                    <PickerProfileDropdown
+                      key={resolvedActiveProviderId}
+                      onManageProfiles={() => onOpenProviderSettings("usage")}
+                      onSignInProfile={onSignInProfile}
+                      providerId={resolvedActiveProviderId}
+                      providerLabel={activeProviderLabel}
+                      profiles={activeProviderProfiles}
+                      activeProfileId={activeProfileId}
+                      localPinLabel={localPinLabel}
+                      computerName={runTargetComputerName}
+                      onSelectProfile={(profileId) =>
+                        onProfileChange(resolvedActiveProviderId, profileId)
+                      }
+                      onCreateProfile={() => {
+                        onClosePicker();
+                        // The sign-in can outlast a Clear or an account switch.
+                        const lifetime = captureAccountWriteLifetime();
+                        openAddProfile(
+                          resolvedActiveProviderId,
+                          createProfileHostId,
+                          (profileId) => {
+                            applyAccountWrite(lifetime, () =>
+                              onProfileChange(
+                                resolvedActiveProviderId,
+                                profileId,
+                              ),
+                            );
+                          },
                         );
-                      },
-                    );
-                  }}
-                  createProfileDisabled={createProfileDisabled}
-                  createProfileDisabledReason={createProfileDisabledReason}
-                  shortcutHintForIndex={pickerProfileShortcutHintForIndex}
-                  profileEnablementPending={profileEnablementPending}
-                  contentContainer={profileDropdownContainer}
-                  inputRef={inputRef}
-                  runTargetHostId={runTargetHostId}
-                  admissionByProfileId={profileAdmission}
-                  openHandle={profileDropdown}
-                />
-                {/* The Personal sign-in hint. */}
-                <TerminalAccountFirstMention
-                  named={activeProviderProfiles.some(
-                    (profile) => profile.kind === "ambient",
+                      }}
+                      createProfileDisabled={createProfileDisabled}
+                      createProfileDisabledReason={createProfileDisabledReason}
+                      shortcutHintForIndex={pickerProfileShortcutHintForIndex}
+                      profileEnablementPending={profileEnablementPending}
+                      contentContainer={profileDropdownContainer}
+                      inputRef={inputRef}
+                      runTargetHostId={runTargetHostId}
+                      admissionByProfileId={profileAdmission}
+                      openHandle={profileDropdown}
+                    />
+                    {/* The Personal sign-in hint. */}
+                    <TerminalAccountFirstMention
+                      named={activeProviderProfiles.some(
+                        (profile) => profile.kind === "ambient",
+                      )}
+                      runTargetHostId={runTargetHostId}
+                    />
+                  </div>
+                  {localSignIn ?? (
+                    <PickerTerminalSetupGuidance
+                      selectedProfile={browsedProfileRow}
+                      state={activeProviderState}
+                      harness={activeProvider}
+                      terminalLoginSurface={terminalLoginSurface}
+                      runTargetHostId={runTargetHostId}
+                      onClosePicker={onClosePicker}
+                    />
                   )}
-                  runTargetHostId={runTargetHostId}
-                />
-              </div>
-              {localSignIn ?? (
-                <PickerTerminalSetupGuidance
-                  selectedProfile={browsedProfileRow}
-                  state={activeProviderState}
-                  harness={activeProvider}
+                </>
+              ) : (
+                (localSignIn ?? (
+                  <AmbientAuthLine
+                    hidden={hideAccountControls}
+                    state={activeProviderState}
+                    harness={activeProvider}
+                    terminalLoginSurface={terminalLoginSurface}
+                    runTargetHostId={runTargetHostId}
+                    onClosePicker={onClosePicker}
+                  />
+                ))
+              )}
+              <div className="min-h-0 flex-1 overflow-hidden">
+                <HarnessModelPickerList
+                  idPrefix={idPrefix}
+                  listboxId={listboxId}
+                  listRef={listRef}
+                  listKey={listKey}
+                  rows={visibleRows}
+                  hiddenModelProviders={hiddenModelProviders}
+                  maxModeContextKind={maxModeContextKind ?? "none"}
+                  selectedRowId={selectedRowId}
+                  activeRowId={effectiveActiveRowId}
+                  hoveredRowId={hoveredRowId}
+                  hasQuery={hasQuery}
+                  initialTopMostItemIndex={initialTopMostItemIndex}
+                  catalogLoading={catalogHarnessesLoading}
+                  catalogError={catalogHarnessesError}
+                  hostUnavailableLabel={hostUnavailableLabel}
+                  activeProvider={activeProvider}
+                  activeProviderState={activeProviderState}
+                  localSignInShown={localSignIn !== null}
+                  onHover={onHoverRow}
+                  onActive={onActiveRow}
+                  onSelect={onSelectRow}
+                  onOpenProviderSettings={onOpenProviderSettings}
+                  onOpenHostUpdates={onOpenHostUpdates}
                   terminalLoginSurface={terminalLoginSurface}
                   runTargetHostId={runTargetHostId}
                   onClosePicker={onClosePicker}
+                  // The model list's refusal and the account row are separate
+                  // reads: a row that now reads waiting withholds the sign-in.
+                  onSignInProfile={
+                    onSignInProfile === null ||
+                    (browsedProfileRow !== null &&
+                      profileSignInWithheld(browsedProfileRow))
+                      ? null
+                      : () => onSignInProfile(activeProfileId)
+                  }
+                  onChooseAccount={
+                    showsProfileDropdown
+                      ? () => profileDropdown.current?.open()
+                      : null
+                  }
+                  onRetryModels={onRetryModels}
                 />
+              </div>
+              {ultracodeFooter === null ? null : (
+                <UltracodeFooterButton {...ultracodeFooter} />
               )}
+              <HarnessModelPickerModelSettingsFooter
+                reasoning={reasoningFooter}
+                pickerOpen={reasoningPickerOpen}
+                serviceTier={serviceTierFooter}
+                maxMode={maxModeRequired === true}
+              />
             </>
           ) : (
-            (localSignIn ?? (
-              <PickerProviderAuthLine
-                state={activeProviderState}
-                harness={activeProvider}
-                terminalLoginSurface={terminalLoginSurface}
-                runTargetHostId={runTargetHostId}
-                onClosePicker={onClosePicker}
-              />
-            ))
+            content
           )}
-          <div className="min-h-0 flex-1 overflow-hidden">
-            <HarnessModelPickerList
-              idPrefix={idPrefix}
-              listboxId={listboxId}
-              listRef={listRef}
-              listKey={listKey}
-              rows={visibleRows}
-              hiddenModelProviders={hiddenModelProviders}
-              maxModeContextKind={maxModeContextKind ?? "none"}
-              selectedRowId={selectedRowId}
-              activeRowId={effectiveActiveRowId}
-              hoveredRowId={hoveredRowId}
-              hasQuery={hasQuery}
-              initialTopMostItemIndex={initialTopMostItemIndex}
-              catalogLoading={catalogHarnessesLoading}
-              catalogError={catalogHarnessesError}
-              hostUnavailableLabel={hostUnavailableLabel}
-              activeProvider={activeProvider}
-              activeProviderState={activeProviderState}
-              localSignInShown={localSignIn !== null}
-              onHover={onHoverRow}
-              onActive={onActiveRow}
-              onSelect={onSelectRow}
-              onOpenProviderSettings={onOpenProviderSettings}
-              onOpenHostUpdates={onOpenHostUpdates}
-              terminalLoginSurface={terminalLoginSurface}
-              runTargetHostId={runTargetHostId}
-              onClosePicker={onClosePicker}
-              // The model list's refusal and the account row are separate
-              // reads: a row that now reads waiting withholds the sign-in.
-              onSignInProfile={
-                onSignInProfile === null ||
-                (browsedProfileRow !== null &&
-                  profileSignInWithheld(browsedProfileRow))
-                  ? null
-                  : () => onSignInProfile(activeProfileId)
-              }
-              onChooseAccount={
-                showsProfileDropdown
-                  ? () => profileDropdown.current?.open()
-                  : null
-              }
-              onRetryModels={onRetryModels}
-            />
-          </div>
-          {ultracodeFooter === null ? null : (
-            <UltracodeFooterButton {...ultracodeFooter} />
-          )}
-          <HarnessModelPickerModelSettingsFooter
-            reasoning={reasoningFooter}
-            pickerOpen={reasoningPickerOpen}
-            serviceTier={serviceTierFooter}
-            maxMode={maxModeRequired === true}
-          />
         </div>
       </div>
     </>
   );
+}
+
+function pickerShowsProfileDropdown(input: {
+  readonly hideAccountControls: boolean;
+  readonly localPinLabel: string | null;
+  readonly harnessId: ProviderId;
+  readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
+  readonly removedProfiles: readonly RemovedProviderProfile[];
+  readonly activeProfileId: string | null;
+}): boolean {
+  if (input.hideAccountControls) return false;
+  return (
+    input.localPinLabel !== null ||
+    profileDropdownShown(
+      guiHarnessIdToProviderId(input.harnessId),
+      input.profiles,
+      input.removedProfiles,
+      input.activeProfileId,
+    )
+  );
+}
+
+/** The sign-in line of a provider with no account dropdown. */
+function AmbientAuthLine(
+  props: ComponentProps<typeof PickerProviderAuthLine> & {
+    readonly hidden: boolean;
+  },
+) {
+  const { hidden, ...line } = props;
+  return hidden ? null : <PickerProviderAuthLine {...line} />;
 }
 
 /** The embedding footer's subtree, which the list key handling skips. */

@@ -21,7 +21,12 @@ import {
   areResourcesSuspended,
   subscribeResourcesSuspension,
 } from "@/stores/resources/resources-window-suspension";
+import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import {
+  sandboxIdleTag,
+  sandboxShapeTags,
+} from "@/lib/sandboxes/sandbox-status-row";
 import { sandboxRowStateWord } from "@traycer/protocol/host/host-status";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import { Button } from "@/components/ui/button";
@@ -369,6 +374,10 @@ function SelectedSandboxContent(
 ): ReactNode {
   const { summary } = props;
   const cost = useSandboxCost(summary, true);
+  const idleTag = sandboxIdleTag(
+    summary,
+    summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
+  );
   let lifetimeAwake = "Unavailable";
   if (props.reportLoading) lifetimeAwake = "Loading…";
   else if (props.lifetimeAwakeMinutes !== null)
@@ -378,8 +387,11 @@ function SelectedSandboxContent(
       <div>
         <h3 className="text-ui-sm font-semibold">{summary.displayName}</h3>
         <p className="text-ui-xs text-muted-foreground">
-          {summary.state} · {summary.os} · {summary.cpus} vCPU
+          {[summary.state, ...sandboxShapeTags(summary)].join(" · ")}
         </p>
+        {idleTag === null ? null : (
+          <p className="text-ui-xs text-muted-foreground">{idleTag}</p>
+        )}
       </div>
       <div className="grid grid-cols-3 gap-2 text-ui-sm">
         {summary.state === "awake" ? (

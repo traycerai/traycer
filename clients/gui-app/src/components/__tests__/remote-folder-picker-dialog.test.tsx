@@ -291,7 +291,7 @@ describe("<RemoteFolderPickerDialog />", () => {
     expect(addKeycaps).toHaveLength(2);
     for (const keycap of addKeycaps) {
       expect(keycap.className).toContain("bg-foreground/8");
-      expect(keycap.className).toContain("text-muted-foreground");
+      expect(keycap.className).toContain("text-foreground/80");
       expect(keycap.className.split(" ")).not.toContain("text-current");
     }
     expect(screen.getByRole("button", { name: "Up one folder" })).toBeTruthy();

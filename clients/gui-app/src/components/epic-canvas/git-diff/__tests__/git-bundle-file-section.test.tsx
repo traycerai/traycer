@@ -1,7 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { GitChangedFile } from "@traycer/protocol/host";
 import { nestedFocusBoundaryMock } from "@/__tests__/nested-focus-boundary-mock";
+import {
+  WORKSPACE_FILE_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { DEFAULT_DIFF_VIEWER_PREFERENCES } from "@/lib/diff/diff-viewer-preferences";
 import { makeGitBundleDiffTile } from "@/lib/git/git-diff-tile";
@@ -100,5 +106,52 @@ describe("<BundleFileSection />", () => {
         filePath: "src/app.ts",
       }),
     );
+  });
+
+  it("drags the File button as the workspace file its click opens, leaving the section open", () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
+    useEpicCanvasStore.getState().openTileInTab(tabId, NODE);
+    const openTiles = () =>
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      );
+    const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+    render(
+      <DragSurface onDrag={onDrag}>
+        <EpicSessionContext.Provider value={epicSessionHandle}>
+          <BundleFileSection
+            node={NODE}
+            viewTabId={tabId}
+            file={FILE}
+            headSha="head-1"
+            diffViewerPreferences={DEFAULT_DIFF_VIEWER_PREFERENCES}
+            isActive
+          />
+        </EpicSessionContext.Provider>
+      </DragSurface>,
+    );
+    const button = screen.getByRole("button", { name: "File" });
+
+    dragWithMouse(button, button);
+    expect(openTiles()).toHaveLength(1);
+    fireEvent.click(button);
+
+    const opened = openTiles().find((tile) => tile?.type === "workspace-file");
+    // Opening mints the tab's own instance id, so only that may differ.
+    const anyInstanceId: unknown = expect.any(String);
+    expect(onDrag.mock.calls).toEqual([
+      [
+        {
+          kind: WORKSPACE_FILE_DND_TYPE,
+          epicId: "epic-1",
+          viewTabId: tabId,
+          ref: { ...opened, instanceId: anyInstanceId },
+        },
+      ],
+    ]);
+    expect(openTiles().find((tile) => tile?.id === NODE.id)).toMatchObject({
+      view: { collapsedFilePaths: [] },
+    });
   });
 });

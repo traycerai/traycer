@@ -9,6 +9,7 @@ import type {
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import type { TaskOrganization } from "@traycer/protocol/host/organization/schemas";
 import type { ChatSearchMessageHitsStatus } from "@/hooks/chats/use-chat-search-message-hits";
+import type { UnsupportedHistoryFilterReason } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import type { OrganizationDialog } from "@/components/organization/organization-dialogs";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import {
@@ -20,16 +21,23 @@ import {
 // no listed page carries through `epic.getTaskContexts`, which needs a host
 // runtime this suite deliberately does not mount. Inert here: nothing is
 // running in these fixtures, so the lift has nothing to lift either way.
-vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
-  useEpicGetTaskContexts: () => ({
+vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => {
+  const emptyResult = () => ({
     tasksById: new Map(),
+    resolutionsById: new Map(),
+    pendingTaskIds: new Set<string>(),
+    homeAnsweredTaskIds: new Set<string>(),
     localHomedTaskIds: new Set<string>(),
     isFetching: false,
     error: null,
     refetch: () => Promise.resolve(),
     refetchBatches: [],
-  }),
-}));
+  });
+  return {
+    useEpicGetTaskContexts: emptyResult,
+    useEpicGetTaskContextsForClient: emptyResult,
+  };
+});
 
 vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
   useHostNotificationIndicators: () => ({
@@ -192,6 +200,7 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import type { EpicCanvasState, EpicViewTab } from "@/stores/epics/canvas/types";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 
@@ -363,6 +372,7 @@ const testState = vi.hoisted(() => ({
   isFetching: false,
   isCountPending: false,
   chatHostFilterUnsupported: false,
+  filterUnsupported: null as UnsupportedHistoryFilterReason | null,
   mobileViewport: false,
   cloudPagePending: false,
   completeness: null as ListTasksCompleteness | null,
@@ -411,6 +421,7 @@ const stubChatSearchHostClient = { getActiveHostId: () => "host-test" };
 // through `requestWithOptions`, which never answers: a case only asks whether
 // a request was sent.
 const stubDeleteHostClient = {
+  onChange: () => () => undefined,
   getActiveHostId: (): string => "host-test",
   getRequestContextUserId: (): string | null => testState.requestUserId,
   createRequesterForHostId: (hostId: string) => ({
@@ -509,6 +520,7 @@ vi.mock("@/hooks/home/use-history-query", async () => {
           worktreesByEpicId: testState.worktreesByEpicId,
           completeness: testState.completeness,
           chatHostFilterUnsupported: testState.chatHostFilterUnsupported,
+          filterUnsupported: testState.filterUnsupported,
         },
         isPending: history.isPending,
         isFetching: history.isFetching,
@@ -771,7 +783,12 @@ function seedMessageHits(
   testState.chatSearchClient = stubChatSearchHostClient;
   testState.chatSearchHits = {
     kind: "ready",
-    messages,
+    results: {
+      chatMatches: [],
+      messageMatches: messages,
+      chatNextCursor: null,
+      messageNextCursor: null,
+    },
     expansionBase: {
       query: "matching",
       scope: { kind: "all-accessible-tasks" },
@@ -781,9 +798,12 @@ function seedMessageHits(
       harness: null,
       mode: "ranked",
     },
-    showMore: null,
+    requestKey: "matching",
+    showMoreChats: () => {},
+    showMoreMessages: () => {},
     loadingMore: false,
     loadMoreError: null,
+    recheck: null,
   };
   useHistorySearchStore.setState({
     search: { ...DEFAULT_HISTORY_SEARCH, query: "matching" },
@@ -973,6 +993,7 @@ describe("<EpicsListPanel />", () => {
     testState.isFetching = false;
     testState.isCountPending = false;
     testState.chatHostFilterUnsupported = false;
+    testState.filterUnsupported = null;
     testState.cloudPagePending = false;
     testState.mobileViewport = false;
     testState.completeness = null;
@@ -1098,6 +1119,41 @@ describe("<EpicsListPanel />", () => {
       ids: ["epic-two"],
       worktreeCleanup: null,
     });
+  });
+
+  it("skips a moving Task in Select all, so a bulk delete never submits it", async () => {
+    testState.items = [
+      historyItem({}),
+      historyItem({
+        id: "history-epic-2",
+        epicId: "epic-two",
+        title: "Second history item",
+      }),
+    ];
+    useTaskMoveDialogStore.getState().setFrozenTask("epic-from-history", {
+      moveId: "move-1",
+      toName: "Acme",
+      line: "Moving to Acme",
+    });
+    renderPanel("page", "/");
+    await screen.findByRole("link", { name: "Open task Open from landing" });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Select history items" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
+    fireEvent.click(screen.getByTestId("delete-tasks-confirm"));
+
+    const deleteCall = testState.mutate.mock.calls.at(0);
+    if (deleteCall === undefined) {
+      throw new Error("expected selected epic delete mutation call");
+    }
+    expect(deleteRequestShape(deleteCall[0])).toEqual({
+      ids: ["epic-two"],
+      worktreeCleanup: null,
+    });
+    useTaskMoveDialogStore.getState().setFrozenTask("epic-from-history", null);
   });
 
   describe("a Task whose deletion is in flight", () => {
@@ -5937,7 +5993,7 @@ describe("<EpicsListPanel />", () => {
     fireEvent.click(await screen.findByRole("tab", { name: /^Messages/ }));
 
     const messageRegion = await screen.findByRole("region", {
-      name: /Message matches/,
+      name: /Agent matches/,
     });
     expect(
       within(messageRegion).getByText("Filters apply to tasks only."),
@@ -5962,7 +6018,7 @@ describe("<EpicsListPanel />", () => {
 
     fireEvent.click(await screen.findByRole("tab", { name: /^Messages/ }));
     const messageRegion = await screen.findByRole("region", {
-      name: /Message matches/,
+      name: /Agent matches/,
     });
     expect(
       within(messageRegion).getByText("Filters apply to tasks only."),
@@ -5995,7 +6051,7 @@ describe("<EpicsListPanel />", () => {
     fireEvent.click(await screen.findByRole("tab", { name: /^Messages/ }));
 
     const messageRegion = await screen.findByRole("region", {
-      name: /Message matches/,
+      name: /Agent matches/,
     });
     expect(
       within(messageRegion).queryByText("Filters apply to tasks only."),
@@ -6017,9 +6073,7 @@ describe("<EpicsListPanel />", () => {
     );
 
     expect(screen.queryByRole("button", { name: /Chat chat-hit/ })).toBeNull();
-    expect(
-      screen.queryByRole("region", { name: /^Message matches/ }),
-    ).toBeNull();
+    expect(screen.queryByRole("region", { name: /^Agent matches/ })).toBeNull();
   });
 
   describe("factory badge leading icon", () => {
@@ -6215,6 +6269,85 @@ describe("<EpicsListPanel />", () => {
 
       expect(phaseRow.querySelector("svg.lucide-layers")).not.toBeNull();
       expect(findFactoryBadge(phaseRow)).toBeNull();
+    });
+  });
+
+  describe("environment filter selection reset and unsupported refusal", () => {
+    it("clears destructive selection and closes the delete dialog when environmentIds change, while keeping selection on sort-only changes", async () => {
+      testState.items = [
+        historyItem({ id: "h-1", epicId: "epic-1", title: "Task One" }),
+        historyItem({ id: "h-2", epicId: "epic-2", title: "Task Two" }),
+      ];
+      useHistorySearchStore.setState({
+        search: { ...DEFAULT_HISTORY_SEARCH, environmentIds: ["env-a"] },
+      });
+      renderPanel("page", "/");
+
+      const taskOne = await screen.findByRole("checkbox", {
+        name: "Select Task One",
+      });
+      fireEvent.click(taskOne);
+      await waitFor(() => {
+        expect(taskOne.getAttribute("aria-checked")).toBe("true");
+        expect(screen.getByTestId("epics-list-delete-selected")).toBeTruthy();
+      });
+
+      // Sort-only change keeps the selection intact.
+      act(() => {
+        useHistorySearchStore.setState({
+          search: {
+            ...DEFAULT_HISTORY_SEARCH,
+            environmentIds: ["env-a"],
+            sort: "created-desc",
+          },
+        });
+      });
+      expect(
+        screen
+          .getByRole("checkbox", { name: "Select Task One" })
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+
+      // Open the delete confirmation dialog, then change environmentIds.
+      fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
+      await screen.findByTestId("delete-tasks-confirm");
+
+      act(() => {
+        useHistorySearchStore.setState({
+          search: {
+            ...DEFAULT_HISTORY_SEARCH,
+            environmentIds: ["env-b"],
+            sort: "created-desc",
+          },
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("delete-tasks-confirm")).toBeNull();
+        expect(screen.queryByTestId("epics-list-delete-selected")).toBeNull();
+        expect(
+          screen
+            .getAllByTestId("epics-list-row-select")
+            .every((cb) => cb.getAttribute("aria-checked") === "false"),
+        ).toBe(true);
+      });
+    });
+
+    it("renders the unsupported filter state and withholds rows and pagination when filterUnsupported is set", async () => {
+      testState.items = [
+        historyItem({ id: "h-1", epicId: "epic-1", title: "Hidden Task" }),
+      ];
+      testState.hasNextPage = true;
+      testState.filterUnsupported = "environment";
+      useHistorySearchStore.setState({
+        search: { ...DEFAULT_HISTORY_SEARCH, environmentIds: ["env-a"] },
+      });
+      renderPanel("page", "/");
+
+      const banner = await screen.findByTestId("epics-list-filter-unsupported");
+      expect(banner.getAttribute("data-reason")).toBe("environment");
+      expect(screen.queryByText("Hidden Task")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Show more/i })).toBeNull();
     });
   });
 });

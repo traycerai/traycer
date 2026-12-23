@@ -825,6 +825,40 @@ export type ListGuiAgentModelsResponse = z.infer<
   typeof listGuiAgentModelsResponseSchema
 >;
 
+/**
+ * One provider's models across every account of it on this computer.
+ * `refresh` asks the accounts again; without it only an account the computer
+ * has no current list for is asked.
+ */
+export const listProviderModelsRequestSchema = lazySchema(() =>
+  z.object({
+    harnessId: guiHarnessIdSchema,
+    refresh: z.boolean(),
+  }),
+);
+export type ListProviderModelsRequest = z.infer<
+  typeof listProviderModelsRequestSchema
+>;
+
+/**
+ * Answered at once from the lists the computer remembers, never after waiting
+ * for a provider. Each model is listed once, in the order routing tries them.
+ * `accountsPending` counts the accounts still to be asked, so a caller asks
+ * again while it is above zero. `error` is set only when no account has
+ * answered yet and none is pending.
+ */
+export const listProviderModelsResponseSchema = lazySchema(() =>
+  z.object({
+    harnessId: guiHarnessIdSchema,
+    models: z.array(guiAgentModelOptionSchema),
+    accountsPending: z.number().int().nonnegative(),
+    error: z.string().nullable(),
+  }),
+);
+export type ListProviderModelsResponse = z.infer<
+  typeof listProviderModelsResponseSchema
+>;
+
 export const listGuiAgentCommandsRequestSchema = lazySchema(() =>
   z.object({
     harnessId: guiHarnessIdSchema,

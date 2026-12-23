@@ -1,6 +1,8 @@
 import {
   use,
   useContext,
+  useMemo,
+  useReducer,
   type ComponentProps,
   type MouseEvent,
   type ReactNode,
@@ -9,8 +11,8 @@ import { QueryClientContext } from "@tanstack/react-query";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { ListedChatRow } from "@/components/chat/agent-reference-resolution";
 import type { MentionTarget } from "@/components/chat/mention-target";
+import { useFileLinkDragSource } from "@/components/chat/use-file-link-drag-source";
 import { useTaskReference } from "@/components/chat/use-task-reference";
 import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
 import { useListedChatRows } from "@/components/chat/use-listed-chat-rows";
@@ -18,9 +20,22 @@ import { useMaybeBrowserSessionsContext } from "@/components/epic-canvas/rendere
 import { isLiveBrowserInventory } from "@/components/epic-canvas/sidebar/use-browser-list-model";
 import {
   useEpicTerminalRowOpen,
+  useEpicTerminalRowTile,
   useEpicTerminalRows,
 } from "@/components/epic-canvas/sidebar/use-epic-terminals-panel";
+import {
+  BROWSER_TILE_DND_TYPE,
+  CHAT_ARTIFACT_DND_TYPE,
+  TERMINAL_TILE_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import {
+  pointerDragSource,
+  usePointerDragSource,
+  type PointerDragSource,
+} from "@/components/epic-canvas/dnd/use-pointer-drag-source";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import {
   openListedTaskChat,
   openTaskArtifact,
@@ -29,6 +44,7 @@ import {
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { browserSessionsCoordinatorsForEpic } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import {
   modifiersFromMouseEvent,
@@ -41,13 +57,18 @@ import {
   useEpicChatRecordListAuthoritative,
   useMaybeOpenEpicId,
 } from "@/lib/epic-selectors";
+import { displayTitle } from "@/lib/display-title";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useOpenLink } from "@/lib/links/open-link";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { activateTabIntent } from "@/lib/tab-navigation";
+import { mergeRefs } from "@/lib/merge-refs";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import { cn } from "@/lib/utils";
-import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
+import {
+  MarkdownLinkContext,
+  type MarkdownFileLink,
+} from "@/markdown/links/markdown-link-context";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { isOpenableEpicNodeKind } from "@/stores/epics/canvas/types";
 
@@ -61,6 +82,8 @@ type MentionOpening =
       readonly run: (
         event: MouseEvent<HTMLButtonElement>,
       ) => "opened" | "refused" | "file-link";
+      /** What a drag carries; left out where a click opens no tile here. */
+      readonly drag?: EpicCanvasDragSourceData;
     }
   | { readonly kind: "gone"; readonly notice: string }
   | { readonly kind: "not-allowed"; readonly notice: string }
@@ -240,16 +263,68 @@ export function MentionOpenButton(
   }
 }
 
+/** The tile a drag of the chip carries, or `null` where it has none. */
+function dragOf(opening: MentionOpening): EpicCanvasDragSourceData | null {
+  return opening.kind === "open" ? (opening.drag ?? null) : null;
+}
+
+/**
+ * A chip that also drags what its click opens, read as the click reads it: each
+ * time the pointer reaches the chip, whenever the chip is drawn again after
+ * that, and at the press. A list can finish loading, or what the chip names can
+ * close, while the pointer rests on it.
+ */
+function ChipButton(
+  props: ChipProps & { readonly resolve: () => MentionOpening },
+): ReactNode {
+  const { resolve } = props;
+  const [looks, look] = useReducer((count: number) => count + 1, 0);
+  const { onPointerDown: startDrag, ...drag } = usePointerDragSource(
+    looks === 0 ? null : dragOf(resolve()),
+  );
+  return (
+    <ChipControl
+      {...props}
+      drag={{
+        ...drag,
+        onPointerDown: (event) => {
+          look();
+          if (dragOf(resolve()) !== null) startDrag?.(event);
+        },
+      }}
+      onPointed={look}
+    />
+  );
+}
+
 /**
  * The one button every kind draws, which acts on what the click resolves
  * to, with a mention's press rules (`useClickNotDrag`).
  */
-function ChipButton(
+function ChipControl(
   props: ChipProps & {
     readonly resolve: () => MentionOpening;
+    readonly drag: PointerDragSource;
+    /** The pointer has reached the chip. */
+    readonly onPointed: (() => void) | undefined;
   },
 ): ReactNode {
-  const { resolve, className, onClick, onMouseDown, ...rest } = props;
+  const {
+    resolve,
+    drag: { setNodeRef, onPointerDown: startDrag, cursorClass },
+    onPointed,
+    className,
+    onClick,
+    onMouseDown,
+    onPointerDown,
+    onPointerEnter,
+    ref,
+    ...rest
+  } = props;
+  const buttonRef = useMemo(
+    () => mergeRefs<HTMLButtonElement>(ref, setNodeRef),
+    [ref, setNodeRef],
+  );
   const links = use(MarkdownLinkContext);
   const press = useClickNotDrag((event) => {
     const opening = resolve();
@@ -265,10 +340,20 @@ function ChipButton(
     <button
       type="button"
       {...rest}
+      ref={buttonRef}
       className={cn(
         className,
         "cursor-pointer focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+        cursorClass,
       )}
+      onPointerEnter={(event) => {
+        onPointerEnter?.(event);
+        onPointed?.();
+      }}
+      onPointerDown={(event) => {
+        onPointerDown?.(event);
+        startDrag?.(event);
+      }}
       onMouseDown={(event) => {
         onMouseDown?.(event);
         press.onMouseDown(event);
@@ -396,19 +481,20 @@ function ChatChip(
   const rows = useListedChatRows();
   const listAnswered = useEpicChatRecordListAuthoritative();
   const mobileTarget = use(MobileTileOpenTargetContext);
+  const matches = rows.filter((listed) => listed.record.id === chatId);
+  const row = matches.length === 1 ? matches[0] : null;
+  // The person's own chat is the projection's, which knows a bot from a
+  // thread; another person's is opened as the list names it.
+  const own =
+    row !== null &&
+    row.projectionOwnerUserId !== undefined &&
+    row.projectionOwnerUserId === row.ownerUserId;
   const resolve = (): MentionOpening => {
     if (access.kind === "refused") return access.opening;
     if (!listAnswered) return CHAT_NOT_READY;
-    const matches = rows.filter((row) => row.record.id === chatId);
     if (matches.length === 0) return CHAT_GONE;
-    if (matches.length > 1) return CHAT_AMBIGUOUS;
-    const row: ListedChatRow = matches[0];
+    if (row === null) return CHAT_AMBIGUOUS;
     if (row.pendingMove) return CHAT_NOT_READY;
-    // The person's own chat is the projection's, which knows a bot from a
-    // thread; another person's is opened as the list names it.
-    const own =
-      row.projectionOwnerUserId !== undefined &&
-      row.projectionOwnerUserId === row.ownerUserId;
     const opened = (): boolean =>
       own
         ? openTaskChat(taskId, chatId, mobileTarget)
@@ -431,7 +517,20 @@ function ChatChip(
       },
     };
   };
-  return <ChipButton {...rest} resolve={resolve} />;
+  // A drop opens a chat from the projection, which holds no teammate's.
+  const drag = useTaskChatNameDrag({
+    chatId: own && resolve().kind === "open" ? chatId : null,
+    hostId: null,
+    jump: null,
+  });
+  return (
+    <ChipControl
+      {...rest}
+      resolve={resolve}
+      drag={drag}
+      onPointed={undefined}
+    />
+  );
 }
 
 function ArtifactChip(
@@ -442,6 +541,7 @@ function ArtifactChip(
   },
 ): ReactNode {
   const { access, taskId, artifactId, ...rest } = props;
+  const viewTabId = useEpicViewTabId();
   const resolve = (): MentionOpening => {
     if (access.kind === "refused") return access.opening;
     const handle = getOpenEpicRegistry().peek(taskId);
@@ -456,6 +556,20 @@ function ArtifactChip(
         openTaskArtifact(taskId, artifact, handle.hostId);
         return "opened";
       },
+      drag:
+        viewTabId !== null && isEpicArtifactKind(artifact.kind)
+          ? {
+              kind: CHAT_ARTIFACT_DND_TYPE,
+              epicId: taskId,
+              viewTabId,
+              artifact: {
+                id: artifactId,
+                type: artifact.kind,
+                name: displayTitle(artifact.title, artifact.kind),
+                hostId: handle.hostId,
+              },
+            }
+          : undefined,
     };
   };
   return <ChipButton {...rest} resolve={resolve} />;
@@ -477,6 +591,7 @@ function TerminalChip(
   const { access, taskId, terminalId, ...rest } = props;
   const read = useEpicTerminalRows(taskId);
   const prepareOpenRow = useEpicTerminalRowOpen(taskId);
+  const rowTile = useEpicTerminalRowTile(taskId);
   const { openTile } = useEpicTileNavigation();
   const viewTabId = useEpicViewTabId();
   const resolve = (): MentionOpening => {
@@ -497,8 +612,18 @@ function TerminalChip(
     if (matches.length === 0) return TERMINAL_GONE;
     if (matches.length > 1) return TERMINAL_AMBIGUOUS;
     const row = matches[0];
+    const dragTile = rowTile(row);
     return {
       kind: "open",
+      drag:
+        dragTile === null
+          ? undefined
+          : {
+              kind: TERMINAL_TILE_DND_TYPE,
+              epicId: taskId,
+              viewTabId,
+              tile: dragTile,
+            },
       run: (event) => {
         const tile = prepareOpenRow(row);
         if (tile === null) return "refused";
@@ -521,27 +646,38 @@ function TerminalChip(
   return <ChipButton {...rest} resolve={resolve} />;
 }
 
+/** A file, which opens and drags as a link to it in the chat does. */
 function FileChip(props: ChipProps & { readonly path: string }): ReactNode {
   const { path, ...rest } = props;
   const links = use(MarkdownLinkContext);
+  const link: MarkdownFileLink = {
+    path,
+    line: null,
+    col: null,
+    isDirectory: false,
+    mustExist: true,
+  };
+  const { isDraggable, setNodeRef, listeners, isDragging, onPointerEnter } =
+    useFileLinkDragSource(link);
   const resolve = (): MentionOpening => {
     if (links === null) return FILE_NOT_HERE;
     return {
       kind: "open",
       run: () => {
-        const handled = links.openFileLink({
-          path,
-          line: null,
-          col: null,
-          isDirectory: false,
-          mustExist: true,
-        });
+        const handled = links.openFileLink(link);
         if (!handled) toast.error(FILE_NOT_HERE.notice);
         return handled ? "file-link" : "refused";
       },
     };
   };
-  return <ChipButton {...rest} resolve={resolve} />;
+  return (
+    <ChipControl
+      {...rest}
+      resolve={resolve}
+      drag={pointerDragSource(listeners, setNodeRef, isDragging, !isDraggable)}
+      onPointed={onPointerEnter}
+    />
+  );
 }
 
 function LinkChip(props: ChipProps & { readonly url: string }): ReactNode {
@@ -599,16 +735,13 @@ function BrowserTabChip(
     if (hostIds.size === 0) return BROWSER_TAB_GONE;
     if (hostIds.size > 1) return BROWSER_TAB_AMBIGUOUS;
     const [hostId] = hostIds;
+    const tile = makeBrowserSessionTileRef({ hostId, sessionId, tabId });
     return {
       kind: "open",
+      drag: { kind: BROWSER_TILE_DND_TYPE, epicId: taskId, viewTabId, tile },
       run: () => {
         openTile(
-          tileIntent(
-            makeBrowserSessionTileRef({ hostId, sessionId, tabId }),
-            { tabId: viewTabId },
-            "single",
-            "direct_ui",
-          ),
+          tileIntent(tile, { tabId: viewTabId }, "single", "direct_ui"),
           "user",
         );
         return "opened";

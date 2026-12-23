@@ -166,9 +166,14 @@ describe("HostProvidersTab navigation regressions", () => {
       name: "CLI & Args",
       selected: true,
     });
+    const tablist = screen.getByRole("tablist", { name: "Provider settings" });
+    expect(tablist.tabIndex).toBe(0);
+    act(() => {
+      tablist.focus();
+    });
+    expect(document.activeElement).toBe(first);
     const tabs = screen.getAllByRole("tab");
     expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([first]);
-    first.focus();
     await user.keyboard("{ArrowLeft}");
     expect(document.activeElement).toBe(
       screen.getByRole("tab", { name: "Skills", selected: true }),

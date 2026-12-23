@@ -1,6 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { CHAT_SUBSCRIBE_PERSON_REACTION_HOST_MINOR } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
@@ -42,6 +41,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * REACTIONS BETWEEN A PERSON AND A BOT, in real Chrome.
@@ -292,9 +292,7 @@ SESSION.store.setState({
   },
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "courier-reactions",

@@ -487,12 +487,30 @@ function ProfileApiKeyForm(props: {
   );
 }
 
+/**
+ * Whether "Switch account" signs the other account in as a profile of its own.
+ * The computer's own Antigravity account does so on every host while it is
+ * signed in, because its CLI takes no second sign-in.
+ */
+function switchAccountAddsProfile(
+  providerId: ProviderId,
+  profile: ProviderProfile,
+  offersSignIns: boolean,
+): boolean {
+  return (
+    offersSignIns ||
+    (providerId === "antigravity" &&
+      profile.kind === "ambient" &&
+      profile.auth.status === "authenticated")
+  );
+}
+
 function ProfileEditAccountSection(props: {
   readonly providerId: ProviderId;
   readonly state: ProviderCliState;
   readonly profile: ProviderProfile;
   readonly switchingAccount: boolean;
-  readonly offersSignIns: boolean;
+  readonly switchAddsProfile: boolean;
   readonly startInReauth: boolean;
   readonly isLocalHost: boolean;
   readonly canOauth: boolean;
@@ -539,7 +557,7 @@ function ProfileEditAccountSection(props: {
           props.canOauth
             ? null
             : (props.oauthUnavailableHint ??
-              (props.offersSignIns
+              (props.switchAddsProfile
                 ? "Switch account requires a local computer with browser sign-in available."
                 : "Switch account requires a local host with browser sign-in available."))
         }
@@ -555,7 +573,7 @@ function ProfileEditAccountSection(props: {
             disabled={
               !props.canOauth ||
               props.savePending ||
-              (!props.offersSignIns && props.invalid)
+              (!props.switchAddsProfile && props.invalid)
             }
             onClick={props.onStartSwitchingAccount}
           >
@@ -566,7 +584,7 @@ function ProfileEditAccountSection(props: {
               <span className="block text-ui-sm font-medium text-foreground">
                 Switch account
               </span>
-              {props.offersSignIns ? null : (
+              {props.switchAddsProfile ? null : (
                 <span className="block text-ui-xs text-muted-foreground">
                   Sign in with a different account for this profile.
                 </span>
@@ -888,8 +906,13 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
   const openSwitchFlow = useProviderProfileAddFlowStore(
     (state) => state.openForSwitch,
   );
+  const switchAddsProfile = switchAccountAddsProfile(
+    providerId,
+    props.profile,
+    signInOutcomes !== null,
+  );
   const startSwitch = (): void => {
-    if (signInOutcomes === null) {
+    if (!switchAddsProfile) {
       setSwitchingAccount(true);
       return;
     }
@@ -1153,7 +1176,7 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
         oauthUnavailableHint={props.oauthUnavailableHint}
         savePending={savePending}
         invalid={invalid}
-        offersSignIns={signInOutcomes !== null}
+        switchAddsProfile={switchAddsProfile}
         onStartSwitchingAccount={startSwitch}
         onCancelSwitchingAccount={() => setSwitchingAccount(false)}
         onCloseAfterSignIn={closeAfterSignIn}

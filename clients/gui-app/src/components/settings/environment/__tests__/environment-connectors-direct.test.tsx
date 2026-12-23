@@ -73,8 +73,7 @@ import {
 const BASE = "/api/v3/environments/env-a";
 const BROWSER_SIGN_IN_UNAVAILABLE =
   "Browser sign-in is unavailable for this connector. Use an access token if the service supports it.";
-const REVISION_CONFLICT_LINE =
-  "This connector changed. Refresh Connectors and try again.";
+const REVISION_CONFLICT_LINE = "This connector changed. Try again.";
 const UNAVAILABLE_LINE =
   "Connecting is temporarily unavailable. Try again in a few minutes.";
 const VERIFIER_SHAPE = /^[A-Za-z0-9_-]{43}$/u;
@@ -390,7 +389,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
@@ -422,7 +423,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     const { wire, runtime } = await mountConnectorReturns(harness, {});
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     const requestStart = harness.cloudRequests.length;
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
@@ -458,6 +461,15 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(
       within(serverRow("Linear")).getByText("Waiting for Linear"),
     ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        within(serverRow("Linear")).getByRole("button", { name: "Copy link" }),
+      ).toHaveProperty("disabled", false),
+    );
+    // Only the bot's approval needs an admin.
+    expect(
+      within(serverRow("Linear")).queryByText(/Not a Linear admin/u),
+    ).toBeNull();
     const [saved] = runtime.saved();
     expect(saved).toMatchObject({
       attemptId: prepared?.attemptId,
@@ -492,7 +504,9 @@ describe("Guarded catalogue writes from the combined list", () => {
       });
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await screen.findByRole("button", { name: "Remove Linear" });
+      await within(await rowFor("Linear")).findByRole("button", {
+        name: "Connect",
+      });
       await userEvent.click(
         within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
       );
@@ -549,7 +563,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
@@ -573,7 +589,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(screen.getByText(UNAVAILABLE_LINE)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Remove Linear" })).toBeNull();
+    expect(screen.queryByText("Linear", { exact: true })).toBeNull();
     expect(screen.queryByText(REVISION_CONFLICT_LINE)).toBeNull();
 
     // After a successful read only the row keeps the line.
@@ -607,7 +623,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
@@ -615,7 +633,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
     expect(reload.failures).toBe(2);
     expect(screen.getByText(UNAVAILABLE_LINE)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Remove Linear" })).toBeNull();
+    expect(screen.queryByText("Linear", { exact: true })).toBeNull();
 
     const { token, profile } = harness.auth.getCurrentSessionSnapshot();
     if (token === null || profile === null)
@@ -684,7 +702,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
@@ -693,7 +713,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     fireEvent.click(within(slack).getByRole("button", { name: "Connect" }));
     expect(
       await screen.findByText(
-        "A connector already uses this name. Refresh Connectors and check the existing connection.",
+        "A connector already uses this name. Check the existing connection.",
       ),
     ).toBeTruthy();
     // The unrelated connector's failure is still on its own row.
@@ -712,7 +732,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(screen.queryByText(REVISION_CONFLICT_LINE)).toBeNull();
     expect(
       screen.getByText(
-        "A connector already uses this name. Refresh Connectors and check the existing connection.",
+        "A connector already uses this name. Check the existing connection.",
       ),
     ).toBeTruthy();
     secondPrepare.resolve(wireRefusal(409, "revision_conflict", null));
@@ -740,7 +760,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
@@ -800,6 +822,12 @@ describe("Guarded catalogue writes from the combined list", () => {
       snapshot: () => FIRST,
       custom: [],
     });
+    harness.queryClient.setQueryDefaults(
+      ["environment", "connector-services"],
+      {
+        retryDelay: 0,
+      },
+    );
     const heldPrepare = Promise.withResolvers<EnvironmentTransportAnswer>();
     let prepares = 0;
     const { wire } = await mountConnectorReturns(harness, {
@@ -810,7 +838,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
@@ -910,7 +940,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     }));
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
@@ -983,19 +1015,16 @@ describe("Guarded catalogue writes from the combined list", () => {
     }));
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    // The listed row and the catalogue row beneath it each offer Connect.
+    const row = await waitFor(() => serverRow("Linear"));
     await waitFor(() =>
-      expect(screen.getAllByRole("button", { name: "Connect" })).toHaveLength(
-        2,
-      ),
+      expect(
+        within(row).getByRole("button", { name: "Connect" }),
+      ).toHaveProperty("disabled", true),
     );
-
-    const listedRow = serverRow("Linear");
+    expect(screen.getAllByRole("button", { name: "Connect" })).toHaveLength(1);
+    expect(within(row).queryByRole("switch")).toBeNull();
     expect(
-      within(listedRow).getByRole("button", { name: "Connect" }),
-    ).toHaveProperty("disabled", true);
-    expect(
-      within(listedRow).queryByRole("button", { name: "Remove Linear" }),
+      within(row).queryByRole("button", { name: "Remove Linear" }),
     ).toBeNull();
     expect(
       harness.cloudRequests.filter((request) => request.method === "POST"),
@@ -1774,7 +1803,7 @@ describe("mapped direct connector starts from an environment row", () => {
       code: "name_taken",
       status: 409,
       message:
-        "A connector already uses this name. Refresh Connectors and check the existing connection.",
+        "A connector already uses this name. Check the existing connection.",
       stage: "prepare",
     },
     {
@@ -2178,6 +2207,7 @@ describe("Slack return refreshes", () => {
     expect(
       within(await rowFor("Slack")).getByText(/^Waiting for /u),
     ).toBeTruthy();
+    expect(screen.queryByText(/admin\?/u)).toBeNull();
     expect(wire.starts()).toHaveLength(1);
 
     // The completing return, once the status read says connected, is the one

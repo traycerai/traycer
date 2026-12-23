@@ -142,7 +142,7 @@ export function SideTabStrip(props: {
           onTransitionEnd={widthEasing.settle}
           onTransitionCancel={widthEasing.settle}
           className={cn(
-            "relative flex h-full min-h-0 shrink-0 flex-col bg-canvas text-canvas-foreground md:bg-transparent",
+            "group/strip relative flex h-full min-h-0 shrink-0 flex-col bg-canvas text-canvas-foreground md:bg-transparent",
             collapsed ? undefined : SIDE_STRIP_MAX_WIDTH_CLASS,
             // The rail never gets narrower than the traffic lights need,
             // and the expanded strip never narrower than the lights plus the title
@@ -216,7 +216,10 @@ export function SideTabStrip(props: {
           <div
             aria-hidden
             data-testid="side-strip-drag-spacer"
-            className={cn("min-h-0 flex-1", dragClass)}
+            className={cn(
+              "min-h-0 flex-1 group-has-[[data-task-list-stacked]]/strip:flex-none",
+              dragClass,
+            )}
           />
           <SideStripFoot variant={variant} />
           {/* The joined tab's run onto its task's sheet, anchored to the joined

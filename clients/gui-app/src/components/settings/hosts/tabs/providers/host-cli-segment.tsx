@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { ChevronDown, Plus, Trash2 } from "lucide-react";
 import { z } from "zod";
 import type {
   HostOverrideRow,
@@ -23,9 +23,16 @@ import {
   type ProvidersDetectVersionResponse,
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { configurationPackValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
@@ -46,6 +53,9 @@ import {
   ANTIGRAVITY_CLI_MIN_VERSION,
   isBelowAntigravityCliMinVersion,
 } from "@/components/settings/panels/provider-cli-path-support";
+import { useProviderPackVersionManagerSupport } from "@/components/settings/panels/provider-pack-version-manager-capability";
+import { managedVersionsUnavailableMessage } from "@/components/settings/panels/provider-pack-version-manager-model";
+import { ProviderPackVersionManagerPanel } from "@/components/settings/panels/provider-pack-version-manager-panel";
 import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
 import { cn } from "@/lib/utils";
 import {
@@ -160,7 +170,7 @@ function resolveManagedVersionPresentation(args: {
   }
   if (bundled.version !== null) {
     return {
-      versionLabel: formatCliVersion(bundled.version),
+      versionLabel: bundled.version,
       unavailable: !bundled.available,
     };
   }
@@ -184,6 +194,7 @@ function resolveCandidatePresentation(args: {
   readonly liveReadable: boolean;
   readonly liveState: ProviderCliState | null;
   readonly candidate: ProviderCliCandidate | undefined;
+  readonly isCustom: boolean;
 }): {
   readonly versionLabel: string;
   readonly unavailable: boolean;
@@ -194,7 +205,10 @@ function resolveCandidatePresentation(args: {
   }
   if (
     args.liveState.availabilityPending ||
-    args.candidate?.versionPending === true
+    args.candidate?.versionPending === true ||
+    // A host lists every custom path it holds, found or not, so one it does
+    // not list is a save it has not picked up yet.
+    (args.isCustom && args.candidate === undefined)
   ) {
     return {
       versionLabel: "Checking…",
@@ -331,12 +345,12 @@ function HostCliCandidateRow(props: {
     <div
       data-host-override-row={showOverrideAccent ? "" : undefined}
       className={cn(
-        "flex flex-col gap-1.5 px-3 py-2.5 text-ui-sm",
-        showOverrideAccent && "pl-4",
+        "flex min-w-0 flex-col gap-1.5 px-4 py-2.5 text-ui-sm",
+        showOverrideAccent && "pl-5",
         unavailable && "opacity-60",
       )}
     >
-      <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_auto_auto] items-center gap-2">
+      <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_minmax(5.5rem,auto)_2rem] items-center gap-3">
         <input
           type="radio"
           name={props.radioGroupName}
@@ -350,7 +364,7 @@ function HostCliCandidateRow(props: {
         </span>
         <span
           className={cn(
-            "font-mono text-ui-xs",
+            "text-right font-mono text-ui-xs",
             unavailable ? "text-destructive" : "text-muted-foreground",
           )}
         >
@@ -651,7 +665,147 @@ function UnmanagedEmptyCliRow(props: {
   );
 }
 
+type HostManagedVersionMenuData =
+  | {
+      readonly kind: "panel";
+      readonly packId: string;
+      readonly packDisplayName: string;
+      readonly managedVersions: NonNullable<
+        ProviderCliState["managedVersions"]
+      >;
+      readonly refusedVersions: NonNullable<
+        ProviderCliState["macosRequirement"]
+      >["refusedVersions"];
+      readonly runningMacos: string | null;
+    }
+  | {
+      readonly kind: "unavailable";
+      readonly packId: string;
+      readonly packDisplayName: string;
+      readonly message: string;
+    };
+
+function hostManagedVersionMenuData(args: {
+  readonly supportsVersionManager: boolean | null;
+  readonly liveState: ProviderCliState | null;
+}): HostManagedVersionMenuData | null {
+  const { liveState, supportsVersionManager } = args;
+  const packId = liveState?.packId ?? null;
+  if (liveState === null || packId === null) return null;
+  const packDisplayName = `${packId} CLI`;
+  if (supportsVersionManager === false) {
+    return {
+      kind: "unavailable",
+      packId,
+      packDisplayName,
+      message: managedVersionsUnavailableMessage("host-unsupported"),
+    };
+  }
+  if (
+    liveState.managedVersions === null ||
+    liveState.managedVersions === undefined
+  ) {
+    const unavailable = liveState.managedVersionsUnavailable;
+    if (unavailable === null || unavailable === undefined) return null;
+    return {
+      kind: "unavailable",
+      packId,
+      packDisplayName,
+      message: managedVersionsUnavailableMessage(unavailable.reason),
+    };
+  }
+  return {
+    kind: "panel",
+    packId,
+    packDisplayName,
+    managedVersions: liveState.managedVersions,
+    refusedVersions: liveState.macosRequirement?.refusedVersions ?? [],
+    runningMacos: liveState.macosRequirement?.runningMacos ?? null,
+  };
+}
+
+function HostManagedVersionMenu(props: {
+  readonly hostId: string;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly data: HostManagedVersionMenuData;
+  readonly versionLabel: string;
+}): ReactNode {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const insets = useSafeAreaCollisionPadding();
+  const [dialogContainer, setDialogContainer] = useState<HTMLElement | null>(
+    null,
+  );
+  return (
+    <Popover
+      onOpenChange={(next) => {
+        if (!next) return;
+        setDialogContainer(
+          triggerRef.current?.closest<HTMLElement>(
+            '[data-slot="dialog-content"]',
+          ) ?? null,
+        );
+      }}
+    >
+      <PopoverTrigger asChild>
+        <Button
+          ref={triggerRef}
+          type="button"
+          variant="outline"
+          size="xs"
+          aria-label={`${props.data.packDisplayName} version`}
+        >
+          <span className="font-mono">{props.versionLabel}</span>
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        layout="bare"
+        align="end"
+        container={dialogContainer ?? undefined}
+        collisionBoundary={dialogContainer ?? undefined}
+        collisionPadding={
+          dialogContainer === null
+            ? {
+                top: Math.max(8, insets.top),
+                right: Math.max(8, insets.right),
+                bottom: Math.max(8, insets.bottom),
+                left: Math.max(8, insets.left),
+              }
+            : 8
+        }
+        className="flex max-h-[min(var(--radix-popover-content-available-height,70vh),70vh,32rem)] w-[min(90vw,26rem)] flex-col overflow-hidden"
+      >
+        {props.data.kind === "unavailable" ? (
+          <div className="px-4 py-3" data-testid="version-manager-unavailable">
+            <p className="text-ui-sm font-medium text-foreground">
+              {props.data.packDisplayName} versions are unavailable
+            </p>
+            <p className="mt-1 text-ui-xs text-muted-foreground">
+              {props.data.message}
+            </p>
+          </div>
+        ) : (
+          <ProviderPackVersionManagerPanel
+            packId={props.data.packId}
+            packDisplayName={props.data.packDisplayName}
+            managedVersions={props.data.managedVersions}
+            refusedVersions={props.data.refusedVersions}
+            runningMacos={props.data.runningMacos}
+            hostId={props.hostId}
+            client={props.client}
+            environmentPin={null}
+          />
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function HostCliManagedRow(props: {
+  readonly hostId: string;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly liveReadable: boolean;
+  readonly liveState: ProviderCliState | null;
   readonly radioGroupName: string;
   readonly checked: boolean;
   readonly canEdit: boolean;
@@ -662,10 +816,19 @@ function HostCliManagedRow(props: {
   readonly unavailable: boolean;
   readonly onSelect: () => void;
 }): ReactNode {
+  const supportsVersionManager = useProviderPackVersionManagerSupport(
+    props.liveReadable ? props.hostId : null,
+  );
+  const menuData = props.liveReadable
+    ? hostManagedVersionMenuData({
+        supportsVersionManager,
+        liveState: props.liveState,
+      })
+    : null;
   return (
     <div
       className={cn(
-        "grid grid-cols-[1.5rem_minmax(0,1fr)_auto_auto] items-center gap-2 px-3 py-2.5 text-ui-sm",
+        "grid grid-cols-[1.5rem_minmax(0,1fr)_minmax(5.5rem,auto)_2rem] items-center gap-3 px-4 py-2.5 text-ui-sm",
         props.unavailable && "opacity-60",
       )}
       data-testid="host-cli-row-managed"
@@ -680,18 +843,29 @@ function HostCliManagedRow(props: {
       />
       <span className="flex min-w-0 items-center gap-2">
         <span className="font-medium text-foreground">Managed</span>
-        <span className="text-ui-xs text-muted-foreground">
+        <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
           {props.environmentName}
         </span>
       </span>
-      <span
-        className={cn(
-          "font-mono text-ui-xs",
-          props.unavailable ? "text-destructive" : "text-muted-foreground",
+      <div className="flex items-center justify-end">
+        {menuData === null ? (
+          <span
+            className={cn(
+              "text-right font-mono text-ui-xs",
+              props.unavailable ? "text-destructive" : "text-muted-foreground",
+            )}
+          >
+            {props.versionLabel}
+          </span>
+        ) : (
+          <HostManagedVersionMenu
+            hostId={props.hostId}
+            client={props.client}
+            data={menuData}
+            versionLabel={props.versionLabel}
+          />
         )}
-      >
-        {props.versionLabel}
-      </span>
+      </div>
       <span />
     </div>
   );
@@ -819,17 +993,21 @@ function HostCliPathsTable(props: {
     !props.addingCustom;
 
   return (
-    <div className="overflow-hidden rounded-lg border border-border/60">
-      <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_auto_auto] items-center gap-2 border-b border-border/60 px-3 py-2 text-ui-xs font-medium text-muted-foreground">
+    <div className="overflow-clip rounded-lg border border-border/60 bg-card/40">
+      <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_minmax(5.5rem,auto)_2rem] items-center gap-3 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
         <span />
         <span>Path</span>
-        <span>Version</span>
+        <span className="text-right">Version</span>
         <span />
       </div>
 
-      <div className="divide-y divide-border/60">
+      <div className="divide-y divide-border/50">
         {props.supportsManaged ? (
           <HostCliManagedRow
+            hostId={props.hostId}
+            client={props.readiness.client}
+            liveReadable={props.readiness.liveReadable}
+            liveState={props.liveState}
             radioGroupName={radioGroupName}
             checked={props.selectedPath === null}
             canEdit={props.canEdit}
@@ -868,6 +1046,7 @@ function HostCliPathsTable(props: {
             liveReadable: props.readiness.liveReadable,
             liveState: props.liveState,
             candidate,
+            isCustom,
           });
           return (
             <HostCliCandidateRow

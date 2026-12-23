@@ -26,6 +26,7 @@ import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2
 import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 
 import { EMPTY_CHAT_RECORD_STARTERS } from "@/stores/epics/open-epic/chat-record-starters";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useMaybeEpicStore, useEpicStore } from "@/hooks/use-epic-store";
 import { censusOf, taskArtifactIds } from "@/lib/bots-in-tasks";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
@@ -107,7 +108,7 @@ function sameNeedsYou(
  * Keeping an equal map per consumer would carry separate empty maps into
  * the first render with chats.
  */
-function useTaskNeedsYou(
+export function useTaskNeedsYou(
   taskId: string,
   rows: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, NeedsYouReason> {
@@ -228,6 +229,27 @@ export function taskChatRows(
   }
   rowsByChats.set(chats, { starters, rows });
   return rows;
+}
+
+/**
+ * What a reading of the open task's chats needs beside their rows: its
+ * artifacts, and the chats not checked yet. None of either before the task's
+ * session opens.
+ */
+export function useOpenTaskHoldings(): Pick<
+  OpenEpicState,
+  "artifacts" | "deletedArtifacts"
+> & { readonly uncheckedChatIds: ReadonlyArray<string> } {
+  const artifacts = useMaybeEpicStore(
+    (state) => state.artifacts,
+    EMPTY_PROJECTED_SLICES.artifacts,
+  );
+  const deletedArtifacts = useMaybeEpicStore(
+    (state) => state.deletedArtifacts,
+    EMPTY_PROJECTED_SLICES.deletedArtifacts,
+  );
+  const uncheckedChatIds = useMaybeEpicStore(uncheckedTaskChatIds, NO_CHAT_IDS);
+  return { artifacts, deletedArtifacts, uncheckedChatIds };
 }
 
 /** Starts each thread among `bots` this device has not met yet as read. */
@@ -499,15 +521,8 @@ export function useArchivedTaskBots(
   enabled: boolean,
 ): ReadonlyArray<ArchivedTaskBot> {
   const rows = useOpenTaskChatRows();
-  const artifacts = useMaybeEpicStore(
-    (state) => state.artifacts,
-    EMPTY_PROJECTED_SLICES.artifacts,
-  );
-  const deletedArtifacts = useMaybeEpicStore(
-    (state) => state.deletedArtifacts,
-    EMPTY_PROJECTED_SLICES.deletedArtifacts,
-  );
-  const uncheckedChatIds = useMaybeEpicStore(uncheckedTaskChatIds, NO_CHAT_IDS);
+  const { artifacts, deletedArtifacts, uncheckedChatIds } =
+    useOpenTaskHoldings();
   return useMemo(
     () =>
       enabled

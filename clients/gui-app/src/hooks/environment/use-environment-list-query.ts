@@ -33,6 +33,7 @@ import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-tab
 import { describeLogErrorSummary, appLogger } from "@/lib/logger";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
+  type EpicShareableTeam,
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
@@ -70,18 +71,42 @@ function onlyPersonal(directory: Directory): PlacementList {
   };
 }
 
+function teamIdentities(teams: readonly EpicShareableTeam[]) {
+  // A new or changed set of teams reads again; the same set written again does not.
+  return [...teams]
+    .sort((a, b) => compareAscending(a.teamId, b.teamId))
+    .map((team) => [team.teamId, team.slug]);
+}
+
+export function settingsEnvironmentListKey(
+  viewerId: string,
+  teams: readonly EpicShareableTeam[],
+) {
+  return [
+    ...hostQueryKeys.method<HostRpcRegistry, typeof METHOD>(
+      ENVIRONMENT_CLOUD_QUERY_SCOPE,
+      METHOD,
+      EMPTY_PARAMS,
+    ),
+    viewerId,
+    teamIdentities(teams),
+  ];
+}
+
 /**
  * Keep the authority-bearing team list separate from the directory. A Personal
  * reader needs only the admitted owner row, even on servers that still have to
  * fetch a roster for each team. Both keys participate in list invalidations.
  */
 export function useEnvironmentListQuery(
-  enabled: boolean,
+  enabled: boolean | "history",
 ): UseQueryResult<SettingsList, HostRpcError>;
 export function useEnvironmentListQuery(
   enabled: boolean | "personal",
 ): UseQueryResult<PlacementList, HostRpcError>;
-export function useEnvironmentListQuery(enabled: boolean | "personal") {
+export function useEnvironmentListQuery(
+  enabled: boolean | "personal" | "history",
+) {
   const client = useQueryClient();
   const auth = useHostBinding()?.auth ?? null;
   const cloud = useEnvironmentCloud();
@@ -90,10 +115,6 @@ export function useEnvironmentListQuery(enabled: boolean | "personal") {
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  // A new or changed set of teams reads again; the same set written again does not.
-  const teamsRead = [...teams]
-    .sort((a, b) => compareAscending(a.teamId, b.teamId))
-    .map((team) => [team.teamId, team.slug]);
   const active =
     enabled !== false &&
     auth !== null &&
@@ -111,7 +132,7 @@ export function useEnvironmentListQuery(enabled: boolean | "personal") {
         EMPTY_PARAMS,
       ),
       viewerId,
-      teamsRead,
+      teamIdentities(teams),
     ],
     meta: {
       ...stampHostRpcMethod(undefined, METHOD),
@@ -126,6 +147,7 @@ export function useEnvironmentListQuery(enabled: boolean | "personal") {
         requireCurrentViewer(operation);
         return environments;
       }),
+    ...(enabled === "history" ? { retry: false } : {}),
     refetchOnWindowFocus: false,
   });
   // Disabled queries can still rerender their observers. Subscribe only to
@@ -140,15 +162,7 @@ export function useEnvironmentListQuery(enabled: boolean | "personal") {
     // The directory uses the same viewer and team identities as the full list.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions<SettingsList, HostRpcError>({
-      queryKey: [
-        ...hostQueryKeys.method<HostRpcRegistry, typeof METHOD>(
-          ENVIRONMENT_CLOUD_QUERY_SCOPE,
-          METHOD,
-          EMPTY_PARAMS,
-        ),
-        viewerId,
-        teamsRead,
-      ],
+      queryKey: settingsEnvironmentListKey(viewerId, teams),
       meta: directoryOptions.meta,
       queryFn: () =>
         beginEnvironmentCloudRead(cloud, METHOD, async (operation) => {
@@ -167,7 +181,10 @@ export function useEnvironmentListQuery(enabled: boolean | "personal") {
           requireCurrentViewer(operation);
           return { environments };
         }),
-      enabled: active && enabled === true,
+      enabled: active && (enabled === true || enabled === "history"),
+      ...(enabled === "history"
+        ? { retry: false, refetchOnMount: false, refetchOnReconnect: false }
+        : {}),
       subscribed: enabled !== "personal",
       refetchOnWindowFocus: false,
     }),

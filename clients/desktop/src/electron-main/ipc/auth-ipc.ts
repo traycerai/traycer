@@ -20,6 +20,11 @@ import {
   attachTaskEnvironmentViaHttp,
   type TaskEnvironmentAttachmentRequest,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
+import {
+  taskMoveCallSchema,
+  taskMoveViaHttp,
+  type TaskMoveCall,
+} from "@traycer-clients/shared/host-client/task-move";
 import { listEnvironmentsViaHttp } from "@traycer-clients/shared/host-client/environment-directory";
 import {
   botConnectorSettingsRequestSchema,
@@ -65,6 +70,8 @@ import {
   verifyStepUpChallengeViaHttp,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
+import { registeredHostList } from "../host/registered-host-list";
+import { verifyDesktopHostKey } from "../host/host-key-pins";
 import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   applyHostKeyPinsGuarded,
@@ -131,7 +138,10 @@ import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { registerLocalAuthSessionRestore } from "./local-auth-session";
 import { registerAuthTokenStoreIpc } from "./auth-token-store-ipc";
-import { registerAuthSessionIpc } from "./auth-session-ipc";
+import {
+  registerAuthSessionIpc,
+  type RegisteredAuthSessionIpc,
+} from "./auth-session-ipc";
 
 const STEP_UP_EXPIRY_SKEW_MS = 5_000;
 
@@ -543,6 +553,15 @@ function botConnectorSettingsRequestOf(
   return parsed.data;
 }
 
+/** The renderer's task move call, checked against the wire before it is sent. */
+function taskMoveCallOf(value: unknown): TaskMoveCall {
+  const parsed = taskMoveCallSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error("taskMove.call is not a known call");
+  }
+  return parsed.data;
+}
+
 /** The renderer's mint request, checked field by field before it is sent. */
 function voiceSessionMintRequestOf(value: unknown): VoiceSessionMintRequest {
   if (typeof value !== "object" || value === null) {
@@ -760,6 +779,20 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         await iapProxyToken(),
         fetchEnvironmentTransport,
         botConnectorSettingsRequestOf(request),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.taskMove,
+    async (_event, bearerToken: unknown, call: unknown) => {
+      assertString(bearerToken, "taskMove.bearerToken");
+      return taskMoveViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        fetchEnvironmentTransport,
+        taskMoveCallOf(call),
       );
     },
   );
@@ -1257,7 +1290,9 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
   );
 }
 
-export function registerAuthIpc(bridge: RunnerIpcBridge): void {
+export function registerAuthIpc(
+  bridge: RunnerIpcBridge,
+): RegisteredAuthSessionIpc {
   registerLocalAuthSessionRestore(bridge);
   let retainedStepUpCredential: RetainedStepUpCredential | null = null;
   /**
@@ -1299,6 +1334,40 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
   registerAuthTokenStoreIpc(bridge);
 
   bridge.handleInvoke(
+    RunnerHostInvoke.verifyHostKey,
+    async (_event, hostId: unknown, code: unknown) => {
+      assertString(hostId, "verifyHostKey.hostId");
+      assertString(code, "verifyHostKey.code");
+      const session = bridge.authSession.get();
+      const { token, profile } = session;
+      if (!session.verified || token === null || profile === null) return false;
+      return verifyDesktopHostKey({
+        hostId,
+        code,
+        isCurrent: () => bridge.authSession.get() === session,
+        readHost: async () => {
+          const result = await fetchRegisteredHostsUnpinned(
+            bridge.options.authnBaseUrl,
+            token,
+          );
+          if (result.kind !== "ok") return null;
+          const matches = result.response.hosts.filter(
+            (row) => row.hostId === hostId,
+          );
+          const host = matches[0];
+          return matches.length === 1 &&
+            host !== undefined &&
+            host.kind !== "sandbox" &&
+            host.owner?.kind === "user" &&
+            host.owner.id === profile.userId
+            ? host
+            : null;
+        },
+      });
+    },
+  );
+
+  bridge.handleInvoke(
     RunnerHostInvoke.listRegisteredHosts,
     async (_event, bearerToken: unknown) => {
       assertString(bearerToken, "listRegisteredHosts.bearerToken");
@@ -1307,6 +1376,39 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
       const session = bridge.authSession.get();
       if (!session.verified || session.token !== bearerToken)
         return { kind: "network-error" };
+      const joined = bridge.joinPendingVerificationFleetRead?.(session) ?? null;
+      if (joined !== null) {
+        const joinedOutcome = await joined;
+        if (bridge.authSession.get() !== session) {
+          return { kind: "network-error" };
+        }
+        if (joinedOutcome.kind === "result") {
+          if (joinedOutcome.result.kind !== "ok") {
+            return joinedOutcome.result;
+          }
+          const admittedHosts = joinedOutcome.result.response.hosts.filter(
+            (host) =>
+              isHostKeyRowAdmitted(
+                host.hostId,
+                host.publicKey,
+                host.pqPublicKey ?? null,
+              ),
+          );
+          const allStillAdmitted =
+            admittedHosts.length === joinedOutcome.result.response.hosts.length;
+          return {
+            kind: "ok",
+            response: {
+              ...joinedOutcome.result.response,
+              hosts: admittedHosts,
+            },
+            ...(joinedOutcome.adoptedInFleetRevision !== null &&
+            allStillAdmitted
+              ? { adoptedInFleetRevision: joinedOutcome.adoptedInFleetRevision }
+              : {}),
+          };
+        }
+      }
       const result = await fetchRegisteredHostsUnpinned(
         bridge.options.authnBaseUrl,
         bearerToken,
@@ -1322,18 +1424,21 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
       if (!isCurrent()) return { kind: "network-error" };
       admitted.notify();
       if (!isCurrent()) return { kind: "network-error" };
+      const hosts = admitted.hosts.filter((host) =>
+        isHostKeyRowAdmitted(
+          host.hostId,
+          host.publicKey,
+          host.pqPublicKey ?? null,
+        ),
+      );
       return {
         kind: "ok",
-        response: {
-          ...result.response,
-          hosts: admitted.hosts.filter((host) =>
-            isHostKeyRowAdmitted(
-              host.hostId,
-              host.publicKey,
-              host.pqPublicKey ?? null,
-            ),
-          ),
-        },
+        response: registeredHostList({
+          hosts,
+          offered: result.response.hosts,
+          changedStaticKeys: admitted.changedStaticKeys,
+          userId: session.profile?.userId,
+        }),
       };
     },
   );
@@ -1554,7 +1659,7 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
     },
   );
 
-  registerAuthSessionIpc(bridge, () => {
+  return registerAuthSessionIpc(bridge, () => {
     retainedStepUpCredential = null;
   });
 }

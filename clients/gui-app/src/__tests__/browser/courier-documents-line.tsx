@@ -1,5 +1,4 @@
 import { useLayoutEffect, type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
@@ -44,6 +43,7 @@ import { setInstanceLive } from "./chat-scroll-model-support";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const EPIC_ID = "documents-line-epic";
 const CHAT_ID = "documents-line-bot";
@@ -174,12 +174,17 @@ const DOCUMENT_SEEDS = sceneDocuments();
 const recordedFullDiffRequests: ChatSnapshotHashDiffRequest[] = [];
 
 const DOCUMENT_DIFF_OPENER: ChatSnapshotDiffOpener = {
-  segment: () => ({ onClick: () => undefined, onDoubleClick: () => undefined }),
+  segment: () => ({
+    onClick: () => undefined,
+    onDoubleClick: () => undefined,
+    dragData: null,
+  }),
   cumulative: () => ({
     onClick: () => undefined,
     onDoubleClick: () => undefined,
+    dragData: null,
   }),
-  cumulativeBundle: () => () => undefined,
+  cumulativeBundle: () => ({ onClick: () => undefined, dragData: null }),
   hash: (request) => ({
     onClick: () => {
       window.__documentsLineProbe?.recordFullDiffRequest(request);
@@ -187,6 +192,7 @@ const DOCUMENT_DIFF_OPENER: ChatSnapshotDiffOpener = {
     onDoubleClick: () => {
       window.__documentsLineProbe?.recordFullDiffRequest(request);
     },
+    dragData: null,
   }),
 };
 
@@ -398,9 +404,7 @@ useSettingsStore
       : "dark",
   );
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "documents-line",

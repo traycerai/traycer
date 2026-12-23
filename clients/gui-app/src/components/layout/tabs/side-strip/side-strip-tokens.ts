@@ -152,7 +152,7 @@ export const UNREAD_NAME_CLASS = "font-bold";
  * `side-strip-read-name-contrast.test.ts` holds its measured contrast in every
  * preset.
  */
-const READ_NAME_TONE_CLASS =
+export const READ_NAME_TONE_CLASS =
   "text-[color-mix(in_oklab,var(--muted-foreground)_50%,var(--foreground))]";
 /**
  * A read task name at rest, which is at full strength while its row is under

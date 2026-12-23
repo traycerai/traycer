@@ -31,10 +31,7 @@ import {
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import { useEnvironmentHostInventoryQuery } from "@/hooks/environment/use-environment-host-inventory-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
-import {
-  providerDisplayName,
-  providerOrderRank,
-} from "@/lib/provider-ordering";
+import { providerOrderRank } from "@/lib/provider-ordering";
 import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -50,9 +47,9 @@ export const OS_LABEL: Readonly<Record<HostOs, string>> = {
   windows: "Windows",
 };
 
-/** Only Claude Code currently provides its own built-in command classifier. */
+/** Providers that supply their own built-in Auto mode command classifier. */
 export function providerHasNativeAutoJudge(providerId: ProviderId): boolean {
-  return providerId === "claude-code";
+  return providerId === "claude-code" || providerId === "antigravity";
 }
 
 export interface EnvironmentOverrideHost {
@@ -82,16 +79,6 @@ export interface OverrideScopeMatch {
   readonly envOs: EnvironmentOs | null;
 }
 
-/**
- * Loaded tool-backed connector map (`serverId -> displayName`) supplied by
- * `EnvironmentMcpServers` so service-only connectors are excluded and picker
- * rows show human connector labels with zero extra host requests.
- */
-export const EnvironmentConnectorOverridesContext = createContext<ReadonlyMap<
-  string,
-  string
-> | null>(null);
-
 export function entryMatchesScope(
   entry: HostOverrideSummaryEntryRead,
   scope: OverrideScopeMatch,
@@ -103,22 +90,6 @@ export function entryMatchesScope(
   }
   if (scope.keys !== null && !scope.keys.has(entry.key)) return false;
   return scope.envOs === null || entry.effectiveEnvOs === scope.envOs;
-}
-
-export function entryMatchesScopedRules(args: {
-  readonly entry: HostOverrideSummaryEntryRead;
-  readonly scopes: readonly OverrideScopeMatch[];
-  readonly toolBackedConnectors: ReadonlyMap<string, string> | null;
-}): boolean {
-  const { entry, scopes, toolBackedConnectors } = args;
-  if (
-    entry.kind === "mcp_server_toggle" &&
-    toolBackedConnectors !== null &&
-    !toolBackedConnectors.has(overrideKeyName(entry.kind, entry.key))
-  ) {
-    return false;
-  }
-  return scopes.some((scope) => entryMatchesScope(entry, scope));
 }
 
 /** Host IDs from authn's summary that differ in `scope`. */
@@ -262,36 +233,6 @@ function stripSkillKeyPrefix(raw: string): string {
   return raw;
 }
 
-function fieldWordForOverrideEntry(
-  entry: HostOverrideSummaryEntryRead,
-  toolBackedConnectors: ReadonlyMap<string, string> | null,
-): string {
-  switch (entry.kind) {
-    case "cli_path":
-      return "CLI path";
-    case "provider_options":
-      return "CLI & Args";
-    case "provider_auto_judge":
-      return "Permissions";
-    case "shell":
-      return "Shell";
-    case "mcp_server_toggle": {
-      const serverId = overrideKeyName(entry.kind, entry.key);
-      return toolBackedConnectors?.get(serverId) ?? serverId;
-    }
-    case "skill_provider_toggle":
-      return stripSkillKeyPrefix(overrideKeyName(entry.kind, entry.key));
-    case "variable":
-    case "host_variable":
-    case "env_override":
-    case "host_env_override":
-    case "model_provider_config":
-    case "host_mcp_server":
-    case "host_skill":
-      return overrideKeyName(entry.kind, entry.key);
-  }
-}
-
 function focusKeyForOverrideEntry(
   entry: HostOverrideSummaryEntryRead,
 ): string | null {
@@ -325,64 +266,6 @@ function providerIdForOverrideEntry(
     : providerIdFromHarnessOrProviderName(harnessId);
 }
 
-/**
- * Concise field-name summary shown under a differing host in `Set for one host`,
- * never values (`try:964-980`). Cross-provider pages (`groupByProvider: true`)
- * group words under each provider in canonical `ORDERED_PROVIDERS` order.
- */
-export function formatHostOverrideFieldSummary(args: {
-  readonly entries: readonly HostOverrideSummaryEntryRead[];
-  readonly groupByProvider: boolean;
-  readonly toolBackedConnectors: ReadonlyMap<string, string> | null;
-}): string {
-  const { entries, groupByProvider, toolBackedConnectors } = args;
-  if (entries.length === 0) return "";
-  if (!groupByProvider) {
-    const words = new Set<string>();
-    for (const entry of entries) {
-      words.add(fieldWordForOverrideEntry(entry, toolBackedConnectors));
-    }
-    return [...words].join(", ");
-  }
-
-  const groups = new Map<
-    string,
-    {
-      readonly rank: number;
-      readonly label: string;
-      readonly words: Set<string>;
-    }
-  >();
-  for (const entry of entries) {
-    const providerId = providerIdForOverrideEntry(entry);
-    const groupKey = providerId ?? "";
-    let group = groups.get(groupKey);
-    if (group === undefined) {
-      group = {
-        rank:
-          providerId === null
-            ? Number.MAX_SAFE_INTEGER
-            : providerOrderRank(providerId),
-        label: providerId === null ? "" : providerDisplayName(providerId),
-        words: new Set<string>(),
-      };
-      groups.set(groupKey, group);
-    }
-    group.words.add(fieldWordForOverrideEntry(entry, toolBackedConnectors));
-  }
-
-  return [...groups.values()]
-    .toSorted((left, right) => {
-      if (left.rank !== right.rank) return left.rank - right.rank;
-      return left.label.localeCompare(right.label);
-    })
-    .map((group) => {
-      const joined = [...group.words].join(", ");
-      return group.label.length > 0 ? `${group.label} · ${joined}` : joined;
-    })
-    .join(", ");
-}
-
 export interface ResolvedOverrideLandingTarget {
   readonly providerId: ProviderId | null;
   readonly focusKey: string | null;
@@ -393,7 +276,7 @@ export interface ResolvedOverrideLandingTarget {
  * override entries, ranked by canonical `ORDERED_PROVIDERS` order, override
  * kind order, and key.
  */
-export function resolveOverrideLandingTarget(
+function resolveOverrideLandingTarget(
   entries: readonly HostOverrideSummaryEntryRead[],
 ): ResolvedOverrideLandingTarget {
   if (entries.length === 0) {

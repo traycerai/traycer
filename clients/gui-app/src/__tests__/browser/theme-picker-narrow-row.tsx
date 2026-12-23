@@ -1,6 +1,6 @@
 import { useEffect, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
 import { createThemeFromPreset } from "@/lib/themes/theme-library";
@@ -11,6 +11,7 @@ import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import "@/lib/theme-applier";
 import "@/components/settings/settings-touch-targets.css";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE LIGHT/DARK THEME ROWS AT EVERY WIDTH: the real Appearance panel, on its
@@ -110,9 +111,7 @@ export function ThemePickerNarrowRowFixture(): ReactElement {
 
 // The panel's other areas stay mounted while Themes is shown, and they read
 // the shell: the zoom row, the installed fonts, the wallpaper picker.
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",

@@ -4,7 +4,7 @@
 import "@/lib/persist/preference-storage";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -29,7 +29,6 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
-import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import { setMobileApp } from "@/lib/mobile-app";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -51,6 +50,7 @@ import {
 import { feedRowInChat } from "./side-tab-strip-seed";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE PHONE'S DRAWER (`MobileNavDrawer`), open over the real stores.
@@ -100,9 +100,7 @@ const runnerHost = new MockRunnerHost({
 
 const WINDOWS_BRIDGE = { bridge: null, hasHydrated: true } as const;
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 queryClient.getQueryCache().subscribe(() => {
   for (const query of queryClient
     .getQueryCache()
@@ -159,9 +157,6 @@ useAuthStore.getState().setSignedIn(
   { userId: FIXTURE_ORGANIZATION_OWNER_ID, username: "sample.person" },
   [],
 );
-useLayoutStore.setState({
-  arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
-});
 if (params.get("home") === "1") {
   useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
 }

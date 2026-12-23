@@ -563,6 +563,7 @@ export interface ChatDeadTileBannerProps {
   readonly onAction: () => void;
   readonly actionPending: boolean;
   readonly actionUnavailable?: boolean;
+  readonly extraActions?: ReactNode;
   readonly className: string | undefined;
   readonly testId: string;
 }
@@ -878,19 +879,25 @@ export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
             )
           : swapped.message}
       </span>
-      {copy.offersAction ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={props.actionPending || props.actionUnavailable}
-          onClick={props.onAction}
-        >
-          {props.reason === "host-offline" &&
-          !canChangeOfflineHost(props.reason, props)
-            ? "Clone"
-            : copy.actionLabel(target)}
-        </Button>
+      {(props.extraActions !== undefined && props.extraActions !== null) ||
+      copy.offersAction ? (
+        <div className="flex shrink-0 items-center gap-2">
+          {props.extraActions}
+          {copy.offersAction ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={props.actionPending || props.actionUnavailable}
+              onClick={props.onAction}
+            >
+              {props.reason === "host-offline" &&
+              !canChangeOfflineHost(props.reason, props)
+                ? "Clone"
+                : copy.actionLabel(target)}
+            </Button>
+          ) : null}
+        </div>
       ) : null}
       <ReportIssueAction
         context={createReportIssueContext({

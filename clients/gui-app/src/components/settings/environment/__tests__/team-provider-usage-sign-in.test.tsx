@@ -1,4 +1,5 @@
 import "./team-provider-profiles-test-support";
+import type { ReactNode } from "react";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import type {
   ProviderLocalSignIn,
@@ -13,8 +14,10 @@ import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-cli
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
+import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import {
   admitCurrentUserToTeamWindow,
@@ -93,6 +96,15 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
+
+function ViewingHostProbe(): ReactNode {
+  const { viewingHost } = useTeamViewingHost();
+  return (
+    <span data-testid="test-viewing-host-probe">
+      {viewingHost?.hostId ?? ""}
+    </span>
+  );
+}
 
 const hostPersonNotice: { current: "waiting" | null } = { current: null };
 
@@ -312,8 +324,32 @@ describe("team Providers usage sign-in", () => {
         },
       }),
     });
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: VIEWING_HOST_ID,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+        {
+          hostId: "host-b",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      readyComputers: [VIEWING_HOST_ID],
+    });
+    expect(authority.snapshot().effectiveHostId).toBe(VIEWING_HOST_ID);
     seedLocalSignInProfileRecords(harness);
-    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    render(
+      <>
+        <ViewingHostProbe />
+        <EnvironmentProviderSource />
+      </>,
+      { wrapper: harness.Wrapper },
+    );
 
     const profileTrigger = await screen.findByRole("button", {
       name: "Antigravity profile: Team Antigravity",
@@ -346,20 +382,21 @@ describe("team Providers usage sign-in", () => {
 
     await userEvent.click(profileTrigger);
     const listReadCount = harness.paramsOf("providers.list").length;
-    const hostPicker = screen
-      .getAllByRole("combobox")
-      .find((picker) => picker.textContent === "Change reporting host");
-    expect(hostPicker).toBeTruthy();
-    if (hostPicker === undefined) throw new Error("host picker is missing");
-    await userEvent.click(hostPicker);
-    const studioChoice = await screen.findByRole("option", {
-      name: /^Studio\b/,
+    act(() => {
+      authority.goCold(VIEWING_HOST_ID);
+      authority.connectComputer("host-b");
+      authority.finishReturnDamping();
     });
-    expect(studioChoice.getAttribute("data-testid")).toBe(
-      "settings-host-switcher-option-host-b",
-    );
-    await userEvent.click(studioChoice);
-    expect(await screen.findByText("as reported by Studio")).toBeTruthy();
+    expect(authority.snapshot().effectiveHostId).toBe("host-b");
+    await waitFor(() => {
+      expect(screen.getByTestId("test-viewing-host-probe").textContent).toBe(
+        "host-b",
+      );
+    });
+    expect(
+      screen.queryByRole("combobox", { name: "Change reporting host" }),
+    ).toBeNull();
+    expect(screen.queryByText(/as reported by/)).toBeNull();
     expect(harness.paramsOf("providers.list")).toHaveLength(listReadCount);
     await userEvent.click(profileTrigger);
     expect(
@@ -1207,7 +1244,13 @@ describe("team Providers usage sign-in", () => {
     async function openAttempt(hosts: readonly EnvironmentHostRecordV12[]) {
       const harness = await mountTeamAntigravity("editor", hosts, {});
       armUsageSignInFocus(TEAM_PROFILE_ID);
-      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+      render(
+        <>
+          <ViewingHostProbe />
+          <EnvironmentProviderSource />
+        </>,
+        { wrapper: harness.Wrapper },
+      );
       await waitFor(() => {
         expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
       });
@@ -1266,9 +1309,9 @@ describe("team Providers usage sign-in", () => {
           JSON.stringify(query.queryKey).includes("environment.host.list"),
       });
       await waitFor(() => {
-        expect(
-          screen.getAllByText(/as reported by Studio/).length,
-        ).toBeGreaterThan(0);
+        expect(screen.getByTestId("test-viewing-host-probe").textContent).toBe(
+          other.hostId,
+        );
       });
 
       expectSameAttempt(harness, dialog);

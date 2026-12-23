@@ -491,6 +491,7 @@ function renderFind(input: {
     );
     const find = useChatFindController({
       splitLongTurns: true,
+      drawnReplyQuote: null,
       instanceId: TILE_INSTANCE_ID,
       messages: transcript.messages,
       messagesRef,
@@ -584,6 +585,7 @@ function mountRow(
     hideReasoning: false,
     queuePauseReasonProtocolSupported: support,
     splitLongTurns: true,
+    drawnReplyQuote: null,
   });
   const element = document.createElement("div");
   element.dataset.messageId = message.id;
@@ -2519,6 +2521,7 @@ describe("chat find: census of index text the transcript does not paint", () => 
         hideReasoning: false,
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
+        drawnReplyQuote: null,
       },
     ).flatMap((projectedRow) => projectedRow.units);
     expect(
@@ -2544,6 +2547,7 @@ describe("chat find: census of index text the transcript does not paint", () => 
           hideReasoning: false,
           queuePauseReasonProtocolSupported: null,
           splitLongTurns: true,
+          drawnReplyQuote: null,
         },
       ).flatMap((projectedRow) => projectedRow.units);
       const anyUnitMatches = hydratedUnits.some((unit) =>

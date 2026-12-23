@@ -17,6 +17,7 @@ import {
   newChatDocument,
   OWNER_HOST_ID,
   seedComposerRow,
+  siblingComposerEdit,
   stashEntryDocument,
   storedInterview,
   typed,
@@ -25,6 +26,7 @@ import {
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { pendingIngestImageHashRoots } from "@/lib/composer/pending-ingest-image-roots";
+import { pendingPhoneDraftWrite } from "@/lib/persist/phone-draft-commits";
 import { appLogger } from "@/lib/logger";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
@@ -81,6 +83,7 @@ function writesTo(
 }
 
 interface HostLog {
+  lists: number;
   deletes: number;
   readonly resumed: PromiseWithResolvers<string>;
   readonly upserts: DraftWrite[];
@@ -124,6 +127,7 @@ function parkBlobReads(): ParkedBlobReads {
 
 function hostLog(): HostLog {
   return {
+    lists: 0,
     deletes: 0,
     resumed: Promise.withResolvers<string>(),
     upserts: [],
@@ -147,6 +151,7 @@ function mountHost(log: HostLog, hostId: string) {
     client: withDraftTestRequestMethods({
       request: (method: string, params: unknown) => {
         if (method === "drafts.list") {
+          log.lists++;
           return Promise.resolve({
             drafts: log.rows,
             tombstones: log.tombstones,
@@ -338,11 +343,17 @@ describe("a host delete landing on a synced composer row", () => {
         if (operation === "delete") {
           await submitComposerDraft(ADDRESS);
           expect(log.deletes).toBe(0);
-          expect(
+          const pendingReceipt =
             useComposerDraftStore.getState().pendingSubmittedDraftDeletes[
               draftId
-            ],
-          ).toEqual({ hostId: HOST_ID, retract: false });
+            ];
+          expect(typeof pendingReceipt?.receiptId).toBe("string");
+          expect(pendingReceipt?.receiptId?.length).toBeGreaterThan(0);
+          expect(pendingReceipt).toEqual({
+            hostId: HOST_ID,
+            retract: false,
+            receiptId: pendingReceipt?.receiptId,
+          });
         } else {
           useComposerDraftStore
             .getState()
@@ -949,16 +960,17 @@ describe("listed and streamed documents against a host delete", () => {
     expect(rowAt(0)?.content).not.toEqual(typed("listed"));
   });
 
-  it("acknowledges the rows that landed before a later install failed, then fails the listing", async () => {
-    seedComposerRow(address(0), "landed", 1);
+  function seedAwaitingAck(id: string) {
+    const key = seedComposerRow(address(0), id, 1);
+    const row = rowAt(0);
+    if (!row) throw new Error("Missing composer row");
     useComposerDraftStore.setState((state) => ({
-      drafts: Object.fromEntries(
-        Object.entries(state.drafts).map(([key, row]) => [
-          key,
-          row === undefined ? row : { ...row, supersedes: "prior" },
-        ]),
-      ),
+      drafts: { ...state.drafts, [key]: { ...row, supersedes: "prior" } },
     }));
+  }
+
+  it("acknowledges the rows that landed before a later install failed, then fails the listing", async () => {
+    seedAwaitingAck("landed");
     const log = hostLog();
     const blob = parkBlobReads();
     blob.release();
@@ -1005,6 +1017,73 @@ describe("listed and streamed documents against a host delete", () => {
     expect(rowAt(0)?.content).toEqual(typed("listed"));
     expect(rowAt(0)?.supersedes).toBeNull();
     expect(rowAt(2)).toBeUndefined();
+  });
+
+  it.each([
+    { operation: "upsert", edited: true },
+    { operation: "tombstone", edited: true },
+    { operation: "tombstone", edited: false },
+  ])(
+    "checks a host $operation at grant time (sibling edited: $edited)",
+    async ({ operation, edited }) => {
+      seedAwaitingAck("same-id");
+      const { rowKey, bytes } = siblingComposerEdit(address(0), "same-id");
+      const log = hostLog();
+      if (operation === "upsert")
+        log.rows = [composerDocument("same-id", 2, address(0))];
+      else log.tombstones = [{ draftId: "same-id", revision: 3 }];
+      const locks = installFakeWebLocks();
+      const release = locks.holdGrants();
+      try {
+        const { subscribed } = mountHost(log, HOST_ID);
+        await untilComposer(() =>
+          operation === "upsert"
+            ? rowAt(0)?.hostRevision === 2
+            : rowAt(0)?.draftId === null,
+        );
+        const saving = pendingPhoneDraftWrite("same-id");
+        if (edited) localStorage.setItem(rowKey, bytes);
+        release();
+        expect(await saving).toBe(true);
+        await subscribed;
+
+        if (edited) {
+          expect(localStorage.getItem(rowKey)).toBe(bytes);
+          expect(rowAt(0)).toMatchObject({
+            draftId: "same-id",
+            content: typed("sibling edit"),
+            hostRevision: 1,
+            supersedes: "prior",
+          });
+        } else expect(rowAt(0)?.draftId).toBeNull();
+
+        await useComposerDraftStore.persist.rehydrate();
+        if (edited) expect(rowAt(0)?.content).toEqual(typed("sibling edit"));
+        else expect(rowAt(0)?.draftId).toBeNull();
+      } finally {
+        release();
+        locks.restore();
+      }
+    },
+  );
+
+  it("discards a listing interrupted by the same user's Clear and subscribes after a fresh list", async () => {
+    const { phoneDraftLifetimeKey } =
+      await import("@/lib/persist/phone-draft-journal");
+    const log = hostLog();
+    log.rows = [withImage(composerDocument("same-id", 2, address(0)))];
+    const blob = parkBlobReads();
+    log.blob = blob;
+    const { subscribed } = mountHost(log, HOST_ID);
+    await blob.requested;
+    localStorage.clear();
+    localStorage.setItem(phoneDraftLifetimeKey, "cleared-during-listing");
+    log.rows = [];
+    blob.release();
+    await subscribed;
+    expect(log.lists).toBe(2);
+    expect(rowAt(0)).toBeUndefined();
+    expect(savedDraftEntries(COMPOSER_KEY).size).toBe(0);
   });
 
   it("empties a row for its owner's delete at a lower revision than another host's earlier delete of the id", async () => {

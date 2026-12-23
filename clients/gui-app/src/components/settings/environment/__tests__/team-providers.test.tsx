@@ -31,6 +31,8 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
+  configurationItem,
+  hostIdsOf,
   mountTeamPage,
   mountVerifiedTeamProvidersPage,
   personalPoolSource,
@@ -71,15 +73,39 @@ const apiKeyPageHost = vi.hoisted(
     viewerId: "user-me",
   }),
 );
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => requireTeamHostClient(),
-  useHostBinding: () => requireTeamEnvironmentAuthnBinding(),
-}));
-vi.mock("@/lib/host/runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
-  useHostClient: () => requireTeamHostClient(),
-}));
+vi.mock("@/lib/host", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/host")>();
+  const runtime = await importOriginal<typeof import("@/lib/host/runtime")>();
+  const { useContext } = await import("react");
+  return {
+    ...original,
+    useHostClient: () => {
+      const provided = useContext(runtime.HostRuntimeContext);
+      return provided !== null && typeof provided.hostId === "string"
+        ? provided.hostClient
+        : requireTeamHostClient();
+    },
+    useHostBinding: () =>
+      useContext(runtime.HostRuntimeContext) ??
+      requireTeamEnvironmentAuthnBinding(),
+  };
+});
+vi.mock("@/lib/host/runtime", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/host/runtime")>();
+  const { useContext } = await import("react");
+  return {
+    ...original,
+    useHostClient: () => {
+      const provided = useContext(original.HostRuntimeContext);
+      return provided !== null && typeof provided.hostId === "string"
+        ? provided.hostClient
+        : requireTeamHostClient();
+    },
+    useHostBinding: () =>
+      useContext(original.HostRuntimeContext) ??
+      requireTeamEnvironmentAuthnBinding(),
+  };
+});
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
@@ -88,11 +114,24 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : requireTeamHostClient(),
+    hostId === null
+      ? null
+      : requireTeamEnvironmentAuthnBinding().hostClient.createRequesterForHostId(
+          hostId,
+        ),
 }));
-vi.mock("@/hooks/host/use-addressable-host-id", () => ({
-  useAddressableHostId: () => apiKeyPageHost.hostId,
-}));
+vi.mock("@/hooks/host/use-addressable-host-id", async () => {
+  const { useContext } = await import("react");
+  const { HostRuntimeContext } = await import("@/lib/host/runtime");
+  return {
+    useAddressableHostId: () => {
+      const provided = useContext(HostRuntimeContext);
+      return typeof provided?.hostId === "string"
+        ? provided.hostId
+        : apiKeyPageHost.hostId;
+    },
+  };
+});
 vi.mock("@/components/settings/secrets/secret-row", () => ({
   SecretRow: () => null,
 }));
@@ -753,6 +792,307 @@ describe("Provider settings for an environment", () => {
     ).toBeTruthy();
   });
 
+  it("opens interactive Managed CLI version trigger, routes Check for updates to the pinned viewing computer and invalidates its providers.list, and omits reporting-host footer", async () => {
+    apiKeyPageHost.viewerId = "team-test-user";
+    let discovered = false;
+    const claudeWithCli = (afterDiscovery: boolean) => ({
+      ...providerState("claude-code", null),
+      packId: "claude-pack",
+      candidates: [
+        {
+          kind: "bundled" as const,
+          path: "",
+          version: "1.2.0",
+          available: true,
+          versionPending: false,
+        },
+      ],
+      managedVersions: {
+        autoDownload: true,
+        pinnedVersion: "1.2.0",
+        updateAvailable: afterDiscovery ? { version: "1.3.0" } : null,
+        sharedWithProviders: [],
+        totalSizeBytes: null,
+        available: [
+          {
+            version: "1.2.0",
+            sizeBytes: 1,
+            certification: "eligible" as const,
+            recommended: false,
+            current: true,
+            installState: { status: "installed" as const },
+          },
+          ...(afterDiscovery
+            ? [
+                {
+                  version: "1.3.0",
+                  sizeBytes: 2,
+                  certification: "eligible" as const,
+                  recommended: true,
+                  current: false,
+                  installState: { status: "absent" as const },
+                },
+              ]
+            : []),
+        ],
+      },
+      nativeCapabilities: {
+        ...providerState("claude-code", null).nativeCapabilities,
+        supportedTabs: ["general" as const],
+      },
+    });
+    const studioHost = {
+      ...reachableHost,
+      hostId: "host-b",
+      hostLabel: "Studio",
+    };
+    const providerHandlers = {
+      ...handlers(() => [pack("1.2.0", 3)]),
+      "environment.host.list": () => ({ hosts: [studioHost] }),
+      "providers.list": () => ({
+        providers: [claudeWithCli(discovered)],
+        native: null,
+      }),
+      "providers.refreshPackDiscovery": () => {
+        discovered = true;
+        return {
+          result: { ok: true as const, outcome: "moved" as const },
+        };
+      },
+    };
+    const negotiated = {
+      "providers.list": { major: 10, minor: 20 },
+      "providers.installPackVersion": { major: 1, minor: 0 },
+      "providers.removePackVersion": { major: 1, minor: 0 },
+      "providers.usePackVersion": { major: 1, minor: 2 },
+      "providers.setPackPolicy": { major: 1, minor: 1 },
+      "providers.refreshPackDiscovery": { major: 1, minor: 0 },
+    };
+    const editor = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      providerHandlers,
+      negotiated,
+    );
+    negotiateMethodsOn(studioHost.hostId, negotiated);
+    registerBorrowableRemoteSession(studioHost.hostId);
+    render(<EnvironmentProviderSource />, { wrapper: editor.Wrapper });
+
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "CLI & Args" }),
+    );
+    expect(screen.queryByText(/as reported by/i)).toBeNull();
+    expect(
+      screen.queryByRole("combobox", { name: "Change reporting host" }),
+    ).toBeNull();
+
+    const trigger = await screen.findByRole("button", {
+      name: "claude-pack CLI version",
+    });
+    expect(trigger.textContent).toBe("1.2.0");
+    expect(trigger.querySelector("svg")).not.toBeNull();
+
+    await userEvent.click(trigger);
+    const popover = await screen.findByTestId("provider-pack-version-manager");
+    expect(
+      within(popover).queryByTestId("provider-pack-version-row-1.3.0"),
+    ).toBeNull();
+
+    const checkButton = within(popover).getByTestId(
+      "provider-pack-discovery-check",
+    );
+    await userEvent.click(checkButton);
+    await waitFor(() => {
+      expect(hostIdsOf(editor, "providers.refreshPackDiscovery")).toEqual([
+        "host-b",
+      ]);
+      expect(hostIdsOf(editor, "providers.list")).toEqual(["host-b", "host-b"]);
+    });
+    expect("host-b").not.toBe(requireTeamHostClient().getActiveHostId());
+    expect(editor.paramsOf("providers.refreshPackDiscovery")).toEqual([
+      { packId: "claude-pack" },
+    ]);
+    expect(
+      await within(popover).findByTestId("provider-pack-version-row-1.3.0"),
+    ).toBeTruthy();
+  });
+
+  it.each([
+    {
+      name: "viewingHost is a sandbox",
+      primaryHost: {
+        ...reachableHost,
+        hostId: "sandbox-1",
+        hostLabel: "Cloud Sandbox",
+        kind: "sandbox" as const,
+        reachable: true,
+      },
+    },
+    {
+      name: "viewingHost is an offline computer",
+      primaryHost: {
+        ...reachableHost,
+        hostId: "host-a",
+        hostLabel: "Offline Mac",
+        kind: "personal" as const,
+        reachable: true,
+      },
+    },
+  ])(
+    "falls back to the first online computer for rate limits and Managed CLI picker when $name",
+    async ({ primaryHost }) => {
+      apiKeyPageHost.viewerId = "team-test-user";
+      const source = poolSource("editor");
+      const studioHost = {
+        ...reachableHost,
+        hostId: "host-b",
+        hostLabel: "Studio",
+        kind: "personal" as const,
+        reachable: true,
+      };
+      const negotiated = {
+        "providers.list": { major: 10, minor: 20 },
+        "host.getRateLimitUsage": { major: 6, minor: 1 },
+        "providers.installPackVersion": { major: 1, minor: 0 },
+        "providers.removePackVersion": { major: 1, minor: 0 },
+        "providers.usePackVersion": { major: 1, minor: 2 },
+        "providers.setPackPolicy": { major: 1, minor: 1 },
+        "providers.refreshPackDiscovery": { major: 1, minor: 0 },
+      };
+      const claudeLive = {
+        ...providerState("claude-code", null),
+        enabled: true,
+        packId: "claude-pack",
+        candidates: [
+          {
+            kind: "bundled" as const,
+            path: "",
+            version: "1.2.0",
+            available: true,
+            versionPending: false,
+          },
+        ],
+        managedVersions: {
+          autoDownload: true,
+          pinnedVersion: "1.2.0",
+          updateAvailable: null,
+          sharedWithProviders: [],
+          totalSizeBytes: null,
+          available: [
+            {
+              version: "1.2.0",
+              sizeBytes: 1,
+              certification: "eligible" as const,
+              recommended: false,
+              current: true,
+              installState: { status: "installed" as const },
+            },
+          ],
+        },
+        profiles: [
+          {
+            profileId: "prof-1",
+            kind: "managed" as const,
+            label: "Work",
+            accentColor: null,
+            enabled: true,
+            authType: "oauth" as const,
+            auth: {
+              status: "authenticated" as const,
+              badgeText: null,
+              label: null,
+              detail: null,
+            },
+            identity: null,
+            usageUpdatedAt: null,
+            rateLimitStatus: "unknown" as const,
+            rateLimitLimitedScopes: null,
+            duplicateOfProfileId: null,
+            ambientDriftNotice: null,
+          },
+        ],
+        nativeCapabilities: {
+          ...providerState("claude-code", null).nativeCapabilities,
+          supportedTabs: ["general" as const, "usage" as const],
+        },
+      };
+      const harness = mountVerifiedTeamProvidersPage(
+        source,
+        {
+          ...handlers(() => [profile(true, 1), pack("1.2.0", 3)]),
+          "environment.host.list": () => ({
+            hosts: [primaryHost, studioHost],
+          }),
+          "providers.list": () => ({
+            providers: [claudeLive],
+            native: null,
+          }),
+          "host.getRateLimitUsage": () => ({
+            totalTokens: 0,
+            remainingTokens: 0,
+            providerRateLimits: {
+              provider: "claude-code" as const,
+              available: true as const,
+              subscriptionType: "max",
+              fiveHour: {
+                usedPercent: 25,
+                resetsAt: Date.now() + 60_000,
+                durationMinutes: 300,
+              },
+              sevenDay: null,
+              sevenDayOpus: null,
+              sevenDaySonnet: null,
+              modelScoped: [],
+              extraUsage: null,
+            },
+          }),
+          "providers.refreshPackDiscovery": () => ({
+            result: { ok: true as const, outcome: "unchanged" as const },
+          }),
+        },
+        negotiated,
+      );
+      negotiateMethodsOn(studioHost.hostId, negotiated);
+      registerBorrowableRemoteSession(studioHost.hostId);
+      seedLegacyProviderRecords(harness, source);
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+      expect(await screen.findByText("Rate limits")).toBeTruthy();
+      expect(await screen.findByText("25% used")).toBeTruthy();
+      expect(hostIdsOf(harness, "host.getRateLimitUsage")).toEqual(["host-b"]);
+
+      const initialListCount = hostIdsOf(harness, "providers.list").length;
+      const refreshBtn = await screen.findByRole("button", {
+        name: "Refresh all providers",
+      });
+      await userEvent.click(refreshBtn);
+      await waitFor(() => {
+        expect(hostIdsOf(harness, "providers.list").length).toBeGreaterThan(
+          initialListCount,
+        );
+      });
+      expect(
+        hostIdsOf(harness, "providers.list").every((id) => id === "host-b"),
+      ).toBe(true);
+
+      await userEvent.click(
+        await screen.findByRole("tab", { name: "CLI & Args" }),
+      );
+      const trigger = await screen.findByRole("button", {
+        name: "claude-pack CLI version",
+      });
+      await userEvent.click(trigger);
+      const checkBtn = await screen.findByTestId(
+        "provider-pack-discovery-check",
+      );
+      await userEvent.click(checkBtn);
+      await waitFor(() => {
+        expect(hostIdsOf(harness, "providers.refreshPackDiscovery")).toEqual([
+          "host-b",
+        ]);
+      });
+    },
+  );
+
   it("starts a newly selected provider on Profiles & Limits when the previous provider's Model Providers tab is gone", async () => {
     apiKeyPageHost.viewerId = "team-test-user";
     const harness = mountVerifiedTeamProvidersPage(
@@ -858,6 +1198,60 @@ describe("Provider settings for an environment", () => {
       });
       expect(profileCombobox).toBeNull();
       expect(profileTrigger).toBeTruthy();
+    } finally {
+      unregister();
+    }
+  });
+
+  it("opens Details on the stored claude-code key while titling the drawer with the canonical claude key", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: "env-a" },
+    });
+    const provider = vi.fn<DetailsProvider>(() =>
+      Promise.reject(new Error("no evidence")),
+    );
+    const unregister = registerDetailsProvider("env_override", provider);
+    try {
+      const storedOldForm = configurationItem({
+        kind: "env_override",
+        key: "claude-code:ANTHROPIC_BASE_URL",
+        os: "any",
+        value: { value: "https://old.example" },
+        revision: 7,
+      });
+      const harness = mountVerifiedTeamProvidersPage(
+        poolSource("viewer"),
+        {
+          ...handlers(() => [storedOldForm]),
+          "providers.list": () => ({
+            providers: [providerState("claude-code", null)],
+            native: null,
+          }),
+        },
+        null,
+      );
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+      await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Details" }),
+      );
+
+      const drawer = await screen.findByRole("dialog");
+      expect(
+        within(drawer).getByRole("heading", {
+          name: "claude:ANTHROPIC_BASE_URL",
+        }),
+      ).toBeTruthy();
+
+      await waitFor(() => {
+        expect(provider).toHaveBeenCalled();
+      });
+      expect(provider.mock.calls[0]?.[0]).toEqual({
+        environmentId: "env-a",
+        kind: "env_override",
+        key: "claude-code:ANTHROPIC_BASE_URL",
+      });
     } finally {
       unregister();
     }

@@ -10,11 +10,14 @@ import {
 } from "@/lib/auth/auth-service";
 import {
   skillRepositoryImportAnswerSchema,
+  skillRepositoryRefusalSchema,
   skillRepositoryScanAnswerSchema,
   skillSeenSchema,
   newSkillsSettingSchema,
   skillStaleSchema,
   skillWrittenSchema,
+  type NewSkillsMode,
+  type SkillMode,
   type SkillRepositoryImportAnswer,
   type SkillRepositoryScanAnswer,
   type SkillWritten,
@@ -55,6 +58,14 @@ export class SkillStoreNotAdmittedError extends Error {
   constructor() {
     super();
     this.name = "SkillStoreNotAdmittedError";
+  }
+}
+
+/** The server could not read a repository, and `message` says why. */
+export class SkillRepositoryUnreadableError extends Error {
+  constructor(cause: string) {
+    super(cause);
+    this.name = "SkillRepositoryUnreadableError";
   }
 }
 
@@ -145,6 +156,17 @@ function answerAs<T>(answer: SkillStoreAnswer, schema: z.ZodType<T>): T {
   return parsed.data;
 }
 
+/** A scan's or an import's answer. */
+function repositoryAnswerAs<T>(
+  answer: SkillStoreAnswer,
+  schema: z.ZodType<T>,
+): T {
+  const refusal = skillRepositoryRefusalSchema.safeParse(answer.body);
+  if (refusal.success)
+    throw new SkillRepositoryUnreadableError(refusal.data.error);
+  return answerAs(answer, schema);
+}
+
 /** A read's answer as `schema` holds it. Anything else fails, and the page says it could not read. */
 export async function readSkillStore<T>(
   caller: SkillStoreCaller,
@@ -211,18 +233,18 @@ export async function writeSkillsSeen(
   answerAs(answer, skillSeenSchema);
 }
 
-/** Sets how new skills start in the caller's environment, and answers whether they now start Frozen. Only the environment's reviewer is let. */
+/** Sets the mode new skills start on in the caller's environment, and answers the one now held. Only the environment's reviewer is let. */
 export async function writeNewSkillsSetting(
   caller: SkillStoreCaller,
-  frozen: boolean,
-): Promise<boolean> {
+  mode: NewSkillsMode,
+): Promise<NewSkillsMode> {
   const answer = await callSkillStore(
     caller.auth,
     caller.userId,
     "new-skills",
-    requestInEnvironment(caller, { frozen }),
+    requestInEnvironment(caller, { mode }),
   );
-  return answerAs(answer, newSkillsSettingSchema).frozen;
+  return answerAs(answer, newSkillsSettingSchema).mode;
 }
 
 export type SkillStoreWriteAnswer =
@@ -263,7 +285,7 @@ export async function scanSkillRepository(
     "repository/scan",
     requestInEnvironment(caller, { input }),
   );
-  return answerAs(answer, skillRepositoryScanAnswerSchema);
+  return repositoryAnswerAs(answer, skillRepositoryScanAnswerSchema);
 }
 
 /** Imports selected skills from a scanned GitHub repository commit. */
@@ -280,7 +302,7 @@ export async function importSkillRepository(
     };
     readonly skillNames: readonly string[];
     readonly appliesTo: object;
-    readonly mode: "follows" | "self_evolving" | "frozen";
+    readonly mode: SkillMode;
   },
 ): Promise<SkillRepositoryImportAnswer> {
   const answer = await callSkillStore(
@@ -289,5 +311,5 @@ export async function importSkillRepository(
     "repository/import",
     requestInEnvironment(caller, body),
   );
-  return answerAs(answer, skillRepositoryImportAnswerSchema);
+  return repositoryAnswerAs(answer, skillRepositoryImportAnswerSchema);
 }

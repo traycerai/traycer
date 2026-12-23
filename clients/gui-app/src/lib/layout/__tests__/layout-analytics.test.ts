@@ -109,13 +109,13 @@ describe("layoutSnapshotProperties (L-46, L-54, L-55)", () => {
     expect(properties.layout_mic_shown).toBe("hidden");
     expect(properties.changed_from_default_count).toBe(1);
     // Every other declared key is still present and still "default" - the
-    // event is dense, never sparse (L-55). The fifteen beside the per-setting
+    // event is dense, never sparse (L-55). The fourteen beside the per-setting
     // keys are the built-ins the snapshot carries: the preset, the count, the
     // four placement fields the two bar readings pick (L-156), the tab strip
-    // placement, the sidebar side and the strip's view, the
-    // minimap side and the five reorder flags.
+    // placement, the sidebar side, the minimap side and the five reorder
+    // flags.
     expect(Object.keys(properties)).toHaveLength(
-      LAYOUT_SETTING_PROPERTY_KEYS.length + 15,
+      LAYOUT_SETTING_PROPERTY_KEYS.length + 14,
     );
   });
 
@@ -281,52 +281,46 @@ describe("the layout payloads survive the analytics sanitizer", () => {
     }
   });
 
-  // `top / left / layered` is the shipped Default itself.
-  it("sends a snapshot with each tab strip placement, sidebar side and strip view (D8), sanitized intact", () => {
+  it("sends a snapshot with each tab strip placement and sidebar side, sanitized intact", () => {
     const placements = ["top", "left", "right"] as const;
     const sides = ["left", "right"] as const;
-    const views = ["layered", "activity"] as const;
     for (const tabStripPlacement of placements) {
       for (const sidebarSide of sides) {
-        for (const sideStripView of views) {
-          const properties = layoutSnapshotProperties({
-            ...DEFAULT_LAYOUT_SNAPSHOT,
-            arrangement: {
-              ...DEFAULT_ARRANGEMENT,
-              tabStripPlacement,
-              sidebarSide,
-              sideStripView,
-            },
-          });
-          const label = `${tabStripPlacement} / ${sidebarSide} / ${sideStripView}`;
+        const properties = layoutSnapshotProperties({
+          ...DEFAULT_LAYOUT_SNAPSHOT,
+          arrangement: {
+            ...DEFAULT_ARRANGEMENT,
+            tabStripPlacement,
+            sidebarSide,
+          },
+        });
+        const label = `${tabStripPlacement} / ${sidebarSide}`;
 
-          expect(properties.layout_tab_strip_placement).toBe(tabStripPlacement);
-          expect(properties.layout_sidebar_side).toBe(sidebarSide);
-          expect(properties.layout_side_strip_view).toBe(sideStripView);
-          // The acceptance is that the payload passes the real sanitizer
-          // INTACT - not merely that `track` returns `true`, which a
-          // sanitizer that silently dropped one property to make the event
-          // valid would still satisfy.
-          expect(
-            sanitizeAnalyticsProperties(
-              AnalyticsEvent.LayoutSnapshot,
-              properties,
-            ),
-            label,
-          ).toEqual(properties);
-          expect(
-            Analytics.getInstance().track(
-              AnalyticsEvent.LayoutSnapshot,
-              properties,
-            ),
-            label,
-          ).toBe(true);
-        }
+        expect(properties.layout_tab_strip_placement).toBe(tabStripPlacement);
+        expect(properties.layout_sidebar_side).toBe(sidebarSide);
+        // The acceptance is that the payload passes the real sanitizer
+        // INTACT - not merely that `track` returns `true`, which a
+        // sanitizer that silently dropped one property to make the event
+        // valid would still satisfy.
+        expect(
+          sanitizeAnalyticsProperties(
+            AnalyticsEvent.LayoutSnapshot,
+            properties,
+          ),
+          label,
+        ).toEqual(properties);
+        expect(
+          Analytics.getInstance().track(
+            AnalyticsEvent.LayoutSnapshot,
+            properties,
+          ),
+          label,
+        ).toBe(true);
       }
     }
   });
 
-  it("drops the whole event on a tab strip placement, sidebar side or strip view this build does not know", () => {
+  it("drops the whole event on a tab strip placement or sidebar side this build does not know", () => {
     const base = layoutSnapshotProperties(DEFAULT_LAYOUT_SNAPSHOT);
 
     expect(
@@ -339,12 +333,6 @@ describe("the layout payloads survive the analytics sanitizer", () => {
       sanitizeAnalyticsProperties(AnalyticsEvent.LayoutSnapshot, {
         ...base,
         layout_sidebar_side: "top",
-      }),
-    ).toBeNull();
-    expect(
-      sanitizeAnalyticsProperties(AnalyticsEvent.LayoutSnapshot, {
-        ...base,
-        layout_side_strip_view: "focused",
       }),
     ).toBeNull();
   });
@@ -427,7 +415,6 @@ describe("structural parity: LayoutValues cannot drift from the declared propert
       "layout_resource_side",
       "layout_tab_strip_placement",
       "layout_sidebar_side",
-      "layout_side_strip_view",
       "layout_dock_reordered",
       "layout_toolbar_left_reordered",
       "layout_toolbar_right_reordered",

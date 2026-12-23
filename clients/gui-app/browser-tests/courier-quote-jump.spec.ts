@@ -52,7 +52,7 @@ declare global {
         readonly requestId: number;
         readonly messageId: string | null;
         readonly blockId: string | null;
-        readonly glide: true | undefined;
+        readonly glide: "conversation" | "detailed" | undefined;
       }>;
       readonly outcomes: () => ReadonlyArray<{
         readonly requestId: number;

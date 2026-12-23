@@ -59,6 +59,25 @@ export const GENERAL = defineSettingsSection("general", {
     availableWhen: alwaysAvailable,
     keywords: ["prompt", "input", "message box", "editor"],
   },
+  defaultChatView: {
+    kind: "row",
+    group: "chatComposer",
+    search: { anchor: "general-default-chat-view" },
+    label: "Default chat view",
+    description:
+      "For bot chats and threads you haven't switched yourself, on this device.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "default view",
+      "detailed view",
+      "focused view",
+      "bot",
+      "thread",
+      "transcript",
+      "conversation",
+      "eye",
+    ],
+  },
   mobileSwipeHistory: {
     kind: "row",
     group: "chatComposer",

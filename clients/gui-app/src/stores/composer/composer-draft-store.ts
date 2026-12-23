@@ -1,3 +1,20 @@
+import { draftsDeleteCheckedRequestSchema } from "@traycer/protocol/host/drafts/schemas";
+import { isMobileApp } from "@/lib/mobile-app";
+import {
+  canCheckDraftDelete,
+  checkedDeleteBusy,
+  deliverChecked,
+  type CheckedDraftCommand,
+  type ReplacedDraftStore,
+  type DraftDeleteWitness,
+  type DraftDeleteSelection,
+} from "@/lib/drafts/checked-draft-delete";
+import {
+  requireAccountStorageLock,
+  supportsExclusiveDraftWrites,
+} from "@/lib/persist/account-storage-lock";
+import { pendingPhoneDraftWrite } from "@/lib/persist/phone-draft-commits";
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import {
   COMPOSER_DRAFTS_KEY as COMPOSER_RECORD_KEY,
   stampDraftKey,
@@ -13,6 +30,7 @@ import {
 } from "@/lib/persist/draft-take-source";
 import {
   captureDraftOwnerLifetime,
+  draftOwnerLifetimeCurrent,
   claimOwnerlessDraftsOnDesktop,
   currentDraftOwner,
   isDraftOwnerResetting,
@@ -54,7 +72,11 @@ import {
   servedDraftRecord,
 } from "@/lib/persist/desktop-drafts";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { PendingHostDelete } from "@/lib/drafts/draft-mirror-session";
+import type {
+  DraftDeleteOutcome,
+  DraftDeleteDelivery,
+  PendingHostDelete,
+} from "@/lib/drafts/draft-mirror-session";
 import type { DraftDocument, DraftPublication } from "@traycer/protocol/host";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
@@ -96,7 +118,18 @@ import {
   windowCanvasAnnotationsOf,
   windowCanvasAnnotationsProjection,
 } from "./composer-canvas-persistence";
-import { promotePhoneDraft } from "@/lib/persist/phone-draft-journal";
+import {
+  claimPhoneDraftDelete,
+  sameCheckedDraftDelete,
+  priorDeleteAttempt,
+  conditionalComposerSuccessor,
+  phoneDeleteStatus,
+  phoneReplicaHidden,
+  phoneReplacedSelection,
+  confirmPhoneReplacement,
+  promotePhoneDraft,
+  withPhoneComposerWrite,
+} from "@/lib/persist/phone-draft-journal";
 import { composerDraftStorage } from "./composer-draft-legacy-migration";
 
 export interface DraftSelection {
@@ -175,6 +208,9 @@ export interface DraftState {
 }
 
 export interface PendingSubmittedDraftDelete {
+  /** Distinguishes replacement browser intents using the same ID-only RPC. */
+  readonly receiptId?: string;
+  readonly checked?: CheckedDraftCommand;
   readonly hostId: string;
   /**
    * The pending request is a `drafts.retract` of a cloud row `hostId` does
@@ -184,6 +220,8 @@ export interface PendingSubmittedDraftDelete {
    */
   readonly retract: boolean;
 }
+
+type RetirementTarget = string | null | PendingSubmittedDraftDelete;
 
 interface ComposerDraftStore {
   /**
@@ -265,36 +303,18 @@ interface ComposerDraftStore {
    */
   readonly detachDraftIdentity: (address: ChatDraftAddress) => void;
   /**
-   * Retire the submitted draft's host identity. `clearDraft` empties the
-   * document but KEEPS `draftId`, so a keystroke landing while the submit
-   * finalizer is still flushing and deleting that row would be published
-   * under the very id about to be tombstoned - and the tombstone's
-   * `rememberSynced(id, 0, ...)` would then mark that content clean, leaving
-   * it local-only. Dropping the id here means the next edit mints a fresh
-   * one and a fresh host row. The row is left CLEAN because it is empty and
-   * its old id is on its way out; nothing is owed to the host.
-   *
-   * `hostId` names the host the pending delete is routed to; `null` records
-   * no pending delete (a row the tab host does not own is retracted through
-   * the cloud by the caller instead of deleted on a host). `supersedes` is
-   * cleared with the id: an unacknowledged fork's ancestor is the caller's
-   * to retract, never the next identity's.
+   * Retiring a host identity alone keeps the document and selection.
+   * An accepted send or list deletion also clears the observed document,
+   * in the same write as its delete and any ancestor retraction.
    */
   readonly fenceAndDetachSubmittedDraft: (
     address: ChatDraftAddress,
     draftId: string,
-    hostId: string | null,
+    target: RetirementTarget | { readonly clearAndRetire: RetirementTarget },
   ) => void;
-  /**
-   * Record a pending `drafts.retract` of `draftId` through `hostId`, retried
-   * by that host's session until it answers (`completeSubmittedDraftDelete`
-   * clears it). An id already pending a request keeps its entry.
-   */
-  readonly recordPendingSubmittedDraftRetract: (
-    draftId: string,
-    hostId: string,
+  readonly completeSubmittedDraftDelete: (
+    result: string | { readonly unsupported: string },
   ) => void;
-  readonly completeSubmittedDraftDelete: (draftId: string) => void;
   /**
    * Record the drafts-list display snapshots for an EXISTING row. Non-
    * dirtying by construction: it compares first, writes only those two
@@ -613,6 +633,172 @@ function mergeWindowAnnotationsIntoDrafts(
   }
 }
 
+function submittedReceipts(
+  row: DraftState,
+  target: RetirementTarget,
+): Record<string, PendingSubmittedDraftDelete> {
+  if (target === null || row.draftId === null) return {};
+  const receipt =
+    typeof target === "string" ? { hostId: target, retract: false } : target;
+  const result: Record<string, PendingSubmittedDraftDelete> = {
+    [row.draftId]: receipt,
+  };
+  if (row.supersedes)
+    result[row.supersedes] ??= { hostId: receipt.hostId, retract: true };
+  if (phoneStorage && !isMobileApp()) {
+    for (const [id, entry] of Object.entries(result))
+      result[id] = { ...entry, receiptId: mintDraftId() };
+  }
+  return result;
+}
+
+function eligibleListedDelete(
+  observed: DraftState,
+  id: string,
+  target: string,
+  witness: DraftDeleteWitness | null,
+): witness is DraftDeleteWitness {
+  if (
+    !witness ||
+    !draftOwnerLifetimeCurrent(witness.lifetime) ||
+    witness.draftId !== id ||
+    witness.hostId !== target ||
+    !canCheckDraftDelete(target, id) ||
+    observed.ownerHostId !== target ||
+    observed.origin !== "own" ||
+    observed.hostRevision !== witness.expectedRevision ||
+    observed.generation !== observed.syncedGeneration ||
+    typeof BroadcastChannel === "undefined"
+  )
+    return false;
+  return true;
+}
+/** A list action has no submission authority over a sibling's later text. */
+export function deleteListedComposerDraft(
+  address: ChatDraftAddress,
+  observed: DraftState,
+  target: RetirementTarget,
+  witness: DraftDeleteSelection | null,
+): boolean | Promise<boolean> {
+  const key = writableChatDraftKey(address);
+  const lifetime = captureDraftOwnerLifetime();
+  const id = observed.draftId;
+  if (
+    !key ||
+    !id ||
+    !lifetime ||
+    readComposerDraftSnapshot(address) !== observed
+  )
+    return false;
+  const storage = phoneStorage;
+  if (!storage) {
+    const store = useComposerDraftStore.getState();
+    store.fenceAndDetachSubmittedDraft(address, id, { clearAndRetire: target });
+    return true;
+  }
+  const receipts: Record<string, object> = submittedReceipts(observed, target);
+  // Only the owning browser's listed delete uses this command. A row
+  // opened from Pool or typed since the listing is not delete authority.
+  const checkOwner = !isMobileApp() && typeof target === "string";
+  if (checkOwner) {
+    if (witness && "verify" in witness) {
+      return witness
+        .verify()
+        .then(
+          (proof) =>
+            proof !== null &&
+            deleteListedComposerDraft(address, observed, target, proof),
+        );
+    }
+    if (!eligibleListedDelete(observed, id, target, witness)) return false;
+    const command: CheckedDraftCommand = {
+      storeId: witness.storeId,
+      hostId: target,
+      draftId: id,
+      expectedRevision: witness.expectedRevision,
+      operationId: mintDraftId(),
+    };
+    receipts[id] = { hostId: target, retract: false, checked: command };
+  }
+  const current = () =>
+    draftOwnerLifetimeCurrent(lifetime) &&
+    readComposerDraftSnapshot(address) === observed &&
+    (!checkOwner ||
+      (!!witness &&
+        !("verify" in witness) &&
+        witness.current?.() !== false &&
+        canCheckDraftDelete(witness.hostId, witness.draftId)));
+  const admit = () => {
+    if (!current()) return null;
+    return storage.deleteListed(
+      { address: key, id, current },
+      persistedDraftRow(clearedSubmittedRow(observed)),
+      receipts,
+    );
+  };
+  const admission = requireAccountStorageLock((turn) => turn("delete", admit));
+  // Waiting inside the grant would lock out Retry and Clear.
+  return admission.then(
+    async (accepted) => {
+      if (
+        !accepted ||
+        !(await accepted.completion) ||
+        !draftOwnerLifetimeCurrent(lifetime)
+      )
+        return false;
+      scheduleLandingImageReconcile();
+      return true;
+    },
+    () => false,
+  );
+}
+
+// Reject a sibling's intervening edit both at the press and again at the
+// journal turn. The latter also covers a sibling already queued at the press.
+export function undoListedComposerDraft(
+  address: ChatDraftAddress,
+  cleared: DraftState,
+  restore: () => void,
+): boolean | Promise<boolean> {
+  if (readComposerDraftSnapshot(address) !== cleared) return false;
+  const storage = phoneStorage;
+  if (!storage || isMobileApp()) {
+    restore();
+    return true;
+  }
+  const lifetime = captureDraftOwnerLifetime();
+  if (!lifetime) return false;
+  try {
+    if (!storage.stillObserved(chatDraftKey(address))) return false;
+  } catch {
+    return false;
+  }
+  withPhoneComposerWrite("undo", restore);
+  const id = readComposerDraftSnapshot(address).draftId;
+  if (!id) return false;
+  // An earlier queued sibling can still win. Publication waits on this
+  // same save and rechecks the restored identity before sending.
+  const saved = pendingPhoneDraftWrite(id);
+  if (!saved) return true;
+  return saved.then(
+    (ok) =>
+      ok &&
+      draftOwnerLifetimeCurrent(lifetime) &&
+      readComposerDraftSnapshot(address).draftId === id,
+  );
+}
+
+function clearedSubmittedRow(current: DraftState): DraftState {
+  return {
+    ...detachedSubmittedRow(current),
+    content: EMPTY_COMPOSER_CONTENT,
+    selection: EMPTY_COMPOSER_SELECTION,
+    browserAnnotations: [],
+    revision: current.revision + 1,
+    resetEpoch: current.resetEpoch + 1,
+  };
+}
+
 function detachedSubmittedRow(current: DraftState): DraftState {
   return {
     ...current,
@@ -663,13 +849,30 @@ function keepPendingPastes(
     hasDraftMap(scopedState)
   ) {
     for (const [key, heldDraft] of Object.entries(current)) {
-      if (
-        heldDraft !== undefined &&
-        (containsPendingInlineImageNode(heldDraft.content) ||
-          JSON.stringify(scopedState.drafts[key]) ===
-            JSON.stringify(savedRow(heldDraft)))
-      )
+      if (!heldDraft) continue;
+      if (containsPendingInlineImageNode(heldDraft.content)) {
         drafts[key] = heldDraft;
+        continue;
+      }
+      const next = drafts[key];
+      if (!next) continue;
+      // A read normalizes generations and bumps the stored epoch. Neither
+      // an echo of our write nor another read of that projection is an edit.
+      const sameCards =
+        JSON.stringify(next.browserAnnotations) ===
+        JSON.stringify(heldDraft.browserAnnotations);
+      if (
+        (sameCards &&
+          JSON.stringify(scopedState.drafts[key]) ===
+            JSON.stringify(savedRow(heldDraft))) ||
+        JSON.stringify({ ...next, resetEpoch: heldDraft.resetEpoch }) ===
+          JSON.stringify(heldDraft)
+      ) {
+        drafts[key] = heldDraft;
+      } else if (next.resetEpoch <= heldDraft.resetEpoch) {
+        // A rejected host projection can have the same epoch as the winner.
+        drafts[key] = { ...next, resetEpoch: heldDraft.resetEpoch + 1 };
+      }
     }
   }
 }
@@ -680,12 +883,13 @@ function savedComposerRows(
   drafts: ComposerDraftStore["drafts"],
   owner: string,
 ) {
-  const rows = new Map<string, DraftState | string>();
-  for (const [key, draft] of Object.entries(drafts)) {
-    if (draft !== undefined)
-      rows.set(stampDraftKey(owner, key), savedRow(draft));
+  const rows: Record<string, DraftState | string> = {};
+  for (const key in drafts) {
+    if (!Object.hasOwn(drafts, key)) continue;
+    const draft = drafts[key];
+    if (draft !== undefined) rows[stampDraftKey(owner, key)] = savedRow(draft);
   }
-  return Object.fromEntries(rows);
+  return rows;
 }
 
 export const useComposerDraftStore = create<ComposerDraftStore>()(
@@ -848,41 +1052,40 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         });
         notifyDraftLocalEdit(draftId);
       },
-      fenceAndDetachSubmittedDraft: (address, draftId, hostId) => {
+      fenceAndDetachSubmittedDraft: (address, draftId, request) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
-        set((state) => {
-          const current = ensureDraft(state.drafts, key);
-          if (current.draftId !== draftId) return state;
-          return {
-            pendingSubmittedDraftDeletes:
-              hostId === null
-                ? state.pendingSubmittedDraftDeletes
-                : {
-                    ...state.pendingSubmittedDraftDeletes,
-                    [draftId]: { hostId, retract: false },
-                  },
-            drafts: {
-              ...state.drafts,
-              [key]: detachedSubmittedRow(current),
-            },
-          };
-        });
+        const clear =
+          typeof request === "object" &&
+          request !== null &&
+          "clearAndRetire" in request;
+        const target = clear ? request.clearAndRetire : request;
+        const detach = () => {
+          set((state) => {
+            const current = ensureDraft(state.drafts, key);
+            if (current.draftId !== draftId) return state;
+            return {
+              pendingSubmittedDraftDeletes: {
+                ...submittedReceipts(current, target),
+                ...state.pendingSubmittedDraftDeletes,
+              },
+              drafts: {
+                ...state.drafts,
+                [key]: clear
+                  ? clearedSubmittedRow(current)
+                  : detachedSubmittedRow(current),
+              },
+            };
+          });
+        };
+        if (!clear) return detach();
+        withPhoneComposerWrite({ clearAndRetire: draftId }, detach);
+        scheduleLandingImageReconcile();
       },
-      recordPendingSubmittedDraftRetract: (draftId, hostId) => {
-        set((state) => {
-          if (state.pendingSubmittedDraftDeletes[draftId] !== undefined) {
-            return state;
-          }
-          return {
-            pendingSubmittedDraftDeletes: {
-              ...state.pendingSubmittedDraftDeletes,
-              [draftId]: { hostId, retract: true },
-            },
-          };
-        });
-      },
-      completeSubmittedDraftDelete: (draftId) => {
+      completeSubmittedDraftDelete: (result) => {
+        const unsupported = typeof result !== "string";
+        const draftId = unsupported ? result.unsupported : result;
+        if (unsupported && composerDeleteAwaitingProof(draftId)) return;
         // `persist` serializes and writes the whole store after every `set`,
         // an unchanged state included, and a drafts listing calls this once
         // per tombstone: an id with nothing pending must not reach `set`.
@@ -897,7 +1100,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           set({ pendingSubmittedDraftDeletes });
         };
         if (phoneStorage !== null) {
-          phoneStorage.settle(draftId, receipt.retract, finish);
+          phoneStorage.settle(draftId, { ...receipt, unsupported }, finish);
           return;
         }
         finish();
@@ -1068,6 +1271,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         keepPendingPastes(drafts, currentState.drafts, scopedState);
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(scopedState);
+        keepUnchangedReceipts(pendingSubmittedDraftDeletes, currentState);
         if (phoneStorage !== null) {
           const detached = recoverInterruptedDetaches(
             drafts,
@@ -1166,6 +1370,33 @@ function sameRows(
   );
 }
 
+function keepUnchangedReceipts(
+  pendingSubmittedDraftDeletes: ComposerDraftStore["pendingSubmittedDraftDeletes"],
+  currentState: ComposerDraftStore,
+): void {
+  // The same operation may be rehydrated while its issuer awaits
+  // the host. Preserve that selection even if another row changed.
+  for (const [id, receipt] of Object.entries(pendingSubmittedDraftDeletes)) {
+    const prior = currentState.pendingSubmittedDraftDeletes[id];
+    if (receipt && prior && sameReceipt(receipt, prior))
+      pendingSubmittedDraftDeletes[id] = prior;
+  }
+}
+function sameReceipt(
+  a: PendingSubmittedDraftDelete,
+  b: PendingSubmittedDraftDelete,
+): boolean {
+  return (
+    a.hostId === b.hostId &&
+    a.retract === b.retract &&
+    a.receiptId === b.receiptId &&
+    (a.checked === b.checked ||
+      (a.checked !== undefined &&
+        b.checked !== undefined &&
+        sameCheckedDraftDelete(a.checked, b.checked)))
+  );
+}
+
 function sameFences(
   next: Partial<Record<string, PendingSubmittedDraftDelete>>,
   current: Partial<Record<string, PendingSubmittedDraftDelete>>,
@@ -1177,10 +1408,7 @@ function sameFences(
       const fence = next[id];
       const held = current[id];
       return (
-        fence !== undefined &&
-        held !== undefined &&
-        fence.hostId === held.hostId &&
-        fence.retract === held.retract
+        fence !== undefined && held !== undefined && sameReceipt(fence, held)
       );
     })
   );
@@ -1229,6 +1457,116 @@ export type ComposerDraftRestore =
   | "claimed"
   | "unacknowledged"
   | "refused";
+
+// Receipt replay can be the first publication after interruption, or the
+// user may already have consumed the restored row.
+function publishRestoredComposerDraft(
+  address: ChatDraftAddress,
+  restoredId: string | null,
+): void {
+  const live = readComposerDraftSnapshot(address);
+  if (
+    restoredId !== null &&
+    live.draftId === restoredId &&
+    live.generation > live.syncedGeneration
+  )
+    notifyDraftLocalEdit(restoredId);
+}
+
+/** The journal replays the merged row and its receipt before another
+ * grant can consume, edit or restore the same delivery. */
+export async function restoreBrowserComposerDraft(
+  address: ChatDraftAddress,
+  merge: (content: JsonContent) => JsonContent | null,
+  claim: ChatDraftRestoreClaim | null,
+  current:
+    | (() => boolean)
+    | { readonly ordinaryDeliveryCurrent: () => boolean },
+): Promise<ComposerDraftRestore> {
+  const key = writableChatDraftKey(address);
+  const storage = phoneStorage;
+  const lifetime = captureDraftOwnerLifetime();
+  if (
+    !key ||
+    !storage ||
+    !claim ||
+    !lifetime ||
+    lifetime.owner !== claim.accountId ||
+    address.epicId !== claim.epicId ||
+    address.chatId !== claim.chatId
+  )
+    return "refused";
+  const active = () =>
+    draftOwnerLifetimeCurrent(lifetime) &&
+    (typeof current === "function"
+      ? supportsExclusiveDraftWrites() && current()
+      : claim.kind === "message-delivery" && current.ordinaryDeliveryCurrent());
+  if (!active()) return "refused";
+  const scope = [
+    claim.kind,
+    claim.hostId,
+    claim.epicId,
+    claim.chatId,
+    claim.id,
+  ];
+  const build = () => {
+    const prior = readComposerDraftSnapshot(address);
+    if (containsPendingInlineImageNode(prior.content)) return null;
+    const content = merge(prior.content);
+    if (!content || containsPendingInlineImageNode(content) || !active())
+      return null;
+    // A pre-restore tab still has the old identity. Its next keystroke
+    // must become a conflict rather than overwrite an acknowledged return.
+    const draftId = mintSendableComposerDraftId();
+    const base =
+      prior.draftId === null
+        ? prior
+        : forkedDraft(prior, draftId, prior.supersedes ?? prior.draftId);
+    const row: unknown = persistedDraftRow({
+      ...base,
+      draftId,
+      content,
+      selection: null,
+      lastTouchedAt: Date.now(),
+      generation: prior.generation + 1,
+      revision: prior.revision + 1,
+      resetEpoch: prior.resetEpoch + 1,
+    });
+    if (!isFieldRecord(row)) return null;
+    const undo = prior.browserAnnotations.some(
+      (card) => card.source.kind === "canvas",
+    )
+      ? prepareCanvasPromotion(lifetime, key, draftId, {
+          original: prior.browserAnnotations,
+          current: prior.browserAnnotations,
+        })
+      : undefined;
+    return { row, undo };
+  };
+  const projection = useComposerDraftProjection.getState();
+  const retry = () => {
+    if (
+      draftOwnerLifetimeCurrent(lifetime) &&
+      useComposerDraftProjection.getState() === projection
+    )
+      useComposerDraftProjection.setState({
+        revision: projection.revision + 1,
+      });
+  };
+  try {
+    const result = await requireAccountStorageLock((turn) =>
+      turn("save", () =>
+        storage.restore(key, scope, build, { current: active, retry }),
+      ),
+    );
+    if (result === "refused" || !draftOwnerLifetimeCurrent(lifetime))
+      return "refused";
+    publishRestoredComposerDraft(address, result.draftId);
+    return active() ? result.status : "refused";
+  } catch {
+    return "refused";
+  }
+}
 
 /** A row that keeps taking sibling edits leaves the restore for its next run. */
 const RESTORE_ATTEMPTS = 3;
@@ -1529,7 +1867,18 @@ function savedFences(persistedState: unknown): {
     // A fence keyed by the retired prefixed id guards the same row the host
     // now holds under the derived id.
     const fencedId = migratedLegacyComposerDraftId(draftId);
-    const fence = { hostId, retract: value.retract === true };
+    const checked =
+      value.checked === undefined
+        ? null
+        : draftsDeleteCheckedRequestSchema.safeParse(value.checked);
+    const fence = {
+      hostId,
+      retract: value.retract === true,
+      ...(typeof value.receiptId === "string"
+        ? { receiptId: value.receiptId }
+        : {}),
+      ...(checked?.success ? { checked: checked.data } : {}),
+    };
     if (fencedId !== draftId) {
       movedFences.push({ from: draftId, to: fencedId, fence });
     }
@@ -1934,14 +2283,144 @@ export function pendingSubmittedDraftDeleteHostId(
 export function pendingSubmittedDraftDelete(
   draftId: string,
 ): PendingSubmittedDraftDelete | null {
+  if (pendingPhoneDraftWrite(draftId)) return null;
   return (
     useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId] ??
     null
   );
 }
 
+/** A sibling can still hold the original draft when the deleting tab exits. */
+export function settleComposerTombstone(draftId: string, hostId: string): void {
+  const receipt = pendingSubmittedDraftDeleteHostId(draftId);
+  if (receipt === hostId) {
+    useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+    return;
+  }
+  if (
+    receipt !== null ||
+    !phoneStorage ||
+    !composerDeleteAwaitingProof(draftId)
+  )
+    return;
+  // No in-memory receipt to remove. The journal checks the issuing host
+  // again under the account grant before consuming the stored receipt.
+  phoneStorage.settle(
+    draftId,
+    { hostId, retract: false, unsupported: false },
+    () => undefined,
+  );
+}
+
+function composerDeleteAwaitingProof(draftId: string): boolean {
+  const owner = currentDraftOwner();
+  return (
+    phoneStorage !== null &&
+    owner !== null &&
+    phoneDeleteStatus(owner, draftId) === "issued"
+  );
+}
+
+export async function dispatchComposerDelete(
+  draftId: string,
+  hostId: string,
+  admitted: () => boolean,
+  { send, sendChecked }: DraftDeleteDelivery,
+): Promise<DraftDeleteOutcome | "conflict"> {
+  if (!admitted()) return "failed";
+  if (!phoneStorage) return send();
+  const owner = currentDraftOwner();
+  if (owner === null) return "failed";
+  if (isMobileApp() && phoneDeleteStatus(owner, draftId) === "ordinary")
+    return send();
+  const pending = pendingSubmittedDraftDelete(draftId);
+  if (!pending || pending.retract || pending.hostId !== hostId) return "failed";
+  const lifetime = captureDraftOwnerLifetime();
+  if (!lifetime) return "failed";
+  const current = () =>
+    draftOwnerLifetimeCurrent(lifetime) &&
+    pendingSubmittedDraftDelete(draftId) === pending;
+  let takeover: string | null;
+  try {
+    takeover = priorDeleteAttempt(owner, draftId);
+    if (takeover !== null && (await checkedDeleteBusy(takeover)))
+      return "failed";
+  } catch {
+    return "failed";
+  }
+  // Start the request in the same synchronous turn as the claim. Do not
+  // hold the account grant across a network await. A crash while queued
+  // leaves the original unclaimed receipt for the next bootstrap.
+  const start = () => {
+    if (!admitted() || !current()) return null;
+    const claim = claimPhoneDraftDelete(lifetime.owner, draftId, hostId, {
+      takeover,
+      expectedOperation: pending.checked ?? null,
+      receiptId: pending.receiptId,
+    });
+    if (claim === "held") return null;
+    if (claim === "settled" || claim === "conflict")
+      return {
+        outcome: Promise.resolve<DraftDeleteOutcome | "conflict">(
+          claim === "settled" ? "absent" : "conflict",
+        ),
+        finish: null,
+      };
+    if (claim === "legacy") return { outcome: send(), finish: null };
+    const outcome = deliverChecked(claim.attempt, () =>
+      sendChecked(claim.command),
+    );
+    return { outcome, finish: claim.finish };
+  };
+  // Only checked dispatch mutates a claim. Ordinary Send verifies its
+  // existing durable receipt even in a browser without IndexedDB.
+  const request = await requireAccountStorageLock((turn) =>
+    pending.checked ? turn("delete", start) : start(),
+  ).catch(() => null);
+  if (!request) return "failed";
+  return finishComposerDelete(draftId, request, () => admitted() && current());
+}
+async function finishComposerDelete(
+  draftId: string,
+  request: {
+    outcome: Promise<DraftDeleteOutcome | "conflict" | ReplacedDraftStore>;
+    finish:
+      | ((
+          result: "deleted" | "absent" | "conflict" | ReplacedDraftStore,
+        ) => boolean)
+      | null;
+  },
+  current: () => boolean,
+): Promise<DraftDeleteOutcome | "conflict"> {
+  const outcome = await request.outcome;
+  if (outcome === "failed" || !current()) return "failed";
+  if (request.finish !== null) {
+    if (outcome === "unsupported") return "failed";
+    const finish = request.finish;
+    const saved = await requireAccountStorageLock((turn) =>
+      turn("delete", () => current() && finish(outcome)),
+    ).catch(() => false);
+    if (!saved || !current()) return "failed";
+  }
+  if (outcome === "conflict" || typeof outcome === "object") {
+    // Discard only the rejected selection. The journal keeps the draft.
+    useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+    return "conflict";
+  }
+  return outcome;
+}
+
 /** Every entry still pending a request through `hostId`, with its kind. */
 export function pendingSubmittedDraftDeletesForHost(
+  hostId: string,
+): readonly PendingHostDelete[] {
+  return submittedDraftReceiptsForHost(hostId).filter(
+    ({ draftId }) => pendingPhoneDraftWrite(draftId) === null,
+  );
+}
+
+/** Bootstrap also needs held IDs so it can resume them after a successful retry. */
+export function submittedDraftReceiptsForHost(
   hostId: string,
 ): readonly PendingHostDelete[] {
   return Object.entries(
@@ -1953,6 +2432,7 @@ export function pendingSubmittedDraftDeletesForHost(
 
 /** One host acknowledgement of a composer draft, as `rememberSynced` takes it. */
 interface ComposerDraftSync {
+  readonly confirmedOwn?: boolean;
   readonly draftId: string;
   readonly hostRevision: number;
   readonly collectedGeneration: number;
@@ -1988,7 +2468,27 @@ export function composerDraftsRememberSynced(
   for (const sync of syncs) {
     drafts = draftsWithSync(drafts, sync, installedAt.get(sync.draftId));
   }
-  if (drafts !== before) useComposerDraftStore.setState({ drafts });
+  // An upsert can acknowledge an Undo before the restored draft has a
+  // shared row. Keep this metadata on the same conditional recovery entry.
+  if (drafts !== before)
+    withPhoneComposerWrite("host", () =>
+      useComposerDraftStore.setState({ drafts }),
+    );
+}
+
+// A local draft can receive its first positive ACK before any stream echo.
+function syncedOrigin(
+  current: DraftState,
+  hostRevision: number,
+  cleanOwnLine: boolean,
+  confirmedOwn: boolean | undefined,
+): DraftState["origin"] {
+  return confirmedOwn &&
+    cleanOwnLine &&
+    current.origin === null &&
+    current.hostRevision <= hostRevision
+    ? "own"
+    : current.origin;
 }
 
 function draftsWithSync(
@@ -1998,6 +2498,7 @@ function draftsWithSync(
     hostRevision,
     collectedGeneration,
     ownerHostId,
+    confirmedOwn,
   }: ComposerDraftSync,
   installedAt: string | undefined,
 ): Partial<Record<string, DraftState>> {
@@ -2028,6 +2529,12 @@ function draftsWithSync(
     current.ownerHostId === ownerHostId;
   return withRowAt(drafts, found, {
     ...current,
+    origin: syncedOrigin(
+      current,
+      hostRevision,
+      clearDirty && sameLine,
+      confirmedOwn,
+    ),
     // Never backward within a line. This field IS the frontier
     // `applyComposerHostDocument` fences on, so whatever lowers it
     // re-opens the door that fence closes - and the store cannot check
@@ -2076,7 +2583,8 @@ export function applyComposerHostDocumentForOwner(
   sessionOwner: string | null,
 ): boolean {
   return (
-    applyComposerHostDocumentsForOwner([document], sessionOwner)[0] !== null
+    applyComposerHostDocumentsForOwner([document], sessionOwner, null)[0] !==
+    null
   );
 }
 
@@ -2089,7 +2597,7 @@ export function applyComposerHostDocumentForOwner(
 export function applyComposerHostDocuments(
   documents: ReadonlyArray<DraftDocument>,
 ): ReadonlyArray<string | null> {
-  return applyComposerHostDocumentsChecked(documents, undefined);
+  return applyComposerHostDocumentsChecked(documents, undefined, null);
 }
 
 /**
@@ -2099,13 +2607,36 @@ export function applyComposerHostDocuments(
 export function applyComposerHostDocumentsForOwner(
   documents: ReadonlyArray<DraftDocument>,
   sessionOwner: string | null,
+  storeId: string | null,
 ): ReadonlyArray<string | null> {
-  return applyComposerHostDocumentsChecked(documents, sessionOwner);
+  return applyComposerHostDocumentsChecked(documents, sessionOwner, storeId);
+}
+
+function replicaCanInstall(
+  owner: string,
+  key: string,
+  row: DraftState | undefined,
+): boolean {
+  try {
+    return (
+      row !== undefined &&
+      !phoneReplicaHidden(
+        window.localStorage,
+        owner,
+        stampDraftKey(owner, key),
+        persistedDraftRow(row),
+      )
+    );
+  } catch {
+    // An unreadable local receipt cannot authorize a replica to reappear.
+    return false;
+  }
 }
 
 function applyComposerHostDocumentsChecked(
   documents: ReadonlyArray<DraftDocument>,
   sessionOwner: string | null | undefined,
+  storeId: string | null,
 ): ReadonlyArray<string | null> {
   const owner = syncDraftOwnerFromAuth();
   if (owner === null) return documents.map(() => null);
@@ -2128,13 +2659,107 @@ function applyComposerHostDocumentsChecked(
       )
     )
       return null;
-    const next = draftsWithHostDocument(drafts, document);
+    const next = draftsWithHostDocument(drafts, document, { owner, storeId });
     if (next === null) return null;
+    if (
+      phoneStorage &&
+      document.origin === "replica" &&
+      !replicaCanInstall(owner, next.key, next.drafts[next.key])
+    )
+      return null;
     drafts = next.drafts;
     return next.key;
   });
-  if (drafts !== before) useComposerDraftStore.setState({ drafts });
+  if (drafts !== before)
+    withPhoneComposerWrite("host", () =>
+      useComposerDraftStore.setState({ drafts }),
+    );
   return takenBy;
+}
+
+// When the replacement store confirms the very same revision and text,
+// persistence can elide the write. Close its ordering exception before ACK.
+export function pendingComposerInstall(
+  key: string,
+  document: DraftDocument,
+  storeId: string | null,
+  stillCurrent: () => boolean,
+): Promise<boolean> | null {
+  const saving = pendingPhoneDraftWrite(document.draftId);
+  if (
+    !phoneStorage ||
+    !storeId ||
+    document.kind !== "chat-composer" ||
+    document.origin !== "own"
+  )
+    return saving;
+  const row = useComposerDraftStore.getState().drafts[key];
+  const owner = currentDraftOwner();
+  if (
+    !owner ||
+    !row ||
+    row.draftId !== document.draftId ||
+    row.ownerHostId !== document.ownerHostId ||
+    row.hostRevision !== document.revision ||
+    !sameDraftHostContent(row.content, document.portable.content) ||
+    !replacesSelectedRevision(row, key, { owner, storeId })
+  )
+    return saving;
+  const lifetime = captureDraftOwnerLifetime();
+  const current = () =>
+    stillCurrent() &&
+    lifetime?.owner === owner &&
+    draftOwnerLifetimeCurrent(lifetime) &&
+    useComposerDraftStore.getState().drafts[key] === row;
+  const confirm = () =>
+    requireAccountStorageLock((turn) =>
+      turn(
+        "delete",
+        () =>
+          current() &&
+          confirmPhoneReplacement(
+            owner,
+            stampDraftKey(owner, key),
+            storeId,
+            document.draftId,
+          ),
+      ),
+    );
+  return saving === null
+    ? confirm()
+    : saving.then((saved) => saved && confirm());
+}
+
+interface ComposerSource {
+  readonly owner: string;
+  readonly storeId: string | null;
+}
+
+// A replacement's revision sequence starts over. Require durable evidence
+// even if the first refresh was interrupted after releasing the delete.
+function replacesSelectedRevision(
+  current: DraftState,
+  key: string,
+  source: ComposerSource,
+): boolean {
+  if (
+    !phoneStorage ||
+    !source.storeId ||
+    !current.draftId ||
+    current.origin !== "own" ||
+    current.generation !== current.syncedGeneration
+  )
+    return false;
+  try {
+    return phoneReplacedSelection(
+      source.owner,
+      stampDraftKey(source.owner, key),
+      source.storeId,
+      persistedDraftRow(current),
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -2144,6 +2769,7 @@ function applyComposerHostDocumentsChecked(
 function draftsWithHostDocument(
   drafts: Partial<Record<string, DraftState>>,
   document: Extract<DraftDocument, { kind: "chat-composer" }>,
+  source: ComposerSource,
 ): {
   readonly drafts: Partial<Record<string, DraftState>>;
   readonly key: string;
@@ -2186,7 +2812,8 @@ function draftsWithHostDocument(
     current.draftId === document.draftId &&
     current.ownerHostId === document.ownerHostId &&
     document.revision > 0 &&
-    current.hostRevision > document.revision
+    current.hostRevision > document.revision &&
+    !replacesSelectedRevision(current, key, source)
   ) {
     return null;
   }
@@ -2276,26 +2903,61 @@ function clearComposerDraftLine(key: string, draftId: string): boolean {
   const drafts = useComposerDraftStore.getState().drafts;
   const current = drafts[key];
   if (current?.draftId !== draftId) return false;
-  useComposerDraftStore.setState({
-    drafts: withRowAt(drafts, key, {
-      ...current,
-      content: EMPTY_COMPOSER_CONTENT,
-      selection: EMPTY_COMPOSER_SELECTION,
-      resetEpoch: current.resetEpoch + 1,
-      revision: current.revision + 1,
-      generation: current.generation,
-      syncedGeneration: current.generation,
-      hostRevision: 0,
-      // The row no longer holds the deleted draft's identity: the next edit
-      // here mints a new draft instead of re-creating the deleted one, and
-      // the host's tombstone, listed on every later connect, matches no row.
-      draftId: null,
-      ownerHostId: null,
-      origin: null,
-      supersedes: null,
-      publication: null,
+  if (phoneStorage !== null) {
+    const lifetime = captureDraftOwnerLifetime();
+    if (!lifetime) return false;
+    const successor = conditionalComposerSuccessor(
+      lifetime.owner,
+      key,
+      draftId,
+      current,
+    );
+    if (
+      successor === undefined ||
+      !draftOwnerLifetimeCurrent(lifetime) ||
+      useComposerDraftStore.getState().drafts[key] !== current
+    )
+      return false;
+    if (successor !== null) {
+      projectDraftRow(key, {
+        ...current,
+        draftId: successor,
+        draftEditId: undefined,
+        returnedDraftDeliveries: undefined,
+        ownerHostId: null,
+        origin: null,
+        publication: null,
+        supersedes: null,
+        generation: 1,
+        syncedGeneration: 0,
+        hostRevision: 0,
+      });
+      notifyDraftLocalEdit(successor);
+      return true;
+    }
+  }
+  withPhoneComposerWrite("host", () =>
+    useComposerDraftStore.setState({
+      drafts: withRowAt(drafts, key, {
+        ...current,
+        content: EMPTY_COMPOSER_CONTENT,
+        selection: EMPTY_COMPOSER_SELECTION,
+        resetEpoch: current.resetEpoch + 1,
+        revision: current.revision + 1,
+        generation: current.generation,
+        syncedGeneration: current.generation,
+        hostRevision: 0,
+        // The row no longer holds the deleted draft's identity: the next edit
+        // here mints a new draft instead of re-creating the deleted one, and
+        // the host's tombstone, listed on every later connect, matches no row.
+        draftId: null,
+        ownerHostId: null,
+        origin: null,
+        supersedes: null,
+        publication: null,
+      }),
     }),
-  });
+  );
   releaseDeletedDraftSlot({ kind: "chat-composer", key }, draftId);
   return true;
 }
@@ -2352,8 +3014,8 @@ export function collectComposerDirtyWrites(): ReadonlyArray<{
  * the first real edit bumps `revision` and schedules it through the usual path.
  *
  * KNOWN LIMIT: `revision` counts the CHAT's composer lifetime, not one draft
- * id's. `clearDraft` bumps it on submit and `fenceAndDetachSubmittedDraft`
- * preserves it, so a fresh id minted after a send starts at `revision > 0` and
+ * id's. Accepted submissions bump it and standalone detaches preserve it,
+ * so a fresh id minted after a send starts at `revision > 0` and
  * an empty row for it is still published. Closing that needs per-draft
  * bookkeeping (a "revision when this id was minted" stamp), NOT resetting
  * `revision` on detach: a compare-and-swap on `{address, revision}` compares

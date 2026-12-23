@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -60,6 +59,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE MARKS ON LISTS, THE DOCK, REPLY QUOTES AND DIALOGS, in real Chrome.
@@ -300,9 +300,7 @@ function chatUsageSummary(): UsageSummaryResponse {
 /** The task's tab on the canvas, which the dock and the strip rows act in. */
 const VIEW_TAB = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const localHost = {
   hostId: HOST_ID,
   websocketUrl: "ws://127.0.0.1:9/rpc",
@@ -409,14 +407,13 @@ function plainRow(agent: StripAgent): StripGroupRow {
 }
 
 function stripGroup(
-  epicId: string | null,
+  epicId: string,
   rows: ReadonlyArray<StripGroupRow>,
 ): StripTaskGroup {
   return {
     tabId: VIEW_TAB,
     epicId,
     active: true,
-    ghost: false,
     rows,
     more: 0,
     showAll: () => undefined,
@@ -491,16 +488,6 @@ function StripRows(): ReactNode {
           />
         </div>
       </Item>
-      <Item name="sample">
-        <div className="w-full max-w-80">
-          <StripAgentGroup
-            group={stripGroup(null, [
-              plainRow(stripAgent(BOT_ID, "Sample agent")),
-            ])}
-            caption={null}
-          />
-        </div>
-      </Item>
     </>
   );
 }
@@ -561,6 +548,7 @@ function SearchResults(): ReactNode {
       }}
       loadingMore={false}
       loadMoreError={null}
+      indexing={false}
       messagesSearched
       onOpen={() => undefined}
       onShowMoreChats={() => undefined}
@@ -786,6 +774,7 @@ function QuoteStrips(): ReactNode {
     <CourierChatScopeContext value={COURIER_SCOPE}>
       <Item name="block">
         <CourierQuoteStrip
+          findUnitId={null}
           side="person"
           author={BOT_TITLE}
           text="the bot's line"
@@ -794,6 +783,7 @@ function QuoteStrips(): ReactNode {
       </Item>
       <Item name="sent-text">
         <CourierQuoteStrip
+          findUnitId={null}
           side="person"
           author={BOT_TITLE}
           text="the bot's sent line"
@@ -807,6 +797,7 @@ function QuoteStrips(): ReactNode {
       </Item>
       <Item name="message">
         <CourierQuoteStrip
+          findUnitId={null}
           side="person"
           author="Viewer"
           text="a person's line"
@@ -815,6 +806,7 @@ function QuoteStrips(): ReactNode {
       </Item>
       <Item name="null-target">
         <CourierQuoteStrip
+          findUnitId={null}
           side="person"
           author="Viewer"
           text="a line with no target"
@@ -823,6 +815,7 @@ function QuoteStrips(): ReactNode {
       </Item>
       <Item name="bot-side">
         <CourierQuoteStrip
+          findUnitId={null}
           side="bot"
           author={BOT_TITLE}
           text="the bot's own bubble quote"

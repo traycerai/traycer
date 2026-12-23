@@ -59,6 +59,7 @@ import { MobileDeviceDescriber } from "../device-describer";
 import { MobileFileSave, supportsDirectDownload } from "../file-save";
 import { MobileLinkCodeScanner } from "../link-code-scanner";
 import { MobileLinkLoginDeepLinks } from "../link-login-deep-links";
+import { MobileHaptics, TouchFeedback } from "../haptics";
 import { MobileStatusBarTap } from "../status-bar-tap";
 import { MobileSystemBack } from "../system-back";
 import { startSystemGestureInsets } from "../system-gesture-insets";
@@ -471,6 +472,10 @@ async function mount(input: {
     // "scroll to top", and no other shell has a status bar to tap.
     statusBarTap:
       Capacitor.getPlatform() === "ios" ? new MobileStatusBarTap(window) : null,
+    // Both shells give the tick; the dev web entry is a browser tab with none.
+    haptics: Capacitor.isNativePlatform()
+      ? new MobileHaptics(TouchFeedback)
+      : null,
   });
   // After the host exists: registration follows the token store (sign-in,
   // app start while signed in, sign-out) and the host's resume edge (a

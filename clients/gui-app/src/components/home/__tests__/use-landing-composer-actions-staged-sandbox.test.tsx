@@ -8,7 +8,7 @@
  * seam are the real ones; `epic.create` is the host's.
  */
 import {
-  setNewBotsDetailedView,
+  setDefaultDetailedView,
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-send-handoff";
@@ -872,8 +872,8 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     },
   );
 
-  it("gives the first agent the view shown at the press, under the id the sandbox create will use, whatever the default becomes after", async () => {
-    setNewBotsDetailedView(true);
+  it("follows the default changed after the staged sandbox send", async () => {
+    setDefaultDetailedView(true);
     useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
     const queryClient = newQueryClient();
     const { result } = renderHook(
@@ -893,12 +893,12 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     await waitFor(() => {
       expect(hasEpicCreateRequest()).toBe(true);
     });
-    setNewBotsDetailedView(false);
+    setDefaultDetailedView(false);
 
     const chatId = pendingSandboxSendChatId(onlyPendingSend().id);
     expect(
       renderHook(() => useCourierDetailedView(chatId)).result.current,
-    ).toBe(true);
+    ).toBe(false);
     queryClient.clear();
   });
 

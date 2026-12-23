@@ -4,6 +4,8 @@
 import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { useSettingsDensity } from "@/providers/settings-density-context";
 
 const ACTION_LABEL = {
   download: "Download",
@@ -39,6 +41,7 @@ export type UpdateRowSnapshot = {
 
 export function HostOverviewUpdateRow(snapshot: UpdateRowSnapshot): ReactNode {
   const rowRef = useRef<HTMLDivElement>(null);
+  const compact = useSettingsDensity() === "compact";
   // Read when it is called, not when it is made: by the time the whole row is
   // being removed its ref is already empty, and then nothing is moved.
   const focusRow = useCallback(() => {
@@ -58,7 +61,10 @@ export function HostOverviewUpdateRow(snapshot: UpdateRowSnapshot): ReactNode {
       role="group"
       aria-label={snapshot.title}
       tabIndex={-1}
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border/40 px-4 py-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={cn(
+        "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border/60 bg-card/40 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        compact ? "px-4 py-2.5" : "px-5 py-3.5",
+      )}
       data-testid={`${testId}-row`}
     >
       <div className="min-w-0 flex-1">

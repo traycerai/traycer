@@ -23,6 +23,7 @@ import type {
 } from "@traycer-clients/shared/environment/host-overrides";
 import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
+import { envOverrideVarNameForHarness } from "@traycer/protocol/host/environment/env-override-key";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import {
   PROVIDER_DISPLAY_NAMES,
@@ -413,8 +414,8 @@ function HostInheritedEnvRow(props: {
       data-save-and-next-editor=""
       data-host-override-row={overrideRow !== null ? "" : undefined}
       className={cn(
-        "flex flex-col gap-1.5 px-3 py-2.5",
-        overrideRow !== null && "pl-4",
+        "flex min-w-0 flex-col gap-1.5 px-4 py-2.5",
+        overrideRow !== null && "pl-5",
       )}
     >
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
@@ -448,7 +449,7 @@ function HostInheritedEnvRow(props: {
               <Button
                 type="button"
                 size="sm"
-                className="min-w-0 shrink"
+                className="max-w-full min-w-0 shrink"
                 disabled={pending}
                 aria-busy={props.saving}
                 onClick={() => {
@@ -528,7 +529,7 @@ function HostAddedEnvRow(props: {
     <li
       data-save-and-next-editor=""
       data-host-override-row=""
-      className="flex flex-col gap-1.5 py-2.5 pr-3 pl-4"
+      className="flex min-w-0 flex-col gap-1.5 py-2.5 pr-4 pl-5"
     >
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
         <Input
@@ -561,7 +562,7 @@ function HostAddedEnvRow(props: {
               <Button
                 type="button"
                 size="sm"
-                className="min-w-0 shrink"
+                className="max-w-full min-w-0 shrink"
                 disabled={pending}
                 aria-busy={props.saving}
                 onClick={() => {
@@ -618,6 +619,17 @@ export interface HostOverrideDraft {
 export type HostOverrideDrafts = Readonly<
   Partial<Record<string, HostOverrideDraft>>
 >;
+
+function inheritedEnvVarName(
+  itemKey: string,
+  harnessId: string,
+  prefix: string,
+): string {
+  return (
+    envOverrideVarNameForHarness(itemKey, harnessId) ??
+    stripPrefix(itemKey, prefix)
+  );
+}
 
 export function HostEnvSegment(props: {
   readonly environmentId: string;
@@ -724,7 +736,7 @@ export function HostEnvSegment(props: {
   const rowRefs = useRef(new Map<string, HTMLInputElement>());
   const lastFocusedSignatureRef = useRef<string | null>(null);
   const targetFocusName =
-    focusKey === null ? null : stripPrefix(focusKey, prefix);
+    focusKey === null ? null : inheritedEnvVarName(focusKey, harnessId, prefix);
 
   useEffect(() => {
     if (targetFocusName === null) {
@@ -969,28 +981,28 @@ export function HostEnvSegment(props: {
         </p>
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-border/60">
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] items-center gap-2 border-b border-border/60 px-3 py-2 text-ui-xs font-medium text-muted-foreground">
+      <div className="overflow-clip rounded-lg border border-border/60 bg-card/40">
+        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
           <span>Name</span>
           <span>Value</span>
-          <span className="sr-only">Actions</span>
         </div>
 
         {totalCount === 0 && !adding ? (
-          <p className="px-3 py-4 text-ui-xs text-muted-foreground">
+          <p className="px-4 py-4 text-ui-xs text-muted-foreground">
             No variables for {providerName}.
           </p>
         ) : null}
 
-        <ul className="divide-y divide-border/60">
+        <ul className="divide-y divide-border/50">
           {envRows.map((item) => {
-            const varName = stripPrefix(item.key, prefix);
-            const overrideRow = overrideByKey.get(item.key) ?? null;
+            const varName = inheritedEnvVarName(item.key, harnessId, prefix);
+            const canonicalKey = `${prefix}${varName}`;
+            const overrideRow = overrideByKey.get(canonicalKey) ?? null;
             const effectiveValue =
               overrideRow !== null
                 ? readTextValue(overrideRow.value)
                 : readTextValue(item.value);
-            const draftKey = `env_override:${item.key}`;
+            const draftKey = `env_override:${canonicalKey}`;
             const effective = {
               value: effectiveValue,
               revision: overrideRow?.revision ?? null,
@@ -998,7 +1010,7 @@ export function HostEnvSegment(props: {
             const draft = drafts[draftKey] ?? effective;
             return (
               <HostInheritedEnvRow
-                key={item.key}
+                key={canonicalKey}
                 varName={varName}
                 providerId={providerId}
                 hostDisplayName={hostDisplayName}
@@ -1019,7 +1031,7 @@ export function HostEnvSegment(props: {
                 onSave={(action) =>
                   saveOverride({
                     kind: "env_override",
-                    fullKey: item.key,
+                    fullKey: canonicalKey,
                     varName,
                     ...draft,
                     issueKey: draftKey,
@@ -1028,7 +1040,7 @@ export function HostEnvSegment(props: {
                   })
                 }
                 onReset={(revision) => {
-                  void removeOverride("env_override", item.key, revision);
+                  void removeOverride("env_override", canonicalKey, revision);
                 }}
               />
             );
@@ -1085,7 +1097,7 @@ export function HostEnvSegment(props: {
         </ul>
 
         {adding ? (
-          <div className="flex flex-col gap-1.5 border-t border-border/60 px-3 py-2.5">
+          <div className="flex flex-col gap-1.5 border-t border-border/50 px-4 py-2.5">
             <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_fit-content(40%)] items-center gap-2">
               <Input
                 ref={addNameRef}
@@ -1160,7 +1172,7 @@ export function HostEnvSegment(props: {
             <HostOverrideWriteNotice failure={failures["add"] ?? null} />
           </div>
         ) : (
-          <div className="border-t border-border/60 px-3 py-2">
+          <div className="border-t border-border/50 px-4 py-2">
             <Button
               type="button"
               variant="outline"

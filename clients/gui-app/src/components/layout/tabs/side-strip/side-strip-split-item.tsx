@@ -325,7 +325,7 @@ interface SideSplitMemberProps {
   readonly member: HeaderStripMember;
   /** The agents nested under this half's task, drawn after the pair. */
   readonly group: StripTaskGroup | null;
-  /** What this half draws in the Activity view's section; `null` in the Layered view. */
+  /** What this half draws in its section; `null` in a list with no sections. */
   readonly section: StripTaskRow | null;
   /** The other half's tab, which scopes an empty half's own menu. */
   readonly partner: HeaderTab | null;

@@ -1,4 +1,5 @@
 import { use, type ReactNode } from "react";
+import type { PointerDragSource } from "@/components/epic-canvas/dnd/use-pointer-drag-source";
 import { NeedsYouDot } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { Button } from "@/components/ui/button";
@@ -9,7 +10,6 @@ import { cn } from "@/lib/utils";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import { needsYouAsk } from "./task-thread-state";
 import { ListNamedByPanelHeaderContext } from "./task-rail-context";
-import type { TaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 /**
@@ -147,7 +147,7 @@ export function PanelRow(props: {
   /** The node a tile's "Reveal in Sidebar" names this row by, if any. */
   readonly nodeId: string | null;
   /** The row as a drag source, for a bot's or a thread's row. */
-  readonly drag: TaskPanelChatDrag | null;
+  readonly drag: PointerDragSource | null;
 }): ReactNode {
   const { drag } = props;
   const row = (

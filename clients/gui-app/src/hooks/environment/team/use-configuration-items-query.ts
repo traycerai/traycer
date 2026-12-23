@@ -10,7 +10,10 @@ import type { HostRpcRegistry } from "@/lib/host";
 export type ConfigurationItem = ResponseOfMethod<
   HostRpcRegistry,
   "environment.configuration.items"
->["items"][number];
+>["items"][number] & {
+  /** Key stored on the service when it differs from the projected canonical `key`. */
+  readonly storedKey?: string;
+};
 
 /**
  * Page-specific projections share one configuration read and its CAS

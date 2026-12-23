@@ -267,6 +267,7 @@ describe("CourierQuoteStrip marks", () => {
         transcriptWindow={null}
       >
         <CourierQuoteStrip
+          findUnitId={null}
           side={props.side}
           author="Release helper"
           text="the quoted text"
@@ -317,6 +318,7 @@ describe("CourierQuoteStrip marks", () => {
   it("draws no mascot outside a bot's chat", () => {
     render(
       <CourierQuoteStrip
+        findUnitId={null}
         side="person"
         author="Release helper"
         text="the quoted text"

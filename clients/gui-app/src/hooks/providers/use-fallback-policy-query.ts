@@ -50,29 +50,14 @@ export function useFallbackPolicyQuery(): UseQueryResult<
     // (`lib/query-client.ts`) - and no `poll: true`, so the table's fixed
     // cadence for this method is NOT this query's. It belongs to
     // `useFallbackInFlightCountQuery`, which polls the same method under its
-    // own cache entry. This entry must stay out of it: `set` and
-    // `restoreTierGroups` write their responses into it in place
-    // (`setQueriesData`), and a poll landing after one of those writes would
-    // put the pre-save policy back for the next mount to seed from.
+    // own cache entry. This entry must stay out of it: `set` writes its response
+    // into it in place (`setQueriesData`), and a poll landing after that write
+    // would put the pre-save policy back.
     //
-    // Nothing AMBIENT re-reads this row, but that is narrower than "nothing
-    // refetches it", and the difference is not academic - earlier versions of
-    // this comment made the wider claim and were wrong. The host-scope sweep
-    // (`lib/host/query-invalidator.ts`) refetches every ACTIVE host query on
-    // availability recovery and on a key-rotation sweep, this one included.
-    // Among this surface's own writers, `set` and `restoreTierGroups` never
-    // invalidate, and `reset` invalidates with `refetchType: "none"` on
-    // purpose (its own caller does the read, because a refetch started by an
-    // invalidation cannot report whether it succeeded). That is call sites
-    // agreeing, not a property of the defaults - a writer invalidating
-    // normally would refetch this query and nothing here would change.
-    //
-    // So the re-reads to expect are the panel's own two, both deliberate - the
-    // read-back after a save whose reply was lost, and the read after a reset -
-    // plus a sweep. And the panel does not treat a post-mount error as "one of
-    // those failed" - it keeps the editor mounted through ANY failed fetch once
-    // there is a policy to edit and reports the failure in place, rather than
-    // replacing the page - see `FallbackSettingsPanelBody`.
+    // Nothing ambient re-reads this row. The re-reads to expect are the page's
+    // read-back after a save whose reply was lost, and the host-scope sweep
+    // (`lib/host/query-invalidator.ts`) on availability recovery or key
+    // rotation.
     options: null,
   });
 }

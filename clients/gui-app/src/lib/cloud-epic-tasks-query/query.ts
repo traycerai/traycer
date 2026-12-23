@@ -22,6 +22,7 @@ import {
 import { readHostServingDecision } from "@/lib/host/serving-decision";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import type {
+  ListTaskLight,
   ListTasksRequest,
   ListTasksResponse,
   TaskOwnershipScope,
@@ -49,7 +50,17 @@ import {
 } from "@/lib/cloud-epic-tasks-query/history-read-fence";
 import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks-query/request-context-timeout-error";
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
-import { negotiatedOrganizationHistorySortsByCreated } from "@/lib/cloud-epic-tasks-query/created-sort-admission";
+import {
+  negotiatedListTasksSortsByCreated,
+  negotiatedOrganizationHistorySortsByCreated,
+} from "@/lib/cloud-epic-tasks-query/created-sort-admission";
+import {
+  MAX_HISTORY_ENVIRONMENT_IDS,
+  ORGANIZATION_HISTORY_V14_FLOOR,
+  UnsupportedHistoryFilterError,
+  negotiatedOrganizationHistorySupportsV14,
+  type UnsupportedHistoryFilterReason,
+} from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import {
   ORGANIZATION_HISTORY_TASK_KINDS_FLOOR,
   negotiatedOrganizationHistorySupportsTaskKinds,
@@ -78,7 +89,10 @@ import {
   readHistoryHostContribution,
   startUnfilteredHistoryContributionRead,
 } from "@/lib/history-composition/history-local-contribution";
-import type { HistorySearchState } from "@/lib/history-search";
+import {
+  normalizeTrimmedSortedStrings,
+  type HistorySearchState,
+} from "@/lib/history-search";
 import { dedupSortWorkspaces } from "@/components/home/data/home-page.data";
 import {
   cloudEpicTasksFirstPageDispatchKeepsPages,
@@ -600,6 +614,12 @@ export function fetchCloudEpicTasksCursorPageByHostId(
     if (hostId === POOL_HOST_ID) {
       return admitCloudEpicTasksFirstPage(response, { hostId, userId });
     }
+    const hasOrgFilters = hasOrganizationFilters(options.request.filters);
+    const cachedFirstPage = hasOrgFilters
+      ? undefined
+      : options.queryClient.getQueryData<ListTasksResponse>(
+          cloudEpicTasksQueryKey(hostId, userId, options.request),
+        );
     return admitCloudEpicTasksFirstPage(
       composeHistoryPage({
         page: response,
@@ -607,11 +627,32 @@ export function fetchCloudEpicTasksCursorPageByHostId(
         contributingPeerId: localTarget?.hostId ?? null,
         sort: options.request.sort,
         query: options.request.filters?.query,
-        placement: "cursor-page",
+        placement: hasOrgFilters ? "unprovable-filter" : "cursor-page",
+        retainedFirstPageLocalHomeIds:
+          cachedFirstPage === undefined
+            ? undefined
+            : collectLocalHomeEpicIds(cachedFirstPage.tasks),
       }),
       { hostId, userId },
     );
   });
+}
+
+function collectLocalHomeEpicIds(
+  tasks: readonly ListTaskLight[],
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const task of tasks) {
+    const epicId = task.epic?.light?.id;
+    if (
+      task.home === "local" &&
+      typeof epicId === "string" &&
+      epicId.length > 0
+    ) {
+      ids.add(epicId);
+    }
+  }
+  return ids;
 }
 
 /** The local contribution has its own query identity in a filtered pool listing. */
@@ -824,14 +865,20 @@ export function listCloudTasksRequestForHistorySearch(
   const taskKinds = Array.from(new Set(search.taskKinds ?? [])).sort(
     (left, right) => left.localeCompare(right),
   );
+  const labelNames = normalizeTrimmedSortedStrings(search.labelNames);
+  const environmentIds = normalizeTrimmedSortedStrings(search.environmentIds);
   if (taskKinds.length > 0) {
     filters.taskKinds = taskKinds;
   }
-  if (search.labelNames?.length) {
-    filters.labelNames = [...search.labelNames].sort();
-  }
-  if (taskKinds.length > 0 || search.labelNames?.length) {
+  if (labelNames.length > 0) {
+    filters.labelNames = [...labelNames];
     filters.labelMatchMode = search.labelMode ?? "any";
+  }
+  if (taskKinds.length > 0 && (labelNames.length > 0 || taskKinds.length > 1)) {
+    filters.taskKindsMatchSeparate = true;
+  }
+  if (environmentIds.length > 0) {
+    filters.environmentIds = [...environmentIds];
   }
   if (query.length > 0) filters.query = query;
   if (repoIdentifiers.length > 0) {
@@ -1013,86 +1060,158 @@ async function dispatchScopedPageWithCurrentRequestContext(
   };
 }
 
-const FACTORY_FILTER_UPDATE_MESSAGE =
-  "Update this device to filter by Factory.";
+/**
+ * Whether `peerId` can order `request` by creation date (`created-desc`),
+ * checking the exact RPC method (`organization.history@1.2+` vs
+ * `epic.listTasks`) that will serve `request`.
+ */
+export function historyCreatedSortSupported(
+  peerId: string | null,
+  request: ListCloudTasksRequest,
+): boolean {
+  if (peerId === null) return false;
+  if (historyPageMethod(request) === "organization.history") {
+    return negotiatedOrganizationHistorySortsByCreated(
+      getNegotiatedHostMethodVersion(peerId, "organization.history"),
+    );
+  }
+  return negotiatedListTasksSortsByCreated(
+    getNegotiatedHostMethodVersion(peerId, "epic.listTasks"),
+  );
+}
 
 export { hasOrganizationFilters };
+
+function v14RefusalReason(
+  filters: CloudTaskFilters | null,
+): UnsupportedHistoryFilterReason {
+  if (filters?.environmentIds?.length) return "environment";
+  if (filters?.labelNames?.length) return "combined-type-labels";
+  return "task-kinds";
+}
+
+interface OrganizationHistoryDispatchPlan {
+  readonly requiresV14: boolean;
+  readonly requiredFloor: typeof ORGANIZATION_HISTORY_V14_FLOOR | null;
+  readonly refusalReason: UnsupportedHistoryFilterReason;
+}
+
+function planOrganizationHistoryRequirements(
+  filters: CloudTaskFilters | null,
+): OrganizationHistoryDispatchPlan {
+  const environmentIds = filters?.environmentIds ?? [];
+  if (environmentIds.length > MAX_HISTORY_ENVIRONMENT_IDS) {
+    throw new UnsupportedHistoryFilterError("too-many-environments");
+  }
+  const hasTaskKindsFilter = Boolean(filters?.taskKinds?.length);
+  const requiresV14 =
+    environmentIds.length > 0 || filters?.taskKindsMatchSeparate === true;
+  let requiredFloor: typeof ORGANIZATION_HISTORY_V14_FLOOR | null = null;
+  if (requiresV14) requiredFloor = ORGANIZATION_HISTORY_V14_FLOOR;
+  else if (hasTaskKindsFilter) {
+    requiredFloor = ORGANIZATION_HISTORY_TASK_KINDS_FLOOR;
+  }
+  return {
+    requiresV14,
+    requiredFloor,
+    refusalReason: requiresV14 ? v14RefusalReason(filters) : "task-kinds",
+  };
+}
+
+function validateOrganizationHistoryDispatch(
+  hostId: string,
+  request: ListCloudTasksRequest,
+): OrganizationHistoryDispatchPlan {
+  const plan = planOrganizationHistoryRequirements(request.filters);
+  const version = getNegotiatedHostMethodVersion(
+    hostId,
+    "organization.history",
+  );
+  if (plan.requiresV14 && !negotiatedOrganizationHistorySupportsV14(version)) {
+    throw new UnsupportedHistoryFilterError(plan.refusalReason);
+  }
+  if (
+    plan.requiredFloor === ORGANIZATION_HISTORY_TASK_KINDS_FLOOR &&
+    !negotiatedOrganizationHistorySupportsTaskKinds(version)
+  ) {
+    throw new UnsupportedHistoryFilterError("task-kinds");
+  }
+  // The tier that serves `organization.history` (the pool, in a build with
+  // one), whose manifest is the one that says whether it is there.
+  if (!getNegotiatedHostMethods(hostId)?.has("organization.history")) {
+    throw new Error("Update this device to filter by labels or groups.");
+  }
+  // The tier serving labels and groups can be older than the host that let
+  // History offer this sort.
+  if (
+    request.sort === "created-desc" &&
+    !negotiatedOrganizationHistorySortsByCreated(version)
+  ) {
+    throw new Error(
+      "Update this device to use Newest created with labels or groups.",
+    );
+  }
+  return plan;
+}
+
 async function fetchOrganizationHistory(
   client: HostClient<HostRpcRegistry>,
   hostId: string,
   options: FetchCloudEpicTasksScopedPageOptions,
 ): Promise<DispatchedHistoryPage> {
-  const hasTaskKindsFilter = Boolean(
-    options.request.filters?.taskKinds?.length,
-  );
-  const version = getNegotiatedHostMethodVersion(
-    hostId,
-    "organization.history",
-  );
-  if (
-    hasTaskKindsFilter &&
-    !negotiatedOrganizationHistorySupportsTaskKinds(version)
-  )
-    return Promise.reject(new Error(FACTORY_FILTER_UPDATE_MESSAGE));
-  // The tier that serves `organization.history` (the pool, in a build with
-  // one), whose manifest is the one that says whether it is there.
-  if (!getNegotiatedHostMethods(hostId)?.has("organization.history"))
-    return Promise.reject(
-      new Error("Update this device to filter by labels or groups."),
-    );
-  // The tier serving labels and groups can be older than the host that let
-  // History offer this sort.
-  if (
-    options.request.sort === "created-desc" &&
-    !negotiatedOrganizationHistorySortsByCreated(version)
-  )
-    return Promise.reject(
-      new Error(
-        "Update this device to use Newest created with labels or groups.",
-      ),
-    );
+  const plan = validateOrganizationHistoryDispatch(hostId, options.request);
   const params: CloudListTasksRequest = {
     ...options.request,
     ...(options.cursor ? { cursor: options.cursor } : {}),
   };
-  const response = await dispatchOrganizationHistory(
+  const response = await dispatchOrganizationHistory({
     client,
     params,
-    options.abortSignal,
-    hasTaskKindsFilter,
-  );
+    abortSignal: options.abortSignal,
+    requiredFloor: plan.requiredFloor,
+    refusalReason: plan.refusalReason,
+  });
+  // Fail closed when an older cloud server silently stripped `@1.4` fields and
+  // omitted the `appliedFilterContract: "v1.4"` acknowledgement. Checked before
+  // the page reaches TanStack cache, cursor accumulation, or bulk selection.
+  if (plan.requiresV14 && response.appliedFilterContract !== "v1.4") {
+    throw new UnsupportedHistoryFilterError(
+      v14RefusalReason(options.request.filters),
+    );
+  }
   return {
     response: historyPageFromAddress(response, hostId),
     answeringHostId: hostId,
   };
 }
 
-async function dispatchOrganizationHistory(
-  client: HostClient<HostRpcRegistry>,
-  params: CloudListTasksRequest,
-  abortSignal: AbortSignal | undefined,
-  requireTaskKindsFloor: boolean,
-): Promise<CloudListTasksResponse> {
-  if (!requireTaskKindsFloor) {
-    return client.requestWithSignal(
+async function dispatchOrganizationHistory(input: {
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly params: CloudListTasksRequest;
+  readonly abortSignal: AbortSignal | undefined;
+  readonly requiredFloor: typeof ORGANIZATION_HISTORY_V14_FLOOR | null;
+  readonly refusalReason: UnsupportedHistoryFilterReason;
+}): Promise<CloudListTasksResponse> {
+  if (input.requiredFloor === null) {
+    return input.client.requestWithSignal(
       "organization.history",
-      params,
-      abortSignal,
+      input.params,
+      input.abortSignal,
     );
   }
-  // Bind the `@1.3` floor to the wire dispatch itself so a host rollback
-  // after the last handshake refuses pre-send instead of stripping
-  // `taskKinds` and returning an unfiltered page.
+  // Bind the strongest required minor floor (`@1.4` or `@1.3`) to the wire
+  // dispatch itself so a host/pool rollback after the last handshake refuses
+  // pre-send instead of stripping filter fields.
   try {
-    return await client.requestWithSignalRequiringHostMethodVersion(
+    return await input.client.requestWithSignalRequiringHostMethodVersion(
       "organization.history",
-      params,
-      abortSignal,
-      ORGANIZATION_HISTORY_TASK_KINDS_FLOOR,
+      input.params,
+      input.abortSignal,
+      input.requiredFloor,
     );
   } catch (error) {
     if (error instanceof HostMethodVersionUnsatisfiedError) {
-      throw new Error(FACTORY_FILTER_UPDATE_MESSAGE);
+      throw new UnsupportedHistoryFilterError(input.refusalReason);
     }
     throw error;
   }

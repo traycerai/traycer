@@ -252,7 +252,7 @@ export async function fetchSandboxGrantsViaHttp(
     secretsUrl(
       authnBaseUrl,
       environment.environmentId,
-      `hosts/${hostId}/grants`,
+      `hosts/${hostId}/grants?policyTarget=1`,
     ),
     "GET",
     null,

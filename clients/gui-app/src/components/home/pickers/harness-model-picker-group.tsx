@@ -61,6 +61,8 @@ interface ProviderRailProps {
   readonly onOpenProviderSettings: (focusTab: string) => void;
   readonly onRefresh: () => Promise<void>;
   readonly refreshDisabledReason: string | undefined;
+  /** No account dot on any entry. */
+  readonly hideAccountDots?: boolean;
 }
 
 export function ProviderRail(props: ProviderRailProps) {
@@ -79,6 +81,7 @@ export function ProviderRail(props: ProviderRailProps) {
     onOpenProviderSettings,
     onRefresh,
     refreshDisabledReason,
+    hideAccountDots = false,
   } = props;
   const entries = visibleRailEntries({
     harnesses,
@@ -115,7 +118,7 @@ export function ProviderRail(props: ProviderRailProps) {
           {entries.map((entry, index) => (
             <ProviderRailButton
               key={railEntryKey(entry.harness.id)}
-              entry={entry}
+              entry={hideAccountDots ? { ...entry, accentDot: null } : entry}
               index={index}
               active={railEntryKey(entry.harness.id) === activeEntryKey}
               disabled={harnessAvailabilityUnsettled(entry.harness)}

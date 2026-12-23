@@ -49,7 +49,10 @@ export const skillStoreQueryKeys = {
       "reviewConfirmation",
       reviewId,
     ] as const,
-  /** A version never changes once made. */
+  /**
+   * A version's text changes only while it waits, when a request about where
+   * the skill applies is given its source's new text.
+   */
   version: (
     userId: string | null,
     environmentId: string,

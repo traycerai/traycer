@@ -267,6 +267,21 @@ export const HARNESS_ALL_AVAILABLE_POLL_LANE: ConditionPollLane = {
   maxDelayMs: 15 * MINUTE_MS,
 };
 
+/**
+ * Steady on purpose: the host stops asking accounts when nobody has read this
+ * for 10 seconds, so a lane that backed off would stop the work it waits for.
+ */
+export const PROVIDER_MODELS_PENDING_POLL_LANE: ConditionPollLane = {
+  id: "provider-models.pending",
+  initialDelayMs: 2 * SECOND_MS,
+  maxDelayMs: 2 * SECOND_MS,
+};
+const PROVIDER_MODELS_ERROR_POLL_LANE: ConditionPollLane = {
+  id: "provider-models.error",
+  initialDelayMs: 5 * SECOND_MS,
+  maxDelayMs: 30 * SECOND_MS,
+};
+
 export const ONBOARDING_DRAFT_PROVIDERS_UNSETTLED_POLL_LANE: ConditionPollLane =
   {
     id: "onboarding-draft.providers-unsettled",
@@ -939,6 +954,19 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: CATALOG_LIST_RESPONSE_TIMEOUT_MS,
     poll: null,
   },
+  // Answered from the host's memory, so it keeps the ordinary deadline.
+  "agent.gui.listProviderModels": {
+    ...LATEST_SCHEDULING,
+    poll: defineConditionPolicy("agent.gui.listProviderModels", {
+      classify: (data) =>
+        data !== undefined && data.accountsPending > 0
+          ? PROVIDER_MODELS_PENDING_POLL_LANE
+          : false,
+      initialErrorLane: PROVIDER_MODELS_ERROR_POLL_LANE,
+      staleDataErrorLane: PROVIDER_MODELS_ERROR_POLL_LANE,
+      resetLaneIds: NO_RESET_LANES,
+    }),
+  },
   "agent.gui.listCommands": {
     ...LATEST_SCHEDULING,
     joinResponseTimeoutMs: CATALOG_LIST_RESPONSE_TIMEOUT_MS,
@@ -1171,6 +1199,8 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "epic.setPinned": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.setTaskKind": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  // A move's facts are read once per overview.
+  "epic.move.sourceFacts": { ...LATEST_SCHEDULING, poll: null },
   "courier.lastSends": { ...LATEST_SCHEDULING, poll: null },
   "epic.getTaskContexts": { ...LATEST_SCHEDULING, poll: null },
   // Creating an epic persists a new collaboration root.
@@ -1724,6 +1754,11 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "drafts.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  "drafts.deleteChecked": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "drafts.retract": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Unary byte channel, same posture as `epic.readChatAttachment` - but the
   // only one of the drafts methods whose BODY is megabytes rather than KB, so

@@ -194,6 +194,7 @@ test("a read inactive phone row stays at full strength in its drag overlay", asy
   await open(page, true);
   await activate(page, "fixture-everything");
   const row = page.getByTestId("tab-epic-fixture-untouched");
+  await row.scrollIntoViewIfNeeded();
   const box = await row.boundingBox();
   if (box === null) throw new Error("read task row has no layout box");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);

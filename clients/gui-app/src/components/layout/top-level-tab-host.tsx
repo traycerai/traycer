@@ -70,6 +70,7 @@ import {
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { DelayedRoutePendingScreen } from "@/components/loading/route-pending-screen";
 import { PhaseMigrationControllerHost } from "@/components/epic-tabs/phase-migration-controller-host";
+import { TaskMoveControllerHost } from "@/components/task-move/task-move-moving";
 import { PhaseMigrationSurface } from "@/components/epic-tabs/phase-migration-surface";
 import {
   PaneActivationFocusIntentContext,
@@ -269,6 +270,7 @@ export function TopLevelTabHost() {
       data-testid="top-level-tab-host"
     >
       <PhaseMigrationControllerHost />
+      <TaskMoveControllerHost />
       {homeIsMounted ? (
         <TopLevelSurfaceMount
           mount={homeMount}

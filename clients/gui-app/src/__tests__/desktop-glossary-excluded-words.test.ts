@@ -152,6 +152,12 @@ const ALLOWED: readonly Allowed[] = [
       "the owner ruled the task list's Group by names this choice Environment (Sidebar UX, 2026-12-16)",
   },
   {
+    file: "gui-app/src/components/epics/epics-filter-popover.tsx",
+    text: "Environment",
+    closedBy:
+      "the owner's sidebar and History redesign names this History filter Environment (PR #7019)",
+  },
+  {
     file: "gui-app/src/components/settings/environment/configuration-scope-panel.tsx",
     text: "Environment",
     closedBy:

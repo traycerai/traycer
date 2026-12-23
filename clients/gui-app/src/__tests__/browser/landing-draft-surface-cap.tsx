@@ -8,7 +8,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   MockRunnerHost,
   MockTraycerCli,
@@ -34,6 +34,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE START PAGE, DESKTOP AND PHONE, WITH ITS COLLAPSED TERMINAL PANEL.
@@ -74,9 +75,7 @@ const localHost = {
 
 const PLACEHOLDER_INSTANCE_ID = "landing-panel-row-scroll-placeholder";
 const windowsBridgeValue = { bridge: null, hasHydrated: true } as const;
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 let requestCounter = 0;
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>

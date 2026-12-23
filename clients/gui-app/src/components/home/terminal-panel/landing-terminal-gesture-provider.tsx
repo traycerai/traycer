@@ -131,7 +131,12 @@ export function LandingTerminalGestureProvider(props: {
     }),
     [effectiveDraftId, workspaceHostId],
   );
-  const workspace = useHomeWorkspaceSource(stagingKey, null, workspaceHostId);
+  const workspace = useHomeWorkspaceSource(
+    stagingKey,
+    null,
+    workspaceHostId,
+    null,
+  );
   const liveWorkspacePath = workspace.primaryWorkspacePath;
   const liveWorkspacePaths = workspace.folders;
   const capturedIntent = workspace.capturedIntent;

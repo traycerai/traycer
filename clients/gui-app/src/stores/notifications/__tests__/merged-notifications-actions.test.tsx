@@ -9,7 +9,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
-  HostNotificationsCloudFeedRowV112,
+  HostNotificationsCloudFeedRowV113,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   createNotificationRoomEntryMap,
@@ -327,7 +327,7 @@ function cloudDone(
 /** A team's waiting review count: ended only by the cloud, never by a client. */
 function cloudReviewPending(
   entryId: string,
-): HostNotificationsCloudFeedRowV112 {
+): HostNotificationsCloudFeedRowV113 {
   return {
     entryId,
     originHostId: "00000000-0000-0000-0000-000000000000",

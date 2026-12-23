@@ -856,11 +856,11 @@ describe("the Bots panel lists bots and threads only", () => {
     expect(within(row).getByRole("img", { name: "Slack" })).toBeTruthy();
   });
 
-  it("omits a thread whose parent bot has a different known host or owner under All threads, while keeping a legacy null-authority thread", () => {
+  it("omits a thread whose parent bot has a different known owner under All threads, while keeping one on another host and a legacy null-authority thread", () => {
     mountBotsList([
       bot("botA", 900),
-      chatProjection("th-wrong-host", {
-        title: "Thread th-wrong-host",
+      chatProjection("th-moved", {
+        title: "Thread th-moved",
         userId: OWNER,
         hostId: "other-host",
         chatKind: "thread",
@@ -895,7 +895,10 @@ describe("the Bots panel lists bots and threads only", () => {
       useTaskPanelStore.getState().setThreadFilter(botsListState.tabId, "all");
     });
 
-    expect(threadTitles()).toEqual(["Thread th-legacy"]);
+    expect(threadTitles().sort()).toEqual([
+      "Thread th-legacy",
+      "Thread th-moved",
+    ]);
   });
 
   it("lights my thread row only for my own tile, not another owner's live or published tile sharing its id", () => {
@@ -990,6 +993,61 @@ describe("Show archived", () => {
     expect(headings()).toEqual([]);
   });
 
+  it("restores each archived thread on its own host", async () => {
+    const moved = (id: string, botId: string) => ({
+      ...archived(thread(id, botId, 60)),
+      hostId: "other-host",
+    });
+    mountBotsList([
+      ...SEED,
+      moved("th-a-moved", "botA"),
+      archived(bot("botZ", 50)),
+      moved("th-z-moved", "botZ"),
+    ]);
+    setShowArchived(true);
+    const restoredChats = () =>
+      archiveChats.mutateAsync.mock.calls.map(([input]) => input);
+    const user = userEvent.setup();
+
+    await user.click(
+      within(screen.getByTestId("task-panel-archived-threads-row")).getByRole(
+        "button",
+        { name: "Restore" },
+      ),
+    );
+    expect(restoredChats()).toEqual([
+      expect.objectContaining({
+        chats: [
+          expect.objectContaining({
+            chatId: "th-a-moved",
+            hostId: "other-host",
+          }),
+        ],
+      }),
+    ]);
+
+    archiveChats.mutateAsync.mockClear();
+    await user.click(
+      within(screen.getByTestId("task-panel-archived-bot-row")).getByRole(
+        "button",
+        { name: "Restore" },
+      ),
+    );
+    expect(restoredChats()).toEqual([
+      expect.objectContaining({
+        chats: [expect.objectContaining({ chatId: "botZ", hostId: HOST })],
+      }),
+      expect.objectContaining({
+        chats: [
+          expect.objectContaining({
+            chatId: "th-z-moved",
+            hostId: "other-host",
+          }),
+        ],
+      }),
+    ]);
+  });
+
   it("draws the Archived heading with its empty note while Show archived is on and none exist", () => {
     mountBotsList(SEED);
     setShowArchived(true);
@@ -1024,6 +1082,33 @@ describe("the Bots filter menu", () => {
     await user.click(trigger());
     return user;
   }
+
+  it("shares one status selection between the counter and menu, leaving archive visibility alone", async () => {
+    botsListState.unreadReplies = new Set(["botA"]);
+    mountBotsList(SEED);
+    const counter = screen.getByRole("button", {
+      name: "Show pending chats, 1 unread",
+    });
+    fireEvent.click(counter);
+    const user = await openMenu();
+    expect(
+      await screen.findByRole("menuitemradio", {
+        name: "All pending · 1",
+        checked: true,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("menuitemcheckbox", {
+        name: "Show archived",
+        checked: false,
+      }),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("menuitemradio", { name: "Unread · 1" }));
+    expect(botRowIds()).toEqual(["botA"]);
+    await user.click(screen.getByRole("menuitemradio", { name: "Any status" }));
+    expect(counter.getAttribute("aria-pressed")).toBe("false");
+    expect(botRowIds()).toContain("botB");
+  });
 
   it("returns focus to the filter, pressed without focus, when its menu closes on Escape", async () => {
     mountBotsList(SEED);

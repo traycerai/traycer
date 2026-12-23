@@ -311,11 +311,10 @@ export function railDefaultDue(stored: Record<string, unknown>): boolean {
  */
 const EARLIER_INSTALL_ARRANGEMENT: Pick<
   LayoutArrangement,
-  "tabStripPlacement" | "sidebarSide" | "sideStripView" | "rail"
+  "tabStripPlacement" | "sidebarSide" | "rail"
 > = {
   tabStripPlacement: "top",
   sidebarSide: "left",
-  sideStripView: "layered",
   rail: readRailEntries(EARLIER_INSTALL_RAIL),
 };
 
@@ -606,7 +605,6 @@ function fromShippedRecords(
       taskTabLayout: settings.taskTabLayout,
       tabStripPlacement: EARLIER_INSTALL_ARRANGEMENT.tabStripPlacement,
       sidebarSide: EARLIER_INSTALL_ARRANGEMENT.sidebarSide,
-      sideStripView: EARLIER_INSTALL_ARRANGEMENT.sideStripView,
     }),
   };
 }

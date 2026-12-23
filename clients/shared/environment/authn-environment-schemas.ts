@@ -1,6 +1,7 @@
 // Mirrors the fields the app reads from authn's environment routes. Non-strict,
 // so a field a newer authn adds still parses.
 import { z } from "zod";
+import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   credentialVersionSchema,
@@ -142,6 +143,29 @@ export const authnMcpServerDeleteResponseSchema = lazySchema(() =>
   z.object({ deleted: z.boolean() }),
 );
 
+const GITHUB_TOOLS_URL = CONNECTOR_CATALOGUE.find(
+  (entry) => entry.id === "github",
+)?.url;
+
+export function isMcpServerOAuthConnected(server: AuthnMcpServer): boolean {
+  return (
+    server.status === "CONNECTED" &&
+    server.authType === "OAUTH" &&
+    server.credentials.oauth.present &&
+    server.credentials.pat.present &&
+    !server.credentials.customHeaders.present
+  );
+}
+
+export function hasMcpServerOwnCredential(server: AuthnMcpServer): boolean {
+  if (server.credentials.customHeaders.present) return true;
+  // A browser sign-in entry for GitHub holds only the relay's token.
+  if (server.authType === "OAUTH" && server.url === GITHUB_TOOLS_URL) {
+    return false;
+  }
+  return server.credentials.pat.present && !server.credentials.oauth.present;
+}
+
 /** `variables` is absent from an authn that predates it. */
 export const authnSecretRowSchema = lazySchema(() =>
   z.object({
@@ -156,6 +180,20 @@ export const authnSecretRowSchema = lazySchema(() =>
   }),
 );
 export type AuthnSecretRow = z.infer<typeof authnSecretRowSchema>;
+
+/** Older authn versions ignore the view and return full rows. */
+export const authnConnectorSecretsSchema = lazySchema(() =>
+  z.object({
+    secrets: z.array(
+      authnSecretRowSchema.pick({
+        id: true,
+        name: true,
+        kind: true,
+        hosts: true,
+      }),
+    ),
+  }),
+);
 
 export const authnSecretsListSchema = lazySchema(() =>
   z.object({

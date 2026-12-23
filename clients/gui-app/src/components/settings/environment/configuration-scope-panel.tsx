@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { HostOverrideDropdown } from "./environment-host-controls";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import {
@@ -52,7 +53,11 @@ export function EditingScope(props: {
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
       {/* Too narrow for both, the host control takes its own line with its
           label rather than shrinking to an icon. */}
-      <ButtonGroup aria-label="Editing scope" className="max-w-full flex-wrap">
+      <ButtonGroup
+        aria-label="Editing scope"
+        frame="shared"
+        className="max-w-full flex-wrap"
+      >
         <Button
           size="sm"
           type="button"
@@ -83,7 +88,7 @@ function ScopeHint(props: {
   }
   if (hint === null) return null;
   return (
-    <p className="min-w-0 flex-[1_1_14rem] text-ui-sm text-muted-foreground">
+    <p className="min-w-0 flex-[1_1_14rem] wrap-anywhere text-ui-sm text-muted-foreground">
       {hint}
     </p>
   );
@@ -234,37 +239,82 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
     );
   }
   return (
+    <ScopedHostShell
+      section={props.section}
+      environmentId={props.environmentId}
+      environmentName={name}
+      hostId={hostId}
+      host={host}
+      hosts={hosts}
+      targetState={targetState}
+      provider={provider}
+      canEdit={canEdit}
+      onChooseHost={choose}
+      onProviderChange={setProvider}
+    />
+  );
+}
+
+function ScopedHostShell(props: {
+  readonly section: Section;
+  readonly environmentId: string;
+  readonly environmentName: string;
+  readonly hostId: string;
+  readonly host: EnvironmentOverrideHost | undefined;
+  readonly hosts: ReadonlyArray<EnvironmentOverrideHost>;
+  readonly targetState: EnvironmentOverrideHostList["state"];
+  readonly provider: ProviderLocation | null;
+  readonly canEdit: boolean;
+  readonly onChooseHost: (id: string | null) => void;
+  readonly onProviderChange: (location: ProviderLocation) => void;
+}): ReactNode {
+  const mobile = useIsMobileViewport();
+  const { host } = props;
+  const useProvidersCardShell =
+    props.section === "providers" && host !== undefined;
+  const fillHeight = useProvidersCardShell && !mobile;
+  return (
     <SettingsPanelShell
       title={props.section === "providers" ? "Providers" : "Variables & shells"}
       description={
-        host === undefined ? name : `in ${name} · ${host.displayName}`
+        host === undefined
+          ? props.environmentName
+          : `in ${props.environmentName} · ${host.displayName}`
       }
+      fillHeight={fillHeight}
       scopeControl={
         <EditingScope
           shared={false}
           hostName={host?.displayName ?? null}
-          onEnvironment={() => choose(null)}
+          onEnvironment={() => props.onChooseHost(null)}
         >
           <HostScopeDropdown
-            label={hostScopeLabel(host, targetState)}
-            selectedHostId={hostId}
-            hosts={hosts}
+            label={hostScopeLabel(host, props.targetState)}
+            selectedHostId={props.hostId}
+            hosts={props.hosts}
             os={null}
-            onChoose={choose}
+            onChoose={props.onChooseHost}
           />
         </EditingScope>
       }
-      bodyClassName="overflow-visible border-none bg-transparent"
+      bodyClassName={
+        useProvidersCardShell
+          ? "has-[[data-settings-loading]]:border-transparent has-[[data-settings-loading]]:bg-transparent"
+          : "overflow-visible border-none bg-transparent"
+      }
     >
-      <ScopedHostBody hostKnown={host !== undefined} listState={targetState}>
+      <ScopedHostBody
+        hostKnown={host !== undefined}
+        listState={props.targetState}
+      >
         <HostEditor
-          key={hostId}
-          provider={provider}
-          onProviderChange={setProvider}
+          key={props.hostId}
+          provider={props.provider}
+          onProviderChange={props.onProviderChange}
           section={props.section}
           environmentId={props.environmentId}
-          hostId={hostId}
-          canEdit={canEdit}
+          hostId={props.hostId}
+          canEdit={props.canEdit}
         />
       </ScopedHostBody>
     </SettingsPanelShell>

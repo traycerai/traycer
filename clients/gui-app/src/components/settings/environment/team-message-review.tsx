@@ -1,3 +1,4 @@
+import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { useId, useState, type ReactNode } from "react";
 import {
   ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES,
@@ -72,13 +73,25 @@ const utf8 = new TextEncoder();
 export function TeamMessageReview(): ReactNode {
   const source = useConfigurationSource();
   const session = useVerifiedSession();
-  if (
-    session === null ||
-    source.kind !== "pool" ||
-    source.configuration !== "team" ||
-    source.effectiveRole !== "admin"
-  )
-    return null;
+  if (source.kind !== "pool" || source.configuration !== "team")
+    return (
+      <SettingsPanelShell
+        title="Message review"
+        description="Choose a team to review its messages."
+      >
+        {null}
+      </SettingsPanelShell>
+    );
+  if (session === null) return null;
+  if (source.effectiveRole !== "admin")
+    return (
+      <SettingsPanelShell
+        title="Message review"
+        description="Only team admins can review messages."
+      >
+        {null}
+      </SettingsPanelShell>
+    );
   if (!messageReviewEditorSupported())
     return (
       <MessageReviewSection environmentId={source.environmentId} body={null} />
@@ -490,18 +503,12 @@ function MessageReviewSection(props: {
   readonly body: ReactNode;
 }): ReactNode {
   return (
-    <section
-      className="flex flex-col gap-3"
-      aria-labelledby="team-message-review-heading"
-    >
-      <div className="flex items-baseline justify-between gap-2">
-        <h2 id="team-message-review-heading" className="text-ui-sm font-medium">
-          Message review
-        </h2>
+    <SettingsPanelShell
+      title="Message review"
+      bodyClassName="overflow-visible rounded-none border-none bg-transparent"
+      headerAction={
         <Button
           type="button"
-          variant="link"
-          size="inline"
           onClick={() =>
             openA2aReviewQueue({
               hostId: null,
@@ -511,8 +518,9 @@ function MessageReviewSection(props: {
         >
           Open review queue
         </Button>
-      </div>
+      }
+    >
       {props.body}
-    </section>
+    </SettingsPanelShell>
   );
 }

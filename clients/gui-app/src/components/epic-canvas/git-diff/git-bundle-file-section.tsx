@@ -4,7 +4,9 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { WORKSPACE_FILE_DND_TYPE } from "@/components/epic-canvas/dnd/dnd";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { useOpenEpicId } from "@/lib/epic-selectors";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { DiffViewerPreferences } from "@/lib/diff/diff-viewer-preferences";
 import { getBasename } from "@/lib/path/cross-platform-path";
@@ -50,6 +52,7 @@ interface BundleFileSectionProps {
 export function BundleFileSection(props: BundleFileSectionProps): ReactNode {
   const bundleFindRegistration = useBundleDiffFindRegistrationContext();
   const { openTile } = useEpicTileNavigation();
+  const epicId = useOpenEpicId();
   const toggleCollapsed = useEpicCanvasStore(
     (s) => s.toggleGitDiffBundleFileCollapsedInTab,
   );
@@ -60,25 +63,23 @@ export function BundleFileSection(props: BundleFileSectionProps): ReactNode {
   const totalChangedLines = props.file.insertions + props.file.deletions;
   const isLarge = totalChangedLines > BUNDLE_INLINE_LINE_THRESHOLD;
 
+  const fileTile = useMemo(
+    () =>
+      workspaceFileRefFromTreePath(
+        props.node.hostId,
+        props.node.diff.runningDir,
+        props.file.path,
+        getBasename(props.file.path),
+      ),
+    [props.file.path, props.node.hostId, props.node.diff.runningDir],
+  );
   const handleOpenFileTile = useCallback(() => {
-    const tile = workspaceFileRefFromTreePath(
-      props.node.hostId,
-      props.node.diff.runningDir,
-      props.file.path,
-      getBasename(props.file.path),
-    );
-    if (tile === null) return;
+    if (fileTile === null) return;
     openTile(
-      tileIntent(tile, { tabId: props.viewTabId }, "explicit", "direct_ui"),
+      tileIntent(fileTile, { tabId: props.viewTabId }, "explicit", "direct_ui"),
       "user",
     );
-  }, [
-    openTile,
-    props.file.path,
-    props.node.hostId,
-    props.node.diff.runningDir,
-    props.viewTabId,
-  ]);
+  }, [fileTile, openTile, props.viewTabId]);
 
   const handleToggleCollapsed = useCallback(() => {
     toggleCollapsed(props.viewTabId, props.node.id, props.file.path);
@@ -116,6 +117,16 @@ export function BundleFileSection(props: BundleFileSectionProps): ReactNode {
       headerRow={headerRow}
       headerStats={<GitChangedFileStats file={props.file} className="flex" />}
       onOpenFileTile={handleOpenFileTile}
+      fileDragData={
+        fileTile === null
+          ? null
+          : {
+              kind: WORKSPACE_FILE_DND_TYPE,
+              epicId,
+              viewTabId: props.viewTabId,
+              ref: fileTile,
+            }
+      }
       findFilePath={props.file.path}
       bundleFindFileId={bundleFindFileId}
     >

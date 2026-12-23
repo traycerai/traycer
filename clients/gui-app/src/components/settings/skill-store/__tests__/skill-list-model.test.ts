@@ -58,7 +58,11 @@ import {
 
 /** The environment's skills as the app reads them, once parsed. */
 function answered(skills: readonly ListedSkill[]): readonly AnsweredSkill[] {
-  return skillListSchema.parse({ reviewer: true, skills }).skills;
+  return skillListSchema.parse({
+    reviewer: true,
+    newSkillsMode: "self_evolving",
+    skills,
+  }).skills;
 }
 
 function answeredDeleted(
@@ -490,7 +494,7 @@ describe("where Traycer's built-ins are listed", () => {
     });
   });
 
-  it("omits fallbackReview for a pinned Frozen built-in with a waiting update while keeping it for a Follows built-in", () => {
+  it("omits fallbackReview for a Supervised built-in with a waiting update while keeping it for a following built-in", () => {
     const shipped: readonly ShippedSkill[] = [
       { id: "traycer-pinned", name: "traycer-pinned", description: "Shipped." },
       {
@@ -499,13 +503,13 @@ describe("where Traycer's built-ins are listed", () => {
         description: "Shipped.",
       },
     ];
-    const pinnedFrozen = withWaiting(
+    const supervised = withWaiting(
       listedSkill({
         skillId: "copy-pinned",
         owner: TEAM_OWNER,
         builtIn: { name: "traycer-pinned", settled: "s1" },
         shared: "s1",
-        mode: "frozen",
+        mode: "supervised",
         inUse: null,
       }),
       "update-v2",
@@ -517,7 +521,7 @@ describe("where Traycer's built-ins are listed", () => {
         owner: TEAM_OWNER,
         builtIn: { name: "traycer-follows", settled: "s1" },
         shared: "s1",
-        mode: "follows",
+        mode: "auto_update",
         inUse: null,
       }),
       "change-v1",
@@ -525,7 +529,7 @@ describe("where Traycer's built-ins are listed", () => {
     );
     const rows = listRows(
       TEAM_ENVIRONMENT,
-      answered([pinnedFrozen, followsWaiting]),
+      answered([supervised, followsWaiting]),
       shipped,
       [],
     );
@@ -693,8 +697,8 @@ describe("where Traycer's built-ins are listed", () => {
     expect(rows.map((row) => row.key)).toEqual(["copy-review"]);
   });
 
-  it("starts an untouched shipped built-in as Follows Traycer, keeps a pinned Frozen built-in even when no longer shipped, and preserves repo source metadata", () => {
-    const pinnedFrozen = listedSkill({
+  it("starts an untouched shipped built-in as Follows Traycer, keeps a Frozen built-in even when no longer shipped, and preserves repo source metadata", () => {
+    const retiredFrozen = listedSkill({
       skillId: "copy-retired-frozen",
       owner: TEAM_OWNER,
       builtIn: {
@@ -709,7 +713,7 @@ describe("where Traycer's built-ins are listed", () => {
     });
     const repoSkill = {
       ...skillOn(TEAM_OWNER, "deploy-checks", [WHOLE_ENVIRONMENT]),
-      mode: "frozen" as const,
+      mode: "supervised" as const,
       source: {
         kind: "repo" as const,
         label: "acme/skills",
@@ -718,19 +722,19 @@ describe("where Traycer's built-ins are listed", () => {
     };
     const untouchedRepoSkill = {
       ...skillOn(TEAM_OWNER, "untouched-repo", [WHOLE_ENVIRONMENT]),
-      mode: "frozen" as const,
+      mode: "supervised" as const,
       source: { kind: "repo" as const, label: "acme/skills" },
     };
     const rows = listRows(
       TEAM_ENVIRONMENT,
-      answered([pinnedFrozen, repoSkill, untouchedRepoSkill]),
+      answered([retiredFrozen, repoSkill, untouchedRepoSkill]),
       SHIPPED,
       [],
     );
 
     const byName = new Map(rows.map((row) => [row.name, row]));
     expect(byName.get("traycer-review")).toMatchObject({
-      mode: "follows",
+      mode: "auto_update",
       source: { kind: "built_in" },
       customized: false,
     });
@@ -740,24 +744,24 @@ describe("where Traycer's built-ins are listed", () => {
       customized: false,
     });
     expect(byName.get("deploy-checks")).toMatchObject({
-      mode: "frozen",
+      mode: "supervised",
       source: { kind: "repo", label: "acme/skills" },
       customized: true,
     });
     expect(byName.get("untouched-repo")).toMatchObject({
-      mode: "frozen",
+      mode: "supervised",
       source: { kind: "repo", label: "acme/skills" },
       customized: false,
     });
   });
 
-  it("treats a pinned Frozen built-in at its stored environment level rather than app-folder level on a bot pick", () => {
+  it("treats a Supervised built-in at its stored environment level rather than app-folder level on a bot pick", () => {
     const everywhere = skillWithCopy(TEAM_OWNER, "everywhere-review", {
       name: "traycer-review",
       places: [EVERYWHERE],
     });
-    const pinnedFrozen = listedSkill({
-      skillId: "copy-frozen",
+    const supervised = listedSkill({
+      skillId: "copy-supervised",
       owner: TEAM_OWNER,
       builtIn: {
         name: "traycer-review",
@@ -765,7 +769,7 @@ describe("where Traycer's built-ins are listed", () => {
         places: [WHOLE_ENVIRONMENT],
       },
       shared: "s1",
-      mode: "frozen",
+      mode: "supervised",
       inUse: null,
     });
     const following = listedSkill({
@@ -777,19 +781,20 @@ describe("where Traycer's built-ins are listed", () => {
         places: [WHOLE_ENVIRONMENT],
       },
       shared: "s1",
-      mode: "follows",
+      mode: "auto_update",
       inUse: null,
     });
 
-    const frozenList = listFor(RELEASE_BOT_PICK, [pinnedFrozen, everywhere]);
-    const frozenRows = listedRows(frozenList);
+    const supervisedList = listFor(RELEASE_BOT_PICK, [supervised, everywhere]);
+    const supervisedRows = listedRows(supervisedList);
     expect(
-      frozenRows.find((row) => row.skill?.skillId === "copy-frozen")?.notInUse,
+      supervisedRows.find((row) => row.skill?.skillId === "copy-supervised")
+        ?.notInUse,
     ).toBeNull();
     expect(
-      frozenRows.find((row) => row.skill?.skillId === "everywhere-review")
+      supervisedRows.find((row) => row.skill?.skillId === "everywhere-review")
         ?.notInUse?.usedInstead?.skillId,
-    ).toBe("copy-frozen");
+    ).toBe("copy-supervised");
 
     const followingList = listFor(RELEASE_BOT_PICK, [following, everywhere]);
     const followingRows = listedRows(followingList);

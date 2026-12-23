@@ -1311,6 +1311,25 @@ export function liveRemoteSessionHostIds(userId: string): readonly string[] {
   return Array.from(hostIds);
 }
 
+/**
+ * Whether `userId` holds an active (neither superseded nor terminally closed)
+ * remote session to `hostId`, ready or still dialing/reconnecting.
+ */
+export function hasOpenRemoteSession(hostId: string, userId: string): boolean {
+  for (const entry of entriesByKey.values()) {
+    if (
+      entry.identity.openAuth !== "local-host" &&
+      entry.identity.hostId === hostId &&
+      entry.identity.userId === userId &&
+      !entry.superseded &&
+      !entry.session.isClosed()
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function hasReadyRemoteSession(hostId: string): boolean {
   for (const entry of entriesByKey.values()) {
     if (

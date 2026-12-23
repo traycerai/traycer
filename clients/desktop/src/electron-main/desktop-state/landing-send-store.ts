@@ -4008,8 +4008,14 @@ function sameChatDraftSubmission(
   current: TrackedChatSend,
   requested: ChatDraftSend,
 ): boolean {
+  const submissionMatches =
+    current.submissionFingerprint === requested.submissionFingerprint ||
+    (current.submissionFingerprint !== undefined &&
+      current.fallbackSubmissionFingerprint !== undefined &&
+      current.fallbackSubmissionFingerprint ===
+        requested.submissionFingerprint);
   if (
-    current.submissionFingerprint !== requested.submissionFingerprint ||
+    !submissionMatches ||
     current.queueEditProof?.messageId !== requested.queueEditProof?.messageId ||
     current.queueEditProof?.fingerprint !==
       requested.queueEditProof?.fingerprint

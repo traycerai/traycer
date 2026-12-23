@@ -21,6 +21,10 @@ import type {
   TaskEnvironmentAttachmentRequest,
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
+import type {
+  TaskMoveCall,
+  TaskMoveResult,
+} from "@traycer-clients/shared/host-client/task-move";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import { ipcRenderer } from "electron";
@@ -32,7 +36,7 @@ import {
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation-types";
 import type {
   DeregisterHostFetchResult,
-  HostListFetchResult,
+  DesktopHostListFetchResult,
   ListUserSessionsFetchResult,
   MintHostCredentialFetchResult,
   MintHostCredentialRequest,
@@ -157,7 +161,7 @@ export interface AuthBridgeSurface {
   validateAuthTokenIdentity(
     token: string,
   ): Promise<AuthIdentityValidationResult>;
-  listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult>;
+  listRegisteredHosts(bearerToken: string): Promise<DesktopHostListFetchResult>;
   listUserSessions(bearerToken: string): Promise<ListUserSessionsFetchResult>;
   revokeUserSession(
     bearerToken: string,
@@ -223,6 +227,7 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult>;
+  taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult>;
   skillsRequest(
     bearerToken: string,
     route: SkillsRoute,
@@ -350,7 +355,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
       invokeRunnerHost(
         RunnerHostInvoke.listRegisteredHosts,
         bearerToken,
-      ) as Promise<HostListFetchResult>,
+      ) as Promise<DesktopHostListFetchResult>,
 
     listUserSessions: (bearerToken) =>
       invokeRunnerHost(
@@ -503,6 +508,12 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         request,
       ) as Promise<BotConnectorSettingsResult>,
+    taskMove: (bearerToken, call) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.taskMove,
+        bearerToken,
+        call,
+      ) as Promise<TaskMoveResult>,
     skillsRequest: (bearerToken, route, body) =>
       invokeRunnerHost(
         RunnerHostInvoke.skillsRequest,

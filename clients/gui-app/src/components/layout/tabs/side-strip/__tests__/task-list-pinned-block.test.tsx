@@ -29,29 +29,31 @@ import {
   NotificationIndicatorsContext,
   createNotificationIndicatorsStore,
 } from "@/components/notifications/notification-indicator-context";
-import { EMPTY_NOTIFICATION_INDICATOR_STATE } from "@/stores/notifications/notification-indicator-state";
 import {
   OrganizationContext,
   type OrganizationContextValue,
 } from "@/hooks/organization/organization-context";
+import { hostTaskReadsOf } from "@/lib/epics/host-task-reads";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { tabItemId, tabRefKey } from "@/stores/tabs/layout";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
 import { TaskList } from "../task-list";
 import {
-  TASK_LIST_PINNED_KEY,
+  TASK_LIST_PERSONAL_ID,
   type TaskListGroupBy,
 } from "../task-list-grouping";
 import { coolAllEpics, warmEpic } from "./warm-epic-fixture";
 import {
   HOST_A,
+  OTHER,
   TEAM,
   VIEWER,
   computerEntry,
@@ -59,6 +61,7 @@ import {
   draftTab,
   epicTab,
   inTeam,
+  inTeamByOther,
   mine,
   mineFactory,
   openItems,
@@ -141,6 +144,12 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", async (importOriginal) => {
     usePendingSetPinnedChanges: () => {
       const live = actual.usePendingSetPinnedChanges();
       return pinnedState.pendingChangesOverride ?? live;
+    },
+    usePendingSetPinnedEpicIds: () => {
+      const live = actual.usePendingSetPinnedEpicIds();
+      return pinnedState.pendingChangesOverride !== null
+        ? new Set(pinnedState.pendingChangesOverride.keys())
+        : live;
     },
   };
 });
@@ -303,10 +312,13 @@ async function renderList(
 
 function pinnedRowIds(): readonly string[] {
   return Array.from(
-    sectionOf(TASK_LIST_PINNED_KEY).querySelectorAll<HTMLElement>(
-      "[data-task-list-row]",
+    document.querySelectorAll<HTMLElement>(
+      '[data-task-list-row][data-pinned="true"]',
     ),
-  ).map((element) => element.getAttribute("data-task-list-row") ?? "");
+  ).flatMap((element) => {
+    const id = element.getAttribute("data-task-list-row");
+    return id === null ? [] : [id];
+  });
 }
 
 function hoverCardOf(id: string): HTMLElement {
@@ -342,6 +354,10 @@ function setPinned(
 beforeEach(() => {
   vi.clearAllMocks();
   resetWorld();
+  useHostLocalTasksStore.setState(
+    useHostLocalTasksStore.getInitialState(),
+    true,
+  );
   indicatorStore.setState({ epics: {}, chats: {} });
   pinnedState.data = undefined;
   pinnedState.isPlaceholderData = false;
@@ -355,19 +371,26 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   __resetAgentActivityStoreForTests();
+  useHostLocalTasksStore.setState(
+    useHostLocalTasksStore.getInitialState(),
+    true,
+  );
   queryClient.clear();
   indicatorStore.setState({ epics: {}, chats: {} });
   useTabVisualOrderStore.setState({ keys: null });
   vi.useRealTimers();
 });
 
-describe("TaskList Pinned block", () => {
-  it.each<TaskListGroupBy>(["none", "environment", "ownership"])(
-    "places Pinned first under %s grouping and never repeats a pinned open task below",
+describe("TaskList section pins", () => {
+  it.each<TaskListGroupBy>(["kind", "environment", "ownership"])(
+    "keeps open pinned rows in their section with a clickable pin button and close control under %s grouping, while excluding closed History pins",
     async (grouping) => {
       setGroupBy(grouping);
-      const openPin = mine("p-open");
+      const openPin = inTeam("p-open");
       const closedPin = inTeam("p-closed");
+      let sectionKey = "mine";
+      if (grouping === "kind") sectionKey = "tasks";
+      else if (grouping === "environment") sectionKey = TEAM.environmentId;
       const unpinnedPersonal = mine("u-personal");
       const unpinnedTeam = inTeam("u-team");
       const unpinnedShared = sharedWithMe("u-shared");
@@ -388,134 +411,88 @@ describe("TaskList Pinned block", () => {
 
       await renderList(createOrganization(() => undefined));
 
-      expect(sectionKeys()[0]).toBe(TASK_LIST_PINNED_KEY);
-      expect(pinnedRowIds()).toEqual(["p-open", "p-closed"]);
-      // Pinned rows never carry strip drag attributes or repeat below.
+      expect(sectionKeys()).toContain(sectionKey);
+      expect(pinnedRowIds()).toEqual(["p-open"]);
       expect(
-        sectionOf(TASK_LIST_PINNED_KEY).querySelector("[data-strip-item-id]"),
+        document.querySelector('[data-task-list-row="p-closed"]'),
       ).toBeNull();
+      const openRow = sectionOf(sectionKey).querySelector<HTMLElement>(
+        '[data-task-list-row="p-open"][data-pinned="true"]',
+      );
+      if (openRow === null) throw new Error("missing pinned open row");
+      const pinButton = within(openRow).getByTestId("task-list-row-pin");
+      expect(pinButton.tagName).toBe("BUTTON");
+      expect(pinButton.getAttribute("aria-pressed")).toBe("true");
+      expect(pinButton.getAttribute("aria-label")).toBe(
+        "Unpin p-open from top",
+      );
+      expect(openRow.textContent).toContain("Pinned, ");
+      // Pinned open tabs remain closable so closing removes them from the sidebar while leaving them pinned in History.
+      expect(within(openRow).getByTestId("tab-close-epic-p-open")).toBeTruthy();
       expect(
-        document.querySelectorAll('[data-task-list-row="p-open"]'),
-      ).toHaveLength(1);
+        sectionOf(sectionKey).querySelector(
+          `[data-testid="section-pinned-divider-${sectionKey}"]`,
+        ),
+      ).toBeNull();
     },
   );
 
-  it("draws a task open only inside a split pair as a closed row in Pinned (no close button, TaskCardStatus handles tabId: null) while keeping the pair below", async () => {
+  it("keeps a split pair of a pinned task as one row in the unpinned slice without duplicating it and still offers Unpin in its context menu", async () => {
     const splitPin = mine("p-split");
     const partner = mine("partner");
     const pair = splitOf(epicTab("p-split"), epicTab("partner"));
     openItems([pair], [splitPin, partner], pair.id);
-    // Warm the epic so TaskHoverCard takes OpenTaskCard and renders real TaskCardStatus with tabId: null.
     warmEpic("p-split", []);
     setPinned([splitPin], { isPlaceholderData: false, version: "1" });
 
     await renderList(createOrganization(() => undefined));
-    vi.useFakeTimers({ shouldAdvanceTime: true });
 
-    expect(pinnedRowIds()).toEqual(["p-split"]);
-    expect(screen.getByTestId("pinned-task-row-p-split")).toBeTruthy();
-    expect(rowsOf("all")).toEqual([["all", "tab-epic-p-split"]]);
+    expect(pinnedRowIds()).toEqual([]);
+    expect(rowsOf("tasks")).toEqual([["tasks", "tab-epic-p-split"]]);
 
-    const card = hoverCardOf("p-split");
-    expect(within(card).getByText("p-split")).toBeTruthy();
-    expect(within(card).queryByTestId("task-hover-card-status")).toBeNull();
-    expect(within(card).queryByRole("button", { name: /^Close/ })).toBeNull();
+    fireEvent.contextMenu(screen.getByTestId("tab-epic-p-split"));
+    const pinItem = await screen.findByTestId("tab-pin-history-p-split");
+    expect(pinItem.textContent).toBe("Unpin");
   });
 
-  it("keeps a split-only pin and its split row in sync as the task reply is read", async () => {
-    const splitPin = mine("p-split");
-    const partner = mine("partner");
-    const pair = splitOf(epicTab("p-split"), epicTab("partner"));
-    openItems([pair], [splitPin, partner], pair.id);
-    warmEpic("p-split", []);
-    setPinned([splitPin], { isPlaceholderData: false, version: "1" });
-    indicatorStore.setState({
-      epics: {
-        "p-split": {
-          ...EMPTY_NOTIFICATION_INDICATOR_STATE,
-          pendingFork: false,
-          unreadDone: true,
-          unreadCount: 0,
-        },
-      },
-      chats: {},
-    });
-
-    const { rerender } = await renderList(createOrganization(() => undefined));
-    const pinnedTitle = (): HTMLElement => {
-      const title = screen
-        .getByTestId("pinned-task-row-p-split")
-        .querySelector<HTMLElement>('[data-testid="task-list-row-name"]');
-      if (title === null) throw new Error("pinned task title is missing");
-      return title;
-    };
-    const splitTitle = (): HTMLElement =>
-      within(screen.getByTestId("tab-epic-p-split")).getByTestId(
-        "side-tab-title",
-      );
-
-    expect(pinnedTitle().textContent).toContain(", unread");
-    expect(splitTitle().textContent).toContain(", unread");
-    expect(pinnedTitle().className).toContain("font-bold");
-    expect(pinnedTitle().className).not.toContain("font-semibold");
-    expect(splitTitle().className).toContain("font-bold");
-    expect(splitTitle().className).not.toContain("font-semibold");
-
-    act(() => {
-      indicatorStore.setState({ epics: {}, chats: {} });
-    });
-    rerender();
-    expect(pinnedTitle().textContent).not.toContain(", unread");
-    expect(splitTitle().textContent).not.toContain(", unread");
-    expect(pinnedTitle().className).not.toContain("font-bold");
-    expect(pinnedTitle().className).not.toContain("font-semibold");
-    expect(splitTitle().className).not.toContain("font-bold");
-    expect(splitTitle().className).not.toContain("font-semibold");
-  });
-
-  it("shows people mark and environment name on closed pinned rows even under Environment grouping, and registers only cloud closed pins with organization context", async () => {
+  it("omits redundant people and environment marks on pinned team tabs under Environment grouping", async () => {
     setGroupBy("environment");
-    const closedTeamPin = inTeam("p-team");
-    const closedLocalPin: ListTaskLight = { ...mine("p-local"), home: "local" };
+    const openTeamPin = inTeamByOther("p-team");
     const openTeamUnpinned = inTeam("u-team");
-    openTabs([epicTab("u-team")], [openTeamUnpinned], "u-team");
-    setPinned([closedTeamPin, closedLocalPin], {
+    openTabs(
+      [epicTab("p-team"), epicTab("u-team")],
+      [openTeamPin, openTeamUnpinned],
+      "u-team",
+    );
+    setPinned([openTeamPin], {
       isPlaceholderData: false,
       version: "1",
     });
-    const registeredBatches: (readonly string[])[] = [];
 
-    await renderList(
-      createOrganization((ids) => {
-        registeredBatches.push(ids);
-      }),
-    );
+    await renderList(createOrganization(() => undefined));
     vi.useFakeTimers({ shouldAdvanceTime: true });
 
-    const pinnedTeamRow = screen.getByTestId("pinned-task-row-p-team");
+    const pinnedTeamRow = sectionOf(
+      TEAM.environmentId,
+    ).querySelector<HTMLElement>('[data-task-list-row="p-team"]');
+    if (pinnedTeamRow === null) throw new Error("missing p-team row");
     expect(
-      within(pinnedTeamRow).getByTestId("task-list-row-people"),
-    ).toBeTruthy();
-    // The unpinned open team task under the acme heading has no people mark.
+      within(pinnedTeamRow).queryByTestId("task-list-row-people"),
+    ).toBeNull();
     expect(
       within(sectionOf(TEAM.environmentId)).queryByTestId(
         "task-list-row-people",
       ),
     ).toBeNull();
 
-    // Closed pinned row names its environment on its hover card under Environment.
+    // The Environment heading already names this row's environment.
     const pinnedCard = hoverCardOf("p-team");
     expect(
-      within(pinnedCard).getByTestId("task-hover-card-environment").textContent,
-    ).toBe("acme");
-
-    // Local-home closed pin is skipped when registering cloud tasks with OrganizationContext.
-    const registeredIds = registeredBatches.flat();
-    expect(registeredIds).toContain("p-team");
-    expect(registeredIds).not.toContain("p-local");
+      within(pinnedCard).queryByTestId("task-hover-card-environment"),
+    ).toBeNull();
   });
 
-  it("keeps factories in order among tasks with no separate factories lane", async () => {
+  it("keeps factories in their own section before tasks", async () => {
     const f1 = mineFactory("f1");
     const t1 = mine("t1");
     const f2 = mineFactory("f2");
@@ -524,21 +501,22 @@ describe("TaskList Pinned block", () => {
 
     await renderList(createOrganization(() => undefined));
 
-    expect(sectionKeys()).toEqual(["all"]);
-    expect(rowsOf("all")).toEqual([
-      ["all", "tab-epic-t1"],
-      ["all", "tab-epic-f1"],
-      ["all", "tab-epic-f2"],
+    expect(sectionKeys()).toEqual(["factories", "tasks"]);
+    expect(rowsOf("factories")).toEqual([
+      ["factories", "tab-epic-f1"],
+      ["factories", "tab-epic-f2"],
     ]);
+    expect(rowsOf("tasks")).toEqual([["tasks", "tab-epic-t1"]]);
   });
 
-  it("folds Pinned keeping only the active open pinned row visible, shows the fold mark for hidden working open pins, and counts all pinned rows", async () => {
+  it("collapses a section completely when another section stays open, shows the fold mark for hidden working open pins, and counts only open rows", async () => {
+    const factory = mineFactory("f-open");
     const activePin = mine("p-active");
     const workingPin = mine("p-working");
     const closedPin = mine("p-closed");
     openTabs(
-      [epicTab("p-active"), epicTab("p-working")],
-      [activePin, workingPin],
+      [epicTab("f-open"), epicTab("p-active"), epicTab("p-working")],
+      [factory, activePin, workingPin],
       "p-active",
     );
     setPinned([activePin, workingPin, closedPin], {
@@ -551,22 +529,30 @@ describe("TaskList Pinned block", () => {
       "connected",
     );
     useSideTabStripStore.setState({
-      foldedSectionKeys: [TASK_LIST_PINNED_KEY],
+      foldedSectionKeys: ["tasks"],
     });
 
     await renderList(createOrganization(() => undefined));
 
-    const toggle = screen.getByRole("button", { name: "Pinned, 3" });
+    const toggle = screen.getByRole("button", { name: "Tasks, 2" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(toggle.getAttribute("aria-describedby")).toBeTruthy();
     const describedBy = toggle.getAttribute("aria-describedby") ?? "";
     expect(document.getElementById(describedBy)?.textContent).toMatch(
       /working/i,
     );
-    expect(pinnedRowIds()).toEqual(["p-active"]);
+    // Collapsed panel hides its entire body while keeping remaining panels collapsible.
+    expect(screen.queryByTestId("tab-epic-p-active")).toBeNull();
+    expect(screen.queryByTestId("tab-epic-p-working")).toBeNull();
+    expect(screen.getByTestId("tab-epic-f-open")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("button", { name: "Factories, 1" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
   });
 
-  it("counts closed pinned rows in the header (excluding drafts) and skips closed pinned rows in visualOrderOf", async () => {
+  it("counts only open rows in the header (excluding drafts and closed History pins) and puts open pins before unpinned tabs in visualOrderOf", async () => {
     const closedPin = mine("p-closed");
     const openPin = mine("p-open");
     const unpinned = mine("u1");
@@ -580,9 +566,8 @@ describe("TaskList Pinned block", () => {
 
     await renderList(createOrganization(() => undefined));
 
-    // p-closed + p-open + u1 = 3 (draft excluded).
-    expect(screen.getByTestId("task-list-count").textContent).toBe("3");
-    // Open pinned tab comes before unpinned tabs; closed pinned row is skipped.
+    // p-open + u1 = 2 (draft and closed History pin excluded).
+    expect(screen.getByTestId("task-list-count").textContent).toBe("2");
     expect(useTabVisualOrderStore.getState().keys).toEqual([
       tabRefKey(refOf(epicTab("p-open"))),
       tabRefKey(refOf(epicTab("u1"))),
@@ -590,7 +575,7 @@ describe("TaskList Pinned block", () => {
     ]);
   });
 
-  it("draws Pinned from a saved copy before the live read answers, and removes the block on E_HOST_UNSUPPORTED", async () => {
+  it("draws open pins from a saved copy before the live read answers, and returns them to the unpinned slice on E_HOST_UNSUPPORTED", async () => {
     const pinnedTask = mine("p1");
     const unpinnedTask = mine("u1");
     openTabs([epicTab("p1"), epicTab("u1")], [pinnedTask, unpinnedTask], "u1");
@@ -598,10 +583,10 @@ describe("TaskList Pinned block", () => {
 
     const { rerender } = await renderList(createOrganization(() => undefined));
 
-    expect(sectionKeys()).toEqual([TASK_LIST_PINNED_KEY, "all"]);
+    expect(sectionKeys()).toEqual(["tasks"]);
     expect(pinnedRowIds()).toEqual(["p1"]);
 
-    // Live read answers E_HOST_UNSUPPORTED -> no data, block disappears, p1 returns below.
+    // Live read answers E_HOST_UNSUPPORTED -> no data, p1 returns to unpinned lane.
     pinnedState.data = undefined;
     pinnedState.isPlaceholderData = false;
     pinnedState.error = new HostRpcError({
@@ -613,14 +598,15 @@ describe("TaskList Pinned block", () => {
     });
     rerender();
 
-    expect(sectionKeys()).toEqual(["all"]);
-    expect(rowsOf("all").map(([, id]) => id)).toEqual([
+    expect(sectionKeys()).toEqual(["tasks"]);
+    expect(pinnedRowIds()).toEqual([]);
+    expect(rowsOf("tasks").map(([, id]) => id)).toEqual([
       "tab-epic-p1",
       "tab-epic-u1",
     ]);
   });
 
-  it("moves rows on pin/unpin clicks via pending changes, stays put across refetch, and restores on failure", async () => {
+  it("moves open rows between pinned and unpinned slices via pending changes, stays put across refetch, and restores on failure", async () => {
     const p1 = mine("p1");
     const u1 = mine("u1");
     openTabs([epicTab("p1"), epicTab("u1")], [p1, u1], "u1");
@@ -628,38 +614,38 @@ describe("TaskList Pinned block", () => {
 
     const { rerender } = await renderList(createOrganization(() => undefined));
     expect(pinnedRowIds()).toEqual(["p1"]);
-    expect(rowsOf("all").map(([, id]) => id)).toEqual(["tab-epic-u1"]);
+    expect(rowsOf("tasks").map(([, id]) => id)).toEqual(["tab-epic-u1"]);
 
-    // 1. Clicking Pin on u1 moves it into Pinned immediately.
+    // 1. Clicking Pin on u1 moves it into the pinned slice immediately.
     pinnedState.pendingChangesOverride = new Map([["u1", true]]);
     rerender();
     expect(pinnedRowIds()).toEqual(["p1", "u1"]);
-    expect(sectionKeys()).toEqual([TASK_LIST_PINNED_KEY]);
+    expect(sectionKeys()).toEqual(["tasks"]);
 
     // Refetch settles with u1 included and pending change clears -> stays put with no flicker.
     setPinned([p1, u1], { isPlaceholderData: false, version: "2" });
     pinnedState.pendingChangesOverride = new Map();
     rerender();
     expect(pinnedRowIds()).toEqual(["p1", "u1"]);
-    expect(sectionKeys()).toEqual([TASK_LIST_PINNED_KEY]);
+    expect(sectionKeys()).toEqual(["tasks"]);
 
-    // 2. Clicking Unpin on p1 moves it back below immediately.
+    // 2. Clicking Unpin on p1 moves it back below immediately while keeping it open.
     pinnedState.pendingChangesOverride = new Map([["p1", false]]);
     rerender();
     expect(pinnedRowIds()).toEqual(["u1"]);
-    expect(rowsOf("all").map(([, id]) => id)).toEqual(["tab-epic-p1"]);
+    expect(rowsOf("tasks").map(([, id]) => id)).toEqual(["tab-epic-p1"]);
 
-    // Failed write clears pending change while list still contains p1 -> p1 returns to Pinned.
+    // Failed write clears pending change while list still contains p1 -> p1 returns to pinned slice.
     pinnedState.pendingChangesOverride = new Map();
     rerender();
     expect(pinnedRowIds()).toEqual(["p1", "u1"]);
-    expect(sectionKeys()).toEqual([TASK_LIST_PINNED_KEY]);
+    expect(sectionKeys()).toEqual(["tasks"]);
   });
 
-  it("shows the Unpinned toast and dispatches Undo when unpinning the last closed pinned row unmounts both the row and PinnedSectionBlock", async () => {
+  it("unpins an open pinned row when its right-side pin button is clicked, shows the Unpinned toast, and dispatches Undo", async () => {
     const lastPin = mine("p-last");
     const unpinned = mine("u1");
-    openTabs([epicTab("u1")], [unpinned], "u1");
+    openTabs([epicTab("p-last"), epicTab("u1")], [lastPin, unpinned], "u1");
     setPinned([lastPin], { isPlaceholderData: false, version: "1" });
 
     const requests: SetEpicPinnedRequest[] = [];
@@ -686,26 +672,22 @@ describe("TaskList Pinned block", () => {
     };
 
     await renderList(createOrganization(() => undefined));
-    expect(sectionKeys()).toEqual([TASK_LIST_PINNED_KEY, "all"]);
+    expect(pinnedRowIds()).toEqual(["p-last"]);
 
-    const closedRow = screen.getByTestId("pinned-task-row-p-last");
-    expect(
-      closedRow.querySelector('[data-testid="task-list-row-name"]')
-        ?.textContent,
-    ).not.toContain(", unread");
-    expect(
-      closedRow
-        .querySelector('[data-testid="task-list-row-name"]')
-        ?.classList.contains("font-bold"),
-    ).toBe(false);
-    fireEvent.contextMenu(closedRow);
-    const unpinItem = await screen.findByTestId("pinned-row-unpin-p-last");
-    fireEvent.click(unpinItem);
+    const pinRow = document.querySelector<HTMLElement>(
+      '[data-task-list-row="p-last"][data-pinned="true"]',
+    );
+    if (pinRow === null) throw new Error("missing p-last pinned row");
+    const pinButton = within(pinRow).getByTestId("task-list-row-pin");
+    fireEvent.click(pinButton);
 
     await unpinDispatched;
-    // The real pending change unmounts both PinnedTaskRow and PinnedSectionBlock while RPC is in flight.
-    await waitFor(() => expect(sectionKeys()).toEqual(["all"]));
-    expect(screen.queryByTestId("pinned-task-row-p-last")).toBeNull();
+    // The real pending change moves the open tab out of the pinned slice into the unpinned lane while RPC is in flight.
+    await waitFor(() => expect(pinnedRowIds()).toEqual([]));
+    expect(rowsOf("tasks").map(([, id]) => id)).toEqual([
+      "tab-epic-p-last",
+      "tab-epic-u1",
+    ]);
     expect(requests).toEqual([{ epicId: "p-last", pinned: false }]);
 
     act(() => {
@@ -730,6 +712,36 @@ describe("TaskList Pinned block", () => {
       { epicId: "p-last", pinned: false },
       { epicId: "p-last", pinned: true },
     ]);
+  });
+
+  it("closes an open pinned tab without calling epic.setPinned, removing it from the sidebar and dropping an empty section", async () => {
+    const pinnedFactory = mineFactory("f-pin");
+    const unpinnedTask = mine("u1");
+    const requests: SetEpicPinnedRequest[] = [];
+    pinnedState.setPinnedHandler = (request) => {
+      requests.push(request);
+      return { pinned: request.pinned };
+    };
+    openTabs(
+      [epicTab("f-pin"), epicTab("u1")],
+      [pinnedFactory, unpinnedTask],
+      "u1",
+    );
+    setPinned([pinnedFactory], { isPlaceholderData: false, version: "1" });
+
+    const { rerender } = await renderList(createOrganization(() => undefined));
+    expect(sectionKeys()).toEqual(["factories", "tasks"]);
+    expect(pinnedRowIds()).toEqual(["f-pin"]);
+
+    // Closing the pinned factory tab removes it from the sidebar and drops the empty Factories section without unpinning.
+    const closeBtn = screen.getByTestId("tab-close-epic-f-pin");
+    fireEvent.click(closeBtn);
+    openTabs([epicTab("u1")], [unpinnedTask], "u1");
+    rerender();
+
+    expect(requests).toEqual([]);
+    expect(pinnedRowIds()).toEqual([]);
+    expect(sectionKeys()).toEqual(["tasks"]);
   });
 
   it("keeps a duplicated pinned open tab drawn below Pinned, prefers the active duplicate in Pinned, counts both, includes both in visualOrderOf, and offers Unpin on the duplicate below", async () => {
@@ -767,16 +779,16 @@ describe("TaskList Pinned block", () => {
     openItems([dupItem1, dupItem2, u1Item], [dupTask, unpinned], dupItem2.id);
     const { rerender } = await renderList(createOrganization(() => undefined));
 
-    expect(sectionKeys()).toEqual([TASK_LIST_PINNED_KEY, "all"]);
+    expect(sectionKeys()).toEqual(["tasks"]);
     expect(
-      within(sectionOf(TASK_LIST_PINNED_KEY)).getByTestId("tab-epic-dup-2"),
+      within(sectionOf("tasks")).getByTestId("tab-epic-dup-2"),
     ).toBeTruthy();
     expect(
-      within(sectionOf(TASK_LIST_PINNED_KEY)).queryByTestId("tab-epic-dup-1"),
-    ).toBeNull();
-    expect(rowsOf("all")).toEqual([
-      ["all", "tab-epic-dup-1"],
-      ["all", "tab-epic-u1"],
+      within(sectionOf("tasks")).getByTestId("tab-epic-dup-1"),
+    ).toBeTruthy();
+    expect(rowsOf("tasks")).toEqual([
+      ["tasks", "tab-epic-dup-1"],
+      ["tasks", "tab-epic-u1"],
     ]);
     // Both duplicate open tabs + u1 = 3.
     expect(screen.getByTestId("task-list-count").textContent).toBe("3");
@@ -788,7 +800,7 @@ describe("TaskList Pinned block", () => {
     ]);
 
     // Right-clicking the duplicate tab below still offers Unpin.
-    const belowDuplicate = within(sectionOf("all")).getByTestId(
+    const belowDuplicate = within(sectionOf("tasks")).getByTestId(
       "tab-epic-dup-1",
     );
     fireEvent.contextMenu(belowDuplicate);
@@ -801,12 +813,281 @@ describe("TaskList Pinned block", () => {
     rerender();
 
     expect(
-      within(sectionOf(TASK_LIST_PINNED_KEY)).getByTestId("tab-epic-dup-1"),
+      within(sectionOf("tasks")).getByTestId("tab-epic-dup-1"),
     ).toBeTruthy();
-    expect(rowsOf("all")).toEqual([
-      ["all", "tab-epic-dup-2"],
-      ["all", "tab-epic-u1"],
+    expect(rowsOf("tasks")).toEqual([
+      ["tasks", "tab-epic-dup-2"],
+      ["tasks", "tab-epic-u1"],
     ]);
+  });
+
+  it("keeps a foreign-owned cloud pin shared with Team A in Shared across closed → open → closed on an @1.5 context peer", async () => {
+    setGroupBy("environment");
+    const foreignOrgSharedPin: ListTaskLight = {
+      epic: {
+        light: {
+          id: "p-foreign",
+          title: "Foreign pin",
+          initialUserPrompt: "",
+          ticketCount: 0,
+          specCount: 0,
+          storyCount: 0,
+          reviewCount: 0,
+          status: "draft",
+          createdAt: 0,
+          updatedAt: 0,
+          createdBy: OTHER,
+          version: "1.0.0",
+        },
+        permission: {
+          role: "editor",
+          accessType: "organization",
+          userId: VIEWER,
+          organizationId: TEAM.ownerId,
+          grantedBy: OTHER,
+          grantedAt: 0,
+        },
+        repos: [],
+        workspaces: [],
+        roomInfo: null,
+      },
+      pinned: true,
+      home: "cloud",
+      kind: "task",
+      ownerEnvironmentId: "env-foreign",
+    };
+    const openTeam = inTeam("u-team");
+    // Beyond the loaded list: p-foreign is present in pinnedData only.
+    openTabs([epicTab("u-team")], [openTeam], "u-team");
+    setPinned([foreignOrgSharedPin], {
+      isPlaceholderData: false,
+      version: "1",
+    });
+
+    const { rerender } = await renderList(createOrganization(() => undefined));
+
+    // 1. Closed: does not appear in the sidebar (stays pinned in History only).
+    expect(sectionKeys()).toEqual([TEAM.environmentId]);
+    expect(
+      document.querySelector('[data-task-list-row="p-foreign"]'),
+    ).toBeNull();
+
+    // 2. Open on a pre-@1.6 peer: context omits `ownerEnvironmentIdByTaskId`
+    // and strips `ownerEnvironmentId`, leaving only the Team A org grant,
+    // while `withCloudPinPlacement` preserves the explicit foreign owner -> Shared.
+    const { ownerEnvironmentId: _stripped, ...pre16Task } = foreignOrgSharedPin;
+    act(() => {
+      useHostLocalTasksStore.getState().report(
+        VIEWER,
+        HOST_A,
+        hostTaskReadsOf({
+          tasks: {
+            "p-foreign": { status: "found", task: pre16Task },
+          },
+          taskKindByTaskId: { "p-foreign": { kind: "task" } },
+          localHomedTaskIds: [],
+        }),
+      );
+    });
+    openTabs(
+      [epicTab("u-team"), epicTab("p-foreign")],
+      [openTeam],
+      "p-foreign",
+    );
+    rerender();
+
+    expect(sectionKeys()).toEqual([TEAM.environmentId, "shared"]);
+    expect(
+      within(sectionOf("shared")).getByTestId("tab-epic-p-foreign"),
+    ).toBeTruthy();
+    expect(
+      within(sectionOf(TEAM.environmentId)).queryByTestId("tab-epic-p-foreign"),
+    ).toBeNull();
+
+    // Environment metadata (`environmentSections`) also keeps p-foreign Shared
+    // under kind grouping: u-team shows "acme", while p-foreign has the people
+    // mark and no team environment label.
+    setGroupBy("kind");
+    rerender();
+    expect(
+      within(screen.getByTestId("tab-epic-p-foreign")).getByTestId(
+        "task-list-row-people",
+      ),
+    ).toBeTruthy();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const foreignCard = hoverCardOf("p-foreign");
+    expect(
+      within(foreignCard).queryByTestId("task-hover-card-environment"),
+    ).toBeNull();
+    const foreignTrigger = document.querySelector<HTMLElement>(
+      '[data-task-list-row="p-foreign"]',
+    );
+    if (foreignTrigger === null) {
+      throw new Error("no hover trigger for p-foreign");
+    }
+    fireEvent.pointerLeave(foreignTrigger, { pointerType: "mouse" });
+    fireEvent.mouseLeave(foreignTrigger);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    const teamCard = hoverCardOf("u-team");
+    expect(
+      within(teamCard).getByTestId("task-hover-card-environment").textContent,
+    ).toBe("acme");
+    vi.useRealTimers();
+
+    // 3. Closed again: removed from the sidebar and Shared disappears because no open shared tab remains.
+    setGroupBy("environment");
+    openTabs([epicTab("u-team")], [openTeam], "u-team");
+    rerender();
+
+    expect(sectionKeys()).toEqual([TEAM.environmentId]);
+    expect(
+      document.querySelector('[data-task-list-row="p-foreign"]'),
+    ).toBeNull();
+  });
+
+  it("draws no people icon on the person's own task when only an @1.5 host answers for it", async () => {
+    setGroupBy("kind");
+    setPinned([], { isPlaceholderData: false, version: "1" });
+    openTabs([epicTab("u-own")], [], "u-own");
+    useHostLocalTasksStore.getState().report(
+      VIEWER,
+      HOST_A,
+      hostTaskReadsOf({
+        tasks: { "u-own": { status: "found", task: mine("u-own") } },
+        taskKindByTaskId: { "u-own": { kind: "task" } },
+        localHomedTaskIds: [],
+      }),
+    );
+
+    const { rerender } = await renderList(createOrganization(() => undefined));
+
+    expect(screen.getByTestId("tab-epic-u-own")).toBeTruthy();
+    expect(screen.queryByTestId("task-list-row-people")).toBeNull();
+
+    setGroupBy("environment");
+    rerender();
+    expect(sectionKeys()).toEqual([TASK_LIST_PERSONAL_ID]);
+  });
+
+  it("keeps an open task's place and people icon while its host has not yet answered for a task the listing dropped", async () => {
+    setGroupBy("environment");
+    setPinned([], { isPlaceholderData: false, version: "1" });
+    openTabs([epicTab("u-team")], [inTeam("u-team")], "u-team");
+    const { rerender } = await renderList(createOrganization(() => undefined));
+    expect(sectionKeys()).toEqual([TEAM.environmentId]);
+
+    openTabs([epicTab("u-team")], [], "u-team");
+    rerender();
+    expect(sectionKeys()).toEqual([TEAM.environmentId]);
+    setGroupBy("kind");
+    rerender();
+    expect(screen.getByTestId("task-list-row-people")).toBeTruthy();
+
+    act(() => {
+      useHostLocalTasksStore.getState().report(
+        VIEWER,
+        HOST_A,
+        hostTaskReadsOf({
+          tasks: { "u-team": { status: "found", task: mine("u-team") } },
+          taskKindByTaskId: { "u-team": { kind: "task" } },
+          ownerEnvironmentIdByTaskId: {},
+          localHomedTaskIds: [],
+        }),
+      );
+    });
+    rerender();
+    expect(screen.queryByTestId("task-list-row-people")).toBeNull();
+  });
+
+  it("shows spinning dots and disables the pin button while a pin write is pending, keeping its label", async () => {
+    const pinnedTask = mine("p-pending");
+    openTabs([epicTab("p-pending")], [pinnedTask], "p-pending");
+    setPinned([pinnedTask], { isPlaceholderData: false, version: "1" });
+    pinnedState.pendingChangesOverride = new Map([["p-pending", true]]);
+
+    await renderList(createOrganization(() => undefined));
+
+    const pinRow = document.querySelector<HTMLElement>(
+      '[data-task-list-row="p-pending"][data-pinned="true"]',
+    );
+    if (pinRow === null) throw new Error("missing p-pending pinned row");
+    const pinButton = within(pinRow).getByTestId("task-list-row-pin");
+    expect(pinButton.hasAttribute("disabled")).toBe(true);
+    expect(pinButton.getAttribute("aria-label")).toBe(
+      "Unpin p-pending from top",
+    );
+    expect(pinButton.querySelector("svg")).toBeNull();
+    expect(pinButton.querySelector('[aria-hidden="true"]')).not.toBeNull();
+  });
+
+  it("re-reveals the active unpinned row when a sibling is pinned above it or a preceding section unfolds", async () => {
+    const factory1 = mineFactory("f-1");
+    const taskActive = mine("u-active");
+    const taskSibling = mine("u-sibling");
+    setGroupBy("kind");
+    openTabs(
+      [epicTab("f-1"), epicTab("u-active"), epicTab("u-sibling")],
+      [factory1, taskActive, taskSibling],
+      "u-active",
+    );
+    setPinned([], { isPlaceholderData: false, version: "1" });
+
+    const { rerender } = await renderList(createOrganization(() => undefined));
+
+    const activeRow = document.querySelector<HTMLElement>(
+      '[data-task-list-row="u-active"]',
+    );
+    const scroller =
+      activeRow?.closest<HTMLElement>("[data-strip-section-scroll]") ??
+      screen.getByTestId("header-tab-strip-scroll");
+    if (activeRow === null) throw new Error("missing u-active row");
+    const stripSection = activeRow.closest<HTMLElement>("[data-strip-section]");
+    let member: HTMLElement | null = activeRow;
+    while (member !== null && member.parentElement !== stripSection) {
+      member = member.parentElement;
+    }
+    if (member === null) throw new Error("missing strip member for u-active");
+
+    const makeRect = (top: number, height: number): DOMRect => ({
+      top,
+      bottom: top + height,
+      left: 0,
+      right: 220,
+      width: 220,
+      height,
+      x: 0,
+      y: top,
+      toJSON: () => ({}),
+    });
+
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(
+      makeRect(0, 100),
+    );
+    const rowRectSpy = vi
+      .spyOn(member, "getBoundingClientRect")
+      .mockReturnValue(makeRect(20, 32));
+    scroller.scrollTop = 0;
+
+    // 1. Pin u-sibling above u-active: u-active's unpinned rowIndex stays 0,
+    //    while pinnedEntries.length grows 0 -> 1 and pushes u-active below the viewport.
+    rowRectSpy.mockReturnValue(makeRect(110, 32));
+    setPinned([taskSibling], { isPlaceholderData: false, version: "2" });
+    rerender();
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+
+    // 2. Unfold the preceding Factories section: the open tabs, the active one
+    //    and its own index all stay the same.
+    act(() => {
+      useSideTabStripStore.getState().setSectionFolded("factories", true);
+    });
+    scroller.scrollTop = 0;
+    rowRectSpy.mockReturnValue(makeRect(120, 32));
+    act(() => {
+      useSideTabStripStore.getState().setSectionFolded("factories", false);
+    });
+    expect(scroller.scrollTop).toBeGreaterThan(0);
   });
 });
 

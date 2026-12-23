@@ -25,6 +25,7 @@ import { BackgroundItemsHeader } from "@/components/chat/chat-background-items-p
 import {
   ChatDiffTargetContext,
   type ChatSnapshotDiffOpener,
+  type DiffRowTarget,
 } from "@/components/chat/chat-diff-target";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import { PinnedTodoPanel } from "@/components/chat/chat-pinned-stack";
@@ -410,12 +411,18 @@ function noop(): void {}
  */
 export const SPECIMEN_SCROLL_REGION_CLASS = "max-h-[min(24dvh,12rem)]";
 
+const INERT_DIFF_ROW: DiffRowTarget = {
+  onClick: noop,
+  onDoubleClick: noop,
+  dragData: null,
+};
+
 /** Every handler the changed-files header asks for, going nowhere. */
 const INERT_DIFF_OPENER: ChatSnapshotDiffOpener = {
-  segment: () => ({ onClick: noop, onDoubleClick: noop }),
-  cumulative: () => ({ onClick: noop, onDoubleClick: noop }),
-  cumulativeBundle: () => noop,
-  hash: () => ({ onClick: noop, onDoubleClick: noop }),
+  segment: () => INERT_DIFF_ROW,
+  cumulative: () => INERT_DIFF_ROW,
+  cumulativeBundle: () => INERT_DIFF_ROW,
+  hash: () => INERT_DIFF_ROW,
 };
 
 // ── Per-region renderers ────────────────────────────────────────────────────

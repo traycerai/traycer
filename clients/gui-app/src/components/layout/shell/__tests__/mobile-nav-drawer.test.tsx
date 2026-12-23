@@ -407,6 +407,8 @@ import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-co
 import { setMobileApp } from "@/lib/mobile-app";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
+import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
@@ -725,11 +727,17 @@ describe("MobileNavDrawer", () => {
 
     describe("over waiting skill rows and changed-without-approval lines", () => {
       beforeEach(() => {
+        useSettingsStore.setState({
+          notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+        });
         useAuthStore.setState({
           contextMetadata: { userId: "u1", username: "devansh" },
         });
       });
       afterEach(() => {
+        useSettingsStore.setState({
+          notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+        });
         resetSkillBell();
         useAuthStore.setState({ contextMetadata: null });
       });

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -124,6 +124,7 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE ROW ABOVE THE MESSAGE BOX, as a bot's tile draws it.
@@ -1189,9 +1190,7 @@ export function LowerDockRowFixture(): ReactElement {
   );
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const recordedStops: RecordedStop[] = [];
 let stopsHeld = false;

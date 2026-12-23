@@ -564,7 +564,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     ).not.toBe(0);
   });
 
-  it("opens on Overview, ahead of Providers, Variables, Worktrees, Ports, Simulators, Data and Diagnostics", () => {
+  it("opens on Overview, ahead of Updates, Providers, Variables, Worktrees, Ports, Simulators, Data and Diagnostics", () => {
     const fixture = buildFixture("host-a");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
@@ -574,6 +574,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     expect(activeTabTestId()).toBe("host-overview-tab-overview");
     expect(HOST_OVERVIEW_TABS).toEqual([
       "overview",
+      "updates",
       "providers",
       "variables",
       "worktrees",
@@ -649,6 +650,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
       screen.getAllByRole("tab").map((tab) => tab.getAttribute("data-testid")),
     ).toEqual([
       "host-overview-tab-overview",
+      "host-overview-tab-updates",
       "host-overview-tab-worktrees",
       "host-overview-tab-ports",
       "host-overview-tab-simulators",
@@ -752,7 +754,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
   });
 
-  it("an open intent naming the retired 'status' tab opens Overview", () => {
+  it("an open intent naming the retired 'status' tab opens Updates", () => {
     const fixture = buildFixture("host-a");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
@@ -766,8 +768,114 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     });
     renderPanel();
 
-    expect(activeTabTestId()).toBe("host-overview-tab-overview");
+    expect(activeTabTestId()).toBe("host-overview-tab-updates");
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+  });
+
+  it("puts Updates in its own tab outside Overview, omits Remote access, and renders flush version rows", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      overrideHandlers: {
+        "host.update.check": () => ({
+          outcome: "ok" as const,
+          effectiveIncludePreReleases: false,
+          includePreReleasesSource: "stable-default" as const,
+          manifest: {
+            schemaVersion: 1 as const,
+            generatedAt: "2026-08-12T00:00:00Z",
+            latest: "1.6.0",
+            versions: [
+              {
+                version: "1.6.0",
+                releasedAt: "2026-08-12T00:00:00Z",
+                releaseNotesUrl: "https://example.invalid/notes",
+                yanked: false,
+                deprecationReason: null,
+                requiredCliVersion: null,
+                platforms: {
+                  "darwin-arm64": {
+                    available: true,
+                    unavailableReason: null,
+                    url: "https://example.invalid/host.tar.gz",
+                    sizeBytes: 1024,
+                    sha256: "a".repeat(64),
+                    signatureUrl: "https://example.invalid/host.tar.gz.minisig",
+                    signatureAlgorithm: "minisign" as const,
+                    publicKeyId: "key-1",
+                  },
+                },
+              },
+              {
+                version: "1.5.0",
+                releasedAt: "2026-08-01T00:00:00Z",
+                releaseNotesUrl: "https://example.invalid/notes",
+                yanked: false,
+                deprecationReason: null,
+                requiredCliVersion: null,
+                platforms: {
+                  "darwin-arm64": {
+                    available: true,
+                    unavailableReason: null,
+                    url: "https://example.invalid/host.tar.gz",
+                    sizeBytes: 1024,
+                    sha256: "b".repeat(64),
+                    signatureUrl: "https://example.invalid/host.tar.gz.minisig",
+                    signatureAlgorithm: "minisign" as const,
+                    publicKeyId: "key-1",
+                  },
+                },
+              },
+            ],
+          },
+        }),
+      },
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    renderPanel();
+
+    const overviewPane = await screen.findByTestId(
+      "host-overview-tab-panel-overview",
+    );
+    expect(overviewPane.getAttribute("data-state")).toBe("active");
+    expect(
+      within(overviewPane).queryByTestId("host-overview-remote-access-row"),
+    ).toBeNull();
+    expect(within(overviewPane).queryByText("Remote access")).toBeNull();
+    expect(
+      within(overviewPane).queryByTestId("host-overview-updates-section"),
+    ).toBeNull();
+    expect(
+      within(overviewPane).queryByTestId("host-overview-version-picker"),
+    ).toBeNull();
+
+    await selectHostOverviewTab("updates");
+    const updatesPane = screen.getByTestId("host-overview-tab-panel-updates");
+    expect(updatesPane.getAttribute("data-state")).toBe("active");
+    expect(
+      await within(updatesPane).findByTestId("host-overview-updates-section"),
+    ).toBeTruthy();
+    const versionPicker = await within(updatesPane).findByTestId(
+      "host-overview-version-picker",
+    );
+    expect(versionPicker).toBeTruthy();
+    const versionList =
+      await within(versionPicker).findByTestId("host-version-rows");
+    expect(versionList.className).not.toContain("rounded-lg");
+    expect(versionList.className).not.toContain("border ");
+  });
+
+  it("shows the connecting shape in the Updates tab while connecting or restarting", async () => {
+    scopeOverrides.current = coldConnectingScope();
+    renderPanel();
+
+    await selectHostOverviewTab("updates");
+    const updatesPane = screen.getByTestId("host-overview-tab-panel-updates");
+    expect(
+      within(updatesPane).getByTestId("host-scope-connecting").textContent,
+    ).toContain("Connecting to host-a");
   });
 
   it("does not move the page to the named host once a pick was made after the open", () => {
@@ -1057,14 +1165,14 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     ).toBe(true);
   });
 
-  it("renders the six local-settings tab triggers under a connecting host", async () => {
+  it("renders the seven local-settings tab triggers under a connecting host", async () => {
     scopeOverrides.current = coldConnectingScope();
     renderPanel();
 
     const tabs = HOST_OVERVIEW_TABS.filter(
       (tab) => tab !== "providers" && tab !== "variables",
     );
-    expect(tabs).toHaveLength(6);
+    expect(tabs).toHaveLength(7);
     for (const tab of tabs) {
       expect(
         await screen.findByTestId(`host-overview-tab-${tab}`),

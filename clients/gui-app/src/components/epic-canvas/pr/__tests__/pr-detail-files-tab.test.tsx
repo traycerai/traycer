@@ -1,5 +1,12 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
   PrDetailCore,
@@ -9,6 +16,18 @@ import { PrDetailFilesTab } from "@/components/epic-canvas/pr/pr-detail-files-ta
 import { prDiffTileId } from "@/lib/pr/pr-diff-tile";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+import {
+  DIFF_TILE_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const openLink = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/links/open-link", () => ({
@@ -91,43 +110,81 @@ function newQueryClient(): QueryClient {
   });
 }
 
-function renderTab(args: {
+let epicSessionHandle: OpenedStoreForTest;
+
+interface TabArgs {
   readonly core: PrDetailCore;
   readonly hostId: string;
   readonly viewTabId: string;
-}): void {
-  render(
-    <QueryClientProvider client={newQueryClient()}>
-      <RunnerHostContext.Provider value={null}>
-        <PrDetailFilesTab
-          core={args.core}
-          files={FILES}
-          viewTabId={args.viewTabId}
-          hostId={args.hostId}
-          quoteFile={null}
-        />
-      </RunnerHostContext.Provider>
-    </QueryClientProvider>,
+}
+
+/** The tab inside its task's session, where the app always draws it. */
+function tabTree(args: TabArgs) {
+  return (
+    <EpicSessionContext.Provider value={epicSessionHandle}>
+      <QueryClientProvider client={newQueryClient()}>
+        <RunnerHostContext.Provider value={null}>
+          <PrDetailFilesTab
+            core={args.core}
+            files={FILES}
+            viewTabId={args.viewTabId}
+            hostId={args.hostId}
+            quoteFile={null}
+          />
+        </RunnerHostContext.Provider>
+      </QueryClientProvider>
+    </EpicSessionContext.Provider>
   );
 }
 
+function renderTab(args: TabArgs): void {
+  render(tabTree(args));
+}
+
+/** The tab in the root DndContext, on a new canvas tab. */
+function renderDraggableTab() {
+  const viewTabId = openRealTab();
+  const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+  render(
+    <DragSurface onDrag={onDrag}>
+      {tabTree({ core: core({}), hostId: "host-1", viewTabId })}
+    </DragSurface>,
+  );
+  return {
+    viewTabId,
+    onDrag,
+    button: screen.getByTestId("pr-detail-open-diff"),
+  };
+}
+
 /** Every tile currently open on `tabId`, regardless of pane position. */
-function openTileIdsOnTab(tabId: string): readonly string[] {
+function openTilesOnTab(tabId: string) {
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   if (canvas === undefined) return [];
-  return Object.values(canvas.tilesByInstanceId)
-    .filter((tile) => tile !== undefined)
-    .map((tile) => tile.id);
+  return Object.values(canvas.tilesByInstanceId).filter(
+    (tile) => tile !== undefined,
+  );
+}
+
+function openTileIdsOnTab(tabId: string): readonly string[] {
+  return openTilesOnTab(tabId).map((tile) => tile.id);
 }
 
 beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  epicSessionHandle = openStoreForTest({
+    epicId: "epic-1",
+    userId: null,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
 });
 
 afterEach(() => {
   cleanup();
   openLink.mockReset();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  epicSessionHandle.dispose();
 });
 
 describe("PrDetailFilesTab", () => {
@@ -188,6 +245,42 @@ describe("PrDetailFilesTab", () => {
     fireEvent.click(button);
     expect(openTileIdsOnTab(viewTabId)).toHaveLength(1);
   });
+
+  it("drags the diff tile a click on Open diff opens, without opening it", () => {
+    const { viewTabId, onDrag, button } = renderDraggableTab();
+    expect(button.classList).toContain("cursor-grab");
+
+    dragWithMouse(button, button);
+    expect(openTilesOnTab(viewTabId)).toEqual([]);
+    fireEvent.click(button);
+
+    const [opened] = openTilesOnTab(viewTabId);
+    // Opening mints the tab's own instance id, so only that may differ.
+    const anyInstanceId: unknown = expect.any(String);
+    expect(onDrag.mock.calls).toEqual([
+      [
+        {
+          kind: DIFF_TILE_DND_TYPE,
+          epicId: "epic-1",
+          viewTabId,
+          tile: { ...opened, instanceId: anyInstanceId },
+        },
+      ],
+    ]);
+  });
+
+  it.each(["[Enter]", "[Space]"])(
+    "opens the diff on %s instead of starting a drag",
+    async (key) => {
+      const { viewTabId, onDrag, button } = renderDraggableTab();
+      act(() => button.focus());
+
+      await userEvent.setup().keyboard(key);
+
+      expect(onDrag).not.toHaveBeenCalled();
+      expect(openTilesOnTab(viewTabId)).toHaveLength(1);
+    },
+  );
 
   it("says where the diff comes from, and offers GitHub as the alternative", () => {
     const viewTabId = openRealTab();

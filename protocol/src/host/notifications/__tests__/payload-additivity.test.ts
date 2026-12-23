@@ -44,6 +44,8 @@ import {
   hostNotificationCollabThreadDeletedPayloadSchema,
   hostNotificationA2aReviewDecidedPayloadSchema,
   hostNotificationA2aReviewPendingPayloadSchema,
+  hostNotificationTaskMoveRequestedPayloadSchema,
+  hostNotificationTaskMoveEndedPayloadSchema,
   hostNotificationTeamPolicyAuthorityExpiredPayloadSchema,
   hostNotificationTeamPolicyUnappliedPayloadSchema,
   hostNotificationWorkspaceOperationFailedPayloadSchema,
@@ -110,6 +112,8 @@ const LIVE_PAYLOAD_SCHEMAS: Record<
   collab_thread_deleted: hostNotificationCollabThreadDeletedPayloadSchema,
   a2a_review_decided: hostNotificationA2aReviewDecidedPayloadSchema,
   a2a_review_pending: hostNotificationA2aReviewPendingPayloadSchema,
+  task_move_requested: hostNotificationTaskMoveRequestedPayloadSchema,
+  task_move_ended: hostNotificationTaskMoveEndedPayloadSchema,
 };
 
 const KINDS = [
@@ -155,6 +159,8 @@ const KINDS = [
   "collab_thread_deleted",
   "a2a_review_decided",
   "a2a_review_pending",
+  "task_move_requested",
+  "task_move_ended",
 ] as const satisfies readonly HostNotificationKnownPayloadKind[];
 
 describe("host notification payload additivity", () => {

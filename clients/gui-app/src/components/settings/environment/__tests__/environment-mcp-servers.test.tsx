@@ -218,10 +218,6 @@ describe("The MCP servers page", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
     try {
-      const search = await screen.findByRole("searchbox", {
-        name: "Search connectors",
-      });
-      await userEvent.type(search, "no-such-connector");
       await waitFor(() => {
         expect(
           harness.cloudRequests.some(
@@ -234,7 +230,14 @@ describe("The MCP servers page", () => {
       });
       expect(screen.queryByText("No matches", { exact: true })).toBeNull();
 
+      expect(
+        screen.queryByRole("searchbox", { name: "Search connectors" }),
+      ).toBeNull();
       releaseServices();
+      const search = await screen.findByRole("searchbox", {
+        name: "Search connectors",
+      });
+      await userEvent.type(search, "no-such-connector");
       expect(
         await screen.findByText("No matches", { exact: true }),
       ).toBeTruthy();
@@ -1486,13 +1489,22 @@ describe("The MCP servers page", () => {
       });
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
+      const previews = () =>
+        harness.cloudRequests
+          .map((request) => new URL(request.url))
+          .filter((url) => url.pathname.endsWith("/secrets"));
+      await screen.findByRole("button", { name: "Remove github" });
+      expect(previews()).toHaveLength(0);
       await openRemoveForGithub();
       const dialog = await screen.findByRole("dialog");
 
       expect(within(dialog).getByText("Remove github?")).toBeTruthy();
       for (const line of lines) {
-        expect(within(dialog).getByText(line)).toBeTruthy();
+        expect(await within(dialog).findByText(line)).toBeTruthy();
       }
+      expect(previews().map((url) => url.searchParams.get("secretId"))).toEqual(
+        credential.kind === "none" ? [] : ["sec-1"],
+      );
       expect(within(dialog).queryByText(/Its secret/) === null).toBe(
         credential.kind === "none",
       );
@@ -1501,6 +1513,46 @@ describe("The MCP servers page", () => {
       ).toHaveLength(0);
     },
   );
+
+  it("blocks removal until a failed credential preview is retried", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(personalPoolSource(), {
+      ...handlers({
+        servers: () => [
+          declaredServer({
+            serverId: "srv-1",
+            name: "github",
+            credential: {
+              kind: "secret",
+              secretId: "sec-1",
+              secretName: null,
+              owned: false,
+            },
+          }),
+        ],
+        hostServers: [],
+      }),
+      "environment.secrets.list": () => ({
+        secrets: [OWNED_MCP_SECRET],
+        removed: [],
+      }),
+    });
+    const key = "GET /api/v3/environments/env-personal/secrets";
+    harness.cloudResponses.set(key, () => ({ status: 500, text: "{}" }));
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await openRemoveForGithub();
+    const dialog = within(await screen.findByRole("dialog"));
+    await dialog.findByText("Couldn't check this connector's credential.");
+    const remove = dialog.getByRole("button", { name: "Remove server" });
+    expect(remove).toHaveProperty("disabled", true);
+    harness.cloudResponses.delete(key);
+    await userEvent.click(dialog.getByRole("button", { name: "Retry" }));
+    await dialog.findByText(/was added with this server/);
+    expect(remove).toHaveProperty("disabled", false);
+    expect(
+      harness.paramsOf("environment.configuration.mcpServers.delete"),
+    ).toHaveLength(0);
+  });
 
   it("removes an owned credential with its server id and no separate secret delete", async () => {
     negotiateMethods(ALL_METHODS);
@@ -1530,7 +1582,7 @@ describe("The MCP servers page", () => {
     await openRemoveForGithub();
     const dialog = await screen.findByRole("dialog");
     expect(
-      within(dialog).getByText(
+      await within(dialog).findByText(
         "Its secret, MCP_SRV1_GitHub token, was added with this server and is deleted with it.",
       ),
     ).toBeTruthy();

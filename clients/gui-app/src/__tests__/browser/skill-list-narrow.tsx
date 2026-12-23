@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from "react";
-import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   listRows,
   pickList,
@@ -21,6 +21,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE SKILLS LIST AT A NARROW WIDTH, in real Chrome.
@@ -51,11 +52,12 @@ const WIDTH_PX = Number(
 /** The answer the list reads, as the server sends it. */
 const SKILLS: SkillList = skillListSchema.parse({
   reviewer: true,
+  newSkillsMode: "supervised",
   skills: [
     {
       skillId: "triage",
       owner: { kind: "team", name: "Acme", environmentId: null },
-      frozen: false,
+      mode: "self_evolving",
       reviewer: true,
       shared: "triage-v1",
       inUse: {
@@ -78,7 +80,7 @@ const SKILLS: SkillList = skillListSchema.parse({
     {
       skillId: "release-gate",
       owner: { kind: "team", name: "Acme", environmentId: null },
-      frozen: true,
+      mode: "supervised",
       reviewer: true,
       shared: null,
       inUse: null,
@@ -116,7 +118,7 @@ const SKILLS: SkillList = skillListSchema.parse({
     {
       skillId: "copy-review",
       owner: { kind: "team", name: "Acme", environmentId: null },
-      frozen: true,
+      mode: "supervised",
       reviewer: true,
       builtIn: { id: "traycer-review", name: "traycer-review", settled: "s1" },
       shared: "review-ours",
@@ -172,7 +174,7 @@ const SKILLS: SkillList = skillListSchema.parse({
     {
       skillId: "copy-format",
       owner: { kind: "team", name: "Acme", environmentId: null },
-      frozen: true,
+      mode: "supervised",
       reviewer: true,
       builtIn: { id: "traycer-format", name: "traycer-format", settled: "f1" },
       shared: "format-ours",
@@ -259,9 +261,7 @@ export function SkillListPage(): ReactNode {
   );
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "skill-list-narrow",

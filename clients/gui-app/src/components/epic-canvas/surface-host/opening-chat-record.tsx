@@ -121,11 +121,21 @@ function OpeningChatDockOwner(
                 viewTabId={tile.viewTabId}
               />
             ),
-            onSubmitMessage: (input) => queueOpeningFollowUp(chat, input),
+            onSubmitMessage: (input) =>
+              queueOpeningFollowUp(chat, input, steerByDefault),
             topSpacing: lineDrawn || queued ? "connected" : "normal",
             restoredDraft: unsent,
           },
-    [chat, focused, lineDrawn, queued, settings, tile.viewTabId, unsent],
+    [
+      chat,
+      focused,
+      lineDrawn,
+      queued,
+      settings,
+      steerByDefault,
+      tile.viewTabId,
+      unsent,
+    ],
   );
   return (
     <OpeningChatComposerOwner

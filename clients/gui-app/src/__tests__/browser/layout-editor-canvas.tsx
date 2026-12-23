@@ -10,7 +10,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
 import { createRoot } from "react-dom/client";
 import { Info } from "lucide-react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -102,7 +102,6 @@ import {
   unstackRail,
   type BarHost,
   type EdgeSide,
-  type SideStripView,
   type TabStripPlacement,
 } from "@/lib/layout/layout-arrangement";
 import {
@@ -165,6 +164,7 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout-editor/layout-editor.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE CANVAS INTERACTION REGRESSION (L-115 .. L-135), in real Chrome with real
@@ -213,8 +213,8 @@ import "@/components/layout-editor/layout-editor.css";
  * `env(titlebar-area-*)` fallbacks (82px leading inset, 40px band) stand in for
  * the real values. `&surface=sample|epic` picks what the surface frame holds
  * (the sample workspace's route sheet, or a task's panel and content sheets
- * with the real width handle between them), `&sidebar=left|right` and
- * `&view=layered|activity` seed the arrangement, `&account=1` signs a
+ * with the real width handle between them), `&sidebar=left|right` seeds
+ * the arrangement, `&account=1` signs a
  * fixture user in, so the foot draws the account row, `&header=app` puts
  * the REAL `AppHeader` in the top placement's header slot, and
  * `&header=loading` the one the host-loading gate draws at the window's top.
@@ -309,7 +309,6 @@ interface CanvasVariant {
   readonly dock: LayoutDockMode;
   readonly surface: FixtureSurface;
   readonly sidebar: EdgeSide;
-  readonly view: SideStripView;
   /** Signed in, so the foot draws the account row and the strip the Notifications. */
   readonly account: boolean;
   /** This computer and two remotes, one offline. */
@@ -459,7 +458,6 @@ interface LayoutCanvasProbe {
     coverage: "fleet" | "partial" | "none",
   ) => void;
   readonly setCollapsed: (collapsed: boolean) => void;
-  readonly setStripView: (view: SideStripView) => void;
   /** The panel's side, through the writer the dock rows and the placement bar use. */
   readonly setSidebarSide: (side: EdgeSide) => void;
   /** The tab strip's edge, through the writer the placement bar and the dock row use. */
@@ -471,7 +469,7 @@ interface LayoutCanvasProbe {
    * so one load can serve every check that shares its load-time
    * configuration (`wco`, `surface`, `account`, `hosts`, `header`,
    * `readings`, which are read once at mount): the layout snapshot (with the
-   * URL's placement, sidebar side and strip view), the strip's width and
+   * URL's placement and sidebar side), the strip's width and
    * collapse, the inspector's dock, the theme, the panel's collapse, the
    * indicators and activity a check fed in, a slowed panel-motion token, any
    * open session, and the seeded tabs (`restoreTabs`).
@@ -533,7 +531,6 @@ function readVariant(): CanvasVariant {
     dock: dock === "left" || dock === "float" ? dock : "right",
     surface: params.get("surface") === "epic" ? "epic" : "sample",
     sidebar: params.get("sidebar") === "right" ? "right" : "left",
-    view: params.get("view") === "activity" ? "activity" : "layered",
     account: params.get("account") === "1",
     hosts: params.get("hosts") === "1",
     solo: params.get("solo") === "1",
@@ -601,7 +598,6 @@ const VARIANT_SNAPSHOT: LayoutSnapshot = {
     ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
     tabStripPlacement: VARIANT.tabs,
     sidebarSide: VARIANT.sidebar,
-    sideStripView: VARIANT.view,
     usageHost:
       VARIANT.readings === "usage" || VARIANT.readings === "both"
         ? "header"
@@ -634,9 +630,7 @@ function resetLayout(): void {
   }
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 /**
  * The indicator answer `setIndicators` last gave, kept on EVERY
@@ -1145,12 +1139,6 @@ function buildProbe(): LayoutCanvasProbe {
     },
     setCollapsed: (collapsed) => {
       useSideTabStripStore.getState().setCollapsed(collapsed);
-    },
-    setStripView: (view) => {
-      const { arrangement } = useLayoutStore.getState();
-      useLayoutStore
-        .getState()
-        .setArrangement({ ...arrangement, sideStripView: view });
     },
     setSidebarSide: (side) => {
       writeArrangementField("sidebarSide", side);

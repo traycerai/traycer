@@ -91,6 +91,11 @@ const buttonVariants = cva(
         // would occlude them. A row naming what is open beside it
         // (`aria-current`) takes the on state too.
         "card-row": `border-border bg-background/60 hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 ${ON_STATE} aria-[current=true]:border-foreground/20 aria-[current=true]:bg-foreground/8 aria-[current=true]:text-foreground dark:aria-[current=true]:bg-foreground/15`,
+        // A list row naming what is open beside it (`aria-current`), drawn on
+        // only where the two share the width (`@2xl`): on a narrow page the
+        // list stands alone, with nothing open.
+        "pane-row":
+          "hover:bg-foreground/5 hover:text-foreground active:press-scrim @2xl:aria-[current=true]:bg-foreground/8 @2xl:aria-[current=true]:text-foreground dark:@2xl:aria-[current=true]:bg-foreground/15",
         secondary:
           "bg-secondary text-secondary-foreground hover:bg-secondary/80 active:press-scrim aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         // Same two weights as `outline` above, and for the same reason: the
@@ -274,9 +279,20 @@ const buttonVariants = cva(
         // A multiline disclosure spanning one row of a divided settings list.
         "disclosure-row":
           "h-auto min-h-11 min-w-0 items-start justify-start gap-3 rounded-none px-4 py-4 text-left whitespace-normal",
+        // One action row of a phone bottom sheet: comfortable touch height,
+        // centred label, and an inset keyboard ring that never clips at edges.
+        "sheet-row":
+          "h-auto min-h-12 min-w-0 items-center justify-start gap-3 rounded-none px-5 py-3 text-left text-ui font-normal whitespace-normal focus-visible:ring-inset",
         // Text actions that must remain comfortable to tap on a phone.
         touch:
           "h-auto min-h-11 min-w-0 max-w-full gap-1.5 px-2 py-2 text-ui-xs whitespace-normal",
+        // One action inside a phone's floating Material selection pill.
+        "touch-pill":
+          "h-auto min-h-10 min-w-0 max-w-full gap-1.5 rounded-full px-3.5 py-1.5 text-ui-sm font-normal whitespace-normal",
+        // One action inside iOS's floating selection capsule: 44px touch
+        // target with rounded-full ends and Safari-proportioned label padding.
+        "touch-callout":
+          "h-auto min-h-11 min-w-0 max-w-full gap-1.5 rounded-full px-3.5 py-2 text-ui-sm font-normal whitespace-normal",
       },
     },
     defaultVariants: {

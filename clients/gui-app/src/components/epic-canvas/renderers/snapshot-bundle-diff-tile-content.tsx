@@ -34,7 +34,9 @@ import {
   type BundleDiffFindFileNavigationInput,
 } from "@/components/diff/bundle-diff-find-registration-hooks";
 import { useBundleDiffScrollRestoration } from "@/hooks/scroll/use-bundle-diff-scroll-restoration";
+import { DIFF_TILE_DND_TYPE } from "@/components/epic-canvas/dnd/dnd";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { useOpenEpicId } from "@/lib/epic-selectors";
 import {
   DiffBundleCollapseChevron,
   DiffBundleFileSectionFrame,
@@ -184,6 +186,7 @@ function SnapshotBundleFileSection(props: {
   const bundleFindRegistration = useBundleDiffFindRegistrationContext();
   const { diffViewerPreferences } = props;
   const { openTile } = useEpicTileNavigation();
+  const epicId = useOpenEpicId();
   const toggleCollapsed = useEpicCanvasStore(
     (s) => s.toggleSnapshotDiffBundleFileCollapsedInTab,
   );
@@ -216,27 +219,29 @@ function SnapshotBundleFileSection(props: {
     [collapsed],
   );
 
+  const fileTile = useMemo(
+    () =>
+      withSnapshotDiffChatHost(
+        makeSnapshotCumulativeDiffTile({
+          hostId: props.node.hostId,
+          chatId: props.node.diff.chatId,
+          filePath: props.entry.filePath,
+        }),
+        props.node.chatHostId ?? props.node.hostId,
+      ),
+    [
+      props.entry.filePath,
+      props.node.hostId,
+      props.node.chatHostId,
+      props.node.diff.chatId,
+    ],
+  );
   const handleOpenFileTile = useCallback(() => {
-    const tile = withSnapshotDiffChatHost(
-      makeSnapshotCumulativeDiffTile({
-        hostId: props.node.hostId,
-        chatId: props.node.diff.chatId,
-        filePath: props.entry.filePath,
-      }),
-      props.node.chatHostId ?? props.node.hostId,
-    );
     openTile(
-      tileIntent(tile, { tabId: props.viewTabId }, "explicit", "direct_ui"),
+      tileIntent(fileTile, { tabId: props.viewTabId }, "explicit", "direct_ui"),
       "user",
     );
-  }, [
-    openTile,
-    props.entry.filePath,
-    props.node.hostId,
-    props.node.chatHostId,
-    props.node.diff.chatId,
-    props.viewTabId,
-  ]);
+  }, [fileTile, openTile, props.viewTabId]);
 
   const handleToggleCollapsed = useCallback(() => {
     toggleCollapsed(props.viewTabId, props.node.id, props.entry.filePath);
@@ -275,6 +280,12 @@ function SnapshotBundleFileSection(props: {
       headerRow={headerRow}
       headerStats={null}
       onOpenFileTile={handleOpenFileTile}
+      fileDragData={{
+        kind: DIFF_TILE_DND_TYPE,
+        epicId,
+        viewTabId: props.viewTabId,
+        tile: fileTile,
+      }}
       findFilePath={props.entry.filePath}
       bundleFindFileId={bundleFindFileId}
     >
@@ -333,7 +344,7 @@ function SnapshotBundleFileRow(props: {
           isStreaming={false}
           endState={null}
           reason={props.entry.reason}
-          clickHandlers={null}
+          target={null}
         />
       </button>
     </TooltipWrapper>

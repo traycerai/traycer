@@ -35,6 +35,19 @@ export const TaskBotsSearchingContext = createContext<TaskBotsSearching | null>(
 );
 
 /**
+ * What is typed in a new task's Bots search before its session is open. The
+ * panel is drawn anew as the session opens, and the new one starts from it.
+ */
+export interface TaskBotsSearchDraft {
+  /** The text held for `epicId`; empty when it is another task's. */
+  readonly read: (epicId: string) => string;
+  readonly write: (epicId: string, text: string) => void;
+}
+
+export const TaskBotsSearchDraftContext =
+  createContext<TaskBotsSearchDraft | null>(null);
+
+/**
  * The element a task panel list scrolls in, for a list drawn as a window of
  * its rows (the Bots list with its workers). `null` until it mounts.
  */

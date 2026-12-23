@@ -20,6 +20,7 @@ import {
   MessageCircle,
   MessageSquarePlus,
   MessageSquareX,
+  Move,
   Shield,
   ShieldAlert,
   UserMinus,
@@ -846,6 +847,10 @@ const HOST_KIND_GLYPHS: Record<
   "a2a.review.decided": { icon: Shield, colorClassName: NEUTRAL_COLOR },
   // Messages waiting for the reader's team review: a queue to work through.
   "a2a.review.pending": { icon: ShieldAlert, colorClassName: NEUTRAL_COLOR },
+  // A team asking the reader to take a task waits for an answer, as an
+  // invitation does; a move's end is news. The title says how it ended.
+  "task.move.requested": { icon: Move, colorClassName: INVITE_COLOR },
+  "task.move.ended": { icon: Move, colorClassName: NEUTRAL_COLOR },
   // Never rendered: the merged rows drop the kind.
   "secret.grant.requested": NEUTRAL_BELL,
   "secret.export.minted": NEUTRAL_BELL,

@@ -6,13 +6,13 @@ import {
   createRouter,
   RouterContextProvider,
 } from "@tanstack/react-router";
-import { QueryClient } from "@tanstack/react-query";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
@@ -35,15 +35,22 @@ import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type {
+  ArtifactProjection,
+  ChatProjection,
+} from "@/stores/epics/open-epic/types";
 import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
-import { createFixtureMessengerFactory } from "./chat-tree-fixture-session";
+import {
+  createFixtureMessengerFactory,
+  fixtureTreeSlice,
+} from "./chat-tree-fixture-session";
 import { bubbleReply } from "./courier-bubble-reply";
 import { ThemeProvider } from "@/providers/theme-provider";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "../../../../mobile/src/web/index.native.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const EPIC_ID = "thread-path-phone-epic";
 const HOST_ID = "thread-path-phone-host";
@@ -52,6 +59,8 @@ const TAB_ID = "thread-path-phone-tab";
 const BOT_ID = "phone-bot";
 const A_ID = "ancestor-a";
 const X_ID = "ancestor-x";
+const DOCS_BOT_ID = "docs-bot";
+const SPEC_ID = "release-plan";
 const T_ID = "thread-t";
 const INSTANCE_IDS = [
   "bot-instance",
@@ -69,8 +78,9 @@ const INSTANCE_IDS = [
  * T is someone else's. `?path=N` makes T a thread at level N of the bot
  * "Release helper" instead, each thread above it started from the one before,
  * with the mockups' titles, or long ones under `?long=1`; `?archived=1`
- * archives the second thread from the top. `?theme=dark` draws it dark and
- * `?dir=rtl` right to left.
+ * archives the second thread from the top. `?picks=1` adds a second bot,
+ * "Docs bot", and a spec, "Release plan", neither open in a tab. `?theme=dark`
+ * draws it dark and `?dir=rtl` right to left.
  */
 const PARAMS = new URLSearchParams(window.location.search);
 const PATH_PARAM = PARAMS.get("path");
@@ -86,9 +96,7 @@ if (PARAMS.get("dir") === "rtl") document.documentElement.dir = "rtl";
 /** When the chats were started and T was answered: a fixed afternoon. */
 const STARTED_AT = Date.parse("2026-12-20T12:30:00Z");
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const session = openStoreForTest({
   epicId: EPIC_ID,
@@ -205,12 +213,45 @@ function pathRows(level: number): ReadonlyArray<ChatProjection> {
   ];
 }
 
-const CHAT_ROWS = PATH_LEVEL === null ? DEFAULT_ROWS : pathRows(PATH_LEVEL);
+const PICKS = PARAMS.get("picks") === "1";
+const CHAT_ROWS = [
+  ...(PATH_LEVEL === null ? DEFAULT_ROWS : pathRows(PATH_LEVEL)),
+  ...(PICKS ? [chat(DOCS_BOT_ID, "Docs bot", { chatKind: "bot" })] : []),
+];
+const SPEC: ArtifactProjection = {
+  id: SPEC_ID,
+  kind: "spec",
+  title: "Release plan",
+  folderName: "release-plan",
+  parentId: null,
+  artifactRoomId: null,
+  createdAt: STARTED_AT,
+  updatedAt: STARTED_AT,
+  status: null,
+  createdManually: true,
+};
 session.store.setState({
   chats: {
     allIds: CHAT_ROWS.map((row) => row.id),
     byId: Object.fromEntries(CHAT_ROWS.map((row) => [row.id, row])),
   },
+  artifacts: PICKS
+    ? { allIds: [SPEC_ID], byId: { [SPEC_ID]: SPEC } }
+    : { allIds: [], byId: {} },
+  ...(PICKS
+    ? {
+        tree: fixtureTreeSlice([
+          {
+            id: SPEC_ID,
+            parentId: null,
+            title: SPEC.title,
+            type: SPEC.kind,
+            createdAt: STARTED_AT,
+            updatedAt: STARTED_AT,
+          },
+        ]),
+      }
+    : {}),
   // The task's chat list has answered, so the header can name a path.
   chatRecordListAuthoritative: true,
 });
@@ -477,7 +518,12 @@ export function ThreadPathPhoneFixture(): ReactNode {
           <EpicSessionContext value={session}>
             <div className="h-safe-dvh w-full bg-canvas text-foreground">
               <TabHostProvider hostId={HOST_ID}>
-                <MobileEpicTileView epicId={EPIC_ID} tabId={TAB_ID} />
+                {/* The task panel's artifact tree waits on it. */}
+                <SnapshotLoadingProvider
+                  value={{ snapshotLoaded: true, snapshotFetchError: null }}
+                >
+                  <MobileEpicTileView epicId={EPIC_ID} tabId={TAB_ID} />
+                </SnapshotLoadingProvider>
                 <StableTileSurfaceHost
                   renderRecordBody={renderHostedChatSurfaceBody}
                 />

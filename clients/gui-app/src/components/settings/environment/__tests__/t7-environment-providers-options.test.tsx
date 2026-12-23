@@ -22,7 +22,6 @@ import {
   type EnvironmentConfigurationItem,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { CloudProviderPermissionsSection } from "@/components/settings/environment/cloud-provider-permissions-section";
 import { CloudProviderOptionsGroups } from "@/components/settings/environment/cloud-provider-options-groups";
@@ -355,6 +354,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(updatesSwitch.getAttribute("aria-checked")).toBe("false");
     expect(updatesSwitch.hasAttribute("disabled")).toBe(false);
     expect(within(managed).getByText("1.2.0")).toBeTruthy();
+    expect(
+      within(managed).queryByRole("button", { name: "Details" }),
+    ).toBeNull();
 
     await userEvent.click(
       await within(managed).findByRole("button", {
@@ -386,8 +388,18 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       within(pinnedRow).queryByTestId("version-row-chip-current"),
     ).toBeNull();
     expect(
-      within(menu).getByTestId("provider-pack-pinned-banner").textContent,
-    ).toContain("1.2.0");
+      within(menu).queryByTestId("provider-pack-pinned-banner"),
+    ).toBeNull();
+    expect(within(menu).queryByTestId("provider-pack-clear-pin")).toBeNull();
+    const latestRow = within(menu).getByTestId("provider-pack-latest-row");
+    expect(within(menu).getByRole("list").querySelector("li")).toBe(latestRow);
+    expect(within(latestRow).getByText("Latest")).toBeTruthy();
+    expect(
+      within(latestRow).queryByTestId("version-row-chip-selected"),
+    ).toBeNull();
+    expect(
+      within(latestRow).getByTestId("provider-pack-use-latest").textContent,
+    ).toBe("Use");
     // Nothing in the menu writes to the viewed computer.
     expect(
       within(menu).queryByRole("button", { name: /^(Download|Retry|Delete) / }),
@@ -455,7 +467,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await waitFor(() =>
       expect(within(managed).getByText("4.0.0")).toBeTruthy(),
     );
-    const clear = within(reopened).getByTestId("provider-pack-clear-pin");
+    const clear = within(reopened).getByTestId("provider-pack-use-latest");
     await userEvent.click(clear);
     await waitFor(() =>
       expect(packPutValues(harness).at(-1)).toEqual({
@@ -474,70 +486,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(harness.paramsOf("providers.removePackVersion")).toEqual([]);
     expect(harness.paramsOf("providers.usePackVersion")).toEqual([]);
     expect(harness.paramsOf("providers.setPackPolicy")).toEqual([]);
-  });
-
-  it("names a computer that has not followed the pin from the CLI row's Details, in its own page's words", async () => {
-    const at = Date.UTC(2026, 11, 1, 12);
-    const harness = await mountProvidersPage({
-      items: () => [
-        configurationItem({
-          kind: "pack_policy",
-          key: "claude",
-          value: { pinnedVersion: "2.1.0", autoDownload: true },
-          revision: 4,
-        }),
-      ],
-      extraHandlers: {
-        "environment.host.list": () => ({ hosts: [] }),
-        "environment.history": () => ({
-          readerScope: "full" as const,
-          entries: [],
-          hostStates: [
-            {
-              hostId: "host-a",
-              hostName: "dev-box",
-              state: "not_applied",
-              reason: "fetch_failed",
-              at,
-              lastReportedAt: at,
-            },
-            {
-              hostId: "host-b",
-              hostName: "studio",
-              state: "not_applied",
-              reason: "invalid_value",
-              at,
-              lastReportedAt: at,
-            },
-          ],
-        }),
-      },
-    });
-
-    // The drawer reads the history of the environment Settings has picked.
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: "env-a" },
-    });
-
-    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
-    const rail = await screen.findByRole("navigation", { name: "Providers" });
-    await userEvent.click(
-      await within(rail).findByRole("button", { name: /^Claude Code/ }),
-    );
-    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
-    const managed = await screen.findByTestId("environment-cli-managed");
-    await userEvent.click(
-      within(managed).getByRole("button", { name: "Details" }),
-    );
-
-    expect(await screen.findByText("1 not applied on dev-box")).toBeTruthy();
-    expect(
-      await screen.findByText(/^Not applied · .+ · it couldn't be downloaded$/),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(/^Not applied · .+ · the value isn't valid$/),
-    ).toBeTruthy();
-    expect(document.body.textContent).not.toContain("fetch_failed");
   });
 
   it("reads and writes all 6 cloud provider_options groups and Claude Code Permissions vs non-Claude read-only", async () => {
@@ -712,6 +660,22 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       kind: "provider_auto_judge",
       key: "claude",
       value: { autoJudge: "provider" },
+    });
+
+    await userEvent.click(railButton("Antigravity"));
+    await userEvent.click(screen.getByRole("tab", { name: "Permissions" }));
+    await userEvent.click(screen.getByTestId("provider-auto-judge-select"));
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Antigravity's classifier" }),
+    );
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put").at(-1),
+      ).toMatchObject({
+        kind: "provider_auto_judge",
+        key: "antigravity",
+        value: { autoJudge: "provider" },
+      });
     });
 
     await userEvent.click(railButton("Codex"));

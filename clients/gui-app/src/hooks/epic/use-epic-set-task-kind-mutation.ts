@@ -24,10 +24,11 @@ export interface SetTaskKindVariables extends SetTaskKindRequest {
 
 /**
  * Refetch every task list the person holds, and every read of `epicId` on
- * its own. A task's kind decides where it is listed and how it is drawn, and
- * a read before the write still names the old one.
+ * its own. A task's kind (or its owner, after a move) decides where it is
+ * listed and how it is drawn, and a read before the write still names the
+ * old one.
  */
-function invalidateTaskListsAfterKindChange(
+export function invalidateTaskListsAfterTaskChange(
   queryClient: QueryClient,
   userId: string | null,
   epicId: string,
@@ -102,7 +103,7 @@ export function useEpicSetTaskKind() {
         return auth.profile?.userId ?? auth.contextMetadata?.userId ?? null;
       },
       onSuccess: (_data, variables, userId) => {
-        invalidateTaskListsAfterKindChange(
+        invalidateTaskListsAfterTaskChange(
           queryClient,
           userId,
           variables.epicId,

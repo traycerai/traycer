@@ -57,7 +57,7 @@ function titleBar(page: Page) {
 test.describe("desktop window", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
-  test("the loading ring stays centered on the whole Settings dialog", async ({
+  test("the loading ring stays centered in the pane beside the Settings rail", async ({
     page,
   }) => {
     await open(page, "kind=settings&section=host");
@@ -68,17 +68,19 @@ test.describe("desktop window", () => {
       .filter({ hasText: "Loading hosts…" });
     const ring = status.locator("svg");
     await expect(ring).toBeVisible();
+    const pane = dialog.locator("[data-settings-panel-pane]");
     await expect(dialog.locator("[data-settings-sidebar]")).toBeVisible();
-    await expect
-      .poll(async () => centreOf(ring))
-      .toEqual(await centreOf(dialog));
+    // Both sides are read each time: the dialog's opening scale moves the pane.
+    const expectCentred = async (): Promise<void> =>
+      expect(async () => {
+        expect(await centreOf(ring)).toEqual(await centreOf(pane));
+      }).toPass();
+    await expectCentred();
     const caption = await boxOf(status.getByText("Loading hosts…"));
     const icon = await boxOf(ring);
     expect(caption.y).toBeGreaterThan(icon.y + icon.height);
     await page.setViewportSize({ width: 1024, height: 700 });
-    await expect
-      .poll(async () => centreOf(ring))
-      .toEqual(await centreOf(dialog));
+    await expectCentred();
   });
 
   for (const theme of ["dark", "light"] as const) {

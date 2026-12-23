@@ -17,6 +17,7 @@ import type {
   RequestContextProvider,
 } from "@traycer-clients/shared/auth/request-context-provider";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { createAppQueryClient } from "@/lib/query-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import type { HostDoorState } from "@traycer-clients/shared/host-transport/host-door-state";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -679,6 +680,40 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
       }),
     );
     expect(touched).toEqual([]);
+  });
+
+  it("names the claimant from one read when the auth service is a class instance", async () => {
+    // Like the app's service: an instance that can reach itself, so only the
+    // app's own key hash can file a read under it.
+    class CyclicService {
+      readonly self: CyclicService = this;
+    }
+    mocks.auth.current = Object.assign(new CyclicService(), mocks.auth.current);
+    mocks.read.mockImplementation(() =>
+      answer({ kind: "ok", claims: [CLAIM] }),
+    );
+    const queryClient = createAppQueryClient();
+    const state: HostDoorState = {
+      hostId: "host-1",
+      kind: "host-claimed",
+      detail: null,
+    };
+    noteHostDoorState(state);
+    const view = renderHook(() => useHostClaim("host-1", state), {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {props.children}
+        </QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() =>
+      expect(view.result.current).toEqual({
+        claimantName: "Ada",
+        teamName: "Acme",
+      }),
+    );
+    expect(mocks.read).toHaveBeenCalledTimes(1);
   });
 
   it("re-reads held unauthorized claims after the same viewer's bearer rotates", async () => {

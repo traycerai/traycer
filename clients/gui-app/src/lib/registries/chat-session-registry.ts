@@ -124,6 +124,7 @@ import {
   useChatServingHostId,
   useChatServingSettled,
 } from "@/lib/chats/chat-serving-witness";
+import { setMovedChatSessionHooks } from "@/lib/chats/chat-tab-ownership";
 import { createManagedDataByteBudget } from "@/stores/replica-memory/managed-data-byte-budget";
 import {
   readProcessMemoryRuntime,
@@ -262,6 +263,48 @@ export function getChatSessionRegistry(): ChatSessionRegistry {
 setEpicChatWorkProbe((epicId) => registry.unsettledWorkForEpic(epicId));
 
 /**
+ * Evicts any cached `CHAT_NOT_VISIBLE` session for `(epicId, chatId, hostId)`
+ * (shared or instance-keyed) so moving a bot back onto a host it previously
+ * left opens a fresh live `chat.subscribe` instead of reusing a dead handle.
+ */
+export function evictStaleNotVisibleChatSessions(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): void {
+  registry.forceReleaseWhere(
+    epicId,
+    (entryChatId, entryHostId, handle) =>
+      entryChatId === chatId &&
+      entryHostId === hostId &&
+      handle.store.getState().fatalClose?.code === "CHAT_NOT_VISIBLE",
+  );
+}
+
+/**
+ * Whether `hostId` currently holds a cached session for `(epicId, chatId)`
+ * (shared or instance-keyed) that terminated fatally with `CHAT_NOT_VISIBLE`.
+ */
+export function hasNotVisibleChatSession(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): boolean {
+  return registry.hasSessionWhere(
+    epicId,
+    (entryChatId, entryHostId, handle) =>
+      entryChatId === chatId &&
+      entryHostId === hostId &&
+      handle.store.getState().fatalClose?.code === "CHAT_NOT_VISIBLE",
+  );
+}
+
+setMovedChatSessionHooks({
+  evictStaleNotVisible: evictStaleNotVisibleChatSessions,
+  hasNotVisibleSession: hasNotVisibleChatSession,
+});
+
+/**
  * The registry's own signal is NOT enough, and assuming it was left this retry
  * mostly inert.
  *
@@ -388,6 +431,37 @@ export function noteChatSessionChatHost(
   chatHostId: string,
 ): void {
   sessionChatHostIds.set(handle, chatHostId);
+}
+
+export interface MovedChatSessionReleaseTarget {
+  readonly ownerHostId: string;
+  readonly canReleaseSession: (
+    hostId: string,
+    ownerUserId: string | null,
+  ) => boolean;
+}
+
+/**
+ * Ends every session of a moved chat (`targets`: chat to its new computer and
+ * eligible origin-session predicate) that reads it from another computer in the
+ * moved chat's ownership or lineage: leased, warm, or kept for one tile. A
+ * staying third owner's namesake session is left untouched.
+ */
+export function releaseMovedChatSessions(
+  epicId: string,
+  targets: ReadonlyMap<string, MovedChatSessionReleaseTarget>,
+): void {
+  registry.forceReleaseWhere(epicId, (chatId, hostId, session) => {
+    const target = targets.get(chatId);
+    if (target === undefined) return false;
+    const sessionHostId = sessionChatHostIds.get(session) ?? hostId;
+    const sessionOwnerUserId =
+      session.store.getState().access?.ownerUserId ?? null;
+    return (
+      sessionHostId !== target.ownerHostId &&
+      target.canReleaseSession(sessionHostId, sessionOwnerUserId)
+    );
+  });
 }
 
 /**

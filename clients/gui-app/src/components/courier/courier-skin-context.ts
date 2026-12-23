@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import type { CourierBotDoing } from "@/components/courier/courier-bot-doing";
+import type { BotChatView } from "@/stores/chats/chat-transcript-jump-store";
 
 /**
  * Whether the components below draw a bot's chat as a conversation: bubbles,
@@ -14,6 +15,11 @@ export const CourierSkinContext = createContext(false);
 
 export function useCourierSkin(): boolean {
   return useContext(CourierSkinContext);
+}
+
+/** The view a bot's chat is drawn in, by whether its skin is on. */
+export function botChatView(courierSkin: boolean): BotChatView {
+  return courierSkin ? "conversation" : "detailed";
 }
 
 /**

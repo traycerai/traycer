@@ -30,6 +30,7 @@ import {
   BROWSER_TEXT_EDIT_LIMIT,
   browserFieldHintsSchema,
   browserFieldReaderSampleSchema,
+  browserFieldRectSchema,
   browserTextEditSelectionSchema,
 } from "@traycer/protocol/host/browser/field-reader";
 import {
@@ -3990,8 +3991,8 @@ export const browserScreencastServerFrameV26Schema = lazySchema(() =>
     ...browserScreencastTextFieldSchemas(),
   ]),
 );
-export const browserScreencastServerFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
+const browserScreencastV27ServerSchemas = () =>
+  [
     ...browserScreencastV23ServerSchemas(),
     browserScreencastTextFocusReadySchema,
     browserScreencastTextFocusV25Schema
@@ -4006,6 +4007,115 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
       })
       .strict(),
     ...browserScreencastTextFieldSchemas(),
+  ] as const;
+
+export const browserScreencastServerFrameV27Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", browserScreencastV27ServerSchemas()),
+);
+
+/**
+ * The longest clipboard text on the wire: a copy's answer (`clipboardText`)
+ * and a paste's text (`touchMenuAction`). It is a bound against memory and
+ * abuse, never a transport limit: above it the host answers a copy with
+ * `null` and the app sends no paste. Counted as the schema counts, in string
+ * length (UTF-16 code units). The worst case on the wire is 6 bytes per unit
+ * (a `\u00XX` escape in the frame's JSON), 48 MiB; ordinary text is 1 to 3.
+ *
+ * - The mux carries that whole: it splits every logical message into chunk
+ *   frames of `BULK_CHUNK_SIZE_BYTES` (64 KiB, `host-transport/chunking.ts:75`)
+ *   under the relay's 1 MiB `MAX_MUX_FRAME_BYTES` (`host-transport/mux.ts:52`),
+ *   and reassembles up to `MAX_MUX_MESSAGE_BYTES` (512 MiB, `mux.ts:91`).
+ * - The `input-reliable` data channel carries only 262,144 bytes per message:
+ *   the SCTP `max-message-size` Chromium offers and negotiates (measured in
+ *   Chrome 153; neither peer sets one). The bound is not lowered to fit it: a
+ *   frame larger than one channel message never goes on the channel and
+ *   rides the socket instead, in order with the input around it.
+ */
+export const BROWSER_CLIPBOARD_TEXT_MAX_LENGTH = 8 * 1024 * 1024;
+
+// The page view a 2.8 touch frame describes: the viewport epoch whose geometry
+// its rects and points are measured in, and the document it read them from
+// (`textFocus.documentRevision`'s counter). A viewer drops a frame naming a
+// view or document it no longer shows, as the host refuses input aimed at one.
+// Rects and points are viewport DIP, the page's (position - visual viewport
+// offset) x page scale; the viewer applies its own paint scale, as it does to
+// field rects.
+const browserScreencastTouchViewFields = {
+  viewportEpoch: lazySchema(() => z.number().int().nonnegative()),
+  documentRevision: lazySchema(() => z.number().int().nonnegative()),
+};
+
+export const browserScreencastServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastV27ServerSchemas(),
+    z
+      .object({
+        // A long press the page did not cancel with `contextmenu`: `rect` is
+        // the pressed element's box; `href` and `linkText` are set on a link,
+        // `src` on an image. `null` clears the menu, stamped and dropped when
+        // stale like any other.
+        kind: z.literal("touchContextMenu"),
+        ...textFrameFields,
+        ...browserScreencastTouchViewFields,
+        menu: z
+          .object({
+            target: z.enum(["link", "image", "text", "editable"]),
+            href: z.string().nullable(),
+            linkText: z.string().nullable(),
+            src: z.string().nullable(),
+            rect: browserFieldRectSchema,
+          })
+          .strict()
+          .nullable(),
+      })
+      .strict(),
+    z
+      .object({
+        // The page's selection as the viewer draws its handles: each end's
+        // caret box. Resent on scroll and zoom, at most once per frame;
+        // `null` clears the handles.
+        kind: z.literal("touchSelection"),
+        ...textFrameFields,
+        ...browserScreencastTouchViewFields,
+        selection: z
+          .object({
+            start: browserFieldRectSchema,
+            end: browserFieldRectSchema,
+            editable: z.boolean(),
+          })
+          .strict()
+          .nullable(),
+      })
+      .strict(),
+    z
+      .object({
+        // Drives the viewer's drag shadow for a link or image dragged after
+        // its context menu opened; (`x`, `y`) is the finger.
+        kind: z.literal("touchDrag"),
+        ...textFrameFields,
+        ...browserScreencastTouchViewFields,
+        phase: z.enum(["start", "move", "end"]),
+        target: z.enum(["link", "image"]),
+        label: z.string().nullable(),
+        src: z.string().nullable(),
+        x: z.number(),
+        y: z.number(),
+      })
+      .strict(),
+    z
+      .object({
+        // Exactly one answer, to that viewer only, for every `copy`, `cut`,
+        // `copyLinkAddress`, `copyLinkText` and `copyImageAddress` a 2.8
+        // viewer sends: the action's own `armEpoch` and `seq`, and the text
+        // for its clipboard, or `null` when nothing was copied (nothing
+        // selected, the page edit failed, or the action was refused).
+        kind: z.literal("clipboardText"),
+        ...textFrameFields,
+        armEpoch: z.number().int().nonnegative(),
+        seq: z.number().int().nonnegative(),
+        text: z.string().max(BROWSER_CLIPBOARD_TEXT_MAX_LENGTH).nullable(),
+      })
+      .strict(),
   ]),
 );
 export type BrowserScreencastServerFrame = z.infer<
@@ -4422,8 +4532,8 @@ const browserScreencastTouchPointerSchema = lazySchema(() =>
       { message: "Touch input requires touchId and clientTimeMs." },
     ),
 );
-export const browserScreencastClientFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
+const browserScreencastV26ClientSchemas = () =>
+  [
     ...browserScreencastV23ClientSchemas(
       browserScreencastTouchPointerSchema,
       browserScreencastResumeArmSchema,
@@ -4466,6 +4576,77 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
         targetToken: z.string(),
       })
       .strict(),
+  ] as const;
+
+export const browserScreencastClientFrameV26Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", browserScreencastV26ClientSchemas()),
+);
+
+export const browserScreencastClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastV26ClientSchemas(),
+    z
+      .object({
+        // The finger moving one selection handle; the host moves that end of
+        // the page's selection there. `phase` bounds the drag: `start` as the
+        // finger lands on the handle (the host records the finger's offset to
+        // the caret and the selection's fixed end), `move` as it moves, `end`
+        // as it lifts. A `move` or `end` with no `start` seen is dropped. The
+        // point is aimed as a pointer frame's is: normalized against the
+        // painted frame (`castSequence`) or the viewport epoch
+        // (`viewportEpoch`), exactly one of them, so the host maps it through
+        // that view's geometry and refuses it once the page has left that
+        // view.
+        kind: z.literal("touchSelectionHandle"),
+        ...textFrameFields,
+        ...browserScreencastControlIdentitySchema,
+        which: z.enum(["start", "end"]),
+        phase: z.enum(["start", "move", "end"]),
+        castSequence: z.number().int().nonnegative().nullable(),
+        viewportEpoch: z.number().int().nonnegative().nullable(),
+        normalizedX: z.number(),
+        normalizedY: z.number(),
+      })
+      .strict()
+      .refine(
+        (frame) =>
+          (frame.castSequence === null) !== (frame.viewportEpoch === null),
+        {
+          path: ["castSequence"],
+          message: "A handle names exactly one view: a frame or an epoch.",
+        },
+      ),
+    z
+      .object({
+        // A press on the touch menu or selection bar, or the phone's Back
+        // dismissing the selection (`clearSelection`: the page collapses it as
+        // a tap elsewhere would). `openLink` activates the element the menu
+        // was raised for, as a tap on it would, wherever the page has moved
+        // it since. Only `paste` carries `text`, read from the viewer's own
+        // clipboard.
+        kind: z.literal("touchMenuAction"),
+        ...textFrameFields,
+        ...browserScreencastControlIdentitySchema,
+        action: z.enum([
+          "copy",
+          "cut",
+          "paste",
+          "selectAll",
+          "openInNewTab",
+          "copyLinkAddress",
+          "copyLinkText",
+          "openImageInNewTab",
+          "copyImageAddress",
+          "clearSelection",
+          "openLink",
+        ]),
+        text: z.string().max(BROWSER_CLIPBOARD_TEXT_MAX_LENGTH).nullable(),
+      })
+      .strict()
+      .refine((frame) => (frame.action === "paste") === (frame.text !== null), {
+        path: ["text"],
+        message: "Only a paste carries text, and a paste always does.",
+      }),
   ]),
 );
 export type BrowserScreencastClientFrame = z.infer<
@@ -4551,7 +4732,7 @@ export const browserScreencastV26 = defineStreamRpcContract({
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameV26Schema,
-  clientFrameSchema: browserScreencastClientFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameV26Schema,
 });
 
 /** From 2.7 a tap's own `textFocus` answer carries its field's hints (`field`). */
@@ -4561,6 +4742,44 @@ export const browserScreencastV27 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SCREENCAST_FIELD_HINTS_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameV27Schema,
+  clientFrameSchema: browserScreencastClientFrameV26Schema,
+});
+
+/**
+ * From 2.8 a phone's long press, selection, drag and copy reach the viewer
+ * (`touchContextMenu`, `touchSelection`, `touchDrag`, `clipboardText`) and the
+ * viewer answers them (`touchSelectionHandle`, `touchMenuAction`). A 2.7 peer
+ * sends and receives none of them.
+ */
+export const BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR = 8;
+export const browserScreencastV28 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameSchema,
+});
+
+/**
+ * From 2.9 the host reads a native contact's frames off the video plane's
+ * `input-reliable` channel as it reads them off the stream: the copy that
+ * arrives first under its arm and sequence is taken, the other is stale. A
+ * viewer may then send each touch frame there too, beside its stream copy. A
+ * 2.8 host drops a touch frame that comes by a channel, and cancels the
+ * gesture of a move that arrives there first. The frames are 2.8's.
+ */
+export const BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR = 9;
+export const browserScreencastV29 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,

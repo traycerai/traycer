@@ -33,8 +33,9 @@ export function useNotificationsNeedsYouCount(): number {
 /**
  * The bell's state with the skill news in it. The changed-without-approval
  * lines and the unread waiting rows are unread activity like any other Recent
- * row: the quiet dot, in no number. Waiting rows stay decisions, so they light
- * it only while Needs action is switched on on this device. With
+ * row: the quiet dot, in no number. The lines are Info, so they light it only
+ * while Info is switched on on this device; waiting rows stay decisions and
+ * follow Needs action. With
  * `WAITING_ROWS_IN_RECENT` off, an unread waiting row is one of Needs
  * attention's rows instead, an environment's several skills or one skill's
  * change, and adds one to the red count, as a notification there does. While
@@ -43,12 +44,14 @@ export function useNotificationsNeedsYouCount(): number {
  */
 export function useBellState(): NotificationBellState {
   const state = useNotificationBellState();
-  const counted = useCountedNotificationSeverities().needs_action;
+  const { needs_action: counted, info: infoCounted } =
+    useCountedNotificationSeverities();
   const unreadRows = useBellSkillReviewRows().unread.length;
   const lines = useSkillChangeLines().length;
   const attentionRows = WAITING_ROWS_IN_RECENT || !counted ? 0 : unreadRows;
   const quietNews =
-    lines + (WAITING_ROWS_IN_RECENT && counted ? unreadRows : 0);
+    (infoCounted ? lines : 0) +
+    (WAITING_ROWS_IN_RECENT && counted ? unreadRows : 0);
   return useMemo(() => {
     if (state.kind === "unknown") return state;
     if (attentionRows > 0) {

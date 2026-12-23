@@ -1,6 +1,7 @@
 import { createContext, use, type ComponentProps, type ReactNode } from "react";
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
@@ -43,6 +44,13 @@ export function PickerPopoverTrigger(
   );
 }
 
+/** What the popover is placed against when not its trigger; a sheet has no place. */
+export function PickerPopoverAnchor(
+  props: ComponentProps<typeof PopoverAnchor>,
+): ReactNode {
+  return use(PickerSheetContext) ? null : <PopoverAnchor {...props} />;
+}
+
 type PickerPopoverContentProps = ComponentProps<typeof PopoverContent> & {
   /** The sheet's heading on a phone, where no chip beside it says what it picks. */
   readonly sheetTitle: string;
@@ -66,6 +74,7 @@ const SHEET_BODY_LAYOUTS = {
   bare: "",
   panel: "overflow-hidden",
   strip: "flex-row gap-0.5 px-4 pb-4",
+  pill: "flex-row items-center gap-0.5 px-4 pb-4",
 } as const;
 
 /**

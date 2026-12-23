@@ -1,19 +1,15 @@
 import {
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
   type MouseEvent,
-  type PointerEvent,
   type ReactNode,
-  type SyntheticEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { useOverlayAnchorHold } from "@/components/ui/overlay-anchor-hold";
-
-/** Radix `ContextMenuTrigger`'s touch and pen long-press delay. */
-const LONG_PRESS_MS = 700;
+import { useRowMenuPress } from "@/components/epic-canvas/sidebar/use-row-menu-press";
+import { cn } from "@/lib/utils";
 
 /**
  * A list row's container that opens the row's context menu, for the sidebar's
@@ -23,21 +19,26 @@ const LONG_PRESS_MS = 700;
  * row element is never wrapped, so it is never re-created, and everything that
  * holds it - focus, drag-and-drop, hover state, ids - is unaffected. Radix
  * places a context menu at the pointer, not at its trigger, so its trigger is
- * a hidden proxy in a portal. The row forwards every `contextmenu` it gets (a
- * right-click, the menu key, Shift+F10) to the proxy, and times a touch or pen
- * long-press itself, the way Radix's trigger does, since iOS fires no
- * `contextmenu` for one. A finger's long press opens the row's "…" menu
- * instead, where the row draws one (`openRowMenu`); a pen's stays at the pen.
+ * a hidden proxy in a portal, and the row forwards the gestures that ask for
+ * its menu (`useRowMenuPress`) to the proxy. A finger's long press opens the
+ * row's "…" menu instead, where the row has one (`openRowMenu`); a pen's
+ * stays at the pen.
+ *
+ * `pressOpensMenu` is a touch device's row, which draws no "…"
+ * (`SidebarRowMoreMenu`'s `drawn`): the hold is one finger's, so two held rows
+ * never open two menus, and the row draws the focus of its undrawn trigger, as
+ * an outline, which a selected row's own fill does not cover.
  */
 export function SidebarRowMenuHost(props: {
   readonly children: ReactNode;
   readonly contextMenu: ReactNode | null;
   readonly className: string;
+  readonly pressOpensMenu: boolean;
   /** The container's ref, for a caller that registers it (a drop target). */
   readonly containerRef: ((element: HTMLDivElement | null) => void) | null;
   readonly testId: string | undefined;
 }) {
-  const { children, contextMenu, containerRef, testId, className } = props;
+  const { children, contextMenu, containerRef, testId, pressOpensMenu } = props;
   const [menuMounted, setMenuMounted] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   // Losing the menu unmounts the root, open or not; nothing else would close
@@ -49,7 +50,6 @@ export function SidebarRowMenuHost(props: {
     readonly x: number;
     readonly y: number;
   } | null>(null);
-  const longPressRef = useRef<number | null>(null);
   const forwardToProxy = (x: number, y: number): void => {
     proxyRef.current?.dispatchEvent(
       new window.MouseEvent("contextmenu", {
@@ -67,14 +67,6 @@ export function SidebarRowMenuHost(props: {
     pendingPointRef.current = null;
     forwardToProxy(point.x, point.y);
   }, [menuMounted]);
-  useEffect(
-    () => () => {
-      if (longPressRef.current !== null) {
-        window.clearTimeout(longPressRef.current);
-      }
-    },
-    [],
-  );
   const openAt = (x: number, y: number): void => {
     if (menuMounted) {
       forwardToProxy(x, y);
@@ -83,53 +75,22 @@ export function SidebarRowMenuHost(props: {
     pendingPointRef.current = { x, y };
     setMenuMounted(true);
   };
-  const clearLongPress = (): void => {
-    if (longPressRef.current === null) return;
-    window.clearTimeout(longPressRef.current);
-    longPressRef.current = null;
-  };
-  // Events from the menu's portal content bubble through the row in React's
-  // tree; only events from the row's own DOM are the row's. And, as Radix's
-  // trigger composes its handlers, an event a control inside the row has
-  // already consumed - the more button's own pointerdown - is not the row's.
-  const fromRow = (event: SyntheticEvent<HTMLDivElement>): boolean =>
-    !event.defaultPrevented &&
-    event.target instanceof Node &&
-    event.currentTarget.contains(event.target);
+  const press = useRowMenuPress({
+    disabled: contextMenu === null,
+    oneFingerOnly: pressOpensMenu,
+    onPress: ({ row, pointerType, x, y }) => {
+      if (pointerType === "touch" && openRowMenu(row)) return true;
+      openAt(x, y);
+      return true;
+    },
+  });
   const handleContextMenu = (event: MouseEvent<HTMLDivElement>): void => {
     if (event.target === proxyRef.current) {
       // The forwarded event: Radix has handled it on the proxy.
       event.stopPropagation();
       return;
     }
-    if (contextMenu === null || !fromRow(event)) return;
-    clearLongPress();
-    event.preventDefault();
-    // Android's own long-press arrives here as a touch `contextmenu`.
-    const pointerType =
-      "pointerType" in event.nativeEvent ? event.nativeEvent.pointerType : null;
-    if (pointerType === "touch" && openRowMenu(event.currentTarget)) return;
-    openAt(event.clientX, event.clientY);
-  };
-  const handlePointerDown = (event: PointerEvent<HTMLDivElement>): void => {
-    if (
-      contextMenu === null ||
-      event.pointerType === "mouse" ||
-      !fromRow(event)
-    ) {
-      return;
-    }
-    clearLongPress();
-    const row = event.currentTarget;
-    const { clientX, clientY, pointerType } = event;
-    longPressRef.current = window.setTimeout(() => {
-      longPressRef.current = null;
-      if (pointerType === "touch" && openRowMenu(row)) return;
-      openAt(clientX, clientY);
-    }, LONG_PRESS_MS);
-  };
-  const handlePointerEnd = (event: PointerEvent<HTMLDivElement>): void => {
-    if (event.pointerType !== "mouse") clearLongPress();
+    press.onContextMenu(event);
   };
   return (
     <div
@@ -138,12 +99,13 @@ export function SidebarRowMenuHost(props: {
       data-state={menuOpen ? "open" : "closed"}
       data-testid={testId}
       {...(contextMenu === null ? { "data-disabled": "" } : {})}
+      {...press}
       onContextMenu={handleContextMenu}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerEnd}
-      onPointerUp={handlePointerEnd}
-      onPointerCancel={handlePointerEnd}
-      className={className}
+      className={cn(
+        props.className,
+        pressOpensMenu &&
+          "touch-chrome outline-ring has-[[data-row-press-trigger=ring]:focus-visible]:outline-2 has-[[data-row-press-trigger=ring]:focus-visible]:-outline-offset-2",
+      )}
     >
       {children}
       {menuMounted && contextMenu !== null
@@ -165,7 +127,7 @@ export function SidebarRowMenuHost(props: {
  * A finger's menu is the row's "…" menu, opened as a tap on the "…" opens it:
  * the same entries, under the "…", moved sideways to stay on screen. The menu
  * at the finger opens beside its point, and on a phone's row the widest one
- * fits on neither side of it. False where the row draws no "…".
+ * fits on neither side of it. False where the row has no "…", drawn or not.
  *
  * Opening is idempotent: Android's own `contextmenu` can arrive after the
  * long-press timer opened the menu, and the trigger's pointerdown toggles.

@@ -165,15 +165,22 @@ export function revealSelectedMember(
 ): void {
   const member = selectedStripMember(scroller);
   if (member === null) return;
+  // When vertical sections manage independent scrollports (stacked panel mode),
+  // reveal inside the active member's own section scroll host rather than the
+  // non-scrolling outer stack container.
+  const scrollHost =
+    axis.id === "y"
+      ? (member.closest<HTMLElement>("[data-strip-section-scroll]") ?? scroller)
+      : scroller;
   // Each activation can change the scroll position inherited by the next,
   // even when both happen before paint. Keep that ordering, but skip the
   // transform and both rectangles when the strip has no room to scroll.
   const horizontal = axis.id === "x";
-  const extent = horizontal ? scroller.clientWidth : scroller.clientHeight;
+  const extent = horizontal ? scrollHost.clientWidth : scrollHost.clientHeight;
   if (
     extent > 0 &&
-    (horizontal ? scroller.scrollWidth : scroller.scrollHeight) <= extent
+    (horizontal ? scrollHost.scrollWidth : scrollHost.scrollHeight) <= extent
   )
     return;
-  revealMemberAlongAxis(scroller, member, axis, readTranslate(member, axis));
+  revealMemberAlongAxis(scrollHost, member, axis, readTranslate(member, axis));
 }

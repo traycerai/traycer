@@ -1,3 +1,4 @@
+import { DashboardRequest } from "./dashboard-request";
 import type { CSSProperties, ReactNode } from "react";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { factoryWidgetSpanClass } from "@/lib/factory-dashboard/factory-dashboard-layout";
@@ -29,7 +30,12 @@ export function FactoryWidgetCard(props: {
         <h3 className="min-w-0 truncate text-ui-sm font-medium text-foreground">
           {props.title}
         </h3>
-        {props.controls}
+        <div className="flex min-w-0 items-center gap-1">
+          {props.controls}
+          <DashboardRequest
+            widget={{ widgetId: props.widgetId, title: props.title }}
+          />
+        </div>
       </div>
       {props.children}
       {props.notes.map((note) => (

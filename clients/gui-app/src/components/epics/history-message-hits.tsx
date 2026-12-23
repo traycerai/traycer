@@ -1,9 +1,9 @@
 /**
- * History's second list: message hits for the query already in History's box,
- * drawn under the task list.
+ * History's second list: the agents that match the query already in History's
+ * box, by title or by a message, drawn under the task list.
  *
  * History's own list answers "which TASK", from the cloud task list; this
- * section answers "which MESSAGE", from the active host's local chat index.
+ * section answers "which AGENT", from the active host's local chat index.
  * The two are different questions from different places, so they stay two
  * lists sharing one query box rather than one merged, invented ranking.
  *
@@ -15,9 +15,8 @@
  * names that host: hits from another machine are not missing, they were never
  * searched.
  *
- * Chat-TITLE matches are dropped by `useChatSearchMessageHits`, which is what
- * makes this a second list rather than a second copy of the first: History
- * already lists titles above.
+ * An agent's own title is searched here and nowhere above: the task list
+ * matches a task's title and repos.
  */
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import {
@@ -35,11 +34,12 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-expanded-rows";
-import { ChatSearchMessageHitList } from "@/components/chat-search/chat-search-message-hit-list";
 import { ChatSearchNavProvider } from "@/components/chat-search/chat-search-keyboard-nav";
-import type {
-  ChatSearchExpansionTarget,
-  ChatSearchOpenTarget,
+import { ChatSearchWaitNote } from "@/components/chat-search/chat-search-wait-note";
+import {
+  ChatSearchResultsView,
+  type ChatSearchExpansionTarget,
+  type ChatSearchOpenTarget,
 } from "@/components/chat-search/chat-search-results-view";
 import {
   useChatSearchMessageHits,
@@ -52,6 +52,7 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
   CHAT_SEARCH_BODY_MIN_QUERY_CHARS,
   projectSearchCount,
+  type ChatSearchMergedResults,
 } from "@/lib/chat-search/chat-search-results";
 import type { HistoryCount } from "@/components/epics/history-scope-bar";
 import { cn } from "@/lib/utils";
@@ -240,9 +241,7 @@ function HistoryMessageHitsSection(
       >
         <p role="status" className="sr-only">
           {status.kind === "loading" ? "Searching messages…" : null}
-          {status.kind === "ready"
-            ? chatCountLabel(status.messages.length, status.showMore !== null)
-            : null}
+          {status.kind === "ready" ? chatCountLabel(status.results) : null}
         </p>
         {filtersActive ? (
           <p className="px-3 pb-2 text-ui-xs text-muted-foreground">
@@ -251,7 +250,7 @@ function HistoryMessageHitsSection(
         ) : null}
         <HistoryMessageHitsBody
           status={status}
-          hostId={hostId}
+          query={query}
           onOpen={openTarget}
           onRowKeyDown={onRowKeyDown}
           renderExpansion={renderExpansion}
@@ -286,14 +285,13 @@ function HistoryMessageHitsUnavailable(
 
 function HistoryMessageHitsBody(props: {
   readonly status: ChatSearchMessageHitsStatus;
-  /** Keys the list; see the `key` below. */
-  readonly hostId: string | null;
+  readonly query: string;
   readonly onOpen: (target: ChatSearchOpenTarget) => void;
   readonly onRowKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
   readonly renderExpansion: (target: ChatSearchExpansionTarget) => ReactNode;
   readonly taskTitles: ReadonlyMap<string, string>;
 }): ReactNode {
-  const { hostId, onOpen, onRowKeyDown, renderExpansion, status, taskTitles } =
+  const { onOpen, onRowKeyDown, query, renderExpansion, status, taskTitles } =
     props;
   if (status.kind === "computer-needed") {
     return (
@@ -302,13 +300,14 @@ function HistoryMessageHitsBody(props: {
   }
   if (status.kind === "loading") {
     return (
-      <div className="flex px-3 py-1.5">
+      <div className="flex items-center gap-2 px-3 py-1.5">
         <AgentSpinningDots
           className={undefined}
           tone="muted"
           testId="history-message-hits-loading"
           variant={undefined}
         />
+        <ChatSearchWaitNote key={query.trim()} failing={status.failing} />
       </div>
     );
   }
@@ -319,47 +318,45 @@ function HistoryMessageHitsBody(props: {
       </p>
     );
   }
-  // Nothing found and nowhere left to look. A page that ranked matches and
-  // showed none of them - every one in a task this requester cannot read -
-  // still carries a cursor, and the accessible hit sits on the next page, so
-  // the list renders instead and keeps its continuation control reachable.
-  if (
-    status.kind === "ready" &&
-    status.messages.length === 0 &&
-    status.showMore === null &&
-    status.loadMoreError === null
-  ) {
-    return (
-      <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
-        No messages match.
-      </p>
-    );
-  }
+  if (status.kind === "absent") return null;
   // Every hit control joins History's own arrow traversal rather than running
   // a second one beside it: the hits are the tail of one list that starts at
   // the first task row. See `use-history-list-keyboard-nav.ts`.
   return (
     <ChatSearchNavProvider value={onRowKeyDown}>
-      {/* The host, because the list keys itself by the REQUEST and a host
-          switch under an unchanged query produces a byte-identical one - so
-          the expansion state and its collected page cursors would carry over
-          onto rows from a different machine's index, whose chat ids the
-          previous host's cursors mean nothing against. The two keys compose
-          into the (hostId, base) identity the hook already pages by. */}
-      <ChatSearchMessageHitList
-        key={hostId}
-        status={status}
+      {/* Keyed by the request and its host: which agents are expanded, and the
+          pages each expansion has collected, belong to the rows they were
+          opened on. */}
+      <ChatSearchResultsView
+        key={status.requestKey}
+        results={status.results}
+        loadingMore={status.loadingMore}
+        loadMoreError={status.loadMoreError}
+        indexing={status.recheck !== null}
+        messagesSearched
         onOpen={onOpen}
+        onShowMoreChats={status.showMoreChats}
+        onShowMoreMessages={status.showMoreMessages}
         renderExpansion={renderExpansion}
         taskTitles={taskTitles}
-        variant="full"
       />
     </ChatSearchNavProvider>
   );
 }
 
-/** A hit is one CHAT, however many of its messages matched. */
-function chatCountLabel(count: number, more: boolean): string {
+/** The agents listed so far, each in one section, and whether more follow. */
+function listedAgents(results: ChatSearchMergedResults): {
+  readonly count: number;
+  readonly more: boolean;
+} {
+  return {
+    count: results.chatMatches.length + results.messageMatches.length,
+    more: results.chatNextCursor !== null || results.messageNextCursor !== null,
+  };
+}
+
+function chatCountLabel(results: ChatSearchMergedResults): string {
+  const { count, more } = listedAgents(results);
   if (more) return `${count}+ agents`;
   return count === 1 ? "1 agent" : `${count} agents`;
 }
@@ -370,11 +367,7 @@ function messageCountProjection(
   if (status.kind === "computer-needed") return null;
   const projection = projectSearchCount(
     status.kind === "ready"
-      ? {
-          kind: "ready",
-          count: status.messages.length,
-          more: status.showMore !== null,
-        }
+      ? { kind: "ready", ...listedAgents(status.results) }
       : status,
   );
   if (projection.kind === "pending") return "pending";

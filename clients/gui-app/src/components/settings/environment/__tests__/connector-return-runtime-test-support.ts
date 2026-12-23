@@ -34,10 +34,10 @@ function base64url(text: string): string {
   return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** A syntactic session token naming a family; its signature is never checked. */
-function familyBearingToken(familyId: string): string {
+/** A syntactic session token naming a family and its issue; its signature is never checked. */
+function familyBearingToken(familyId: string, issue: number): string {
   const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const payload = base64url(JSON.stringify({ familyId }));
+  const payload = base64url(JSON.stringify({ familyId, iat: issue }));
   return `${header}.${payload}.signature`;
 }
 
@@ -123,13 +123,13 @@ function recordingConnectorRunner(
           return { dispose: () => void handlers.delete(handler) };
         };
       if (property === "openExternalLink")
-        return (url: string): Promise<void> => {
+        return async (url: string): Promise<void> => {
           if (launch === "rejects")
             return Promise.reject(new Error("The browser did not open."));
           const launched = new URL(url);
           launchPaths.push(launched.pathname);
           opened.push(launched.hash.slice(1));
-          return Promise.resolve();
+          if (typeof launch === "function") await launch();
         };
       const value: unknown = Reflect.get(target, property, receiver);
       return value;
@@ -158,6 +158,8 @@ export interface ConnectorRuntimeFixture {
   readonly persist: (record: ConnectorAttemptRecord) => Promise<void>;
   /** The browser's return, handed to the mount as the platform delivers it. */
   readonly receive: (delivery: ConnectorReturnDelivery) => void;
+  /** Replaces the session's token with a later one for the same person and family. */
+  readonly refreshSession: () => Promise<void>;
 }
 
 const mounted: Array<() => void> = [];
@@ -176,13 +178,15 @@ async function mountConnectorReturnRuntime(
 ): Promise<ConnectorRuntimeFixture> {
   await teamPageSignedIn();
   const { profile, contextMetadata } = useAuthStore.getState();
-  await harness.auth.ingestProjectedSessionSnapshot({
-    status: "signed-in",
-    token: familyBearingToken(TEST_SESSION_FAMILY),
-    profile,
-    contextMetadata,
-    signedOutCause: null,
-  });
+  const projectSession = (issue: number) =>
+    harness.auth.ingestProjectedSessionSnapshot({
+      status: "signed-in",
+      token: familyBearingToken(TEST_SESSION_FAMILY, issue),
+      profile,
+      contextMetadata,
+      signedOutCause: null,
+    });
+  await projectSession(1);
   expect(harness.auth.chosenSignIn().sessionFamily).toBe(TEST_SESSION_FAMILY);
   const recording = recordingConnectorRunner(harness.runnerHost, launch);
   const view = render(
@@ -211,6 +215,7 @@ async function mountConnectorReturnRuntime(
     saved: () => recording.store.saved(),
     persist: (record) => recording.store.save(scope, record),
     receive: recording.receive,
+    refreshSession: () => act(() => projectSession(2)),
   };
 }
 
@@ -235,8 +240,8 @@ export interface ConnectorReturnWireOptions {
   readonly start: ((call: WireCall) => MaybeAnswer) | null;
   /** Answers a status read, preview, cancel, redeem or choose; null reports waiting, or cancelled. */
   readonly attempt: ((call: WireCall, operation: string) => MaybeAnswer) | null;
-  /** Whether the system browser opens the launcher or the open is rejected. */
-  readonly launch: "opens" | "rejects";
+  /** Whether the system browser opens the launcher, holds, or rejects. */
+  readonly launch: "opens" | "rejects" | (() => Promise<void>);
 }
 
 const WIRE_PROVIDERS = [

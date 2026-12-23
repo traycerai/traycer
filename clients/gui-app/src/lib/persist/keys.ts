@@ -1,3 +1,5 @@
+import type { ChatDraftSendScope } from "@traycer-clients/shared/landing-send-operations";
+
 // Centralized localStorage key construction for the gui-app persisted stores.
 // Mirrors the `src/lib/query-keys/` convention: durable builders live here and
 // are re-exported through the `index.ts` barrel, so no store rebuilds a key
@@ -226,16 +228,15 @@ export const interviewDraftKey = (
 export const retiredInterviewDraftKeyPrefix = (): string =>
   `${persistKey("interview-drafts")}:`;
 
-// A withdrawn opening prompt this device already put back in the chat's
-// composer, while the host has not yet confirmed the acknowledgement. One key
-// per chat in its task, for the same cross-window isolation as the interview
-// drafts above, and on the same device-local tier as the composer draft the
-// prompt went into.
-export const deliveryRestoreAckKey = (epicId: string, chatId: string): string =>
+// Only the composer owner on the original host can owe this acknowledgement.
+// An old task/chat-only key cannot prove whose draft received the prompt.
+export const deliveryRestoreAckKey = (scope: ChatDraftSendScope): string =>
   scopedPersistKey(
     "delivery-restore-ack-by-task",
-    encodeURIComponent(epicId),
-    encodeURIComponent(chatId),
+    encodeURIComponent(scope.accountId),
+    encodeURIComponent(scope.hostId),
+    encodeURIComponent(scope.epicId),
+    encodeURIComponent(scope.chatId),
   );
 
 // The retired per-chat records. They name no task, so none can be placed: the
@@ -408,8 +409,7 @@ export const PERSIST_STORES = [
     kind: "static",
   },
   // Enumerated under the `delivery-restore-ack-by-task` leaf, but persisted as
-  // one key per chat in its task
-  // (`delivery-restore-ack-by-task:{encEpicId}:{encChatId}`, see
+  // one key per account, host, task and chat (see
   // `deliveryRestoreAckKey`). The `traycer-gui-app:` prefix sweep in `wipe.ts`
   // clears every one of them.
   {
@@ -513,8 +513,9 @@ export const PERSIST_STORES = [
     leaf: "courier-detailed-view",
     kind: "static",
   },
-  // The view this device's next new bot starts in. Its own key, so a pick
-  // here and a chat's switch in another window never overwrite each other.
+  // The view every bot chat and thread the person has not switched shows on
+  // this device. Its own key, so a pick here and a chat's switch in another
+  // window never overwrite each other. Named for the new bots it once covered.
   {
     camelName: "courierNewBotsView",
     leaf: "courier-new-bots-view",

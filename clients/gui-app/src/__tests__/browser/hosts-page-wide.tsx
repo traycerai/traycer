@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -9,6 +9,7 @@ import {
   SIDE_STRIP_MAX_WIDTH_CLASS,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { HostsListPane } from "@/components/settings/hosts/hosts-list";
+import { HostKeyAlert } from "@/components/settings/hosts/host-key-alerts";
 import { HostsPageLayout } from "@/components/settings/hosts/hosts-page-layout";
 import {
   buildHostsListPresentation,
@@ -35,6 +36,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { FIXTURE_LOCAL_HOST } from "./listed-tasks-seed";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The Settings tab's Hosts page as wide as a window makes it: the side strip
@@ -51,9 +53,7 @@ const params = new URLSearchParams(window.location.search);
 const PAGE = params.get("page") === "general" ? "general" : "hosts";
 const DENSITY = params.get("density") === "compact" ? "compact" : "relaxed";
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
@@ -170,6 +170,7 @@ const BODIES: HostOverviewTabBodies = {
     "Keeps running after you quit Traycer, so agents on this computer carry on.",
     "Version 2.0.0, installed from the Traycer release channel.",
   ]),
+  updates: textBody("updates", ["Updates"]),
   providers: textBody("providers", ["Providers"]),
   variables: textBody("variables", ["Variables & shell"]),
   worktrees: textBody("worktrees", [
@@ -220,6 +221,19 @@ export function HostsContent(): ReactNode {
       mobileDetailOpen={mobileDetailOpen}
       unresolved={false}
       title="Hosts"
+      notices={
+        params.has("blocked") ? (
+          <HostKeyAlert
+            host={{
+              hostId: "linux-vm",
+              displayName: "Linux VM",
+              canVerify: true,
+              staging: true,
+            }}
+            verify={() => Promise.resolve(false)}
+          />
+        ) : null
+      }
       description="in Personal · Studio-MacBook-Pro.local, build-box and 1 offline"
       headerAction={undefined}
       mobileListNotice={null}

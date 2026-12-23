@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   deleteConfigurationItem,
   listConfigurationMcpServers,
+  readConnectorSecrets,
   putConfigurationItem,
   setConfigurationMcpServerEnabled,
   type RenderedMcpServerFence,
@@ -96,7 +97,7 @@ describe("GitHub managed server reads and writes", () => {
       MANAGED_GITHUB_SERVER.managedGithub,
       undefined,
     ]);
-    expect(requests).toHaveLength(3);
+    expect(requests).toHaveLength(2);
     expect(
       requests.find((request) => new URL(request.url).pathname === SERVERS_PATH)
         ?.headers["x-traycer-host-capabilities"],
@@ -108,6 +109,56 @@ describe("GitHub managed server reads and writes", () => {
     ).toBe(false);
   });
 
+  it("lists a server with a saved key without reading Secrets", async () => {
+    const requests: EnvironmentTransportRequest[] = [];
+    const server = MCP_SERVER_BODY.server;
+    const cloud: EnvironmentCloud = {
+      ...createEnvironmentCloud("bearer"),
+      transport: serverListTransport(requests, [
+        {
+          ...server,
+          credentials: {
+            ...server.credentials,
+            pat: { present: true, secretId: "s1" },
+          },
+        },
+      ]),
+    };
+    const result = await listConfigurationMcpServers(cloud, ENVIRONMENT_ID);
+    expect(result.servers[0]?.credential.secretId).toBe("s1");
+    expect(
+      requests.map((request) => new URL(request.url).pathname).sort(),
+    ).toEqual([ITEMS_PATH, SERVERS_PATH]);
+  });
+
+  it("retains just the requested preview when older servers return the full list", async () => {
+    const cloud: EnvironmentCloud = {
+      ...createEnvironmentCloud("bearer"),
+      transport: async (request) => {
+        const url = new URL(request.url);
+        expect(url.searchParams.get("view")).toBe("connector");
+        expect(url.searchParams.get("secretId")).toBe("s1");
+        return {
+          status: 200,
+          text: JSON.stringify({
+            secrets: ["s1", "s2"].map((id) => ({
+              id,
+              name: "KEY",
+              kind: "api_key",
+              hosts: [],
+              heldBy: [],
+              protocol: "https",
+              currentVersionId: "v",
+              updatedAt: 1,
+            })),
+          }),
+        };
+      },
+    };
+    const preview = await readConnectorSecrets(cloud, ENVIRONMENT_ID, "s1");
+    expect(preview.map((row) => row.secretId)).toEqual(["s1"]);
+  });
+
   it("projects host MCP server names from the capability-qualified server list", async () => {
     const requests: EnvironmentTransportRequest[] = [];
     const cloud: EnvironmentCloud = {
@@ -116,12 +167,153 @@ describe("GitHub managed server reads and writes", () => {
     };
 
     await expect(listMcpServerNames(cloud, ENVIRONMENT_ID)).resolves.toEqual([
-      { id: SERVER_ID, name: MCP_SERVER_BODY.server.name },
+      {
+        id: SERVER_ID,
+        name: MCP_SERVER_BODY.server.name,
+        oauthDisconnected: false,
+      },
     ]);
     expect(requests).toHaveLength(1);
     expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
       "github-connect",
     );
+  });
+
+  it("derives oauthDisconnected for disconnected, connected, own-headers, and own-token OAuth entries", async () => {
+    const requests: EnvironmentTransportRequest[] = [];
+    const base = MCP_SERVER_BODY.server;
+    const cloud: EnvironmentCloud = {
+      ...createEnvironmentCloud("bearer"),
+      transport: serverListTransport(requests, [
+        {
+          ...base,
+          id: "oauth-disconnected",
+          name: "oauth-disconnected",
+          status: "DISCONNECTED",
+          authType: "OAUTH",
+        },
+        {
+          ...base,
+          id: "oauth-lapsed",
+          name: "oauth-lapsed",
+          status: "DISCONNECTED",
+          authType: "OAUTH",
+          credentials: {
+            pat: { present: true, secretId: "relay-key" },
+            customHeaders: { present: false, secretId: null },
+            oauth: { present: true },
+          },
+        },
+        {
+          ...base,
+          id: "oauth-connected",
+          name: "oauth-connected",
+          status: "CONNECTED",
+          authType: "OAUTH",
+          credentials: {
+            pat: { present: true, secretId: "relay-key" },
+            customHeaders: { present: false, secretId: null },
+            oauth: { present: true },
+          },
+        },
+        {
+          ...base,
+          id: "oauth-own-headers",
+          name: "oauth-own-headers",
+          status: "DISCONNECTED",
+          authType: "OAUTH",
+          credentials: {
+            pat: { present: false, secretId: null },
+            customHeaders: { present: true, secretId: null },
+            oauth: { present: false },
+          },
+        },
+        {
+          ...base,
+          id: "oauth-own-token",
+          name: "oauth-own-token",
+          status: "DISCONNECTED",
+          authType: "OAUTH",
+          credentials: {
+            pat: { present: true, secretId: null },
+            customHeaders: { present: false, secretId: null },
+            oauth: { present: false },
+          },
+        },
+      ]),
+    };
+
+    await expect(listMcpServerNames(cloud, ENVIRONMENT_ID)).resolves.toEqual([
+      {
+        id: "oauth-disconnected",
+        name: "oauth-disconnected",
+        oauthDisconnected: true,
+      },
+      { id: "oauth-lapsed", name: "oauth-lapsed", oauthDisconnected: true },
+      {
+        id: "oauth-connected",
+        name: "oauth-connected",
+        oauthDisconnected: false,
+      },
+      {
+        id: "oauth-own-headers",
+        name: "oauth-own-headers",
+        oauthDisconnected: false,
+      },
+      {
+        id: "oauth-own-token",
+        name: "oauth-own-token",
+        oauthDisconnected: false,
+      },
+    ]);
+  });
+
+  it("derives oauthDisconnected true for a suspended GitHub OAuth entry with a relay token, and false with custom headers", async () => {
+    const requests: EnvironmentTransportRequest[] = [];
+    const base = {
+      ...MCP_SERVER_BODY.server,
+      url: "https://api.githubcopilot.com/mcp/",
+      status: "DISCONNECTED",
+      authType: "OAUTH",
+    };
+    const cloud: EnvironmentCloud = {
+      ...createEnvironmentCloud("bearer"),
+      transport: serverListTransport(requests, [
+        {
+          ...base,
+          id: "github-relay-only",
+          name: "github-relay-only",
+          credentials: {
+            pat: { present: true, secretId: null },
+            customHeaders: { present: false, secretId: null },
+            oauth: { present: false },
+          },
+        },
+        {
+          ...base,
+          id: "github-custom-headers",
+          name: "github-custom-headers",
+          credentials: {
+            pat: { present: true, secretId: null },
+            customHeaders: { present: true, secretId: null },
+            oauth: { present: false },
+          },
+        },
+      ]),
+    };
+
+    await expect(listMcpServerNames(cloud, ENVIRONMENT_ID)).resolves.toEqual([
+      {
+        id: "github-relay-only",
+        name: "github-relay-only",
+        oauthDisconnected: true,
+      },
+      {
+        id: "github-custom-headers",
+        name: "github-custom-headers",
+        oauthDisconnected: false,
+      },
+    ]);
   });
 
   it("refuses enabling a managed server after checking an empty item list", async () => {

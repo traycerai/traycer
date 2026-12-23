@@ -1,3 +1,4 @@
+import type { ThreadDrop } from "./use-thread-drop";
 import {
   createContext,
   use,
@@ -104,12 +105,12 @@ export interface BotOrderDropZoneProps {
 }
 
 /**
- * The Bots list as the place a bot row is dropped to reorder it.
+ * The Bots list accepts thread drops on a parent row and bot drops between bots.
  *
  * It takes a drag of one of its own live bot rows, the person's own or a
  * teammate's, while the person may reorder the task both as the drag began
  * (`edit`, the order shown then, kept for the whole drag) and now
- * (`liveEdit`), and while that bot may be moved: not a thread, an archived
+ * (`liveEdit`), and while that bot may be moved: not an archived
  * row, a bot still opening, or a row that can only be mentioned. Its box is
  * the list's scroller, so the space below a short list is part of it, and
  * only the part of the scroller the rows are seen in counts.
@@ -130,6 +131,7 @@ export function useBotOrderDropTarget(input: {
   /** This mounted list's own id, which its rows' lines are drawn by. */
   readonly listId: string;
   readonly blocks: ReadonlyArray<BotOrderTargetBlock>;
+  readonly threadDrop: ThreadDrop;
   /** Every row of the list, in order. */
   readonly rowKeys: ReadonlyArray<string>;
   readonly edit: TaskBotOrderEdit | null;
@@ -205,24 +207,53 @@ export function useBotOrderDropTarget(input: {
     },
     [movedKey],
   );
+  const preview = useCallback(
+    (
+      source: EpicCanvasDragSourceData,
+      point: PointLike,
+    ): TaskBotOrderDrop | null => {
+      if (source.kind !== SIDEBAR_NODE_DND_TYPE || source.rowKind !== "thread")
+        return landing(source, point)?.drop ?? null;
+      const { region, threadDrop } = latest.current;
+      if (!region) return null;
+      const view = listViewport(region);
+      if (!view || !insideRect(point, view)) return null;
+      const row = mountedRows(region).find(
+        (box) => point.y >= box.top && point.y < box.bottom,
+      );
+      if (!row || !threadDrop.canDrop(source, row.key)) return null;
+      return { lineEdge: "inside", lineRowKey: row.key, before: null };
+    },
+    [landing],
+  );
   const data = useMemo(
     (): TaskBotOrderDropTargetData => ({
       kind: TASK_BOT_ORDER_DROP_TARGET_TYPE,
       viewTabId: tabId,
       epicId,
       listId,
-      accepts: (source) => movedKey(source) !== null,
+      accepts: (source) =>
+        movedKey(source) !== null || latest.current.threadDrop.accepts(source),
       viewport: () =>
         latest.current.region === null
           ? null
           : listViewport(latest.current.region),
       preview: (source, point) => {
         over.current = { source, point };
-        return landing(source, point)?.drop ?? null;
+        return preview(source, point);
       },
       drop: (source, displayed, point) => {
         over.current = null;
         const current = latest.current;
+        if (
+          source.kind === SIDEBAR_NODE_DND_TYPE &&
+          source.rowKind === "thread"
+        ) {
+          const next = point && preview(source, point);
+          if (displayed && next && sameDrop(next, displayed))
+            current.threadDrop.move(source, next.lineRowKey);
+          return;
+        }
         const landed = point === null ? null : landing(source, point);
         if (
           landed === null ||
@@ -254,7 +285,7 @@ export function useBotOrderDropTarget(input: {
         over.current = null;
       },
     }),
-    [epicId, landing, listId, movedKey, say, tabId],
+    [epicId, landing, listId, movedKey, preview, say, tabId],
   );
   // The list's rows, or what it takes, changed under a drag over it: the
   // line goes where the same computation puts it now.
@@ -263,7 +294,7 @@ export function useBotOrderDropTarget(input: {
     if (current === null) return;
     const store = useEpicDndStore.getState();
     if (store.activeSource === null) return;
-    const next = landing(current.source, current.point);
+    const next = preview(current.source, current.point);
     store.dropPreviewChanged(
       next === null
         ? null
@@ -271,10 +302,18 @@ export function useBotOrderDropTarget(input: {
             kind: TASK_BOT_ORDER_DROP_TARGET_TYPE,
             viewTabId: tabId,
             listId,
-            ...next.drop,
+            ...next,
           },
     );
-  }, [input.blocks, input.rowKeys, input.liveEdit, landing, listId, tabId]);
+  }, [
+    input.blocks,
+    input.rowKeys,
+    input.liveEdit,
+    input.threadDrop,
+    preview,
+    listId,
+    tabId,
+  ]);
   return {
     setRegion: setRegionElement,
     said,
@@ -284,7 +323,7 @@ export function useBotOrderDropTarget(input: {
       // one task's list can be drawn twice in a view tab.
       id: getPaneScopedDndId(tabId, `task-bot-order:${listId}`),
       data,
-      disabled: input.edit === null,
+      disabled: false,
       element: region?.parentElement ?? null,
     },
   };

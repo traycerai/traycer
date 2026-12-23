@@ -49,11 +49,8 @@ const RETIRED_OPERATIONS = [
 const SILENT_KINDS = [
   "team.role.changed",
   "access.readonly.retired",
-  "collab.invited",
   "collab.role.changed",
   "collab.revoked",
-  "collab.thread.created",
-  "collab.comment.added",
   "collab.thread.resolved",
   "collab.thread.deleted",
   "a2a.review.decided",

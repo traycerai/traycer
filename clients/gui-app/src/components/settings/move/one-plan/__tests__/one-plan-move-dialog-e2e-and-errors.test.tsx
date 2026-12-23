@@ -962,9 +962,9 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(rendered).toEqual([
       [
         "one-plan-move-section-replaced",
-        "Replaced, not kept",
-        `${TEST_HOST_NAME} now`,
-        "After the move",
+        "Setting",
+        "Current",
+        "After move",
         ...rows("replaced").flatMap((row) =>
           [
             row.label,
@@ -982,7 +982,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       ],
       [
         "one-plan-move-section-stay",
-        `1 stay on ${TEST_HOST_NAME}`,
+        "1 connector",
         ...rows("stay").map((row) => row.label),
       ],
       [
@@ -2983,7 +2983,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         to: { kind: "personal" },
       });
       await screen.findByTestId("one-plan-move-confirm");
-      expect(screen.getByText(/^6 move/)).toBeTruthy();
+      expect(screen.getByText(/^6 settings move/)).toBeTruthy();
       fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
 
       await waitFor(() =>

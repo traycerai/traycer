@@ -236,7 +236,7 @@ function answeredList(skills: readonly ListedSkill[]): SkillsRequestResult {
   return {
     kind: "answered",
     status: 200,
-    text: JSON.stringify({ newSkillsFrozen: false, skills }),
+    text: JSON.stringify({ newSkillsMode: "self_evolving", skills }),
   };
 }
 
@@ -445,7 +445,7 @@ describe("a review opened from the bell onto the Skills page", () => {
       if (displayed === undefined || displayed === null)
         throw new Error("the Skills page did not load its displayed list");
       reviewConfirmation.answer = skillListSchema.parse({
-        newSkillsFrozen: false,
+        newSkillsMode: "self_evolving",
         skills: [skillWith([CHANGE])],
       });
 
@@ -787,7 +787,7 @@ describe("a review opened from the bell onto the Skills page", () => {
       skillId: "traycer-review",
       builtIn: { name: "traycer-review", settled: "app-v0" },
       shared: "app-v0",
-      frozen: true,
+      mode: "auto_update",
       inUse: null,
       waiting: [builtInChange],
     });

@@ -14,7 +14,8 @@ import { waitForFiniteAnimations } from "./support/layout-editor/waits.ts";
 // - "height": a row that is `pointer-coarse:min-h-11` is 44px tall on touch
 //   and its own height with a mouse.
 // - "box": an icon control that is `icon-sm-touch` in the phone layout is
-//   44px square there and `icon-xs` otherwise.
+//   44px square there and `icon-xs` otherwise. Row menu triggers are not
+//   finger controls; a long press on the row opens them.
 //
 // Hit areas and sizes are the claims, so a real browser, with touch on for
 // the phone readings (`pointer: coarse`, and below md for the layout).
@@ -157,21 +158,6 @@ const SURFACES: readonly Surface[] = [
     desktop: { width: 24, height: 24 },
   },
   {
-    name: "a bot row's actions menu",
-    kind: "box",
-    open: async (page, phone) => {
-      await page.goto(
-        `${fixture("task-panel-bot-row")}?drawer=${phone ? "1" : "0"}`,
-      );
-      await expect(
-        page.getByRole("button", { name: /^Bot actions for / }).first(),
-      ).toBeVisible();
-    },
-    target: (page) =>
-      page.getByRole("button", { name: /^Bot actions for / }).first(),
-    desktop: { width: 24, height: 24 },
-  },
-  {
     name: "a thread row under a bot",
     kind: "height",
     open: async (page, phone) => {
@@ -288,7 +274,11 @@ for (const width of [360, 390] as const) {
 }
 
 test.describe("desktop width with a mouse", () => {
-  test.use({ viewport: { width: 1280, height: 800 } });
+  test.use({
+    viewport: { width: 1280, height: 800 },
+    isMobile: false,
+    hasTouch: false,
+  });
 
   for (const surface of SURFACES) {
     test(`${surface.name} keeps its size and gains no hit area`, async ({
@@ -316,4 +306,15 @@ test.describe("desktop width with a mouse", () => {
       }
     });
   }
+
+  test("a bot row's actions menu keeps its 24 by 24 desktop target", async ({
+    page,
+  }) => {
+    await page.goto(fixture("task-panel-bot-row"));
+    const target = page.getByTestId("epic-sidebar-more-bot-row-idle");
+    await expect(target).toBeVisible();
+    const box = await boxOf(target);
+    expect(Math.abs(box.width - 24)).toBeLessThanOrEqual(1);
+    expect(Math.abs(box.height - 24)).toBeLessThanOrEqual(1);
+  });
 });

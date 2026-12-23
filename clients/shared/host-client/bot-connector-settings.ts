@@ -55,6 +55,7 @@ import {
 import {
   CONNECTOR_MENTION_CONFLICT,
   CONNECTOR_MENTION_STALE,
+  connectorChatMentionSchema,
   connectorMentionChoiceSchema,
   connectorMentionNameCheckResponseSchema,
   connectorMentionNameQuerySchema,
@@ -62,7 +63,10 @@ import {
   connectorMentionNameUpdateSchema,
   connectorMentionsResponseSchema,
   connectorMentionUpdateSchema,
+  type ConnectorChatMention,
+  type ConnectorGitlabConnected,
   type ConnectorMentionChoice,
+  type ConnectorMentionProject,
   type ConnectorMentionNameResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
@@ -107,7 +111,9 @@ const mentionNameTarget = z.preprocess((value) => {
   return value;
 }, connectorMentionNameQuerySchema);
 
-const mentionAnswer = z.object({ mention: connectorMentionChoiceSchema });
+const mentionAnswer = z.object({
+  mention: z.union([connectorMentionChoiceSchema, connectorChatMentionSchema]),
+});
 
 /** One call to a bot's settings routes. Every bot is named by its full key. */
 export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
@@ -258,8 +264,17 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "mentions.list";
       readonly mentions: readonly ConnectorMentionChoice[];
+      /** Null when this server cannot connect a project from here. */
+      readonly gitlabProjects: readonly ConnectorMentionProject[] | null;
+      /** Null when this server's bots do not answer by name in chat. */
+      readonly chatMentions: readonly ConnectorChatMention[] | null;
+      /** Null when this server does not list the connected projects. */
+      readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
     }
-  | { readonly op: "mentions.update"; readonly mention: ConnectorMentionChoice }
+  | {
+      readonly op: "mentions.update";
+      readonly mention: ConnectorMentionChoice | ConnectorChatMention;
+    }
   | {
       readonly op: "mention-name.get";
       readonly name: ConnectorMentionNameResponse;
@@ -568,9 +583,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
 
 function savedMention(
   write: ConnectorMentionUpdate,
-  choice: ConnectorMentionChoice,
+  choice: ConnectorMentionChoice | ConnectorChatMention,
 ): boolean {
   if (choice.provider !== write.provider) return false;
+  if (!("scopes" in choice))
+    return (
+      choice.installKey === write.installKey &&
+      choice.state === (write.scopeKeys.length ? "everywhere" : "removed")
+    );
   if (!write.scopeKeys.length || write.scopeKeys.includes("all"))
     return (
       choice.state === (write.scopeKeys.length ? "everywhere" : "removed") &&
@@ -662,10 +682,17 @@ function answerOf(
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
       if (!parsed.success) return null;
-      const { mentions } = parsed.data;
+      const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
+        parsed.data;
       return new Set(mentions.map((choice) => choice.provider)).size ===
         mentions.length
-        ? { op: request.op, mentions }
+        ? {
+            op: request.op,
+            mentions,
+            gitlabProjects: gitlabProjects ?? null,
+            chatMentions: chatMentions ?? null,
+            gitlabConnected: gitlabConnected ?? null,
+          }
         : null;
     }
     case "mentions.update": {

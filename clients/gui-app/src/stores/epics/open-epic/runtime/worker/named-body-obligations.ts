@@ -22,10 +22,6 @@ import type {
   MainThreadBodyDocs,
 } from "./artifact-body-lease-bridge";
 import { bodyOwesWork, type BodyWorkHolders } from "../body-work-custody";
-import {
-  canApplyBodyEdit,
-  deferUntilUnsyncedExitFenceReleased,
-} from "@/lib/windows/unsynced-exit-fence";
 import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
 import * as Y from "yjs";
 import { findUndeclaredBodyContent } from "./stage-artifact-body-replay";
@@ -1572,14 +1568,7 @@ export function createNamedBodyObligations(options: Options) {
           },
         );
     };
-    // An exit seal holds only the send. The edit is owed from now, so it shows
-    // as unsynced and a replacement or a takeover meanwhile still carries it.
-    const held =
-      !canApplyBodyEdit() &&
-      deferUntilUnsyncedExitFenceReleased(() => {
-        if (room.edits.has(edit.sequence)) send();
-      });
-    if (!held) send();
+    send();
     return true;
   }
 

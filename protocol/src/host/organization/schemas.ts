@@ -330,9 +330,20 @@ export const cloudTaskFiltersSchemaPre13 = lazySchema(() =>
     includeUngrouped: z.boolean().optional(),
   }),
 );
-export const cloudTaskFiltersSchema = lazySchema(() =>
+// `organization.history@1.3` filters, frozen before `environmentIds` and
+// `taskKindsMatchSeparate` (`@1.4`).
+export const cloudTaskFiltersSchemaPre14 = lazySchema(() =>
   cloudTaskFiltersSchemaPre13.extend({
     taskKinds: z.array(taskKindSchema).max(10).optional(),
+  }),
+);
+export const cloudTaskFiltersSchema = lazySchema(() =>
+  cloudTaskFiltersSchemaPre14.extend({
+    environmentIds: z
+      .array(z.string().trim().min(1).max(64))
+      .max(50)
+      .optional(),
+    taskKindsMatchSeparate: z.literal(true).optional(),
   }),
 );
 export type CloudTaskFilters = z.infer<typeof cloudTaskFiltersSchema>;
@@ -347,6 +358,13 @@ export const cloudListTasksRequestSchemaPre12 = lazySchema(() =>
 export const cloudListTasksRequestSchemaPre13 = lazySchema(() =>
   listTasksRequestSchema.extend({
     filters: cloudTaskFiltersSchemaPre13.nullable(),
+  }),
+);
+// `organization.history@1.3` requests, frozen before `environmentIds` and
+// `taskKindsMatchSeparate` (`@1.4`).
+export const cloudListTasksRequestSchemaPre14 = lazySchema(() =>
+  listTasksRequestSchema.extend({
+    filters: cloudTaskFiltersSchemaPre14.nullable(),
   }),
 );
 export const cloudListTasksRequestSchema = lazySchema(() =>
@@ -403,9 +421,27 @@ export const cloudListTasksResponseSchemaPre13 = lazySchema(() =>
 );
 
 // `organization.history@1.3`: carries optional `kind` and `appearance` so
-// filtered history rows retain their Factory badge.
-export const cloudListTaskLightSchema = lazySchema(() =>
+// filtered history rows retain their Factory badge. Frozen before
+// `ownerEnvironmentId` and `appliedFilterContract` (`@1.4`).
+export const cloudListTaskLightSchemaPre14 = lazySchema(() =>
   cloudListTaskLightSchemaPre13.extend(taskKindFactsSchema.partial().shape),
+);
+export const cloudListTasksResponseSchemaPre14 = lazySchema(() =>
+  listTasksResponseSchemaPre18.extend({
+    tasks: z.array(cloudListTaskLightSchemaPre14),
+    organizationFacets: z
+      .object({ labelNames: z.array(labelNameSchema) })
+      .optional(),
+  }),
+);
+
+// `organization.history@1.4`: carries optional `ownerEnvironmentId` on rows
+// and `appliedFilterContract` on the page so clients can verify end-to-end
+// cloud enforcement of `@1.4` environment and independent kind/label filters.
+export const cloudListTaskLightSchema = lazySchema(() =>
+  cloudListTaskLightSchemaPre14.extend({
+    ownerEnvironmentId: z.string().optional(),
+  }),
 );
 export const cloudListTasksResponseSchema = lazySchema(() =>
   listTasksResponseSchemaPre18.extend({
@@ -413,6 +449,7 @@ export const cloudListTasksResponseSchema = lazySchema(() =>
     organizationFacets: z
       .object({ labelNames: z.array(labelNameSchema) })
       .optional(),
+    appliedFilterContract: z.literal("v1.4").optional(),
   }),
 );
 export type CloudListTasksResponse = z.infer<

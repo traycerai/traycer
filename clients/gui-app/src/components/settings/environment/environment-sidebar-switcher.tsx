@@ -1,5 +1,5 @@
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
@@ -38,25 +38,19 @@ import { useEnvironmentPickerModel } from "@/components/settings/environment/use
 import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
 import {
   buildShortHostIds,
-  formatHostsCountWord,
   resolveTargetSectionForEnvironmentSwitch,
   type ResolvedEnvironmentPick,
   resolveThisMacEnvironment,
-  teamHostCount,
 } from "@/components/settings/environments/environments-page-model";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
-import { buildHostsPageRows } from "@/components/settings/hosts/hosts-page-model";
 import type {
   SettingsSidebarMode,
   SettingsSidebarVariant,
 } from "@/components/settings/settings-sidebar";
+import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { StartTruncatedText } from "@/components/ui/start-truncated-text";
-import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import {
   environmentPickValue,
   type EnvironmentPick,
@@ -132,12 +126,6 @@ function EnvironmentGroup(
     (state) => state.clearAfterSwitch,
   );
 
-  const visibleTeamHostCount = useVisibleTeamHostCount(
-    pick,
-    environments,
-    props.globalScope,
-  );
-
   const thisMac = resolveThisMacEnvironment({
     scope: props.globalScope,
     status,
@@ -153,9 +141,6 @@ function EnvironmentGroup(
 
   const display = useSwitcherDisplay({
     pick,
-    visibleTeamHostCount,
-    personalReady: running.state === "ready" && !running.thisComputerUnread,
-    personalHostCount: running.hosts.length,
     environments,
     localRows: status.picker.localRows,
   });
@@ -247,9 +232,10 @@ function EnvironmentGroup(
           className="mx-3 inline-flex min-w-0 items-center gap-1 rounded py-1 text-ui-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ArrowLeft className="size-3 shrink-0" aria-hidden />
-          <StartTruncatedText className="min-w-0 truncate">
-            {`${returnTarget.envLabel} · This Mac`}
-          </StartTruncatedText>
+          <TruncatedTextWithTooltip
+            text={`${returnTarget.envLabel} · This Mac`}
+            className="min-w-0 truncate"
+          />
         </button>
       )}
       {status.moved === null ? null : (
@@ -259,43 +245,8 @@ function EnvironmentGroup(
   );
 }
 
-function useVisibleTeamHostCount(
-  pick: EnvironmentPick,
-  environments: readonly SettingsEnvironment[],
-  scope: HostScope,
-): number | undefined {
-  const selectedTeam =
-    pick.kind === "team" &&
-    environments.some((entry) => entry.environmentId === pick.environmentId);
-  const { hostsByEnvironmentId } = useEnvironmentHostLists(
-    selectedTeam ? [pick.environmentId] : [],
-    selectedTeam,
-  );
-  const teamRecords =
-    pick.kind === "team"
-      ? hostsByEnvironmentId.get(pick.environmentId)
-      : undefined;
-  const sandboxList = useSandboxList(false).data ?? null;
-  return useMemo(() => {
-    if (teamRecords === undefined) return undefined;
-    return buildHostsPageRows({
-      isTeamEnvironment: true,
-      envRecords: teamRecords,
-      fallbackMembers: [],
-      stillLocalRows: [],
-      scopeHosts: scope.hosts,
-      listedSandboxes:
-        sandboxList === null ? null : listedSandboxRows(sandboxList),
-      summaryByHostId: null,
-    }).envHosts.length;
-  }, [scope.hosts, sandboxList, teamRecords]);
-}
-
 function useSwitcherDisplay(input: {
   readonly pick: EnvironmentPick;
-  readonly visibleTeamHostCount: number | undefined;
-  readonly personalReady: boolean;
-  readonly personalHostCount: number;
   readonly environments: ReadonlyArray<SettingsEnvironment>;
   readonly localRows: ReadonlyArray<{
     readonly hostId: string;
@@ -330,9 +281,10 @@ function useSwitcherDisplay(input: {
     return {
       tileKind: "local",
       titleNode: (
-        <StartTruncatedText className="min-w-0 truncate">
-          {pick.hostName}
-        </StartTruncatedText>
+        <TruncatedTextWithTooltip
+          text={pick.hostName}
+          className="min-w-0 truncate"
+        />
       ),
       subtitle: localRow?.kind === "setup" ? localRow.subtitle : "Local",
     };
@@ -346,31 +298,24 @@ function useSwitcherDisplay(input: {
     const viewOnly =
       teamDescriptor !== undefined &&
       !mayChangeConfiguration(configurationRoleOf(teamDescriptor));
-    const count = teamHostCount(
-      input.visibleTeamHostCount,
-      teamDescriptor?.hostCount ?? null,
-      typeof teamDescriptor?.memberCount === "number",
-    );
-    const countPart = count === null ? "" : ` · ${formatHostsCountWord(count)}`;
     return {
       tileKind: "team",
       titleNode:
         teamLabel === null ? (
           <InvitedTeamNameLabel environmentId={pick.environmentId} />
         ) : (
-          <StartTruncatedText className="min-w-0 truncate">
-            {teamLabel}
-          </StartTruncatedText>
+          <TruncatedTextWithTooltip
+            text={teamLabel}
+            className="min-w-0 truncate"
+          />
         ),
-      subtitle: `Team${countPart}${viewOnly ? " · View only" : ""}`,
+      subtitle: viewOnly ? "Team · View only" : "Team",
     };
   }
   return {
     tileKind: "personal",
     titleNode: "Personal",
-    subtitle: input.personalReady
-      ? `Cloud · ${formatHostsCountWord(input.personalHostCount)}`
-      : "Cloud",
+    subtitle: "Cloud",
   };
 }
 

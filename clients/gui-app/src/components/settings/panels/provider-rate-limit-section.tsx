@@ -5,7 +5,6 @@ import type { ReactNode } from "react";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
 import { ProviderRateLimitBody } from "@/components/settings/panels/provider-rate-limit-views";
-import { usePersonalHostName } from "@/components/settings/personal/personal-page-context";
 import { resolveCodexResetCreditAction } from "@/components/settings/panels/codex-reset-credit-availability";
 import { useHostProviderRateLimitsQuery } from "@/hooks/host/use-host-provider-rate-limits-query";
 import { useRefreshProviderRateLimitsOnTurn } from "@/hooks/host/use-refresh-provider-rate-limits-on-turn";
@@ -23,7 +22,6 @@ export function ProviderRateLimitForProvider({
   profileId,
   usageUpdatedAt,
   fetchEligible,
-  hostName,
   canResetCredit,
   onOpenModelProviders,
   onSignIn,
@@ -32,7 +30,6 @@ export function ProviderRateLimitForProvider({
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
   readonly fetchEligible: boolean;
-  readonly hostName?: string | null;
   readonly canResetCredit: boolean;
   readonly onOpenModelProviders?: () => void;
   readonly onSignIn?: (() => void) | null;
@@ -50,7 +47,6 @@ export function ProviderRateLimitForProvider({
       profileId={profileId}
       usageUpdatedAt={usageUpdatedAt}
       fetchEligible={fetchEligible}
-      hostName={hostName ?? null}
       canResetCredit={canResetCredit}
       onOpenModelProviders={onOpenModelProviders ?? null}
       onSignIn={onSignIn ?? null}
@@ -59,28 +55,16 @@ export function ProviderRateLimitForProvider({
 }
 
 /**
- * A live-fact card's heading: what it shows and the host that reported it.
- * Uses an explicit viewing host name when provided (Personal/Team environment
- * pages), otherwise falls back to the window's host name.
+ * A live-fact card's heading: what it shows and when it was last updated.
  */
 function RateLimitsHeading({
   updatedAt,
-  hostName,
 }: {
   readonly updatedAt: number | null;
-  readonly hostName: string | null;
 }): ReactNode {
-  const personalHostName = usePersonalHostName();
-  const resolvedHostName = hostName ?? personalHostName;
   return (
     <div className="text-ui-sm text-foreground">
       <span className="font-medium">Rate limits</span>
-      {resolvedHostName === null ? null : (
-        <span className="text-muted-foreground">
-          {" "}
-          · as reported by {resolvedHostName}
-        </span>
-      )}
       {updatedAt === null ? null : <ReadingUpdated updatedAt={updatedAt} />}
     </div>
   );
@@ -134,7 +118,6 @@ export function EmbeddedProviderRateLimitForProvider({
   profileId,
   usageUpdatedAt,
   fetchEligible,
-  hostName,
   canResetCredit,
   manualRefresh,
 }: {
@@ -143,7 +126,6 @@ export function EmbeddedProviderRateLimitForProvider({
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
   readonly fetchEligible: boolean;
-  readonly hostName?: string | null;
   readonly canResetCredit: boolean;
   /**
    * Whether the card carries its own Refresh. An environment page's does; a
@@ -165,7 +147,6 @@ export function EmbeddedProviderRateLimitForProvider({
       profileId={profileId}
       usageUpdatedAt={usageUpdatedAt}
       fetchEligible={fetchEligible}
-      hostName={hostName ?? null}
       canResetCredit={canResetCredit}
       manualRefresh={manualRefresh}
     />
@@ -178,7 +159,6 @@ function EmbeddedProviderRateLimitSettingsCard({
   profileId,
   usageUpdatedAt,
   fetchEligible,
-  hostName,
   canResetCredit,
   manualRefresh,
 }: {
@@ -187,7 +167,6 @@ function EmbeddedProviderRateLimitSettingsCard({
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
   readonly fetchEligible: boolean;
-  readonly hostName: string | null;
   readonly canResetCredit: boolean;
   readonly manualRefresh: boolean;
 }): ReactNode {
@@ -210,10 +189,7 @@ function EmbeddedProviderRateLimitSettingsCard({
   return (
     <div className="flex flex-col gap-3 border-t border-border/60 pt-3">
       <div className="flex items-center justify-between gap-2">
-        <RateLimitsHeading
-          updatedAt={shownReadingAt(query, usageUpdatedAt)}
-          hostName={hostName}
-        />
+        <RateLimitsHeading updatedAt={shownReadingAt(query, usageUpdatedAt)} />
         {manualRefresh && fetchEligible ? (
           <RefreshIconButton
             onRefresh={refresh}
@@ -245,7 +221,6 @@ function ProviderRateLimitSettingsCard({
   profileId,
   usageUpdatedAt,
   fetchEligible,
-  hostName,
   canResetCredit,
   onOpenModelProviders,
   onSignIn,
@@ -254,7 +229,6 @@ function ProviderRateLimitSettingsCard({
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
   readonly fetchEligible: boolean;
-  readonly hostName: string | null;
   readonly canResetCredit: boolean;
   readonly onOpenModelProviders: (() => void) | null;
   readonly onSignIn: (() => void) | null;
@@ -281,10 +255,7 @@ function ProviderRateLimitSettingsCard({
   return (
     <div className="mb-3 flex flex-col gap-3 rounded-lg border border-border/60 px-4 py-3">
       <div className="flex items-center justify-between gap-2">
-        <RateLimitsHeading
-          updatedAt={shownReadingAt(query, usageUpdatedAt)}
-          hostName={hostName}
-        />
+        <RateLimitsHeading updatedAt={shownReadingAt(query, usageUpdatedAt)} />
         {fetchEligible ? (
           <RefreshIconButton
             onRefresh={refresh}

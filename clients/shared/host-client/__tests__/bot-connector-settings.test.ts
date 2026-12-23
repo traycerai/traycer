@@ -572,17 +572,17 @@ describe("botConnectorSettingsViaHttp routes", () => {
   });
 
   it("reads the audience by the bot's key and writes it with the read version", async () => {
-    const answer = { audience: "environment", updatedAt: STAMP };
+    const answer = {
+      audience: "environment",
+      whoCanMessage: "anyone",
+      updatedAt: STAMP,
+    };
     const read = transportAnswering(json(200, { ...answer, extra: 1 }));
     const readResult = await call(read.transport, {
       op: "audience.get",
       bot: BOT,
     });
-    const write = {
-      ...BOT,
-      audience: "environment",
-      updatedAt: null,
-    } as const;
+    const write = { ...BOT, audience: "anyone", updatedAt: null } as const;
     const put = transportAnswering(json(200, answer));
     const putResult = await call(put.transport, {
       op: "audience.update",
@@ -1284,7 +1284,13 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
 
     expect(await call(transport, { op: "mentions.list", bot: BOT })).toEqual({
       kind: "ok",
-      answer: { op: "mentions.list", mentions },
+      answer: {
+        op: "mentions.list",
+        mentions,
+        gitlabProjects: null,
+        chatMentions: null,
+        gitlabConnected: null,
+      },
     });
     expect(sent[0]?.request.method).toBe("GET");
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/mentions");
@@ -1292,6 +1298,47 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
       BOT_QUERY,
     );
     expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("carries the GitLab projects and known chat choices beside the choices", async () => {
+    const gitlabProjects = [
+      {
+        installKey: "gitlab-install",
+        scopeKey: "project:43",
+        replies: "plan",
+      },
+    ];
+    const chat = {
+      provider: "teams",
+      installKey: "tenant-1",
+      state: "everywhere",
+      names: [],
+    };
+    const connected = {
+      installKey: "gitlab-install",
+      scopeKey: "project:44",
+      label: "acme/three",
+      state: "setting-up",
+    };
+    const { transport } = transportAnswering(
+      json(200, {
+        mentions: [],
+        gitlabProjects,
+        chatMentions: [chat, { provider: "matrix" }],
+        gitlabConnected: [connected, { state: "archived" }],
+      }),
+    );
+
+    expect(await call(transport, { op: "mentions.list", bot: BOT })).toEqual({
+      kind: "ok",
+      answer: {
+        op: "mentions.list",
+        mentions: [],
+        gitlabProjects,
+        chatMentions: [chat],
+        gitlabConnected: [connected],
+      },
+    });
   });
 
   it("reads a non-GitLab name without putting a null scope in the URL", async () => {
@@ -1379,6 +1426,44 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/mentions");
     expect(sent[0]?.request.body).toEqual(write);
   });
+
+  it.each([
+    { scopeKeys: ["all"], state: "everywhere", opposite: "removed" },
+    { scopeKeys: [], state: "removed", opposite: "everywhere" },
+  ])(
+    "accepts a chat save only for its install in the $state state",
+    async ({ scopeKeys, state, opposite }) => {
+      const write: ConnectorMentionUpdate = {
+        ...BOT,
+        provider: "discord",
+        installKey: "guild-1",
+        scopeKeys,
+      };
+      const mention = {
+        provider: "discord",
+        installKey: "guild-1",
+        state,
+        names: [],
+      };
+      const saved = transportAnswering(json(200, { mention }));
+
+      expect(
+        await call(saved.transport, { op: "mentions.update", write }),
+      ).toEqual({
+        kind: "ok",
+        answer: { op: "mentions.update", mention },
+      });
+      expect(saved.sent[0]?.request.body).toEqual(write);
+      for (const other of [{ installKey: "guild-2" }, { state: opposite }]) {
+        const { transport } = transportAnswering(
+          json(200, { mention: { ...mention, ...other } }),
+        );
+        expect(await call(transport, { op: "mentions.update", write })).toEqual(
+          { kind: "unavailable" },
+        );
+      }
+    },
+  );
 
   it.each([
     ["taken", "CONNECTOR_MENTION_CONFLICT", { kind: "mention_taken" }],

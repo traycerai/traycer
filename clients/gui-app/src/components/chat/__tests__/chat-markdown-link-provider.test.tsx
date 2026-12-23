@@ -26,12 +26,27 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, type TilePane } from "@/stores/epics/canvas/tile-tree";
 import { useWorkspaceFileRevealStore } from "@/stores/epics/canvas/workspace-file-reveal-store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host";
+import {
+  createFileReadHostClient,
+  readsOfFiles,
+} from "@/components/chat/__tests__/file-read-host-client";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import {
+  CHAT_ARTIFACT_DND_TYPE,
+  WORKSPACE_FILE_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
 
 const HOST_ID = "host-1";
 const OPEN_EPIC_ID = "epic-open";
 const EPIC_HANDLE = { store: { getState: vi.fn(), subscribe: vi.fn() } };
 
 const mocks = vi.hoisted(() => ({
+  /** A client that can be asked about files; most cases only record requests. */
+  fileClient: null as HostClient<HostRpcRegistry> | null,
   request: vi.fn<(method: string, payload: unknown) => Promise<unknown>>(),
   workspaceRequest:
     vi.fn<(method: string, payload: unknown) => Promise<unknown>>(),
@@ -77,7 +92,8 @@ vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => HOST_ID,
 }));
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => ({ request: mocks.workspaceRequest }),
+  useTabHostClient: () =>
+    mocks.fileClient ?? { request: mocks.workspaceRequest },
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -93,7 +109,10 @@ vi.mock("@/lib/host/resolve-artifact-by-path", () => ({
     mocks.resolveArtifactByPath(args),
 }));
 
-vi.mock("@/lib/host/probe-workspace-file-exists", () => ({
+vi.mock("@/lib/host/probe-workspace-file-exists", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/probe-workspace-file-exists")
+  >()),
   fetchWorkspaceFileExists: (args: FetchWorkspaceFileExistsArgs) =>
     mocks.workspaceFileExists(args),
 }));
@@ -173,6 +192,7 @@ beforeEach(() => {
   mocks.openOrFocusEpicIntent.mockClear();
   mocks.workspaceFileExists.mockReset();
   mocks.workspaceFileExists.mockResolvedValue(true);
+  mocks.fileClient = null;
 });
 
 afterEach(() => {
@@ -201,13 +221,14 @@ function renderProvider(tabId: string, children: ReactNode) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <ChatMarkdownLinkProvider tabId={tabId} workspaceRoots={["/repo"]}>
         {children}
       </ChatMarkdownLinkProvider>
     </QueryClientProvider>,
   );
+  return { ...view, queryClient };
 }
 
 function requireOnlyPane(tabId: string): TilePane {
@@ -851,5 +872,121 @@ describe("ChatMarkdownLinkProvider", () => {
     });
     // Same content id -> single tab; the channel re-fires with a bumped nonce.
     expect(requireOnlyPane(tabId).tabInstanceIds).toHaveLength(1);
+  });
+});
+
+describe("ChatMarkdownLinkProvider file link drags", () => {
+  it("lets its links drag on the chat's task, tab, computer and folder", async () => {
+    mocks.fileClient = createFileReadHostClient(
+      HOST_ID,
+      readsOfFiles(["/repo/src/app.ts"]),
+      () => null,
+    );
+    mocks.resolveArtifactByPath.mockResolvedValue({
+      artifactId: "some-spec",
+      kind: "spec",
+    });
+    // The task already holds the document the resolve names.
+    mocks.openProjectedSidebarNodeInTabWhenAvailable.mockImplementation(
+      (args) => {
+        args.openNode({
+          id: args.nodeId,
+          instanceId: "some-spec-instance",
+          type: "spec",
+          name: "Some spec",
+          hostId: args.fallbackHostId,
+        });
+        return () => undefined;
+      },
+    );
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
+    const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+    renderProvider(
+      tabId,
+      <DragSurface onDrag={onDrag}>
+        <AgentReferenceMarkdown
+          isStreaming={false}
+          markdown={`[the app](src/app.ts) [the spec](${SAME_EPIC_ARTIFACT_PATH})`}
+          proseSize="compact"
+          quotable={false}
+          components={null}
+        />
+      </DragSurface>,
+    );
+
+    // The pointer arriving is what asks what each link opens.
+    const link = screen.getByRole("link", { name: "the app" });
+    fireEvent.pointerEnter(link);
+    await waitFor(() => expect(link.classList).toContain("cursor-grab"));
+    dragWithMouse(link, document.body);
+    const chip = screen.getByRole("button", { name: "the spec" });
+    fireEvent.pointerEnter(chip);
+    await waitFor(() => expect(chip.classList).toContain("cursor-grab"));
+    dragWithMouse(chip, document.body);
+
+    expect(onDrag.mock.calls).toMatchObject([
+      [
+        {
+          kind: WORKSPACE_FILE_DND_TYPE,
+          epicId: OPEN_EPIC_ID,
+          viewTabId: tabId,
+          ref: {
+            hostId: HOST_ID,
+            workspacePath: "/repo",
+            filePath: "src/app.ts",
+          },
+          reveal: undefined,
+        },
+      ],
+      [
+        {
+          kind: CHAT_ARTIFACT_DND_TYPE,
+          epicId: OPEN_EPIC_ID,
+          viewTabId: tabId,
+          artifact: {
+            id: "some-spec",
+            type: "spec",
+            name: "Some spec",
+            hostId: HOST_ID,
+          },
+        },
+      ],
+    ]);
+    // Pointing at the links opened neither.
+    expect(previewTabId(tabId)).toBeNull();
+  });
+
+  it("finds a file written since a pointer over its link found none", async () => {
+    const { fetchWorkspaceFileExists } = await vi.importActual<
+      typeof import("@/lib/host/probe-workspace-file-exists")
+    >("@/lib/host/probe-workspace-file-exists");
+    mocks.workspaceFileExists.mockImplementation(fetchWorkspaceFileExists);
+    let written = false;
+    const read = vi.fn(() => Promise.resolve(written ? "x" : null));
+    mocks.fileClient = createFileReadHostClient(HOST_ID, read, () => null);
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
+    const { queryClient } = renderProvider(
+      tabId,
+      <AgentReferenceMarkdown
+        isStreaming={false}
+        markdown="[the app](src/app.ts)"
+        proseSize="compact"
+        quotable={false}
+        components={null}
+      />,
+    );
+    const link = screen.getByRole("link", { name: "the app" });
+    fireEvent.pointerEnter(link);
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(read).toHaveBeenCalled();
+
+    written = true;
+    fireEvent.click(link);
+
+    await waitFor(() =>
+      expect(requirePreviewTileContentId(tabId)).toBe(
+        expectedWorkspaceFileContentId("src/app.ts"),
+      ),
+    );
   });
 });

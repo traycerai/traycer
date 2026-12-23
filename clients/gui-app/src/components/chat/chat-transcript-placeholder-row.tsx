@@ -1,10 +1,11 @@
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
-import { memo, type ReactNode } from "react";
+import { memo, useRef, type ReactNode } from "react";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
 import { placeholderRowHeight } from "@/components/chat/chat-transcript-placeholder-height";
+import { usePlaceholderPaintLog } from "@/components/chat/chat-placeholder-paint-log";
 import type { ChatTranscriptRowHeightMemory } from "@/components/chat/chat-transcript-row-height-memory";
 
 /**
@@ -58,6 +59,8 @@ function ChatTranscriptPlaceholderRowImpl({
   unavailableStamp,
 }: ChatTranscriptPlaceholderRowProps): React.JSX.Element {
   const readingWidth = useReadingWidthStyle();
+  const rowRef = useRef<HTMLDivElement>(null);
+  usePlaceholderPaintLog(rowRef, entry, ordinal);
   const height =
     heightMemory === null
       ? placeholderRowHeight(entry)
@@ -117,6 +120,7 @@ function ChatTranscriptPlaceholderRowImpl({
   }
   return (
     <div
+      ref={rowRef}
       data-testid="chat-transcript-placeholder-row"
       data-follow-unavailable={unavailableStamp}
       data-ordinal={ordinal}

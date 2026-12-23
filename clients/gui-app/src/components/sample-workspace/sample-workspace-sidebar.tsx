@@ -530,6 +530,7 @@ function SampleTreeItem(props: {
         nodeId={props.nodeId}
         panelId={props.panelId}
         contextMenu={null}
+        pressOpensMenu={false}
       >
         {props.children}
       </SidebarReparentRowDropWrapper>

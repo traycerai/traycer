@@ -24,8 +24,9 @@ import {
 } from "@/components/diff/diff-content-primitive";
 import {
   useChatSnapshotDiffOpener,
-  type DiffRowClickHandlers,
+  type DiffRowTarget,
 } from "@/components/chat/chat-diff-target";
+import { useTileDragSource } from "@/components/epic-canvas/dnd/use-tile-drag-source";
 import type {
   FileChangeSegment as FileChangeSegmentModel,
   FileEditReason,
@@ -56,11 +57,11 @@ export function FileChangeSegment(props: FileChangeSegmentProps) {
   // content fetch is needed to render the collapsed header.
   const hasDiff = segment.additions > 0 || segment.deletions > 0;
   const opener = useChatSnapshotDiffOpener();
-  // Clicking the file path opens this single edit's snapshot diff tile
-  // (single-click = preview, double-click = pinned), mirroring the Git file
-  // list. `null` when there is no chat target (isolated render) - the path
-  // then renders as plain, non-interactive text.
-  const clickHandlers = useMemo<DiffRowClickHandlers | null>(
+  // The file path opens this single edit's snapshot diff tile (single-click =
+  // preview, double-click = pinned, drag = where it is dropped), mirroring the
+  // Git file list. `null` when there is no chat target (isolated render) - the
+  // path then renders as plain, non-interactive text.
+  const target = useMemo<DiffRowTarget | null>(
     () =>
       opener === null
         ? null
@@ -92,7 +93,7 @@ export function FileChangeSegment(props: FileChangeSegmentProps) {
       isStreaming={isStreaming}
       endState={endState}
       reason={reason}
-      clickHandlers={clickHandlers}
+      target={target}
     />
   );
 
@@ -386,9 +387,9 @@ interface FileChangeHeaderProps {
   // "stopped"/"superseded" badge. Always null for committed/accumulated diffs.
   endState: SegmentEndState;
   reason: FileEditReason;
-  // Single-click opens a preview diff tile; double-click pins it. `null`
-  // renders the path as plain, non-interactive text.
-  clickHandlers: DiffRowClickHandlers | null;
+  // The diff tile the path opens. `null` renders the path as plain,
+  // non-interactive text.
+  target: DiffRowTarget | null;
 }
 
 export function FileChangeHeader(props: FileChangeHeaderProps) {
@@ -401,7 +402,7 @@ export function FileChangeHeader(props: FileChangeHeaderProps) {
     isStreaming,
     endState,
     reason,
-    clickHandlers,
+    target,
   } = props;
   const statusLabel = FILE_EDIT_STATUS_LABEL[reason] ?? null;
   return (
@@ -413,46 +414,14 @@ export function FileChangeHeader(props: FileChangeHeaderProps) {
       <span aria-hidden className="shrink-0 text-muted-foreground/40">
         ·
       </span>
-      {clickHandlers === null ? (
+      {target === null ? (
         <FilePathTooltip content={filePath} side="bottom">
           <StartTruncatedText className="min-w-0 flex-1 font-mono text-code text-foreground/85">
             {label}
           </StartTruncatedText>
         </FilePathTooltip>
       ) : (
-        // Rendered as a span (not button) because the surrounding
-        // SegmentCard/SegmentRow already wraps the entire header in a Radix
-        // CollapsibleTrigger <button>; nesting buttons is invalid HTML
-        // and triggers a hydration error. role=button + keydown keep
-        // keyboard activation so the path is still openable.
-        <FilePathTooltip content={filePath} side="bottom">
-          <StartTruncatedText
-            role="button"
-            tabIndex={0}
-            onClick={(event) => {
-              event.stopPropagation();
-              clickHandlers.onClick();
-            }}
-            onDoubleClick={(event) => {
-              event.stopPropagation();
-              clickHandlers.onDoubleClick();
-            }}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" && event.key !== " ") return;
-              event.preventDefault();
-              event.stopPropagation();
-              clickHandlers.onClick();
-            }}
-            className={cn(
-              "min-w-0 flex-1 font-mono text-code text-foreground/85",
-              "hover:text-foreground hover:underline underline-offset-2",
-              "focus-visible:outline-none focus-visible:underline",
-              "cursor-pointer",
-            )}
-          >
-            {label}
-          </StartTruncatedText>
-        </FilePathTooltip>
+        <OpenableFilePath filePath={filePath} label={label} target={target} />
       )}
       {statusLabel !== null ? (
         <span className="shrink-0 rounded border border-destructive/40 bg-destructive/10 px-1 text-overline font-medium uppercase text-destructive">
@@ -479,5 +448,54 @@ export function FileChangeHeader(props: FileChangeHeaderProps) {
       ) : null}
       <SegmentEndStateBadge endState={endState} stopped={false} />
     </>
+  );
+}
+
+function OpenableFilePath(props: {
+  readonly filePath: string;
+  readonly label: string;
+  readonly target: DiffRowTarget;
+}) {
+  const { target } = props;
+  const { isDraggable, setNodeRef, listeners, isDragging } = useTileDragSource(
+    target.dragData,
+  );
+  const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
+  return (
+    // Rendered as a span (not button) because the surrounding
+    // SegmentCard/SegmentRow already wraps the entire header in a Radix
+    // CollapsibleTrigger <button>; nesting buttons is invalid HTML
+    // and triggers a hydration error. role=button + keydown keep
+    // keyboard activation so the path is still openable.
+    <FilePathTooltip content={props.filePath} side="bottom">
+      <StartTruncatedText
+        ref={setNodeRef}
+        {...listeners}
+        role="button"
+        tabIndex={0}
+        onClick={(event) => {
+          event.stopPropagation();
+          target.onClick();
+        }}
+        onDoubleClick={(event) => {
+          event.stopPropagation();
+          target.onDoubleClick();
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          event.stopPropagation();
+          target.onClick();
+        }}
+        className={cn(
+          "min-w-0 flex-1 font-mono text-code text-foreground/85",
+          "hover:text-foreground hover:underline underline-offset-2",
+          "focus-visible:outline-none focus-visible:underline",
+          isDraggable ? grabCursor : "cursor-pointer",
+        )}
+      >
+        {props.label}
+      </StartTruncatedText>
+    </FilePathTooltip>
   );
 }

@@ -3,9 +3,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { OpencodeLineHeld } from "@traycer/protocol/common/opencode-line";
 import { ChatComposerOpencodeLineHeld } from "@/components/chat/composer/chat-composer-opencode-line-held";
 import { ChatOpencodeLineHeldContext } from "@/hooks/harnesses/chat-opencode-line-context";
-import { ChatRetirementHoldBanner } from "@/components/chat/composer/chat-retirement-hold";
-import { ChatRetirementHoldContext } from "@/components/chat/composer/chat-retirement-hold-context";
-import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
+import {
+  ChatRetirementHoldContext,
+  RETIREMENT_HOLD_SHORT,
+} from "@/components/chat/composer/chat-retirement-hold-context";
+import { CourierWorkingStatus } from "@/components/courier/courier-working-line";
 
 function renderHeld(held: OpencodeLineHeld | null): void {
   render(
@@ -55,24 +57,20 @@ describe("ChatComposerOpencodeLineHeld", () => {
   });
 });
 
-it("shows and clears the retirement hold in the composer banner slot", () => {
+it("shows Waiting with the retirement hold detail in CourierWorkingStatus and clears when released", () => {
   const view = render(
-    <ChatComposerBannerPortalProvider hidden={false}>
-      <ChatRetirementHoldContext value>
-        <ChatRetirementHoldBanner />
-      </ChatRetirementHoldContext>
-    </ChatComposerBannerPortalProvider>,
+    <ChatRetirementHoldContext value>
+      <CourierWorkingStatus working={false} workers={0} />
+    </ChatRetirementHoldContext>,
   );
-  expect(screen.getByRole("status").textContent).toBe(
-    "Waiting for the previous run to stop.",
-  );
+  const status = screen.getByTestId("courier-working-status");
+  expect(status.textContent).toBe("Waiting");
+  expect(status.getAttribute("aria-label")).toBe(RETIREMENT_HOLD_SHORT);
   view.rerender(
-    <ChatComposerBannerPortalProvider hidden={false}>
-      <ChatRetirementHoldContext value={false}>
-        <ChatRetirementHoldBanner />
-      </ChatRetirementHoldContext>
-    </ChatComposerBannerPortalProvider>,
+    <ChatRetirementHoldContext value={false}>
+      <CourierWorkingStatus working={false} workers={0} />
+    </ChatRetirementHoldContext>,
   );
-  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.queryByTestId("courier-working-status")).toBeNull();
   cleanup();
 });

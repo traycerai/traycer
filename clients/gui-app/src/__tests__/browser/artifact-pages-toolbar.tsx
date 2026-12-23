@@ -1,9 +1,10 @@
 import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { ArtifactPagesFrame } from "@/components/html-artifact/artifact-pages-frame";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE REAL ARTIFACT PAGES FRAME, FILLING THE PAGE, with one toolbar control so
@@ -11,7 +12,7 @@ import "@/index.css";
  * where the toolbar sits against the frame's box at a phone and a desktop
  * width. The served document never loads; only the boxes are read.
  */
-const queryClient = new QueryClient();
+const queryClient = createPageQueryClient();
 
 export function ArtifactPagesToolbarFixture(): ReactElement {
   return (

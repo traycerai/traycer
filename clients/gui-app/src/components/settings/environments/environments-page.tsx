@@ -41,11 +41,14 @@ import {
 import { InviteAcceptDialog } from "@/components/settings/members/invite-accept-dialog";
 import { SettingsMasterDetail } from "@/components/settings/settings-master-detail";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
+import {
+  OverflowButtonTooltip,
+  TruncatedTextWithTooltip,
+} from "@/components/settings/truncated-text-with-tooltip";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentInvitationsQuery } from "@/hooks/environment/use-environment-invitations";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -1243,9 +1246,10 @@ function InvitationsListSection(props: {
           className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-foreground/5 px-2.5 py-2"
         >
           <div className="min-w-0 flex-1">
-            <StartTruncatedText className="block min-w-0 truncate text-ui-sm font-medium text-foreground">
-              {invitation.teamName}
-            </StartTruncatedText>
+            <TruncatedTextWithTooltip
+              text={invitation.teamName}
+              className="block min-w-0 truncate text-ui-sm font-medium text-foreground"
+            />
             <p className="text-ui-xs text-muted-foreground">
               Invited you · not yours to edit until you accept
             </p>
@@ -1576,9 +1580,10 @@ function EnvironmentListRow(props: {
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-center gap-1.5">
-            <StartTruncatedText className="min-w-0 truncate text-ui-sm font-medium text-foreground">
-              {props.title}
-            </StartTruncatedText>
+            <TruncatedTextWithTooltip
+              text={props.title}
+              className="min-w-0 truncate text-ui-sm font-medium text-foreground"
+            />
             {props.shortId === null ? null : (
               <span className="shrink-0 font-mono text-ui-xs text-muted-foreground">
                 {props.shortId}
@@ -1738,18 +1743,20 @@ function LocalEnvironmentDetailView(props: {
           {props.isCurrentEnv ? (
             <CurrentEnvironmentBadge />
           ) : (
-            <Button
-              type="button"
-              size="sm"
-              data-testid="environments-open-settings"
-              disabled={view.openSettingsDisabled}
-              onClick={props.onOpenEnvironmentSettings}
-              className="max-w-full"
-            >
-              <StartTruncatedText className="min-w-0 truncate">
-                {localOpenSettingsLabel(view)}
-              </StartTruncatedText>
-            </Button>
+            <OverflowButtonTooltip label={localOpenSettingsLabel(view)}>
+              <Button
+                type="button"
+                size="sm"
+                data-testid="environments-open-settings"
+                disabled={view.openSettingsDisabled}
+                onClick={props.onOpenEnvironmentSettings}
+                className="max-w-[min(100%,18rem)] min-w-0"
+              >
+                <span className="min-w-0 truncate">
+                  {localOpenSettingsLabel(view)}
+                </span>
+              </Button>
+            </OverflowButtonTooltip>
           )}
         </div>
       </div>
@@ -1795,7 +1802,7 @@ function CloudEnvironmentDetailView(props: {
   return (
     <div className="flex min-w-0 flex-col gap-5">
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-1 items-start gap-3">
+        <div className="flex min-w-[min(100%,10rem)] flex-[1_1_12rem] items-start gap-3">
           <span
             className={cn(
               "flex size-10 shrink-0 items-center justify-center rounded-lg",
@@ -1809,9 +1816,10 @@ function CloudEnvironmentDetailView(props: {
           </span>
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <h2 className="min-w-0 max-w-full font-semibold text-base text-foreground">
-              <StartTruncatedText className="block min-w-0 truncate">
-                {envName}
-              </StartTruncatedText>
+              <TruncatedTextWithTooltip
+                text={envName}
+                className="block min-w-0 truncate"
+              />
             </h2>
             <p
               data-testid="environments-detail-meta"
@@ -1821,7 +1829,7 @@ function CloudEnvironmentDetailView(props: {
             </p>
           </div>
         </div>
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
           <CloudDetailPrimaryAction
             envName={envName}
             isCurrentEnv={props.isCurrentEnv}
@@ -1927,34 +1935,35 @@ function CloudDetailPrimaryAction(props: {
       ? `Open ${formatHostDisplayName(selectedHost)}`
       : `Open ${formatHostDisplayName(selectedHost)} in ${props.envName}`;
     return (
-      <Button
-        type="button"
-        size="sm"
-        data-testid="environments-open-host"
-        onClick={() => props.onOpenHostInEnvironment(selectedHost)}
-        className="max-w-full"
-      >
-        <StartTruncatedText className="min-w-0 truncate">
-          {label}
-        </StartTruncatedText>
-      </Button>
+      <OverflowButtonTooltip label={label}>
+        <Button
+          type="button"
+          size="sm"
+          data-testid="environments-open-host"
+          onClick={() => props.onOpenHostInEnvironment(selectedHost)}
+          className="max-w-[min(100%,18rem)] min-w-0"
+        >
+          <span className="min-w-0 truncate">{label}</span>
+        </Button>
+      </OverflowButtonTooltip>
     );
   }
   if (props.isCurrentEnv) {
     return <CurrentEnvironmentBadge />;
   }
+  const envSettingsLabel = `Open ${props.envName}'s settings`;
   return (
-    <Button
-      type="button"
-      size="sm"
-      data-testid="environments-open-settings"
-      onClick={props.onOpenEnvironmentSettings}
-      className="max-w-full"
-    >
-      <StartTruncatedText className="min-w-0 truncate">
-        {`Open ${props.envName}'s settings`}
-      </StartTruncatedText>
-    </Button>
+    <OverflowButtonTooltip label={envSettingsLabel}>
+      <Button
+        type="button"
+        size="sm"
+        data-testid="environments-open-settings"
+        onClick={props.onOpenEnvironmentSettings}
+        className="max-w-[min(100%,18rem)] min-w-0"
+      >
+        <span className="min-w-0 truncate">{envSettingsLabel}</span>
+      </Button>
+    </OverflowButtonTooltip>
   );
 }
 
@@ -1982,18 +1991,19 @@ function CloudHostsPreviewSection(props: {
       <div className="flex min-w-0 items-center justify-between gap-2">
         <h3 className="font-medium text-ui-xs text-muted-foreground">Hosts</h3>
         {props.knownHostCount > props.previewHosts.length ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            data-testid="environments-all-hosts"
-            onClick={props.onOpenAllHosts}
-          >
-            <StartTruncatedText className="min-w-0 truncate">
-              {allLabel}
-            </StartTruncatedText>
-            <ChevronRight className="size-3.5 shrink-0" aria-hidden />
-          </Button>
+          <OverflowButtonTooltip label={allLabel}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              data-testid="environments-all-hosts"
+              onClick={props.onOpenAllHosts}
+              className="max-w-[min(100%,16rem)] min-w-0"
+            >
+              <span className="min-w-0 truncate">{allLabel}</span>
+              <ChevronRight className="size-3.5 shrink-0" aria-hidden />
+            </Button>
+          </OverflowButtonTooltip>
         ) : null}
       </div>
 
@@ -2023,9 +2033,10 @@ function CloudHostsPreviewSection(props: {
                 aria-hidden
               />
               <HostKindIcon kind={host.kind} />
-              <StartTruncatedText className="min-w-0 flex-1 truncate font-medium text-foreground">
-                {host.name}
-              </StartTruncatedText>
+              <TruncatedTextWithTooltip
+                text={host.name}
+                className="min-w-0 flex-1 truncate font-medium text-foreground"
+              />
               <span className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
                 {host.isDuplicateName ? (
                   <span className="font-mono">{host.shortId}</span>

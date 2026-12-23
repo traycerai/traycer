@@ -34,6 +34,10 @@ import { useLayoutEffect, type ComponentProps, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import {
+  beginChatLiveMove,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
@@ -310,6 +314,10 @@ interface TestState {
   readonly cloudKnownChatIds: Set<string>;
   /** Rows the same mock lists after the viewer's own. */
   readonly otherCloudRows: CloudChatSummary[];
+  /** The list's `refetch`. */
+  refetchCloudChats: () => Promise<void>;
+  /** The one host `fatalCloseCodeByChatId` speaks for; null speaks for any. */
+  fatalCloseHostId: string | null;
   /** Rows a query holds in its cache and still returns as `data` while its
    * `enabled` flag is false, as a disabled React Query does; `null` holds none. */
   retainedCloudRows: CloudChatSummary[] | null;
@@ -370,6 +378,8 @@ const testState = vi.hoisted((): TestState => ({
   fatalCloseByChatId: new Map(),
   cloudKnownChatIds: new Set(),
   otherCloudRows: [],
+  refetchCloudChats: () => Promise.resolve(),
+  fatalCloseHostId: null,
   retainedCloudRows: null,
   sessionHostClient: null,
   collaboratorChatHostById: new Map(),
@@ -701,7 +711,11 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
       if (hostId !== null && full !== undefined) {
         const held = readChatOpenExpectation({ epicId, chatId, hostId });
         if (held?.token === full.token) fatalClose = full.details;
-      } else if (hostId !== null && code !== undefined) {
+      } else if (
+        hostId !== null &&
+        code !== undefined &&
+        (testState.fatalCloseHostId ?? hostId) === hostId
+      ) {
         fatalClose = {
           code,
           reason: code,
@@ -837,6 +851,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
       isSuccess,
       isPending: isEnabled && testState.cloudListState === "pending",
       isFetching: false,
+      refetch: testState.refetchCloudChats,
     };
   },
 }));
@@ -1703,15 +1718,31 @@ describe("<TabGroupView />", () => {
     const keybindingRouter = buildProviderRouterSource(
       `/epics/epic-1/${VIEW_TAB_ID}`,
     );
-    const originalScrollDescriptor = Object.getOwnPropertyDescriptor(
-      HTMLElement.prototype,
-      "scrollIntoView",
-    );
-    const scrollIntoView = vi.fn();
-    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
-      configurable: true,
-      value: scrollIntoView,
-    });
+    // A strip one tab wide, so it rests exactly on the tab it scrolled to.
+    const tabWidth = 100;
+    const clientWidth = vi
+      .spyOn(Element.prototype, "clientWidth", "get")
+      .mockImplementation(function (this: Element) {
+        return this.getAttribute("data-testid") === "tab-strip-end"
+          ? tabWidth
+          : 0;
+      });
+    const boundingRect = vi
+      .spyOn(Element.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: Element) {
+        const row = screen.queryByTestId("tab-strip-end")?.firstElementChild;
+        const index = Array.from(row?.children ?? []).findIndex((cell) =>
+          cell.contains(this),
+        );
+        return index === -1
+          ? new DOMRect()
+          : new DOMRect(index * tabWidth, 0, tabWidth, 0);
+      });
+    const expectScrolledTo = (index: number) => {
+      expect(screen.getByTestId("tab-strip-end").scrollLeft).toBe(
+        index * tabWidth,
+      );
+    };
 
     try {
       render(
@@ -1776,7 +1807,7 @@ describe("<TabGroupView />", () => {
       expect
         .soft(duringSelection)
         .toEqual(new Set([tabs[0].instanceId, tabs[1].instanceId]));
-      expect(scrollIntoView.mock.contexts).toContain(second);
+      expectScrolledTo(1);
 
       const selectedSecond = screen.getByTestId(
         `tab-item-${tabs[1].instanceId}`,
@@ -1899,9 +1930,7 @@ describe("<TabGroupView />", () => {
           .getByTestId(`tab-item-${tabs[21].instanceId}`)
           .getAttribute("aria-selected"),
       ).toBe("true");
-      expect(scrollIntoView.mock.contexts.at(-1)).toBe(
-        screen.getByTestId(`tab-item-${tabs[21].instanceId}`),
-      );
+      expectScrolledTo(20);
 
       act(() => {
         useEpicCanvasStore.getState().moveTabOnTabStrip(VIEW_TAB_ID, {
@@ -1916,14 +1945,14 @@ describe("<TabGroupView />", () => {
           .getState()
           .setActiveTileTab(VIEW_TAB_ID, "group-1", tabs[20].instanceId);
       });
-      scrollIntoView.mockClear();
+      expectScrolledTo(20);
       act(() => {
         useEpicCanvasStore
           .getState()
           .setActiveTileTab(VIEW_TAB_ID, "group-1", tabs[21].instanceId);
       });
       const reordered = screen.getByTestId(`tab-item-${tabs[21].instanceId}`);
-      expect(scrollIntoView.mock.contexts).toContain(reordered);
+      expectScrolledTo(0);
       fireEvent.contextMenu(reordered);
       const closeRight = screen.getByRole("menuitem", {
         name: "Close to the Right",
@@ -1935,24 +1964,15 @@ describe("<TabGroupView />", () => {
           .getByTestId(`tab-item-${tabs[21].instanceId}`)
           .getAttribute("aria-selected"),
       ).toBe("true");
-      expect(scrollIntoView.mock.contexts.at(-1)).toBe(
-        screen.getByTestId(`tab-item-${tabs[21].instanceId}`),
-      );
+      expectScrolledTo(0);
     } finally {
       cleanup();
       useTabsStore.setState(useTabsStore.getInitialState(), true);
       useKeybindingStore.setState({ bindings: originalBindings });
       __resetTabNavigationControllerForTesting();
       __resetAgentActivityStoreForTests();
-      if (originalScrollDescriptor === undefined) {
-        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
-      } else {
-        Object.defineProperty(
-          HTMLElement.prototype,
-          "scrollIntoView",
-          originalScrollDescriptor,
-        );
-      }
+      clientWidth.mockRestore();
+      boundingRect.mockRestore();
     }
   });
 
@@ -3513,6 +3533,99 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     expect(
       container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
     ).toBeNull();
+  });
+
+  describe("when the bot may have moved to another computer", () => {
+    const NEW_HOST = "host-new";
+
+    afterEach(() => {
+      testState.refetchCloudChats = () => Promise.resolve();
+      testState.fatalCloseHostId = null;
+      resetChatLiveMovesForTests();
+    });
+
+    /** The open tab's chat, refused by its own host, over a held cloud read. */
+    function renderRefusedChat(): PromiseWithResolvers<void> {
+      const answer = Promise.withResolvers<void>();
+      testState.refetchCloudChats = vi.fn(() => answer.promise);
+      testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
+      testState.fatalCloseHostId = CHAT.hostId;
+      testState.sessionHostId = "host-B";
+      seedCanvas([CHAT], CHAT.instanceId);
+      render(
+        <QueryClientProvider client={routingMenuQueryClient}>
+          <TooltipProvider>
+            <PaneVisibilityContext.Provider value>
+              <LivePaneView />
+            </PaneVisibilityContext.Provider>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+      return answer;
+    }
+
+    function tabHostIds(): ReadonlyArray<string | undefined> {
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+      return Object.values(canvas?.tilesByInstanceId ?? {}).map(
+        (tile) => tile?.hostId,
+      );
+    }
+
+    it("keeps the source tab's live surface, reading nothing, while its own move is in flight", () => {
+      beginChatLiveMove({
+        epicId: "epic-1",
+        chatId: CHAT.id,
+        sourceHostId: CHAT.hostId,
+        targetHostId: NEW_HOST,
+        targetLabel: null,
+        carriedMessages: null,
+        carriedTranscriptWindow: null,
+        retry: null,
+      });
+
+      renderRefusedChat();
+
+      expect(screen.getByTestId(`tile-${CHAT.id}`)).toBeTruthy();
+      expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
+      expect(testState.refetchCloudChats).not.toHaveBeenCalled();
+    });
+
+    it("follows it to the new computer without ever drawing the published copy", async () => {
+      const answer = renderRefusedChat();
+      expect(screen.getByTestId(`tile-${CHAT.id}`)).toBeTruthy();
+
+      testState.otherCloudRows.push(
+        cloudRow(CHAT.id, "user-1", NEW_HOST, true),
+      );
+      await act(async () => {
+        answer.resolve();
+        await answer.promise;
+      });
+
+      await waitFor(() => {
+        expect(tabHostIds()).toEqual([NEW_HOST]);
+      });
+      expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
+      expect(screen.queryByTestId(`chat-dead-tile-${CHAT.id}`)).toBeNull();
+      expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
+    });
+
+    it("draws the published copy only once the read finds no other owner", async () => {
+      const answer = renderRefusedChat();
+      expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
+
+      await act(async () => {
+        answer.resolve();
+        await answer.promise;
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId(`tile-${PUBLISHED_COPY_TILE_ID}`),
+        ).toBeTruthy();
+      });
+      expect(tabHostIds()).toEqual([CHAT.hostId]);
+    });
   });
 
   it("keeps the live (generic-error) surface for a SAME-HOST confirmed-absent chat", async () => {

@@ -329,7 +329,7 @@ describe("a bot's resting words", () => {
     expect(activityWord(row)).toMatch(/^Idle · \S+/);
   });
 
-  it("says Replied with its time for a bot that moved since the person saw it, only at rest", () => {
+  it("does not mistake local activity for an unread reply", () => {
     act(() => {
       useThreadReadStore.setState({
         byChatId: {
@@ -338,7 +338,7 @@ describe("a bot's resting words", () => {
       });
     });
     const resting = renderRow({});
-    expect(activityWord(resting)).toMatch(/^Replied · \S+/);
+    expect(activityWord(resting)).toMatch(/^Idle · \S+/);
     cleanup();
 
     const working = renderRow({ activity: "working" });
@@ -349,7 +349,7 @@ describe("a bot's resting words", () => {
     expect(activityWord(waiting)).toBe("Waiting");
   });
 
-  it("keeps the resting word and its time beside both labels", () => {
+  it("keeps the time beside both labels, with Needs you in the resting word's place", () => {
     act(() => {
       useThreadReadStore.setState({
         byChatId: {
@@ -359,7 +359,8 @@ describe("a bot's resting words", () => {
     });
     const row = renderRow({ needsYou: "approval", failed: true });
 
-    expect(activityWord(row)).toMatch(/^Replied · \S+/);
+    expect(drawnByTestId(row, "bot-activity-word")).toHaveLength(0);
+    expect(drawnByTestId(row, "bot-activity-time")).toHaveLength(1);
     expect(within(row).getByTestId("bot-needs-you-label")).toBeTruthy();
     expect(onlyDrawn(row, "side-tab-failed-chip")).toBeTruthy();
   });

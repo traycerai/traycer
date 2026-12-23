@@ -32,9 +32,9 @@ import {
 } from "@/stores/layout/layout-store";
 import {
   setCourierDetailedView,
-  setNewBotsDetailedView,
+  setDefaultDetailedView,
   useCourierDetailedView,
-  useNewBotsDetailedView,
+  useDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 
 /**
@@ -503,7 +503,7 @@ describe("the Detailed view eye", () => {
 
   describe("as the pick of the view new bots start in", () => {
     function Default(): string {
-      return useNewBotsDetailedView() ? "detailed" : "focused";
+      return useDefaultDetailedView() ? "detailed" : "focused";
     }
     function ChatView(): string {
       return useCourierDetailedView(BOT) ? "detailed" : "focused";
@@ -530,7 +530,7 @@ describe("the Detailed view eye", () => {
     }
 
     it("sets the chat and the default from an empty bot", () => {
-      setNewBotsDetailedView(false);
+      setDefaultDetailedView(false);
       setCourierDetailedView(BOT, false);
       mountWithReaders(false);
 
@@ -541,7 +541,7 @@ describe("the Detailed view eye", () => {
     });
 
     it("sets only the chat from a bot with messages", () => {
-      setNewBotsDetailedView(false);
+      setDefaultDetailedView(false);
       setCourierDetailedView(BOT, false);
       mountWithReaders(true);
 

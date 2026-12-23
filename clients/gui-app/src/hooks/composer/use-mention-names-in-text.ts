@@ -50,10 +50,18 @@ export function useMentionNamesInText(
     [epicIdsKey],
   );
   const getSnapshot = useCallback(
-    () => mentionNamesInText(text, OPEN_TASK_NAMES, marks),
+    () => mentionNamesFromOpenTasks(text, marks),
     [marks, text],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** {@link useMentionNamesInText} as the names stand now, for a reader outside render. */
+export function mentionNamesFromOpenTasks(
+  text: string,
+  marks: MentionLineMarks,
+): string {
+  return mentionNamesInText(text, OPEN_TASK_NAMES, marks);
 }
 
 function openTask(epicId: string): OpenEpicState | null {

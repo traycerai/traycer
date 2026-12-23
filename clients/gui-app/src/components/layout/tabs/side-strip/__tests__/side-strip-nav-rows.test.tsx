@@ -48,7 +48,6 @@ import {
   type HostRpcRegistry,
 } from "@/lib/host";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
-import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -180,12 +179,7 @@ function resetSharedState(): void {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSideTabStripStore.setState({ widthPx: 240, collapsed: false });
-  // Tabs only, the view the Layered cases are written about; the shipped
-  // strip lists the agents too, and `activateActivityView` picks that one.
-  useLayoutStore.setState({
-    ...DEFAULT_LAYOUT_SNAPSHOT,
-    arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
-  });
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
   useTitleBarDragStore.setState({ suppressors: new Set() });
   useNotificationsPopoverStore.getState().setOpen(false);
@@ -277,19 +271,7 @@ function seedFeed(needsYou: number, unread: number): void {
   });
 }
 
-/** Vertical, expanded, Activity: the one arrangement `useLiveAgentsInStrip` admits. */
-function activateActivityView(): void {
-  act(() => {
-    useLayoutStore.setState({
-      arrangement: {
-        ...DEFAULT_ARRANGEMENT,
-        tabStripPlacement: "left",
-        sideStripView: "activity",
-      },
-    });
-  });
-}
-
+/** Vertical and expanded: the arrangement `useLiveAgentsInStrip` admits. */
 function openEpicTabs(names: ReadonlyArray<string>): void {
   const refs = names.map((name): TabRef => {
     const id = `e-${name.toLowerCase().replaceAll(" ", "-")}`;
@@ -387,7 +369,7 @@ describe("SideStripNavRows", () => {
       );
     });
 
-    it("Layered view: unread with nothing to count is a dot, and the neutral pill is the Needs you task count", async () => {
+    it("unread with nothing to count is a dot, and the neutral pill is the Needs you task count", async () => {
       renderStrip("left");
       await screen.findByTestId("side-tab-strip");
 
@@ -407,7 +389,7 @@ describe("SideStripNavRows", () => {
       expect(screen.queryByTestId("side-strip-inbox-quiet-dot")).toBeNull();
     });
 
-    it("Layered view: with no task waiting, failures keep a count, in the same neutral badge, over the unread total", async () => {
+    it("with no task waiting, failures keep a count, in the same neutral badge, over the unread total", async () => {
       renderStrip("left");
       await screen.findByTestId("side-tab-strip");
 
@@ -428,25 +410,6 @@ describe("SideStripNavRows", () => {
       expect(
         screen.getByTestId("side-strip-inbox").getAttribute("aria-label"),
       ).toBe("Notifications, 2 need attention");
-    });
-
-    it("Activity view: with no task waiting, the pill is the attention count in the same neutral badge, as in the Layered view", async () => {
-      activateActivityView();
-      renderStrip("left");
-      await screen.findByTestId("side-tab-strip");
-
-      act(() => {
-        useHostNotificationsStore.getState().applySnapshot({
-          attention: { entries: [], nextCursor: null },
-          recent: { entries: [], nextCursor: null },
-          summary: { unreadCount: 5, attentionCount: 2 },
-        });
-      });
-
-      const pill = screen.getByTestId("side-strip-inbox-count");
-      expect(pill.textContent).toBe("2");
-      expect(pill.dataset.tone).toBe("attention");
-      expect(pill.dataset.variant).toBe("muted");
     });
 
     it("expanded: draws no unavailable indicator beside a count, and still names the state", async () => {
@@ -567,6 +530,12 @@ describe("SideStripNavRows", () => {
     });
 
     describe("over waiting skill rows and changed-without-approval lines", () => {
+      beforeEach(() => {
+        useSettingsStore.setState({
+          notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+        });
+      });
+
       it.each([
         {
           mix: "waiting rows only",
@@ -875,11 +844,10 @@ describe("SideStripNewTask (F7)", () => {
   });
 });
 
-describe("SideStripNewTask in the Activity view (always primary)", () => {
+describe("SideStripNewTask (always primary)", () => {
   beforeEach(() => {
     resetSharedState();
     signIn();
-    activateActivityView();
   });
 
   afterEach(() => {

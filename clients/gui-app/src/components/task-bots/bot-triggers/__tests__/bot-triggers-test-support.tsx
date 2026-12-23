@@ -11,6 +11,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { type UserEvent } from "@testing-library/user-event";
 import { useEffect, useRef } from "react";
@@ -277,6 +278,8 @@ export interface ServerState {
   optionsClosed: readonly string[];
   /** First-page nextCursor. Null means the list is complete. */
   optionsCursor: string | null;
+  /** Holds the first options page until it settles. */
+  optionsHold: Promise<void> | null;
   /** Providers whose options.list answers not_connected once a cursor is sent. */
   closedOnCursor: readonly string[];
   bindingsFailure: BotConnectorSettingsFailure | null;
@@ -445,6 +448,7 @@ export function createServer(init: Partial<ServerState>): Server {
     optionsFailure: null,
     optionsClosed: [],
     optionsCursor: null,
+    optionsHold: null,
     closedOnCursor: [],
     bindingsFailure: null,
     writeFailure: null,
@@ -521,6 +525,9 @@ export function createServer(init: Partial<ServerState>): Server {
       const committed = answer(request);
       await state.writeAnswerHold;
       return committed;
+    }
+    if (request.op === "options.list" && request.query.cursor === undefined) {
+      await state.optionsHold;
     }
     if (request.op === "options.list" && request.query.cursor !== undefined) {
       const hold = state.optionsHolds.shift();
@@ -720,7 +727,6 @@ export interface MountOptions {
   readonly bot: ConnectorBotKey;
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly onConnectors: (provider: string) => void;
-  readonly expandAddByHand?: boolean;
   readonly editStoredRows?: boolean;
   readonly canEdit?: boolean;
   /** When set, this client is the session instead of `server.client`. */
@@ -734,7 +740,6 @@ export const BASE: MountOptions = {
   bot: BOT,
   services: [LINEAR],
   onConnectors: () => undefined,
-  expandAddByHand: true,
 };
 
 function Harness(props: MountOptions) {
@@ -747,25 +752,19 @@ function Harness(props: MountOptions) {
     canEdit: props.canEdit ?? true,
   });
   useEffect(() => {
-    if (controller.phase !== "ready") return;
-    if (props.editStoredRows !== false) {
-      for (const edit of screen.queryAllByRole("button", { name: "Edit" })) {
-        if (!(edit instanceof HTMLButtonElement)) continue;
-        if (edit.disabled) continue;
-        if (openedEditButtons.current.has(edit)) continue;
-        openedEditButtons.current.add(edit);
-        edit.click();
-      }
+    if (controller.phase !== "ready" || props.editStoredRows === false) return;
+    for (const edit of screen.queryAllByRole("button", { name: "Edit" })) {
+      if (!(edit instanceof HTMLButtonElement)) continue;
+      if (edit.disabled) continue;
+      if (openedEditButtons.current.has(edit)) continue;
+      openedEditButtons.current.add(edit);
+      edit.click();
     }
-    if (props.expandAddByHand === false) return;
-    const add = screen.queryByRole("button", { name: "Add by hand" });
-    if (add?.getAttribute("aria-expanded") === "false") add.click();
   }, [
     controller.bindings,
     controller.phase,
     controller.services,
     props.editStoredRows,
-    props.expandAddByHand,
   ]);
   return (
     <>
@@ -898,7 +897,7 @@ export function namedInput(name: string): HTMLInputElement {
 }
 
 export function branchInput(): HTMLInputElement {
-  return namedInput("branch");
+  return namedInput("Branch");
 }
 
 export function nth(list: readonly HTMLElement[], index: number): HTMLElement {
@@ -927,11 +926,24 @@ export function controlDisabled(element: HTMLElement): boolean {
   return element.getAttribute("aria-disabled") === "true";
 }
 
-/** The service section has drawn: the bindings read answered and the scope list is in. */
-export async function scopeLoaded(): Promise<HTMLElement> {
-  const add = screen.queryByRole("button", { name: "Add by hand" });
-  if (add?.getAttribute("aria-expanded") === "false") fireEvent.click(add);
-  return screen.findByRole("combobox", { name: "Scope" });
+/** The list "Add by hand" shows, opened if it is closed. */
+export async function showServices(): Promise<HTMLElement> {
+  const add = await screen.findByRole("button", { name: "Add by hand" });
+  if (add.getAttribute("aria-expanded") === "false") fireEvent.click(add);
+  return screen.findByRole("list", { name: "Services" });
+}
+
+/** Opens one service's new trigger, by the name its row and card carry. */
+export async function openService(name: string): Promise<HTMLElement> {
+  const list = await showServices();
+  fireEvent.click(within(list).getByRole("button", { name }));
+  return screen.findByRole("group", { name: `New ${name} trigger` });
+}
+
+/** Opens a service's new trigger and waits for its place control. */
+export async function scopeLoaded(name: string): Promise<HTMLElement> {
+  const trigger = await openService(name);
+  return within(trigger).findByRole("combobox", { name: "Scope" });
 }
 
 export async function removeBinding(

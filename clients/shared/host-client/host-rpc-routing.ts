@@ -636,6 +636,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "agent.gui.listCommands": "target-host",
   "agent.gui.listHarnesses": "target-host",
   "agent.gui.listModels": "target-host",
+  "agent.gui.listProviderModels": "target-host",
   "agent.inbox.read": "target-host",
   "agent.list": "target-host",
   "agent.listHarnessModels": "target-host",
@@ -713,6 +714,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // Draft mirrors address their computer. Drafts addresses the pool for
   // published rows whose computer has no live session.
   "drafts.delete": "addressed-peer",
+  "drafts.deleteChecked": "target-host",
   "drafts.list": "addressed-peer",
   // A whole draft lives only in its cloud row; callers address the pool.
   "drafts.mutateWhole": "addressed-peer",
@@ -900,6 +902,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.setCommentThreadResolved": "addressed-peer",
   "epic.setPinned": "addressed-peer",
   "epic.setTaskKind": "target-host",
+  // The task move asks each computer about its own chats and folders.
+  "epic.move.sourceFacts": "target-host",
   "courier.lastSends": "target-host",
   "epic.updateArtifactStatus": "addressed-peer",
   "epic.updateChatProfile": "target-host",

@@ -95,7 +95,7 @@ function trackIfCanvasChanged(
  * artifact's current version, instead of staying on whatever it was showing.
  * Any other open (the sidebar row) leaves the tile's choice alone.
  */
-function adoptIntentHtmlVersion(
+export function adoptIntentHtmlVersion(
   args: Pick<ExecuteTileOpenArgs, "node" | "store" | "adoptHtmlVersion">,
   tabId: string,
   instanceId: string,

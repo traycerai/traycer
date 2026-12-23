@@ -90,6 +90,7 @@ export function AntigravityAccountScopeBar(props: {
           eligibilityControls={
             context.profileEnablementAvailable
               ? {
+                  offered: () => true,
                   pending: context.profileEnablementPending,
                   disabledReason: (profile) =>
                     profileEligibilityToggleDisabledReason(

@@ -1,5 +1,4 @@
 import { useEffect, type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   closeBotSettings,
@@ -33,6 +32,10 @@ import type {
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import {
+  createNotificationIndicatorsStore,
+  NotificationIndicatorsContext,
+} from "@/components/notifications/notification-indicator-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
 import {
   EpicSessionContext,
@@ -66,6 +69,7 @@ import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-tas
 import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE TASK PANEL'S BOT ROW, in real Chrome with real mouse and keyboard input.
@@ -274,6 +278,24 @@ const STATE_REPLIED_ID = "bot-state-replied";
 const STATE_IDLE_ID = "bot-state-idle";
 const STATE_WORKING_BOTH_ID = "bot-state-working-both";
 const STATE_WAITING_BOTH_ID = "bot-state-waiting-both";
+
+/** The two bots that say "Replied" each hold a message the person has not read. */
+const UNREAD_REPLY = {
+  pendingApproval: false,
+  pendingInterview: false,
+  pendingFork: false,
+  unreadFailure: false,
+  unreadDone: true,
+  unreadCount: 1,
+};
+const REPLIED = {
+  epics: {},
+  chats: { [STATE_REPLIED_ID]: UNREAD_REPLY, [SURFACE_BOT_ID]: UNREAD_REPLY },
+};
+const INDICATORS = createNotificationIndicatorsStore({
+  ...REPLIED,
+  byOriginHostId: { [HOST_ID]: REPLIED },
+});
 
 function stateBot(
   id: string,
@@ -548,9 +570,7 @@ document.addEventListener(
   { capture: true },
 );
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-bot-row",
@@ -972,7 +992,16 @@ function connectorMentionAnswer(
       let mentions: ConnectorMentionChoice[] = [];
       if (SETTINGS_MENTIONS === "gitlab") mentions = [GITLAB_MENTION];
       else if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
-      return { kind: "ok", answer: { op: request.op, mentions } };
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          mentions,
+          gitlabProjects: null,
+          chatMentions: null,
+          gitlabConnected: null,
+        },
+      };
     }
     case "mentions.update":
       return {
@@ -1080,19 +1109,9 @@ function connectorAnswer(
           audience: { audience: "bot_access", updatedAt: CONNECTOR_STAMP },
         },
       };
+    // A server without the picture routes.
     case "picture.get":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          picture: {
-            pictureId: null,
-            pictureUrl: null,
-            source: null,
-            updatedAt: CONNECTOR_STAMP,
-          },
-        },
-      };
+      return { kind: "not_found" };
     case "webhook.get":
       return { kind: "ok", answer: { op: request.op, webhook: null } };
     case "descriptors.list":
@@ -1359,13 +1378,15 @@ export function BotRowFixture(): ReactNode {
               className="h-dvh bg-canvas p-4 text-canvas-foreground"
               data-mobile-shell-touch-scope={DRAWER ? "" : undefined}
             >
-              {TEAMMATES === null ? (
-                <SurfaceBody />
-              ) : (
-                <TeammateTaskBotsContext value={TEAMMATE_BOTS}>
+              <NotificationIndicatorsContext value={INDICATORS}>
+                {TEAMMATES === null ? (
                   <SurfaceBody />
-                </TeammateTaskBotsContext>
-              )}
+                ) : (
+                  <TeammateTaskBotsContext value={TEAMMATE_BOTS}>
+                    <SurfaceBody />
+                  </TeammateTaskBotsContext>
+                )}
+              </NotificationIndicatorsContext>
             </div>
           </TaskPanelDrawerContext>
           {WITH_SETTINGS_DIALOG ? (

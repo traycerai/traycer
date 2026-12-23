@@ -1542,6 +1542,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
       const sender: Every<ExternalSender> = {
         displayName: payload.sender.displayName,
         provider: payload.sender.provider,
+        standing: undefined,
       };
       const copy: Every<ExternalPayload> = {
         kind: "external",
@@ -1553,6 +1554,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
         occurredAt: payload.occurredAt,
         // Consent belongs to the source chat's person, never to a copy's.
         fromCreator: undefined,
+        textAuthor: undefined,
       };
       return copy;
     }
@@ -1604,6 +1606,7 @@ function neutralPayload(
       const sender: Every<ExternalSender> = {
         displayName: null,
         provider: NEUTRAL_ID,
+        standing: undefined,
       };
       const copy: Every<ExternalPayload> = {
         kind: "external",
@@ -1613,6 +1616,7 @@ function neutralPayload(
         late: false,
         occurredAt: undefined,
         fromCreator: undefined,
+        textAuthor: undefined,
       };
       return copy;
     }

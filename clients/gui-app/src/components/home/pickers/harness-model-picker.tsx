@@ -1522,6 +1522,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         {pickerFace(embedding, composerFace)}
       </PickerPopoverTrigger>
       <HarnessModelPickerPanel
+        align="end"
         sandboxPicker={sandboxPicker}
         trimmedQuery={trimmedQuery}
         hasQuery={hasQuery}

@@ -9,6 +9,7 @@
 import type {
   SandboxGrowth,
   SandboxLifecycleVerb,
+  SandboxOperation,
   SandboxCreditSource,
   SandboxOs,
   SandboxPriceOffer,
@@ -40,6 +41,21 @@ export const WAITING_FOR_CAPACITY = "Waiting for room in this region";
  */
 export function sandboxAfterFailedWake(rest: string): string {
   return `${rest} after a failed wake`;
+}
+
+/**
+ * Whether a failure stopped a sandbox that was awake. Nobody tried a wake, and
+ * the operation doesn't say whether it was a Suspend or a Stop, so its copy
+ * says only that it stopped and names no one.
+ */
+export function sandboxStoppedFromAwakeByFailure(
+  operation: SandboxOperation,
+): boolean {
+  return (
+    operation.fromState === "awake" &&
+    operation.state === "stopped" &&
+    operation.outcomeCause === "failure"
+  );
 }
 
 export const WINDOWS_SANDBOX_LIMITATION =

@@ -1,5 +1,5 @@
 /**
- * The result list of the global chat search dialog:
+ * The result list of an agent search, in the global dialog and in History:
  * title matches under "Agents", a divider labelled "matches
  * in messages", then message matches grouped by chat.
  *
@@ -43,6 +43,7 @@ import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useChatSearchNavProps } from "@/components/chat-search/chat-search-keyboard-nav";
+import { ChatSearchWaitNote } from "@/components/chat-search/chat-search-wait-note";
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { displayTitle } from "@/lib/display-title";
@@ -72,6 +73,8 @@ export interface ChatSearchResultsViewProps {
    * the failure with a retry in place of the continuation it could not load.
    */
   readonly loadMoreError: ChatSearchLoadMoreError | null;
+  /** Nothing was found, and the host is still reading messages in. */
+  readonly indexing: boolean;
   /**
    * The query is long enough for the host to search message text. Below that
    * only titles are searched, and an empty message section says nothing.
@@ -91,6 +94,7 @@ export interface ChatSearchResultsViewProps {
 
 export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
   const {
+    indexing,
     loadMoreError,
     loadingMore,
     messagesSearched,
@@ -134,7 +138,9 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
     <div className="flex flex-col pb-2">
       {exhausted ? (
         <p className="px-3 py-6 text-center text-ui-sm text-muted-foreground">
-          No agents match.
+          {indexing
+            ? "No agents match yet. Some messages are still being added to search."
+            : "No agents match."}
         </p>
       ) : null}
 
@@ -211,13 +217,14 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
         </p>
       ) : null}
       {loadingMore ? (
-        <div className="flex justify-center py-2">
+        <div className="flex items-center justify-center gap-2 py-2">
           <AgentSpinningDots
             className={undefined}
             tone="muted"
             testId={undefined}
             variant={undefined}
           />
+          <ChatSearchWaitNote failing={false} />
         </div>
       ) : null}
     </div>
@@ -642,26 +649,24 @@ function ExpandToggle(props: {
 }
 
 /**
- * A page that ranked matches but showed none of them: every one belonged to a
- * task this requester cannot read. The section's continuation control sits
- * right below, because the next page may well have one they can.
+ * A section that has found nothing over many pages and is not finished
+ * (`chatSearchUnfinishedCursor`). Its continuation control sits right below.
  */
 function EmptyPageNote() {
   return (
     <p className="px-3 py-1 text-ui-xs text-muted-foreground">
-      No matches on this page.
+      Nothing found so far.
     </p>
   );
 }
 
 /**
  * Which sections are drawn. A section is drawn whenever it has rows OR a
- * cursor OR a failed page. Since access is resolved after ranking and paging,
- * a page whose every match was in a task the requester cannot read comes back
- * EMPTY with a cursor still set, and the accessible match sits on the next
- * page - so a section gated on rows alone buries a reachable result
- * permanently. `exhausted` is the terminal answer, and only then: nothing on
- * screen and nowhere left to page to.
+ * cursor OR a failed page. A page the host ran out of time on comes back EMPTY
+ * with a cursor still set, and a match may sit on the next one - so a section
+ * gated on rows alone buries a reachable result permanently. `exhausted` is
+ * the terminal answer, and only then: nothing on screen and nowhere left to
+ * page to.
  */
 function sectionsOf(
   results: ChatSearchMergedResults,

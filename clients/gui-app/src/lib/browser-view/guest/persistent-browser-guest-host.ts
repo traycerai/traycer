@@ -226,12 +226,13 @@ export function browserGuestCssClipSizeAnchorName(
 
 const BLANK_GUEST_SRC = "about:blank";
 const PARKED_VIEWPORT_WIDTH_PX = 1280;
-const PARKED_VIEWPORT_HEIGHT_PX = 800;
-// An unshown guest with no read in flight: outside the viewport and at zero
-// opacity, so the compositor neither draws it nor runs its animation frames.
-// A parked page with a spinner or an animation loop then costs no CPU; drawn,
-// each one cost a few percent of a core for as long as it stayed open. The
-// page still lays out, so it takes a viewport resize while parked.
+const PARKED_VIEWPORT_HEIGHT_PX = 720;
+// An unshown guest with no read or resize in flight: outside the viewport and
+// at zero opacity, so the compositor neither draws it nor runs its animation
+// frames. A parked page with a spinner or an animation loop then costs no CPU;
+// drawn, each one cost a few percent of a core for as long as it stayed open.
+// Chromium suppresses layout synchronization to an off-viewport guest, so main
+// holds a draw hold while resizing an unshown guest just as it does for reads.
 const PARKED_OFFSET_PX = 10_000;
 const PARKED_CSS_TEXT = [
   "position: fixed",
@@ -901,7 +902,11 @@ function applyViewportRequest(
   notifyViewportListeners();
   const placement = placements.get(request.registrationId)?.placement ?? null;
   if (request.remoteHolder) {
-    applyGuestViewport(guest, placement);
+    if (placement === null || !placement.presented) {
+      applyGuestPresentation(guest, placement);
+    } else {
+      applyGuestViewport(guest, placement);
+    }
     const matches =
       guest.webview.offsetWidth === request.width &&
       guest.webview.offsetHeight === request.height;

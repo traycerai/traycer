@@ -53,14 +53,14 @@ import {
 } from "@/__tests__/agent-activity-harness";
 import type {
   EpicCanvasArtifactTabDragData,
-  EpicCanvasGitDiffTileDragData,
+  EpicCanvasDiffTileDragData,
   EpicCanvasLeftPanelRailDragData,
   EpicCanvasManagedCommandOutputDragData,
   EpicCanvasWorkspaceFolderDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
   ARTIFACT_TAB_DND_TYPE,
-  GIT_DIFF_TILE_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   MANAGED_COMMAND_OUTPUT_DND_TYPE,
   WORKSPACE_FOLDER_DND_TYPE,
@@ -74,6 +74,7 @@ import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/bro
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
 import { makeDeletedArtifactsTileRef } from "@/stores/epics/canvas/tile-schema/deleted-artifacts-tile";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
 import { makeSnapshotCumulativeDiffTile } from "@/lib/chat/snapshot-diff-tile";
@@ -188,8 +189,8 @@ describe("<EpicRootDragOverlayContent />", () => {
         repositoryLabel: "traycer",
       },
     });
-    const source: EpicCanvasGitDiffTileDragData = {
-      kind: GIT_DIFF_TILE_DND_TYPE,
+    const source: EpicCanvasDiffTileDragData = {
+      kind: DIFF_TILE_DND_TYPE,
       epicId: "epic-1",
       viewTabId: "view-tab-1",
       tile,
@@ -304,6 +305,7 @@ describe("<EpicRootDragOverlayContent />", () => {
         hostId: "host-1",
       }),
       "comm-graph": makeCommGraphTileRef("epic-1"),
+      dashboard: makeDashboardTileRef("epic-1", "host-1"),
       "deleted-artifacts": makeDeletedArtifactsTileRef("epic-1", "host-1"),
       "published-chat": publishedChat,
       "agent-conversation": makeAgentConversationTileRef({

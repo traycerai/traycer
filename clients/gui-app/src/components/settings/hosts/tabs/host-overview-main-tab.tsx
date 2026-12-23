@@ -4,7 +4,6 @@ import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
   Cloud,
   Laptop,
-  Network,
   ArrowUpRight,
   Blocks,
   Terminal,
@@ -52,6 +51,8 @@ import { LocalPackageManagerUpgradeHint } from "@/components/settings/panels/hos
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { useSettingsDensity } from "@/providers/settings-density-context";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
@@ -82,6 +83,17 @@ export interface HostOverviewMainTabProps {
   readonly isTeamEnvironment: boolean;
   readonly isLocalSettingsHost: boolean;
   readonly retryInventory: (() => void) | null;
+  readonly sandbox: HostScopeSandbox | null;
+  readonly inventoryBinding: EnvironmentHostBinding | null;
+  readonly about: HostOverviewAboutSource | null;
+  readonly installInfoDegrade: OverviewDegradeReason | null;
+  readonly record: InstallationDetailsRecord | null;
+  readonly recordLoading: boolean;
+  readonly recordReadFailed: boolean;
+  readonly service: OsServiceSectionProps | null;
+}
+
+export interface HostOverviewUpdatesTabProps {
   readonly answerCard: ComponentProps<typeof HostOverviewAnswerCard> | null;
   readonly updateRow: ReactNode;
   readonly autoUpdate: {
@@ -93,14 +105,6 @@ export interface HostOverviewMainTabProps {
   readonly versions: VersionPickerProps | null;
   readonly inFlight: boolean;
   readonly versionFallback: HostVersionFallback;
-  readonly sandbox: HostScopeSandbox | null;
-  readonly inventoryBinding: EnvironmentHostBinding | null;
-  readonly about: HostOverviewAboutSource | null;
-  readonly installInfoDegrade: OverviewDegradeReason | null;
-  readonly record: InstallationDetailsRecord | null;
-  readonly recordLoading: boolean;
-  readonly recordReadFailed: boolean;
-  readonly service: OsServiceSectionProps | null;
   readonly showPackageManagerHint: boolean;
 }
 
@@ -137,15 +141,6 @@ export function HostOverviewMainTab(
         />
       ) : null}
 
-      <HostOverviewUpdatesGroup
-        answerCard={props.answerCard}
-        updateRow={props.updateRow}
-        autoUpdate={props.autoUpdate}
-        versions={props.versions}
-        inFlight={props.inFlight}
-        versionFallback={props.versionFallback}
-      />
-
       <HostOverviewInventoryGroup
         sandbox={props.sandbox}
         hostHealthState={props.hostHealthState}
@@ -163,8 +158,56 @@ export function HostOverviewMainTab(
         recordLoading={props.recordLoading}
         recordReadFailed={props.recordReadFailed}
         service={props.service}
-        showPackageManagerHint={props.showPackageManagerHint}
       />
+    </HostOverviewTabSections>
+  );
+}
+
+export function HostOverviewUpdatesTab(
+  props: HostOverviewUpdatesTabProps,
+): ReactNode {
+  const compact = useSettingsDensity() === "compact";
+  return (
+    <HostOverviewTabSections>
+      <div
+        data-testid="host-overview-updates-section"
+        className="flex flex-col gap-4"
+      >
+        {props.answerCard === null ? null : (
+          <HostOverviewAnswerCard {...props.answerCard} />
+        )}
+        {props.updateRow}
+        {props.autoUpdate === null ? null : (
+          <div
+            className={cn(
+              "rounded-lg border border-border/60 bg-card/40",
+              compact ? "px-4 py-2.5" : "px-5 py-3.5",
+            )}
+          >
+            <HostAutoUpdateRow
+              item={props.autoUpdate.item}
+              mutation={props.autoUpdate.mutation}
+              writable={props.autoUpdate.writable}
+              facts={props.autoUpdate.facts}
+              className=""
+            />
+          </div>
+        )}
+        {props.versions === null ? null : (
+          <VersionPicker {...props.versions} checkNowShown={!props.inFlight} />
+        )}
+        {props.versionFallback?.kind === "connecting" ? (
+          <HostScopeConnecting hostName={props.versionFallback.hostName} />
+        ) : null}
+        {props.versionFallback?.kind === "unreachable" ? (
+          <p className="text-ui-sm text-muted-foreground">
+            Connect to {props.versionFallback.hostName} to choose a version.
+          </p>
+        ) : null}
+        {props.showPackageManagerHint ? (
+          <LocalPackageManagerUpgradeHint />
+        ) : null}
+      </div>
     </HostOverviewTabSections>
   );
 }
@@ -189,12 +232,18 @@ function HostConfigurationLinks(props: {
       resetToGeneral: false,
     });
   };
+  const compact = useSettingsDensity() === "compact";
   return (
-    <section className="flex min-w-0 flex-col gap-2">
-      <h3 className="wrap-anywhere text-ui-sm font-medium">
+    <section className="flex min-w-0 flex-col">
+      <h3
+        className={cn(
+          "wrap-anywhere px-1 font-semibold text-ui-xs text-muted-foreground",
+          compact ? "mb-1" : "mb-1.5",
+        )}
+      >
         Settings for {props.hostName}
       </h3>
-      <div className="divide-y divide-border/60 overflow-hidden rounded-lg border border-border/60">
+      <div className="divide-y divide-border/40 overflow-clip rounded-lg border border-border/60 bg-card/40">
         {(["providers", "variables"] as const).map((tab) => {
           const Icon = tab === "providers" ? Blocks : Terminal;
           return (
@@ -203,7 +252,10 @@ function HostConfigurationLinks(props: {
               type="button"
               data-testid={`host-settings-link-${tab}`}
               onClick={() => open(tab)}
-              className="flex w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left text-ui-sm hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+              className={cn(
+                "flex w-full min-w-0 items-center gap-3 text-left text-ui-sm hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+                compact ? "px-4 py-2.5" : "px-5 py-3.5",
+              )}
             >
               <Icon
                 aria-hidden
@@ -245,119 +297,60 @@ function HostOverviewCoreCard(props: {
   readonly sandbox: HostScopeSandbox | null;
   readonly retryInventory: (() => void) | null;
 }): ReactNode {
-  const remoteAccessReach = props.isTeamEnvironment
-    ? `Members of ${props.environmentName} can reach ${props.hostName}`
-    : `Reach ${props.hostName} from your other devices`;
+  const compact = useSettingsDensity() === "compact";
   const showFallbackRow =
     props.sandbox !== null ||
     (!props.usable && !props.connecting && props.hasPageContext);
 
   return (
     <div
-      className="divide-y divide-border/60 rounded-xl border border-border/60 bg-card/40 px-4 py-1"
+      className="divide-y divide-border/40 overflow-clip rounded-lg border border-border/60 bg-card/40 empty:hidden"
       data-testid="host-overview-core-card"
     >
-      <div className="py-2 empty:hidden">
-        {props.sandbox === null ? (
-          <HostEnvironmentSection
-            scope={props.scope}
-            hostName={props.hostName}
-            shownFromRow={props.shownFromRow}
-          />
-        ) : null}
-        {showFallbackRow ? (
-          <HostEnvironmentOfflineOrSandboxRow
-            hostId={props.hostId}
-            hostName={props.hostName}
-            isSandbox={props.sandbox !== null}
-            isLocalSettingsHost={props.isLocalSettingsHost}
-            isTeamEnvironment={props.isTeamEnvironment}
-            environmentName={props.environmentName}
-            canEdit={props.canEdit}
-          />
-        ) : null}
-        {props.retryInventory === null ? null : (
-          <div
-            role="status"
-            className="mt-2 flex flex-wrap items-center gap-2 text-ui-sm"
-          >
-            Couldn’t confirm the settings for this computer.
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={props.retryInventory}
-            >
-              Retry loading settings
-            </Button>
-          </div>
-        )}
-      </div>
-
-      {props.duplicateNameCount > 1 ? (
-        <p className="py-2 text-ui-xs text-muted-foreground">{`${props.duplicateNameCount} hosts share this name`}</p>
-      ) : null}
-
-      <div
-        className="flex min-w-0 items-center gap-3 py-3 text-ui-sm"
-        data-testid="host-overview-remote-access-row"
-      >
-        <Network
-          className="size-4 shrink-0 text-muted-foreground"
-          aria-hidden
+      {props.sandbox === null ? (
+        <HostEnvironmentSection
+          scope={props.scope}
+          hostName={props.hostName}
+          shownFromRow={props.shownFromRow}
         />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <span className="font-medium text-foreground">Remote access</span>
-          <span className="text-ui-xs text-muted-foreground">
-            {remoteAccessReach}
-          </span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function HostOverviewUpdatesGroup(props: {
-  readonly answerCard: ComponentProps<typeof HostOverviewAnswerCard> | null;
-  readonly updateRow: ReactNode;
-  readonly autoUpdate: HostOverviewMainTabProps["autoUpdate"];
-  readonly versions: VersionPickerProps | null;
-  readonly inFlight: boolean;
-  readonly versionFallback: HostVersionFallback;
-}): ReactNode {
-  return (
-    <div
-      data-settings-anchor={
-        HOST_OVERVIEW.definitions.updatesTab.anchor ?? undefined
-      }
-      data-testid="host-overview-updates-section"
-      className="flex flex-col gap-3.5"
-    >
-      {props.answerCard === null ? null : (
-        <HostOverviewAnswerCard {...props.answerCard} />
-      )}
-      {props.updateRow}
-      {props.autoUpdate === null ? null : (
-        <div className="rounded-md border border-border/40 px-4 py-3">
-          <HostAutoUpdateRow
-            item={props.autoUpdate.item}
-            mutation={props.autoUpdate.mutation}
-            writable={props.autoUpdate.writable}
-            facts={props.autoUpdate.facts}
-            className=""
-          />
-        </div>
-      )}
-      {props.versions === null ? null : (
-        <VersionPicker {...props.versions} checkNowShown={!props.inFlight} />
-      )}
-      {props.versionFallback?.kind === "connecting" ? (
-        <HostScopeConnecting hostName={props.versionFallback.hostName} />
       ) : null}
-      {props.versionFallback?.kind === "unreachable" ? (
-        <p className="text-ui-sm text-muted-foreground">
-          Connect to {props.versionFallback.hostName} to choose a version.
-        </p>
+      {showFallbackRow ? (
+        <HostEnvironmentOfflineOrSandboxRow
+          hostId={props.hostId}
+          hostName={props.hostName}
+          isSandbox={props.sandbox !== null}
+          isLocalSettingsHost={props.isLocalSettingsHost}
+          isTeamEnvironment={props.isTeamEnvironment}
+          environmentName={props.environmentName}
+          canEdit={props.canEdit}
+        />
+      ) : null}
+      {props.retryInventory === null ? null : (
+        <div
+          role="status"
+          className={cn(
+            "flex flex-wrap items-center gap-2 text-ui-sm",
+            compact ? "px-4 py-2.5" : "px-5 py-3",
+          )}
+        >
+          Couldn’t confirm the settings for this computer.
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={props.retryInventory}
+          >
+            Retry loading settings
+          </Button>
+        </div>
+      )}
+      {props.duplicateNameCount > 1 ? (
+        <p
+          className={cn(
+            "text-ui-xs text-muted-foreground",
+            compact ? "px-4 py-2" : "px-5 py-2.5",
+          )}
+        >{`${props.duplicateNameCount} hosts share this name`}</p>
       ) : null}
     </div>
   );
@@ -407,7 +400,6 @@ function HostOverviewInstallationSection(props: {
   readonly recordLoading: boolean;
   readonly recordReadFailed: boolean;
   readonly service: OsServiceSectionProps | null;
-  readonly showPackageManagerHint: boolean;
 }): ReactNode {
   return (
     <div
@@ -430,7 +422,6 @@ function HostOverviewInstallationSection(props: {
         recordReadFailed={props.recordReadFailed}
         service={props.service}
       />
-      {props.showPackageManagerHint ? <LocalPackageManagerUpgradeHint /> : null}
       <HostDangerZone scope={props.scope} />
     </div>
   );

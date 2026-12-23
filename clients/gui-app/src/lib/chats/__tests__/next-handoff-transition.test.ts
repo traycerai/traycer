@@ -59,6 +59,7 @@ function makeCtx(
     failedSendRestoration: null,
     restorationHeld: false,
     deliveryMessageId: null,
+    openingSettled: false,
     ...overrides,
   };
 }
@@ -73,6 +74,32 @@ describe("nextHandoffTransition", () => {
     expect(nextHandoffTransition(handoff, makeCtx({}))).toEqual({
       kind: "noop",
     });
+  });
+
+  it("settled openings stay on consume after delivery clears, keeping clientActionId only for sending", () => {
+    const waiting = makeHandoff({
+      status: "waitingChat",
+      messageId: "msg-withdrawn",
+      clientActionId: "act-withdrawn",
+    });
+    expect(
+      nextHandoffTransition(
+        waiting,
+        makeCtx({ deliveryMessageId: null, openingSettled: true }),
+      ),
+    ).toEqual({ kind: "consume", clientActionId: null });
+
+    const sending = makeHandoff({
+      status: "sending",
+      messageId: "msg-sending",
+      clientActionId: "act-sending",
+    });
+    expect(
+      nextHandoffTransition(
+        sending,
+        makeCtx({ deliveryMessageId: null, openingSettled: true }),
+      ),
+    ).toEqual({ kind: "consume", clientActionId: "act-sending" });
   });
 
   it("send when handoff is waitingChat and snapshot is loaded and canAct", () => {
@@ -123,6 +150,53 @@ describe("nextHandoffTransition", () => {
           kind: "consume",
           clientActionId: null,
         });
+      });
+
+      it("consumes without sending once its message is already in messages, even without a matching delivery view", () => {
+        const message: Message = {
+          role: "user",
+          messageId: "message-1",
+          sender: { type: "user", userId: "owner-1" },
+          message: {
+            kind: "user",
+            content: CONTENT,
+            browserAnnotations: [],
+          },
+          timestamp: 1000,
+          sessionAnchor: null,
+        };
+        expect(
+          nextHandoffTransition(
+            named,
+            makeCtx({
+              canAct: false,
+              deliveryMessageId: null,
+              messages: [message],
+            }),
+          ),
+        ).toEqual({
+          kind: "consume",
+          clientActionId: null,
+        });
+        expect(
+          nextHandoffTransition(
+            named,
+            makeCtx({
+              snapshotLoaded: false,
+              messages: [message],
+            }),
+          ),
+        ).toEqual({ kind: "noop" });
+        expect(
+          nextHandoffTransition(
+            makeHandoff({
+              status,
+              messageId: "message-1",
+              importedPending: true,
+            }),
+            makeCtx({ messages: [message] }),
+          ),
+        ).toEqual({ kind: "noop" });
       });
 
       it("waits when the snapshot is not loaded or the delivery view names another message", () => {

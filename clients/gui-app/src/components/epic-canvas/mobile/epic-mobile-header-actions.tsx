@@ -1,4 +1,6 @@
 import { useCallback, useEffect, type ReactNode } from "react";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { SquareStack } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { InlineTitleField } from "@/components/epic-canvas/mobile/inline-title-field";
@@ -65,7 +67,7 @@ import {
  * editor gate.
  *
  * Drawn only in the `bar` form: in the `pane` form each tile's own header
- * opens the sheet.
+ * opens the drawer.
  */
 export function EpicMobileSwitcherTrigger(props: { readonly tabId: string }) {
   const { tabId } = props;
@@ -120,8 +122,11 @@ export function MobileEpicHeaderTitle(props: {
   );
   const titlePermission = useRegisteredEpicPermissionRole(epicId);
   const titleBusy = useRegisteredTaskTitleBusy(epicId);
+  const moving = useTaskMoveFreeze(epicId) !== null;
   const canEdit =
-    isEditableRole(titlePermission) && (localHome || cloudAuthorized);
+    !moving &&
+    isEditableRole(titlePermission) &&
+    (localHome || cloudAuthorized);
   const focusedTab = useHeaderTabForRef(useTabsStore(selectHostFocusedRef));
   const tabHostId =
     focusedTab?.kind === "epic" && focusedTab.epicId === epicId
@@ -131,6 +136,8 @@ export function MobileEpicHeaderTitle(props: {
   const queryClient = useQueryClient();
   const handleCommit = useCallback(
     async (next: string) => {
+      // An edit opened before a move started still commits on blur or Enter.
+      if (useTaskMoveDialogStore.getState().frozenTasks.has(epicId)) return;
       // Re-checked at COMMIT, not only at admission: an edit opened before a
       // demotion would otherwise land on the retained credential after the
       // verdict was withdrawn. Same exemption as the gate above.

@@ -18,6 +18,7 @@ import {
   isBotConnectorRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
+import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 
 /** A call to a bot's connector settings that did not answer `ok`. */
 export class BotConnectorSettingsError extends Error {
@@ -35,6 +36,14 @@ export function isBotConnectorOutage(error: unknown): boolean {
   return (
     !(error instanceof BotConnectorSettingsError) ||
     error.failure.kind === "unavailable"
+  );
+}
+
+/** The server's 404, which it gives alike for no access, no bot and no sandbox. */
+export function isBotConnectorNotFound(error: unknown): boolean {
+  return (
+    error instanceof BotConnectorSettingsError &&
+    error.failure.kind === "not_found"
   );
 }
 
@@ -180,6 +189,7 @@ export async function refreshBotConnectorReads(
     void refreshConnectorUsage(queryClient);
   await queryClient.cancelQueries(filters);
   await queryClient.invalidateQueries(filters);
+  void queryClient.invalidateQueries({ queryKey: taskMoveQueryKeys.moves() });
 }
 
 /** A task loss can affect every account in a catalogue, including reads

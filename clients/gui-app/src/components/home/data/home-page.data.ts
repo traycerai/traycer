@@ -1,10 +1,12 @@
 import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import { taskOrganizationSchema } from "@traycer/protocol/host/organization/schemas";
 import type {
+  AccessType,
   PermissionRole,
   ListTaskLight,
   TaskOwnershipScope,
   TaskWorkspaceIdentifier,
+  WirePermissionRole,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import { formatDistanceToNow } from "date-fns";
@@ -15,8 +17,10 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import type { HistoryListedTask } from "@/lib/history-composition/history-row-peer";
 import {
+  resolveCloudEnvironmentPlacement,
   taskBadgeColor,
   type TaskListBadgeColor,
+  type TaskListEnvironmentOption,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import type { DrawnTaskOrganization } from "@/hooks/organization/organization-context";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -87,6 +91,18 @@ export interface HistoryItem {
    * absent, in a hand-built item) for a task no team owns.
    */
   teamId?: string | null;
+  /** Explicit environment owner from the wire row (`ownerEnvironmentId`), when present. */
+  ownerEnvironmentId?: string | null;
+  /** Winning wire permission access type, used strictly for environment placement. */
+  permissionAccessType?: AccessType | null;
+  /** Unmodified wire permission role (before `historyPermissionRole` Mine promotion), used strictly for environment placement. */
+  rawPermissionRole?: WirePermissionRole | null;
+  /** Winning wire permission user id, used strictly for environment placement. */
+  permissionUserId?: string | null;
+  /** Winning wire permission organization id (epics and phases alike), used strictly for environment placement. */
+  permissionOrganizationId?: string | null;
+  /** Raw creator id of the task row. */
+  creatorId?: string | null;
   pullRequestNumbers: ReadonlyArray<string>;
   worktreeBranches: ReadonlyArray<string>;
   worktreePaths: ReadonlyArray<string>;
@@ -276,6 +292,48 @@ export function formatUpdatedLabel(updatedAtMs: number): string {
   return UNDER_A_MINUTE_LABELS.has(label) ? "just now" : label;
 }
 
+function readOwnerEnvironmentId(task: HistoryListedTask): string | null {
+  if (!("ownerEnvironmentId" in task)) return null;
+  return typeof task.ownerEnvironmentId === "string" &&
+    task.ownerEnvironmentId.length > 0
+    ? task.ownerEnvironmentId
+    : null;
+}
+
+function readHistoryOrganization(task: HistoryListedTask) {
+  return "organization" in task
+    ? taskOrganizationSchema.safeParse(task.organization).data
+    : undefined;
+}
+
+function readHistoryPlacementMetadata(
+  taskType: "epic" | "phase",
+  task: HistoryListedTask,
+  createdBy: string,
+): Pick<
+  HistoryItem,
+  | "teamId"
+  | "ownerEnvironmentId"
+  | "permissionAccessType"
+  | "rawPermissionRole"
+  | "permissionUserId"
+  | "permissionOrganizationId"
+  | "creatorId"
+> {
+  const wirePermission =
+    taskType === "epic" ? task.epic?.permission : task.phase?.permission;
+  return {
+    teamId:
+      taskType === "epic" ? taskOwningTeamId(task.epic?.permission) : null,
+    ownerEnvironmentId: readOwnerEnvironmentId(task),
+    permissionAccessType: wirePermission?.accessType ?? null,
+    rawPermissionRole: wirePermission?.role ?? null,
+    permissionUserId: wirePermission?.userId ?? null,
+    permissionOrganizationId: wirePermission?.organizationId ?? null,
+    creatorId: createdBy.length > 0 ? createdBy : null,
+  };
+}
+
 function buildHistoryItem(args: {
   light: {
     id: string;
@@ -310,25 +368,22 @@ function buildHistoryItem(args: {
   } = args;
   const ownership = light.createdBy === userId ? "mine" : "shared";
   const recentAt = Math.max(light.updatedAt, task.recentAt ?? light.updatedAt);
+  const isEpic = taskType === "epic";
   return {
     listedByPeerId: task.listedByPeerId,
     ...(task.home === undefined ? {} : { home: task.home }),
-    organization:
-      "organization" in task
-        ? taskOrganizationSchema.safeParse(task.organization).data
-        : undefined,
+    organization: readHistoryOrganization(task),
     id: itemId(light.id, taskType, index),
     epicId: light.id,
     taskType,
-    kind: taskType === "epic" ? (task.kind ?? null) : null,
-    badgeColor: taskType === "epic" ? taskBadgeColor(task.appearance) : null,
+    kind: isEpic ? (task.kind ?? null) : null,
+    badgeColor: isEpic ? taskBadgeColor(task.appearance) : null,
     // Epics keep the RAW title - it flows into tab-store mutations via
     // `openEpicFromList` -> `resolveTargetTabForEpic`, so the empty-title
     // fallback must be applied at the render site only. Phases render verbatim
     // downstream, so the fallback is baked here (single-sourced via
     // `displayTitle`).
-    title:
-      taskType === "epic" ? light.title : displayTitle(light.title, "phase"),
+    title: isEpic ? light.title : displayTitle(light.title, "phase"),
     initialUserPrompt,
     createdAtMs: light.createdAt,
     updatedAtMs: light.updatedAt,
@@ -340,8 +395,7 @@ function buildHistoryItem(args: {
     linkedRepos: readTaskRepos(task),
     linkedWorkspaces: readTaskWorkspaces(task),
     chatHostIds: task.chatHostIds ?? null,
-    teamId:
-      taskType === "epic" ? taskOwningTeamId(task.epic?.permission) : null,
+    ...readHistoryPlacementMetadata(taskType, task, light.createdBy),
     pullRequestNumbers: [],
     worktreeBranches: [],
     worktreePaths: [],
@@ -351,6 +405,36 @@ function buildHistoryItem(args: {
     isLocalHome,
     isPreservedOrphan,
   };
+}
+
+/**
+ * Resolves a cloud `HistoryItem`'s real directory environment id using the
+ * exact same 3-tier placement rule as server SQL and sidebar `placementOf`.
+ * Returns `null` for local-home rows, preserved orphans, Shared tasks, or
+ * unknown environments.
+ */
+export function resolveHistoryItemEnvironmentId(
+  item: HistoryItem,
+  environments: readonly TaskListEnvironmentOption[],
+  viewerId: string | null,
+  directoryLoaded: boolean,
+): string | null {
+  if (item.isLocalHome === true || item.isPreservedOrphan === true) {
+    return null;
+  }
+  const placement = resolveCloudEnvironmentPlacement(
+    {
+      ownerEnvironmentId: item.ownerEnvironmentId,
+      accessType: item.permissionAccessType,
+      permissionRole: item.rawPermissionRole,
+      permissionUserId: item.permissionUserId,
+      organizationId: item.permissionOrganizationId,
+    },
+    environments,
+    viewerId,
+    directoryLoaded,
+  );
+  return placement.shared ? null : placement.directoryId;
 }
 
 /**

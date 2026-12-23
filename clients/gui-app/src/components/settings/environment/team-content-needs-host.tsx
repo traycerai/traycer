@@ -54,7 +54,7 @@ const NEED_OPENING: Readonly<Record<TeamHostNeed, string>> = {
 export function TeamContentNeedsHost(props: {
   readonly content: TeamHostNeed;
   readonly teamName: string;
-  readonly onPickHost: () => void;
+  readonly onPickHost: (() => void) | null;
 }): ReactNode {
   const scope = useTeamViewingHost();
   const personal = useConfigurationIsPersonal();
@@ -91,7 +91,10 @@ export function TeamContentNeedsHost(props: {
         reachable,
         // The switch's own answer, not a copy of its rule: `Pick one.` is
         // drawn exactly where a switch would have somewhere to go.
-        pickHost: canSwitchViewingHost(scope) ? props.onPickHost : null,
+        pickHost:
+          props.onPickHost !== null && canSwitchViewingHost(scope)
+            ? props.onPickHost
+            : null,
         onRetry: () => void scope.hosts.refetch(),
       })}
     </p>

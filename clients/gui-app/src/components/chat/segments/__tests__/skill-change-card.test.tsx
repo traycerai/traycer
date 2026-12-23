@@ -145,7 +145,6 @@ function card(label: string, skillChange: ToolCallSkillChange): ReactNode {
         artifact={null}
         mcpApp={null}
         feedbackDraft={null}
-        sandbox={null}
         skillChange={skillChange}
         variant="card"
         headerFindUnitId={null}
@@ -222,7 +221,7 @@ function renderAfterEnvironmentsRead(
   for (const [environmentId, skills] of Object.entries(listsReadByBell)) {
     harness.queryClient.setQueryData(
       skillStoreQueryKeys.list(SIGNED_IN_USER, environmentId),
-      skillListSchema.parse({ skills }),
+      skillListSchema.parse({ newSkillsMode: "self_evolving", skills }),
     );
   }
   render(
@@ -855,10 +854,10 @@ describe("the card of a skill an agent changed", () => {
     });
   });
 
-  it("reads a delete that waited from History: Removed once it took effect, accepted or made live by an unfreeze, though its skill is listed again; Declined when it was declined; a plain Skill with no entry; and what the first three ask", async () => {
+  it("reads a delete that waited from History: Removed once it took effect, accepted or released by a setting change, though its skill is listed again; Declined when it was declined; a plain Skill with no entry; and what the first three ask", async () => {
     const user = userEvent.setup();
     const shell = new SkillStoreShell();
-    const kinds = ["accepted", "unfrozen", "declined", "unanswered"];
+    const kinds = ["accepted", "released", "declined", "unanswered"];
     shell.skills = kinds.map((kind) =>
       listedSkill({
         skillId: `${kind}-skill`,
@@ -869,7 +868,7 @@ describe("the card of a skill an agent changed", () => {
     shell.histories.set("accepted-skill", [
       historyVersion({ version: "a1", decided: "accepted", shared: false }),
     ]);
-    shell.histories.set("unfrozen-skill", [
+    shell.histories.set("released-skill", [
       historyVersion({ version: "u1", decided: null, shared: true }),
     ]);
     shell.histories.set("declined-skill", [
@@ -889,13 +888,13 @@ describe("the card of a skill an agent changed", () => {
       shell,
       <>
         {waitingDelete("accepted", "a1")}
-        {waitingDelete("unfrozen", "u1")}
+        {waitingDelete("released", "u1")}
         {waitingDelete("declined", "d1")}
         {waitingDelete("unanswered", "n1")}
       </>,
     );
 
-    for (const kind of ["accepted", "unfrozen"]) {
+    for (const kind of ["accepted", "released"]) {
       expect(
         await within(region(kind)).findByText("Skill · Removed"),
       ).toBeTruthy();
@@ -910,7 +909,7 @@ describe("the card of a skill an agent changed", () => {
     // A removal is asked in History; a declined change, the skill it left.
     const asks = [
       ["accepted", { kind: "history", version: "a1" }],
-      ["unfrozen", { kind: "history", version: "u1" }],
+      ["released", { kind: "history", version: "u1" }],
       ["declined", { kind: "skill" }],
     ] as const;
     for (const [kind, opens] of asks) {
@@ -1263,6 +1262,7 @@ describe("the card of a skill an agent changed", () => {
     act(() => {
       changeSkillListsLocally(harness.queryClient, SIGNED_IN_USER, () =>
         skillListSchema.parse({
+          newSkillsMode: "self_evolving",
           skills: [
             listedSkill({
               skillId: "new-skill",
