@@ -14,11 +14,12 @@ import type {
   ConnectorBotWhoCanMessage,
 } from "@traycer/protocol/environment/connector-bot-audience";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
-import type {
-  ConnectorMentionChoice,
-  ConnectorMentionProject,
-  ConnectorMentionNameResponse,
-  ConnectorMentionUpdate,
+import {
+  connectorMentionProviderSchema,
+  type ConnectorMentionChoice,
+  type ConnectorMentionProject,
+  type ConnectorMentionNameResponse,
+  type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type {
@@ -748,6 +749,7 @@ function storeMention(
   state: ServerState,
   write: ConnectorMentionUpdate,
 ): BotConnectorSettingsResult {
+  const provider = connectorMentionProviderSchema.parse(write.provider);
   const groups = [write, ...(write.otherInstalls ?? [])];
   const scopes = groups.flatMap((group) =>
     group.scopeKeys.map((scopeKey) => ({
@@ -760,12 +762,12 @@ function storeMention(
   if (scopes.length === 0) stateValue = "removed";
   else if (all) stateValue = "everywhere";
   const choice: ConnectorMentionChoice = {
-    provider: write.provider,
+    provider,
     state: stateValue,
     scopes: all ? [] : scopes,
   };
   state.mentions = [
-    ...state.mentions.filter((item) => item.provider !== write.provider),
+    ...state.mentions.filter((item) => item.provider !== provider),
     choice,
   ];
   return { kind: "ok", answer: { op: "mentions.update", mention: choice } };
@@ -784,6 +786,7 @@ function answerMentions(
             op: request.op,
             mentions: state.mentions,
             gitlabProjects: state.gitlabProjects,
+            chatMentions: null,
           },
         }
       );
