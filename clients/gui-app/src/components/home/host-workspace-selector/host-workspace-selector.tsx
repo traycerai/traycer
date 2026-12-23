@@ -2641,8 +2641,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   // While a queued message is edited the picker changes only where, and on
   // which branch, the folders already there run. Adding, removing or locating
   // a folder writes the chat's binding at once, before Save, and Cancel could
-  // not take that back.
+  // not take that back. A read-only chat's folders take no change at all.
   const bindingLocked =
+    surface.readOnly ||
     (surface.isOwnerActive && !surface.hasActiveTurn) ||
     queueEditItemId !== null;
   const bindingLockNotice =

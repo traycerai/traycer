@@ -407,6 +407,7 @@ vi.mock("@/components/ui/dropdown-menu", () => {
   };
 });
 
+import { requestAddFolder } from "@/stores/task-bots/add-folder-request-store";
 import { HostWorkspaceSelector } from "../host-workspace-selector";
 
 function bindingEntry(input: {
@@ -1039,6 +1040,26 @@ it("shows a chat that takes no message its folders without a way to change them"
   }
   expect(screen.queryByTestId("workspace-readonly-note")).toBeNull();
 });
+
+it.each([
+  { chat: "that takes no message", closed: true, picks: 0 },
+  { chat: "that takes messages", closed: false, picks: 1 },
+])(
+  "answers the panel's Add folder for a chat $chat with $picks folder picks",
+  ({ closed, picks }) => {
+    seedResolvedBindingMetadata();
+    readOnly = closed;
+    renderBoundSurface("chat", true, null, BINDING);
+
+    act(() => {
+      requestAddFolder("owner-1", Date.now());
+    });
+
+    expect(folderActionsMocks.pickAndPrepareFolders).toHaveBeenCalledTimes(
+      picks,
+    );
+  },
+);
 
 it("merges a one-folder re-pick over a multi-folder dispatched intent", async () => {
   seedResolvedBindingMetadata();
