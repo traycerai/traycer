@@ -771,6 +771,30 @@ describe("the editing stack over a real canvas document", () => {
       },
     );
 
+    it("stays on Escape from the moment it is sent, so a refusal is seen", async () => {
+      const { field } = await opened();
+      fireEvent.change(field, { target: { value: "Hello there" } });
+      await act(async () => {
+        fireEvent.keyDown(field, { code: "Enter" });
+        while (pendingSaves.length === 0) await Promise.resolve();
+        // The field is drawn as read-only only after this.
+        expect(field.readOnly).toBe(false);
+        fireEvent.keyDown(field, { code: "Escape" });
+      });
+      await settleSave(0, { ok: false, reason: "stale", detail: REFUSAL });
+      expect(texts()).toEqual(["Hello there"]);
+      expect(screen.getByText(REFUSAL)).toBeDefined();
+    });
+
+    it("goes on Escape once it is saved, before its board is there", async () => {
+      const { field } = await opened();
+      await sends(field, "Hello there", "Enter");
+      await settleSave(0, savedAs(NEXT));
+      expect(texts()).toEqual(["Hello there"]);
+      fireEvent.keyDown(field, { code: "Escape" });
+      expect(texts()).toEqual([]);
+    });
+
     describe("sent, and never answered", () => {
       const MAY_BE_SAVED =
         "The change may have been saved. Check the page before making another edit.";
@@ -859,6 +883,62 @@ describe("the editing stack over a real canvas document", () => {
 
         await sends(field, TEXT, "Enter");
         expect(pendingSaves).toHaveLength(2);
+      });
+
+      describe("and then typed back as it was", () => {
+        const ORIGINAL = "Welcome home";
+        /** Only this replaces the text that may be in the file by now. */
+        const TAKES_BACK = {
+          kind: "set-text-node",
+          index: 0,
+          expectedText: TEXT,
+          text: ORIGINAL,
+        };
+        const typedBack = async (how: "Enter" | "click elsewhere") => {
+          const opened = await unanswered("no answer", headline(), TEXT);
+          act(() => opened.field.focus());
+          await sends(opened.field, ORIGINAL, how);
+          expect(pendingSaves[1].variables.edit).toEqual(TAKES_BACK);
+          expect(texts()).toEqual([ORIGINAL]);
+          return opened;
+        };
+
+        it.each(["Enter", "click elsewhere"] as const)(
+          "sends that after %s, and goes with the board that has it",
+          async (how) => {
+            const { view } = await typedBack(how);
+            await settleSave(1, savedAs(NEXT));
+            expect(texts()).toEqual([ORIGINAL]);
+            await view.replaceBoard(NEXT);
+            expect(texts()).toEqual([]);
+          },
+        );
+
+        it("goes on the answer when the first text was never saved", async () => {
+          await typedBack("Enter");
+          await settleSave(1, savedAs(SHA));
+          expect(texts()).toEqual([]);
+        });
+
+        it("stays with its message when that is not answered either, and can be sent again", async () => {
+          const { field } = await typedBack("Enter");
+          await loseAnswer(1);
+          expect(texts()).toEqual([ORIGINAL]);
+          expect(screen.getByText(MAY_BE_SAVED)).toBeDefined();
+
+          await sends(field, ORIGINAL, "Enter");
+          expect(pendingSaves[2].variables.edit).toEqual(TAKES_BACK);
+        });
+
+        it("stays with the refusal when it is refused", async () => {
+          const { field } = await typedBack("Enter");
+          await settleSave(1, { ok: false, reason: "stale", detail: REFUSAL });
+          expect(texts()).toEqual([ORIGINAL]);
+          expect(screen.getByText(REFUSAL)).toBeDefined();
+
+          await sends(field, ORIGINAL, "Enter");
+          expect(pendingSaves[2].variables.edit).toEqual(TAKES_BACK);
+        });
       });
 
       it("stays when the person has typed on by then", async () => {
