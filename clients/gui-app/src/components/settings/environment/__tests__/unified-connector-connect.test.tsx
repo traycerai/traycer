@@ -2142,13 +2142,15 @@ describe("unified connector return broker", () => {
         };
         const reopenLink = () =>
           deliverConnectorReturn({ attemptId, receipt: RECEIPT_PROOF });
-        return { test, statusResults, settle, focus, reopenLink };
+        return { attemptId, test, statusResults, settle, focus, reopenLink };
       }
 
       it("sends it again from the return link, and never by itself", async () => {
-        const { test, settle, focus, reopenLink } = await loseSecondClaim();
+        const { attemptId, test, settle, focus, reopenLink } =
+          await loseSecondClaim();
         await settle("waiting");
         await focus();
+        expect(ownedAttempts()).toEqual([NEXT_ID, attemptId]);
         expect(redemptions(test)).toHaveLength(2);
 
         expect(reopenLink()).toBe(true);
@@ -2187,6 +2189,27 @@ describe("unified connector return broker", () => {
         await focus();
 
         expect(reopenLink()).toBe(false);
+        expect(redemptions(test)).toHaveLength(2);
+      });
+
+      it("keeps both attempt IDs owned and absorbs the trip return link once a cancel succeeds", async () => {
+        const { attemptId, test, statusResults, settle, reopenLink } =
+          await loseSecondClaim();
+        await settle("waiting");
+        render(<ReturnPanel catalogueId="atlassian" />);
+        statusResults.set(NEXT_ID, { kind: "cancelled" });
+
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await waitFor(() => expect(returnView(jiraKey)).toBeNull());
+
+        expect(ownedAttempts()).toEqual([NEXT_ID, attemptId]);
+        expect(reopenLink()).toBe(true);
+        expect(
+          deliverConnectorReturn({
+            attemptId: "99999999-9999-4999-8999-999999999999",
+            receipt: RECEIPT_PROOF,
+          }),
+        ).toBe(false);
         expect(redemptions(test)).toHaveLength(2);
       });
     });

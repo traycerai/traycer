@@ -192,6 +192,41 @@ async function restoredServerName(
 // This module lives in one renderer. Only the presentation crosses into React.
 const owners = new Map<string, Connection>();
 
+interface CancelledAttempt {
+  readonly live: () => boolean;
+  readonly timer: number;
+}
+const cancelledAttempts = new Map<string, CancelledAttempt>();
+
+function forgetCancelledAttempt(attemptId: string): boolean {
+  const existing = cancelledAttempts.get(attemptId);
+  if (!existing) return false;
+  window.clearTimeout(existing.timer);
+  cancelledAttempts.delete(attemptId);
+  return true;
+}
+
+function rememberCancelledAttempt(
+  attemptId: string,
+  expiresAtMs: number,
+  live: () => boolean,
+): void {
+  forgetCancelledAttempt(attemptId);
+  const entry: CancelledAttempt = {
+    live,
+    timer: window.setTimeout(
+      () => {
+        if (cancelledAttempts.get(attemptId) === entry) {
+          cancelledAttempts.delete(attemptId);
+          publish();
+        }
+      },
+      Math.max(0, expiresAtMs + RETENTION_MS - Date.now()),
+    ),
+  };
+  cancelledAttempts.set(attemptId, entry);
+}
+
 function activeOwner(key: string): Connection | undefined {
   const owner = owners.get(key);
   return owner?.live() && owner.view.state.kind !== "failed"
@@ -332,12 +367,26 @@ export function withdrawGithubRelink(environmentId: string): void {
   owners.get(connectorKey(environmentId, "github", null))?.withdrawRelink();
 }
 export function ownedAttempts(): string[] {
-  return Array.from(owners.values()).flatMap((owner) =>
-    owner.live() && owner.attempt ? [owner.attempt.attemptId] : [],
-  );
+  const ids = new Set<string>();
+  for (const owner of owners.values()) {
+    if (!owner.live()) continue;
+    for (const id of owner.ownedAttemptIds()) ids.add(id);
+  }
+  for (const [attemptId, entry] of cancelledAttempts) {
+    if (entry.live()) ids.add(attemptId);
+  }
+  return [...ids];
 }
 export function retireSignedOutConnections(): void {
   for (const owner of owners.values()) if (!owner.live()) owner.remove();
+  let retiredCancelled = false;
+  for (const [attemptId, entry] of cancelledAttempts) {
+    if (!entry.live()) {
+      forgetCancelledAttempt(attemptId);
+      retiredCancelled = true;
+    }
+  }
+  if (retiredCancelled) publish();
 }
 export function refreshConnectorReturns(): void {
   for (const owner of owners.values()) owner.refresh();
@@ -350,7 +399,7 @@ export function deliverConnectorReturn(
     owner.deliver(delivery.receipt);
     return true;
   }
-  return false;
+  return cancelledAttempts.get(delivery.attemptId)?.live() === true;
 }
 
 function refusalCode(error: unknown): string {
@@ -634,6 +683,8 @@ class Connection {
   private proof: Proof | null = null;
   /** The first approval's proof, until the server decides its claim on this one. */
   private inherited: InheritedProof | null = null;
+  /** The first attempt ID of an active one-trip Connect, kept until the row ends. */
+  private firstAttemptId: string | null = null;
   /** The person asked for a status read that may send a lost claim again. */
   private resend = false;
   private readonly cloud: EnvironmentCloud;
@@ -667,8 +718,18 @@ class Connection {
   answersTo(attemptId: string): boolean {
     return (
       this.attempt?.attemptId === attemptId ||
-      this.inherited?.firstAttemptId === attemptId
+      this.inherited?.firstAttemptId === attemptId ||
+      (this.cancelling && this.firstAttemptId === attemptId)
     );
+  }
+  ownedAttemptIds(): string[] {
+    if (!this.attempt) return [];
+    const prior =
+      this.inherited?.firstAttemptId ??
+      (this.cancelling ? this.firstAttemptId : null);
+    return prior && prior !== this.attempt.attemptId
+      ? [this.attempt.attemptId, prior]
+      : [this.attempt.attemptId];
   }
   live(): boolean {
     return (
@@ -692,6 +753,7 @@ class Connection {
     publish();
   }
   private retain(attempt: Attempt): void {
+    forgetCancelledAttempt(attempt.attemptId);
     this.attempt = attempt;
     window.clearTimeout(this.retirement);
     this.retirement = window.setTimeout(
@@ -700,6 +762,11 @@ class Connection {
       },
       Math.max(0, attempt.expiresAtMs + RETENTION_MS - Date.now()),
     );
+  }
+  private clearInherited(): void {
+    if (!this.inherited) return;
+    this.inherited = null;
+    publish();
   }
   private forget(): void {
     window.clearTimeout(this.retirement);
@@ -726,9 +793,23 @@ class Connection {
       publish();
     }
   }
+  private rememberCancelled(attempt: Attempt, expiresAtMs: number): void {
+    if (!this.live()) return;
+    const deadline = Math.max(attempt.expiresAtMs, expiresAtMs);
+    const sessionLive = () =>
+      this.cloud.onOriginSignIn() && this.app.stillCurrent(this.cloud);
+    rememberCancelledAttempt(attempt.attemptId, deadline, sessionLive);
+    if (
+      this.firstAttemptId !== null &&
+      this.firstAttemptId !== attempt.attemptId
+    ) {
+      rememberCancelledAttempt(this.firstAttemptId, deadline, sessionLive);
+    }
+  }
   remove(): void {
     if (owners.get(this.key) !== this) return;
     this.forget();
+    this.firstAttemptId = null;
     this.queuedReceipt = null;
     owners.delete(this.key);
     publish();
@@ -1021,6 +1102,7 @@ class Connection {
     this.forget();
     this.queuedReceipt = null;
     this.retain(attempt);
+    this.firstAttemptId ??= first.attemptId;
     this.inherited = {
       proof,
       firstAttemptId: first.attemptId,
@@ -1042,7 +1124,7 @@ class Connection {
       () => true,
       (result) => {
         if (result.kind !== "verified") {
-          if (result.kind === "wrong_code") this.inherited = null;
+          if (result.kind === "wrong_code") this.clearInherited();
           this.update(this.view.state, false, result.line);
           return;
         }
@@ -1136,6 +1218,7 @@ class Connection {
     if (continuation) {
       const next = unifiedConnectStep(continuation);
       if (next.kind === "start") {
+        this.firstAttemptId = null;
         this.forget();
         this.queuedReceipt = null;
         this.update({ kind: "starting" }, true, null);
@@ -1345,6 +1428,10 @@ class Connection {
         this.fail(result, attempt.selection.serverId);
         return;
       case "cancelled":
+        this.rememberCancelled(attempt, envelope.expiresAtMs);
+        this.remove();
+        await this.app.refresh(this.environmentId, false, false, false);
+        return;
       case "awaiting_approval":
         this.remove();
         await this.app.refresh(this.environmentId, false, false, false);
@@ -1708,11 +1795,11 @@ class Connection {
         if (!current()) return;
         const answer = await this.dispatchClaim(attempt, phaseId, action);
         if (!current()) return;
-        this.inherited = null;
+        this.clearInherited();
         await this.accept(attempt, answer, copy ?? "claim");
       } catch (error) {
         if (!current()) return;
-        if (claimDecided(action, error)) this.inherited = null;
+        if (claimDecided(action, error)) this.clearInherited();
         if (error instanceof ConnectorReturnRefusal) {
           if (
             error.code === "connector_app_update_required" ||
