@@ -734,24 +734,28 @@ const sessionRecordsRequestIdSchema = lazySchema(() =>
   z.string().min(1).max(128),
 );
 
+/** Asks what saved revisions hold of the documents in `sessions`. */
+const artifactSubscribeNeedSessionRecordsFrameSchemaV17 = lazySchema(() =>
+  z.object({
+    kind: z.literal("needSessionRecords"),
+    ...artifactSubscribeAddressFields,
+    /** The document the client holds now. */
+    docGuid: z.string().min(1),
+    /** The client's own name for this question, repeated in its answer. */
+    requestId: sessionRecordsRequestIdSchema,
+    /** The documents the held edits were made in, as `doc` frames named them. */
+    sessions: z
+      .array(artifactSeedCoverageSchema.shape.docGuid)
+      .min(1)
+      .max(MAX_ARTIFACT_SESSION_RECORDS),
+    ...epicLaneTextFrameFields,
+  }),
+);
+
 export const artifactSubscribeClientFrameSchemaV17 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...artifactSubscribeClientFrameSchemaV16.options,
-    /** Asks what saved revisions hold of the documents in `sessions`. */
-    z.object({
-      kind: z.literal("needSessionRecords"),
-      ...artifactSubscribeAddressFields,
-      /** The document the client holds now. */
-      docGuid: z.string().min(1),
-      /** The client's own name for this question, repeated in its answer. */
-      requestId: sessionRecordsRequestIdSchema,
-      /** The documents the held edits were made in, as `doc` frames named them. */
-      sessions: z
-        .array(artifactSeedCoverageSchema.shape.docGuid)
-        .min(1)
-        .max(MAX_ARTIFACT_SESSION_RECORDS),
-      ...epicLaneTextFrameFields,
-    }),
+    artifactSubscribeNeedSessionRecordsFrameSchemaV17,
   ]),
 );
 export type ArtifactSubscribeClientFrameV17 = z.infer<
@@ -775,26 +779,30 @@ const artifactSessionRecordSchema = lazySchema(() =>
 );
 export type ArtifactSessionRecord = z.infer<typeof artifactSessionRecordSchema>;
 
+/** The one answer to a `needSessionRecords`. */
+const artifactSubscribeSessionRecordsFrameSchemaV17 = lazySchema(() =>
+  z.object({
+    kind: z.literal("sessionRecords"),
+    ...epicLaneEpochFrameFields,
+    ...artifactSubscribeAddressFields,
+    /** Both from the question. */
+    docGuid: z.string().min(1),
+    requestId: sessionRecordsRequestIdSchema,
+    /**
+     * A document the search could not settle is missing here. An entry this
+     * reader cannot read is `null`, and leaves the others usable.
+     */
+    records: z
+      .array(artifactSessionRecordSchema.nullable().catch(null))
+      .max(MAX_ARTIFACT_SESSION_RECORDS),
+    ...epicLaneTextFrameFields,
+  }),
+);
+
 export const artifactSubscribeServerFrameSchemaV17 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...artifactSubscribeServerFrameSchemaV15.options,
-    /** The one answer to a `needSessionRecords`. */
-    z.object({
-      kind: z.literal("sessionRecords"),
-      ...epicLaneEpochFrameFields,
-      ...artifactSubscribeAddressFields,
-      /** Both from the question. */
-      docGuid: z.string().min(1),
-      requestId: sessionRecordsRequestIdSchema,
-      /**
-       * A document the search could not settle is missing here. An entry this
-       * reader cannot read is `null`, and leaves the others usable.
-       */
-      records: z
-        .array(artifactSessionRecordSchema.nullable().catch(null))
-        .max(MAX_ARTIFACT_SESSION_RECORDS),
-      ...epicLaneTextFrameFields,
-    }),
+    artifactSubscribeSessionRecordsFrameSchemaV17,
   ]),
 );
 export type ArtifactSubscribeServerFrameV17 = z.infer<
@@ -828,6 +836,12 @@ export const artifactSubscribeV17 = defineStreamRpcContract({
 // the document anew and places what is still missing.
 //
 // A server below `@1.8` reads the message as an ordinary edit.
+//
+// `@1.8` also lets a server say that nothing of an earlier document has
+// arrived, which `none` leaves open. For that the client names the last
+// position it had been told when it typed the first edit it still holds: no
+// revision at or below it can hold one of them. `nothing` is only ever an
+// answer to a question that named that position.
 
 export const ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR = 8;
 
@@ -878,16 +892,57 @@ export const artifactSubscribeClientFrameSchemaV18 = lazySchema(() => {
       /** Only on the message that places edits of earlier documents. */
       placed: artifactPlacingSchema.optional(),
     }),
-    ...others,
+    artifactSubscribeNeedSessionRecordsFrameSchemaV17.extend({
+      /**
+       * The `publishedSeq` the client had been told when the first of all its
+       * held edits was typed. Absent when it does not know one.
+       */
+      heldSince: publishedSeqSchema,
+    }),
+    ...others.filter(
+      (
+        option,
+      ): option is Exclude<
+        typeof option,
+        typeof artifactSubscribeNeedSessionRecordsFrameSchemaV17
+      > => option !== artifactSubscribeNeedSessionRecordsFrameSchemaV17,
+    ),
   ]);
 });
 export type ArtifactSubscribeClientFrameV18 = z.infer<
   typeof artifactSubscribeClientFrameSchemaV18
 >;
 
+export const artifactSessionRecordSchemaV18 = lazySchema(() =>
+  z.discriminatedUnion("result", [
+    ...artifactSessionRecordSchema.options,
+    /** The document the client holds has none of its held edits of `docGuid`. */
+    z.object({
+      result: z.literal("nothing"),
+      docGuid: artifactSeedCoverageSchema.shape.docGuid,
+    }),
+  ]),
+);
+export type ArtifactSessionRecordV18 = z.infer<
+  typeof artifactSessionRecordSchemaV18
+>;
+
 export const artifactSubscribeServerFrameSchemaV18 = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    ...artifactSubscribeServerFrameSchemaV17.options,
+    artifactSubscribeSessionRecordsFrameSchemaV17.extend({
+      /** As in `@1.7`. `nothing` only where the question named `heldSince`. */
+      records: z
+        .array(artifactSessionRecordSchemaV18.nullable().catch(null))
+        .max(MAX_ARTIFACT_SESSION_RECORDS),
+    }),
+    ...artifactSubscribeServerFrameSchemaV17.options.filter(
+      (
+        option,
+      ): option is Exclude<
+        typeof option,
+        typeof artifactSubscribeSessionRecordsFrameSchemaV17
+      > => option !== artifactSubscribeSessionRecordsFrameSchemaV17,
+    ),
     /** A placing the server did not take, nor anything sent after it. */
     z.object({
       kind: z.literal("placedRefused"),

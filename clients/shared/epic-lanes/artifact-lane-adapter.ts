@@ -78,7 +78,7 @@ import type {
 } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type {
   ArtifactPlacing,
-  ArtifactSessionRecord,
+  ArtifactSessionRecordV18,
   ArtifactSubscribeSeedOffer,
   ArtifactSubscribeUnavailableCodeV12,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
@@ -186,7 +186,7 @@ export interface SessionRecordsQuestion {
 }
 
 /** An entry this app cannot read is `null`. */
-export type SessionRecordsAnswer = readonly (ArtifactSessionRecord | null)[];
+export type SessionRecordsAnswer = readonly (ArtifactSessionRecordV18 | null)[];
 
 /**
  * The wire's closed reason code, in the seam's vocabulary.
