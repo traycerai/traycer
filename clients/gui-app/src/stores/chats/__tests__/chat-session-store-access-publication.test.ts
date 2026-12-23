@@ -617,7 +617,12 @@ describe("ChatSessionStore access & publication verdicts", () => {
       title: "Published bot",
       createdAt: 1,
       updatedAt: 2,
-      conversion: { messages: [], events: [], unreadableCount: 0 },
+      conversion: {
+        messages: [],
+        events: [],
+        unreadableCount: 0,
+        settings: null,
+      },
     });
     expect(state.accessVerdict).toEqual({ kind: "inapplicable" });
     expect(effectiveChatAccessVerdict(state)).toEqual({ kind: "inapplicable" });
@@ -631,7 +636,12 @@ describe("ChatSessionStore access & publication verdicts", () => {
       title: "Published handle",
       createdAt: 1,
       updatedAt: 2,
-      conversion: { messages: [], events: [], unreadableCount: 0 },
+      conversion: {
+        messages: [],
+        events: [],
+        unreadableCount: 0,
+        settings: null,
+      },
     });
     const handleState = publishedHandle.store.getState();
     expect(effectiveChatAccessVerdict(handleState)).toEqual({

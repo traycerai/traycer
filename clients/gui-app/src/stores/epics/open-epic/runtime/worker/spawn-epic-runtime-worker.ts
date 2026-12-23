@@ -64,6 +64,7 @@ import {
   NO_TRANSFER,
   takeBytesForTransfer,
 } from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
+import { noteChangedRows } from "../changed-rows";
 import { createProjectionTableDecoder } from "./projection-table-wire";
 import { createMainAccountingBridge } from "./main-accounting-bridge";
 import {
@@ -404,7 +405,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
   // The one reducer for this worker's projection stream, constructed here so
   // there can be no second one.
   const projections = createRuntimeProjectionOrdering(options.projection);
-  const decodeTables = createProjectionTableDecoder();
+  const decodeTables = createProjectionTableDecoder(noteChangedRows);
 
   // Turns the worker's byte pushes back into calls on the real books, and
   // answers the accountant's synchronous reads from the snapshot each push

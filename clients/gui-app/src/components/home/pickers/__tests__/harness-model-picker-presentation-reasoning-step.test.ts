@@ -34,7 +34,7 @@ function presentationFor(reasoningFooter: ReasoningFooterConfig | null) {
   return deriveHarnessModelPickerPresentation({
     selection: SELECTION,
     models: [],
-    stagedModelName: "",
+    heldModelName: "",
     reasoningFooter,
     serviceTierFooter: null,
     harnessesPending: false,

@@ -30,7 +30,10 @@ function matchesDraft(
     current.selection !== null &&
     current.selection.boardPath === selection.boardPath &&
     current.selection.element.marker === selection.element.marker &&
-    current.selection.element.tid === selection.element.tid
+    // The page may not show the id written for this comment yet.
+    (current.selection.element.tid === selection.element.tid ||
+      (current.insertedId !== undefined &&
+        current.insertedId === selection.element.tid))
   );
 }
 
@@ -42,6 +45,60 @@ function sameCommentAnchor(
     draft.quotedText === target.quotedText &&
     shallow(draft.anchor, target.anchor)
   );
+}
+
+/** The anchor with the id written for this comment, which the page may not show yet. */
+function withInsertedId(
+  anchor: AnchoredCommentDraft["anchor"],
+  insertedId: string | undefined,
+): AnchoredCommentDraft["anchor"] {
+  if (
+    insertedId === undefined ||
+    anchor.kind === "artifact" ||
+    anchor.kind === "canvas-point" ||
+    anchor.elementId !== null
+  )
+    return anchor;
+  return { ...anchor, elementId: insertedId };
+}
+
+/**
+ * What a new pick keeps of the reader's open comment. Asked to select again,
+ * they get their text on whatever they pick; otherwise only the same element
+ * keeps it.
+ */
+function keptFromDraft(
+  current: AnchoredCommentDraft | undefined,
+  owner: AnchoredDraftOwner,
+  selection: CanvasSelection,
+  target: Pick<AnchoredCommentDraft, "anchor" | "quotedText">,
+):
+  | (Pick<
+      AnchoredCommentDraft,
+      "draftId" | "content" | "submission" | "insertedId"
+    > &
+      Partial<Pick<AnchoredCommentDraft, "anchor">>)
+  | null {
+  if (
+    ownsAnchoredDraft(current, owner) &&
+    current.artifactId === selection.artifactId &&
+    current.selectAgain === true
+  )
+    return { draftId: crypto.randomUUID(), content: current.content };
+  if (!matchesDraft(current, owner, selection)) return null;
+  const { draftId, content } = current;
+  // An id is this element's only on the page it was picked in: on another
+  // version the same place can hold a different element.
+  const insertedId =
+    current.selection?.servedSha256 === selection.servedSha256
+      ? current.insertedId
+      : undefined;
+  // A comment already sent keeps its key and its element's id, or a later pick
+  // or press saves it again.
+  const anchor = withInsertedId(target.anchor, insertedId);
+  return sameCommentAnchor(current, { anchor, quotedText: target.quotedText })
+    ? { draftId, content, insertedId, submission: current.submission, anchor }
+    : { draftId, content, insertedId };
 }
 
 async function readCommentDraftSource(
@@ -103,21 +160,15 @@ export async function openFrameCommentDraft(
   );
   const store = useAnchoredDraftStore.getState();
   const current = store.byEpicId[args.epicId];
-  const kept = matchesDraft(current, args, selection);
-  if (!yieldOpenDraft(args.epicId, kept)) return null;
+  const kept = keptFromDraft(current, args, selection, anchor);
+  if (!yieldOpenDraft(args.epicId, kept !== null)) return null;
   store.setDraft(args.epicId, {
-    ...(kept
-      ? { draftId: current.draftId, content: current.content }
-      : { draftId: crypto.randomUUID() }),
     tileId: args.tileId,
     commentCardId: args.commentCardId,
     artifactId: selection.artifactId,
     artifactType: args.artifactType,
     ...anchor,
-    submission:
-      kept && sameCommentAnchor(current, anchor)
-        ? current.submission
-        : undefined,
+    ...(kept ?? { draftId: crypto.randomUUID() }),
     selection,
     retargeted,
     // Beside what the reader pressed, not what the comment anchors to: a

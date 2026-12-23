@@ -997,6 +997,7 @@ describe("GithubFeedback", () => {
     phase: 1,
     state: { kind: "failed" },
     busy: false,
+    cancelling: false,
     exhausted: false,
     copyLimit: false,
     workspace: null,

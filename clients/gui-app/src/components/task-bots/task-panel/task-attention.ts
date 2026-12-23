@@ -36,9 +36,11 @@ export const AttentionContext = createContext<Attention>({
 });
 
 /**
- * Opens a chat's item when the list is filtered to it, and says whether it
- * did. It never changes, so a row that asks on a press is not drawn again
- * each time some chat starts or stops needing attention.
+ * Opens a chat's item when the list is filtered to it. Returns whether the
+ * press was handled here, which it also is when the chat could not be opened
+ * because it is being moved. The function never changes, so a row that asks on
+ * a press is not drawn again each time some chat starts or stops needing
+ * attention.
  */
 export const AttentionPreviewContext = createContext<
   (chatId: string) => boolean

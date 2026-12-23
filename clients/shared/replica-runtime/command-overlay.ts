@@ -138,8 +138,7 @@ export interface CommandRecord<TIntent> {
  * work to lose. A pending command (an unknown outcome included) owes the
  * host's answer. A rejected or superseded one, an expired unknown outcome
  * included, owes the person a look: it raises the pill's alert until it is
- * dismissed. A committed or abandoned command owes nothing; it stays listed
- * only until the person dismisses it, and nothing leads them to.
+ * dismissed. A committed or abandoned command owes nothing.
  *
  * Every reader that asks "is there unfinished write work" uses this one
  * predicate (the body-carry manifest's completeness, eviction, `isClean`), so

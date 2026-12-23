@@ -14,6 +14,7 @@ import {
 } from "@/lib/sandbox/overlay-owner";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
+import { appLogger } from "@/lib/logger";
 import { cn } from "@/lib/utils";
 import type { CommentAnchor } from "@traycer/protocol/host/epic/unary-schemas";
 import {
@@ -94,6 +95,25 @@ function useDiscardForReplacement(
 }
 
 const SAVE_COMMENT_FAILED = "The comment could not be saved. Try again.";
+const CONNECTION_CHANGED =
+  "The connection changed before the comment was saved. Try again.";
+const SELECT_AGAIN =
+  "The page changed. Select the element again. Your text is kept.";
+
+/**
+ * The refusals after which only a new pick helps: the page no longer has the
+ * element, or may have an id for it that this app was not told.
+ */
+const NEEDS_NEW_PICK: ReadonlySet<string> = new Set([
+  "stale",
+  "not-found",
+  "not-unique",
+  "ambiguous",
+  "tag-mismatch",
+  "superseded",
+  "accepted-pending",
+  "outcome-unknown",
+]);
 
 function preparedCommentIsCurrent(
   epicId: string,
@@ -282,6 +302,7 @@ export function AnchoredDraftPopover(
     window.addEventListener("click", clickOfPress, true);
     window.addEventListener("auxclick", clickOfPress, true);
     return () => {
+      keptAtPress.current = false;
       window.removeEventListener("keydown", keyDown);
       window.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("click", clickOfPress, true);
@@ -335,6 +356,21 @@ export function AnchoredDraftPopover(
       stop();
     };
   }, [draft, paneContainer, insets, props.anchorElement]);
+  const refuseEdit = (
+    target: AnchoredCommentDraft,
+    { reason, detail }: { readonly reason: string; readonly detail: string },
+  ): void => {
+    appLogger.warn("[comments] comment not saved", { artifactId, reason });
+    const selectAgain = NEEDS_NEW_PICK.has(reason);
+    if (selectAgain)
+      useAnchoredDraftStore
+        .getState()
+        .updateDraft(epicId, target.draftId, { selectAgain });
+    setFailure({
+      draftId: target.draftId,
+      text: selectAgain ? SELECT_AGAIN : detail,
+    });
+  };
   const prepareAnchor = async (
     target: AnchoredCommentDraft,
     isPageCurrent: () => boolean,
@@ -366,7 +402,7 @@ export function AnchoredDraftPopover(
         edit: insertion,
       });
       if (found.ok) return { ...anchor, elementId: tid };
-      setFailure({ draftId: target.draftId, text: found.detail });
+      refuseEdit(target, found);
       return null;
     };
     if (target.insertedId !== undefined) return findInserted(target.insertedId);
@@ -375,14 +411,11 @@ export function AnchoredDraftPopover(
       edit: insertion,
     });
     if (!result.ok) {
-      setFailure({ draftId: target.draftId, text: result.detail });
+      refuseEdit(target, result);
       return null;
     }
     if (result.tid === null) {
-      setFailure({
-        draftId: target.draftId,
-        text: "The comment could not be attached. Select the element again.",
-      });
+      refuseEdit(target, { reason: "not-found", detail: SELECT_AGAIN });
       return null;
     }
     // A later press uses this id: the page now differs from the one picked in,
@@ -439,9 +472,12 @@ export function AnchoredDraftPopover(
       });
       return;
     }
-    useAnchoredDraftStore
-      .getState()
-      .updateDraft(epicId, draft.draftId, { submitting: true });
+    // Only the last refusal asks for a new pick. After this press the comment
+    // may be saved with its answer lost, and a new pick must not save it twice.
+    useAnchoredDraftStore.getState().updateDraft(epicId, draft.draftId, {
+      submitting: true,
+      selectAgain: undefined,
+    });
     const isFrameDocumentCurrent = captureMarkerFrame(
       draft,
       props.captureFrameDocument,
@@ -451,7 +487,11 @@ export function AnchoredDraftPopover(
       .then(async (anchor) => {
         if (anchor === null || !preparedCommentIsCurrent(epicId, draft)) return;
         if (currentHostClient.current?.getActiveHostId() !== hostId) {
-          setFailure({ draftId: draft.draftId, text: SAVE_COMMENT_FAILED });
+          appLogger.warn("[comments] comment not saved", {
+            artifactId,
+            reason: "connection-changed",
+          });
+          setFailure({ draftId: draft.draftId, text: CONNECTION_CHANGED });
           return;
         }
         useAnchoredDraftStore

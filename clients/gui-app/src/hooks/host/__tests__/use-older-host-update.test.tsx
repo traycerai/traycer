@@ -582,7 +582,7 @@ describe("useOlderHostUpdate remote write", () => {
     updateButton().click();
 
     expect((await screen.findByRole("status")).textContent).toBe(
-      "Your agents are still working. This computer updates as soon as they finish.",
+      "Your agents are still working. This computer updates when they finish. If one is waiting for your answer, stop it to update.",
     );
     expect(patchCalls).toEqual([]);
   });
@@ -606,7 +606,7 @@ describe("useOlderHostUpdate remote write", () => {
     );
 
     expect((await screen.findByRole("status")).textContent).toBe(
-      "Your agents are still working. This computer updates as soon as they finish.",
+      "Your agents are still working. This computer updates when they finish. If one is waiting for your answer, stop it to update.",
     );
     const stop = screen.getByRole("button", { name: "Stop agents and update" });
     fireEvent.click(stop);
@@ -625,6 +625,9 @@ describe("useOlderHostUpdate remote write", () => {
       expect(applyCalls).toEqual([["manual", true]]);
     });
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe(
+      "Stopping your agents to update this computer…",
+    );
   });
 
   it.each([
