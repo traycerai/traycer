@@ -26,11 +26,10 @@ import { createPageQueryClient } from "./page-query-client";
  * THE SKILLS LIST AND NEEDS APPROVAL AT A NARROW WIDTH, in real Chrome.
  *
  * The real `NeedsApproval` panel and `SkillListTab`, laid out by the real list
- * model. The list holds one skill whose last change was made by a bot with a
- * very long name: the row's grid under the `@container/skills` 28rem
- * breakpoint is the claim, and jsdom lays out no grid. `?width=<px>` is the
- * width of both; the settings pane gives it about that much beside the sidebar
- * in a narrow window.
+ * model. The list holds one skill, and both hold changes made by a bot with a
+ * very long name: the rows' grids below their container breakpoints are the
+ * claim, and jsdom lays out no grid. `?width=<px>` is the width of both; the
+ * settings pane gives it about that much beside the sidebar in a narrow window.
  */
 
 const NOW = Date.now();
