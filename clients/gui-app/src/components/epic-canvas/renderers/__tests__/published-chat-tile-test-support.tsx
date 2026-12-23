@@ -276,11 +276,13 @@ export const mockUseCloudChatTranscript =
 const transcriptQueryTestState = vi.hoisted<{
   identities: CloudChatIdentity[];
   useRealCloudTranscript: boolean;
+  useRealReplicaRead: boolean;
   useRealChatSessionView: boolean;
   defaultTabHostId: string;
 }>(() => ({
   identities: [],
   useRealCloudTranscript: false,
+  useRealReplicaRead: false,
   useRealChatSessionView: false,
   defaultTabHostId: "host-1",
 }));
@@ -649,10 +651,21 @@ vi.mock("@/hooks/chats/use-cloud-chat-transcript", async (importOriginal) => {
   };
 });
 
-vi.mock("@/hooks/chats/use-chat-replica-read", () => ({
-  useChatReplicaRead: (args: { readonly enabled: boolean }) =>
-    mockUseChatReplicaRead(args),
-}));
+vi.mock("@/hooks/chats/use-chat-replica-read", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/chats/use-chat-replica-read")
+    >();
+  return {
+    ...actual,
+    useChatReplicaRead: (
+      args: Parameters<typeof actual.useChatReplicaRead>[0],
+    ) =>
+      transcriptQueryTestState.useRealReplicaRead
+        ? actual.useChatReplicaRead(args)
+        : mockUseChatReplicaRead(args),
+  };
+});
 
 // The real banner's Report action reaches for app context this suite does
 // not mount; the banner around it (message, Clone button) stays real.
@@ -1321,6 +1334,7 @@ export function installPublishedChatTileHooks(
     vi.clearAllMocks();
     transcriptQueryTestState.identities.length = 0;
     transcriptQueryTestState.useRealCloudTranscript = false;
+    transcriptQueryTestState.useRealReplicaRead = false;
     transcriptQueryTestState.useRealChatSessionView = false;
     transcriptQueryTestState.defaultTabHostId = "host-1";
     fixtureState.cloudResolverFixture = null;
@@ -1417,6 +1431,10 @@ export function mountPublishedChatCanvas() {
     readonly incarnationId: string;
     ownerSessionId: string;
     readonly serveFromB: () => Promise<void>;
+    /** B goes away after it served. */
+    readonly loseB: () => void;
+    /** A third computer serves once B is gone. */
+    readonly serveFromC: () => void;
   }
 
   interface PendingPoolCopyRead {
@@ -1731,6 +1749,7 @@ export function mountPublishedChatCanvas() {
         hosts: [
           fleetHost(OWNER_NODE.hostId, "remote"),
           fleetHost("host-1", "remote"),
+          fleetHost(LEGACY_TEAM_SANDBOX_HOST_ID, "remote"),
         ],
       },
       initialIdentityKey: "account-canvas-chat-switch",
@@ -1756,24 +1775,33 @@ export function mountPublishedChatCanvas() {
       ],
     });
     if (!attach.ok) throw new Error("selection authority attach failed");
+    const serveFrom = (hostId: string, sessionId: string): void => {
+      authority.engine.ingestEvidence(reporterId, attach.incarnationId, {
+        kind: "session",
+        hostId,
+        sessionId,
+        transition: "established",
+        transportKind: "remote-relay",
+        at: authority.clock.now(),
+      });
+      authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS + 1);
+      publishTestSelectionAuthority(authority.engine);
+    };
     const fixture: CanvasAuthorityFixture = {
       authority,
       reporterId,
       incarnationId: attach.incarnationId,
       ownerSessionId,
       serveFromB: () => {
-        authority.engine.ingestEvidence(reporterId, attach.incarnationId, {
-          kind: "session",
-          hostId: "host-1",
-          sessionId: "canvas-b-session",
-          transition: "established",
-          transportKind: "remote-relay",
-          at: authority.clock.now(),
-        });
-        authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS + 1);
-        publishTestSelectionAuthority(authority.engine);
+        serveFrom("host-1", "canvas-b-session");
         return Promise.resolve();
       },
+      loseB: () => {
+        markHostDead(fixture, "host-1", "canvas-b-session");
+        publishTestSelectionAuthority(authority.engine);
+      },
+      serveFromC: () =>
+        serveFrom(LEGACY_TEAM_SANDBOX_HOST_ID, "canvas-c-session"),
     };
     handleHostIds.set(
       session,
@@ -1794,12 +1822,20 @@ export function mountPublishedChatCanvas() {
   }
 
   function markCanvasOwnerDead(fixture: CanvasAuthorityFixture): void {
-    const { authority, reporterId, incarnationId, ownerSessionId } = fixture;
+    markHostDead(fixture, OWNER_NODE.hostId, fixture.ownerSessionId);
+  }
+
+  function markHostDead(
+    fixture: CanvasAuthorityFixture,
+    hostId: string,
+    sessionId: string,
+  ): void {
+    const { authority, reporterId, incarnationId } = fixture;
     const at = authority.clock.now();
     authority.engine.ingestEvidence(reporterId, incarnationId, {
       kind: "session",
-      hostId: OWNER_NODE.hostId,
-      sessionId: ownerSessionId,
+      hostId,
+      sessionId,
       transition: "lost",
       transportKind: "remote-relay",
       at,
@@ -1811,8 +1847,8 @@ export function mountPublishedChatCanvas() {
     ) {
       authority.engine.ingestEvidence(reporterId, incarnationId, {
         kind: "dial",
-        hostId: OWNER_NODE.hostId,
-        attemptId: `canvas-owner-refusal-${attempt}`,
+        hostId,
+        attemptId: `${sessionId}-refusal-${attempt}`,
         outcome: "confirmed-refusal",
         absentParkId: null,
         transportKind: "remote-relay",

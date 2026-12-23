@@ -791,6 +791,8 @@ interface ChatTileSessionViewProps {
    */
   readonly evictedSend?: EvictedChatSend;
   readonly handle: ChatSessionStoreHandle;
+  /** The computer that read a copy's text, asked for its images as well. */
+  readonly attachmentHostId?: string;
   readonly node: ChatSurfaceNode;
   readonly viewTabId: string;
   readonly tileId: string;
@@ -2784,6 +2786,7 @@ function checkedHostLocatedOrdinal(
  * `epic.readChatAttachment`" verdict per build so the upgrade re-probes.
  */
 function useChatTileAttachmentScope(input: {
+  readonly attachmentHostId: string | undefined;
   readonly servingHostId: string | undefined;
   readonly tabHostId: string;
   readonly tabHostClient: HostClient<HostRpcRegistry> | null;
@@ -2791,7 +2794,8 @@ function useChatTileAttachmentScope(input: {
   readonly chatId: string;
 }): ChatAttachmentScopeValue {
   const { tabHostId, tabHostClient, epicId, chatId } = input;
-  const servingHostId = input.servingHostId ?? tabHostId;
+  const servingHostId =
+    input.attachmentHostId ?? input.servingHostId ?? tabHostId;
   const binding = useHostBinding();
   const client = useMemo(
     () =>
@@ -2959,6 +2963,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // directory-query subscription.
   const tabHostClient = useTabHostClient();
   const attachmentScope = useChatTileAttachmentScope({
+    attachmentHostId: props.attachmentHostId,
     servingHostId: viewHandle.servingHostId,
     tabHostId: hostId,
     tabHostClient,
