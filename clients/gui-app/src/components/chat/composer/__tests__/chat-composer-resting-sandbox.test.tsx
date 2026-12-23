@@ -653,6 +653,15 @@ describe("the composer of a resting sandbox's chat, on a tab bound to that sandb
     expect(submitted().sendDisabled).toBe(false);
   });
 
+  it("moves a Traycer model the cloud no longer offers to its default", () => {
+    mountComposer({ ...seed("traycer"), model: "retired-model" });
+
+    expect(submitted().toolbarStore.getState().selection.modelSlug).toBe(
+      "claude-sonnet-5.5",
+    );
+    expect(submitted().sendDisabled).toBe(false);
+  });
+
   it("keeps the chat's own Traycer model, labelled from the cloud catalog", () => {
     mountComposer({ ...seed("traycer"), model: "gpt-6.1-sol" });
 
