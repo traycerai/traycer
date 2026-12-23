@@ -106,6 +106,7 @@ import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-conten
 import {
   CHECKING_WORKSPACE_FOLDER_HINT,
   WORKSPACE_COMPOSER_READY,
+  WORKSPACE_COMPOSER_RESOLUTION_ERROR,
   deriveFolderlessAllowedWorkspaceAvailability,
   workspaceComposerCanStart,
   type WorkspaceComposerAvailability,
@@ -921,14 +922,33 @@ function useDraftWorkspacePersistence(input: {
   };
 }
 
-function chosenWorkspaceDisabledHint(
-  ownsWorkspace: boolean,
-  seedPending: boolean,
-  availability: WorkspaceComposerAvailability,
-): string | null {
-  if (!ownsWorkspace) return null;
-  if (seedPending) return CHECKING_WORKSPACE_FOLDER_HINT;
-  return availability.disabledHint;
+/** Whether the folders let the chat start, and what holds it when they do not. */
+function chosenWorkspaceGate(input: {
+  readonly ownsWorkspace: boolean;
+  readonly seedPending: boolean;
+  readonly seedFailed: boolean;
+  readonly availability: WorkspaceComposerAvailability;
+}): {
+  readonly workspaceCanStart: boolean;
+  readonly workspaceDisabledHint: string | null;
+} {
+  const { ownsWorkspace, seedPending, seedFailed, availability } = input;
+  if (!ownsWorkspace)
+    return { workspaceCanStart: true, workspaceDisabledHint: null };
+  if (seedFailed)
+    return {
+      workspaceCanStart: false,
+      workspaceDisabledHint: WORKSPACE_COMPOSER_RESOLUTION_ERROR.disabledHint,
+    };
+  if (seedPending)
+    return {
+      workspaceCanStart: false,
+      workspaceDisabledHint: CHECKING_WORKSPACE_FOLDER_HINT,
+    };
+  return {
+    workspaceCanStart: workspaceComposerCanStart(availability),
+    workspaceDisabledHint: availability.disabledHint,
+  };
 }
 
 /** The working directories of the chat a thread takes its folders from. */
@@ -975,9 +995,13 @@ function useInheritedWorkspaceSeed(input: {
   readonly activeHostId: string;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly botChatId: string | null;
-}): ForkWorkspaceSeed | null {
+}): {
+  readonly inherited: ForkWorkspaceSeed | null;
+  /** Reads the folders again after a read that failed, else `null`. */
+  readonly retry: (() => void) | null;
+} {
   const { draft, activeHostId, hostClient, botChatId } = input;
-  const { data } = useWorktreeGetBinding({
+  const { data, isError, refetch } = useWorktreeGetBinding({
     client: hostClient,
     epicId: draft.epicId,
     ownerId: botChatId ?? "",
@@ -1005,9 +1029,15 @@ function useInheritedWorkspaceSeed(input: {
       }),
     });
   }
-  return botChatId !== null && first?.hostId === activeHostId
-    ? first.seed
-    : null;
+  const inherited =
+    botChatId !== null && first?.hostId === activeHostId ? first.seed : null;
+  return {
+    inherited,
+    retry:
+      botChatId !== null && inherited === null && isError
+        ? () => void refetch()
+        : null,
+  };
 }
 
 /** Whether a thread's folders are still its bot's, with no choice made. */
@@ -1079,7 +1109,7 @@ function useChosenDraftWorkspace(input: {
     enabled,
   } = input;
   const stagingKeyId = worktreeStagingKeyString(stagingKey);
-  const inherited = useInheritedWorkspaceSeed({
+  const { inherited, retry: retryBotFolders } = useInheritedWorkspaceSeed({
     draft,
     activeHostId,
     hostClient,
@@ -1161,16 +1191,15 @@ function useChosenDraftWorkspace(input: {
   return {
     baseWorkspaceSeed,
     seedIntent,
+    retryBotFolders,
     chosenRoots,
     ownsWorkspace,
-    workspaceCanStart:
-      !ownsWorkspace ||
-      (!seedPending && workspaceComposerCanStart(workspaceAvailability)),
-    workspaceDisabledHint: chosenWorkspaceDisabledHint(
+    ...chosenWorkspaceGate({
       ownsWorkspace,
       seedPending,
-      workspaceAvailability,
-    ),
+      seedFailed: retryBotFolders !== null,
+      availability: workspaceAvailability,
+    }),
   };
 }
 
@@ -1236,6 +1265,7 @@ function useDraftWorkspace(input: {
   const {
     baseWorkspaceSeed,
     seedIntent,
+    retryBotFolders,
     chosenRoots,
     ownsWorkspace,
     workspaceCanStart,
@@ -1278,6 +1308,7 @@ function useDraftWorkspace(input: {
     stagingKey,
     baseWorkspaceSeed,
     seedIntent,
+    retryBotFolders,
     ownsWorkspace,
     workspaceCanStart: workspaceCanStart && !refusesFolders,
     workspaceDisabledHint: refusesFolders
@@ -1824,6 +1855,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     stagingKey,
     baseWorkspaceSeed,
     seedIntent,
+    retryBotFolders,
     ownsWorkspace,
     workspaceCanStart,
     workspaceDisabledHint,
@@ -2104,6 +2136,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
                 <Button onClick={() => void bot.refetch()}>Retry</Button>
               </div>
             ) : null}
+            <BotFoldersNotice retry={retryBotFolders} />
             {banner}
           </>
         }
@@ -2133,6 +2166,16 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         onDocumentChange={local.onDocumentChange}
         onSelectionChange={local.onSelectionChange}
       />
+    </div>
+  );
+}
+
+function BotFoldersNotice(props: { readonly retry: (() => void) | null }) {
+  if (props.retry === null) return null;
+  return (
+    <div>
+      Couldn't read the bot's folders.{" "}
+      <Button onClick={props.retry}>Retry</Button>
     </div>
   );
 }

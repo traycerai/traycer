@@ -277,6 +277,10 @@ export async function mountDraftTileRig(
     },
     handlers: {
       "worktree.listBindingsForEpic": () => ({ rows: [], folderlessCwd: null }),
+      "worktree.getBinding": () => ({
+        binding: null,
+        missingWorktreePaths: [],
+      }),
       "epic.getChatRunSettings": () => ({ settings: CLAUDE_SETTINGS }),
       "providers.list": () => ({ providers: [], native: null }),
       "agent.gui.listHarnesses": () => ({ harnesses: [] }),

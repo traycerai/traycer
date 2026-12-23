@@ -335,6 +335,27 @@ describe("ChatDraftTile thread computer and folders", () => {
     expect(controls().disabled).toBe(false);
   });
 
+  it("offers a retry when the bot's folders cannot be read, and sends the folders picked after it", async () => {
+    let readable = false;
+    const { draft, created } = await mountThread(unchanged, {
+      "worktree.getBinding": () => {
+        if (!readable) throw new Error("the binding cannot be read");
+        return BOT_BINDING;
+      },
+    });
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await pickFolder(draft, HOST);
+    await untilClockless(() => bodySeam.latestProps?.canSubmit === false);
+
+    readable = true;
+    fireEvent.click(retry);
+    await modelIsRead();
+    await send();
+
+    expect(await created).toMatchObject({ hostId: HOST, ...PICKED_FOLDERS });
+    expect(screen.queryByText(/Couldn't read the bot's folders/)).toBeNull();
+  });
+
   it("shows a pick again after a reload when the bot has no settings to give", async () => {
     const rig = await mountThread(unchanged, {
       "epic.getChatRunSettings": () => ({ settings: null }),
