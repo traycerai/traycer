@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { MouseInputEvent, Point, Rectangle } from "electron";
+import type { MouseInputEvent, Point, Rectangle, WebFrameMain } from "electron";
 import {
   browserViewportGeometrySchema,
   type BrowserViewportGeometry,
@@ -159,6 +159,8 @@ const WINDOW_BUTTONS: ReadonlySet<string> = new Set([
 interface AskedPress {
   readonly entry: BrowserViewEntry;
   readonly mouse: MouseInputEvent;
+  /** Where the window's page heard it, in that page's CSS pixels. */
+  readonly point: Point;
   readonly heardAt: number;
   readonly answer: (isMeant: boolean) => void;
 }
@@ -556,9 +558,11 @@ export class BrowserViewViewport {
     mouse: MouseInputEvent,
   ): Promise<boolean> {
     const { promise, resolve } = Promise.withResolvers<boolean>();
+    const zoom = this.windowZoom(entry);
     const asked: AskedPress = {
       entry,
       mouse,
+      point: { x: mouse.x / zoom, y: mouse.y / zoom },
       heardAt: Date.now(),
       answer: resolve,
     };
@@ -576,12 +580,11 @@ export class BrowserViewViewport {
   }
 
   answerWindowPress(windowId: string, report: BrowserGuestPressReport): void {
-    const zoom = this.phoneDensity?.windowZoom(windowId) ?? 1;
     const about = Array.from(this.askedPresses).filter(
-      ({ entry, mouse }) =>
+      ({ entry, mouse, point }) =>
         entry.identity.lifecycleWindowId === windowId &&
         buttonOf(mouse) === report.button &&
-        isNear({ x: mouse.x / zoom, y: mouse.y / zoom }, report),
+        isNear(point, report),
     );
     const mouse = pressMadeAt(about, report.pressedAt)?.mouse;
     for (const asked of about) {
@@ -785,7 +788,7 @@ export class BrowserViewViewport {
       if (state.queuedRefresh === expectedLatest) state.queuedRefresh = null;
       if (state.latest !== expectedLatest) return;
       // An answer from the page: it has handled the input sent before this.
-      await this.readDensityGeometry(entry).catch(() => undefined);
+      await this.readCurrentGeometry(entry, state).catch(() => undefined);
       const unenlarged = state.personMouse !== null;
       const requested = this.staleDensity(entry, state, unenlarged);
       if (state.latest !== expectedLatest || requested === null) return;
@@ -826,9 +829,7 @@ export class BrowserViewViewport {
           shouldLookAgain = state.refusedChanges < MAX_REFUSED_CHANGES;
         } catch {
           // No density, and the next request lands in full.
-          await this.teardownDensityState(entry, state);
-          state.confirmed = null;
-          state.unconfirmedAfterFailure = true;
+          await this.loseLayout(entry, state);
           isLayoutLost = true;
           shouldLookAgain = false;
         }
@@ -966,9 +967,7 @@ export class BrowserViewViewport {
           !input.remoteHolder &&
           error instanceof ViewportNotDrawnError
         ) {
-          await this.teardownDensityState(entry, state);
-          state.confirmed = null;
-          state.unconfirmedAfterFailure = true;
+          await this.loseLayout(entry, state);
           throw error;
         }
         if (this.entries.isCurrent(entry) && this.states.get(entry) === state) {
@@ -988,13 +987,18 @@ export class BrowserViewViewport {
             }
             this.releaseUnusedDensityLease(state);
           } catch (rollbackError) {
-            await this.teardownDensityState(entry, state);
-            state.confirmed = null;
-            state.unconfirmedAfterFailure = true;
+            await this.loseLayout(entry, state);
             if (rollbackError instanceof ViewportNotDrawnError) throw error;
             throw new Error(
               "The previous viewport could not be restored. Reset to Fit to recover.",
             );
+          }
+          // The host reports nothing applied, and the window drops the
+          // enlarged box for that: the page must not stay enlarged without it.
+          // Until then a click held for the change still has its right point.
+          if (state.density !== null && state.latest === input) {
+            await state.mouseAim.deliver();
+            await this.loseLayout(entry, state);
           }
         } else {
           await this.teardownDensityState(entry, state);
@@ -1022,10 +1026,10 @@ export class BrowserViewViewport {
       const previous = entry.webContents.getZoomFactor();
       if (!applyEntryZoom(entry, factor * this.windowZoom(entry))) return;
       try {
-        await this.refreshConfirmed(entry, state);
+        await this.refreshConfirmed(entry, state, false);
       } catch (error) {
         applyEntryZoom(entry, previous);
-        await this.refreshConfirmed(entry, state);
+        await this.refreshConfirmed(entry, state, true);
         throw error;
       }
     });
@@ -1045,7 +1049,7 @@ export class BrowserViewViewport {
     const work = state.work.then(async () => {
       const previousZoom = state.confirmedZoom;
       try {
-        await this.refreshConfirmed(entry, state);
+        await this.refreshConfirmed(entry, state, false);
         return false;
       } catch (error) {
         if (
@@ -1057,7 +1061,7 @@ export class BrowserViewViewport {
         }
         const originZoom = entry.webContents.getZoomFactor();
         entry.webContents.setZoomFactor(previousZoom);
-        await this.refreshConfirmed(entry, state);
+        await this.refreshConfirmed(entry, state, true);
         return entry.webContents.getZoomFactor() !== originZoom;
       }
     });
@@ -1068,9 +1072,14 @@ export class BrowserViewViewport {
     return work;
   }
 
+  /**
+   * Lands the confirmed layout again if the page has another one now. Also if
+   * not with `afterRefusal`: how the window draws the page is then not known.
+   */
   private async refreshConfirmed(
     entry: BrowserViewEntry,
     state: ViewportEntry,
+    afterRefusal: boolean,
   ): Promise<void> {
     const confirmed = state.confirmed;
     if (
@@ -1083,14 +1092,16 @@ export class BrowserViewViewport {
     const { density } = state;
     const needsResize =
       confirmed.intent.mode === "fixed"
-        ? current.width !== confirmed.intent.width ||
+        ? afterRefusal ||
+          current.width !== confirmed.intent.width ||
           current.height !== confirmed.intent.height
         : confirmed.remoteHolder &&
-          (!withinNativePixel(
-            current,
-            confirmed.geometry,
-            density?.scale ?? entry.webContents.getZoomFactor(),
-          ) ||
+          (afterRefusal ||
+            !withinNativePixel(
+              current,
+              confirmed.geometry,
+              density?.scale ?? entry.webContents.getZoomFactor(),
+            ) ||
             (density !== null &&
               Math.abs(current.dpr - density.dpr) > DPR_READBACK_TOLERANCE));
     const geometry = needsResize
@@ -1186,13 +1197,25 @@ export class BrowserViewViewport {
     lease.release();
   }
 
+  /** Nothing says any more which layout the page has. */
+  private async loseLayout(
+    entry: BrowserViewEntry,
+    state: ViewportEntry,
+  ): Promise<void> {
+    await this.teardownDensityState(entry, state);
+    state.confirmed = null;
+    state.unconfirmedAfterFailure = true;
+  }
+
   private async teardownDensityState(
     entry: BrowserViewEntry,
     state: ViewportEntry,
   ): Promise<void> {
     const hadDensity = state.density !== null || state.densityLease !== null;
     state.density = null;
-    state.mouseAim.beginChange({ scale: 1, width: 0, height: 0 }, hadDensity);
+    const { webContents } = entry;
+    const scale = webContents.isDestroyed() ? 1 : webContents.getZoomFactor();
+    state.mouseAim.beginChange({ scale, width: 0, height: 0 }, hadDensity);
     if (hadDensity && entry.debugSession !== null) {
       await entry.debugSession
         .setViewportDensityOverride(null)
@@ -1472,7 +1495,7 @@ export class BrowserViewViewport {
     signal: AbortSignal,
   ): Promise<BrowserViewportGeometry> {
     for (;;) {
-      const geometry = await this.readDensityGeometry(entry);
+      const geometry = await this.readDensityGeometry(entry, targetDpr);
       signal.throwIfAborted();
       if (
         withinNativePixel(geometry, target, densityScale) &&
@@ -1490,7 +1513,7 @@ export class BrowserViewViewport {
     state: ViewportEntry,
   ): Promise<BrowserViewportGeometry> {
     return state.density !== null
-      ? this.readDensityGeometry(entry)
+      ? this.readDensityGeometry(entry, state.density.dpr)
       : this.readGeometry(entry);
   }
 
@@ -1509,14 +1532,20 @@ export class BrowserViewViewport {
    * surface, and pinch-zoom changes `visualViewport.width` inversely to
    * `visualViewport.scale`. `visualViewport.width * visualViewport.scale`
    * recovers the visual device geometry in both cases without conflating pinch.
+   * The dpr is `targetDpr` where the page can't tell its own.
    */
-  private readDensityGeometry(
+  private async readDensityGeometry(
     entry: BrowserViewEntry,
+    targetDpr: number,
   ): Promise<BrowserViewportGeometry> {
-    return this.evaluateGeometry(
+    const geometry = await this.evaluateGeometry(
       entry,
       "({width:Math.round(typeof visualViewport==='object'&&visualViewport!==null?visualViewport.width*visualViewport.scale:innerWidth),height:Math.round(typeof visualViewport==='object'&&visualViewport!==null?visualViewport.height*visualViewport.scale:innerHeight),dpr:Math.round(devicePixelRatio*1000000)/1000000})",
     );
+    return Math.abs(geometry.dpr - targetDpr) > DPR_READBACK_TOLERANCE &&
+      isDprOverwritten(entry.webContents.mainFrame)
+      ? { ...geometry, dpr: targetDpr }
+      : geometry;
   }
 
   private evaluateGeometry(
@@ -1699,6 +1728,22 @@ function isLocalFitResize(
     confirmed.intent.mode === "fit" &&
     !confirmed.remoteHolder &&
     confirmed.touch === next.touch
+  );
+}
+
+/**
+ * A page of the tab's own site inside another site's embedded page shares the
+ * tab's renderer page. The density override doesn't reach it, and its
+ * `devicePixelRatio` replaces the tab's, though the tab is drawn enlarged.
+ */
+function isDprOverwritten(mainFrame: WebFrameMain | null | undefined): boolean {
+  if (!mainFrame) return false;
+  const { processId } = mainFrame;
+  return mainFrame.framesInSubtree.some(
+    (frame) =>
+      frame.processId === processId &&
+      frame.parent !== null &&
+      frame.parent.processId !== processId,
   );
 }
 

@@ -1967,6 +1967,63 @@ describe("DesktopTouchZoom", () => {
     release();
   });
 
+  /** A zoom whose page a pinch has taken over. */
+  async function takenPinch(): Promise<DesktopTouchZoom> {
+    const { port } = makeZoomPort();
+    const zoom = new DesktopTouchZoom(port);
+    await pinchDown(zoom, RESTING_VIEWPORT);
+    await pinchSpread(zoom);
+    return zoom;
+  }
+
+  /** Whether a step of the gesture is kept from Chromium. */
+  function beforeStep(
+    zoom: DesktopTouchZoom,
+    type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+    previousContactCount: number,
+    nextContactCount: number,
+  ) {
+    return zoom.beforeTouchDispatch(
+      { type, touchPoints: [] },
+      { ...SECOND_FINGER_PLAN, previousContactCount, nextContactCount },
+    );
+  }
+
+  it("keeps a cancel from Chromium when the page is replaced while a pinch has the fingers, and lets the next finger through", async () => {
+    const zoom = await takenPinch();
+
+    zoom.navigationStarted();
+
+    // Chromium has no fingers since the takeover, and would refuse it.
+    await expect(beforeStep(zoom, "touchCancel", 2, 0)).resolves.toEqual({
+      suppressRawTouch: true,
+    });
+    await expect(beforeStep(zoom, "touchStart", 0, 1)).resolves.toEqual({
+      suppressRawTouch: false,
+    });
+    await expect(beforeStep(zoom, "touchMove", 1, 1)).resolves.toEqual({
+      suppressRawTouch: false,
+    });
+    zoom.dispose();
+  });
+
+  it("keeps a move and the last lift from Chromium after the page is replaced under a pinch", async () => {
+    const zoom = await takenPinch();
+
+    zoom.navigationStarted();
+
+    await expect(beforeStep(zoom, "touchMove", 2, 2)).resolves.toEqual({
+      suppressRawTouch: true,
+    });
+    await expect(beforeStep(zoom, "touchEnd", 2, 0)).resolves.toEqual({
+      suppressRawTouch: true,
+    });
+    await expect(beforeStep(zoom, "touchStart", 0, 1)).resolves.toEqual({
+      suppressRawTouch: false,
+    });
+    zoom.dispose();
+  });
+
   it("asks the new document about a double tap when a navigation started during the install", async () => {
     const { commands, port, reportReady } = makeZoomPort();
     const evaluation = makeAnswerHold();

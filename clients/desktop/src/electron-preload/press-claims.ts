@@ -2,6 +2,9 @@ import type { BrowserGuestPressReport } from "../ipc-contracts/browser-guest-pre
 
 const BUTTONS = ["left", "middle", "right"] as const;
 
+/** The bit of each button in `MouseEvent.buttons`, by `MouseEvent.button`. */
+const BUTTON_BITS = [1, 4, 2] as const;
+
 export type ClaimButton = BrowserGuestPressReport["button"];
 
 /** The button of `event`, or undefined for back and forward. */
@@ -23,8 +26,11 @@ export function pressedAt(event: MouseEvent): number {
  * The release of any other press stays the page's, wherever it lands.
  */
 export function claimPresses(claims: {
-  /** Asked once for each press; true for one that is not this page's. */
-  readonly isClaimed: (event: MouseEvent) => boolean;
+  /**
+   * Asked once for each press; true for one that is not this page's.
+   * `joinsClaimed` when one that is not is still down.
+   */
+  readonly isClaimed: (event: MouseEvent, joinsClaimed: boolean) => boolean;
   /** Its `mousedown`, which counts the clicks. */
   readonly onClaimed: (event: MouseEvent) => void;
 }): void {
@@ -35,7 +41,13 @@ export function claimPresses(claims: {
 
   const decide = (event: MouseEvent): void => {
     if (claimButtonOf(event) === undefined) return;
-    if (claims.isClaimed(event)) claimed.add(event.button);
+    const joinsClaimed = BUTTON_BITS.some(
+      (bit, button) =>
+        button !== event.button &&
+        claimed.has(button) &&
+        (event.buttons & bit) !== 0,
+    );
+    if (claims.isClaimed(event, joinsClaimed)) claimed.add(event.button);
     else claimed.delete(event.button);
   };
 

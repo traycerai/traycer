@@ -425,6 +425,57 @@ describe("a press the tab's page gets on an embedded page", () => {
     expect(reports()).toEqual([]);
   });
 
+  it("keeps a right press that joins a left one on the frame from the page, and reports it", () => {
+    down(frame, LEFT, "mouse", HELD[LEFT], INSIDE);
+    const both = HELD[LEFT] + HELD[RIGHT];
+
+    // It has no `pointerdown`.
+    const second = fire(
+      frame,
+      new MouseEvent("mousedown", {
+        ...init(RIGHT, both, INSIDE),
+        detail: 1,
+      }),
+    );
+    const menu = follow(frame, "contextmenu", RIGHT, both, INSIDE);
+    fire(frame, new MouseEvent("mouseup", init(RIGHT, HELD[LEFT], INSIDE)));
+    follow(frame, "auxclick", RIGHT, HELD[LEFT], INSIDE);
+
+    expect(heard).toEqual([]);
+    expect(second.defaultPrevented).toBe(true);
+    expect(menu.defaultPrevented).toBe(true);
+    expect(reports()).toEqual([
+      report("left", 200, 150),
+      report("right", 200, 150),
+    ]);
+  });
+
+  it.each([
+    {
+      where: "off the frame",
+      on: (): Element => plain,
+      heardAfter: ["pointerdown", "mousedown"],
+      reported: 0,
+    },
+    {
+      where: "on the frame",
+      on: (): Element => frame,
+      heardAfter: [],
+      reported: 1,
+    },
+  ])(
+    "judges a right press alone $where by its own place, after a left press on the frame whose release was never heard",
+    ({ on, heardAfter, reported }) => {
+      down(frame, LEFT, "mouse", HELD[LEFT], INSIDE);
+      ipc.send.mockClear();
+
+      down(on(), RIGHT, "mouse", HELD[RIGHT], INSIDE);
+
+      expect(heard).toEqual(heardAfter);
+      expect(reports()).toHaveLength(reported);
+    },
+  );
+
   it("lets the page hear the release of a drag of its own that ends over the frame", () => {
     down(plain, LEFT, "mouse", HELD[LEFT], INSIDE);
     heard = [];

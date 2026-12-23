@@ -448,7 +448,11 @@ export class DesktopTouchZoom {
     this.documentGeneration += 1;
     this.contextId = null;
     this.installing = null;
+    // Chromium has no fingers since a pinch took them, on the next page too:
+    // it would refuse the rest of the gesture.
+    const { pinchConsumedGesture } = this;
     this.clearGestureState();
+    this.pinchConsumedGesture = pinchConsumedGesture;
     this.settleAllPendingTaps();
   }
 

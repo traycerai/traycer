@@ -106,11 +106,14 @@ export class BrowserViewMouseAim {
   private isChanging = false;
   /** Changes so far: a point worked out before the latest is an old one. */
   private changes = 0;
-  private readonly held: HeldMouse[] = [];
+  private held: HeldMouse[] = [];
   private isDelivering = false;
+  private delivery: Promise<void> = Promise.resolve();
   private readonly presses = new Map<MouseButton, Press>();
   /** The latest ones, which the page may still say were an embedded page's. */
   private passed: PassedPress[] = [];
+  /** When a press of each button last went straight to an embedded page. */
+  private readonly framePressedAt = new Map<MouseButton, number>();
   /** The buttons someone else has down, and whether that is known or guessed. */
   private readonly othersButtons = new Map<MouseButton, "known" | "guessed">();
   /** The event sent from here that has yet to come by again. */
@@ -164,10 +167,12 @@ export class BrowserViewMouseAim {
    * `hasLanded` when the page and its box have the new layout. A refused change
    * does not end here: the one that brings the old layout back does. When that
    * fails too, nothing says which layout the page has, and with no corner known
-   * no point can be told, so a press that was held is dropped.
+   * no point can be told, so a press that was held is dropped, and later ones
+   * stay where Chromium puts them.
    */
   endChange(hasLanded: boolean): void {
     this.isChanging = false;
+    if (!hasLanded) this.previous = null;
     if (!hasLanded || this.placed.corner === null) this.dropHeld();
     void this.deliver();
   }
@@ -184,9 +189,16 @@ export class BrowserViewMouseAim {
     if (hasDropped) this.onPressDropped();
   }
 
-  /** Sends what is held, one after the other, until the page changes again. */
-  private async deliver(): Promise<void> {
-    if (this.isDelivering) return;
+  /**
+   * Sends what is held, one after the other, until the page changes again.
+   * Resolves when that is done.
+   */
+  deliver(): Promise<void> {
+    if (!this.isDelivering) this.delivery = this.deliverHeld();
+    return this.delivery;
+  }
+
+  private async deliverHeld(): Promise<void> {
     this.isDelivering = true;
     while (!this.isChanging && this.held.length > 0) {
       const next = this.held[0];
@@ -195,7 +207,7 @@ export class BrowserViewMouseAim {
         continue;
       }
       if (next.press?.outcome === "dropped" || (await this.sendAimed(next)))
-        this.held.shift();
+        this.held = this.held.filter((held) => held !== next);
     }
     this.isDelivering = false;
   }
@@ -208,7 +220,7 @@ export class BrowserViewMouseAim {
 
   /** Learns where the page is from an event that shows it. */
   locate(mouse: MouseInputEvent): void {
-    if (this.isChanging || this.isStale(mouse)) return;
+    if (this.isChanging || this.isStale(mouse) || this.mayBeInFrame()) return;
     this.previous = null;
     const { globalX, globalY } = mouse;
     if (globalX === undefined || globalY === undefined) return;
@@ -218,6 +230,17 @@ export class BrowserViewMouseAim {
       y: globalY - (mouse.y / scale) * squeeze,
     };
     this.placed = { ...this.placed, corner };
+  }
+
+  /**
+   * Whether an embedded page may be hearing the mouse, from its own corner: it
+   * does from a press there until the release. One on its way may be for it.
+   */
+  private mayBeInFrame(): boolean {
+    return (
+      this.held.length > 0 ||
+      Array.from(this.presses.values()).some(({ isInFrame }) => isInFrame)
+    );
   }
 
   /** Whether `mouse` is the event sent from here, which comes by once more. */
@@ -289,7 +312,9 @@ export class BrowserViewMouseAim {
     };
     this.presses.set(buttonOf(mouse), press);
     if (isHeld) this.hold({ mouse, press });
-    else if (!press.isInFrame) this.notePassed(mouse, press);
+    else if (press.isInFrame)
+      this.framePressedAt.set(buttonOf(mouse), Date.now());
+    else this.notePassed(mouse, press);
     return isHeld;
   }
 
@@ -307,7 +332,8 @@ export class BrowserViewMouseAim {
    * The tab's page got a press on an element that holds an embedded page, and
    * has let nobody act on it. When it is the person's, the embedded page gets
    * it, and then its release: one that page heard before had no press, and
-   * makes no click. False when no such press is known.
+   * makes no click. One that a later press there has overtaken is dropped.
+   * False when no such press is known.
    */
   takeMisrouted(button: MouseButton, pressedAt: number, point: Point): boolean {
     const passed = pressMadeAt(
@@ -318,11 +344,20 @@ export class BrowserViewMouseAim {
     );
     if (passed === null) return false;
     this.passed.splice(this.passed.indexOf(passed), 1);
-    const { mouse, press, release } = passed;
+    const { mouse, press, heardAt, release } = passed;
+    if ((this.framePressedAt.get(button) ?? 0) > heardAt) {
+      press.outcome = "dropped";
+      return true;
+    }
     press.outcome = "held";
     press.isInFrame = true;
-    this.hold({ mouse, press });
-    if (release !== null) this.hold({ mouse: release, press });
+    const events: HeldMouse[] = [{ mouse, press }];
+    if (release !== null) events.push({ mouse: release, press });
+    // They take the place of a release that waits already.
+    const waiting = this.held.findIndex((held) => held.press === press);
+    if (waiting === -1) this.held.push(...events);
+    else this.held.splice(waiting, 1, ...events);
+    void this.deliver();
     return true;
   }
 
@@ -373,7 +408,16 @@ export class BrowserViewMouseAim {
       // Chromium takes the release to the embedded page that has the press.
       if (!waits || press?.isInFrame === true) return false;
     }
-    this.hold({ mouse, press });
+    // Once a layout was lost the window may draw the page elsewhere, and the
+    // event's own point is the right one. In an embedded page it is not: there
+    // it counts from that page's corner.
+    const isPlaced = this.placed.width > 0 || press?.isInFrame === true;
+    this.hold({
+      mouse: isPlaced
+        ? mouse
+        : { ...mouse, globalX: undefined, globalY: undefined },
+      press,
+    });
     return true;
   }
 
@@ -406,16 +450,15 @@ export class BrowserViewMouseAim {
   /** Whether `mouse` is on the page, where it is now or was before the change. */
   private isOnPage(mouse: MouseInputEvent): boolean {
     return [this.placed, this.previous].some((placement) => {
-      if (placement === null) return false;
+      // No size is known after a layout was lost, and no right point either.
+      if (placement === null || placement.width === 0) return false;
       const at = pointIn({ ...placement, scale: 1 }, mouse);
       return (
         at !== null &&
-        // With no size known the window's page alone can tell.
-        (placement.width === 0 ||
-          (at.x >= 0 &&
-            at.y >= 0 &&
-            at.x < placement.width &&
-            at.y < placement.height))
+        at.x >= 0 &&
+        at.y >= 0 &&
+        at.x < placement.width &&
+        at.y < placement.height
       );
     });
   }
@@ -426,7 +469,8 @@ export class BrowserViewMouseAim {
   }
 
   /** Whether the event is done with: false when it has to be aimed again. */
-  private async sendAimed({ mouse, press }: HeldMouse): Promise<boolean> {
+  private async sendAimed(held: HeldMouse): Promise<boolean> {
+    const { mouse, press } = held;
     const at = pointIn(this.placed, mouse) ?? mouse;
     const isPress = mouse.type === "mouseDown";
     const point = this.pagePoint(mouse);
@@ -449,6 +493,7 @@ export class BrowserViewMouseAim {
       isDue: () =>
         !this.isChanging &&
         this.changes === change &&
+        this.held.includes(held) &&
         press?.outcome !== "dropped",
       onSend: (isInFrame) => {
         this.expected = {

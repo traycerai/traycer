@@ -13,9 +13,9 @@ import { claimButtonOf, claimPresses, pressedAt } from "./press-claims";
  */
 export function claimFramePresses(): void {
   claimPresses({
-    isClaimed: (event) =>
+    isClaimed: (event, joinsClaimed) =>
       // One that joins a press already down goes where that one went.
-      event.type === "pointerdown" && isInFrame(event),
+      event.type === "pointerdown" ? isInFrame(event) : joinsClaimed,
     onClaimed: (event) => {
       const button = claimButtonOf(event);
       if (button === undefined) return;

@@ -913,9 +913,12 @@ class TouchViewportWebContents extends FakeWebContents {
   readonly embedderZoomLimits: Array<readonly [number, number]> = [];
   readonly zoomFactorCalls: number[] = [];
   rejectZoomLimits = false;
+  /** Settles when the window's visual zoom is locked, the last call of a sync. */
+  readonly embedderLocked = Promise.withResolvers<void>();
   readonly windowWebContents = {
     setVisualZoomLevelLimits: (min: number, max: number): Promise<void> => {
       this.embedderZoomLimits.push([min, max]);
+      this.embedderLocked.resolve();
       return Promise.resolve();
     },
   };
@@ -2277,9 +2280,8 @@ describe("DesktopTouchGestures", () => {
 
     embedderDpr = 2.5;
     h.viewport.refreshDisplayScale();
-    await vi.waitFor(() =>
-      expect(h.webContents.visualZoomLimits).toEqual([[1, 5]]),
-    );
+    await h.webContents.embedderLocked.promise;
+    expect(h.webContents.visualZoomLimits).toEqual([[1, 5]]);
     expect(h.webContents.embedderZoomLimits).toEqual([[1, 1]]);
 
     h.webContents.rejectZoomLimits = true;
