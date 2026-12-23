@@ -654,8 +654,9 @@ function typedTextLanded(
   const left = rest.slice(ourAddition.from, ourAddition.to);
   const earlier = previous === "peer-match";
   // Once a part of the text had to be written, the rest goes with it.
+  if (previous !== undefined && !earlier) return false;
   const whole =
-    earlier || (previous === undefined && letterCount(left) >= LANDED_LETTERS)
+    earlier || letterCount(left) >= LANDED_LETTERS
       ? placeOfAll(theirs, rest, ourAddition)
       : null;
   const landed =
@@ -681,11 +682,15 @@ function placeOfAll(
   text: readonly string[],
   typed: Range,
 ): number | null {
+  // Beside a letter like it, a typed letter may just as well stand further left.
+  const length = typed.to - typed.from;
+  let first = typed.from;
+  while (first > 0 && text[first - 1] === text[first - 1 + length]) first--;
   let start = typed.from;
   for (const { baseFrom, baseTo, from, to } of textChanges(text, seed)) {
     if (baseFrom !== baseTo) return null;
-    if (baseFrom >= typed.from && baseFrom < typed.to) return null;
-    if (baseFrom < typed.from) start += to - from;
+    if (baseFrom >= first && baseFrom < typed.to) return null;
+    if (baseFrom < first) start += to - from;
   }
   return start;
 }
@@ -739,7 +744,7 @@ function letterCount(characters: readonly string[]): number {
  * place of the seed already holds it, and where. All of it may stand behind
  * another person's text, where an earlier return put it. Two words can begin
  * alike: short of all of it, only what ends with a word there counts. Too few
- * letters count for nothing, unless an `earlier` edit was found there.
+ * letters count for nothing, unless they follow an `earlier` edit found there.
  */
 function landedRun(
   seed: readonly string[],
@@ -749,11 +754,11 @@ function landedRun(
 ): { readonly from: number; readonly length: number } {
   if (at === undefined) return { from: 0, length: 0 };
   const added = seed.slice(at.from, at.to);
-  const enough = earlier || letterCount(left) >= LANDED_LETTERS;
+  const enough = letterCount(left) >= LANDED_LETTERS;
   if (enough && endsWithAll(added, left))
     return { from: at.to - left.length, length: left.length };
   let length = sharedPrefix(added, left);
-  if (length < left.length || !enough)
+  if (length < left.length || !(earlier || enough))
     while (length > 0 && /\S/u.test(added[length] ?? " ")) length--;
   const certain =
     earlier ||

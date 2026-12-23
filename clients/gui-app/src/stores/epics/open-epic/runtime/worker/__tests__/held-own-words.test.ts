@@ -75,6 +75,17 @@ function html(node: Node): string {
   return `<${tag}>${inner}</${tag}>`;
 }
 
+/** Numbers from 0 to 1, the same ones on every run (mulberry32). */
+function seeded(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
 function replica(client: number, nodes: readonly Node[]): Y.Doc {
   const doc = new Y.Doc({ guid: history });
   doc.clientID = client;
@@ -613,14 +624,18 @@ describe.each(paths)("held own words on the %s path", (path) => {
       }
       return doc;
     };
-    const typeWord = (before: readonly string[], word: string): Writer => {
+    const typeWord = (
+      before: readonly string[],
+      word: string,
+      at: number,
+    ): Writer => {
       const writer = new Writer(lines(101, before), 1);
       for (const [offset, key] of Array.from(word).entries())
         writer.edit(() =>
           withParagraph(writer.doc, [0], (paragraph) => {
             const leaf = paragraph.get(0);
             if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
-            leaf.insert(before[0].length + offset, key);
+            leaf.insert(at + offset, key);
           }),
         );
       return writer;
@@ -630,7 +645,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
         stage(path, lines(201, head), writer.held, new OwedBodyWork()).after,
       );
     const placed = ({ base: before, head }: Landed): string[] =>
-      stagedOn(typeWord(before, " local"), head);
+      stagedOn(typeWord(before, " local", before[0].length), head);
     const expectOnce = (landed: Landed): void => {
       expect(placed(landed)).toEqual([
         `<paragraph>${landed.head.join("<hardbreak></hardbreak>")}</paragraph>`,
@@ -684,15 +699,83 @@ describe.each(paths)("held own words on the %s path", (path) => {
         head: ["alpha loca all good"],
         expected: "alpha local all good",
       },
+      {
+        name: "their last letter only ends another person's text",
+        base: ["alpha"],
+        head: ["alpha loca well"],
+        expected: "alpha local well",
+      },
     ])("are written when $name", ({ expected, ...landed }) => {
       expect(placed(landed)).toEqual([`<paragraph>${expected}</paragraph>`]);
     });
 
     it("are written when they only stand inside another person's text", () => {
-      const writer = typeWord(["Lunch? "], "yes");
+      const writer = typeWord(["Lunch? "], "yes", "Lunch? ".length);
       expect(stagedOn(writer, ["Lunch? oh yes please"])).toEqual([
         "<paragraph>Lunch? oh yes please yes</paragraph>",
       ]);
+    });
+
+    it("are written when the next letter is like their last one", () => {
+      const writer = typeWord(["blab ola"], " abooab", "bla".length);
+      expect(stagedOn(writer, ["bla abooa  bb ola"])).toEqual([
+        "<paragraph>bla abooa  bbb ola</paragraph>",
+      ]);
+    });
+
+    // Texts cannot tell the writer's words from the same ones by another person
+    // at that place. So the letters of the word that stand there in one piece
+    // count as the writer's. All others must be in the result, once or more.
+    it("lose no letter of either person, wherever the other one typed", () => {
+      const random = seeded(8);
+      const pick = (count: number): number => Math.floor(random() * count);
+      const text = (letters: string): string =>
+        Array.from(
+          { length: 1 + pick(5) },
+          () => letters[pick(letters.length)],
+        ).join("");
+      const countOf = (letter: string, inText: string): number =>
+        inText.split(letter).length - 1;
+      for (let round = 0; round < 300; round++) {
+        const [first, ...others] = [
+          pick(3) ? "12345" : "blab ola",
+          pick(3) ? "6789" : "a lob",
+        ].slice(0, 1 + pick(2));
+        const word = ` ${text("aablo")}`;
+        const took = pick(word.length + 1);
+        const behind = first.length + took;
+        let head = [first + word.slice(0, took), ...others].join("\n");
+        for (let edits = 1 + pick(2); edits > 0; edits--) {
+          const inside = first.length + pick(took + 1);
+          const places = [0, first.length, inside, behind, head.length];
+          const at = places[pick(places.length)];
+          const theirs = text("aablo x") + (pick(5) ? "" : `\n${text("abl")}`);
+          head = head.slice(0, at) + theirs + head.slice(at);
+        }
+        let standing = took;
+        for (let length = took + 1; length <= word.length; length++) {
+          const piece = word.slice(0, length);
+          if (
+            head.includes(first + piece) ||
+            (piece.length > 3 && head.includes(piece))
+          )
+            standing = length;
+        }
+        const result = stagedOn(
+          typeWord([first, ...others], word, first.length),
+          head.split("\n"),
+        )
+          .join("")
+          .replaceAll(/<[^>]+>/gu, "");
+        const wanted = head + word.slice(standing);
+        const lost = Array.from("ablox123456789").filter(
+          (letter) => countOf(letter, result) < countOf(letter, wanted),
+        );
+        expect(
+          lost,
+          JSON.stringify({ first, word, took, head, result }),
+        ).toEqual([]);
+      }
     });
 
     it("are written in one piece when another person typed inside them", () => {
@@ -705,7 +788,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
     });
 
     it("stay once, with the bold the writer then gave the other line", () => {
-      const writer = typeWord(["alpha", "bravo"], " local");
+      const writer = typeWord(["alpha", "bravo"], " local", "alpha".length);
       writer.edit(() =>
         withParagraph(writer.doc, [0], (paragraph) => {
           const leaf = paragraph.get(2);
