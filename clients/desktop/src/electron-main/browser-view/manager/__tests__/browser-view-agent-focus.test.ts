@@ -1504,6 +1504,36 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.matching("agent", "Runtime.evaluate")).not.toEqual([]);
   });
 
+  it.each([
+    {
+      whose: "a viewer's",
+      command: {
+        ...POINTER_WHEEL,
+        frameDocument: {
+          captureGeneration: 1,
+          navigationGeneration: 1,
+          viewGeneration: null,
+        },
+      },
+      result: POINTER_OK,
+      asks: false,
+    },
+    { whose: "an agent's", command: MOUSE_WHEEL, result: MOUSE_OK, asks: true },
+  ])(
+    "asks the page about its focus for $whose wheel turn while it loads: $asks",
+    async ({ command, result, asks }) => {
+      const h = new FocusHarness();
+      Object.defineProperty(h.entryContents, "mainFrame", {
+        value: { processId: 1, framesInSubtree: [{ processId: 1 }] },
+      });
+      h.isPageChanging = true;
+
+      await expect(h.dispatch(command)).resolves.toEqual(result);
+
+      expect(h.matching("agent", "Runtime.evaluate").length > 0).toBe(asks);
+    },
+  );
+
   it("still delivers a key to the focused agent page", async () => {
     const h = new FocusHarness();
     h.focusTile("agent");

@@ -150,11 +150,11 @@ const cdpDispatchMouseEventCommandSchema = lazySchema(() =>
  * frame's capture, navigation and view generations; `null` for an input aimed
  * at no frame, a release among them. The desktop sends a non-null one only
  * while that capture's navigation generation is settled at the same value, or,
- * for a touch, while no navigation has committed since, and otherwise refuses
- * it with {@link NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE}. A non-null
- * `viewGeneration` must also be the capture's newest frame's, or it is refused
- * with {@link NATIVE_POINTER_VIEW_CHANGED_MESSAGE}; `null` skips that check,
- * for an input that moves the view itself or does not depend on it.
+ * for a touch or a wheel turn, while no navigation has committed since, and
+ * otherwise refuses it with {@link NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE}. A
+ * non-null `viewGeneration` must also be the capture's newest frame's, or it is
+ * refused with {@link NATIVE_POINTER_VIEW_CHANGED_MESSAGE}; `null` skips that
+ * check, for an input that moves the view itself or does not depend on it.
  * Never a CDP param.
  */
 const nativeFrameDocumentSchema = lazySchema(() =>

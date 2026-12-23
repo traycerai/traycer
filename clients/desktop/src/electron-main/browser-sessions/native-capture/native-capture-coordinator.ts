@@ -180,20 +180,21 @@ export class NativeCaptureCoordinator {
    * What changed since the named frame. `document` unless the tab's running
    * capture is the named generation, which names one capture since the host
    * never reuses one, and its navigation generation is settled at the named
-   * value, so no navigation has started or committed since. A touch goes to
-   * the old document until the commit, so for one a start does not count. Then
-   * `view` if a view is named and the capture's newest frame shows another one.
+   * value, so no navigation has started or committed since. A touch or a
+   * wheel turn goes to the old document until the commit (`untilCommit`), so
+   * for one a start does not count. Then `view` if a view is named and the
+   * capture's newest frame shows another one.
    */
   changedSince(
     tabId: string,
     frame: NativeCaptureFrameDocument,
-    isTouch: boolean,
+    untilCommit: boolean,
   ): "document" | "view" | null {
     const active = this.activeByTab.get(tabId);
     if (
       active === undefined ||
       active.start.captureGeneration !== frame.captureGeneration ||
-      (isTouch
+      (untilCommit
         ? active.source.documentGeneration()
         : active.source.settledNavigationGeneration()) !==
         frame.navigationGeneration
