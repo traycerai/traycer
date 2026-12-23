@@ -5552,12 +5552,20 @@ export function createOpenEpicStore(
    * documents in `sessions`. Nothing when it does not say so in time, and then
    * every held edit is placed again.
    */
+  /** Those of `sessions` that only the server can say arrived in `docGuid`. */
+  function otherDocuments(
+    docGuid: string,
+    sessions: Iterable<string>,
+  ): readonly string[] {
+    return [...new Set(sessions)].filter((other) => other !== docGuid);
+  }
+
   async function askSessionRecords(
     artifactId: string,
     docGuid: string,
     sessions: Iterable<string>,
   ): Promise<SessionRecords> {
-    const others = [...new Set(sessions)].filter((other) => other !== docGuid);
+    const others = otherDocuments(docGuid, sessions);
     if (others.length === 0) return NO_SESSION_RECORDS;
     const answer = await callOrNullOnTeardown(() =>
       runtime.port.call(
@@ -5621,6 +5629,10 @@ export function createOpenEpicStore(
     sessions: Iterable<string>,
     changes: () => number,
   ): Promise<SessionRecords> {
+    if (otherDocuments(docGuid, sessions).length === 0) {
+      await notePlacing?.(artifactId, docGuid);
+      return NO_SESSION_RECORDS;
+    }
     // The person types on in the document they see. Where there is none yet,
     // the page does not stay closed for the answer.
     const wait = beginRecordsWait(
