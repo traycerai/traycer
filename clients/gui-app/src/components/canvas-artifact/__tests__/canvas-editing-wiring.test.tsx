@@ -33,6 +33,8 @@ import {
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "../canvas-selection-store";
+import type { CanvasFrameRegistry } from "../canvas-frame-registry";
+import { useCanvasBoardDocument } from "../use-canvas-board-document";
 import { ARTIFACT_ID, storeFromFixture } from "./canvas-fixtures";
 import {
   canvasElement,
@@ -67,7 +69,7 @@ vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
 }));
 vi.mock("../canvas-comments", () => ({
   CanvasCommentAction: () => null,
-  CanvasCommentIndex: () => null,
+  CanvasCommentIndex: BoardRead,
   CanvasCommentPins: () => null,
   CanvasCommentPointPins: () => null,
 }));
@@ -80,6 +82,15 @@ vi.mock("@/components/comments/anchored-draft-popover", () => ({
 vi.mock("@/components/ui/agent-spinning-dots", () => ({
   AgentSpinningDots: () => null,
 }));
+
+/**
+ * Names the board's file the text fields draw with. It reads nothing itself:
+ * it shows what they asked for, in the same render as they do.
+ */
+function BoardRead({ registry }: { readonly registry: CanvasFrameRegistry }) {
+  const { data } = useCanvasBoardDocument(ARTIFACT_ID, HOME, registry, false);
+  return <span data-testid="board-read">{data?.sha256}</span>;
+}
 
 interface MockFlowProps {
   readonly nodes: CanvasFlowNode[];
@@ -741,13 +752,19 @@ describe("the editing stack over a real canvas document", () => {
       const reads = (): readonly string[] =>
         readSpan.mock.calls.map(([sha256]) => sha256);
       /** The app has read the board's file at `sha256` and drawn with it. */
-      const boardIsRead = async (sha256: string): Promise<void> => {
-        await waitFor(() => expect(reads()).toContain(sha256));
-        await act(() => new Promise((done) => setTimeout(done, 0)));
-      };
-      const unanswered = async (how: "no answer" | "the pool's word") => {
-        const { view, field } = await opened();
-        await sends(field, TEXT, "click elsewhere");
+      const boardIsRead = (sha256: string): Promise<void> =>
+        waitFor(() =>
+          expect(screen.getByTestId("board-read").textContent).toBe(sha256),
+        );
+      const unanswered = async (
+        how: "no answer" | "the pool's word",
+        element: CanvasElement,
+        text: string,
+      ) => {
+        const view = mountEditing();
+        await loadPage(view.bridge);
+        const field = await openField(element);
+        await sends(field, text, "click elsewhere");
         if (how === "no answer") await loseAnswer(0);
         else
           await settleSave(0, {
@@ -756,22 +773,57 @@ describe("the editing stack over a real canvas document", () => {
             detail: MAY_BE_SAVED,
           });
         expect(screen.getByText(MAY_BE_SAVED)).toBeDefined();
-        expect(texts()).toEqual([TEXT]);
+        expect(texts()).toEqual([text]);
         return { view, field };
       };
 
       it.each(["no answer", "the pool's word"] as const)(
         "goes once the board has the text, after %s",
         async (how) => {
-          const { view } = await unanswered(how);
+          const { view } = await unanswered(how, headline(), TEXT);
           boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
           await view.replaceBoard(NEXT);
           await waitFor(() => expect(texts()).toEqual([]));
         },
       );
 
+      it("goes once the board has no text left, when it was emptied", async () => {
+        const { view } = await unanswered("no answer", headline(), "");
+        // Spaces after the element keep the file's length.
+        boardAt.set(
+          NEXT,
+          HTML.replace("Welcome home</h1>", `</h1>${" ".repeat(12)}`),
+        );
+        await view.replaceBoard(NEXT);
+        await waitFor(() => expect(texts()).toEqual([]));
+      });
+
+      it("still goes once the board has the text, after sending it again was refused", async () => {
+        const { view, field } = await unanswered("no answer", headline(), TEXT);
+        fireEvent.keyDown(field, { code: "Enter" });
+        await waitFor(() => expect(pendingSaves).toHaveLength(2));
+        await settleSave(1, { ok: false, reason: "stale", detail: REFUSAL });
+        expect(texts()).toEqual([TEXT]);
+
+        boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
+        await view.replaceBoard(NEXT);
+        await waitFor(() => expect(texts()).toEqual([]));
+      });
+
+      it("stays for an element without an id, whose place can hold another one by now", async () => {
+        const { view } = await unanswered(
+          "no answer",
+          paragraph(),
+          "Plain mixed word",
+        );
+        boardAt.set(NEXT, HTML.replace("</b> text", "</b> word"));
+        await view.replaceBoard(NEXT);
+        await boardIsRead(NEXT);
+        expect(texts()).toEqual(["Plain mixed word"]);
+      });
+
       it("stays with its message on a board without the text, and can be sent again", async () => {
-        const { view, field } = await unanswered("no answer");
+        const { view, field } = await unanswered("no answer", headline(), TEXT);
         boardAt.set(OTHER, HTML.replace("Welcome home", "Someone else"));
         await view.replaceBoard(OTHER);
         await boardIsRead(OTHER);
@@ -783,7 +835,7 @@ describe("the editing stack over a real canvas document", () => {
       });
 
       it("stays when the person has typed on by then", async () => {
-        const { view, field } = await unanswered("no answer");
+        const { view, field } = await unanswered("no answer", headline(), TEXT);
         fireEvent.change(field, { target: { value: `${TEXT}, and more` } });
         boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
         await view.replaceBoard(NEXT);

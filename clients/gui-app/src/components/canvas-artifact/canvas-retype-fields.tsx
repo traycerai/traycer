@@ -10,7 +10,7 @@ import type {
   CanvasSelectionFrame,
 } from "./canvas-frame-registry";
 import {
-  canvasRetypeTarget,
+  canvasElementHasText,
   type CanvasRetypeTarget,
 } from "./canvas-inline-text-edit";
 import { CanvasInlineTextEditor } from "./canvas-inline-text-editor";
@@ -38,14 +38,23 @@ interface KeptField extends RetypeField {
   readonly unanswered: string | null;
 }
 
-/** Whether the board has a text that was sent and never answered. */
+/**
+ * Whether the board has a text that was sent and never answered. Only an id
+ * finds the same element in another version: at the place of one without, there
+ * can be a different element by now, and the typed text would go with the field.
+ */
 function hasUnansweredText(
   { selection, unanswered }: KeptField,
   document: CanvasBoardDocument | undefined,
 ): boolean {
-  if (unanswered === null || document === undefined) return false;
+  if (
+    unanswered === null ||
+    document === undefined ||
+    selection.element.tid === null
+  )
+    return false;
   const element = canvasSourceElement(document, selection.element);
-  return element !== null && canvasRetypeTarget(element)?.text === unanswered;
+  return element !== null && canvasElementHasText(element, unanswered);
 }
 
 /** The live text of the field's element, or `null` when it cannot be found. */
@@ -160,12 +169,7 @@ export function CanvasRetypeFields({
           onClose={() => close(field)}
           detached={field.request.id !== opened?.request.id}
           onKeep={() => keep(field, { unanswered: null })}
-          onSend={() =>
-            keep(field, {
-              sentOn: registry.get(boardPath).sha256,
-              unanswered: null,
-            })
-          }
+          onSend={() => keep(field, { sentOn: registry.get(boardPath).sha256 })}
           onUnanswered={(unanswered) => keep(field, { unanswered })}
           onSaved={(sha256After) => {
             // An edit that changed nothing brings no version to wait for.
