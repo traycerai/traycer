@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { toast } from "sonner";
 import {
   queryOptions,
   useQuery,
@@ -6,7 +7,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   classifyWorktreeTier,
   type WorktreeTier,
@@ -15,11 +16,16 @@ import type { WorktreeHostEntryV14 } from "@traycer/protocol/host/index";
 import type { WorktreeListAllForHostResponseV14 } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
+import { SWEEP_UNCHECKED_COPY } from "@/lib/epics/sweep-consequences";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { isPerPathEnrichmentQueryKey } from "@/lib/query-keys/worktree-enrichment-keys";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { toastFromHostError } from "@/lib/host-error-toast";
+import {
+  isSilentHostError,
+  isUnknownOutcomeTransportFailure,
+  toastFromHostError,
+} from "@/lib/host-error-toast";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import { oldestResolvedAt } from "@/lib/worktree/oldest-resolved-at";
 import { sweepEligibleTier } from "@/lib/worktree/sweep-candidates";
@@ -362,8 +368,8 @@ async function readOwnedWorktrees(
  * fetch already in flight for the same key - so a click during a refresh
  * waits for that refresh rather than starting a second walk. It also runs
  * with no observer at all, which is what lets the dialog be closed, or the
- * surface it sits on be left, while the proof is still answering. A failure
- * rejects, and the caller says what it means for the sweep.
+ * surface it sits on be left, while the proof is still answering. A failure is
+ * toasted here and rethrown, so the sweep stops.
  */
 async function proveSweepCandidates(input: {
   readonly queryClient: QueryClient;
@@ -372,22 +378,41 @@ async function proveSweepCandidates(input: {
   readonly selectedEpicIds: ReadonlyArray<string> | null;
 }): Promise<ReadonlyArray<EpicSweepWorktreeRow>> {
   const { selectedEpicIds } = input;
-  if (selectedEpicIds === null || input.client === null) {
-    throw hostClientUnavailableError("worktree.listAllForHost");
-  }
-  const payload = await input.queryClient.fetchQuery(
-    sweepCandidatesQueryOptions(
-      input.queryClient,
-      input.client,
-      input.hostId,
+  try {
+    if (selectedEpicIds === null || input.client === null) {
+      throw hostClientUnavailableError("worktree.listAllForHost");
+    }
+    const payload = await input.queryClient.fetchQuery(
+      sweepCandidatesQueryOptions(
+        input.queryClient,
+        input.client,
+        input.hostId,
+        selectedEpicIds,
+      ),
+    );
+    return classifyOwnedSweepRows(
       selectedEpicIds,
-    ),
-  );
-  return classifyOwnedSweepRows(
-    selectedEpicIds,
-    payload.listing.worktrees,
-    payload.holdersByPath ?? new Map(),
-  );
+      payload.listing.worktrees,
+      payload.holdersByPath ?? new Map(),
+    );
+  } catch (error) {
+    toastSweepUnchecked(error);
+    throw error;
+  }
+}
+
+function toastSweepUnchecked(error: unknown): void {
+  // A dropped or cancelled read has its own shared notice, or none, but
+  // neither says that this sweep ended without removing anything.
+  if (
+    error instanceof HostRpcError &&
+    !isSilentHostError(error) &&
+    !isUnknownOutcomeTransportFailure(error)
+  ) {
+    toastFromHostError(error, SWEEP_UNCHECKED_COPY);
+    return;
+  }
+  toast.error(SWEEP_UNCHECKED_COPY);
 }
 
 function classifyOwnedSweepRows(

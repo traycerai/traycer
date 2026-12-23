@@ -7,6 +7,9 @@ import type { EpicSweepWorktreeRow } from "@/hooks/epic/use-epic-sweep-worktree-
 import { sweepEligibleTier } from "@/lib/worktree/sweep-candidates";
 import { formatUnknownHolderConsequence } from "@/lib/worktree/teardown-holder-copy";
 
+export const SWEEP_UNCHECKED_COPY =
+  "Nothing was removed — the selected worktrees couldn't be checked.";
+
 /**
  * How a row is NAMED to a person - the branch when there is one, else the
  * path. A display label only: two worktrees on the same branch share it, so

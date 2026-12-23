@@ -316,16 +316,14 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
 
     fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
 
+    expect(testState.prove).toHaveBeenCalledTimes(1);
     await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
-        "Nothing was removed — the selected worktrees couldn't be checked.",
-      );
+      expect(
+        screen.getByTestId("sweep-worktrees-confirm").hasAttribute("disabled"),
+      ).toBe(false);
     });
     expect(testState.mutate).not.toHaveBeenCalled();
     expect(screen.queryByText("Review this sweep")).toBeNull();
-    expect(
-      screen.getByTestId("sweep-worktrees-confirm").hasAttribute("disabled"),
-    ).toBe(false);
   });
 
   it("removes nothing when the check could not settle one of the selected worktrees", async () => {

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -595,6 +596,26 @@ describe("useEpicSweepWorktreeCandidatesForClient", () => {
     });
     expect(result.current.hostId).toBeNull();
     expect(result.current.rows).toEqual([]);
+  });
+
+  it("says that nothing was removed when a sweep's proof fails", async () => {
+    const toastError = vi.spyOn(toast, "error");
+    mockActTimeProbe([entry({ worktreePath: "/wt/a" })], []);
+    const { result } = renderCandidates(["epic-1"]);
+    await waitFor(() => {
+      expect(result.current.isPending).toBe(false);
+    });
+    worktreeHandler = () => {
+      throw new Error("probe failed");
+    };
+
+    await act(async () => {
+      await expect(result.current.prove()).rejects.toThrow("probe failed");
+    });
+    expect(toastError.mock.calls.map(([message]) => message)).toEqual([
+      "Nothing was removed — the selected worktrees couldn't be checked.",
+    ]);
+    toastError.mockRestore();
   });
 
   it("stays disabled while the dialog is closed (null epicId)", () => {
