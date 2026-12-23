@@ -1,4 +1,10 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   useContext,
@@ -32,11 +38,11 @@ import { useCanvasSelectionStore } from "../canvas-selection-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 
-// The clipboard boundary, panels and annotation action are other tests' subjects,
-// and the real ones need a query client and the host's edit transport. The
-// editing overlay is stood in for by the real selection overlay it wraps, which
-// is what owns the focused shield, the Escape it receives, and the report that
-// the board is retired when it leaves the tree.
+// The panels and annotation action are other tests' subjects, and the real ones
+// need the host's edit transport. The editing overlay is stood in for by the
+// real selection overlay it wraps, which is what owns the focused shield, the
+// Escape it receives, and the report that the board is retired when it leaves
+// the tree.
 vi.mock("../canvas-editing-overlay", () => ({
   CanvasEditingOverlay: (
     props: ComponentProps<typeof CanvasSelectionOverlay>,
@@ -52,10 +58,6 @@ vi.mock("../canvas-editing-overlay", () => ({
       onSelectParent={props.onSelectParent}
     />
   ),
-}));
-vi.mock("../canvas-clipboard-controls", () => ({
-  CanvasClipboardBoundary: (props: { readonly children: ReactNode }) =>
-    props.children,
 }));
 vi.mock("../canvas-annotation-action", () => ({
   CanvasAnnotationAction: () => null,
@@ -167,6 +169,7 @@ function rootElement(tagName: "html" | "body"): CanvasElement {
 
 interface Deferred {
   readonly resolve: (value: CanvasElement | null) => void;
+  readonly reject: (reason: Error) => void;
 }
 
 /** A provider mounted over a board whose hit test answers only when told to. */
@@ -207,8 +210,8 @@ function mountProviderInPane(
   vi.spyOn(host, "elementBox").mockResolvedValue(element("").box);
   vi.spyOn(host, "hitTest").mockImplementation(
     () =>
-      new Promise<CanvasElement | null>((resolve) => {
-        pending.push({ resolve });
+      new Promise<CanvasElement | null>((resolve, reject) => {
+        pending.push({ resolve, reject });
       }),
   );
 
@@ -220,6 +223,7 @@ function mountProviderInPane(
     return (
       <div role="presentation" onKeyDown={nodeKeyDowns}>
         {shown ? (events?.renderOverlay?.(BOARD, true) ?? null) : null}
+        <textarea aria-label="Note" />
       </div>
     );
   }
@@ -332,6 +336,22 @@ describe("CanvasSelectionProvider picks", () => {
     expect(selectedSelector()).toBe("div.a");
   });
 
+  it("keeps the earlier selection when the page fails to answer a pick, and takes the next one", async () => {
+    const provider = mountProvider("artifact-a");
+    await answer(provider.pick(), element("div.a"));
+    const failed = provider.pick();
+
+    await act(async () => {
+      failed.reject(new Error("the frame was replaced"));
+      await Promise.resolve();
+    });
+
+    expect(selectedSelector()).toBe("div.a");
+    expect(useCanvasSelectionStore.getState().pendingPick).toBeNull();
+    await answer(provider.pick(), element("div.b"));
+    expect(selectedSelector()).toBe("div.b");
+  });
+
   it("ignores a page's late answer once the board's overlay has left (switching to Hand or Play)", async () => {
     const provider = mountProvider("artifact-a");
     const request = provider.pick();
@@ -378,6 +398,65 @@ describe("CanvasSelectionProvider picks", () => {
     await answer(newerRequest, element("div.newer"));
 
     expect(selectedSelector()).toBe("div.newer");
+  });
+});
+
+describe("CanvasSelectionProvider copying", () => {
+  /** A picked element, with the run of its text the page reports as selected. */
+  async function selectText(quote: string): Promise<MountedProvider> {
+    const provider = mountProvider("artifact-a");
+    await answer(provider.pick(), element("div.a"));
+    act(() =>
+      provider.events().onTextSelection?.(BOARD, {
+        element: element("div.a"),
+        start: 0,
+        end: quote.length,
+        quote,
+        rects: [],
+      }),
+    );
+    return provider;
+  }
+
+  function copyFrom(target: Element): {
+    readonly setData: Mock;
+    readonly proceeded: boolean;
+  } {
+    const setData = vi.fn();
+    const proceeded = fireEvent.copy(target, { clipboardData: { setData } });
+    return { setData, proceeded };
+  }
+
+  // The overlay keeps the parent document's focus, so the page never sees the
+  // copy; the provider has to put the quoted text on the clipboard itself.
+  it("puts the selected text on the clipboard and keeps the browser from copying", async () => {
+    const provider = await selectText("big");
+
+    const { setData, proceeded } = copyFrom(provider.shield());
+
+    expect(setData).toHaveBeenCalledExactlyOnceWith("text/plain", "big");
+    expect(proceeded).toBe(false);
+  });
+
+  it("leaves a copy made in a text field to the browser", async () => {
+    await selectText("big");
+
+    const { setData, proceeded } = copyFrom(
+      screen.getByRole("textbox", { name: "Note" }),
+    );
+
+    expect(setData).not.toHaveBeenCalled();
+    expect(proceeded).toBe(true);
+  });
+
+  it("leaves the copy to the browser when no text is selected", async () => {
+    const provider = mountProvider("artifact-a");
+    await answer(provider.pick(), element("div.a"));
+
+    const { setData, proceeded } = copyFrom(provider.shield());
+
+    expect(setData).not.toHaveBeenCalled();
+    expect(proceeded).toBe(true);
   });
 });
 

@@ -4,7 +4,6 @@ import type {
   EpicEditArtboardResponse,
 } from "@traycer/protocol/host/epic/artboard-edit";
 import { useArtboardEdit } from "./use-artboard-edit";
-import { isCanvasStructureEdit } from "./canvas-structure-identity";
 import {
   sameCanvasElement,
   useCanvasSelectionStore,
@@ -45,16 +44,7 @@ export function useCanvasEditAction(artifactId: string) {
     }
     try {
       setMessage(null);
-      const result = await mutation.mutateAsync({
-        selection,
-        edit,
-        ...(isCanvasStructureEdit(edit)
-          ? {
-              structureGeneration:
-                useCanvasSelectionStore.getState().generation,
-            }
-          : {}),
-      });
+      const result = await mutation.mutateAsync({ selection, edit });
       if (result.ok) return result;
       setMessage(result.detail);
       return null;

@@ -14,8 +14,6 @@ export interface CanvasElement {
   readonly classNames: readonly string[];
   readonly textPreview: string;
   readonly inlineStyle: string;
-  /** Complete description only; null when larger than 64 KiB. Never truncated. */
-  readonly outerHtml?: string | null;
   /** Complete live text for retyping; null when the bounded snapshot cannot fit. */
   readonly textSnapshot?: CanvasTextSnapshot | null;
   readonly ariaRole: string | null;
@@ -163,15 +161,6 @@ function parseStyles(value: unknown): CanvasElement["computedStyles"] | null {
   }
   return styles;
 }
-function optionalOuterHtml(value: unknown): value is string | null | undefined {
-  return (
-    value === undefined ||
-    value === null ||
-    (typeof value === "string" &&
-      value.length <= 65_536 &&
-      new TextEncoder().encode(value).length <= 65_536)
-  );
-}
 function optionalTextSnapshot(
   value: unknown,
 ): value is CanvasTextSnapshot | null | undefined {
@@ -209,22 +198,17 @@ function snapshotFields(
 }
 function parseCanvasMarkup(
   value: Record<string, unknown>,
-): Pick<
-  CanvasElement,
-  "inlineStyle" | "textPreview" | "outerHtml" | "textSnapshot"
-> | null {
-  const { inlineStyle, textPreview, outerHtml, textSnapshot } = value;
+): Pick<CanvasElement, "inlineStyle" | "textPreview" | "textSnapshot"> | null {
+  const { inlineStyle, textPreview, textSnapshot } = value;
   if (
     !text(inlineStyle, 16_000) ||
     !text(textPreview, 200) ||
-    !optionalOuterHtml(outerHtml) ||
     !optionalTextSnapshot(textSnapshot)
   )
     return null;
   return {
     inlineStyle,
     textPreview,
-    ...(outerHtml === undefined ? {} : { outerHtml }),
     ...snapshotFields(textSnapshot),
   };
 }
