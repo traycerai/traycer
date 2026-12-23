@@ -57,6 +57,7 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 import {
   clearSandboxUsage,
   openSandboxUsage,
+  openSandboxUsageFromCard,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
 
@@ -612,6 +613,26 @@ describe("the task panel's More menu, its groups", () => {
     ).toBeNull();
     await user.click(screen.getByRole("tab", { name: "Dashboard" }));
     expect(screen.getByText("area=alerts")).toBeDefined();
+  });
+
+  it("keeps a sandbox across tab switches without intercepting the next card request", async () => {
+    await openDashboard();
+    const user = userEvent.setup();
+    const switchTo = (name: string) =>
+      user.click(screen.getByRole("tab", { name }));
+    await switchTo("Usage");
+    act(() => openSandboxUsage(EPIC_ID, "sandbox-2", "Second box"));
+    await screen.findByRole("heading", { name: "Second box" });
+    await switchTo("Dashboard");
+    expect(usageDialogs()).toHaveLength(0);
+    await switchTo("Usage");
+    await screen.findByRole("heading", { name: "Second box" });
+    await switchTo("Dashboard");
+    act(() => openSandboxUsageFromCard(EPIC_ID, "sandbox-3", "Third box"));
+    await waitFor(() => expect(usageDialogs()).toHaveLength(1));
+    expect(useSandboxUsageNavigation.getState().request?.sandboxId).toBe(
+      "sandbox-3",
+    );
   });
 
   it("places the tabbed dashboard in the current task tab", async () => {

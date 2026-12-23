@@ -125,11 +125,12 @@ export function TaskUsageTab(
   props: UsageWindow &
     Pick<EpicUsageDialogProps, "epicId" | "client" | "open"> & {
       readonly onOpenChange: ((next: boolean) => void) | null;
+      readonly keepSandbox: boolean;
     },
 ): ReactNode {
   const { selectedSandboxId, clearOwnRequest } = useTaskUsageNavigation(
     props.epicId,
-    props.open,
+    props.open || props.keepSandbox,
   );
   return (
     <UsageReport

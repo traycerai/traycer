@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
 import { TaskUsageTab } from "@/components/epic-canvas/panels/epic-usage-dialog";
 import { useUsageSummarySupported } from "@/hooks/usage-analytics/use-usage-summary-support";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -78,6 +79,25 @@ export function TaskDashboardDialog(
   return <DashboardSurface {...props} />;
 }
 
+function useReportTabs(epicId: string, open: boolean, usageSupported: boolean) {
+  const [showUsage, setShowUsage] = useState(false);
+  const usage = usageSupported && showUsage;
+  const sandboxRequest = useSandboxUsageNavigation((state) =>
+    state.request?.epicId === epicId ? state.request : null,
+  );
+  // Retain only the drill-in we left. A new sandbox link while Dashboard
+  // is visible must still open its own dialog.
+  const [pausedRequest, setPausedRequest] =
+    useState<typeof sandboxRequest>(null);
+  const keepSandbox =
+    open && sandboxRequest !== null && sandboxRequest === pausedRequest;
+  function selectReport(value: string) {
+    setPausedRequest(value === "dashboard" ? sandboxRequest : null);
+    setShowUsage(value === "usage");
+  }
+  return { usage, keepSandbox, selectReport };
+}
+
 function DashboardSurface({
   epicId,
   viewTabId,
@@ -92,8 +112,11 @@ function DashboardSurface({
 
   const [windowDays, setWindowDays] = useState<UsageSummaryWindowDays>(7);
   const usageSupported = useUsageSummarySupported(hostId);
-  const [showUsage, setShowUsage] = useState(false);
-  const usage = usageSupported && showUsage;
+  const { usage, keepSandbox, selectReport } = useReportTabs(
+    epicId,
+    open,
+    usageSupported,
+  );
   const configSupported = useHostSupportsMethod(
     hostId,
     "host.factory.dashboard.get",
@@ -227,7 +250,7 @@ function DashboardSurface({
       className="min-h-0 flex-1"
       onValueChange={(value) => {
         setSelecting(false);
-        setShowUsage(value === "usage");
+        selectReport(value);
       }}
     >
       <div
@@ -262,6 +285,7 @@ function DashboardSurface({
             epicId={epicId}
             client={client}
             open={open ? usage : false}
+            keepSandbox={keepSandbox}
             onOpenChange={onOpenChange}
             windowDays={windowDays}
             setWindowDays={setWindowDays}
