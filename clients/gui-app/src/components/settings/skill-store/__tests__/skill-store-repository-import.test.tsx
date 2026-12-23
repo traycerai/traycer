@@ -836,6 +836,66 @@ describe("Add skill from a repository", () => {
 
     expect(await within(dialog).findByText(message)).toBeTruthy();
   });
+
+  it.each([
+    {
+      answer: "why it could not read the repository",
+      body: {
+        code: "skill_repository_ref_not_found",
+        error: "There is no branch or tag mian in acme/skills.",
+      },
+      status: 400,
+      shown: "There is no branch or tag mian in acme/skills.",
+    },
+    {
+      answer: "a failure of its own",
+      body: { code: "internal_error", error: "Internal server error" },
+      status: 500,
+      shown: "Couldn't read this repository. Try again in a moment.",
+    },
+  ])(
+    "says what a person can use when the server answers a search with $answer",
+    async ({ body, status, shown }) => {
+      const shell = new SkillStoreShell();
+      shell.onRepositoryScan = () => ({ status, body });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await openAddSkillDialog(user);
+
+      await submitRepoInput(user, dialog, "acme/skills");
+
+      expect((await within(dialog).findByRole("alert")).textContent).toBe(
+        shown,
+      );
+    },
+  );
+
+  it("says why the repository could not be read when an import fails", async () => {
+    const cause = "GitHub is limiting requests. Try again later.";
+    const shell = new SkillStoreShell();
+    shell.onRepositoryScan = () =>
+      answered({
+        outcome: "ok",
+        source: BRANCH_SCAN_SOURCE,
+        truncated: false,
+        skills: [skillAt(0)],
+      });
+    shell.onRepositoryImport = () => ({
+      status: 400,
+      body: { code: "skill_repository_rate_limited", error: cause },
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+    await submitRepoInput(user, dialog, "acme/skills");
+
+    await user.click(
+      await within(dialog).findByRole("button", { name: "Import 1 skill" }),
+    );
+
+    const notice = await findNotice("Couldn't import these skills.");
+    expect(within(notice).getByText(cause)).toBeTruthy();
+  });
 });
 
 describe("imported skill mode transitions and history restore confirmations", () => {

@@ -653,6 +653,12 @@ export type SkillRepositoryScanAnswer = z.infer<
   typeof skillRepositoryScanAnswerSchema
 >;
 
+/** Why a repository could not be read, in the server's own words for the person. */
+export const skillRepositoryRefusalSchema = z.object({
+  code: z.string().startsWith("skill_repository_"),
+  error: z.string().min(1),
+});
+
 export const skillRepositoryImportAnswerSchema = z.object({
   outcome: z.literal("imported"),
   skills: z.array(
