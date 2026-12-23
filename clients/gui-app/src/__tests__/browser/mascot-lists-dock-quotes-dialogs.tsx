@@ -548,6 +548,7 @@ function SearchResults(): ReactNode {
       }}
       loadingMore={false}
       loadMoreError={null}
+      indexing={false}
       messagesSearched
       onOpen={() => undefined}
       onShowMoreChats={() => undefined}

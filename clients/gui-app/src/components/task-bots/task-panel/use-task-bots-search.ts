@@ -32,7 +32,7 @@ import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 export type TaskBotsMessageSearch =
   | { readonly kind: "absent" }
   | { readonly kind: "computer-needed" }
-  | { readonly kind: "loading" }
+  | { readonly kind: "loading"; readonly failing: boolean }
   | { readonly kind: "error"; readonly message: string }
   | {
       readonly kind: "ready";
@@ -159,7 +159,7 @@ export function useTaskBotsSearch(input: {
 function readyMatches(
   status: ChatSearchMessageHitsStatus,
 ): ReadonlyArray<ChatSearchMessageMatch> {
-  return status.kind === "ready" ? status.messages : NO_MESSAGES;
+  return status.kind === "ready" ? status.results.messageMatches : NO_MESSAGES;
 }
 
 function expansionBaseOf(
@@ -178,12 +178,16 @@ function messageSearchOf(
     case "loading":
     case "absent":
       return status;
-    case "ready":
+    case "ready": {
+      const { loadMoreError, results, showMoreMessages } = status;
+      const cursor = results.messageNextCursor;
       return {
         kind: "ready",
-        showMore: status.showMore,
+        showMore: cursor === null ? null : () => showMoreMessages(cursor),
         loadingMore: status.loadingMore,
-        loadMoreError: status.loadMoreError,
+        loadMoreError:
+          loadMoreError?.section === "messages" ? loadMoreError : null,
       };
+    }
   }
 }
