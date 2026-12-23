@@ -221,6 +221,38 @@ it("moves an opened sleeping tab without waking it where its browser is first", 
   expect(attachTab).not.toHaveBeenCalled();
 });
 
+it("wakes a tab opened on screen here when the host kept it headless and it sleeps later", async () => {
+  const view = renderPeekTile(tile(LIVE_HEADLESS));
+  personOpens();
+  await act(async () => {});
+  expect(attachTab).not.toHaveBeenCalled();
+
+  view.rerender(tile({ ...LIVE_HEADLESS, status: "dormant" }));
+
+  expect(attachTab).toHaveBeenCalledExactlyOnceWith("tab-1");
+  expect(moveTab).toHaveBeenCalledExactlyOnceWith("tab-1");
+});
+
+it.each([
+  { tileIs: "still open", closed: false, attaches: 1 },
+  { tileIs: "closed", closed: true, attaches: 0 },
+])(
+  "wakes a sleeping tab $attaches time(s) when its move is refused and the tile is $tileIs",
+  async ({ closed, attaches }) => {
+    const answer = Promise.withResolvers<void>();
+    moveTab.mockReturnValueOnce(answer.promise);
+    personOpens();
+    const view = renderPeekTile(tile({ ...LIVE_HEADLESS, status: "dormant" }));
+    expect(attachTab).not.toHaveBeenCalled();
+
+    if (closed) view.unmount();
+    answer.reject(new Error("refused"));
+    await act(() => answer.promise.catch(() => undefined));
+
+    expect(attachTab).toHaveBeenCalledTimes(attaches);
+  },
+);
+
 it("only wakes a sleeping tab nobody opened", () => {
   renderPeekTile(tile({ ...LIVE_HEADLESS, status: "dormant" }));
 

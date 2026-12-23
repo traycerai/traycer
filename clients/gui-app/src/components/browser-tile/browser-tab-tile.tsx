@@ -449,6 +449,17 @@ function personOpeningStep(args: {
   return session.runtime.kind === "headless" ? "move" : "wait";
 }
 
+/**
+ * A person's opening the host has not answered yet. It stands in for the tab's
+ * own attach only until then: the host may answer without moving the browser,
+ * and the tab must still ask for this window when it next goes to sleep.
+ */
+interface TabMoveUnderWay {
+  readonly tabId: string;
+  /** An attach became due meanwhile. A refused move sends it. */
+  attachDue: boolean;
+}
+
 interface StreamedTabPresentation {
   readonly identity: string;
   readonly frameGeneration: number;
@@ -1436,6 +1447,7 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
       wakeExpired,
     });
   const attachRequestedTabIdRef = useRef<string | null>(null);
+  const moveUnderWayRef = useRef<TabMoveUnderWay | null>(null);
   const shouldRequestAttach = shouldRequestTabAttach({
     canMaterializeElectron: sessions.canMaterializeElectron,
     inventoryReady: sessions.inventoryReady,
@@ -1456,16 +1468,35 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     if (!openedByPerson || !props.visible || openingStep === "wait") return;
     const current = takePersonTileOpening(props.node.instanceId);
     if (!current || openingStep !== "move") return;
-    attachRequestedTabIdRef.current = props.node.tabId;
-    void sendMoveTab().catch(() => undefined);
+    const move: TabMoveUnderWay = { tabId: props.node.tabId, attachDue: false };
+    moveUnderWayRef.current = move;
+    void sendMoveTab().then(
+      () => {
+        if (moveUnderWayRef.current === move) moveUnderWayRef.current = null;
+      },
+      () => {
+        if (moveUnderWayRef.current !== move) return;
+        moveUnderWayRef.current = null;
+        if (!move.attachDue) return;
+        attachRequestedTabIdRef.current = move.tabId;
+        sendAttachTab();
+      },
+    );
   }, [
     openedByPerson,
     openingStep,
     props.node.instanceId,
     props.node.tabId,
     props.visible,
+    sendAttachTab,
     sendMoveTab,
   ]);
+  useLayoutEffect(
+    () => () => {
+      moveUnderWayRef.current = null;
+    },
+    [],
+  );
   // A LAYOUT effect, and that one word is the whole ordering guarantee.
   //
   // On the activation this effect exists for - a dormant tab, in the window
@@ -1486,11 +1517,17 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
   // streams (`browser.sessions` and `browser.screencast`), so this buys ISSUE
   // order, not host-side arrival order; the host is what closes the remainder.
   useLayoutEffect(() => {
+    const move = moveUnderWayRef.current;
     if (!shouldRequestAttach) {
       attachRequestedTabIdRef.current = null;
+      if (move !== null) move.attachDue = false;
       return;
     }
     if (attachRequestedTabIdRef.current === props.node.tabId) return;
+    if (move?.tabId === props.node.tabId) {
+      move.attachDue = true;
+      return;
+    }
     attachRequestedTabIdRef.current = props.node.tabId;
     sendAttachTab();
   }, [props.node.tabId, sendAttachTab, shouldRequestAttach]);
