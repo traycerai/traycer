@@ -83,30 +83,37 @@ describe("foldTraycerNoticeRows", () => {
         window,
       );
 
-      expect(folded.map(({ id }) => id)).toEqual(["n-1", "n-3"]);
-    });
-
-    it("leaves no placeholder for a folded notice that no span has served", () => {
-      const window = windowOf({
-        rowCount: 3,
-        spans: [span(2, ["n-3"])],
-        skeleton: ids.map(skeletonEntry),
-        skeletonComplete: true,
-        invalidated: false,
-      });
-      const rendered = foldTraycerNoticeRows(ids.map(notice), window);
-
-      const rows = transcriptListRows({
-        window,
-        rendered,
-        projected: rendered,
-        splitLongTurns: false,
-        oldHistory: null,
-      });
-
-      expect(rows.map(({ kind, key }) => [kind, key])).toEqual([
-        ["hydrated", "n-3"],
+      expect(drawn(folded)).toEqual([
+        { id: "n-1", notices: ["n-1"], close: false },
+        { id: "n-3", notices: ["n-3"], close: true },
       ]);
     });
+
+    it.each([
+      ["a view that draws notices", true, [["hydrated", "n-3"]]],
+      ["a view that draws none", false, []],
+    ] as const)(
+      "leaves no placeholder in %s for a folded notice no span has served",
+      (_view, drawsNotices, expected) => {
+        const window = windowOf({
+          rowCount: 3,
+          spans: [span(2, ["n-3"])],
+          skeleton: ids.map(skeletonEntry),
+          skeletonComplete: true,
+          invalidated: false,
+        });
+        const projected = foldTraycerNoticeRows(ids.map(notice), window);
+
+        const rows = transcriptListRows({
+          window,
+          rendered: drawsNotices ? projected : [],
+          projected,
+          splitLongTurns: false,
+          oldHistory: null,
+        });
+
+        expect(rows.map(({ kind, key }) => [kind, key])).toEqual(expected);
+      },
+    );
   });
 });

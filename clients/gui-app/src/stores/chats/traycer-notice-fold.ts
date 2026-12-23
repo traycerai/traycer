@@ -50,15 +50,17 @@ export function foldTraycerNoticeRows(
     const follows = previous !== null && isNextRow(previous, row, window);
     const above = drawn.at(-1);
     previous = row;
-    if (!isTraycerNoticeRow(row)) {
-      // The gap over a message somebody wrote stays a conversation's gap.
-      if (
-        above !== undefined &&
-        run.length > 0 &&
-        !(follows && row.role === "assistant")
-      ) {
-        drawn[drawn.length - 1] = { ...above, closeToNext: false };
-      }
+    const isNotice = isTraycerNoticeRow(row);
+    // The gap over a message somebody wrote, or over rows not loaded, stays a
+    // conversation's gap.
+    if (
+      above !== undefined &&
+      run.length > 0 &&
+      !(follows && (isNotice || row.role === "assistant"))
+    ) {
+      drawn[drawn.length - 1] = { ...above, closeToNext: false };
+    }
+    if (!isNotice) {
       run = [];
       drawn.push(row);
       continue;
