@@ -1,4 +1,10 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   useContext,
@@ -32,11 +38,11 @@ import { useCanvasSelectionStore } from "../canvas-selection-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 
-// The clipboard boundary, panels and annotation action are other tests' subjects,
-// and the real ones need a query client and the host's edit transport. The
-// editing overlay is stood in for by the real selection overlay it wraps, which
-// is what owns the focused shield, the Escape it receives, and the report that
-// the board is retired when it leaves the tree.
+// The panels and annotation action are other tests' subjects, and the real ones
+// need the host's edit transport. The editing overlay is stood in for by the
+// real selection overlay it wraps, which is what owns the focused shield, the
+// Escape it receives, and the report that the board is retired when it leaves
+// the tree.
 vi.mock("../canvas-editing-overlay", () => ({
   CanvasEditingOverlay: (
     props: ComponentProps<typeof CanvasSelectionOverlay>,
@@ -52,10 +58,6 @@ vi.mock("../canvas-editing-overlay", () => ({
       onSelectParent={props.onSelectParent}
     />
   ),
-}));
-vi.mock("../canvas-clipboard-controls", () => ({
-  CanvasClipboardBoundary: (props: { readonly children: ReactNode }) =>
-    props.children,
 }));
 vi.mock("../canvas-annotation-action", () => ({
   CanvasAnnotationAction: () => null,
@@ -97,6 +99,7 @@ vi.mock("@/components/comments/anchored-draft-popover", () => ({
 }));
 
 const BOARD = "boards/home.html";
+const OTHER_BOARD = "boards/other.html";
 const SHA = "sha-1";
 
 function scope(artifactId: string) {
@@ -173,6 +176,8 @@ interface MountedProvider {
   readonly host: SandboxBridgeHost;
   readonly events: () => CanvasFrameEvents;
   readonly pick: () => Deferred;
+  /** A pick on a board the test has mounted besides the first. */
+  readonly pickOn: (path: string) => Deferred;
   readonly setOverlayShown: (shown: boolean) => void;
   /** The shield that takes pointer and key input over the board. */
   readonly shield: () => HTMLElement;
@@ -219,6 +224,7 @@ function mountProviderInPane(
     return (
       <div role="presentation" onKeyDown={nodeKeyDowns}>
         {shown ? (events?.renderOverlay?.(BOARD, true) ?? null) : null}
+        <textarea aria-label="Note" />
       </div>
     );
   }
@@ -260,18 +266,20 @@ function mountProviderInPane(
     events().onBridge(BOARD, host);
     events().onServedSource?.(BOARD, SHA);
   });
+  const pickOn = (path: string): Deferred => {
+    const before = pending.length;
+    act(() => {
+      events().onEditPointer(path, { x: 5, y: 5 });
+    });
+    const next = pending.at(before);
+    if (next === undefined) throw new Error("the pick never asked the page");
+    return next;
+  };
   return {
     host,
     events,
-    pick: () => {
-      const before = pending.length;
-      act(() => {
-        events().onEditPointer(BOARD, { x: 5, y: 5 });
-      });
-      const next = pending.at(before);
-      if (next === undefined) throw new Error("the pick never asked the page");
-      return next;
-    },
+    pick: () => pickOn(BOARD),
+    pickOn,
     setOverlayShown: (shown) => act(() => showOverlay(shown)),
     shield: () => {
       const found = view.container.querySelector(
@@ -380,6 +388,65 @@ describe("CanvasSelectionProvider picks", () => {
   });
 });
 
+describe("CanvasSelectionProvider copying", () => {
+  /** A picked element, with the run of its text the page reports as selected. */
+  async function selectText(quote: string): Promise<MountedProvider> {
+    const provider = mountProvider("artifact-a");
+    await answer(provider.pick(), element("div.a"));
+    act(() =>
+      provider.events().onTextSelection?.(BOARD, {
+        element: element("div.a"),
+        start: 0,
+        end: quote.length,
+        quote,
+        rects: [],
+      }),
+    );
+    return provider;
+  }
+
+  function copyFrom(target: Element): {
+    readonly setData: Mock;
+    readonly proceeded: boolean;
+  } {
+    const setData = vi.fn();
+    const proceeded = fireEvent.copy(target, { clipboardData: { setData } });
+    return { setData, proceeded };
+  }
+
+  // The overlay keeps the parent document's focus, so the page never sees the
+  // copy; the provider has to put the quoted text on the clipboard itself.
+  it("puts the selected text on the clipboard and keeps the browser from copying", async () => {
+    const provider = await selectText("big");
+
+    const { setData, proceeded } = copyFrom(provider.shield());
+
+    expect(setData).toHaveBeenCalledExactlyOnceWith("text/plain", "big");
+    expect(proceeded).toBe(false);
+  });
+
+  it("leaves a copy made in a text field to the browser", async () => {
+    await selectText("big");
+
+    const { setData, proceeded } = copyFrom(
+      screen.getByRole("textbox", { name: "Note" }),
+    );
+
+    expect(setData).not.toHaveBeenCalled();
+    expect(proceeded).toBe(true);
+  });
+
+  it("leaves the copy to the browser when no text is selected", async () => {
+    const provider = mountProvider("artifact-a");
+    await answer(provider.pick(), element("div.a"));
+
+    const { setData, proceeded } = copyFrom(provider.shield());
+
+    expect(setData).not.toHaveBeenCalled();
+    expect(proceeded).toBe(true);
+  });
+});
+
 function pressEscape(): void {
   act(() => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
@@ -419,16 +486,39 @@ describe("CanvasSelectionProvider board picks", () => {
 });
 
 describe("CanvasSelectionProvider board selection", () => {
-  it("cancels a pick still waiting on the page, even with nothing selected yet", async () => {
+  it.each([null, "boards/third.html"])(
+    "cancels a pick still waiting on the page when the selected board becomes %s",
+    async (path) => {
+      const provider = mountProvider("artifact-a");
+      const request = provider.pick();
+      expect(selectedSelector()).toBeNull();
+
+      act(() => provider.events().onBoardSelect?.(path));
+      await answer(request, element("div.late"));
+
+      expect(selectedSelector()).toBeNull();
+      expect(provider.boardSelects).toEqual([path]);
+    },
+  );
+
+  // A click picks on the pointer's release and selects the board after it.
+  it("keeps a pick waiting on the board being selected, with an element of another board selected", async () => {
     const provider = mountProvider("artifact-a");
-    const request = provider.pick();
-    expect(selectedSelector()).toBeNull();
+    act(() => {
+      provider.events().onBridge(OTHER_BOARD, provider.host);
+      provider.events().onServedSource?.(OTHER_BOARD, SHA);
+    });
+    await answer(provider.pick(), element("div.a"));
 
-    act(() => provider.events().onBoardSelect?.(null));
-    await answer(request, element("div.late"));
-
+    const request = provider.pickOn(OTHER_BOARD);
+    act(() => provider.events().onBoardSelect?.(OTHER_BOARD));
     expect(selectedSelector()).toBeNull();
-    expect(provider.boardSelects).toEqual([null]);
+    await answer(request, element("div.b"));
+
+    expect(useCanvasSelectionStore.getState().selection).toMatchObject({
+      boardPath: OTHER_BOARD,
+      element: { selector: "div.b" },
+    });
   });
 
   it("clears the element that was selected", async () => {

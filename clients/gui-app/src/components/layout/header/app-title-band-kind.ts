@@ -30,6 +30,12 @@ export const PHONE_SHELL_STRIP_CHROME: AppColumnChrome = {
   titleBand: "header",
 };
 
+/** The same with the strip hidden: the header spans the column, over nothing. */
+export const PHONE_SHELL_HIDDEN_STRIP_CHROME: AppColumnChrome = {
+  placement: "top",
+  titleBand: "header",
+};
+
 export interface AppColumnChromeInput {
   readonly placement: TabStripPlacement;
   readonly platform: "darwin" | "win32" | "linux" | null;

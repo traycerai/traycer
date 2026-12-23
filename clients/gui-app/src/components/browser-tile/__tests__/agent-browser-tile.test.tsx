@@ -1284,6 +1284,7 @@ describe("ElectronTabSurface", () => {
       readonly disposition: "foreground" | "background";
       readonly openerHadUserGesture: boolean;
       readonly selectAfterBlur: boolean;
+      readonly agentActing: boolean;
     }): Promise<void> {
       mountGuestForTile();
       const webview = mountedGuestWebview();
@@ -1293,11 +1294,17 @@ describe("ElectronTabSurface", () => {
       vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(
         600,
       );
-      const sessions = startPageSessions(null);
+      // While the agent acts, the person already holds the tab's size.
+      const sessions = startPageSessions(
+        open.agentActing ? JSON.stringify(["window-a", NODE.instanceId]) : null,
+      );
       const viewport = sessions.viewports["tab-1"];
       if (viewport === undefined) throw new Error("expected a viewport");
       state.sessions = {
         ...sessions,
+        items: open.agentActing
+          ? agentHeldSessions(true).items
+          : sessions.items,
         viewports: {
           "tab-1": {
             ...viewport,
@@ -1344,6 +1351,7 @@ describe("ElectronTabSurface", () => {
       disposition: "foreground",
       openerHadUserGesture: true,
       selectAfterBlur: false,
+      agentActing: false,
     } as const;
 
     it.each([
@@ -1369,6 +1377,13 @@ describe("ElectronTabSurface", () => {
         label:
           "is not given the claim by an automatic foreground open after a press",
         open: { ...PERSON, openerHadUserGesture: false },
+        mounted: "tile-2",
+        claims: 0,
+      },
+      {
+        label:
+          "is not given the claim by a link an agent opens in a tab the person holds",
+        open: { ...PERSON, agentActing: true },
         mounted: "tile-2",
         claims: 0,
       },

@@ -29,7 +29,6 @@
   "browser-tests/canvas-note-fit.spec.ts": 3.6,
   "browser-tests/canvas-play.spec.ts": 239.9,
   "browser-tests/canvas-selection.spec.ts": 12.5,
-  "browser-tests/canvas-structure.spec.ts": 50.2,
   "browser-tests/canvas-tab-rename.spec.ts": 2.8,
   "browser-tests/canvas-tab-strip-overflow.spec.ts": 13,
   "browser-tests/canvas-touch-map.spec.ts": 5.8,

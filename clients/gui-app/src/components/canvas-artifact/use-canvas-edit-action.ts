@@ -4,7 +4,6 @@ import type {
   EpicEditArtboardResponse,
 } from "@traycer/protocol/host/epic/artboard-edit";
 import { useArtboardEdit } from "./use-artboard-edit";
-import { isCanvasStructureEdit } from "./canvas-structure-identity";
 import {
   sameCanvasElement,
   useCanvasSelectionStore,
@@ -67,16 +66,7 @@ export function useCanvasEditAction(artifactId: string) {
     }
     try {
       setMessage(null);
-      const result = await mutation.mutateAsync({
-        selection,
-        edit,
-        ...(isCanvasStructureEdit(edit)
-          ? {
-              structureGeneration:
-                useCanvasSelectionStore.getState().generation,
-            }
-          : {}),
-      });
+      const result = await mutation.mutateAsync({ selection, edit });
       if (result.ok) return result;
       setMessage(result.detail);
       return MAY_BE_IN_FILE.has(result.reason) ? "unknown" : null;
@@ -86,20 +76,10 @@ export function useCanvasEditAction(artifactId: string) {
       return mayBeSaved ? "unknown" : null;
     }
   };
-  /** The host's answer once it saved the edit, else `null`. */
-  const apply = async (
-    selection: CanvasSelection,
-    edit: ArtboardEdit,
-  ): Promise<SavedCanvasEdit | null> => {
-    const result = await attempt(selection, edit);
-    return result === "unknown" ? null : result;
-  };
   return {
     attempt,
-    apply,
     message,
     setMessage,
     pending: mutation.isPending,
-    computerNeeded: mutation.computerNeeded,
   };
 }

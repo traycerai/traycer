@@ -11,6 +11,7 @@ import {
   WAKE_RETRY_EPISODE_MS,
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 
 /**
  * THE wake-episode window now lives in the reconnect engine
@@ -61,11 +62,12 @@ export function retryClosedChatSessions(
     if (state.connectionStatus !== "closed") {
       continue;
     }
+    const fatalCode = state.fatalClose?.code;
     appLogger.info("[chat-session] wake retry for closed session", {
       reason,
       epicId: handle.epicId,
       chatId: handle.chatId,
-      fatalCode: state.fatalClose?.code ?? null,
+      fatalCode: fatalCode === undefined ? null : remoteCodeForLog(fatalCode),
     });
     attempted.push(handle);
     try {

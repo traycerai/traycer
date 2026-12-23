@@ -6195,6 +6195,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           onAwareness: () => undefined,
           onUnavailable: () => undefined,
           onSessionRecords: () => {},
+          onPlacedRefused: () => {},
           onBodySync: () => undefined,
           onConnectionStatus: () => undefined,
         },

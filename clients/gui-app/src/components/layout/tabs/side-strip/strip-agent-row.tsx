@@ -87,6 +87,7 @@ export function StripAgentRow(props: {
   return (
     <button
       type="button"
+      data-sidebar-pick=""
       data-testid={`strip-agent-${agent.id}`}
       data-status={agent.status}
       aria-label={onScreen ? `${label}, on screen` : label}

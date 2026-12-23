@@ -147,6 +147,16 @@ export function laneBodyTranslationOf(
             : { publishedSeq: event.publishedSeq }),
         },
       };
+    case "doc-placed-refused":
+      return {
+        kind: "room-event",
+        event: {
+          kind: "room-placed-refused",
+          artifactRoomId: event.docId,
+          docGuid: event.docGuid,
+          placedId: event.placedId,
+        },
+      };
     case "doc-awareness":
       return {
         kind: "room-event",

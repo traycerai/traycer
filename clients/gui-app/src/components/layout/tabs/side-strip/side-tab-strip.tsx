@@ -24,6 +24,7 @@ import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { useStatusBarVisible } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
+import { useDockedSidebarStore } from "@/stores/layout/docked-sidebar-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTitleBarDraggingSuppressed } from "@/stores/layout/title-bar-drag-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -33,6 +34,7 @@ import {
   NO_FIXED_SYSTEM_ITEMS,
 } from "./fixed-system-items";
 import {
+  useMobileSidebarButton,
   useMobileStripForm,
   useSideStripCollapseOffered,
   useSideStripDrawnCollapsed,
@@ -101,7 +103,7 @@ export function SideTabStrip(props: {
   const widthPx =
     mobileForm === null ? storedWidthPx : SIDE_STRIP_DEFAULT_WIDTH_PX;
   const collapseOffered = useSideStripCollapseOffered();
-  const statusBarShown = useStatusBarVisible();
+  const clearsHomeIndicator = useStripClearsHomeIndicator();
   const variant: SideTabRowVariant = collapsed ? "collapsed" : "expanded";
   const stripRef = useRef<HTMLElement | null>(null);
   const widthEasing = useCollapseWidthEasing(stripRef);
@@ -117,6 +119,8 @@ export function SideTabStrip(props: {
     });
   }, [collapseOffered, stopWidthEasing]);
   const dragClass = useStripDragClass();
+  const hideDocked = useHideDockedSidebar();
+  const onToggleCollapsed = collapseOffered ? widthEasing.toggle : null;
   const surfaceRef = useLayoutSurface("topBar");
   const bindStrip = useCallback(
     (node: HTMLElement | null) => {
@@ -154,7 +158,7 @@ export function SideTabStrip(props: {
             widthEasing.easing &&
               "transition-[width] duration-(--panel-motion-duration) ease-spring",
             dragClass,
-            mobileForm !== null && !statusBarShown && "pb-safe-bottom",
+            clearsHomeIndicator && "pb-safe-bottom",
           )}
           style={{ width: collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : widthPx }}
         >
@@ -177,7 +181,7 @@ export function SideTabStrip(props: {
                 onNewTab={controller.onNewTab}
                 tabs={controller.tabs}
                 onCloseTab={controller.onClose}
-                onToggleCollapsed={collapseOffered ? widthEasing.toggle : null}
+                onToggleCollapsed={hideDocked ?? onToggleCollapsed}
                 taskCount={controller.tabs.length}
                 openTabRows={mobileForm !== null}
               />
@@ -237,6 +241,25 @@ export function SideTabStrip(props: {
       </HoverCardGroup>
     </ColumnEdgeContext.Provider>
   );
+}
+
+/** The phone shell's strip over nothing; hidden, the drawer that holds it clears it. */
+function useStripClearsHomeIndicator(): boolean {
+  const mobileForm = useMobileStripForm();
+  const statusBarShown = useStatusBarVisible();
+  return mobileForm !== null && mobileForm !== "hidden" && !statusBarShown;
+}
+
+/**
+ * Puts the open Duo's docked sidebar away; `null` where the strip is not that.
+ * Slid over the content instead, a swipe or a tap beside it closes it.
+ */
+function useHideDockedSidebar(): (() => void) | null {
+  const duo = useMobileSidebarButton() !== null;
+  const docked = useMobileStripForm() === "expanded";
+  const setDocked = useDockedSidebarStore((state) => state.setDocked);
+  if (!duo || !docked) return null;
+  return () => setDocked(false);
 }
 
 /**

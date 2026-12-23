@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom";
+import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import type { ReactNode } from "react";
 import { ContentMinimapButton } from "@/components/minimap/content-minimap-button";
 import { MobileFrontTabInHeader } from "@/components/epic-canvas/mobile/mobile-front-tab-header";
@@ -46,6 +48,8 @@ interface MobileCurrentTileBarProps {
   readonly onSwitch: (() => void) | null;
   /** What the pane's header carries past the tile's own controls. */
   readonly trailing: ReactNode;
+  /** Only the engaged pane contributes navigation to the shared rail. */
+  readonly railEngaged?: boolean | undefined;
 }
 
 /**
@@ -81,7 +85,7 @@ function MobileCurrentTileBarBody(
     readonly label: MobileTileLabelParts;
   },
 ) {
-  const { epicId, tabId, tile, onSwitch, trailing, label } = props;
+  const { epicId, tabId, tile, onSwitch, label } = props;
 
   // A chat is the one tile kind whose own stream can be away while its content
   // stays on screen with nothing said about it. Terminals already overlay
@@ -147,7 +151,6 @@ function MobileCurrentTileBarBody(
   const titleClassName =
     "min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground";
   const chatId = tileChatId(tile);
-
   return (
     <div
       data-mobile-shell-touch-scope=""
@@ -213,24 +216,40 @@ function MobileCurrentTileBarBody(
             </span>
           </Button>
         )}
-        <ContentMinimapButton tileInstanceId={tile.instanceId} />
-        {onSwitch === null ? null : (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Switch tab"
-            data-testid="mobile-tile-switch-button"
-            className="shrink-0"
-            onClick={onSwitch}
-          >
-            <SquareStack aria-hidden="true" />
-          </Button>
-        )}
-        {trailing}
+        <MobileTileActions {...props} />
+        {props.trailing}
       </div>
     </div>
   );
+}
+
+function MobileTileActions(props: MobileCurrentTileBarProps): ReactNode {
+  const { tabId, tile, onSwitch, railEngaged } = props;
+  const rail = useMobileHeaderStore((state) =>
+    state.railSlot?.dataset.tabId === tabId ? state.railSlot : null,
+  );
+  const actions = (
+    <>
+      <ContentMinimapButton tileInstanceId={tile.instanceId} />
+      {onSwitch === null ? null : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Switch tab"
+          data-testid="mobile-tile-switch-button"
+          className="shrink-0"
+          onClick={onSwitch}
+        >
+          <SquareStack aria-hidden="true" />
+        </Button>
+      )}
+    </>
+  );
+
+  if (rail === null || railEngaged === undefined || onSwitch === null)
+    return actions;
+  return railEngaged ? createPortal(actions, rail, tile.instanceId) : null;
 }
 
 /**

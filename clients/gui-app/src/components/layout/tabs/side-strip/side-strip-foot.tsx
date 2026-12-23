@@ -32,7 +32,11 @@ import { showsAccountMenu, useAuthStore } from "@/stores/auth/auth-store";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import type { SideTabRowVariant } from "./side-tab-row";
 import { NavRowButton } from "./side-strip-nav-rows";
-import { hostHealthOf, type HostHealth } from "./side-strip-host-health";
+import {
+  hostHealthOf,
+  useMessagesPausedForLong,
+  type HostHealth,
+} from "./side-strip-host-health";
 import {
   SIDE_STRIP_ACCOUNT_ROW_CLASS,
   SIDE_STRIP_FOOT_CLASS,
@@ -168,19 +172,45 @@ export function SideStripAccount(props: {
       <SignInButton layout="compact" />
     );
   }
-  const avatarUrl = profile.avatarUrl ?? null;
   return (
-    <UserMenu
+    <AccountMenu
+      variant={props.variant}
       userName={profile.userName}
       email={profile.email}
-      avatarUrl={avatarUrl}
+      avatarUrl={profile.avatarUrl ?? null}
+    />
+  );
+}
+
+/**
+ * The user menu behind the account row. A `degraded` host changes the row's
+ * dot alone and says why on hover, in place of the name the row already
+ * shows: the host is connected and everything on it works, so the row keeps
+ * its name.
+ */
+function AccountMenu(props: {
+  readonly variant: SideTabRowVariant;
+  readonly userName: string;
+  readonly email: string;
+  readonly avatarUrl: string | null;
+}): ReactNode {
+  const host = useAccountHostReading();
+  return (
+    <UserMenu
+      userName={props.userName}
+      email={props.email}
+      avatarUrl={props.avatarUrl}
       showAppSettings
+      triggerTooltip={
+        host.health === "degraded" ? HOST_MESSAGES_DELAYED_NOTE : null
+      }
       trigger={
         <AccountRowButton
           variant={props.variant}
-          userName={profile.userName}
-          email={profile.email}
-          avatarUrl={avatarUrl}
+          userName={props.userName}
+          email={props.email}
+          avatarUrl={props.avatarUrl}
+          host={host}
         />
       }
     />
@@ -242,12 +272,19 @@ function AccountRowButton(
     readonly userName: string;
     readonly email: string;
     readonly avatarUrl: string | null;
+    readonly host: AccountHostReading;
   },
 ): ReactNode {
-  const { variant, userName, email, avatarUrl, className, ...buttonProps } =
-    props;
+  const {
+    variant,
+    userName,
+    email,
+    avatarUrl,
+    host,
+    className,
+    ...buttonProps
+  } = props;
   const collapsed = variant === "collapsed";
-  const host = useAccountHostReading();
   const avatar = (
     <span className="relative flex shrink-0">
       <UserMenuAvatar userName={userName} email={email} avatarUrl={avatarUrl} />
@@ -283,7 +320,14 @@ function AccountRowButton(
             <span className="truncate text-ui-sm font-medium text-foreground">
               {userName}
             </span>
-            <AccountHostLine health={host.health} hostName={host.hostName} />
+            {host.hostName === null ? null : (
+              <span
+                data-testid="side-strip-host-line"
+                className="truncate text-ui-xs text-muted-foreground"
+              >
+                {host.hostName}
+              </span>
+            )}
           </span>
           <ChevronsUpDown
             aria-hidden
@@ -296,39 +340,11 @@ function AccountRowButton(
 }
 
 // `degraded` is a host that is serving - connected, running agents - whose
-// messages to and from agents on the account's other hosts are paused. It is
-// never shown as unavailable: everything on this host still works.
-/**
- * The account row's second line. The row is a fixed two-line height, so a
- * degraded host's line takes the host name's place rather than stacking a
- * third line under it.
- */
-function AccountHostLine(props: {
-  readonly health: HostHealth;
-  readonly hostName: string | null;
-}): ReactNode {
-  if (props.health === "degraded") {
-    return (
-      <span
-        data-testid="side-strip-host-degraded"
-        className="truncate text-ui-xs text-warning-foreground"
-      >
-        {HOST_DEGRADED_LINE}
-      </span>
-    );
-  }
-  if (props.hostName === null) return null;
-  return (
-    <span
-      data-testid="side-strip-host-line"
-      className="truncate text-ui-xs text-muted-foreground"
-    >
-      {props.hostName}
-    </span>
-  );
-}
-
-const HOST_DEGRADED_LINE = "Degraded: cross-host messages paused";
+// messages to and from agents on the account's other hosts have been paused
+// for a while. It is never shown as unavailable: everything on this host
+// still works.
+const HOST_MESSAGES_DELAYED_NOTE =
+  "Messages to and from agents on your other computers are delayed.";
 
 const HOST_HEALTH_FILL: Readonly<Record<HostHealth, string>> = {
   ready: "bg-success",
@@ -340,24 +356,28 @@ const HOST_HEALTH_FILL: Readonly<Record<HostHealth, string>> = {
 
 const HOST_HEALTH_LABEL: Readonly<Record<HostHealth, string>> = {
   ready: "Host connected",
-  degraded: `Host connected. ${HOST_DEGRADED_LINE}`,
+  degraded: `Host connected. ${HOST_MESSAGES_DELAYED_NOTE}`,
   pending: "Host connecting",
   down: "Host unavailable",
   unknown: "No host",
 };
 
-/** The app-wide host's health and name, for the account row. */
-function useAccountHostReading(): {
+interface AccountHostReading {
   readonly health: HostHealth;
   readonly hostName: string | null;
-} {
+}
+
+/** The app-wide host's health and name, for the account row. */
+function useAccountHostReading(): AccountHostReading {
   const servesFromPool = useServingPeerHostId() === POOL_HOST_ID;
   const hostId = useEffectiveHostId();
   const entry = useHostDirectoryEntry(hostId);
   const lease = useHostLease(hostId);
   // `null` follows the effective host: the same machine `hostId` names, read
   // through the requester the selection layer pins for it.
-  const messaging = useHostCrossHostMessaging(null);
+  const messagesPausedForLong = useMessagesPausedForLong(
+    useHostCrossHostMessaging(null),
+  );
   // Nobody signed in keeps a session redialing, so the lease can stay
   // `connecting` under a cover that says the host cannot be used.
   const nobodySignedIn = useHostDoorState(hostId)?.kind === "nobody-signed-in";
@@ -367,7 +387,7 @@ function useAccountHostReading(): {
   return {
     health: nobodySignedIn
       ? "down"
-      : hostHealthOf(lease?.status ?? null, messaging),
+      : hostHealthOf(lease?.status ?? null, messagesPausedForLong),
     hostName: entry?.label ?? null,
   };
 }

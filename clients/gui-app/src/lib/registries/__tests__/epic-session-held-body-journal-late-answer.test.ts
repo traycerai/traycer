@@ -113,6 +113,30 @@ async function openWithoutAnswer(
   return world;
 }
 
+/** The device takes none of its notes until they are released. */
+async function holdNotes(): Promise<{
+  readonly asked: () => boolean;
+  readonly release: () => void;
+}> {
+  const { heldBodyJournal } = await import("@/lib/persist/held-body-journal");
+  const { promise, resolve } = Promise.withResolvers<void>();
+  let held = true;
+  const beginPlacing = heldBodyJournal.beginPlacing.bind(heldBodyJournal);
+  const spy = vi
+    .spyOn(heldBodyJournal, "beginPlacing")
+    .mockImplementation((...note) => {
+      const noted = beginPlacing(...note);
+      return held ? promise : noted;
+    });
+  return {
+    asked: () => spy.mock.calls.length > 0,
+    release: () => {
+      held = false;
+      resolve();
+    },
+  };
+}
+
 async function shows(world: World, texts: readonly string[]): Promise<void> {
   await waitFor(() => expect(world.rig.snapshot().shown).toEqual(texts));
   await world.rig.drive();
@@ -290,16 +314,38 @@ it("goes on waiting when the page is opened a second time meanwhile", async () =
   // The answer comes longer after the second opening than a body may stay
   // closed, and the device takes a moment for its note.
   vi.spyOn(performance, "now").mockReturnValue(1_000 + 2 * RESTORE_HOLD_MS);
-  const { heldBodyJournal } = await import("@/lib/persist/held-body-journal");
-  const beginPlacing = heldBodyJournal.beginPlacing.bind(heldBodyJournal);
-  vi.spyOn(heldBodyJournal, "beginPlacing").mockImplementation(
-    async (...note) => {
-      await beginPlacing(...note);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    },
-  );
+  const note = await holdNotes();
   await server.answer();
+  await waitFor(() => expect(note.asked()).toBe(true));
+  await shows(world, line());
+  note.release();
   await shows(world, EXACT);
+}, 20_000);
+
+it("keeps the page open while the device hangs with its note, and then places the edits", async () => {
+  const server = await closeWithEdits();
+  const world = await openWithoutAnswer(server, {});
+  const note = await holdNotes();
+
+  await server.answer();
+  await waitFor(() => expect(note.asked()).toBe(true));
+  await shows(world, line());
+  expect(world.rig.snapshot().suspensions.at(-1) ?? "").not.toContain("true");
+  await world.rig.type(world.edits.append(0, MORE));
+  await shows(world, line(MORE));
+
+  // Every limit of five seconds that runs now ends, in the order they began.
+  server.timeouts.fire(RESTORE_HOLD_MS);
+
+  await waitFor(() =>
+    expect(world.rig.snapshot().shown?.join()).toContain(WORDS),
+  );
+  await world.rig.poolAnswersUntilSettled();
+  const { shown, pool } = world.rig.snapshot();
+  expect(pool).toEqual(shown);
+  expect(shown).toHaveLength(1);
+  expect(world.occurrences(pool, WORDS)).toBe(1);
+  expect(world.occurrences(pool, MORE)).toBe(1);
 }, 20_000);
 
 it("leaves the caret where the person has it", async () => {
