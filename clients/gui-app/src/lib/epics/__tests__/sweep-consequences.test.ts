@@ -191,6 +191,19 @@ describe("consentCoversRow", () => {
       },
     });
 
+  const openPr = (ahead: number): EpicSweepWorktreeRow =>
+    row({
+      note: "not-landed",
+      entry: {
+        ...row({ note: null }).entry,
+        prState: "open",
+        branchStatus: { ahead, behind: 0, mergedIntoDefault: false },
+      },
+    });
+  const onBranch = (
+    over: EpicSweepWorktreeRow,
+    branch: string,
+  ): EpicSweepWorktreeRow => ({ ...over, entry: { ...over.entry, branch } });
   const inUse = (fresh: EpicSweepWorktreeRow): EpicSweepWorktreeRow =>
     row({ note: "in-use", entry: { ...fresh.entry, inUse: true } });
 
@@ -239,6 +252,20 @@ describe("consentCoversRow", () => {
         note: "shared",
         entry: { ...sharedWith("epic-1", "epic-2").entry, uncommittedCount: 1 },
       }),
+      false,
+    ],
+    ["more commits on an open PR", openPr(1), openPr(3), false],
+    ["fewer commits on an open PR", openPr(3), openPr(1), true],
+    [
+      "unlanded work on another branch",
+      unlanded(1),
+      onBranch(unlanded(1), "other"),
+      false,
+    ],
+    [
+      "in use, unlanded work on another branch",
+      inUse(unlanded(1)),
+      inUse(onBranch(unlanded(1), "other")),
       false,
     ],
     ["the same unlanded work", unlanded(1), unlanded(1), true],

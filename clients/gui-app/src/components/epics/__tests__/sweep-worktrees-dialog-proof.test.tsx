@@ -140,8 +140,8 @@ function worktreeEntry(
 
 function safeRow(worktreePath: string, branch: string): EpicSweepWorktreeRow {
   return {
-    entry: worktreeEntry({ worktreePath, branch, inUse: false }),
-    tier: "merged",
+    entry: worktreeEntry({ worktreePath, branch, atBaseCommit: true }),
+    tier: "at-base-commit",
     defaultChecked: true,
     disabled: false,
     note: null,

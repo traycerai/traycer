@@ -154,10 +154,19 @@ export function consentCoversRow(
   }
   if (!mayLoseWork(fresh)) return true;
   if (!mayLoseWork(consented)) return false;
+  // Another branch at the same path is other work, which was not shown.
+  if (fresh.entry.branch !== consented.entry.branch) return false;
+  if (consented.note === "in-use") return true;
+  // The hint does not count commits on a branch whose PR is open or closed.
   return (
-    consented.note === "in-use" ||
-    unprovenRowHint(fresh) === unprovenRowHint(consented)
+    unprovenRowHint(fresh) === unprovenRowHint(consented) &&
+    fresh.entry.uncommittedCount <= consented.entry.uncommittedCount &&
+    aheadCount(fresh) <= aheadCount(consented)
   );
+}
+
+function aheadCount(row: EpicSweepWorktreeRow): number {
+  return row.entry.branchStatus?.ahead ?? 0;
 }
 
 export function selectAllCountCopy(input: {
