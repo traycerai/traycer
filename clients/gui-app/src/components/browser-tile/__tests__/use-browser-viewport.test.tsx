@@ -4104,27 +4104,130 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     },
   );
 
-  it("keeps an agent-held fixed tab at the agent's size through a press, and claims Fit on the first press after the agent's step ends", async () => {
+  it("keeps a size the agent chose through a press, and fits the pane by itself when the agent's step ends", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const agentHeld = { ...LOCAL, agentDriven: true };
-    const { calls, reports, rerender } = await mount(
-      fixedState(false, 1, { width: 390, height: 844 }),
-      agentHeld,
-    );
-    calls.reportViewport.mockClear();
+    const fixed = (revision: number): BrowserViewportState =>
+      fixedState(false, revision, { width: 390, height: 844 });
+    const { calls, reports, rerender } = await mount(fixed(1), agentHeld);
 
     fireEvent.pointerDown(screen.getByTestId("page"));
     await settle();
 
-    expect(reports()).toEqual([]);
-    expect(calls.setViewport).not.toHaveBeenCalled();
+    expect(reports().filter((report) => report.claim)).toEqual([]);
     expect(screen.getByTestId("guest").textContent).toBe("390x844");
 
-    await rerender(fixedState(false, 2, { width: 390, height: 844 }), 1, LOCAL);
+    await rerender(fixed(2), 1, LOCAL);
+
+    expect(reports().filter((report) => report.claim)).toMatchObject([
+      { geometry: FULL },
+    ]);
+    expect(calls.setViewport).not.toHaveBeenCalled();
+  });
+
+  it("claims the pane at once while an agent works on a tab it chose no size for, and leaves the page's size to the host", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    layout.width = 301;
+    const acting = { ...LOCAL, agentDriven: true };
+    const { reports, rerender } = await mount(fitState(false, 1), acting);
+    const pane = { width: 301, height: FULL.height };
+    const guest = () => screen.getByTestId("guest").textContent;
+
+    expect(reports()).toMatchObject([{ claim: true, geometry: pane }]);
+    expect(guest()).toBe("373x632");
+
+    // The host names the new holder before the size lands.
+    await rerender(fitState(true, 2), 1, acting);
+    expect(guest()).toBe("373x632");
+
+    await rerender(
+      { ...fitState(true, 3), applied: { ...pane, dpr: 1 } },
+      1,
+      acting,
+    );
+    expect(guest()).toBe("301x632");
+    expect(reports()).toHaveLength(1);
+  });
+
+  it("only reports a resized pane while an agent acts, without the usual delay, and follows it again once the step ends", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const acting = { ...LOCAL, agentDriven: true };
+    const { calls, reports, rerender } = await mount(fitState(true, 1), acting);
+    calls.reportViewport.mockClear();
+
+    layout.width = 301;
+    act(() => {
+      for (const observer of [...viewportResizeObservers]) observer.trigger();
+    });
+    expect(reports()).toMatchObject([
+      { claim: false, geometry: { width: 301, height: FULL.height } },
+    ]);
+    await settle();
+    expect(screen.getByTestId("guest").textContent).toBe("373x632");
+
+    await rerender(fitState(true, 1), 1, LOCAL);
+    expect(screen.getByTestId("guest").textContent).toBe("none");
+    expect(reports()).toHaveLength(1);
+  });
+
+  it("repeats a claim the host did not take once the agent's step ends, and then stops", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { reports, rerender } = await mount(fitState(false, 1), {
+      ...LOCAL,
+      agentDriven: true,
+    });
+    const claims = (): number =>
+      reports().filter((report) => report.claim).length;
+    await rerender(fitState(false, 1), 1, { ...LOCAL, agentDriven: true });
+    expect(claims()).toBe(1);
+
+    await rerender(fitState(false, 1), 1, LOCAL);
+    expect(claims()).toBe(2);
+    expect(screen.getByTestId("guest").textContent).toBe("none");
+
+    await rerender(fitState(true, 2), 1, LOCAL);
+    expect(claims()).toBe(2);
+  });
+
+  it.each([
+    { name: "a Fit the host confirmed", holder: true },
+    { name: "a claim the host has not answered", holder: false },
+  ])(
+    "shows a size the agent chooses over $name, and takes the Fit back once its step ends",
+    async ({ holder }) => {
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const acting = { ...LOCAL, agentDriven: true };
+      const { reports, rerender } = await mount(fitState(false, 1), acting);
+      const claims = (): number =>
+        reports().filter((report) => report.claim).length;
+      if (holder) await rerender(fitState(true, 2), 1, acting);
+      const chosen: BrowserViewportState = {
+        ...fixedState(false, 4, { width: 390, height: 844 }),
+        fitOwnerId: null,
+      };
+
+      // The host lets the holder go before the chosen size lands.
+      await rerender({ ...fitState(false, 3), fitOwnerId: null }, 1, acting);
+      await rerender(chosen, 1, acting);
+      expect(claims()).toBe(1);
+      expect(screen.getByTestId("guest").textContent).toBe("390x844");
+
+      await rerender(chosen, 1, LOCAL);
+      expect(claims()).toBe(2);
+    },
+  );
+
+  it("leaves a streamed viewer at the agent's default size while the agent works", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { reports } = await mount(fitState(false, 1), {
+      ...LOCAL,
+      native: false,
+      agentDriven: true,
+    });
     fireEvent.pointerDown(screen.getByTestId("page"));
     await settle();
 
-    expect(reports()).toMatchObject([{ claim: true, geometry: FULL }]);
-    expect(calls.setViewport).not.toHaveBeenCalled();
+    expect(reports().filter((report) => report.claim)).toEqual([]);
   });
 
   it("paints the agent's size scaled into the pane while an agent holds the size", async () => {
