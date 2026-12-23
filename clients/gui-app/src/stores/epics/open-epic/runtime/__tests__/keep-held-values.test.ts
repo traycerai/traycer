@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { replaceEqualDeep } from "@tanstack/react-query";
-import { keepHeldValues } from "../keep-held-values";
+import { noteChangedRows } from "../changed-rows";
+import { keepHeldSlice, keepHeldValues } from "../keep-held-values";
 
 function table(titles: Readonly<Record<string, string>>) {
   return {
@@ -84,5 +85,28 @@ describe("keepHeldValues", () => {
     const kept = keepHeldValues(held, next);
     expect(kept).toStrictEqual(next);
     expect(kept === held).toBe(replaceEqualDeep(held, next) === held);
+  });
+});
+
+describe("keepHeldSlice", () => {
+  it("takes rows made from the held ones as they are", () => {
+    const held = table({ a: "A", b: "B" });
+    const byId = { ...held.byId, b: { ...held.byId.b, title: "Renamed" } };
+    noteChangedRows(byId, held.byId, ["b"]);
+    const kept = keepHeldSlice(held, { allIds: [...held.allIds], byId });
+
+    expect(kept.byId).toBe(byId);
+    expect(kept.allIds).toBe(held.allIds);
+  });
+
+  it("compares rows made from others than the held ones", () => {
+    const held = table({ a: "A", b: "B" });
+    const others = table({ a: "A", b: "Between" });
+    const byId = { ...others.byId, b: { ...others.byId.b, title: "Renamed" } };
+    noteChangedRows(byId, others.byId, ["b"]);
+    const kept = keepHeldSlice(held, { ...others, byId });
+
+    expect(kept).toEqual({ ...others, byId });
+    expect(Object.values(kept.byId)[0]).toBe(held.byId.a);
   });
 });

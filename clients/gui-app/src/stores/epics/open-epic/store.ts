@@ -141,7 +141,7 @@ import {
   servesOnlyTheRoom,
   type DocumentStreamMinor,
 } from "./runtime/judge-successor-body";
-import { keepHeldValues } from "./runtime/keep-held-values";
+import { keepHeldSlice } from "./runtime/keep-held-values";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hasDirectTaskTitleReservation } from "@/lib/registries/task-title-admission";
 import { appLogger } from "@/lib/logger";
@@ -2739,7 +2739,7 @@ export function createOpenEpicStore(
     // fresh slot and every sibling keeps its reference - and selectors skip
     // work on exactly that discipline. `structuredClone` erases it one level
     // below the wire's key-grain diff: a slice whose reference moved arrives
-    // with EVERY nested slot re-minted, changed or not. `keepHeldValues`
+    // with EVERY nested slot re-minted, changed or not. `keepHeldSlice`
     // restores it: a deep-equal subtree
     // keeps the object already in state, a changed one stays fresh - so
     // `===` again means "unchanged", clone or no clone.
@@ -2816,7 +2816,7 @@ export function createOpenEpicStore(
   ): void {
     const incoming = projected[key];
     if (incoming === undefined) return;
-    projected[key] = keepHeldValues(current[key], incoming);
+    projected[key] = keepHeldSlice(current[key], incoming);
   }
 
   /**

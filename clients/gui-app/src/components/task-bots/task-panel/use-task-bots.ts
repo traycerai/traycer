@@ -41,6 +41,7 @@ import {
   type ChatProjection,
   type ChatsSlice,
 } from "@/stores/epics/open-epic/types";
+import { changedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 import { keepHeldValues } from "@/stores/epics/open-epic/runtime/keep-held-values";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -59,6 +60,7 @@ import {
   summarizeTaskBots,
   taskAgentsOutsideBots,
   taskBotAgents,
+  summariesWithRow,
   taskChatRowOf,
   type ArchivedTaskBot,
   type BotGroup,
@@ -90,10 +92,26 @@ const rowByChat = new WeakMap<
     readonly row: TaskChatRow;
   }
 >();
+/**
+ * The last rows read for each list of chat ids, which stays the same list
+ * until a chat comes or goes: a change to one chat replaces its row alone.
+ */
+const lastRowsByIds = new WeakMap<
+  readonly string[],
+  {
+    readonly byId: ChatsSlice["byId"];
+    readonly starters: Readonly<Record<string, string>>;
+    readonly rows: ReadonlyArray<TaskChatRow>;
+  }
+>();
 /** The last bots derived for each census, which a changed chat leaves as it is. */
-const summariesByCensus = new WeakMap<
+const lastSummariesByCensus = new WeakMap<
   TaskChatCensus,
-  ReadonlyArray<TaskBotSummary>
+  {
+    readonly rows: ReadonlyArray<TaskChatRow>;
+    readonly inputs: readonly unknown[];
+    readonly bots: ReadonlyArray<TaskBotSummary>;
+  }
 >();
 const entitiesByRows = new WeakMap<
   ReadonlyArray<TaskChatRow>,
@@ -241,11 +259,21 @@ export function taskChatRows(
   if (cached !== undefined && cached.starters === starters) {
     return cached.rows;
   }
-  const rows: TaskChatRow[] = [];
-  for (const id of chats.allIds) {
-    if (!Object.hasOwn(chats.byId, id)) continue;
-    rows.push(heldChatRow(chats.byId[id], starters));
-  }
+  const { allIds, byId } = chats;
+  const last = lastRowsByIds.get(allIds);
+  const changed =
+    last !== undefined && last.starters === starters
+      ? changedRows(last.byId, byId)
+      : null;
+  const rows =
+    last === undefined || changed === null
+      ? allIds.flatMap((id) =>
+          Object.hasOwn(byId, id) ? [heldChatRow(byId[id], starters)] : [],
+        )
+      : rowsWithChanges(last.rows, changed, (id) =>
+          heldChatRow(byId[id], starters),
+        );
+  lastRowsByIds.set(allIds, { byId, starters, rows });
   rowsByChats.set(chats, { starters, rows });
   return rows;
 }
@@ -261,14 +289,75 @@ function heldChatRow(
   return row;
 }
 
-/** `bots`, each bot that reads as it did before kept as the same object. */
+/** `held` with the rows of `changed` read again; `held` itself if all read the same. */
+function rowsWithChanges(
+  held: ReadonlyArray<TaskChatRow>,
+  changed: ReadonlyArray<string>,
+  read: (id: string) => TaskChatRow,
+): ReadonlyArray<TaskChatRow> {
+  const ids = new Set(changed);
+  const rows = held.map((row) =>
+    ids.has(row.id) ? keepHeldValues(row, read(row.id)) : row,
+  );
+  if (rows.every((row, index) => row === held[index])) return held;
+  const sameEntities = rows.every((row, index) =>
+    sameFailureEntity(held[index], row),
+  );
+  const entities = entitiesByRows.get(held);
+  if (sameEntities && entities !== undefined)
+    entitiesByRows.set(rows, entities);
+  return rows;
+}
+
+/** Whether two rows of a chat are read for a failure alike, or both not at all. */
+function sameFailureEntity(left: TaskChatRow, right: TaskChatRow): boolean {
+  return (
+    left.hostId === right.hostId &&
+    (left.archivedAt === null) === (right.archivedAt === null)
+  );
+}
+
+/** How many changed chats are worth carrying over one by one. */
+const FEW_CHANGED_ROWS = 16;
+
+/**
+ * The task's bots, derived again only when a change can move more than a
+ * chat's own line: a new title replaces that chat's row in the last answer. A
+ * bot that reads as it did before stays the same object either way.
+ */
 function heldSummaries(
   census: TaskChatCensus,
-  bots: ReadonlyArray<TaskBotSummary>,
+  rows: ReadonlyArray<TaskChatRow>,
+  inputs: readonly unknown[],
+  derive: () => ReadonlyArray<TaskBotSummary>,
 ): ReadonlyArray<TaskBotSummary> {
-  const held = keepHeldValues(summariesByCensus.get(census), bots);
-  summariesByCensus.set(census, held);
-  return held;
+  const last = lastSummariesByCensus.get(census);
+  const sameInputs =
+    last !== undefined &&
+    inputs.every((input, index) => Object.is(input, last.inputs[index]));
+  const bots =
+    (sameInputs ? carriedSummaries(last.bots, last.rows, rows) : null) ??
+    keepHeldValues(last?.bots, derive());
+  lastSummariesByCensus.set(census, { rows, inputs, bots });
+  return bots;
+}
+
+function carriedSummaries(
+  bots: ReadonlyArray<TaskBotSummary>,
+  held: ReadonlyArray<TaskChatRow>,
+  rows: ReadonlyArray<TaskChatRow>,
+): ReadonlyArray<TaskBotSummary> | null {
+  if (held.length !== rows.length) return null;
+  const moved = rows.flatMap((row, index) =>
+    row === held[index] ? [] : [index],
+  );
+  if (moved.length > FEW_CHANGED_ROWS) return null;
+  let carried: ReadonlyArray<TaskBotSummary> | null = bots;
+  for (const index of moved) {
+    if (carried === null) return null;
+    carried = summariesWithRow(carried, held[index], rows[index]);
+  }
+  return carried;
 }
 
 /**
@@ -433,15 +522,18 @@ export function useOpenTaskBotSummaries(
         () =>
           heldSummaries(
             census,
-            writtenThreadsOnly(
-              summarizeTaskBots({
-                chats: rows,
-                census,
-                activity,
-                needsYou,
-                failures,
-              }),
-            ),
+            rows,
+            [activity, epicId, failures, needsYou],
+            () =>
+              writtenThreadsOnly(
+                summarizeTaskBots({
+                  chats: rows,
+                  census,
+                  activity,
+                  needsYou,
+                  failures,
+                }),
+              ),
           ),
       ),
     [activity, census, epicId, failures, needsYou, rows],
