@@ -5556,6 +5556,20 @@ export function createOpenEpicStore(
     return readSessionRecords(answer?.records ?? []);
   }
 
+  function withinBodyOpening(
+    answer: Promise<SessionRecords>,
+  ): Promise<SessionRecords> {
+    const { promise, resolve } = Promise.withResolvers<SessionRecords>();
+    const timer = bodyScheduler.schedule(HELD_BODY_RESTORE_HOLD_MS, () =>
+      resolve(NO_SESSION_RECORDS),
+    );
+    void answer.then((records) => {
+      timer.cancel();
+      resolve(records);
+    });
+    return promise;
+  }
+
   async function dispatchBodyProgressCarry(
     request: RuntimeWorkerCallRequest<"body/accept-carry">,
     staged: StagedBodyCarries,
@@ -5849,10 +5863,16 @@ export function createOpenEpicStore(
         sessions.length === 0
           ? undefined
           : bodyProgressDestinations.get(artifactId)?.placedDocuments();
-      const records = await askSessionRecords(artifactId, body.docGuid, [
+      const answer = askSessionRecords(artifactId, body.docGuid, [
         ...(placed ?? []),
         ...sessions,
       ]);
+      // The person types on in the document they see. Where there is none yet,
+      // the page does not stay closed for the answer.
+      const records =
+        namedBodies.displayed(artifactId) === null
+          ? await withinBodyOpening(answer)
+          : await answer;
       return { ...body, records };
     },
     endGrant: async (docKey, binding, hold, displayed) => {

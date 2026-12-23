@@ -1474,10 +1474,12 @@ export class OwedBodyWork {
       if (write.sourceGuid !== source.sourceDocGuid) return false;
       const saved = write.native ? nativeBasis : authority;
       const available = pendingWrites.has(write) ? seed : saved;
+      // Without the server's copy only this candidate can show the write.
+      if (available === null)
+        return !write.native && snapshotContainsBodyProof(seed, write.proof);
       if (
-        available === null ||
-        (this.refused.has(write) &&
-          !snapshotContainsBodyProof(available, write.proof))
+        this.refused.has(write) &&
+        !snapshotContainsBodyProof(available, write.proof)
       )
         return false;
       if (write.native)

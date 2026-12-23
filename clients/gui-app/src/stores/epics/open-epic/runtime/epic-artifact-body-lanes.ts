@@ -53,11 +53,17 @@ import {
   MAX_ARTIFACT_SESSION_RECORDS,
   type ArtifactPlacing,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
-import { HELD_BODY_RESTORE_HOLD_MS } from "../held-body-restore-hold";
 import type { EpicRoomEvent } from "./epic-runtime-events";
 import { isMethodIncompatibleClose } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { laneBodyTranslationOf } from "./lane-body-translation";
+
+/**
+ * How long a connected host may leave a question about held edits unanswered.
+ * The person goes on typing meanwhile, and without the answer words they typed
+ * can stand twice.
+ */
+const SESSION_RECORDS_SILENCE_MS = 60_000;
 
 export interface EpicArtifactBodyLanesSources {
   readonly epicId: string;
@@ -745,7 +751,7 @@ export function createEpicArtifactBodyLanes(
       const answer = await lane.adapter.readSessionRecords({
         docGuid,
         sessions: sessions.slice(-MAX_ARTIFACT_SESSION_RECORDS),
-        waitMs: HELD_BODY_RESTORE_HOLD_MS,
+        waitMs: SESSION_RECORDS_SILENCE_MS,
       });
       return answer.flatMap((record) =>
         record?.result === "record"
