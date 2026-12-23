@@ -1,6 +1,5 @@
 import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient } from "@tanstack/react-query";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import {
   CommandPaletteShell,
@@ -20,6 +19,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE COMMAND PALETTE LISTING A TASK'S BOTS.
@@ -114,9 +114,7 @@ function BotsList(props: PaletteRootListProps): ReactElement {
   return <RootView {...props} items={items} loading={loading} />;
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "palette-task-bots",

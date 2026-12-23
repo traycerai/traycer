@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { DefaultViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import {
   ComposerRowLead,
@@ -16,6 +15,7 @@ import {
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE VIEW EYE IN A COMPOSER FOOTER ROW (New task), in real Chrome.
@@ -25,9 +25,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * a trailing stand-in. `?w=320`: the row in a box that wide, as in a narrow
  * surface. `?detailed=1`: Detailed view is selected. `?theme=dark`: dark theme.
  */
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "courier-detailed-view-eye",

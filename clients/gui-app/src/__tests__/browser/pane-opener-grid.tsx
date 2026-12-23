@@ -1,5 +1,5 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { LazyMotion, domMax } from "motion/react";
 import { DndContext } from "@dnd-kit/core";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -44,6 +44,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE PANE OPENER'S CATEGORIZED GRID, in real Chrome, in either theme.
@@ -464,9 +465,7 @@ const router: KeybindingRouter = {
   canGoForward: () => false,
 };
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = new MockRunnerHost({
   signInUrl: "https://auth.traycer.invalid/sign-in",
   authnBaseUrl: "http://127.0.0.1:1",

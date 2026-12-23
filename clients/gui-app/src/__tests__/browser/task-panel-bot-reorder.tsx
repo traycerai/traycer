@@ -8,7 +8,6 @@ import {
 } from "react";
 /* oxlint-disable react/only-export-components -- Browser fixture keeps its components with the probe that drives them. */
 import { useDroppable } from "@dnd-kit/core";
-import { QueryClient } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -61,6 +60,7 @@ import { createComposerPickerStore as makePickerStore } from "@/components/chat/
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const EPIC_ID = "bot-reorder-task";
 const HOST_ID = mockLocalHostEntry.hostId;
@@ -318,9 +318,7 @@ function makeMeta(): EarlyMetaEpic {
   };
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 let measuringListRenders = false;
 const listRenderCounts = new Map<string, number>();
 const listRenderSamples: number[][] = [];

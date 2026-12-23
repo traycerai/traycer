@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { ReactFlowProvider, type NodeProps } from "@xyflow/react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { PrOwnerRef } from "@traycer/protocol/host/pr-schemas";
@@ -60,6 +60,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE MARKS ON THE GRAPH, PR OWNERS, BROWSER DRIVERS AND THE PALETTE, in real
@@ -681,9 +682,7 @@ function PaletteOpener(): ReactNode {
   return <CommandPaletteShell ctx={PALETTE_CTX} RootList={BotsRootList} />;
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",

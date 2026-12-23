@@ -10,7 +10,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
 import { createRoot } from "react-dom/client";
 import { Info } from "lucide-react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -165,6 +165,7 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout-editor/layout-editor.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE CANVAS INTERACTION REGRESSION (L-115 .. L-135), in real Chrome with real
@@ -634,9 +635,7 @@ function resetLayout(): void {
   }
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 /**
  * The indicator answer `setIndicators` last gave, kept on EVERY

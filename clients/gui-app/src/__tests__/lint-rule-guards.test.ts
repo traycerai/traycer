@@ -1137,6 +1137,46 @@ describe("eslint config: test-files block deliberately exempts selectById (chara
   );
 });
 
+describe("a browser test page's query client", () => {
+  const CODE =
+    'import { QueryClient } from "@tanstack/react-query";\nexport const client = new QueryClient();\n';
+
+  async function pageQueryClientReports(relativePath: string): Promise<number> {
+    const eslint = new ESLint({ cwd: guiAppRoot });
+    const [result] = await eslint.lintText(CODE, {
+      filePath: path.join(guiAppRoot, relativePath),
+    });
+    return result.messages.filter(
+      (message) =>
+        message.ruleId === "no-restricted-syntax" &&
+        message.message.includes("createPageQueryClient"),
+    ).length;
+  }
+
+  it("cannot be built by the page itself", async () => {
+    expect(
+      await pageQueryClientReports("src/__tests__/browser/phone-drawer.tsx"),
+    ).toBe(1);
+  });
+
+  it("is built by the shared helper", async () => {
+    expect(
+      await pageQueryClientReports(
+        "src/__tests__/browser/page-query-client.ts",
+      ),
+    ).toBe(0);
+  });
+
+  it("keeps the other test-file bans on a page", async () => {
+    const rules = await calculatedRulesFor(
+      "src/__tests__/browser/phone-drawer.tsx",
+    );
+    expect(
+      configRuleValueMentions(rules?.["no-restricted-syntax"], "tabActivate"),
+    ).toBe(true);
+  });
+});
+
 describe("selection test writes", () => {
   const testPath = "src/lib/host/__tests__/selection-authority-fixture.test.ts";
   const store = "@/stores/host/selection-authority-store";

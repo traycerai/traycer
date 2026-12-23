@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -38,6 +38,7 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const FIXTURE_TOKEN = "sandbox-layout-fixture-token";
 const AUTHN_BASE_URL = "http://127.0.0.1:9";
@@ -77,12 +78,8 @@ recordNegotiatedHostManifest("fixture-settings-failure", {
   "host.sandbox.repairGuestConfiguration": { major: 1, minor: 1 },
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: false, staleTime: Infinity },
-    mutations: { retry: false },
-  },
-});
+const queryClient = createPageQueryClient();
+queryClient.setQueryDefaults([], { staleTime: Infinity });
 class SandboxLayoutRunnerHost extends MockRunnerHost {
   override readonly environmentTransport = createFakeEnvironmentCloudTransport({
     environments: () => [PERSONAL_ENVIRONMENT],

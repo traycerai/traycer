@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-form-context";
 import { SideStripNavRows } from "@/components/layout/tabs/side-strip/side-strip-nav-rows";
@@ -13,6 +12,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE SIDE STRIP'S NOTIFICATIONS DRAWER IN A NARROW WINDOW, in real Chrome.
@@ -36,9 +36,7 @@ useAuthStore.getState().setSignedIn(
   [],
 );
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "notifications-drawer-narrow",

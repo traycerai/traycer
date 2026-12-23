@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { NativeBrowserToolbar } from "@/components/browser-tile/native-browser-toolbar";
 import type { TileController } from "@/components/epic-canvas/renderers/tile-controller";
@@ -11,8 +11,9 @@ import { RunnerHostContext } from "@/providers/runner-host-context";
 import { TILE } from "./browser-controller-stubs";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
-const queryClient = new QueryClient();
+const queryClient = createPageQueryClient();
 const runnerHost = new MockRunnerHost({
   signInUrl: "https://auth.example/sign-in",
   authnBaseUrl: "https://auth.example",

@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -71,6 +71,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const HOST_A = "landing-start-host-a";
 const HOST_B = "landing-start-host-b";
@@ -177,12 +178,8 @@ let directoryEntries: readonly HostDirectoryEntry[] = [];
 const sandboxCreates: SandboxCreateRequest[] = [];
 const messengers: Array<MockHostMessenger<HostRpcRegistry>> = [];
 let requestCounter = 0;
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: false, gcTime: 0 },
-    mutations: { retry: false },
-  },
-});
+const queryClient = createPageQueryClient();
+queryClient.setQueryDefaults([], { gcTime: 0 });
 const localHost = {
   hostId: HOST_A,
   websocketUrl: "ws://127.0.0.1:9/host-a",
