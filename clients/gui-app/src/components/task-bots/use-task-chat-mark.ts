@@ -1,10 +1,13 @@
 import { use, useCallback, useSyncExternalStore } from "react";
+import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import type {
   ChatAppearance,
   ChatAppearanceMark,
 } from "@traycer/protocol/host/epic/chat-appearance";
+import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import {
+  sameTaskChatHost,
   taskChatMarkKind,
   type TaskChatMarkState,
   type TaskChatTabIdentity,
@@ -16,15 +19,27 @@ import {
 } from "@/lib/bots-in-tasks";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import {
+  getChatLiveMove,
+  subscribeChatLiveMoves,
+} from "@/lib/chats/chat-live-move-state";
+import {
+  findCachedCloudChatRowForHost,
+  isConcreteChatHostId,
+  matchesCloudChatTaskQueryKey,
+} from "@/lib/chats/chat-tab-ownership";
+import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
+import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * The resolved mark for a chat of an open task, carrying a bot's saved
@@ -409,6 +424,349 @@ function readNullMark(): ResolvedTaskChatMark | null {
   return null;
 }
 
+function resolveCloudRowTaskChatMark(
+  state: OpenEpicState,
+  chatId: string,
+  cloudRow: CloudChatSummaryV16,
+): ResolvedTaskChatMark | null {
+  if (cloudRow.chatKind === "bot") {
+    return { kind: "bot", chatId, appearance: null };
+  }
+  if (cloudRow.chatKind === "thread" || cloudRow.threadOf !== undefined) {
+    return THREAD_MARK;
+  }
+  if (cloudRow.chatKind === "agent") {
+    return AGENT_MARK;
+  }
+  if (cloudRow.parentChatId === null) {
+    return { kind: "bot", chatId, appearance: null };
+  }
+  if (Object.hasOwn(state.artifacts.byId, cloudRow.parentChatId)) {
+    return null;
+  }
+  if (Object.hasOwn(state.chats.byId, cloudRow.parentChatId)) {
+    return AGENT_MARK;
+  }
+  return null;
+}
+
+/**
+ * Whether the task's `record` is the chat that moved, not a clone or a
+ * collaborator's chat sharing its id.
+ */
+function recordIsMovedChat(input: {
+  readonly record: ChatProjection;
+  readonly chat: TaskChatTabIdentity;
+  readonly cloudRow: CloudChatSummaryV16 | null;
+  readonly sourceHostId: string | null;
+}): boolean {
+  const { record, chat, cloudRow, sourceHostId } = input;
+  if (chat.ownerUserId !== null && record.userId !== chat.ownerUserId) {
+    return false;
+  }
+  if (cloudRow === null) {
+    return sameTaskChatHost(sourceHostId, record.hostId);
+  }
+  return (
+    record.userId === null ||
+    record.userId === cloudRow.identity.ownerUserId ||
+    (cloudRowIsViewersOwn(cloudRow) && record.ownedByViewer)
+  );
+}
+
+/** The mark of the task's own record, read on the host that record names. */
+function recordedTaskChatMark(
+  state: OpenEpicState,
+  chat: TaskChatTabIdentity,
+  record: ChatProjection,
+): ResolvedTaskChatMark | null {
+  const kind = taskChatMarkKind(state, { ...chat, hostId: record.hostId });
+  if (kind === null) return null;
+  if (kind === "thread") return THREAD_MARK;
+  if (kind === "agent") return AGENT_MARK;
+  return {
+    kind: "bot",
+    chatId: chat.chatId,
+    appearance: record.appearance ?? null,
+  };
+}
+
+/**
+ * Resolves a task chat mark when the tab's bound host differs from the task
+ * session's local projection (e.g. a bot moved to another computer while the
+ * epic session still holds its pre-move record on the old host).
+ *
+ * Only resolves when an active live move or cached `epic.listCloudChats` row
+ * positively confirms `chat.hostId` as the bot's current owning host, so an
+ * unrelated clone on another host still falls back to `null`.
+ */
+function resolveMovedTaskChatMark(
+  handle: OpenEpicStoreHandle,
+  queryClient: QueryClient | null,
+  chat: TaskChatTabIdentity,
+): ResolvedTaskChatMark | null {
+  const hostId = chat.hostId;
+  if (!isConcreteChatHostId(hostId)) return null;
+  const liveMove = getChatLiveMove(handle.epicId, chat.chatId);
+  const liveMoveMatches =
+    liveMove?.phase === "moving" && liveMove.targetHostId === hostId;
+  const viewerUserId = useAuthStore.getState().profile?.userId ?? null;
+  const cloudRow =
+    queryClient === null
+      ? null
+      : findCachedCloudChatRowForHost({
+          queryClient,
+          epicId: handle.epicId,
+          chatId: chat.chatId,
+          hostId,
+          ownerUserId: chat.ownerUserId,
+          viewerUserId,
+        });
+  if (!liveMoveMatches && cloudRow === null) return null;
+
+  const state = handle.store.getState();
+  const record = chatRow(state.chats.byId, chat.chatId);
+  if (
+    record !== null &&
+    recordIsMovedChat({
+      record,
+      chat,
+      cloudRow,
+      sourceHostId: liveMove?.sourceHostId ?? null,
+    })
+  ) {
+    return recordedTaskChatMark(state, chat, record);
+  }
+  return cloudRow === null
+    ? null
+    : resolveCloudRowTaskChatMark(state, chat.chatId, cloudRow);
+}
+
+interface ObservedMovedMarkEntry {
+  readonly chat: TaskChatTabIdentity;
+  readonly queryClient: QueryClient | null;
+  mark: ResolvedTaskChatMark | null;
+  readonly listeners: Set<() => void>;
+}
+
+interface SharedMovedMarkObserver {
+  readonly byKey: Map<string, ObservedMovedMarkEntry>;
+  readonly previewByKey: Map<string, ResolvedTaskChatMark | null>;
+  readonly queryWatchers: Map<
+    QueryClient,
+    { count: number; unsubscribe: () => void }
+  >;
+  lastChats: OpenEpicState["chats"] | undefined;
+  lastCensus: TaskChatCensus | undefined;
+  stopStore: (() => void) | null;
+  stopLiveMoves: (() => void) | null;
+}
+
+const MOVED_MARK_OBSERVERS = new WeakMap<
+  OpenEpicStore,
+  SharedMovedMarkObserver
+>();
+
+function movedMarkObserverFor(store: OpenEpicStore): SharedMovedMarkObserver {
+  let observer = MOVED_MARK_OBSERVERS.get(store);
+  if (observer === undefined) {
+    observer = {
+      byKey: new Map(),
+      previewByKey: new Map(),
+      queryWatchers: new Map(),
+      lastChats: undefined,
+      lastCensus: undefined,
+      stopStore: null,
+      stopLiveMoves: null,
+    };
+    MOVED_MARK_OBSERVERS.set(store, observer);
+  }
+  return observer;
+}
+
+function recomputeMovedMarks(
+  handle: OpenEpicStoreHandle,
+  observer: SharedMovedMarkObserver,
+): void {
+  observer.previewByKey.clear();
+  for (const watched of Array.from(observer.byKey.values())) {
+    const resolved = resolveMovedTaskChatMark(
+      handle,
+      watched.queryClient,
+      watched.chat,
+    );
+    if (resolvedTaskChatMarksEqual(watched.mark, resolved)) continue;
+    watched.mark = resolved;
+    for (const notify of Array.from(watched.listeners)) {
+      notify();
+    }
+  }
+}
+
+function attachMovedMarkWatchers(
+  handle: OpenEpicStoreHandle,
+  observer: SharedMovedMarkObserver,
+  queryClient: QueryClient | null,
+): void {
+  if (observer.stopStore === null) {
+    const initial = handle.store.getState();
+    observer.lastChats = initial.chats;
+    observer.lastCensus = taskChatCensus(initial);
+    observer.stopStore = handle.store.subscribe(() => {
+      const next = handle.store.getState();
+      const census = taskChatCensus(next);
+      if (next.chats === observer.lastChats && census === observer.lastCensus) {
+        return;
+      }
+      observer.lastChats = next.chats;
+      observer.lastCensus = census;
+      recomputeMovedMarks(handle, observer);
+    });
+  }
+  if (observer.stopLiveMoves === null) {
+    observer.stopLiveMoves = subscribeChatLiveMoves(() => {
+      recomputeMovedMarks(handle, observer);
+    });
+  }
+  if (queryClient !== null) {
+    const existing = observer.queryWatchers.get(queryClient);
+    if (existing !== undefined) {
+      existing.count += 1;
+    } else {
+      const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+        if (
+          event.type !== "added" &&
+          event.type !== "updated" &&
+          event.type !== "removed"
+        ) {
+          return;
+        }
+        // The cache's queries are untyped, so their keys are `any`.
+        const queryKey: unknown = event.query.queryKey;
+        if (
+          !Array.isArray(queryKey) ||
+          !matchesCloudChatTaskQueryKey(queryKey, handle.epicId, "")
+        ) {
+          return;
+        }
+        recomputeMovedMarks(handle, observer);
+      });
+      observer.queryWatchers.set(queryClient, { count: 1, unsubscribe });
+    }
+  }
+}
+
+function detachMovedMarkWatchers(
+  observer: SharedMovedMarkObserver,
+  queryClient: QueryClient | null,
+): void {
+  if (queryClient !== null) {
+    const watcher = observer.queryWatchers.get(queryClient);
+    if (watcher !== undefined) {
+      watcher.count -= 1;
+      if (watcher.count <= 0) {
+        observer.queryWatchers.delete(queryClient);
+        watcher.unsubscribe();
+      }
+    }
+  }
+  if (observer.byKey.size > 0) return;
+  observer.stopStore?.();
+  observer.stopStore = null;
+  observer.stopLiveMoves?.();
+  observer.stopLiveMoves = null;
+  observer.lastChats = undefined;
+  observer.lastCensus = undefined;
+  observer.previewByKey.clear();
+}
+
+function readMovedStoreChatMark(
+  handle: OpenEpicStoreHandle,
+  queryClient: QueryClient | null,
+  chat: TaskChatTabIdentity,
+): ResolvedTaskChatMark | null {
+  const key = chatMarkKey(chat.chatId, chat.ownerUserId, chat.hostId);
+  const observer = movedMarkObserverFor(handle.store);
+  const entry = observer.byKey.get(key);
+  if (entry !== undefined) return entry.mark;
+  const resolved = resolveMovedTaskChatMark(handle, queryClient, chat);
+  const previous = observer.previewByKey.get(key);
+  if (
+    previous !== undefined &&
+    resolvedTaskChatMarksEqual(previous, resolved)
+  ) {
+    return previous;
+  }
+  observer.previewByKey.set(key, resolved);
+  return resolved;
+}
+
+function subscribeMovedStoreChatMark(
+  handle: OpenEpicStoreHandle,
+  queryClient: QueryClient | null,
+  chat: TaskChatTabIdentity,
+  listener: () => void,
+): () => void {
+  const key = chatMarkKey(chat.chatId, chat.ownerUserId, chat.hostId);
+  const observer = movedMarkObserverFor(handle.store);
+  let entry = observer.byKey.get(key);
+  if (entry === undefined) {
+    const mark = resolveMovedTaskChatMark(handle, queryClient, chat);
+    observer.previewByKey.delete(key);
+    entry = { chat, queryClient, mark, listeners: new Set() };
+    observer.byKey.set(key, entry);
+    attachMovedMarkWatchers(handle, observer, queryClient);
+  }
+  entry.listeners.add(listener);
+  return () => {
+    const current = observer.byKey.get(key);
+    if (current === undefined) return;
+    current.listeners.delete(listener);
+    if (current.listeners.size === 0) {
+      observer.byKey.delete(key);
+      detachMovedMarkWatchers(observer, current.queryClient);
+    }
+  };
+}
+
+function useMovedTaskChatMark(
+  handle: OpenEpicStoreHandle | null,
+  chat: TaskChatTabIdentity,
+  enabled: boolean,
+): ResolvedTaskChatMark | null {
+  const queryClient = use(QueryClientContext) ?? null;
+  const { chatId, ownerUserId, hostId } = chat;
+  const active = enabled && handle !== null && isConcreteChatHostId(hostId);
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      active
+        ? subscribeMovedStoreChatMark(
+            handle,
+            queryClient,
+            { chatId, ownerUserId, hostId },
+            onChange,
+          )
+        : noopSubscribe(),
+    [active, handle, queryClient, chatId, ownerUserId, hostId],
+  );
+  const read = useCallback(
+    () =>
+      active
+        ? readMovedStoreChatMark(handle, queryClient, {
+            chatId,
+            ownerUserId,
+            hostId,
+          })
+        : null,
+    [active, handle, queryClient, chatId, ownerUserId, hostId],
+  );
+  return useSyncExternalStore(
+    active ? subscribe : noopSubscribe,
+    active ? read : readNullMark,
+    readNullMark,
+  );
+}
+
 /**
  * The resolved mark (kind and bot appearance) for `chat` in `handle`, sharing
  * one store listener per open task store across all readers.
@@ -439,11 +797,13 @@ export function useResolvedTaskChatMark(
         : readStoreChatMark(store, key, { chatId, ownerUserId, hostId }),
     [store, key, chatId, ownerUserId, hostId],
   );
-  return useSyncExternalStore(
+  const directMark = useSyncExternalStore(
     store === null ? noopSubscribe : subscribe,
     store === null ? readNullMark : read,
     readNullMark,
   );
+  const movedMark = useMovedTaskChatMark(handle, chat, directMark === null);
+  return directMark ?? movedMark;
 }
 
 interface ForeignTaskEntry {

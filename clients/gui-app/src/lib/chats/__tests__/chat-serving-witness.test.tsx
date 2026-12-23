@@ -35,6 +35,11 @@ import {
   type ChatEvictionServing,
 } from "@/lib/chats/chat-serving-witness";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
+import {
+  beginChatLiveMove,
+  failChatLiveMove,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
   EpicSessionContext,
@@ -435,6 +440,7 @@ describe("a machine's chat routed by its own eviction fact", () => {
   afterEach(() => {
     for (const release of released.splice(0)) release();
     cleanup();
+    resetChatLiveMovesForTests();
     state.entry = null;
     machineReadings.length = 0;
   });
@@ -547,6 +553,103 @@ describe("a machine's chat routed by its own eviction fact", () => {
       hostId: POOL_HOST_ID,
       eviction: { served: false, held: false },
     });
+    witness.dispose();
+  });
+
+  function teamSandbox(state: "awake" | "suspended"): HostDirectoryEntry {
+    return remoteEntry(CHAT.hostId, { ...sandboxFacts("team-1"), state });
+  }
+
+  it.each<{
+    readonly host: string;
+    readonly entry: HostDirectoryEntry;
+    readonly listHostId: string;
+    readonly catchingUp: "transfer" | "indexing";
+    readonly servedBy: string;
+  }>([
+    {
+      host: "a computer it moved to",
+      entry: machine(),
+      listHostId: "host-listing",
+      catchingUp: "transfer",
+      servedBy: CHAT.hostId,
+    },
+    {
+      host: "an awake team sandbox",
+      entry: teamSandbox("awake"),
+      listHostId: CHAT.hostId,
+      catchingUp: "transfer",
+      servedBy: CHAT.hostId,
+    },
+    {
+      host: "a sleeping team sandbox",
+      entry: teamSandbox("suspended"),
+      listHostId: CHAT.hostId,
+      catchingUp: "transfer",
+      servedBy: POOL_HOST_ID,
+    },
+    {
+      host: "a computer that cannot be dialed",
+      entry: { ...machine(), transportDialability: "not-dialable" },
+      listHostId: "host-listing",
+      catchingUp: "transfer",
+      servedBy: POOL_HOST_ID,
+    },
+    {
+      host: "a computer that is indexing",
+      entry: machine(),
+      listHostId: "host-listing",
+      catchingUp: "indexing",
+      servedBy: POOL_HOST_ID,
+    },
+  ])(
+    "serves $host from $servedBy while its chat catches up ($catchingUp)",
+    ({ entry, listHostId, catchingUp, servedBy }) => {
+      const { witness, frame } = mount({ entry, listHostId });
+
+      frame({ ownerHostId: CHAT.hostId, state: "catching-up", catchingUp });
+
+      expect(machineReadings.at(-1)).toMatchObject({
+        hostId: servedBy,
+        settled: true,
+      });
+      witness.dispose();
+    },
+  );
+
+  it("serves a chat moving live from its destination, before any state and over an at-rest one, until the move fails", () => {
+    const { witness, evict, frame } = mount({
+      entry: machine(),
+      listHostId: CHAT.hostId,
+    });
+    evict();
+    const move = {
+      epicId: CHAT.epicId,
+      chatId: CHAT.chatId,
+      sourceHostId: "host-source",
+      targetHostId: CHAT.hostId,
+      targetLabel: null,
+    };
+
+    act(() => {
+      beginChatLiveMove({
+        ...move,
+        carriedMessages: null,
+        carriedTranscriptWindow: null,
+        retry: null,
+      });
+    });
+    expect(machineReadings.at(-1)).toMatchObject({
+      hostId: CHAT.hostId,
+      settled: true,
+    });
+    frame(AT_REST);
+    expect(machineReadings.at(-1)?.hostId).toBe(CHAT.hostId);
+
+    act(() => {
+      failChatLiveMove({ ...move, errorMessage: "Refused.", retry: null });
+    });
+    expect(machineReadings.at(-1)?.hostId).toBe(POOL_HOST_ID);
     witness.dispose();
   });
 });
@@ -730,6 +833,30 @@ describe("the peer a click's open decision reads", () => {
     expect(outcome.value).toEqual({ kind: "served", hostId: POOL_HOST_ID });
     expect(client.drivable[0]?.closed).toBe(true);
     expect(facts.listening()).toBe(0);
+    witness.dispose();
+  });
+
+  it("answers a click on a chat moving live from its destination at once, with no state yet", async () => {
+    const { witness } = setup();
+    beginChatLiveMove({
+      epicId: CHAT.epicId,
+      chatId: CHAT.chatId,
+      sourceHostId: "host-source",
+      targetHostId: CHAT.hostId,
+      targetLabel: null,
+      carriedMessages: null,
+      carriedTranscriptWindow: null,
+      retry: null,
+    });
+    released.push(resetChatLiveMovesForTests);
+
+    await expect(
+      read({
+        witness,
+        facts: factsOf(team()),
+        signal: new AbortController().signal,
+      }),
+    ).resolves.toEqual({ kind: "served", hostId: CHAT.hostId });
     witness.dispose();
   });
 
