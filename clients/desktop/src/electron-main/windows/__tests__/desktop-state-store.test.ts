@@ -269,6 +269,9 @@ describe("DesktopStateStore writes", () => {
     await Promise.all(saves);
     expect(lookup()).toEqual(saved);
 
+    // Windows has no directory sync to hold or fail.
+    if (process.platform === "win32") return;
+
     // Renamed but not yet synced: the file holds this batch or the last one.
     const syncing = Promise.withResolvers<void>();
     const synced = Promise.withResolvers<void>();
