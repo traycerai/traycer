@@ -121,7 +121,6 @@ function element(selector: string): CanvasElement {
     elementId: null,
     classNames: [],
     textPreview: "",
-    inlineStyle: "",
     ariaRole: null,
     accessibleName: null,
     box: { x: 0, y: 0, width: 10, height: 10 },
@@ -169,7 +168,6 @@ function rootElement(tagName: "html" | "body"): CanvasElement {
 
 interface Deferred {
   readonly resolve: (value: CanvasElement | null) => void;
-  readonly reject: (reason: Error) => void;
 }
 
 /** A provider mounted over a board whose hit test answers only when told to. */
@@ -210,8 +208,8 @@ function mountProviderInPane(
   vi.spyOn(host, "elementBox").mockResolvedValue(element("").box);
   vi.spyOn(host, "hitTest").mockImplementation(
     () =>
-      new Promise<CanvasElement | null>((resolve, reject) => {
-        pending.push({ resolve, reject });
+      new Promise<CanvasElement | null>((resolve) => {
+        pending.push({ resolve });
       }),
   );
 
@@ -334,22 +332,6 @@ describe("CanvasSelectionProvider picks", () => {
     await answer(provider.pick(), element("div.a"));
 
     expect(selectedSelector()).toBe("div.a");
-  });
-
-  it("keeps the earlier selection when the page fails to answer a pick, and takes the next one", async () => {
-    const provider = mountProvider("artifact-a");
-    await answer(provider.pick(), element("div.a"));
-    const failed = provider.pick();
-
-    await act(async () => {
-      failed.reject(new Error("the frame was replaced"));
-      await Promise.resolve();
-    });
-
-    expect(selectedSelector()).toBe("div.a");
-    expect(useCanvasSelectionStore.getState().pendingPick).toBeNull();
-    await answer(provider.pick(), element("div.b"));
-    expect(selectedSelector()).toBe("div.b");
   });
 
   it("ignores a page's late answer once the board's overlay has left (switching to Hand or Play)", async () => {

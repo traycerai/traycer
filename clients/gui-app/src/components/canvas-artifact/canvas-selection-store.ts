@@ -53,8 +53,6 @@ interface CanvasSelectionState {
     generation: number,
     selection: CanvasSelection | null,
   ) => void;
-  /** Ends a pick the page never answered; the selection stays as it was. */
-  readonly cancelPick: (owner: symbol, generation: number) => void;
   readonly retire: (owner: symbol, boardPath: string | null) => void;
   readonly select: (selection: CanvasSelection) => void;
   readonly clear: () => void;
@@ -107,12 +105,6 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
           pendingPick: null,
         };
       }),
-    cancelPick: (owner, generation) =>
-      set((state) =>
-        state.generation === generation && state.pendingPick?.owner === owner
-          ? { pendingPick: null }
-          : state,
-      ),
     retire: (owner, boardPath) =>
       set((state) => {
         const retiresPick =

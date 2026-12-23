@@ -18,7 +18,6 @@ function element(overrides: Partial<CanvasElement>): CanvasElement {
     elementId: null,
     classNames: [],
     textPreview: "",
-    inlineStyle: "",
     ariaRole: null,
     accessibleName: null,
     box: { x: 0, y: 0, width: 10, height: 10 },
@@ -320,7 +319,6 @@ describe("a pick", () => {
     const stale = state().beginPick(owner, "art", "board.html");
     state().beginPick(owner, "art", "board.html");
     state().completePick(owner, stale, first);
-    state().cancelPick(owner, stale);
     expect(currentSelection()).toBeNull();
     expect(state().pendingPick).not.toBeNull();
   });
@@ -329,7 +327,6 @@ describe("a pick", () => {
     const other = Symbol("other tile");
     const generation = state().beginPick(Symbol("tile"), "art", "board.html");
     state().completePick(other, generation, first);
-    state().cancelPick(other, generation);
     expect(currentSelection()).toBeNull();
     expect(state().pendingPick).not.toBeNull();
   });
@@ -347,15 +344,6 @@ describe("a pick", () => {
     const generation = state().beginPick(owner, "art", "board.html");
     state().completePick(owner, generation, first);
     state().completePick(owner, generation, second);
-    expect(currentSelection()).toBe(first);
-  });
-
-  it("that the page never answered ends and leaves the selection", () => {
-    const owner = Symbol("tile");
-    pick(owner, first);
-    const generation = state().beginPick(owner, "art", "board.html");
-    state().cancelPick(owner, generation);
-    expect(state().pendingPick).toBeNull();
     expect(currentSelection()).toBe(first);
   });
 });

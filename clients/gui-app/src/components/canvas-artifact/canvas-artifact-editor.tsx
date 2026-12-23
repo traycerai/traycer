@@ -1623,8 +1623,8 @@ function CanvasEditorSurface({
     const id = crypto.randomUUID();
     store.addNote(id, { ...note, page });
     if (!SELECT_AFTER_CREATE.has(note.type ?? "sticky")) return;
-    // The new item replaces whatever was selected, so the inspector and the
-    // note bar describe it rather than the board picked before.
+    // The new item replaces whatever was selected, so the note bar
+    // describes it rather than the board picked before.
     frameEvents?.onBoardSelect?.(null);
     clearNodeSelection();
     setInteractions((previous) => ({

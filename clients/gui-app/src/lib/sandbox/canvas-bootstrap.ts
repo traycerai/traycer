@@ -118,7 +118,6 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
         .slice(0, 30)
         .map((name) => name.slice(0, 120)),
       textPreview: normalize(element.textContent).slice(0, 200),
-      inlineStyle: (element.getAttribute("style") ?? "").slice(0, 16_000),
       ariaRole: roleOf(element),
       accessibleName: name ? normalize(name).slice(0, 300) : null,
       box: boxOf(element.getBoundingClientRect()),

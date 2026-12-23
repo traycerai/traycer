@@ -289,38 +289,30 @@ export function CanvasSelectionProvider(
       const generation = useCanvasSelectionStore
         .getState()
         .beginPick(selectionOwner, artifactId, path);
-      void bridge
-        .hitTest(point)
-        .then((hit) => {
-          if (
-            sequence !== requestSequence.current ||
-            registry.get(path).bridge !== bridge ||
-            registry.get(path).sha256 !== servedSha256
-          )
-            return;
-          const selection =
-            hit === null || isCanvasBoardRoot(hit)
-              ? null
-              : {
-                  artifactId,
-                  boardPath: path,
-                  page: entry.page,
-                  servedSha256,
-                  element: hit,
-                  textRange: null,
-                };
-          useCanvasSelectionStore
-            .getState()
-            .completePick(selectionOwner, generation, selection);
-          if (selection !== null && registry.view?.tool === "comment")
-            openComment(selection);
-        })
-        .catch(() => {
-          /* The next click can retry a frame replaced while answering. */
-          useCanvasSelectionStore
-            .getState()
-            .cancelPick(selectionOwner, generation);
-        });
+      void bridge.hitTest(point).then((hit) => {
+        if (
+          sequence !== requestSequence.current ||
+          registry.get(path).bridge !== bridge ||
+          registry.get(path).sha256 !== servedSha256
+        )
+          return;
+        const selection =
+          hit === null || isCanvasBoardRoot(hit)
+            ? null
+            : {
+                artifactId,
+                boardPath: path,
+                page: entry.page,
+                servedSha256,
+                element: hit,
+                textRange: null,
+              };
+        useCanvasSelectionStore
+          .getState()
+          .completePick(selectionOwner, generation, selection);
+        if (selection !== null && registry.view?.tool === "comment")
+          openComment(selection);
+      });
     },
     [artifactId, registry, selectionOwner, openComment, epicId],
   );
@@ -759,7 +751,11 @@ export function CanvasSelectionProvider(
       <div
         ref={root}
         className="relative h-full w-full"
-        onCopy={(event) => copySelectedText(event, artifactId)}
+        onCopy={
+          props.viewOnly === true || artifactType !== "canvas"
+            ? undefined
+            : (event) => copySelectedText(event, artifactId)
+        }
       >
         {props.children}
         <CanvasCommentIndex scope={scope} registry={registry} />

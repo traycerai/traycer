@@ -51,7 +51,6 @@ function element(overrides: Record<string, unknown>): Record<string, unknown> {
     elementId: null,
     classNames: [],
     textPreview: "hi",
-    inlineStyle: "",
     ariaRole: null,
     accessibleName: null,
     box: BOX,
@@ -327,13 +326,13 @@ describe("canvas requests", () => {
     expect(tidRequest.params).toEqual({ tid: "hero", nonce: NONCE });
     harness.host.receive(
       respond(tidRequest, {
-        element: element({ inlineStyle: "display: none" }),
+        element: element({ textPreview: "by tid" }),
         nonce: NONCE,
       }),
     );
     await expect(byTid).resolves.toMatchObject({
       marker: 7,
-      inlineStyle: "display: none",
+      textPreview: "by tid",
     });
 
     const byMarker = harness.host.describeElement({ marker: 7 });
@@ -350,7 +349,7 @@ describe("canvas requests", () => {
     const malformed = harness.host.describeElement({ tid: "hero" });
     harness.host.receive(
       respond(harness.requestOf("traycer/canvas/describe-element"), {
-        element: element({ inlineStyle: "s".repeat(16_001) }),
+        element: element({ textPreview: "p".repeat(201) }),
         nonce: NONCE,
       }),
     );

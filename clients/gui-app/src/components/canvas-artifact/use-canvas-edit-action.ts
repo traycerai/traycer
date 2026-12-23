@@ -58,6 +58,5 @@ export function useCanvasEditAction(artifactId: string) {
     message,
     setMessage,
     pending: mutation.isPending,
-    computerNeeded: mutation.computerNeeded,
   };
 }
