@@ -308,7 +308,7 @@ describe("TaskPanelBotsTab task search", () => {
     await answered(1);
     expect(
       requests.map(({ tiers, roleFilter }) => [tiers, roleFilter]),
-    ).toEqual([[["user"], "any"]]);
+    ).toEqual([[["user"], "human"]]);
   });
 
   it("asks a 1.1 host once, for the person's conversation, replies included", async () => {

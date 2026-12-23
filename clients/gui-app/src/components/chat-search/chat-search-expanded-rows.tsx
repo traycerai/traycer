@@ -15,7 +15,6 @@ import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-ta
 import type { HostRpcRegistry } from "@/lib/host";
 import type { ChatSearchMessageHit } from "@traycer/protocol/host/chat-search/schemas";
 
-/** One chat's fetched pages, collapsed by visible snippet with best kept first. */
 /** How much of a chat's matches is listed; nothing once each has its row. */
 function ShownCount(props: {
   readonly snippets: number;
@@ -32,6 +31,7 @@ function ShownCount(props: {
   );
 }
 
+/** One chat's fetched pages, collapsed by visible snippet with best kept first. */
 export function ChatSearchExpandedRows(
   props: ChatSearchExpansionTarget & {
     readonly client: HostClient<HostRpcRegistry> | null;

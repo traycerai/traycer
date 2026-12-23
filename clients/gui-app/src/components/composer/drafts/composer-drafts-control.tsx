@@ -92,6 +92,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   const openRef = useRef(open);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const restoreEditorFocusRef = useRef(false);
+  const listRootRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const pickerOpen = useStore(pickerStore, (state) => state.open);
@@ -250,6 +251,9 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
         setOpen(false, "button");
         return;
       }
+      // A button of the list with the focus is pressed, whatever row is
+      // highlighted. The editor keeps the focus otherwise.
+      if (pressesButtonIn(listRootRef.current, event)) return;
       const navigationKey = listNavigationKey(event);
       if (navigationKey === "ArrowDown" || navigationKey === "ArrowUp") {
         if (rows.length === 0) return;
@@ -303,6 +307,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
 
   const list = (
     <Command
+      ref={listRootRef}
       loop
       variant="embedded"
       value={selectedId ?? ""}
@@ -319,7 +324,13 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
           variant="muted"
           size="xs"
           onPointerDown={mobile ? undefined : (event) => event.preventDefault()}
+          // cmdk would take Enter for the highlighted row.
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.stopPropagation();
+          }}
           onClick={() => {
+            // The dialog gives the focus back to what had it as it opened.
+            if (restoreEditorFocusRef.current) focusEditor();
             restoreEditorFocusRef.current = false;
             setOpenState(false);
             useDesktopDialogStore.getState().openDrafts("button");
@@ -469,6 +480,20 @@ function DraftsTriggerRail(props: { readonly children: ReactNode }) {
 function draftsTriggerLabel(count: number): string {
   if (count === 0) return "Drafts";
   return `Drafts: ${String(count)}. Open drafts.`;
+}
+
+/** Whether `event` presses a button of `root` that has the focus. */
+function pressesButtonIn(
+  root: HTMLElement | null,
+  event: KeyboardEvent,
+): boolean {
+  if (event.key !== "Enter" && event.key !== " ") return false;
+  const { target } = event;
+  return (
+    target instanceof Element &&
+    root?.contains(target) === true &&
+    target.closest("button") !== null
+  );
 }
 
 function nextRowIndex(

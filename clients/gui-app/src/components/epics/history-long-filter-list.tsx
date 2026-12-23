@@ -53,15 +53,24 @@ export function LongFilterList(props: {
   /** What the choices are, in lowercase: "repositories". */
   readonly things: string;
   readonly choices: ReadonlyArray<LongFilterChoice>;
+  /** Choices under a line of their own, which the search looks in too. */
+  readonly folded: FoldedChoices | null;
 }): ReactNode {
-  const { choices, things } = props;
+  const { choices, folded, things } = props;
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const { kept, reset } = useKeptChoices(choices);
   const [long, setLong] = useState(false);
   if (!long && choices.length > FOLDED_COUNT) setLong(true);
   if (!long && choices.length <= FOLDED_COUNT) {
-    return choices.map((item) => item.node);
+    return (
+      <>
+        {choices.map((item) => item.node)}
+        {folded === null ? null : (
+          <FoldedFilterChoices folded={folded} matches={null} />
+        )}
+      </>
+    );
   }
   const needle = query.trim().toLowerCase();
   const matches = (item: LongFilterChoice): boolean =>
@@ -87,7 +96,7 @@ export function LongFilterList(props: {
           <Search />
         </InputGroupAddon>
       </InputGroup>
-      {choices.some(matches) ? null : (
+      {[...choices, ...(folded?.choices ?? [])].some(matches) ? null : (
         <NoMatchState
           things={things}
           query={query}
@@ -114,40 +123,55 @@ export function LongFilterList(props: {
           {open ? "Show fewer" : `Show all ${String(choices.length)}`}
         </Button>
       )}
+      {folded === null ? null : (
+        <FoldedFilterChoices
+          folded={folded}
+          matches={needle.length > 0 ? matches : null}
+        />
+      )}
     </>
   );
+}
+
+interface FoldedChoices {
+  /** "Unknown hosts". */
+  readonly label: string;
+  readonly choices: ReadonlyArray<LongFilterChoice>;
 }
 
 /**
  * Choices that say little on their own, folded under one line that counts
  * them. Each is still its own choice, and a checked one stays in sight.
  */
-export function FoldedFilterChoices(props: {
-  /** "Unknown hosts". */
-  readonly label: string;
-  readonly choices: ReadonlyArray<LongFilterChoice>;
+function FoldedFilterChoices(props: {
+  readonly folded: FoldedChoices;
+  /** What the section's search finds, `null` with nothing typed. */
+  readonly matches: ((item: LongFilterChoice) => boolean) | null;
 }): ReactNode {
-  const { choices, label } = props;
+  const { matches } = props;
+  const { choices, label } = props.folded;
   const [open, setOpen] = useState(false);
   const { kept, reset } = useKeptChoices(choices);
   return (
     <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="w-full justify-start"
-        aria-expanded={open}
-        onClick={() => {
-          setOpen(!open);
-          reset();
-        }}
-      >
-        <ChevronRight aria-hidden className={cn(open && "rotate-90")} />
-        {label} ({choices.length})
-      </Button>
+      {matches === null ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="w-full justify-start"
+          aria-expanded={open}
+          onClick={() => {
+            setOpen(!open);
+            reset();
+          }}
+        >
+          <ChevronRight aria-hidden className={cn(open && "rotate-90")} />
+          {label} ({choices.length})
+        </Button>
+      ) : null}
       {choices
-        .filter((item) => open || kept.has(item.key))
+        .filter((item) => kept.has(item.key) || (matches?.(item) ?? open))
         .map((item) => item.node)}
     </>
   );

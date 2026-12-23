@@ -14,14 +14,24 @@ interface FilterOption<Value extends string> {
   readonly label: string;
 }
 
-const ROLE_OPTIONS: ReadonlyArray<FilterOption<ChatSearchRoleFilter>> = [
+const OWN_ROLE_OPTIONS: ReadonlyArray<FilterOption<ChatSearchRoleFilter>> = [
   { value: "any", label: "All messages" },
-  // Whose words: only the prompts this user typed, or only what a bot or an
-  // agent wrote. Notices, cards and prompts sent by other agents match under
-  // "All messages" alone.
+  // Only the prompts this user typed. Notices, cards and prompts sent by other
+  // agents match under "All messages" alone.
   { value: "human", label: "Your messages" },
-  { value: "assistant", label: "Replies" },
 ];
+
+/**
+ * What agents wrote in their own chats, which for a bot is not what it sent
+ * the person: that is the `reply` tier, and no one request asks for a worker's
+ * words and a bot's sent messages without the bot's other prose. So it goes by
+ * the name its rows have, never "Replies".
+ */
+const AGENT_REPLY_OPTION: FilterOption<ChatSearchRoleFilter> = {
+  value: "assistant",
+  label: "Agent reply",
+};
+const ALL_ROLE_OPTIONS = [...OWN_ROLE_OPTIONS, AGENT_REPLY_OPTION];
 
 const DATE_OPTIONS: ReadonlyArray<FilterOption<ChatSearchDatePreset>> = [
   { value: "any", label: "Any time" },
@@ -35,6 +45,8 @@ const DATE_OPTIONS: ReadonlyArray<FilterOption<ChatSearchDatePreset>> = [
 export function ChatSearchFilters(props: {
   readonly roleFilter: ChatSearchRoleFilter;
   readonly datePreset: ChatSearchDatePreset;
+  /** Offers the search of agents' own words, told apart from what bots sent. */
+  readonly agentReplies: boolean;
   readonly disabled: boolean;
   readonly onRoleFilterChange: (roleFilter: ChatSearchRoleFilter) => void;
   readonly onDatePresetChange: (datePreset: ChatSearchDatePreset) => void;
@@ -43,7 +55,7 @@ export function ChatSearchFilters(props: {
     <>
       <FilterSelect
         label="Message filter"
-        options={ROLE_OPTIONS}
+        options={props.agentReplies ? ALL_ROLE_OPTIONS : OWN_ROLE_OPTIONS}
         value={props.roleFilter}
         disabled={props.disabled}
         onChange={props.onRoleFilterChange}

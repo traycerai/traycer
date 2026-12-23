@@ -1002,6 +1002,20 @@ describe("rendered Open palette on a cold pool", () => {
     expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
   });
 
+  it("finds New terminal by its former name, and opens the folder list from it", () => {
+    mountDefaultComputer();
+    renderOpenPalette("Terminals");
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "create new terminal" },
+    });
+
+    fireEvent.click(screen.getByRole("option", { name: "New terminal" }));
+
+    expect(
+      screen.getByPlaceholderText("Search folders and hosts…"),
+    ).toBeTruthy();
+  });
+
   it("ignores click and Enter on the terminal folder Retry after the owner disappears", () => {
     terminalBindingsMock.active.isError = true;
     const authority = mountDefaultComputer();

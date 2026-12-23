@@ -30,6 +30,7 @@ export type FocusRowState =
   | "held"
   | "background"
   | "waiting"
+  | "elsewhere"
   | "live"
   | "dormant"
   | "crashed";
@@ -85,6 +86,13 @@ export const FOCUS_ROW_STATES: Readonly<
   },
   waiting: {
     word: "waiting",
+    dotClassName: "border border-muted-foreground bg-transparent",
+    wordClassName: "text-muted-foreground",
+  },
+  /** One host's share of a task whose work is all on another: the task is
+   * running, and nothing on this host is. */
+  elsewhere: {
+    word: "running elsewhere",
     dotClassName: "border border-muted-foreground bg-transparent",
     wordClassName: "text-muted-foreground",
   },

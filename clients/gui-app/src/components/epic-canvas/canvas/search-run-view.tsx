@@ -605,7 +605,7 @@ function GlobInput({ label, placeholder, value, onChange }: GlobInputProps) {
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={isolateFromCmdk}
-        className="h-6 min-w-[7rem] flex-1 rounded-sm border border-border bg-muted/40 px-1.5 text-ui-xs outline-hidden placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-primary/40"
+        className="h-6 min-w-[7rem] flex-1 rounded-sm border border-control-border bg-muted/40 px-1.5 text-ui-xs outline-hidden placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
       />
     </TooltipWrapper>
   );

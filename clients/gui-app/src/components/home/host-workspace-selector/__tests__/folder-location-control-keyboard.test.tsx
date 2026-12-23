@@ -5,6 +5,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorktreeWorkspaceSummary } from "@traycer/protocol/host/worktree-schemas";
 import { FolderLocationControl } from "@/components/home/host-workspace-selector/folder-location-control";
@@ -71,7 +72,53 @@ function workspaceRunItem(
 }
 
 describe("FolderLocationControl keyboard navigation", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["fine", "coarse"])(
+    "opens with the search untouched on a %s pointer, and typing starts it",
+    async (pointer) => {
+      const matchMedia = window.matchMedia;
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        ...matchMedia(query),
+        matches: query === `(pointer: ${pointer})`,
+      }));
+      const user = userEvent.setup();
+      render(
+        <FolderLocationControl
+          item={workspaceRunItem(() => undefined)}
+          uncommittedByPath={new Map()}
+          boundaryEl={null}
+          readOnly={false}
+        />,
+      );
+      const trigger = screen.getByLabelText("Choose run location");
+      await user.click(trigger);
+      const menu = await screen.findByRole("menu");
+      const search = screen.getByRole("textbox", { name: "Search worktrees" });
+      expect(document.activeElement).toBe(menu);
+
+      await user.keyboard("{ArrowDown}{Tab}");
+      expect(document.activeElement).toBe(
+        screen.getByTestId("folder-location-local"),
+      );
+      await user.keyboard("target");
+      expect(document.activeElement).toBe(search);
+      expect(search).toHaveProperty("value", "target");
+      expect(
+        screen.getByTestId("folder-location-import-/wt/feature-4"),
+      ).toBeTruthy();
+      expect(
+        screen.queryByTestId("folder-location-import-/wt/feature-0"),
+      ).toBeNull();
+
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    },
+  );
 
   it("moves between the search and the items around it", async () => {
     const onEmit = vi.fn();

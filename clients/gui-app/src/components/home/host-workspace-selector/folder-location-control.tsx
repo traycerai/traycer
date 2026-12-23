@@ -364,11 +364,8 @@ function ExistingWorktreeList(input: {
       ) : null}
       <div
         ref={listRef}
-        // When the search bar is shown the height is PINNED (not capped) so
-        // filtering the list down doesn't shrink the menu and trigger Radix
-        // to recompute/reposition it - that resize-on-every-keystroke is what
-        // made the menu jump. Without search (<=5 rows, no filtering) keep it
-        // snug with max-h.
+        // With the search the height is fixed, so the menu keeps its size and
+        // its place while the list is filtered.
         className={cn(
           "overflow-y-auto overscroll-contain",
           showSearch ? "h-[min(50vh,13.75rem)]" : "max-h-[min(50vh,13.75rem)]",

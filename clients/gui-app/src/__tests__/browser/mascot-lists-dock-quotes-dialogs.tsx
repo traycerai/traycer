@@ -623,6 +623,7 @@ function HomeFocus(): ReactNode {
               focusAgent(WORKER_ID, WORKER_TITLE, "chat"),
               focusAgent("unknown-agent", "Unknown surface", null),
             ]),
+            runsElsewhere: false,
             stopAllHostLabel: null,
           },
           {
@@ -630,6 +631,7 @@ function HomeFocus(): ReactNode {
             group: focusGroup(CLOSED_EPIC_ID, [
               focusAgent(BOT_ID, "Closed task bot", "chat"),
             ]),
+            runsElsewhere: false,
             stopAllHostLabel: null,
           },
         ]}

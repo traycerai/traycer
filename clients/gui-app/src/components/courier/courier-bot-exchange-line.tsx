@@ -239,7 +239,7 @@ function ConversationName(props: { readonly chatId: string }): ReactNode {
     "",
   );
   return (
-    <span className="min-w-0 truncate">
+    <span className="min-w-0 wrap-anywhere">
       {courierPeerName(chatId, title, kind === "thread" ? "thread" : "bot")}
     </span>
   );

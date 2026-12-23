@@ -98,6 +98,10 @@ const NO_MESSAGE_FILTERS: MessageFilters = {
   dateAnchorMs: 0,
 };
 
+function isFiltered(filters: MessageFilters): boolean {
+  return filters.roleFilter !== "any" || filters.datePreset !== "any";
+}
+
 export interface HistoryMessageHitsInputs {
   /** History's raw query; the trim, cap and debounce are the hook's. */
   readonly query: string;
@@ -147,8 +151,8 @@ export function HistoryMessageHits(props: HistoryMessageHitsProps): ReactNode {
       {...props}
       client={client}
       hostId={hostId}
-      // Only the Messages scope draws them, so only it is narrowed by them.
-      filters={props.standalone ? filters : NO_MESSAGE_FILTERS}
+      // In every scope, so the Messages count is of the hits its tab lists.
+      filters={filters}
       onFiltersChange={setFilters}
     />
   );
@@ -174,6 +178,7 @@ function HistoryMessageHitsSection(
     standalone,
   } = props;
   const { roleFilter, datePreset, dateAnchorMs } = filters;
+  const filtered = isFiltered(filters);
   const dateRange = useMemo(
     () => chatSearchDateRange(datePreset, dateAnchorMs),
     [dateAnchorMs, datePreset],
@@ -246,10 +251,12 @@ function HistoryMessageHitsSection(
       Date.now(),
     );
     setRoleFilter(roleFilter);
-    setDatePreset(datePreset, Date.now());
+    // The same window, not a new one: these are the hits it was opened on.
+    setDatePreset(datePreset, dateAnchorMs);
     if (historyOverlayActive) close();
   }, [
     close,
+    dateAnchorMs,
     datePreset,
     historyOverlayActive,
     openWith,
@@ -262,9 +269,8 @@ function HistoryMessageHitsSection(
   if (display === "count-only") return null;
   if (status.kind === "absent")
     return <HistoryMessageHitsUnavailable {...props} />;
-  if (status.kind === "loading" && !taskListSettled && !standalone) return null;
-  // Under the tasks, its count of 0 says it: one empty message is enough.
-  if (!standalone && foundNothing(status)) return null;
+  if (!standalone && leftOutUnderTasks(status, { taskListSettled, filtered }))
+    return null;
   return (
     <>
       <HistoryGroupHeader
@@ -297,7 +303,8 @@ function HistoryMessageHitsSection(
           {status.kind === "ready" ? chatCountLabel(status.results) : null}
         </p>
         <HistoryMessageHitsFilterRows
-          standalone={standalone}
+          // Under the tasks too while one is on, or it would narrow unseen.
+          shown={standalone || filtered}
           filtersActive={filtersActive}
           filters={filters}
           onFiltersChange={props.onFiltersChange}
@@ -315,21 +322,22 @@ function HistoryMessageHitsSection(
   );
 }
 
-/** The Messages scope's own filters, and what History's filters do not reach. */
+/** The search's own filters, and what History's filters do not reach. */
 function HistoryMessageHitsFilterRows(props: {
-  readonly standalone: boolean;
+  readonly shown: boolean;
   readonly filtersActive: boolean;
   readonly filters: MessageFilters;
   readonly onFiltersChange: (filters: MessageFilters) => void;
 }): ReactNode {
-  const { filters, filtersActive, onFiltersChange, standalone } = props;
+  const { filters, filtersActive, onFiltersChange, shown } = props;
   return (
     <>
-      {standalone ? (
+      {shown ? (
         <div className="flex flex-wrap items-center gap-2 px-3 pb-2">
           <ChatSearchFilters
             roleFilter={filters.roleFilter}
             datePreset={filters.datePreset}
+            agentReplies={false}
             disabled={false}
             onRoleFilterChange={(next) =>
               onFiltersChange({ ...filters, roleFilter: next })
@@ -454,6 +462,17 @@ function foundNothing(status: ChatSearchMessageHitsStatus): boolean {
   return count === 0 && !more;
 }
 
+/** Whether the section has nothing to add under the tasks. */
+function leftOutUnderTasks(
+  status: ChatSearchMessageHitsStatus,
+  page: { readonly taskListSettled: boolean; readonly filtered: boolean },
+): boolean {
+  if (status.kind === "loading") return !page.taskListSettled;
+  // Its count of 0 says it: one empty message is enough. Not while a filter is
+  // on, whose control is here.
+  return !page.filtered && foundNothing(status);
+}
+
 function chatCountLabel(results: ChatSearchMergedResults): string {
   const { count, more } = listedAgents(results);
   if (more) return `${count}+ agents`;
@@ -474,6 +493,13 @@ function messageCountProjection(
   status: ChatSearchMessageHitsStatus,
 ): HistoryCount {
   if (status.kind === "computer-needed") return null;
+  // Agents found by name alone: a 0 beside them would say there is nothing.
+  if (
+    status.kind === "ready" &&
+    status.results.chatMatches.length > 0 &&
+    listedMessages(status.results) === 0
+  )
+    return null;
   const projection = projectSearchCount(
     status.kind === "ready"
       ? {

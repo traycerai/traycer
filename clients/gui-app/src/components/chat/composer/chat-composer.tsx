@@ -151,7 +151,10 @@ import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { ChatComposerAttachmentsStrip } from "./chat-composer-attachments-strip";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
-import { QUEUE_EDIT_STEER_OFF_NOTE } from "./queue-edit-draft-pill";
+import {
+  QUEUE_EDIT_SIDE_QUESTION_NOTE,
+  QUEUE_EDIT_STEER_OFF_NOTE,
+} from "./queue-edit-draft-pill";
 import { QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
 import { ChatComposerEditorSlot } from "./chat-composer-editor-slot";
 import {
@@ -719,17 +722,24 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
 }
 
 /**
- * The editing pill's note. While the picked folders cannot be saved, why; while
- * a save-and-steer would only save, that - said only when a Mod-Enter would
+ * The editing pill's note. While the text asks a side question, that the queued
+ * message goes; while the picked folders cannot be saved, why; while a
+ * save-and-steer would only save, that - said only when a Mod-Enter would
  * otherwise steer, on the conditions `resolveSubmitDeliveryPolicy` steers on.
  */
 function queueEditNoteFor(input: {
+  readonly draftAsksAsideQuestion: boolean;
+  readonly onSideChat: ChatComposerProps["onSideChat"];
   readonly queueEditChangesWorkspace: boolean | undefined;
   readonly queueEditFoldersBlocked: boolean | undefined;
   readonly steerEnabled: boolean;
   readonly steerProtocolSupported: boolean;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
 }): string | null {
+  // A side question is no save, so what a save could not do does not matter.
+  if (input.draftAsksAsideQuestion && input.onSideChat !== null) {
+    return QUEUE_EDIT_SIDE_QUESTION_NOTE;
+  }
   if (input.queueEditFoldersBlocked === true) {
     return QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE;
   }
@@ -943,6 +953,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     initialSelection,
     draftHasText,
     draftAsksAside,
+    draftAsksAsideQuestion,
     draftHasImages,
     draftHasFiles,
     draftHasPendingFile,
@@ -1376,6 +1387,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
     steerByDefault,
   });
   const queueEditNote = queueEditNoteFor({
+    draftAsksAsideQuestion,
+    onSideChat,
     queueEditChangesWorkspace,
     queueEditFoldersBlocked,
     steerEnabled,

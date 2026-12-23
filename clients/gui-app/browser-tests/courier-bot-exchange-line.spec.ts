@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { boxOf, fixture } from "./support/fixtures.ts";
+import { boxOf, fixture, showsLongNameWhole } from "./support/fixtures.ts";
 
 interface LayoutBounds {
   readonly left: number;
@@ -866,6 +866,11 @@ test.describe("Focused bot exchange line on a narrow phone", () => {
     await expect(entries).toHaveCount(2);
     await expect(entries.nth(0)).toContainText("Changelog bot");
     await expect(entries.nth(1)).toContainText("Feed watcher");
+    for (const name of ["Changelog bot", "Feed watcher"]) {
+      expect(
+        await showsLongNameWhole(entries.getByText(name, { exact: true })),
+      ).toBe(true);
+    }
     for (const entry of await entries.all()) {
       await expect(
         entry.locator(

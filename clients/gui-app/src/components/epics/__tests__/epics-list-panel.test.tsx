@@ -1512,12 +1512,31 @@ describe("<EpicsListPanel />", () => {
       const input = await screen.findByRole("searchbox", {
         name: "Search tasks",
       });
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "Last updated" }));
+      await user.click(
+        screen.getByRole("menuitemradio", { name: "Title A → Z" }),
+      );
+      const filter = screen.getByRole("button", { name: /^filter/i });
+      await user.click(filter);
+      await user.click(
+        within(screen.getByTestId("epics-filter-popover")).getAllByRole(
+          "checkbox",
+        )[0],
+      );
+      await user.keyboard("{Escape}");
+      expect(within(filter).getByText("1")).toBeTruthy();
       fireEvent.change(input, { target: { value: "picked" } });
 
       fireEvent.click(screen.getByRole("button", { name: "Clear" }));
 
       expect((input as HTMLInputElement).value).toBe("");
-      expect(useHistorySearchStore.getState().search.query).toBe("ambient");
+      expect(screen.getByRole("button", { name: "Last updated" })).toBeTruthy();
+      expect(within(filter).queryByText("1")).toBeNull();
+      expect(useHistorySearchStore.getState().search).toEqual({
+        ...DEFAULT_HISTORY_SEARCH,
+        query: "ambient",
+      });
     });
 
     it("offers no delete and no new task, which the split's own chooser has", async () => {

@@ -36,6 +36,7 @@ import {
   containsFileAttachments,
   containsPendingFileAttachment,
 } from "@/lib/composer/file-attachments";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { containsImageAtoms } from "@/lib/composer/image-atoms";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 
@@ -115,6 +116,10 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // text, and the attachment strip reads the document itself.
   const draftHasText = useDraftContentFact(storedAddress, hasText);
   const draftAsksAside = useDraftContentFact(storedAddress, asksAside);
+  const draftWordsAsideQuestion = useDraftContentFact(
+    storedAddress,
+    wordsAsideQuestion,
+  );
   const draftHasImageAtoms = useDraftContentFact(storedAddress, hasImageAtoms);
   const draftHasFiles = useDraftContentFact(storedAddress, hasFiles);
   const draftHasPendingFile = useDraftContentFact(
@@ -284,6 +289,8 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     initialSelection,
     draftHasText,
     draftAsksAside,
+    draftAsksAsideQuestion:
+      draftWordsAsideQuestion || (draftAsksAside && draftHasImages),
     draftHasImages,
     draftHasFiles,
     draftHasPendingFile,
@@ -319,6 +326,11 @@ const hasText = factPerDocument(
 const asksAside = factPerDocument(
   (content) => splitLeadingSideChatCommand(content) !== null,
 );
+/** The same with something to ask, which a bare `/btw` has not. */
+const wordsAsideQuestion = factPerDocument((content) => {
+  const aside = splitLeadingSideChatCommand(content);
+  return aside !== null && contentIsSubmittable(aside.rest);
+});
 const hasImageAtoms = factPerDocument(containsImageAtoms);
 const hasFiles = factPerDocument(containsFileAttachments);
 const hasPendingFile = factPerDocument(containsPendingFileAttachment);

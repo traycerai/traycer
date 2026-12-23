@@ -21,6 +21,21 @@ export interface PinToggleProps {
   readonly onToggle: () => void;
 }
 
+/**
+ * A pin redraws its row in another group, which drops the focus: it goes to the
+ * row's new pin button, or to the search field where that one does not show.
+ */
+function keepFocus(palette: HTMLElement, itemId: string): void {
+  requestAnimationFrame(() => {
+    const pin = Array.from(
+      palette.querySelectorAll<HTMLElement>("[data-pin-of]"),
+    ).find((button) => button.dataset.pinOf === itemId);
+    pin?.focus();
+    if (pin !== undefined && pin.ownerDocument.activeElement === pin) return;
+    palette.querySelector<HTMLElement>("[cmdk-input]")?.focus();
+  });
+}
+
 export function PinToggle(props: PinToggleProps) {
   const { itemId, pinned, onToggle } = props;
   return (
@@ -29,20 +44,25 @@ export function PinToggle(props: PinToggleProps) {
       aria-pressed={pinned}
       aria-label={pinned ? "Unpin command" : "Pin command"}
       data-testid={`command-palette-pin-${itemId}`}
+      data-pin-of={itemId}
+      // The search field keeps the focus under a pointer.
       onPointerDown={(event) => {
-        // cmdk intercepts clicks on rows to fire `onSelect`; run
-        // the toggle on pointerdown before that handler + stop
-        // propagation so pin actions don't also dispatch the
-        // command.
         event.preventDefault();
         event.stopPropagation();
-        onToggle();
       }}
-      // A refused pin leaves the row in place, so the click that follows the
-      // press would still reach it and run the command.
-      onClick={(event) => event.stopPropagation()}
+      // cmdk runs the selected row's command on any Enter that reaches it, and
+      // the row under this button on any click.
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+      }}
+      onClick={(event) => {
+        event.stopPropagation();
+        const palette = event.currentTarget.closest<HTMLElement>("[cmdk-root]");
+        onToggle();
+        if (event.detail === 0 && palette !== null) keepFocus(palette, itemId);
+      }}
       className={cn(
-        "inline-flex size-5 shrink-0 items-center justify-center rounded",
+        "inline-flex size-5 shrink-0 items-center justify-center rounded outline-none focus-visible:ring-2 focus-visible:ring-ring",
         pinned
           ? "text-primary"
           : "invisible text-muted-foreground group-hover/command-item:visible group-data-[selected=true]/command-item:visible hover:text-foreground",

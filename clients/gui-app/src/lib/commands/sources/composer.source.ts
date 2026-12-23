@@ -434,7 +434,13 @@ function useProviderSubpageItems(): ReadonlyArray<CommandItem> {
   return useMemo(
     () =>
       paletteProviderOrder(catalog.harnesses, providers).map((provider) => ({
-        ...buildProviderItem(provider, profilesOfHarness(providers, provider)),
+        ...buildProviderItem(
+          provider,
+          profilesOfHarness(providers, provider),
+          provider.id === selection?.harnessId
+            ? selection.profileId
+            : undefined,
+        ),
         current: provider.id === selection?.harnessId,
       })),
     [catalog.harnesses, providers, selection],
@@ -486,11 +492,25 @@ function signedOutBadge(
     : {};
 }
 
-/** The provider list also says who IS signed in, when the host states it. */
+/**
+ * The provider list also says who IS signed in, when the host states it. The
+ * composer's own provider answers for the account it is on, which is what its
+ * check marks; any other for an account it could run with.
+ */
 function providerSignInBadge(
   provider: HarnessOption,
   profiles: ReadonlyArray<ProviderProfile>,
+  currentProfileId: string | null | undefined,
 ): { statusBadge?: string } {
+  if (currentProfileId !== undefined) {
+    const status =
+      currentProfileId === null
+        ? provider.authStatus
+        : profiles.find((profile) => profile.profileId === currentProfileId)
+            ?.auth.status;
+    if (status === "authenticated") return { statusBadge: "Signed in" };
+    return status === "unauthenticated" ? { statusBadge: "Signed out" } : {};
+  }
   return provider.authStatus === "authenticated" ||
     signedOutTerminalBesideSignedInProfile({ profiles, ambientSignedOut: true })
     ? { statusBadge: "Signed in" }
@@ -500,6 +520,8 @@ function providerSignInBadge(
 function buildProviderItem(
   provider: HarnessOption,
   profiles: ReadonlyArray<ProviderProfile>,
+  /** The account of the composer on this provider, `undefined` on another. */
+  currentProfileId: string | null | undefined,
 ): CommandItem {
   return {
     id: `composer:provider:${provider.id}`,
@@ -512,7 +534,7 @@ function buildProviderItem(
     actionId: null,
     subpage: null,
     harnessId: provider.id,
-    ...providerSignInBadge(provider, profiles),
+    ...providerSignInBadge(provider, profiles, currentProfileId),
     run: () => {
       const entry = getFocusedComposerControls();
       if (entry === null) return;

@@ -563,7 +563,7 @@ describe("Browser sub-page with nothing matching", () => {
     fireEvent.change(search, { target: { value: "zzzznomatch" } });
     expect(screen.getByRole("status").textContent).toContain("zzzznomatch");
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    fireEvent.click(screen.getByText("Clear search"));
 
     expect(search.value).toBe("");
     expect(screen.getAllByRole("option")).toHaveLength(rows);

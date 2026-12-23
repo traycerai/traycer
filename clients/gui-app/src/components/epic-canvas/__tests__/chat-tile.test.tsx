@@ -17558,33 +17558,43 @@ describe("<ChatTile />", () => {
       "Queued prompt",
     );
     expect(screen.getByRole("button", { name: "Save to queue" })).toBeTruthy();
-    act(() => {
-      const { drafts } = useComposerDraftStore.getState();
-      const draft = drafts[chatDraftKey(CHAT_ADDRESS)];
-      if (draft === undefined) throw new Error("the edit has no draft");
-      useComposerDraftStore.setState({
-        drafts: {
-          ...drafts,
-          [chatDraftKey(CHAT_ADDRESS)]: {
-            ...draft,
-            content: {
-              type: "doc",
-              content: [
-                {
-                  type: "paragraph",
-                  content: [{ type: "text", text: "/btw what is left?" }],
-                },
-              ],
+    const type = (text: string): void => {
+      act(() => {
+        const { drafts } = useComposerDraftStore.getState();
+        const draft = drafts[chatDraftKey(CHAT_ADDRESS)];
+        if (draft === undefined) throw new Error("the edit has no draft");
+        useComposerDraftStore.setState({
+          drafts: {
+            ...drafts,
+            [chatDraftKey(CHAT_ADDRESS)]: {
+              ...draft,
+              content: {
+                type: "doc",
+                content: [
+                  { type: "paragraph", content: [{ type: "text", text }] },
+                ],
+              },
             },
           },
-        },
+        });
       });
-    });
+    };
+    expect(screen.queryByTestId("queue-edit-draft-note")).toBeNull();
+    type("/btw what is left?");
     // The submit reads the command first, so the button does not promise a save.
     expect(screen.queryByRole("button", { name: "Save to queue" })).toBeNull();
     expect(
       screen.getByRole("button", { name: "Start side conversation" }),
     ).toBeTruthy();
+    // A question takes the queued message's place; a bare command leaves it.
+    expect(screen.getByTestId("queue-edit-draft-note").textContent).toBe(
+      "Starting the side conversation removes this message from the queue",
+    );
+    type("/btw ");
+    expect(
+      screen.getByRole("button", { name: "Start side conversation" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("queue-edit-draft-note")).toBeNull();
 
     fireEvent.click(
       screen.getByRole("button", {

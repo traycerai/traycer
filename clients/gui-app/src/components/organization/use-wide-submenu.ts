@@ -32,4 +32,4 @@ export function useWideSubmenu(): {
 }
 
 const WIDE_SUBMENU_CLASS =
-  "w-max wrap-anywhere data-[side=left]:translate-x-[max(0px,calc(100%_-_var(--radix-popper-available-width)))] data-[side=right]:translate-x-[min(0px,calc(var(--radix-popper-available-width)_-_100%))]";
+  "w-max max-w-safe-dvw wrap-anywhere data-[side=left]:translate-x-[max(0px,calc(100%_-_var(--radix-popper-available-width)))] data-[side=right]:translate-x-[min(0px,calc(var(--radix-popper-available-width)_-_100%))]";

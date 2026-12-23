@@ -1,15 +1,14 @@
 import { describe, expect, it } from "vitest";
-import {
-  coveredRequestShift,
-  type RequestCardBox,
-} from "@/lib/chat/covered-request-shift";
+import { coveredRequestShift } from "@/lib/chat/covered-request-shift";
 
-function card(top: number, bottom: number): RequestCardBox {
+type Cards = Parameters<typeof coveredRequestShift>[0]["cards"];
+
+function card(top: number, bottom: number): Cards[number] {
   return { top, bottom, focused: false };
 }
 
 /** A view from 0 to 600, whose last 300 the list covers as it opens. */
-function opened(cards: ReadonlyArray<RequestCardBox>): number {
+function opened(cards: Cards): number {
   return coveredRequestShift({
     cards,
     viewTop: 0,
@@ -46,7 +45,7 @@ describe("coveredRequestShift", () => {
   });
 
   it("follows the list as it grows, unless the person had scrolled the buttons away", () => {
-    const grow = (box: RequestCardBox): number =>
+    const grow = (box: Cards[number]): number =>
       coveredRequestShift({
         cards: [box],
         viewTop: 0,

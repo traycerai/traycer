@@ -1,4 +1,4 @@
-export interface RequestCardBox {
+interface RequestCardBox {
   readonly top: number;
   readonly bottom: number;
   /** Holds the keyboard's focus. */

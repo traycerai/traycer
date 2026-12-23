@@ -107,6 +107,8 @@ export interface FocusTaskGroupHostSlice {
   readonly hostId: string;
   readonly group: FocusTaskGroup;
   readonly splitAcrossHosts: boolean;
+  /** This host's share has no agent and no job, and another host's does. */
+  readonly runsElsewhere: boolean;
 }
 
 export function splitTaskGroupByHost(
@@ -123,6 +125,7 @@ export function splitTaskGroupByHost(
         hostId: resolveFocusHostId(null, activeHostId),
         group,
         splitAcrossHosts: false,
+        runsElsewhere: false,
       },
     ];
   }
@@ -194,6 +197,7 @@ export function splitTaskGroupByHost(
             ? group
             : { ...group, prompts },
         splitAcrossHosts,
+        runsElsewhere: false,
       };
     }
     return {
@@ -215,6 +219,9 @@ export function splitTaskGroupByHost(
               },
       },
       splitAcrossHosts,
+      runsElsewhere:
+        agents.length + jobs.length === 0 &&
+        group.agents.length + group.jobs.length > 0,
     };
   });
 }

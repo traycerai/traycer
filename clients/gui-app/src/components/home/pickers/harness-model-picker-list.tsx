@@ -6,14 +6,8 @@ import { HarnessModelPickerItem } from "@/components/home/pickers/harness-model-
 import { ModelRowsState } from "@/components/home/pickers/harness-model-picker-empty";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import {
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
-import { wholeRowsAround } from "@/components/home/pickers/whole-model-rows";
+import { useMemo, type ReactNode, type RefObject } from "react";
+import { useWholeModelRows } from "@/components/home/pickers/use-whole-model-rows";
 import { Badge } from "@/components/ui/badge";
 
 interface HarnessModelPickerListProps {
@@ -163,30 +157,22 @@ function ModelRows(
     rows,
     selectedRowId,
   } = props;
-  const boxRef = useRef<HTMLDivElement>(null);
-  // `null` until the box is measured.
-  const [room, setRoom] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    const box = boxRef.current;
-    if (box === null) return undefined;
-    const measure = (): void => setRoom(box.clientHeight);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, []);
-  const whole =
-    room === null || rows.length === 0
-      ? null
-      : wholeRowsAround(rowHeights(rows), opensAt.index, room);
+  const heights = useMemo(() => rowHeights(rows), [rows]);
+  const { boxRef, measured, onEndReached, onStartReached, scrollerRef, whole } =
+    useWholeModelRows({
+      heights,
+      opensAt: opensAt.index,
+      active: rows.findIndex((row) => row.id === activeRowId),
+      listRef,
+    });
   return (
     <div ref={boxRef} className="h-full">
-      {room === null ? null : (
+      {measured ? (
         <Virtuoso<undefined>
-          // It reads where to open only as it mounts, and a popover still
-          // being placed has less room than it opens with.
-          key={whole === null ? "all" : whole.first}
           ref={listRef}
+          scrollerRef={scrollerRef}
+          atTopStateChange={onStartReached}
+          atBottomStateChange={onEndReached}
           id={listboxId}
           role="listbox"
           aria-label={label}
@@ -194,6 +180,7 @@ function ModelRows(
           style={{ height: whole === null ? "100%" : whole.height }}
           computeItemKey={(index) => rows.at(index)?.id ?? index}
           defaultItemHeight={44}
+          heightEstimates={heights}
           increaseViewportBy={120}
           initialItemCount={Math.min(rows.length, 12)}
           initialTopMostItemIndex={
@@ -235,7 +222,7 @@ function ModelRows(
             );
           }}
         />
-      )}
+      ) : null}
     </div>
   );
 }

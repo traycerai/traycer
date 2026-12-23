@@ -15,6 +15,7 @@ import { CHAT_SEARCH_MAX_QUERY_CHARS } from "@traycer/protocol/host/chat-search/
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ChatSearchFilters } from "@/components/chat-search/chat-search-filters";
 import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-expanded-rows";
 import {
@@ -197,18 +198,25 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
           className="h-8 min-w-0 flex-1 bg-transparent text-ui-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-search-cancel-button]:hidden"
         />
         {query === "" ? null : (
-          <Button
-            type="button"
-            variant="muted"
-            size="icon-xs"
-            aria-label="Clear"
-            onClick={() => {
-              setQuery("");
-              inputRef.current?.focus();
-            }}
+          <TooltipWrapper
+            label="Clear search"
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
           >
-            <XIcon />
-          </Button>
+            <Button
+              type="button"
+              variant="muted"
+              size="icon-xs"
+              aria-label="Clear search"
+              onClick={() => {
+                setQuery("");
+                inputRef.current?.focus();
+              }}
+            >
+              <XIcon />
+            </Button>
+          </TooltipWrapper>
         )}
         {status.kind === "loading" ? (
           <AgentSpinningDots
@@ -243,6 +251,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
         <ChatSearchFilters
           roleFilter={roleFilter}
           datePreset={datePreset}
+          agentReplies
           disabled={unsupported}
           onRoleFilterChange={setRoleFilter}
           onDatePresetChange={(preset) => setDatePreset(preset, Date.now())}

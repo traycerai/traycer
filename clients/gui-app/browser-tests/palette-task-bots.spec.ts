@@ -111,9 +111,11 @@ test("Clear search answers Enter and gives the field back", async ({
   await page.goto(fixture("palette-task-bots"));
   const input = page.getByRole("combobox");
   await input.fill("nothing is called this");
-  const clear = page.getByRole("button", { name: "Clear search" });
+  const clear = page.getByRole("button", { name: "Clear search" }).last();
   await expect(clear).toBeVisible();
 
+  // Past the field's own icon, to the words under it.
+  await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await expect(clear).toBeFocused();
   await page.keyboard.press("Enter");

@@ -5,7 +5,9 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Profiler, type RefObject } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -601,6 +603,59 @@ describe("ComposerDraftsControl", () => {
       draftsEntryPoint: "button",
     });
   });
+
+  it.each([0, 1])(
+    "Enter on Search all drafts opens the search, with %i drafts listed",
+    async (count) => {
+      const user = userEvent.setup();
+      if (count === 0) {
+        useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      }
+      renderLandingControl("landing-active");
+      openList();
+      expect(listedRowIds()).toHaveLength(count);
+
+      screen.getByRole("button", { name: "Search all drafts…" }).focus();
+      await user.keyboard("{Enter}");
+
+      expect(useDesktopDialogStore.getState().activeDialog).toBe("drafts");
+      expect(actions.openRow).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["{Enter}", " "])(
+    "%j on a focused Copy or Delete does that, to its own row",
+    async (key) => {
+      const user = userEvent.setup();
+      useLandingDraftStore.setState({
+        drafts: ["landing-a", "landing-b"].map((id) => landingTab({ id })),
+        activeDraftId: null,
+      });
+      renderLandingControl("landing-active");
+      openList();
+      const press = async (id: string, name: string): Promise<void> => {
+        const row = document.querySelector<HTMLElement>(
+          `[data-draft-row-id="${id}"]`,
+        );
+        if (row === null) throw new Error(`no row ${id}`);
+        expect(row.getAttribute("data-selected")).toBe("false");
+        within(row).getByRole("button", { name }).focus();
+        await user.keyboard(key);
+      };
+
+      await press("landing-b", "Copy draft");
+      expect(actions.copyRow.mock.calls.map(([row]) => row.id)).toEqual([
+        "landing-b",
+      ]);
+
+      await press("landing-b", "Delete draft");
+      expect(actions.deleteRow.mock.calls.map(([row]) => row.id)).toEqual([
+        "landing-b",
+      ]);
+      expect(actions.openRow).not.toHaveBeenCalled();
+      expect(listedRowIds()).toHaveLength(2);
+    },
+  );
 
   it("shows the actions on the highlighted row alone", () => {
     renderLandingControl("landing-active");

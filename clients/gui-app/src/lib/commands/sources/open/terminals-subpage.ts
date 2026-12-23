@@ -592,7 +592,7 @@ export function useTerminalsOpenerItems(
     const newTerminal = openerSubpageLeaf({
       id: "open:terminals:new",
       label: "New terminal",
-      keywords: ["new", "create", "terminal", "shell"],
+      keywords: ["create new terminal", "new", "create", "terminal", "shell"],
       subpage: NEW_TERMINAL_WORKSPACE_SUBPAGE,
     });
     const existing = sessions.map((session) => {

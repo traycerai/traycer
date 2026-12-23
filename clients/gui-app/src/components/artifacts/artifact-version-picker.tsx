@@ -91,7 +91,7 @@ export function ArtifactVersionPicker<
           <ChevronDown />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-max">
+      <DropdownMenuContent align="end">
         <DropdownMenuLabel>Version history</DropdownMenuLabel>
         <ArtifactVersionChoices version={version} kind={kind} />
         <ArtifactHistoryPages version={version} status={status} />

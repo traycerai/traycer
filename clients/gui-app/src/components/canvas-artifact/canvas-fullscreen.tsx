@@ -169,7 +169,7 @@ export function CanvasFullscreen({
                 value={item}
                 onSelect={() => onSelect(item)}
               >
-                <span className="min-w-0 truncate">
+                <span className="min-w-0 wrap-anywhere">
                   {snapshot.boards[item].title || item}
                 </span>
               </DropdownMenuRadioItem>

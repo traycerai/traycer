@@ -75,7 +75,7 @@ const PERSON_VIEW: ConversationSearch = {
  * The same chats on a host that cannot search the bot's replies: the text
  * the person wrote, as before that host learned to.
  */
-const OWN_WORDS: ConversationSearch = { tiers: ["user"], roleFilter: "any" };
+const OWN_WORDS: ConversationSearch = { tiers: ["user"], roleFilter: "human" };
 
 /**
  * The open task's chats matching `query`: titles here, from one character,

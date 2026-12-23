@@ -2311,6 +2311,51 @@ describe("<HomeFocusView /> host grouping", () => {
     ).toEqual(["a", "b"]);
   });
 
+  it.each([
+    {
+      work: "an agent",
+      tasks: [
+        taskRow({
+          epicId: "epic-shared",
+          agents: [agentRow({ agentId: "a", hostId: "host-local" })],
+        }),
+      ],
+      background: [],
+      states: ["turn", "elsewhere"],
+    },
+    {
+      work: "a job",
+      tasks: [],
+      background: [
+        backgroundRow({ epicId: "epic-shared", hostId: "host-local" }),
+      ],
+      states: ["background", "elsewhere"],
+    },
+  ])(
+    "counts a task once that has $work on one host and only a page on another",
+    ({ tasks, background, states }) => {
+      twoHosts();
+      modelMock.value = model({
+        tasks,
+        background,
+        browsers: [
+          browserRow({ epicId: "epic-shared", hostId: "host-remote" }),
+        ],
+      });
+      render(<HomeFocusView />, { wrapper: HostRuntime });
+
+      expect(headingOf("running")).toBe("Running tasks · 1");
+      expect(screen.queryByTestId("home-focus-section-waiting")).toBeNull();
+      expect(
+        taskGroups().map((group) =>
+          within(group)
+            .getByTestId("home-focus-row-status")
+            .getAttribute("data-state"),
+        ),
+      ).toEqual(states);
+    },
+  );
+
   it("gives each host's share of one task its own body id", () => {
     // The two slices carry the SAME `epicId`, so an id derived from it put two
     // elements in the document under one id and left both twisties'
@@ -3244,7 +3289,7 @@ describe("<HomeFocusView /> a split task with a prompt on one host", () => {
         .getAllByTestId("home-focus-section-needs-you-group-label")
         .map((element) => element.textContent),
     ).toEqual(["Box A · 1", "Box B · 1"]);
-    expect(headingOf("needs-you")).toBe("Needs you · 2");
+    expect(headingOf("needs-you")).toBe("Needs you · 1");
 
     // The prompt is under B's reviewer chat, and A's slice carries neither the
     // row nor the badge.

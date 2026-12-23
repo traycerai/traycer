@@ -30,7 +30,6 @@ import { fitWholeRows } from "@/lib/dom/fit-whole-rows";
 import { useOptionalHostClient } from "@/lib/host";
 import { distinctMachineNames } from "@/lib/host/distinct-machine-names";
 import {
-  FoldedFilterChoices,
   LongFilterList,
   type LongFilterChoice,
 } from "@/components/epics/history-long-filter-list";
@@ -218,6 +217,7 @@ export function EpicsFilterPopover(props: EpicsFilterPopoverProps): ReactNode {
             ) : (
               <LongFilterList
                 things="folders"
+                folded={null}
                 choices={workspaceOptions.map((workspace) => {
                   const key = workspaceKey(workspace);
                   const label = workspaceOptionLabel(
@@ -329,6 +329,7 @@ function RepositoryFilterSection(props: {
       ) : (
         <LongFilterList
           things="repositories"
+          folded={null}
           choices={props.repos.map((repo) => ({
             key: repo,
             text: repo,
@@ -585,18 +586,15 @@ function ChatHostFilterOptions(props: {
   };
   const folded = unnamed.length > 1;
   return (
-    <>
-      <LongFilterList
-        things="hosts"
-        choices={(folded ? named : [...named, ...unnamed]).map(choiceOf)}
-      />
-      {folded ? (
-        <FoldedFilterChoices
-          label="Unknown hosts"
-          choices={unnamed.map(choiceOf)}
-        />
-      ) : null}
-    </>
+    <LongFilterList
+      things="hosts"
+      choices={(folded ? named : [...named, ...unnamed]).map(choiceOf)}
+      folded={
+        folded
+          ? { label: "Unknown hosts", choices: unnamed.map(choiceOf) }
+          : null
+      }
+    />
   );
 }
 
@@ -617,6 +615,17 @@ function withToggledWorkspace(
   return values.some((current) => workspaceKey(current) === valueKey)
     ? values.filter((current) => workspaceKey(current) !== valueKey)
     : [...values, value];
+}
+
+/** The name of each host the directory lists, distinct among `hostIds`. */
+function hostNames(
+  hostIds: ReadonlyArray<string>,
+  directory: ReadonlyArray<HostDirectoryEntry>,
+): ReadonlyMap<string, string> {
+  const wanted = new Set(hostIds);
+  return distinctMachineNames(
+    directory.filter((entry) => wanted.has(entry.hostId)),
+  );
 }
 
 /**
@@ -644,38 +653,27 @@ function buildChatHostOptions(
   const wholeNames = new Map(
     directory?.map((entry) => [entry.hostId, entry.label]) ?? [],
   );
-  const optionsNamed = (
-    names: ReadonlyMap<string, string>,
-  ): ReadonlyArray<ChatHostOption> =>
-    Array.from(names, ([hostId, label]): ChatHostOption => {
-      const whole = wholeNames.get(hostId) ?? hostId;
-      return { hostId, label, full: whole === label ? undefined : whole };
-    }).sort(
-      (left, right) =>
-        left.label.localeCompare(right.label) ||
-        left.hostId.localeCompare(right.hostId),
-    );
   const placeholder = directory === undefined ? "Host" : "Unknown host";
-  const unnamed = optionsNamed(
-    distinctMachineNames(
-      hostIds
-        .filter((hostId) => !wholeNames.has(hostId))
-        .map((hostId) => ({ hostId, label: placeholder })),
-    ),
+  // Over all of them: a host can be named as an unknown one reads.
+  const names = distinctMachineNames(
+    hostIds.map((hostId) => ({
+      hostId,
+      label: wholeNames.get(hostId) ?? placeholder,
+    })),
   );
-  if (directory === undefined) return { named: unnamed, unnamed: [] };
-  return { named: optionsNamed(hostNames(hostIds, directory)), unnamed };
-}
-
-/** The name of each host the directory lists, distinct among `hostIds`. */
-function hostNames(
-  hostIds: ReadonlyArray<string>,
-  directory: ReadonlyArray<HostDirectoryEntry>,
-): ReadonlyMap<string, string> {
-  const wanted = new Set(hostIds);
-  return distinctMachineNames(
-    directory.filter((entry) => wanted.has(entry.hostId)),
+  const options = Array.from(names, ([hostId, label]): ChatHostOption => {
+    const whole = wholeNames.get(hostId) ?? hostId;
+    return { hostId, label, full: whole === label ? undefined : whole };
+  }).sort(
+    (left, right) =>
+      left.label.localeCompare(right.label) ||
+      left.hostId.localeCompare(right.hostId),
   );
+  if (directory === undefined) return { named: options, unnamed: [] };
+  return {
+    named: options.filter((option) => wholeNames.has(option.hostId)),
+    unnamed: options.filter((option) => !wholeNames.has(option.hostId)),
+  };
 }
 
 /** A choice no list names any more; its id only where several need telling apart. */

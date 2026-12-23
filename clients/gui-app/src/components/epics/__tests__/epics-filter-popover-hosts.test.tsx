@@ -109,6 +109,44 @@ describe("the Hosts filter, for hosts no list names", () => {
     expect(onSearch.mock.lastCall?.[0].chatHosts).toEqual([]);
   });
 
+  it("names none as a host is named that reads like an unknown one", () => {
+    directory.data = [
+      { hostId: "mine-1111", label: "Unknown host" },
+      { hostId: "mine-2222", label: "Unknown host · bbbb" },
+    ];
+    const menu = openFilters(
+      ["mine-1111", "mine-2222", "gone-aaaa", "gone-bbbb"],
+      ["gone-aaaa", "gone-bbbb"],
+    );
+    const names = within(menu)
+      .getAllByRole("checkbox", { name: /^Unknown host/ })
+      .map((row) => row.getAttribute("aria-label") ?? row.textContent);
+    expect(names).toHaveLength(4);
+    expect(new Set(names).size).toBe(4);
+  });
+
+  it("finds an unknown host by its id in the search over the named ones", () => {
+    directory.data = Array.from({ length: 7 }, (_unused, index) => ({
+      hostId: `mine-${String(index)}`,
+      label: `Box ${String(index)}`,
+    }));
+    const menu = openFilters(
+      [...directory.data.map((host) => host.hostId), "gone-aaaa", "gone-bbbb"],
+      [],
+    );
+    fireEvent.change(
+      within(menu).getByRole("textbox", { name: "Search hosts" }),
+      { target: { value: "gone-bbbb" } },
+    );
+
+    expect(within(menu).queryByRole("checkbox", { name: /^Box/ })).toBeNull();
+    fireEvent.click(
+      within(menu).getByRole("checkbox", { name: /^Unknown host/ }),
+    );
+
+    expect(onSearch.mock.lastCall?.[0].chatHosts).toEqual(["gone-bbbb"]);
+  });
+
   it("calls no host unknown while the names are loading", () => {
     directory.data = undefined;
     const menu = openFilters(["host-aaaa", "host-bbbb"], ["host-aaaa"]);

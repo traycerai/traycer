@@ -11,6 +11,7 @@ import { SearchIcon, CheckIcon, XIcon } from "lucide-react";
 import { Kbd } from "@/components/ui/kbd";
 import { NoMatchState } from "@/components/ui/empty-state";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { fitWholeRows } from "@/lib/dom/fit-whole-rows";
 import { mergeRefs } from "@/lib/merge-refs";
 
@@ -89,6 +90,7 @@ function CommandInput({
   leading?: React.ReactNode;
 }) {
   const held = React.use(CommandSearchContext);
+  const hasLeading = leading !== undefined && leading !== null;
   const changeSearch = (next: string): void => {
     held.setSearch(next);
     onValueChange?.(next);
@@ -97,7 +99,10 @@ function CommandInput({
   return (
     <div
       data-slot="command-input-wrapper"
-      className="p-1 pb-0 group-data-[variant=opener]/command:p-0"
+      className={cn(
+        "p-1 pb-0 group-data-[variant=opener]/command:p-0",
+        hasLeading && "@container",
+      )}
     >
       <InputGroup
         variant="search"
@@ -115,25 +120,40 @@ function CommandInput({
         />
         <InputGroupAddon>
           {leading}
-          <SearchIcon className="size-4 shrink-0 opacity-50 group-data-[variant=opener]/command:opacity-100" />
+          <SearchIcon
+            className={cn(
+              "size-4 shrink-0 opacity-50 group-data-[variant=opener]/command:opacity-100",
+              // Beside a Back button in a narrow pane, the words need its room.
+              hasLeading && "@max-[16rem]:hidden",
+            )}
+          />
         </InputGroupAddon>
         {(value ?? held.search) === "" ? null : (
           <InputGroupAddon align="inline-end">
-            <InputGroupButton
-              size="icon-xs"
-              aria-label="Clear"
-              // For the pointer: the keyboard has the field itself.
-              tabIndex={-1}
-              onClick={(event) => {
-                changeSearch("");
-                event.currentTarget
-                  .closest('[data-slot="input-group"]')
-                  ?.querySelector("input")
-                  ?.focus();
-              }}
+            <TooltipWrapper
+              label="Clear search"
+              side="top"
+              sideOffset={undefined}
+              align={undefined}
             >
-              <XIcon />
-            </InputGroupButton>
+              <InputGroupButton
+                size="icon-xs"
+                aria-label="Clear search"
+                // Enter here clears; the list would take it as its own pick.
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.stopPropagation();
+                }}
+                onClick={(event) => {
+                  changeSearch("");
+                  event.currentTarget
+                    .closest('[data-slot="input-group"]')
+                    ?.querySelector("input")
+                    ?.focus();
+                }}
+              >
+                <XIcon />
+              </InputGroupButton>
+            </TooltipWrapper>
           </InputGroupAddon>
         )}
       </InputGroup>

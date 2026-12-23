@@ -485,7 +485,7 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
     render(<ChatSearchPanel onClose={vi.fn()} />);
     expect(
       screen.getByRole("combobox", { name: "Message filter" }).textContent,
-    ).toBe("Replies");
+    ).toBe("Agent reply");
   });
 });
 

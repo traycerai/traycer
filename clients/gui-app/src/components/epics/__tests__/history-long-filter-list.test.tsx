@@ -16,6 +16,7 @@ function Repositories(props: {
   return (
     <LongFilterList
       things="repositories"
+      folded={null}
       choices={Array.from({ length: props.count }, (_, index) => ({
         key: String(index),
         text: `repo ${String(index)}`,

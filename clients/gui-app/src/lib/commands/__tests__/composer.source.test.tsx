@@ -1306,6 +1306,55 @@ describe("composerSource", () => {
     },
   );
 
+  it.each([
+    ["the signed-out account it is on", "work-uuid", "Signed out"],
+    ["the signed-in account it is on", "side-uuid", "Signed in"],
+    ["the signed-out Terminal login it is on", null, "Signed out"],
+  ])(
+    "answers for %s on the composer's own provider",
+    (_account, profileId, badge) => {
+      const original = catalogMock.harnesses;
+      catalogMock.harnesses = [signedOutClaude()];
+      if (profileId !== null) {
+        catalogMock.profileCatalogs.set(profileId, catalogMock.harnesses);
+      }
+      providersListMock.providers = [
+        {
+          ...providerRow("claude-code", []),
+          profiles: [
+            profileRow("ambient", "ambient", "unauthenticated"),
+            profileRow("work-uuid", "managed", "unauthenticated"),
+            profileRow("side-uuid", "managed", "authenticated"),
+          ],
+        },
+      ];
+      try {
+        registerFocusedComposerControlsWithCatalog({
+          kind: "landing",
+          controls: stubControls({}),
+          hostClient: TEST_HOST_CLIENT,
+          opencodeLine: null,
+          catalogSelection: { harnessId: "claude", profileId },
+        });
+        const subpage = captureItems(null, "landing").find(
+          (item) => item.id === "composer:switch-provider",
+        )?.subpage;
+        if (subpage === null || subpage === undefined) {
+          throw new Error("expected a provider subpage");
+        }
+        expect(collectSubpageItems(subpage, "landing")).toMatchObject([
+          {
+            id: "composer:provider:claude",
+            current: true,
+            statusBadge: badge,
+          },
+        ]);
+      } finally {
+        catalogMock.harnesses = original;
+      }
+    },
+  );
+
   it("excludes a provider with available: false from both subpages regardless of authStatus", () => {
     const original = catalogMock.harnesses;
     catalogMock.harnesses = [

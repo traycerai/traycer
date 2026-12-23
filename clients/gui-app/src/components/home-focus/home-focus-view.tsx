@@ -141,9 +141,8 @@ function summaryHostBreakdown(
  * The whole page in one line, and the one line a user reads before deciding
  * whether to read the page.
  *
- * It names the sections the page draws and counts exactly what they list at
- * their top level, so a segment can never promise a number the section under it
- * does not show. A zero segment is omitted rather than greyed - "0 running" is
+ * It names the sections the page draws and gives each the number its heading
+ * does, so the two can never disagree. A zero segment is omitted rather than greyed - "0 running" is
  * a fact nobody came here for, and always-present segments would make the ones
  * that matter harder to find.
  *
@@ -262,9 +261,11 @@ interface HomeSections {
 }
 
 /** A section's own number, which is what its heading and its summary segment
- * both read: the rows it lists at its top level. */
+ * both read: its tasks, each once however many hosts it is listed under, and
+ * the prompts that belong to none. */
 function sectionCount(section: HomeSection): number {
-  return section.slices.length + section.prompts.length;
+  const tasks = new Set(section.slices.map((slice) => slice.group.epicId));
+  return tasks.size + section.prompts.length;
 }
 
 /** The React key AND the disclosure key for one machine's share of a task. Two
@@ -964,6 +965,7 @@ function HomeTaskSection(props: {
         entries={items.map((slice) => ({
           key: hostSliceKey(slice.group.epicId, slice.hostId),
           group: slice.group,
+          runsElsewhere: slice.runsElsewhere,
           stopAllHostLabel: slice.splitAcrossHosts
             ? props.grouping.labelOf(slice.hostId)
             : null,

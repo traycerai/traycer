@@ -3,6 +3,15 @@ import { Button } from "@/components/ui/button";
 import { CourierUnsentReplyContext } from "@/components/courier/courier-unsent-reply-context";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 
+/** Puts the keyboard on the chat itself, which is no stop of its own. */
+function focusTile(tile: HTMLElement): void {
+  tile.tabIndex = -1;
+  tile.addEventListener("blur", () => tile.removeAttribute("tabindex"), {
+    once: true,
+  });
+  tile.focus({ preventScroll: true });
+}
+
 /**
  * The last line of a bot's conversation that ends on the person's message
  * though the bot finished its turn: what it wrote was not sent to them, and
@@ -24,17 +33,18 @@ export function CourierUnsentReplyNote(): ReactNode {
         onClick={(event) => {
           // The eye is the same switch and keeps the focus it is pressed with,
           // where this button goes away with the view it is in.
-          const eye = event.currentTarget
-            .closest('[data-testid="chat-tile"]')
-            ?.querySelector<HTMLElement>(
+          const tile = event.currentTarget.closest<HTMLElement>(
+            '[data-testid="chat-tile"]',
+          );
+          const eye =
+            tile?.querySelector<HTMLElement>(
               '[data-testid="courier-detailed-view-toggle"]',
-            );
-          if (eye === null || eye === undefined) {
-            setCourierDetailedView(chatId, true);
-            return;
-          }
-          eye.focus({ preventScroll: true });
-          eye.click();
+            ) ?? null;
+          eye?.focus({ preventScroll: true });
+          // An eye with no room is not drawn, and takes no focus.
+          if (tile !== null && document.activeElement !== eye) focusTile(tile);
+          if (eye === null) setCourierDetailedView(chatId, true);
+          else eye.click();
         }}
       >
         Switch to Detailed view
