@@ -37,6 +37,7 @@ import {
   ERROR_MIGRATION_SLICE,
   IDLE_MIGRATION_SLICE,
   INITIAL_CONTROL_PROJECTION,
+  NO_REFUSED_CHANGES,
   NOT_ALLOWED_MIGRATION_SLICE,
 } from "./epic-runtime-projection";
 import type { EpicSessionFacts } from "./session-facts";
@@ -299,6 +300,7 @@ export function createEpicControlReplica(
   let artifactSync: EpicArtifactSync | null = null;
   let liveUpdatesDelayed = false;
   let outboundSyncBlocked = false;
+  let refusedChanges = NO_REFUSED_CHANGES;
   let durabilityLegsNegotiated = false;
   let durabilityStatusNegotiated = false;
   /**
@@ -409,6 +411,7 @@ export function createEpicControlReplica(
     | "artifactSync"
     | "liveUpdatesDelayed"
     | "outboundSyncBlocked"
+    | "refusedChanges"
     | "durabilityLegsNegotiated"
     | "durabilityStatusNegotiated"
     | "retainedDurabilityStatus"
@@ -430,6 +433,7 @@ export function createEpicControlReplica(
       artifactSync,
       liveUpdatesDelayed,
       outboundSyncBlocked,
+      refusedChanges,
       durabilityLegsNegotiated,
       durabilityStatusNegotiated,
       retainedDurabilityStatus,
@@ -569,6 +573,8 @@ export function createEpicControlReplica(
     artifactSync = null;
     liveUpdatesDelayed = false;
     outboundSyncBlocked = false;
+    // `refusedChanges` stays: a refused change is still refused while the line
+    // is down, and the next status frame restates the whole list.
     // A re-subscribe can renegotiate onto a different host incarnation, so
     // the previous cycle's answer is not evidence about this one's peer.
     durabilityLegsNegotiated = false;
@@ -711,6 +717,7 @@ export function createEpicControlReplica(
     artifactSync = durable.artifactSync ?? null;
     liveUpdatesDelayed = durable.liveUpdatesDelayed === true;
     outboundSyncBlocked = durable.outboundSyncBlocked === true;
+    refusedChanges = durable.refusedChanges ?? NO_REFUSED_CHANGES;
     // Recorded from the SAME frame the legs came on, so the reading "this
     // peer omitted a leg it speaks" is made against the peer that actually
     // omitted it rather than against whatever the handshake looks like by the
@@ -893,6 +900,7 @@ export function createEpicControlReplica(
       artifactSync = null;
       liveUpdatesDelayed = false;
       outboundSyncBlocked = false;
+      refusedChanges = NO_REFUSED_CHANGES;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       retainedDurabilityStatus = null;
@@ -964,6 +972,7 @@ export function createEpicControlReplica(
       artifactSync = null;
       liveUpdatesDelayed = false;
       outboundSyncBlocked = false;
+      refusedChanges = NO_REFUSED_CHANGES;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       // Cleared HERE and not on an ordinary cycle reset: a re-subscribe is

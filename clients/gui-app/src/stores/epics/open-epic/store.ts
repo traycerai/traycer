@@ -38,6 +38,7 @@ import {
   applyAwarenessUpdate,
   encodeAwarenessUpdate,
 } from "y-protocols/awareness";
+import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
 import type {
   CommentThreadWire,
@@ -731,6 +732,12 @@ export interface OpenEpicState {
   readonly liveUpdatesDelayed: boolean;
   /** Whether outbound sync is blocked by a refusal (`epic.status.subscribe@1.3`). */
   readonly outboundSyncBlocked: boolean;
+  /**
+   * The reader's own changes that were refused after they had been accepted,
+   * as the host last listed them (`epic.status.subscribe@1.3`). Empty when
+   * there are none, and when the host does not report them.
+   */
+  readonly refusedChanges: readonly RefusedChange[];
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`. Every one of

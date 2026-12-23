@@ -23,6 +23,7 @@ import {
   EMPTY_CHAT_MIGRATION_SLICE,
   type ChatMigrationSlice,
 } from "./chat-migration-slice";
+import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
@@ -371,6 +372,12 @@ export interface EpicControlProjection {
   /** Whether outbound sync is blocked by a refusal (`epic.status.subscribe@1.3`). */
   readonly outboundSyncBlocked: boolean;
   /**
+   * The reader's own changes that were refused after they had been accepted,
+   * as the host last listed them (`epic.status.subscribe@1.3`). Empty when
+   * there are none, and when the host does not report them.
+   */
+  readonly refusedChanges: readonly RefusedChange[];
+  /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`.
    *
@@ -453,6 +460,9 @@ export interface EpicControlProjection {
   readonly artifactRoomDirtyByArtifactRoomId: Readonly<Record<string, boolean>>;
 }
 
+/** One array for every "none", so an unchanged answer re-renders nobody. */
+export const NO_REFUSED_CHANGES: readonly RefusedChange[] = [];
+
 /**
  * The bootstrap control state.
  *
@@ -477,6 +487,7 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   artifactSync: null,
   liveUpdatesDelayed: false,
   outboundSyncBlocked: false,
+  refusedChanges: NO_REFUSED_CHANGES,
   durabilityLegsNegotiated: false,
   durabilityStatusNegotiated: false,
   retainedDurabilityStatus: null,
