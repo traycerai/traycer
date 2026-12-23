@@ -374,7 +374,7 @@ async function settle(): Promise<void> {
 }
 
 function detailsToggle(): HTMLElement {
-  return screen.getByRole("button", { name: "Details" });
+  return screen.getByTestId("move-sheet-details");
 }
 
 function toggleDetails(): void {
@@ -477,7 +477,7 @@ describe("<MoveSheet />", () => {
     expect(screen.queryByTestId("move-sheet-differsMasked")).toBeNull();
   });
 
-  it("draws Details in order: Moves, Stays, Already in Personal, Different, the guide line, the custody text, How Traycer handles this", async () => {
+  it("draws custody text before Details and preserves the review order", async () => {
     mount({
       plans: [
         {
@@ -495,12 +495,12 @@ describe("<MoveSheet />", () => {
     toggleDetails();
 
     const inOrder = [
+      screen.getByTestId("move-sheet-disclosure"),
       screen.getAllByTestId("move-sheet-moves-row")[0],
       screen.getByTestId("move-sheet-staysOnThisComputer"),
       screen.getByTestId("move-sheet-alreadyInPersonal"),
       screen.getByTestId("move-sheet-differsMasked"),
       screen.getByTestId("move-sheet-guide-differs"),
-      screen.getByTestId("move-sheet-disclosure"),
       screen.getByTestId("members-data-handling-trigger"),
     ];
     inOrder.slice(1).forEach((entry, index) => {
@@ -712,7 +712,7 @@ describe("<MoveSheet />", () => {
     expect(moved).toContain("EDITOR");
   });
 
-  it("says where a key is stored and who receives it, inside Details, only when a key moves", async () => {
+  it("says where a key is stored and who receives it before Details, only when a key moves", async () => {
     const disclosure = () =>
       screen.getByTestId("move-sheet-disclosure").textContent;
     const secretPlan = plan("hash-s", {
@@ -742,7 +742,7 @@ describe("<MoveSheet />", () => {
       { hostId: HOST_ID, name: "Old laptop" },
     ]);
     await settle();
-    expect(screen.queryByTestId("move-sheet-disclosure")).toBeNull();
+    expect(screen.getByTestId("move-sheet-disclosure")).toBeTruthy();
     toggleDetails();
     expect(disclosure()).toBe(
       `${CUSTODY} Today that is MacBook Pro and dev-box, and any computer that starts running Personal later receives these keys as values its tools and agents can read.`,

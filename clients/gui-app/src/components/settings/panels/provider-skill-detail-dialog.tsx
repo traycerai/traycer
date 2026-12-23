@@ -166,6 +166,7 @@ export function ProviderSkillDetailDialog(props: {
   /** The source badge's words: the caller's, as its list names the source. */
   readonly sourceLabel: string;
   readonly removal: SkillRemovability;
+  readonly removeLabel: string;
   readonly removePending: boolean;
   readonly removeDisabled: boolean;
   readonly actionError: string | null;
@@ -242,6 +243,7 @@ export function ProviderSkillDetailDialog(props: {
             skill={props.skill}
             sourceLabel={props.sourceLabel}
             removal={props.removal}
+            removeLabel={props.removeLabel}
             removePending={props.removePending}
             actionsDisabled={props.removeDisabled}
             actionError={props.actionError}
@@ -266,6 +268,7 @@ export function ProviderSkillDetailDialog(props: {
             lockedNote={props.editRevokedNote}
             onDraftChange={setHeldRaw}
             removal={props.removal}
+            removeLabel={props.removeLabel}
             removePending={props.removePending}
             actionsDisabled={props.removeDisabled}
             actionError={props.actionError}
@@ -297,6 +300,7 @@ function EditableSkillDetail(props: {
   /** The content this editor opened on while it holds unsaved changes; `null` once it holds none. */
   readonly onDraftChange: (raw: string | null) => void;
   readonly removal: SkillRemovability;
+  readonly removeLabel: string;
   readonly removePending: boolean;
   readonly actionsDisabled: boolean;
   readonly actionError: string | null;
@@ -711,7 +715,7 @@ function EditableSkillDetail(props: {
                         ) : (
                           <Trash2 className="size-3.5" />
                         )}
-                        Remove
+                        {props.removeLabel}
                       </Button>
                     ) : null}
                   </>
@@ -871,6 +875,7 @@ function ReadOnlySkillDetail(props: {
   readonly skill: ProviderSkill;
   readonly sourceLabel: string;
   readonly removal: SkillRemovability;
+  readonly removeLabel: string;
   readonly removePending: boolean;
   readonly actionsDisabled: boolean;
   readonly actionError: string | null;
@@ -916,6 +921,7 @@ function ReadOnlySkillDetail(props: {
       <ReadOnlySkillFooter
         path={props.skill.path}
         removal={props.removal}
+        removeLabel={props.removeLabel}
         removePending={props.removePending}
         actionsDisabled={props.actionsDisabled}
         onRequestRemove={props.onRequestRemove}
@@ -1033,6 +1039,7 @@ function SkillBadges({
 function ReadOnlySkillFooter(props: {
   readonly path: string;
   readonly removal: SkillRemovability;
+  readonly removeLabel: string;
   readonly removePending: boolean;
   readonly actionsDisabled: boolean;
   readonly onRequestRemove: () => void;
@@ -1061,7 +1068,7 @@ function ReadOnlySkillFooter(props: {
           ) : (
             <Trash2 className="size-3.5" />
           )}
-          Remove
+          {props.removeLabel}
         </Button>
       ) : null}
     </DialogFooter>

@@ -1411,7 +1411,7 @@ describe("<EpicLeftPanelRail />", () => {
       fireEvent.contextMenu(screen.getByTestId("epic-rail-terminals"));
       expect(
         screen.getByTestId("epic-rail-hide-pointed-panel").textContent,
-      ).toBe("Hide 'Terminals'");
+      ).toBe("Hide Terminals");
 
       // Rail background next: the capture-phase reset has to clear the panel
       // the previous right-click recorded.
@@ -1424,11 +1424,11 @@ describe("<EpicLeftPanelRail />", () => {
 
       fireEvent.contextMenu(screen.getByTestId("epic-rail-bots"));
       expect(screen.getByTestId("epic-rail-unstack-bots").textContent).toBe(
-        "Unstack 'Bots'",
+        "Unstack Bots",
       );
       expect(
         screen.getByTestId("epic-rail-unstack-artifacts").textContent,
-      ).toBe("Unstack 'Artifacts'");
+      ).toBe("Unstack Artifacts");
 
       fireEvent.click(screen.getByTestId("epic-rail-unstack-artifacts"));
 
@@ -1464,13 +1464,13 @@ describe("<EpicLeftPanelRail />", () => {
 
       expect(
         screen.getByTestId("epic-rail-unstack-terminals").textContent,
-      ).toBe("Unstack 'Terminals'");
+      ).toBe("Unstack Terminals");
       expect(screen.getByTestId("epic-rail-unstack-browsers").textContent).toBe(
-        "Unstack 'Browsers'",
+        "Unstack Browsers",
       );
       expect(
         screen.getByTestId("epic-rail-unstack-simulators").textContent,
-      ).toBe("Unstack 'Mobile simulators'");
+      ).toBe("Unstack Mobile simulators");
     });
 
     it("omits Unstack for a rail icon that is not in a stack", () => {

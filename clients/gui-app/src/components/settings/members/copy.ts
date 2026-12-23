@@ -458,7 +458,7 @@ export function inviteEmailLabel(): string {
 }
 
 export function inviteRoleLabel(): string {
-  return "Role";
+  return "Settings role";
 }
 
 export function inviteSentLabel(): string {

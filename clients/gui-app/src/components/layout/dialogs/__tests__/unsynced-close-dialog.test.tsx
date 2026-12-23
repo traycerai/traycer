@@ -20,7 +20,7 @@ describe("UnsyncedCloseDialog", () => {
   // The tab-close confirmation is reached by closing a tab, which people do
   // constantly, and its destructive answer discards unsynced work. Radix's
   // FocusScope focuses the first tabbable descendant on open, and this
-  // footer's DOM order puts the destructive "Close anyway" first, so without
+  // footer's DOM order puts the destructive "Discard changes and close tab" first, so without
   // the dialog's own `onOpenAutoFocus` it opens focused on the destructive
   // control (measured in a real browser: FOCUS_ON_OPEN =
   // epic-tab-unsynced-discard, TAB_ORDER = discard > wait > close-x).
@@ -29,7 +29,7 @@ describe("UnsyncedCloseDialog", () => {
   // "first tabbable descendant" from tabIndex and computed visibility, which
   // jsdom has, and the claim reads `document.activeElement` on open without
   // sending any input.
-  it("opens focused on Keep open, not on Close anyway", async () => {
+  it("opens focused on Keep open, not on Discard changes and close tab", async () => {
     render(
       <UnsyncedCloseDialog
         open
@@ -47,7 +47,7 @@ describe("UnsyncedCloseDialog", () => {
     expect(
       closeAnyway.compareDocumentPosition(keepOpen) &
         Node.DOCUMENT_POSITION_FOLLOWING,
-      "Close anyway must precede Keep open in DOM order, or this test no longer guards the fix",
+      "Discard changes and close tab must precede Keep open in DOM order, or this test no longer guards the fix",
     ).toBeGreaterThan(0);
 
     expect(
@@ -56,7 +56,7 @@ describe("UnsyncedCloseDialog", () => {
     ).toBe(keepOpen);
     expect(
       document.activeElement,
-      'the tab-close confirmation must not open with focus on "Close anyway"',
+      'the tab-close confirmation must not open with focus on "Discard changes and close tab"',
     ).not.toBe(closeAnyway);
   });
 });

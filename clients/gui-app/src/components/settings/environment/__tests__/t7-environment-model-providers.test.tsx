@@ -90,7 +90,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
 
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await selectProvider("OpenCode");
-    await userEvent.click(screen.getByRole("tab", { name: "Model Providers" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Model providers" }));
 
     const section = await screen.findByTestId("cloud-model-providers-section");
     expect(
@@ -110,8 +110,17 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       await screen.findByRole("menuitemradio", { name: "All" }),
     );
 
-    // Search narrows rows.
+    // A successful search with no matching rows has its own recovery message.
     const search = screen.getByTestId("model-providers-search-input");
+    await userEvent.type(search, "no-such-provider");
+    expect(
+      within(section).getByText(
+        "No model providers match. Clear the search or change the filter.",
+      ),
+    ).toBeTruthy();
+    await userEvent.clear(search);
+
+    // Search narrows rows.
     await userEvent.type(search, "Anthropic");
     expect(
       within(section).queryByRole("button", { name: "Disconnect OpenAI" }),
@@ -266,7 +275,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
 
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await selectProvider("OpenCode");
-    await userEvent.click(screen.getByRole("tab", { name: "Model Providers" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Model providers" }));
 
     const section = await screen.findByTestId("cloud-model-providers-section");
     await waitFor(() => {
@@ -453,7 +462,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     );
     const view = render(page("editor"), { wrapper: harness.Wrapper });
     await selectProvider("OpenCode");
-    await userEvent.click(screen.getByRole("tab", { name: "Model Providers" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Model providers" }));
     const connect = await screen.findByRole("button", {
       name: "Connect OpenAI",
     });

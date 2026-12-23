@@ -33,7 +33,7 @@ export function UsageBreakdownTable(
       <thead>
         <tr className="border-b border-border/60 text-left text-ui-xs text-muted-foreground">
           <th scope="col" className="py-1.5 pr-3 font-medium">
-            Harness
+            Provider
           </th>
           <th scope="col" className="py-1.5 pr-3 font-medium">
             Model

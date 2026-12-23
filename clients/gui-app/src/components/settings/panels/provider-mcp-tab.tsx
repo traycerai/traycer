@@ -1092,10 +1092,6 @@ function ProviderMcpTabBody(props: {
 
       <McpServerList
         markTarget={{ entryKind: "mcp", providerId, scope: effectiveScope }}
-        canAdd={canAddEffective}
-        onAdd={() => {
-          setAddOpen(true);
-        }}
         projectNeedsWorkspace={projectNeedsWorkspace}
         multiWorkspace={multiWorkspace}
         workspacesLoading={workspacesLoading}
@@ -1429,8 +1425,6 @@ function McpHostNotices(props: {
 function McpServerList(props: {
   readonly markTarget: PersonalMarkTarget;
   /** Whether the empty state offers to add a server, and how. */
-  readonly canAdd: boolean;
-  readonly onAdd: () => void;
   readonly projectNeedsWorkspace: boolean;
   readonly multiWorkspace: boolean;
   readonly workspacesLoading: boolean;
@@ -1549,7 +1543,7 @@ function McpServerList(props: {
   }
   if (props.blockingNoRows && !props.listError) return null;
   if (props.unfilteredServerCount === 0 && !props.listError) {
-    return <NoMcpServersState canAdd={props.canAdd} onAdd={props.onAdd} />;
+    return <NoMcpServersState />;
   }
   return (
     <>
@@ -1673,17 +1667,14 @@ function McpListRefreshError(props: {
   );
 }
 
-/** No servers yet: what they are for, and the one action. */
-function NoMcpServersState(props: {
-  readonly canAdd: boolean;
-  readonly onAdd: () => void;
-}): ReactNode {
+/** No servers yet: what they are for. */
+function NoMcpServersState(): ReactNode {
   return (
     <EmptyState
       title="No MCP servers"
       description="MCP servers give agents tools."
-      actionLabel={props.canAdd ? "Add a server" : null}
-      onAction={props.canAdd ? props.onAdd : null}
+      actionLabel={null}
+      onAction={null}
     />
   );
 }
@@ -2245,7 +2236,7 @@ function toolsUnavailableMessage(server: ProviderMcpServer): string {
       "This server signs in with OAuth, so Traycer can't check it. Manage it in the provider's own settings, or sign in if available.";
   } else if (server.stdioDegraded) {
     message =
-      "Stdio is degraded for this provider — config is editable, but live tools are unavailable in-session.";
+      "You can edit this server, but agents can’t use its tools right now.";
   } else if (server.status === "needs_auth") {
     message = "Sign in to discover tools for this server.";
   } else if (server.status === "error") {
@@ -2416,7 +2407,7 @@ function ToolChip(props: {
             </p>
           )}
           <div className="mt-2 text-ui-xs font-medium text-foreground">
-            Input Schema
+            Input schema
           </div>
           <ToolSchemaBody schema={tool.inputSchema} />
         </>

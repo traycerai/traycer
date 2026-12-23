@@ -1077,7 +1077,7 @@ describe("MenuController", () => {
         type: "warning",
         message: "You have unsynced changes.",
         detail: "They'll be discarded if you reload this window now.",
-        buttons: ["Reload anyway", "Keep open"],
+        buttons: ["Discard changes and reload", "Keep open"],
         defaultId: 1,
         cancelId: 1,
         noLink: true,
@@ -1165,7 +1165,7 @@ describe("MenuController", () => {
           type: "warning",
           message: "You have unsynced changes.",
           detail: "They'll be discarded if you reload this window now.",
-          buttons: ["Reload anyway", "Keep open"],
+          buttons: ["Discard changes and reload", "Keep open"],
           defaultId: 1,
           cancelId: 1,
           noLink: true,
@@ -2420,10 +2420,10 @@ describe("MenuController", () => {
       });
 
       controller.install();
-      expect(() => menuItemInTopLevel("Traycer", "Restart host")).toThrow(
+      expect(() => menuItemInTopLevel("Traycer", "Restart host…")).toThrow(
         "missing",
       );
-      expect(() => menuItemInTopLevel("Help", "Restart host")).toThrow(
+      expect(() => menuItemInTopLevel("Help", "Restart host…")).toThrow(
         "missing",
       );
       expect(localHostLanes.listenerCount).toBe(1);
@@ -2431,8 +2431,8 @@ describe("MenuController", () => {
       localHostLanes.active = true;
       localHostLanes.fireChange();
 
-      expect(menuItemInTopLevel("Traycer", "Restart host")).toBeDefined();
-      expect(menuItemInTopLevel("Help", "Restart host")).toBeDefined();
+      expect(menuItemInTopLevel("Traycer", "Restart host…")).toBeDefined();
+      expect(menuItemInTopLevel("Help", "Restart host…")).toBeDefined();
 
       controller.dispose();
       expect(localHostLanes.listenerCount).toBe(0);
@@ -2464,10 +2464,10 @@ describe("MenuController", () => {
       const localHostLanes = new FakeLocalHostLanes(true, true);
       const controller = newController(localHostLanes);
       controller.install();
-      expect(() => menuItemInTopLevel("Traycer", "Restart host")).toThrow(
+      expect(() => menuItemInTopLevel("Traycer", "Restart host…")).toThrow(
         "missing",
       );
-      expect(() => menuItemInTopLevel("Help", "Restart host")).toThrow(
+      expect(() => menuItemInTopLevel("Help", "Restart host…")).toThrow(
         "missing",
       );
       controller.dispose();
@@ -2477,8 +2477,8 @@ describe("MenuController", () => {
       const localHostLanes = new FakeLocalHostLanes(true, false);
       const controller = newController(localHostLanes);
       controller.install();
-      expect(menuItemInTopLevel("Traycer", "Restart host")).toBeDefined();
-      expect(menuItemInTopLevel("Help", "Restart host")).toBeDefined();
+      expect(menuItemInTopLevel("Traycer", "Restart host…")).toBeDefined();
+      expect(menuItemInTopLevel("Help", "Restart host…")).toBeDefined();
       controller.dispose();
     });
 
@@ -2486,17 +2486,17 @@ describe("MenuController", () => {
       const localHostLanes = new FakeLocalHostLanes(true, false);
       const controller = newController(localHostLanes);
       controller.install();
-      expect(menuItemInTopLevel("Traycer", "Restart host")).toBeDefined();
+      expect(menuItemInTopLevel("Traycer", "Restart host…")).toBeDefined();
 
       localHostLanes.foreground = true;
       localHostLanes.fireChange();
-      expect(() => menuItemInTopLevel("Traycer", "Restart host")).toThrow(
+      expect(() => menuItemInTopLevel("Traycer", "Restart host…")).toThrow(
         "missing",
       );
 
       localHostLanes.foreground = false;
       localHostLanes.fireChange();
-      expect(menuItemInTopLevel("Traycer", "Restart host")).toBeDefined();
+      expect(menuItemInTopLevel("Traycer", "Restart host…")).toBeDefined();
 
       controller.dispose();
     });
@@ -2505,10 +2505,10 @@ describe("MenuController", () => {
       const localHostLanes = new FakeLocalHostLanes(false, true);
       const controller = newController(localHostLanes);
       controller.install();
-      expect(() => menuItemInTopLevel("Traycer", "Restart host")).toThrow(
+      expect(() => menuItemInTopLevel("Traycer", "Restart host…")).toThrow(
         "missing",
       );
-      expect(() => menuItemInTopLevel("Help", "Restart host")).toThrow(
+      expect(() => menuItemInTopLevel("Help", "Restart host…")).toThrow(
         "missing",
       );
       controller.dispose();

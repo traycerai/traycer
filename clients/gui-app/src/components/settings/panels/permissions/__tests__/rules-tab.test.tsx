@@ -269,8 +269,10 @@ describe("RulesTab", () => {
       render(tab({}));
 
       expect(screen.getByLabelText("Always allow")).toBe(input("allow"));
-      expect(screen.getByLabelText("Ask first")).toBe(input("softDeny"));
-      expect(screen.getByLabelText("Never allow")).toBe(input("hardDeny"));
+      expect(screen.getByLabelText("Ask unless explicitly requested")).toBe(
+        input("softDeny"),
+      );
+      expect(screen.getByLabelText("Always ask me")).toBe(input("hardDeny"));
     });
 
     it("labels the environment section 'Trusted context', while its stored heading stays 'Environment'", () => {

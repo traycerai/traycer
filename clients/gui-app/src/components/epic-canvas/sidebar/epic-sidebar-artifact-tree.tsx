@@ -81,7 +81,10 @@ import {
   useSidebarNodeRevealRequest,
   useVisibleSidebarNodeRevealRequest,
 } from "@/stores/epics/sidebar-node-reveal-store";
-import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
+import {
+  usePanelHeaderSearchOpen,
+  usePanelHeaderSearchStore,
+} from "@/stores/epics/panel-header-search-store";
 import {
   isOpenableEpicNodeKind,
   type EpicNodeRef,
@@ -992,6 +995,21 @@ export function EmptyArtifacts(props: { readonly action: ReactNode }) {
   );
 }
 
+/** The header mounts its create menu only outside selection and search. */
+function canShowEmptyArtifactCreate(props: {
+  readonly mobile: boolean;
+  readonly canMutate: boolean;
+  readonly selectionMode: boolean;
+  readonly searchOpen: boolean;
+}): boolean {
+  return (
+    !props.mobile &&
+    props.canMutate &&
+    !props.selectionMode &&
+    !props.searchOpen
+  );
+}
+
 // Panel body composes sort/filter/expansion/selection/pending-create hooks in
 // a stable order; child row complexity is isolated below.
 // eslint-disable-next-line complexity
@@ -1268,6 +1286,13 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
     [resetSelection],
   );
   const selectionMode = bulkSelection?.selectionMode ?? false;
+  const searchOpen = usePanelHeaderSearchOpen(tabId, panelId);
+  const showEmptyCreate = canShowEmptyArtifactCreate({
+    mobile,
+    canMutate,
+    selectionMode,
+    searchOpen,
+  });
   const selectedIds = bulkSelection?.selectedIds ?? EMPTY_SELECTED_IDS;
   const toggleSelection = bulkSelection?.toggleSelection ?? noopToggleSelection;
   const rowContext = useMemo(
@@ -1331,11 +1356,12 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
       <div className="flex h-full flex-col">
         <EmptyArtifacts
           action={
-            !mobile && canMutate ? (
+            showEmptyCreate ? (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
+                data-testid="epic-artifacts-empty-add"
                 onClick={() => setMenuOpen(tabId, panelId, "create", true)}
               >
                 Add artifact

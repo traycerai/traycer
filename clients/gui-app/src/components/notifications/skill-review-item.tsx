@@ -101,6 +101,7 @@ function ReviewRow(props: {
 }): ReactNode {
   const age = useCompactRelativeTime(props.at);
   const titleId = useId();
+  const reviewId = useId();
   const detailId = useId();
   const leaving = !useIsPresent();
   const row = useRef<HTMLDivElement>(null);
@@ -148,7 +149,7 @@ function ReviewRow(props: {
           type="button"
           data-testid={props.testId}
           aria-disabled={leaving}
-          aria-labelledby={titleId}
+          aria-labelledby={`${reviewId} ${titleId}`}
           aria-describedby={detailId}
           onClick={leaving ? undefined : props.onReview}
           className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring active:press-scrim"
@@ -170,7 +171,9 @@ function ReviewRow(props: {
           >
             {props.detail}
           </span>
-          <span className="text-ui-xs text-muted-foreground">Review</span>
+          <span id={reviewId} className="text-ui-xs text-muted-foreground">
+            Review
+          </span>
         </button>
         <div className="flex shrink-0 flex-col items-end gap-1 pt-0.5">
           <span className="text-ui-xs text-muted-foreground tabular-nums">

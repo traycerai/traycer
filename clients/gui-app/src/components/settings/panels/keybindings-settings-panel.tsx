@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { useMutation, type UseMutationResult } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Switch } from "@/components/ui/switch";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ChordCaptureInput } from "@/components/settings/controls/chord-capture-input";
@@ -45,6 +46,7 @@ type SummonHotkeyMutation = UseMutationResult<
 >;
 
 export function KeybindingsSettingsPanel() {
+  const [resetOpen, setResetOpen] = useState(false);
   const bindings = useKeybindingStore((s) => s.bindings);
   const setBinding = useKeybindingStore((s) => s.setBinding);
   const clearBinding = useKeybindingStore((s) => s.clearBinding);
@@ -131,12 +133,7 @@ export function KeybindingsSettingsPanel() {
           variant="outline"
           size="sm"
           disabled={summonMutation.isPending}
-          onClick={() => {
-            resetAll();
-            if (summonBridge !== null) {
-              summonMutation.mutate({ enabled: true, chord: null });
-            }
-          }}
+          onClick={() => setResetOpen(true)}
         >
           Reset all to defaults
           {summonMutation.isPending ? (
@@ -148,6 +145,27 @@ export function KeybindingsSettingsPanel() {
           ) : null}
         </Button>
       </div>
+      <ConfirmDestructiveDialog
+        open={resetOpen}
+        onOpenChange={setResetOpen}
+        title="Reset all shortcuts?"
+        description={
+          summonBridge === null
+            ? "Your custom shortcuts will be lost."
+            : "Your custom shortcuts will be lost. Summon Traycer will turn on with its default shortcut."
+        }
+        cascadeSummary={null}
+        actionLabel="Reset shortcuts"
+        isPending={false}
+        blockedReason={null}
+        onConfirm={() => {
+          resetAll();
+          if (summonBridge !== null) {
+            summonMutation.mutate({ enabled: true, chord: null });
+          }
+          setResetOpen(false);
+        }}
+      />
     </section>
   );
 }

@@ -1,3 +1,8 @@
+import userEvent from "@testing-library/user-event";
+import {
+  StatusBarUsageRefreshProvider,
+  StatusBarUsageRefreshSlot,
+} from "@/components/layout/status-bar/status-bar-usage-refresh-slot";
 import {
   afterEach,
   beforeEach,
@@ -328,6 +333,86 @@ describe("desktop usage", () => {
 });
 
 describe("<StatusBarRateLimitCluster />", () => {
+  it("refreshes the status bar targets on its watched host from the footer slot", () => {
+    mocks.mobile = false;
+    mocks.scope = { hostId: "host-b" };
+    mocks.cluster = {
+      kind: "segments",
+      segments: [segmentFixture("codex", null)],
+    };
+    mocks.refresh = {
+      ephemeralTargets: [{ providerId: "codex", profileId: "work" }],
+      ephemeralFetching: false,
+      httpRefetches: [],
+      httpFetching: false,
+    };
+    const queryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <StatusBarUsageRefreshProvider>
+            <Popover>
+              <StatusBarRateLimitCluster
+                hostId="host-b"
+                providers={[]}
+                profileSelection={PROFILE_SELECTION}
+                editing={false}
+              />
+              <StatusBarUsageRefreshSlot />
+            </Popover>
+          </StatusBarUsageRefreshProvider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh status bar profiles" }),
+    );
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      mocks.scope,
+      {
+        providerId: "codex",
+        accountContext: DEFAULT_ACCOUNT_CONTEXT,
+        profileId: "work",
+      },
+      { force: true },
+    );
+  });
+
+  it("prioritizes an exhausted profile and opens it from the desktop trigger", async () => {
+    mocks.mobile = false;
+    const low = windowFixture({ windowKey: "codex:primary", usedPercent: 90 });
+    const exhausted = {
+      ...windowFixture({ windowKey: "claude-code:primary", usedPercent: 100 }),
+      severity: "limited" as const,
+    };
+    mocks.cluster = {
+      kind: "segments",
+      segments: [
+        segmentFixture("codex", low),
+        { ...segmentFixture("claude-code", exhausted), profileId: "work" },
+      ],
+    };
+    renderCluster({});
+    const trigger = screen.getByRole("button", {
+      name: "Usage · Claude Code · Limit reached",
+    });
+    fireEvent.click(trigger);
+    expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
+      providerId: "claude-code",
+      profileId: "work",
+    });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    useRateLimitPopoverStore.getState().clearRevealProfile();
+    trigger.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
+      providerId: "claude-code",
+      profileId: "work",
+    });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
   it("opens the panel its trigger is wired to when clicked", () => {
     renderCluster({});
 

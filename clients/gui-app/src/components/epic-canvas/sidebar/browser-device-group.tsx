@@ -48,7 +48,7 @@ export function BrowserDeviceGroup(props: {
               group.expanded && "rotate-90",
             )}
           />
-          <span className="min-w-0 flex-1 font-medium">
+          <span className="min-w-0 flex-1 truncate font-medium">
             {hostLabelAtSentenceStart(
               props.mobile ? group.name : shortMachineName(group.name),
             )}

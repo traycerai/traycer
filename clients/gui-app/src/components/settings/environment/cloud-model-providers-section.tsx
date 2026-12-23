@@ -1041,6 +1041,25 @@ function useModelProviderWrites(harnessId: string) {
   };
 }
 
+function ModelProvidersEmptyFeedback(props: {
+  readonly ready: boolean;
+  readonly showConnected: boolean;
+  readonly showAvailable: boolean;
+  readonly filter: ModelProvidersFilterMode;
+  readonly query: string;
+}): ReactNode {
+  if (!props.ready || props.showConnected || props.showAvailable) return null;
+  const message =
+    props.filter === "connected" && props.query.length === 0
+      ? "No connected model providers."
+      : "No model providers match. Clear the search or change the filter.";
+  return (
+    <p className="text-ui-sm text-muted-foreground" role="status">
+      {message}
+    </p>
+  );
+}
+
 export function CloudModelProvidersSection(props: {
   readonly environmentId: string;
   readonly providerId: ProviderId;
@@ -1359,6 +1378,14 @@ export function CloudModelProvidersSection(props: {
         onFilterChange={setFilter}
       />
 
+      <ModelProvidersEmptyFeedback
+        ready={sharedKeysReady}
+        showConnected={showConnected}
+        showAvailable={showAvailable}
+        filter={filter}
+        query={normalizedQuery}
+      />
+
       {showConnected ? (
         <section className="flex flex-col gap-2">
           <h3 className="flex items-center gap-1.5 text-ui-xs font-medium text-muted-foreground">
@@ -1431,7 +1458,7 @@ export function CloudModelProvidersSection(props: {
       {showAvailable ? (
         <section className="flex flex-col gap-2">
           <h3 className="text-ui-xs font-medium text-muted-foreground">
-            All providers
+            Available
           </h3>
           <ul className="divide-y divide-border/60 rounded-lg border border-border/60">
             {available.map((entry) => {

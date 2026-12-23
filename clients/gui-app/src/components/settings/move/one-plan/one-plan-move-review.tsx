@@ -67,7 +67,7 @@ export function OnePlanMoveReviewView(props: {
   readonly confirmDisabled: boolean;
   readonly confirmError: string | null;
   readonly extraContent: ReactNode;
-  /** The warning mark that opens what a team receives, at the start of the footer line. */
+  /** The team-transfer disclosure shown in the review. */
   readonly footerWarning: ReactNode;
   readonly onBack: (() => void) | null;
   readonly onClose: () => void;
@@ -120,6 +120,7 @@ export function OnePlanMoveReviewView(props: {
           <ReviewSectionCard key={sectionKey(section)} section={section} />
         ))}
         {extraContent}
+        {footerWarning}
         {confirmError !== null ? (
           <p
             role="alert"
@@ -137,7 +138,6 @@ export function OnePlanMoveReviewView(props: {
             className="sm:mr-auto"
             data-testid="one-plan-move-footer-note"
           >
-            {footerWarning}
             {review.footer}
           </DialogDescription>
         ) : (
@@ -145,7 +145,6 @@ export function OnePlanMoveReviewView(props: {
             className="text-ui-xs text-muted-foreground sm:mr-auto"
             data-testid="one-plan-move-footer-note"
           >
-            {footerWarning}
             {review.footer}
           </span>
         )}

@@ -40,7 +40,7 @@ export const TOUCH_ACTION_LABELS: Record<
     paste: "Paste",
     selectAll: "Select All",
     openInNewTab: "Open in New Tab",
-    copyLinkAddress: "Copy Link",
+    copyLinkAddress: "Copy link",
     copyLinkText: "Copy Link Text",
     openImageInNewTab: "Open in New Tab",
     copyImageAddress: "Copy Image Address",

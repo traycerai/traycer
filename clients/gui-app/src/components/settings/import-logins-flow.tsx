@@ -408,6 +408,40 @@ interface ImportChoice {
   readonly includeDeviceBound: boolean;
 }
 
+function ImportSelectionCount(props: {
+  readonly selected: number;
+  readonly total: number;
+  readonly outside: number;
+}): ReactNode {
+  return (
+    <>
+      {props.selected} of {props.total} sites selected
+      {props.outside > 0 ? ` · ${props.outside} outside this filter` : null}
+    </>
+  );
+}
+
+function NoMatchingSites(props: {
+  readonly filtered: boolean;
+  readonly count: number;
+  readonly onClear: () => void;
+}): ReactNode {
+  if (!props.filtered || props.count > 0) return null;
+  return (
+    <p className="text-ui-sm text-muted-foreground">
+      No sites match.{" "}
+      <Button
+        type="button"
+        variant="link"
+        size="inline"
+        onClick={props.onClear}
+      >
+        Clear filter
+      </Button>
+    </p>
+  );
+}
+
 function SiteChecklist(props: {
   readonly scan: LoginImportScan;
   readonly browser: LoginImportBrowser;
@@ -449,6 +483,9 @@ function SiteChecklist(props: {
     : props.scan.excluded.filter(
         (site) => needle.length === 0 || site.domain.includes(needle),
       );
+  const selectedOutside =
+    selected.length -
+    visible.filter((site) => !unticked.has(site.domain)).length;
   const toggle = (domain: string, checked: boolean): void => {
     setUnticked((current) => {
       const next = new Set(current);
@@ -492,7 +529,11 @@ function SiteChecklist(props: {
           </div>
           <div className="flex items-center justify-between text-ui-xs text-muted-foreground">
             <span>
-              {selected.length} of {sites.length} sites selected
+              <ImportSelectionCount
+                selected={selected.length}
+                total={sites.length}
+                outside={selectedOutside}
+              />
             </span>
             {/* Frozen with the checkboxes while the import is pending: the
                 request has captured its domains, and a list that could still
@@ -520,6 +561,11 @@ function SiteChecklist(props: {
               </button>
             </span>
           </div>
+          <NoMatchingSites
+            filtered={needle.length > 0}
+            count={visible.length + visibleExcluded.length}
+            onClear={() => setFilter("")}
+          />
           <ul className="flex max-h-[min(40vh,18rem)] min-h-0 flex-col gap-0.5 overflow-y-auto">
             {visible.map((site) => (
               <li key={site.domain}>

@@ -207,7 +207,7 @@ describe("the sample sidebar's icon rail", () => {
 
     expect(screen.getByTestId("epic-rail-context-menu")).not.toBeNull();
     expect(screen.getByTestId("epic-rail-hide-pointed-panel").textContent).toBe(
-      "Hide 'Browsers'",
+      "Hide Browsers",
     );
     expect(screen.getByTestId("customize-layout-menu-item")).not.toBeNull();
   });
@@ -255,12 +255,12 @@ describe("the sample sidebar's icon rail", () => {
     expect(useLayoutStore.getState().overrides).toEqual({});
   });
 
-  it("offers 'Move sidebar to right' for the default (left) side, and writes sidebarSide on click", () => {
+  it("offers 'Move task panel to right' for the default (left) side, and writes sidebarSide on click", () => {
     render(<SampleWorkspaceSidebar />);
 
     fireEvent.contextMenu(toolbar());
     expect(screen.getByTestId("epic-rail-move-sidebar").textContent).toBe(
-      "Move sidebar to right",
+      "Move task panel to right",
     );
 
     fireEvent.click(screen.getByTestId("epic-rail-move-sidebar"));

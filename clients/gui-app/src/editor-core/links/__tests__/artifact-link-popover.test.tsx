@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import {
   act,
   cleanup,
@@ -345,17 +346,45 @@ describe("ArtifactLinkPopover", () => {
     setCaretAndRender(editor, true);
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    fireEvent.change(await screen.findByRole("textbox", { name: "Text" }), {
-      target: { value: "Discarded" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(editor.getText()).not.toContain("Discarded");
+    const url = await screen.findByRole("textbox", { name: "Page or URL" });
+    fireEvent.change(url, { target: { value: "https://discard.example" } });
+    const text = screen.getByRole("textbox", { name: "Text" });
+    text.focus();
+    fireEvent.change(text, { target: { value: "Discarded" } });
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(fireEvent.pointerDown(cancel, { button: 0 })).toBe(false);
+    expect(document.activeElement).toBe(text);
+    fireEvent.click(cancel);
+    expect(editor.getText()).toBe("Example");
+    expect(editor.view.dom.querySelector("a")?.dataset.linkHref).toBe(
+      "https://example.com",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     fireEvent.change(await screen.findByRole("textbox", { name: "Text" }), {
       target: { value: "Saved" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(editor.getText()).toBe("Saved");
+  });
+
+  it("cancels an edited link from the keyboard without saving", async () => {
+    const editor = makeEditor(LINK_CONTENT);
+    setCaretAndRender(editor, true);
+    await screen.findByRole("dialog", { name: "Link preview" });
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const url = await screen.findByRole("textbox", { name: "Page or URL" });
+    fireEvent.change(url, { target: { value: "https://discard.example" } });
+    const text = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(text, { target: { value: "Discarded" } });
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    text.focus();
+    fireEvent.blur(text, { relatedTarget: cancel });
+    cancel.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(editor.getText()).toBe("Example");
+    expect(editor.view.dom.querySelector("a")?.dataset.linkHref).toBe(
+      "https://example.com",
+    );
   });
 
   it("does not overwrite a peer prefix when saving dirty link display text", async () => {

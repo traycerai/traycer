@@ -53,7 +53,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
 
     await screen.findByRole("navigation", { name: "Providers" });
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
-    await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Variables" }),
+    );
     await waitFor(() => {
       expect(
         useSettingsScopeStore.getState().entries.providers?.provider,
@@ -69,7 +71,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
 
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
     expect(
-      await screen.findByRole("tab", { name: "Env", selected: true }),
+      await screen.findByRole("tab", { name: "Variables", selected: true }),
     ).toBeTruthy();
   });
 
@@ -241,7 +243,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await selectProvider("OpenCode");
-    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    await userEvent.click(
+      screen.getByRole("tab", { name: "CLI and arguments" }),
+    );
     const pathRow = await screen.findByTestId("environment-cli-path-row");
     await userEvent.click(
       within(pathRow).getByRole("button", { name: "Choose host" }),
@@ -251,7 +255,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     );
     expect(await screen.findByTestId("host-providers-tab")).toBeTruthy();
     expect(
-      screen.getByRole("tab", { name: "CLI & Args", selected: true }),
+      screen.getByRole("tab", { name: "CLI and arguments", selected: true }),
     ).toBeTruthy();
     expect(screen.getByTestId("settings-scope-host").textContent).toContain(
       "Host: Linux box",
@@ -282,7 +286,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await selectProvider("OpenCode");
-    await userEvent.click(screen.getByRole("tab", { name: "Env" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Variables" }));
     await userEvent.click(
       screen.getByRole("combobox", { name: "Operating system" }),
     );
@@ -295,7 +299,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await userEvent.click(linux);
     expect(await screen.findByTestId("host-providers-tab")).toBeTruthy();
     expect(
-      screen.getByRole("tab", { name: "Env", selected: true }),
+      screen.getByRole("tab", { name: "Variables", selected: true }),
     ).toBeTruthy();
     expect(screen.getByTestId("settings-scope-host").textContent).toContain(
       "Host: Linux box",
@@ -488,7 +492,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
 
     // The provider settings stay inert and the scope picker is disabled.
     await userEvent.click(codex);
-    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    await userEvent.click(
+      screen.getByRole("tab", { name: "CLI and arguments" }),
+    );
     const inertBody = document.querySelector("[data-host-override-inert-body]");
     expect(inertBody).not.toBeNull();
     const offHostButton = screen.getByTestId("settings-scope-host-off");
@@ -701,10 +707,10 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       expect(
         segmentTabs.map((tab) => tab.querySelector("span")?.textContent.trim()),
       ).toEqual([
-        "CLI & Args",
-        "Env",
+        "CLI and arguments",
+        "Variables",
         "Permissions",
-        "Model Providers",
+        "Model providers",
         "Connectors",
         "Plugins",
         "Skills",

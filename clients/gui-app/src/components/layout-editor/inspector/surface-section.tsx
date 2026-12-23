@@ -541,11 +541,16 @@ function withDensityDescription(
   if (bar === null || row.id !== "density") return row;
   return {
     ...row,
-    description: densityDescription(
-      bar,
-      readingFormPlacement(context, bar),
-      context.arrangement.tabStripPlacement,
-    ),
+    description:
+      bar === "usageLimits" &&
+      !context.shell.phoneLayout &&
+      readingFormPlacement(context, bar) === "status-bar"
+        ? null
+        : densityDescription(
+            bar,
+            readingFormPlacement(context, bar),
+            context.arrangement.tabStripPlacement,
+          ),
   };
 }
 

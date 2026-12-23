@@ -57,7 +57,7 @@ describe("PairNeedsYouDetail", () => {
         className=""
       />,
     );
-    expect(line()).toBe("Approve · Perf agent5m");
+    expect(line()).toBe("Allow · Perf agent5m");
     expect(time()).toBe("5m");
   });
 
@@ -96,10 +96,10 @@ describe("PairNeedsYouDetail", () => {
 
 describe("an untitled waiting agent is named by its kind", () => {
   it.each([
-    ["bot", "Approve · New bot"],
-    ["thread", "Approve · New thread"],
-    ["agent", "Approve · Untitled worker"],
-    ["chat", "Approve · Untitled agent"],
+    ["bot", "Allow · New bot"],
+    ["thread", "Allow · New thread"],
+    ["agent", "Allow · Untitled worker"],
+    ["chat", "Allow · Untitled agent"],
   ] as const)("a %s reads %s on a task's line", (kind, expected) => {
     render(<NeedsYouDetail row={needsYou("approval", "", 5, kind)} />);
     expect(line()).toBe(expected);
@@ -112,7 +112,7 @@ describe("an untitled waiting agent is named by its kind", () => {
         className=""
       />,
     );
-    expect(line()).toBe("Approve · New bot5m");
+    expect(line()).toBe("Allow · New bot5m");
   });
 
   it("names the half that has waited longer by its own kind", () => {

@@ -262,7 +262,7 @@ describe("while a changed-without-approval line's read is on its way", () => {
     expect(within(tick).getByTestId(LINE_DOTS)).toBeTruthy();
     expect(tick.getAttribute("aria-busy")).toBe("true");
     expect(tick.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "Mark as read" })).toBe(tick);
+    expect(screen.getByRole("button", { name: "Mark read" })).toBe(tick);
     await user.click(tick);
 
     landing.land();
@@ -337,7 +337,7 @@ describe("while a changed-without-approval line's read is on its way", () => {
 
   it.each([
     {
-      header: "Mark all as read",
+      header: "Mark all read",
       pending: "notifications-mark-all-read",
       idle: "notifications-clear-all",
       press: async (user: UserEvent): Promise<void> => {
@@ -345,7 +345,7 @@ describe("while a changed-without-approval line's read is on its way", () => {
       },
     },
     {
-      header: "Clear notifications",
+      header: "Clear all…",
       pending: "notifications-clear-all",
       idle: "notifications-mark-all-read",
       press: async (user: UserEvent): Promise<void> => {
@@ -1276,12 +1276,13 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     const bell = within(recentActivitySection());
     expect(
       bell.getByRole("button", {
-        name: "2 skills waiting for approval",
+        name: "Review 2 skills waiting for approval",
         description: "traycerai · latest from Linter",
       }),
     ).toBe(team);
-    expect(bell.getByRole("button", { name: "journal" })).toBe(personal);
-    expect(bell.queryByText("Review")).toBeNull();
+    expect(bell.getByRole("button", { name: "Review journal" })).toBe(personal);
+    expect(bell.queryByRole("button", { name: "Review" })).toBeNull();
+    expect(bell.getAllByText("Review")).toHaveLength(2);
   });
 
   it("reads an unread environment row when it is pressed, and opens the team's Needs approval list", async () => {

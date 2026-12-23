@@ -14,7 +14,7 @@ describe("UsageChartGroupByToggle", () => {
         triggerClassName={undefined}
       />,
     );
-    expect(screen.getByRole("tab", { name: "Harness" })).toBeDefined();
+    expect(screen.getByRole("tab", { name: "Provider" })).toBeDefined();
     expect(screen.getByRole("tab", { name: "Model" })).toBeDefined();
   });
 

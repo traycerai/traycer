@@ -249,6 +249,14 @@ function AccountRowButton(
     props;
   const collapsed = variant === "collapsed";
   const host = useAccountHostReading();
+  let accountLabel: string | undefined;
+  if (collapsed) {
+    accountLabel =
+      host.hostName === null
+        ? "Open user menu"
+        : `Open user menu · ${host.hostName} · ${HOST_HEALTH_LABEL[host.health]}`;
+  } else if (host.hostName !== null)
+    accountLabel = `${userName} · ${host.hostName} · ${HOST_HEALTH_LABEL[host.health]}`;
   const avatar = (
     <span className="relative flex shrink-0">
       <UserMenuAvatar userName={userName} email={email} avatarUrl={avatarUrl} />
@@ -266,8 +274,8 @@ function AccountRowButton(
       type="button"
       data-layout-passive
       data-testid="user-menu-trigger"
-      aria-label={collapsed ? "Open user menu" : undefined}
       {...buttonProps}
+      aria-label={accountLabel}
       className={cn(
         "flex min-w-0 shrink-0 items-center text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-foreground/8",
         SIDE_TAB_HOVER_CLASS,

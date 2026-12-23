@@ -43,8 +43,8 @@ export function withWaitingIndicator(
 /** The waiting chip's one word. */
 export function sideTabWaitingLabel(
   reason: EpicWaitingReason | null,
-): "Approve" | "Reply" | null {
+): "Allow" | "Reply" | null {
   if (reason === "reply") return "Reply";
-  if (reason === "approval") return "Approve";
+  if (reason === "approval") return "Allow";
   return null;
 }

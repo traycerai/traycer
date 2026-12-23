@@ -569,10 +569,10 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       expect(
         segmentTabs.map((tab) => tab.querySelector("span")?.textContent.trim()),
       ).toEqual([
-        "CLI & Args",
-        "Env",
+        "CLI and arguments",
+        "Variables",
         "Permissions",
-        "Model Providers",
+        "Model providers",
         "Connectors",
         "Plugins",
         "Skills",
@@ -1009,10 +1009,10 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     expect(
       tabs.map((tab) => tab.querySelector("span")?.textContent.trim()),
     ).toEqual([
-      "CLI & Args",
-      "Env",
+      "CLI and arguments",
+      "Variables",
       "Permissions",
-      "Model Providers",
+      "Model providers",
       "Connectors",
       "Plugins",
       "Skills",

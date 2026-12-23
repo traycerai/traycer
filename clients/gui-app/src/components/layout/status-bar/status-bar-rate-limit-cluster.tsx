@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom";
+import { useStatusBarUsageRefreshTarget } from "@/components/layout/status-bar/status-bar-usage-refresh-context";
 import { SAMPLE_USAGE_USED_PERCENT } from "@/components/sample-workspace/sample-workspace-scene";
 import { useSampleScene } from "@/components/sample-workspace/sample-scene-context";
 import { useEffect, useEffectEvent, type ReactNode } from "react";
@@ -82,6 +84,7 @@ export function StatusBarRateLimitCluster(props: {
   /** Whether a Customize session is live - hidden providers stay clickable. */
   readonly editing: boolean;
 }): ReactNode {
+  const refreshTarget = useStatusBarUsageRefreshTarget();
   const display = useStatusBarUsageDisplay();
   const compact =
     resolveReadingDensity(useRegionDensity("usageLimits"), "status-bar") ===
@@ -194,11 +197,22 @@ export function StatusBarRateLimitCluster(props: {
       >
         <StatusBarRateLimitRefresh
           refresh={refresh}
+          label="Refresh usage"
           // Nothing to refresh is not the same as a refresh that failed, so
           // the control stays visible and says why it is off.
           disabled={cluster.kind !== "segments"}
         />
       </span>
+      {refreshTarget === null
+        ? null
+        : createPortal(
+            <StatusBarRateLimitRefresh
+              refresh={refresh}
+              label="Refresh status bar profiles"
+              disabled={cluster.kind !== "segments"}
+            />,
+            refreshTarget,
+          )}
       {mountTargets.map((target) => (
         <StatusBarProviderMountRefresh
           key={`${target.providerId}:${target.profileId ?? ""}`}
@@ -258,19 +272,27 @@ export function StatusBarUsageTrigger(props: {
 }): ReactNode {
   const { cluster, display } = props;
   const mobile = useIsMobileViewport();
-  const warning = statusBarClusterSegments(cluster).find(
-    (segment) =>
-      segment.state === "transient" ||
-      segment.state === "degraded" ||
-      segment.windows.some((window) => window.severity !== "healthy"),
+  const segments = statusBarClusterSegments(cluster);
+  const limited = segments.find((segment) =>
+    segment.windows.some((window) => window.severity === "limited"),
   );
+  const runningLow = segments.find((segment) =>
+    segment.windows.some((window) => window.severity === "running_low"),
+  );
+  const failed = segments.find(
+    (segment) => segment.state === "transient" || segment.state === "degraded",
+  );
+  const warning = limited ?? runningLow ?? failed;
   const warningProvider =
     warning === undefined ? undefined : providerDisplayName(warning.providerId);
   const desktopPrefix = props.sampleLabel ? "Sample usage" : "Usage";
+  let warningLabel = "Couldn’t load";
+  if (limited !== undefined) warningLabel = "Limit reached";
+  else if (runningLow !== undefined) warningLabel = "Near limit";
   const desktopLabel =
     warningProvider === undefined
       ? desktopPrefix
-      : `${desktopPrefix} · ${warningProvider} · ${warning?.state === "transient" || warning?.state === "degraded" ? "Couldn’t load" : "Near limit"}`;
+      : `${desktopPrefix} · ${warningProvider} · ${warningLabel}`;
   let accessibleLabel = desktopLabel;
   if (mobile) {
     accessibleLabel =
@@ -301,9 +323,16 @@ export function StatusBarUsageTrigger(props: {
         // The deep link is kept rather than replaced: the panel's own card is
         // where the reading lands, and a click that silently did something
         // else on one state would be a second meaning for the same gesture.
-        // Mouse only, as the deep link above already is - the keyboard opens
-        // the panel, whose per-account control is the retry there.
+        // The desktop summary opens its warning's profile. On phone, a
+        // pointer can instead identify the reading under it.
         onClick={(event) => {
+          if (!mobile && warning !== undefined) {
+            props.onRevealProfile({
+              providerId: warning.providerId,
+              profileId: warning.profileId,
+            });
+            return;
+          }
           const target = statusBarSegmentAtClick(event.target);
           if (target === null) return;
           props.onRevealProfile(target);
@@ -340,7 +369,9 @@ export function StatusBarUsageTrigger(props: {
             <span
               className={cn(
                 "text-ui-xs",
-                warning !== undefined && "text-warning-foreground",
+                limited !== undefined
+                  ? "text-destructive"
+                  : warning !== undefined && "text-warning-foreground",
               )}
             >
               {desktopLabel}
@@ -555,6 +586,7 @@ function statusBarSegmentAtClick(
  */
 function StatusBarRateLimitRefresh(props: {
   readonly refresh: StatusBarRateLimitRefreshModel;
+  readonly label: string;
   readonly disabled: boolean;
 }): ReactNode {
   const fetchScope = useProviderRateLimitFetchScope();
@@ -585,7 +617,7 @@ function StatusBarRateLimitRefresh(props: {
   return (
     <RefreshIconButton
       onRefresh={refreshAll}
-      label="Refresh usage"
+      label={props.label}
       refreshing={props.refresh.ephemeralFetching || props.refresh.httpFetching}
       disabledReason={
         props.disabled || !hasTarget ? "nothing to refresh" : undefined

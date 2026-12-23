@@ -1,4 +1,17 @@
-/** The first DNS label, or the original name when there is no first label. */
+/** Shorten likely DNS names; retain ambiguous two-label names and IP addresses. */
 export function shortMachineName(name: string): string {
-  return name.split(".")[0] || name;
+  const labels = name.split(".");
+  if (labels.length < 2 || !/^[a-z]/i.test(labels[labels.length - 1] ?? ""))
+    return name;
+  const localSuffix = /\.(?:local|lan|internal|home\.arpa)$/i.test(name);
+  if (labels.length < 3 && !localSuffix) return name;
+  if (
+    name.length > 253 ||
+    !labels.every(
+      (label) =>
+        label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label),
+    )
+  )
+    return name;
+  return labels[0] ?? name;
 }

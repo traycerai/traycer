@@ -44,7 +44,7 @@ interface RetentionDraft {
 
 function confirmTitle(action: ConfirmAction): string {
   if (action === "disable") return "Turn off version history?";
-  if (action === "retention") return "Tighten retention?";
+  if (action === "retention") return "Delete versions beyond the new limits?";
   return "Clear version history?";
 }
 
@@ -53,14 +53,14 @@ function confirmDescription(action: ConfirmAction): string {
     return "Edits made while history is off are never recoverable. On a Sync plan, this host's edits will produce no cloud history either. Existing saved versions remain available.";
   }
   if (action === "retention") {
-    return "Observations beyond the new age, version-count, or per-artifact byte limits will be pruned immediately. This cannot be undone.";
+    return "Versions beyond the new limits will be deleted immediately. This cannot be undone.";
   }
   return "Every saved version is removed from this host and, on a Sync plan, from the cloud. Undo for agent turns is unaffected. This cannot be undone.";
 }
 
 function confirmButtonLabel(action: ConfirmAction): string {
   if (action === "disable") return "Turn off";
-  if (action === "retention") return "Prune and save";
+  if (action === "retention") return "Delete versions and save";
   return "Clear history";
 }
 

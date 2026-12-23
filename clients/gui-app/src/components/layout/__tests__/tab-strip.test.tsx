@@ -2717,7 +2717,7 @@ describe("<TabStrip />", () => {
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
-    expect(await screen.findByText("Edit Title")).toBeDefined();
+    expect(await screen.findByText("Rename")).toBeDefined();
     cleanup();
     queryClient.clear();
     resetStores();
@@ -2729,7 +2729,7 @@ describe("<TabStrip />", () => {
     render(<RouterProvider router={viewerRouter} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
-    expect(screen.queryByText("Edit Title")).toBeNull();
+    expect(screen.queryByText("Rename")).toBeNull();
     expect(screen.getByText("Pin")).toBeDefined();
   });
 

@@ -1,3 +1,9 @@
+import {
+  USAGE_DENSITY,
+  READING_STYLE,
+  PERCENT_SHOWS,
+  RESET_TIME,
+} from "@/components/layout-editor/regions/reading-placement";
 import { describe, expect, it } from "vitest";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
 import {
@@ -40,6 +46,20 @@ type Shell = Pick<SettingsAvailabilityContext, "mobileApp" | "phoneLayout">;
 const DESKTOP: Shell = { mobileApp: false, phoneLayout: false };
 const NARROW_BROWSER: Shell = { mobileApp: false, phoneLayout: true };
 const INSTALLED_APP: Shell = { mobileApp: true, phoneLayout: true };
+
+describe("usage footer controls", () => {
+  it("keeps phone readings configurable while disabling the desktop footer controls", () => {
+    for (const row of [
+      USAGE_DENSITY,
+      READING_STYLE,
+      PERCENT_SHOWS,
+      RESET_TIME,
+    ]) {
+      expect(row.availability(contextFor(DESKTOP)).kind).toBe("disabled");
+      expect(row.availability(contextFor(NARROW_BROWSER)).kind).toBe("live");
+    }
+  });
+});
 
 function contextFor(shell: Shell): LayoutFormContext {
   return {

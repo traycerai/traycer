@@ -3652,7 +3652,7 @@ describe("<SideTabStrip />", () => {
         await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
 
         expect(sectionSecondLineOf("e-gamma")).toBe(
-          "Approve · Using Ask Question Tool",
+          "Allow · Using Ask Question Tool",
         );
       });
 
@@ -3671,7 +3671,7 @@ describe("<SideTabStrip />", () => {
         ]);
         await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
 
-        expect(sectionSecondLineOf("e-gamma")).toBe("Approve");
+        expect(sectionSecondLineOf("e-gamma")).toBe("Allow");
       });
 
       it("makes only the unread reply bold, and clears that weight while approval or failure remains", async () => {
@@ -3766,7 +3766,7 @@ describe("<SideTabStrip />", () => {
           within(screen.getByTestId(`tab-epic-${epic}`)).queryByTestId(
             "side-tab-section-detail",
           )?.textContent ?? null;
-        expect(secondLine("e-gamma")).toBe("Approve · Deploy agent");
+        expect(secondLine("e-gamma")).toBe("Allow · Deploy agent");
         // The header says "to review"; the line says only how it ended.
         expect(secondLine("e-delta")).toBeNull();
         expect(secondLine("e-epsilon")).toBe("Failed");
@@ -3837,7 +3837,7 @@ describe("<SideTabStrip />", () => {
         // The oldest request, and the one other behind it.
         expect(
           within(alpha).getByTestId("side-tab-section-detail").textContent,
-        ).toBe("Approve · Deploy agent+1");
+        ).toBe("Allow · Deploy agent+1");
         expect(
           within(alpha).getByTestId("side-tab-section-time").textContent,
         ).toBe("5m");
@@ -3918,7 +3918,7 @@ describe("<SideTabStrip />", () => {
         expect(
           prompt.querySelector(".header-tab-title-text")?.className,
         ).not.toContain("font-semibold");
-        expect(prompt.textContent).toContain("Approve · Release agent");
+        expect(prompt.textContent).toContain("Allow · Release agent");
         expect(prompt.textContent).toContain("7m");
 
         fireEvent.click(prompt);
@@ -3963,7 +3963,7 @@ describe("<SideTabStrip />", () => {
         // Its second line names the request: nothing is nested under it.
         expect(
           within(row).getByTestId("side-tab-section-detail").textContent,
-        ).toBe("Approve · Waits");
+        ).toBe("Allow · Waits");
         expect(
           within(row).getByTestId("side-tab-section-time").textContent,
         ).toBe("1m");
@@ -3985,7 +3985,7 @@ describe("<SideTabStrip />", () => {
         ).toEqual(["strip-agent-c-wait", "strip-agent-c-run"]);
         // The waiting agent says what it asks and how long it has waited, so
         // the task's line and wait go.
-        expect(sectionTrailingOf("c-wait")).toEqual(["1m", "Approve"]);
+        expect(sectionTrailingOf("c-wait")).toEqual(["1m", "Allow"]);
         expect(within(row).queryByTestId("side-tab-section-detail")).toBeNull();
         expect(within(row).queryByTestId("side-tab-section-time")).toBeNull();
       });
@@ -4041,18 +4041,18 @@ describe("<SideTabStrip />", () => {
         const row = screen.getByTestId("tab-epic-e-gamma");
         expect(
           within(row).getByTestId("side-tab-section-detail").textContent,
-        ).toBe("Approve · Waits+1");
+        ).toBe("Allow · Waits+1");
         expect(
           within(row).getByTestId("side-tab-section-time").textContent,
         ).toBe("5m");
 
         fireEvent.click(within(row).getByTestId("side-tab-disclosure"));
 
-        expect(sectionTrailingOf("c-wait")).toEqual(["5m", "Approve"]);
+        expect(sectionTrailingOf("c-wait")).toEqual(["5m", "Allow"]);
         // The line and its wait are the request no row below holds.
         expect(
           within(row).getByTestId("side-tab-section-detail").textContent,
-        ).toBe("Approve · Gone agent");
+        ).toBe("Allow · Gone agent");
         expect(
           within(row).getByTestId("side-tab-section-time").textContent,
         ).toBe("1m");
@@ -4777,7 +4777,7 @@ describe("<SideTabStrip />", () => {
           const answeredAgent = within(group).getByTestId(
             "strip-agent-chat-live-a",
           );
-          expect(answeredAgent.getAttribute("aria-label")).toContain("Approve");
+          expect(answeredAgent.getAttribute("aria-label")).toContain("Allow");
 
           act(() => answered.store.setState({ pendingApprovals: [] }));
 
@@ -4787,7 +4787,7 @@ describe("<SideTabStrip />", () => {
             ).queryByTestId("strip-agent-chat-live-a");
             expect(
               liveAgent === null ||
-                !liveAgent.getAttribute("aria-label")?.includes("Approve"),
+                !liveAgent.getAttribute("aria-label")?.includes("Allow"),
             ).toBe(true);
           });
           const row = screen.getByTestId("tab-epic-e-alpha");
@@ -5282,7 +5282,7 @@ describe("<SideTabStrip />", () => {
 
         const gamma = cardOf("e-gamma");
         expect(gamma.textContent).toContain("Gamma");
-        expect(secondLine(gamma)).toBe("Approve · Deploy agent");
+        expect(secondLine(gamma)).toBe("Allow · Deploy agent");
         expect(
           gamma.querySelector('[data-testid="side-tab-hover-card-time"]')
             ?.textContent,

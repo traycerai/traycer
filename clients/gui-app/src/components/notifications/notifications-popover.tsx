@@ -1254,7 +1254,7 @@ function NotificationsPopoverHeader({
               disabled={isMarkAllReadDisabled || isMarkingAllRead}
               aria-busy={isMarkingAllRead}
               data-testid="notifications-mark-all-read"
-              aria-label="Mark all notifications read"
+              aria-label="Mark all read"
             >
               {isMarkingAllRead ? (
                 <AgentSpinningDots
@@ -1270,7 +1270,7 @@ function NotificationsPopoverHeader({
           </TooltipWrapper>
           {showClearAll ? (
             <TooltipWrapper
-              label="Clear all notifications"
+              label="Clear all…"
               side="bottom"
               sideOffset={6}
               align="end"
@@ -1283,7 +1283,7 @@ function NotificationsPopoverHeader({
                 disabled={isClearAllDisabled || isClearingAll}
                 aria-busy={isClearingAll}
                 data-testid="notifications-clear-all"
-                aria-label="Clear all notifications"
+                aria-label="Clear all…"
               >
                 {isClearingAll ? (
                   <AgentSpinningDots
@@ -1294,7 +1294,7 @@ function NotificationsPopoverHeader({
                 ) : (
                   <Trash2 className="size-3.5" aria-hidden />
                 )}
-                <span className="hidden md:inline">Clear all</span>
+                <span className="hidden md:inline">Clear all…</span>
               </Button>
             </TooltipWrapper>
           ) : null}

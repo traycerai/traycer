@@ -111,7 +111,7 @@ describe("WorktreesList row overflow (real DropdownMenu)", () => {
 
     // Opened: utilities and destructive delete share the same compact menu.
     screen.getByRole("menuitem", { name: "Copy path" });
-    screen.getByRole("menuitem", { name: "Manage script" });
+    screen.getByRole("menuitem", { name: "Edit setup and teardown scripts…" });
     const deleteItem = screen.getByRole("menuitem", {
       name: "Delete worktree feat-alpha",
     });
@@ -131,7 +131,7 @@ describe("WorktreesList row overflow (real DropdownMenu)", () => {
     // browser button-activation shortcut) and moves focus into it.
     fireEvent.keyDown(trigger, { key: "Enter" });
     const scriptsItem = screen.getByRole("menuitem", {
-      name: "Manage script",
+      name: "Edit setup and teardown scripts…",
     });
 
     // Activate it from the keyboard, not by clicking.
@@ -153,7 +153,7 @@ describe("WorktreesList row overflow (real DropdownMenu)", () => {
     );
 
     screen.getByRole("menuitem", { name: "Copy path" });
-    screen.getByRole("menuitem", { name: "Manage script" });
+    screen.getByRole("menuitem", { name: "Edit setup and teardown scripts…" });
     const deleteItem = screen.getByRole("menuitem", {
       name: "Delete worktree feat-busy",
     });

@@ -581,6 +581,9 @@ function ProviderSkillsTabBody({
                     conflict: openSkill.conflict === true,
                   })
             }
+            removeLabel={
+              openSkillPersonal ? "Remove" : "Delete skill from disk…"
+            }
             removePending={removePending}
             removeDisabled={isMutating}
             actionError={detailError}
@@ -918,7 +921,11 @@ function SkillRemoveConfirm({
       onOpenChange={(open) => {
         if (!open) onCancel();
       }}
-      title="Remove skill"
+      title={
+        personal
+          ? "Remove skill?"
+          : `Delete ${target?.name ?? "skill"} from disk?`
+      }
       // Names the PATH, not just the skill: removal deletes a directory, and
       // which of the four skill roots it sits in is the part the name alone
       // cannot tell you. A Personal skill leaves every host instead.
@@ -928,7 +935,7 @@ function SkillRemoveConfirm({
           : removeDescription(target)
       }
       cascadeSummary={null}
-      actionLabel="Remove"
+      actionLabel={personal ? "Remove skill" : "Delete skill"}
       isPending={pending}
       onConfirm={() => {
         if (target === null) return;
@@ -971,7 +978,7 @@ function SkillUpdateConfirm({
           : `“${target.name}” has local edits that will be overwritten by the source.`
       }
       cascadeSummary={null}
-      actionLabel="Update"
+      actionLabel="Overwrite edits"
       isPending={pending}
       onConfirm={() => {
         if (target === null) return;

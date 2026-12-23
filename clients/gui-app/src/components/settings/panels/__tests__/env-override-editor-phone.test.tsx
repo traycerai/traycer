@@ -27,7 +27,8 @@ const SIGN_IN_URL = "https://ghp_x@github.com/o/r";
 // Key-shaped for the credential rule (`sk-` and 20+ token characters), and
 // plainly not an issued key.
 const KEY_VALUE = `sk-${"a".repeat(24)}`;
-const NAME_ERROR = "Name must match /^[A-Za-z_][A-Za-z0-9_]*$/.";
+const NAME_ERROR =
+  "Start with a letter or underscore. Use only English letters, digits and underscores.";
 
 type EnvCommit = (
   oldKey: string,

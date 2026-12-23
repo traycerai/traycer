@@ -3318,7 +3318,7 @@ describe("<RateLimitPopover /> per-provider states", () => {
 
     renderPopover();
     fireEvent.click(
-      screen.getByRole("button", { name: "Open Model Providers" }),
+      screen.getByRole("button", { name: "Open model providers" }),
     );
 
     expect(events).toEqual(["close", "settings"]);

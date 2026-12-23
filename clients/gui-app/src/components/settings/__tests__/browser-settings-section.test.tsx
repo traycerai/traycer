@@ -232,7 +232,7 @@ describe("<BrowserSettingsSection /> website sessions", () => {
 
     expect(screen.queryByText("Website sessions")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
-    expect(screen.getByText("Detected dev origins")).not.toBeNull();
+    expect(screen.getByText("Detected development sites")).not.toBeNull();
   });
 
   it("shows three alphabetical previews and discloses the exact remainder", () => {
@@ -603,7 +603,7 @@ describe("<BrowserSettingsSection /> Agents group", () => {
         name: "Let agents use the in-app browser",
       }),
     ).toBeNull();
-    expect(screen.queryByText("Detected dev origins")).toBeNull();
+    expect(screen.queryByText("Detected development sites")).toBeNull();
   });
 
   it("renders the passed row and the detected origins, and still no access switch", () => {
@@ -615,7 +615,9 @@ describe("<BrowserSettingsSection /> Agents group", () => {
     expect(group.contains(screen.getByTestId("agent-opened-tabs-stub"))).toBe(
       true,
     );
-    expect(group.contains(screen.getByText("Detected dev origins"))).toBe(true);
+    expect(group.contains(screen.getByText("Detected development sites"))).toBe(
+      true,
+    );
     expect(
       screen.queryByRole("switch", {
         name: "Let agents use the in-app browser",

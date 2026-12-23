@@ -918,7 +918,8 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
         const { response } = await dialog.showMessageBox(window, {
           type: "warning",
           message: "You have unsynced changes.",
-          buttons: ["Close anyway", "Keep open"],
+          detail: "Closing this window discards its unsynced changes.",
+          buttons: ["Discard changes and close", "Keep open"],
           defaultId: 1,
           cancelId: 1,
           noLink: true,

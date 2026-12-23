@@ -171,13 +171,12 @@ it.each(["remote", "handoff"] as const)(
         editor.view.dom.dispatchEvent(new Event(ARTIFACT_LINK_CREATE_EVENT));
       });
       const url = await screen.findByRole<HTMLInputElement>("textbox", {
-        name: "Link URL",
+        name: "Page or URL",
       });
       fireEvent.change(url, { target: { value: "#synthetic-target" } });
-      fireEvent.change(
-        screen.getByRole("textbox", { name: "Link display text" }),
-        { target: { value: "Alpha revised" } },
-      );
+      fireEvent.change(screen.getByRole("textbox", { name: "Text" }), {
+        target: { value: "Alpha revised" },
+      });
       expect(document.activeElement).toBe(url);
       if (mode === "remote") {
         Y.applyUpdate(peer, Y.encodeStateAsUpdate(first.doc));

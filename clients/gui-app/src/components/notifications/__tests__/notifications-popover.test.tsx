@@ -2049,7 +2049,7 @@ describe("NotificationsPopover", () => {
     renderRouter(router);
 
     const clearAll = await screen.findByRole("button", {
-      name: "Clear all notifications",
+      name: "Clear all…",
     });
     expect((clearAll as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(clearAll);

@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import type {
-  ProviderCliState,
-  ProviderId,
+import {
+  PROVIDER_DISPLAY_NAMES,
+  type ProviderCliState,
+  type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import type {
   ProviderNativeAccountSelector,
@@ -452,14 +453,17 @@ function ProviderPluginsTabBody({
         onOpenChange={(open) => {
           if (!open) setRemoveTarget(null);
         }}
-        title="Remove plugin"
-        description={
+        title={
           removeTarget === null
-            ? ""
-            : `Remove “${removeTarget.name}” from this provider?`
+            ? "Remove plugin?"
+            : `Remove “${removeTarget.name}” from ${PROVIDER_DISPLAY_NAMES[providerId]}?`
         }
+        description={pluginRemoveDescription(
+          removeTarget,
+          caps.openChatsApplyNextMessage === true,
+        )}
         cascadeSummary={null}
-        actionLabel="Remove"
+        actionLabel="Remove plugin"
         isPending={removeDialogPending}
         onConfirm={() => {
           if (removeTarget === null) return;
@@ -471,6 +475,17 @@ function ProviderPluginsTabBody({
       />
     </div>
   );
+}
+
+function pluginRemoveDescription(
+  target: ProviderPlugin | null,
+  appliesNextMessage: boolean,
+): string {
+  if (target === null) return "";
+  const impact = appliesNextMessage
+    ? "Agents that restart will stop their background work."
+    : "Restart the provider agent for the change to take effect in active sessions.";
+  return impact;
 }
 
 function sessionNoticeFor(caps: ProviderPluginsCapabilities): string | null {

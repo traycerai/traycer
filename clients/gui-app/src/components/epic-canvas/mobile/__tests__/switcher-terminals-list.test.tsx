@@ -598,7 +598,7 @@ describe("<SwitcherTerminalsList /> rows", () => {
       name: "Rename",
     });
     const editorClose = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Close",
+      name: "Close terminal",
     });
     expect(editorRename.disabled).toBe(false);
     expect(editorClose.disabled).toBe(false);
@@ -615,7 +615,7 @@ describe("<SwitcherTerminalsList /> rows", () => {
       name: "Rename",
     });
     const viewerClose = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Close",
+      name: "Close terminal",
     });
     expect(viewerRename.disabled).toBe(true);
     expect(viewerClose.disabled).toBe(true);
@@ -640,7 +640,7 @@ describe("<SwitcherTerminalsList /> rows", () => {
       screen.getByRole("button", { name: "Actions for Durable shell" }),
     );
     const close = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Close",
+      name: "Close terminal",
     });
     expect(close.disabled).toBe(true);
     // Rename goes through the same authority gate, so a regression that leaves
@@ -703,7 +703,7 @@ describe("<SwitcherTerminalsList /> states", () => {
     authority.capability = "unknown";
     renderList(openEpicTab());
     expect(screen.getByTestId("switcher-terminal-loading")).toBeTruthy();
-    expect(screen.queryByText("No terminals yet.")).toBeNull();
+    expect(screen.queryByTestId("switcher-terminal-empty")).toBeNull();
   });
 
   it("waits while a capable host's durable catalog has not hydrated yet", () => {
@@ -715,7 +715,7 @@ describe("<SwitcherTerminalsList /> states", () => {
     renderList(openEpicTab());
     expect(screen.getByTestId("switcher-terminal-loading")).toBeTruthy();
     expect(screen.queryByTestId("switcher-terminal-empty")).toBeNull();
-    expect(screen.queryByText("No terminals yet.")).toBeNull();
+    expect(screen.queryByTestId("switcher-terminal-empty")).toBeNull();
   });
 
   it("surfaces a load failure with the host's message and a retry", () => {
@@ -737,7 +737,7 @@ describe("<SwitcherTerminalsList /> states", () => {
     durableCollection.value = completeFleet([]);
     renderList(openEpicTab());
     expect(screen.getByTestId("switcher-terminal-empty")).toBeTruthy();
-    expect(screen.getByText("No terminals yet.")).toBeTruthy();
+    expect(screen.getByText("No terminals yet")).toBeTruthy();
     // The create row stays above it either way.
     expect(screen.getByTestId("switcher-new-terminal")).toBeTruthy();
   });
@@ -759,7 +759,7 @@ describe("<SwitcherTerminalsList /> states", () => {
 
     expect(screen.getByTestId("switcher-terminal-loading")).toBeTruthy();
     expect(screen.queryByTestId("switcher-terminal-empty")).toBeNull();
-    expect(screen.queryByText("No terminals yet.")).toBeNull();
+    expect(screen.queryByTestId("switcher-terminal-empty")).toBeNull();
   });
 
   it("gives a viewer no New terminal row, empty list or not", () => {

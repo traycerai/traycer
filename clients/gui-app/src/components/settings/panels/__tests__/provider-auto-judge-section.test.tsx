@@ -295,7 +295,9 @@ describe("<ProviderAutoJudgeSection />", () => {
 
     fireEvent.click(screen.getByRole("combobox"));
     fireEvent.click(
-      screen.getByRole("option", { name: "Claude Code's classifier" }),
+      screen.getByRole("option", {
+        name: "Claude Code review — Free, ignores your Traycer rules",
+      }),
     );
 
     // Two arguments now: the variables, plus a per-call `onError` the row uses
@@ -328,7 +330,9 @@ describe("<ProviderAutoJudgeSection />", () => {
 
     fireEvent.click(screen.getByRole("combobox"));
     fireEvent.click(
-      screen.getByRole("option", { name: "Claude Code's classifier" }),
+      screen.getByRole("option", {
+        name: "Claude Code review — Free, ignores your Traycer rules",
+      }),
     );
     expect(screen.getByRole("combobox").textContent).toMatch(
       "Claude Code's classifier",
@@ -402,7 +406,9 @@ describe("<ProviderAutoJudgeSection />", () => {
 
     fireEvent.click(screen.getByRole("combobox"));
     fireEvent.click(
-      screen.getByRole("option", { name: "Claude Code's classifier" }),
+      screen.getByRole("option", {
+        name: "Claude Code review — Free, ignores your Traycer rules",
+      }),
     );
     expect(screen.getByRole("combobox").textContent).toMatch(
       "Claude Code's classifier",
@@ -443,7 +449,9 @@ describe("<ProviderAutoJudgeSection />", () => {
     // "undefined" (Traycer).
     fireEvent.click(screen.getByRole("combobox"));
     fireEvent.click(
-      screen.getByRole("option", { name: "Claude Code's classifier" }),
+      screen.getByRole("option", {
+        name: "Claude Code review — Free, ignores your Traycer rules",
+      }),
     );
     expect(screen.getByRole("combobox").textContent).toMatch(
       "Claude Code's classifier",
@@ -710,7 +718,9 @@ describe("<ProviderAutoJudgeSection />", () => {
 
     fireEvent.click(screen.getByRole("combobox"));
     fireEvent.click(
-      screen.getByRole("option", { name: "Claude Code's classifier" }),
+      screen.getByRole("option", {
+        name: "Claude Code review — Free, ignores your Traycer rules",
+      }),
     );
 
     // Same `providersUpdatedAt.current` (1_000, unchanged) and the same

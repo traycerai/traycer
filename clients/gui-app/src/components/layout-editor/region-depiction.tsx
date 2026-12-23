@@ -1,3 +1,4 @@
+import { UsageLimitsDepiction } from "@/components/layout-editor/usage-limits-depiction";
 import type { ReactNode } from "react";
 import {
   SAMPLE_CONTEXT_PERCENT_LEFT,
@@ -494,11 +495,9 @@ function depictUsageLimits(
   arrangement: LayoutArrangement,
 ): ReactNode {
   const providers = depictedUsageProviders(arrangement);
-  if (
+  const readings =
     resolvedReadingDensity(values.density, arrangement, "usageLimits") ===
-    "compact"
-  ) {
-    return (
+    "compact" ? (
       <span className="inline-flex shrink-0 items-center gap-1">
         <UsageGlyph
           cluster={{
@@ -507,13 +506,18 @@ function depictUsageLimits(
           }}
         />
       </span>
+    ) : (
+      providers.map((providerId) => (
+        <span key={providerId} className="inline-flex shrink-0 items-center">
+          {depictUsageProviderSegment(providerId, values)}
+        </span>
+      ))
     );
-  }
-  return providers.map((providerId) => (
-    <span key={providerId} className="inline-flex shrink-0 items-center">
-      {depictUsageProviderSegment(providerId, values)}
-    </span>
-  ));
+  return (
+    <UsageLimitsDepiction arrangement={arrangement}>
+      {readings}
+    </UsageLimitsDepiction>
+  );
 }
 
 /**

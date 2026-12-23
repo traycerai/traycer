@@ -435,6 +435,10 @@ export function SecretRow(props: {
         title={`Remove ${secret.name}?`}
         description={
           <>
+            <span className="block">
+              Removing this secret revokes its current value. Sandboxes and
+              connectors using it may lose access.
+            </span>
             {usedBy === null ? null : (
               <span className="block" data-testid="secret-remove-used-by">
                 {usedBy.before}
@@ -462,7 +466,7 @@ export function SecretRow(props: {
           </>
         }
         cascadeSummary={null}
-        actionLabel="Remove"
+        actionLabel="Remove secret"
         isPending={actions.remove.isPending}
         blockedReason={removeBlockedReason(
           actions.versions.error,

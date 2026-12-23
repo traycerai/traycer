@@ -76,6 +76,9 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Badge } from "@/components/ui/badge";
@@ -606,20 +609,26 @@ function WorktreeSortMenu(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuCheckboxItem
-          checked={props.sortMode === "newest"}
-          onSelect={() => props.onSortModeChange("newest")}
-          data-testid="worktrees-sort-newest"
+        <DropdownMenuRadioGroup
+          value={props.sortMode}
+          onValueChange={(value) => {
+            if (value === "newest" || value === "oldest")
+              props.onSortModeChange(value);
+          }}
         >
-          Newest
-        </DropdownMenuCheckboxItem>
-        <DropdownMenuCheckboxItem
-          checked={props.sortMode === "oldest"}
-          onSelect={() => props.onSortModeChange("oldest")}
-          data-testid="worktrees-sort-oldest"
-        >
-          Oldest
-        </DropdownMenuCheckboxItem>
+          <DropdownMenuRadioItem
+            value="newest"
+            data-testid="worktrees-sort-newest"
+          >
+            Newest
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem
+            value="oldest"
+            data-testid="worktrees-sort-oldest"
+          >
+            Oldest
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -2597,7 +2606,7 @@ const WorktreeRow = memo(function WorktreeRow(
           onDelete={deleteWorktree}
           triggerLabel={`Worktree actions for ${branchLabel(entry)}`}
           label={`Delete worktree ${branchLabel(entry)}`}
-          scriptsLabel="Manage script"
+          scriptsLabel="Edit setup and teardown scripts…"
         />
       ) : null}
     </div>
@@ -3219,6 +3228,7 @@ function WorktreeRowActions(props: {
             <FileSliders className="size-3.5" aria-hidden />
             {props.scriptsLabel}
           </DropdownMenuItem>
+          <DropdownMenuSeparator />
           <TooltipWrapper
             label={deleteLabel}
             side="top"

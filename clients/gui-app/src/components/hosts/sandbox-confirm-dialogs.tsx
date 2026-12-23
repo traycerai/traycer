@@ -1122,13 +1122,9 @@ export function SandboxRemoveOfflineDialog(props: {
   ) : null;
 }
 
-function batchPrimaryLabel(
-  mode: "idle" | "offline",
-  count: number,
-  hasResults: boolean,
-): string {
-  if (hasResults) return "Retry";
-  return mode === "offline" ? `Remove ${count}` : `Destroy ${count}`;
+function batchPrimaryLabel(count: number, hasResults: boolean): string {
+  if (hasResults) return "Retry failed";
+  return `Destroy ${count} ${count === 1 ? "sandbox" : "sandboxes"}`;
 }
 
 /** The enumerated set and its per-target outcomes stay fixed across retries. */
@@ -1196,9 +1192,9 @@ function SandboxDestroyAllIdleConfirmation(props: {
   const noun = count === 1 ? "sandbox" : "sandboxes";
   const title =
     props.mode === "offline"
-      ? `Remove ${count} offline ${noun}`
+      ? `Destroy ${count} offline ${noun}?`
       : `Destroy ${count} idle ${noun}?`;
-  const primaryLabel = batchPrimaryLabel(props.mode, count, results !== null);
+  const primaryLabel = batchPrimaryLabel(count, results !== null);
   return (
     <ConfirmDestructiveDialog
       blockedReason={blocked ? "" : null}

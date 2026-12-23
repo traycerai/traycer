@@ -345,7 +345,7 @@ export function ProviderCustomModelProviderDialog(props: {
                 firstPlaceholder="model-id"
                 firstValue={model.id}
                 secondLabel="Name"
-                secondPlaceholder="Display Name"
+                secondPlaceholder="Display name"
                 secondValue={model.name}
                 errors={shown?.models[index]}
                 locked={model.locked}
@@ -452,10 +452,7 @@ export function ProviderCustomModelProviderDialog(props: {
             >
               Cancel
             </Button>
-            <Button type="submit" size="sm" disabled={props.isPending}>
-              {props.isPending ? <MutedAgentSpinner /> : null}
-              Submit
-            </Button>
+            <CustomProviderSubmit editing={editing} pending={props.isPending} />
           </div>
         </form>
       </DialogContent>
@@ -655,5 +652,17 @@ function RowField(props: {
         </p>
       )}
     </div>
+  );
+}
+
+function CustomProviderSubmit(props: {
+  readonly editing: boolean;
+  readonly pending: boolean;
+}): ReactNode {
+  return (
+    <Button type="submit" size="sm" disabled={props.pending}>
+      {props.pending ? <MutedAgentSpinner /> : null}
+      {props.editing ? "Save changes" : "Add provider"}
+    </Button>
   );
 }

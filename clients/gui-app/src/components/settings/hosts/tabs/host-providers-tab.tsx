@@ -97,10 +97,10 @@ const SEGMENT_ORDER: readonly {
   readonly id: HostProviderSegment;
   readonly label: string;
 }[] = [
-  { id: "cli", label: "CLI & Args" },
-  { id: "env", label: "Env" },
+  { id: "cli", label: "CLI and arguments" },
+  { id: "env", label: "Variables" },
   { id: "permissions", label: "Permissions" },
-  { id: "model-providers", label: "Model Providers" },
+  { id: "model-providers", label: "Model providers" },
   { id: "connectors", label: "Connectors" },
   { id: "plugins", label: "Plugins" },
   { id: "skills", label: "Skills" },

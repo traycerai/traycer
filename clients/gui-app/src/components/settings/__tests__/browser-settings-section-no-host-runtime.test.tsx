@@ -44,7 +44,7 @@ describe("<BrowserSettingsSection /> without a host runtime", () => {
     );
 
     expect(screen.getByTestId("settings-browser-agents")).not.toBeNull();
-    expect(screen.getByText("Detected dev origins")).not.toBeNull();
+    expect(screen.getByText("Detected development sites")).not.toBeNull();
     expect(screen.getByTestId("agent-opened-tabs-stub")).not.toBeNull();
     expect(screen.queryByText("Website sessions")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();

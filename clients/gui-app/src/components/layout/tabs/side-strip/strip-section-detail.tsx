@@ -19,7 +19,7 @@ const DETAIL_CLASS = "flex min-w-0 items-center gap-1.5 text-ui-xs leading-4";
  */
 const DETAIL_TEXT_CLASS = "header-tab-title-text min-w-0 flex-1";
 
-/** "Approve · agent" or "Reply · agent", with "+N" for the other requests. */
+/** "Allow · agent" or "Reply · agent", with "+N" for the other requests. */
 export function NeedsYouDetail(props: {
   readonly row: NeedsYouRow;
 }): ReactNode {
@@ -44,7 +44,7 @@ export function NeedsYouDetail(props: {
 }
 
 /**
- * A split pair's second line when a half needs the person: "Approve · agent"
+ * A split pair's second line when a half needs the person: "Allow · agent"
  * for the half that has waited longest (the left one on a tie), then "· +1
  * more" when the other half needs the person too, then that wait. The half is
  * not named: its own amber glyph, just above, says which it is. `null` when

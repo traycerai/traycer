@@ -187,6 +187,10 @@ export function InviteDialog(props: {
               >
                 {inviteRoleLine(phase.role)}
               </p>
+              <p className="max-w-[72ch] text-ui-xs text-muted-foreground">
+                All members can use team credits and connected services, and
+                stop or permanently delete team sandboxes.
+              </p>
             </div>
           </div>
         ) : null}

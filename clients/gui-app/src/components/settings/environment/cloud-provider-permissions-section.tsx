@@ -132,12 +132,18 @@ function NativeAutoJudgeControls(props: {
             className="w-full min-w-0"
             data-testid="provider-auto-judge-select"
           >
-            <SelectValue />
+            <SelectValue>
+              {value === "provider"
+                ? `${providerName}'s classifier`
+                : "Traycer's judge"}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="traycer">Traycer&apos;s judge</SelectItem>
+            <SelectItem value="traycer">
+              Traycer review — Uses your rules
+            </SelectItem>
             <SelectItem value="provider">
-              {providerName}&apos;s classifier
+              {providerName} review — Free, ignores your Traycer rules
             </SelectItem>
           </SelectContent>
         </Select>

@@ -46,7 +46,6 @@ import {
   type MoveReviewGroup,
 } from "@/components/settings/move/one-plan/move-review-model";
 import { OnePlanMoveReviewView } from "@/components/settings/move/one-plan/one-plan-move-review";
-import { TeamTransferWarning } from "@/components/settings/move/one-plan/team-transfer-warning";
 import { useLocalUpgradeCardShown } from "@/components/settings/move/one-plan/use-local-upgrade-card-shown";
 import { NO_RECEIPT } from "@/components/settings/panels/__tests__/ownership-receipt-fixture";
 import {
@@ -693,65 +692,6 @@ describe("Move review", () => {
     fireEvent.click(confirm);
     expect(onConfirm).not.toHaveBeenCalled();
   });
-
-  it("keeps Details open across the gap between the mark and its text", () => {
-    vi.useFakeTimers();
-    try {
-      render(<TeamTransferWarning />);
-      const mark = screen.getByRole("button", { name: "Details" });
-      fireEvent.pointerEnter(mark, { pointerType: "mouse" });
-      const disclosure = screen.getByRole("dialog", {
-        name: "What the team receives",
-      });
-      fireEvent.pointerLeave(mark, { pointerType: "mouse" });
-      act(() => {
-        vi.advanceTimersByTime(100);
-      });
-      fireEvent.pointerEnter(disclosure, { pointerType: "mouse" });
-      act(() => {
-        vi.advanceTimersByTime(201);
-      });
-      expect(screen.getByRole("dialog")).toBe(disclosure);
-      fireEvent.pointerLeave(disclosure, { pointerType: "mouse" });
-      act(() => {
-        vi.advanceTimersByTime(201);
-      });
-      expect(screen.queryByRole("dialog")).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it.each(["Enter", "Space", "click"])(
-    "keeps a %s press pinned across mouse re-entry until Escape",
-    async (press) => {
-      const user = userEvent.setup();
-      render(<TeamTransferWarning />);
-      const mark = screen.getByRole("button", { name: "Details" });
-      mark.focus();
-      if (press === "click") await user.click(mark);
-      else await user.keyboard(press === "Enter" ? "{Enter}" : " ");
-
-      vi.useFakeTimers();
-      try {
-        fireEvent.pointerLeave(mark, { pointerType: "mouse" });
-        fireEvent.pointerEnter(mark, { pointerType: "mouse" });
-        fireEvent.pointerLeave(mark, { pointerType: "mouse" });
-        act(() => {
-          vi.advanceTimersByTime(201);
-        });
-        expect(screen.getByRole("dialog")).toBeTruthy();
-        fireEvent.keyDown(document, { key: "Escape" });
-        act(() => {
-          vi.advanceTimersByTime(0);
-        });
-        expect(screen.queryByRole("dialog")).toBeNull();
-        expect(document.activeElement).toBe(mark);
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
 
   it("dedupes shared skill/connector copies across providers, computes details and section counts, and never merges non-copy rows", () => {
     function makeMoveRow(input: {

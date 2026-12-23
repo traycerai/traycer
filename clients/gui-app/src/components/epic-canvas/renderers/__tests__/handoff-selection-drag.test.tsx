@@ -148,7 +148,7 @@ it.each(["remote", "handoff", "same-text-after-remote"] as const)(
         editor.view.dom.dispatchEvent(new Event(ARTIFACT_LINK_CREATE_EVENT));
       });
       const url = await screen.findByRole<HTMLInputElement>("textbox", {
-        name: "Link URL",
+        name: "Page or URL",
       });
       fireEvent.change(url, { target: { value: "#kept-draft" } });
       if (mode !== "handoff") {
@@ -163,7 +163,7 @@ it.each(["remote", "handoff", "same-text-after-remote"] as const)(
         expect(url.isConnected).toBe(true);
         expect(
           screen.getByRole<HTMLInputElement>("textbox", {
-            name: "Link display text",
+            name: "Text",
           }).value,
         ).toBe("Alxpha");
       }
@@ -230,12 +230,12 @@ it.each(["ordinary", "handoff"] as const)(
         editor.view.dom.dispatchEvent(new Event(ARTIFACT_LINK_CREATE_EVENT));
       });
       const url = await screen.findByRole<HTMLInputElement>("textbox", {
-        name: "Link URL",
+        name: "Page or URL",
       });
       fireEvent.change(url, { target: { value: "#synthetic-draft" } });
       if (mode === "handoff") install(handoff, next);
       else act(() => first.fragment.insert(1, [paragraph("Synthetic tail")]));
-      expect(screen.queryByRole("textbox", { name: "Link URL" })).toBe(url);
+      expect(screen.queryByRole("textbox", { name: "Page or URL" })).toBe(url);
       expect(url.value).toBe("#synthetic-draft");
       const form = url.closest("form");
       if (form === null) throw new Error("Expected form");

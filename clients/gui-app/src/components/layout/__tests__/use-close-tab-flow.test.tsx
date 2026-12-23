@@ -767,7 +767,9 @@ describe("useCloseTabFlow", () => {
 
     fireEvent.click(screen.getByTestId("close-tab"));
     fireEvent.click(
-      within(unsyncedDialog()).getByRole("button", { name: "Close anyway" }),
+      within(unsyncedDialog()).getByRole("button", {
+        name: "Discard changes and close tab",
+      }),
     );
 
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([b, c]);

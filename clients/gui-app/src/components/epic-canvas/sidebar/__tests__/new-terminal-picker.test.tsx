@@ -36,6 +36,7 @@ import {
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import { NewTerminalPicker } from "../new-terminal-picker";
+import { TerminalsPanelBody } from "../epic-terminal-sidebar";
 import { NewTerminalStagedHandoff } from "../new-terminal-staged-handoff";
 import { subscribeStagedTerminalLaunch } from "../new-terminal-staged-launch";
 import {
@@ -73,6 +74,24 @@ import {
   readTerminalRequest,
   swapTerminalRequest,
 } from "@/lib/sandboxes/pending-stage-storage";
+
+vi.mock("@/components/epic-canvas/snapshots/snapshot-loading-context", () => ({
+  SnapshotGate: (props: { readonly children: ReactNode }) => props.children,
+}));
+vi.mock("../use-epic-terminals-panel", () => ({
+  useEpicTerminalsPanel: () => ({
+    computerNeeded: false,
+    rows: [],
+    failedCreates: [],
+    isLoading: false,
+    isError: false,
+    errorMessage: null,
+    isRetrying: false,
+    retry: vi.fn(),
+    hostId: "host-1",
+    prepareOpenRow: () => null,
+  }),
+}));
 
 const sandboxInputs = vi.hoisted(() => ({
   catalogue: null as SandboxCatalogue | null,
@@ -493,6 +512,29 @@ describe("<NewTerminalPicker />", () => {
       reportIssueContext: null,
     });
     resetEpicTerminalDurableCreatesForTests();
+  });
+
+  it("launches from the empty terminals panel", () => {
+    mountTestSelectionAuthority({
+      hosts: [
+        { hostId: "host-1", kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      readyComputers: ["host-1"],
+    });
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+    renderWithClient(
+      <TooltipProvider>
+        <TerminalsPanelBody epicId="epic-1" tabId={tabId} />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId("epic-terminal-sidebar-empty")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Launch" }));
+    expect(
+      tabTiles(tabId)
+        .filter((tile) => tile.type === "terminal")
+        .map(launchedTerminalCwd),
+    ).toEqual(["/work/traycer"]);
   });
 
   it("opens the inline picker independently of the header picker", () => {

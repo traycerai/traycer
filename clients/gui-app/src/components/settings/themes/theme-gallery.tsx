@@ -46,6 +46,7 @@ import {
   DropdownMenuTrigger,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -665,7 +666,11 @@ function ThemeActions({
             <Download />
             Export theme
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setConfirmDelete(true)}>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            variant="destructive"
+            onSelect={() => setConfirmDelete(true)}
+          >
             <Trash2 />
             Delete theme
           </DropdownMenuItem>

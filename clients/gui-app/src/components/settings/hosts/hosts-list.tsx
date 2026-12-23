@@ -335,7 +335,7 @@ function HostsVirtualRowView(props: {
             className="w-full"
           >
             <Trash2 aria-hidden />
-            {`Remove ${item.count} offline ${item.count === 1 ? "sandbox" : "sandboxes"}…`}
+            {`Destroy ${item.count} offline ${item.count === 1 ? "sandbox" : "sandboxes"}…`}
           </Button>
         </div>
       );

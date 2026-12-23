@@ -291,6 +291,13 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
     );
 
     expect(useKeybindingStore.getState().bindings["epic.new"]).toBe(
+      "mod+alt+z",
+    );
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Cancel" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reset shortcuts" }));
+    expect(useKeybindingStore.getState().bindings["epic.new"]).toBe(
       getDefaultBindings()["epic.new"],
     );
     await waitFor(() => {

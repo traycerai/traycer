@@ -84,9 +84,9 @@ export const BROWSER = defineSettingsSection("browser", {
     kind: "row",
     group: "agents",
     search: { contributesTo: "page" },
-    label: "Detected dev origins",
+    label: "Detected development sites",
     description:
-      "Terminal URLs with local hosts or explicit ports are kept for browser-origin classification.",
+      "Traycer remembers local addresses and addresses with ports from your terminal so it can recognize development sites.",
     availableWhen: alwaysAvailable,
     keywords: [],
   },

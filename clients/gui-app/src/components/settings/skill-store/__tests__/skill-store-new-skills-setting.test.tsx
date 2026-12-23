@@ -147,7 +147,7 @@ describe("the New skills control on the Skills page", () => {
     { start: "supervised", current: "Supervised" },
     { start: "self_evolving", current: "Self-evolving" },
   ] as const)(
-    "removes the header More menu and shows an admin New skills in Acme ($current) on the picker row with Supervised first and Self-evolving second",
+    "removes the header More menu and shows an admin New skills in Acme ($current) on the picker row with Self-evolving first and Supervised second",
     async ({ start, current }) => {
       const shell = new SkillStoreShell();
       shell.newSkillsMode = start;
@@ -170,21 +170,21 @@ describe("the New skills control on the Skills page", () => {
       const options = within(menu).getAllByRole("menuitemradio");
       expect(options).toHaveLength(2);
       const [first, second] = options;
-      expect(within(first).getByText("Supervised")).toBeTruthy();
+      expect(within(first).getByText("Self-evolving")).toBeTruthy();
       expect(
-        within(first).getByText(
+        within(first).getByText("Agents use a new skill at once."),
+      ).toBeTruthy();
+      expect(first.getAttribute("aria-checked")).toBe(
+        String(start === "self_evolving"),
+      );
+      expect(within(second).getByText("Supervised")).toBeTruthy();
+      expect(
+        within(second).getByText(
           "A new skill waits for an admin before any agent uses it.",
         ),
       ).toBeTruthy();
-      expect(first.getAttribute("aria-checked")).toBe(
-        String(start === "supervised"),
-      );
-      expect(within(second).getByText("Self-evolving")).toBeTruthy();
-      expect(
-        within(second).getByText("Agents use a new skill at once."),
-      ).toBeTruthy();
       expect(second.getAttribute("aria-checked")).toBe(
-        String(start === "self_evolving"),
+        String(start === "supervised"),
       );
     },
   );

@@ -142,7 +142,7 @@ test("closing Settings from its index route returns to a task without a dialog",
     .toBeNull();
 });
 
-test("Close Tabs Below in a grouped list leaves the held Settings tab open", async ({
+test("Close tabs below in a grouped list leaves the held Settings tab open", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -155,7 +155,7 @@ test("Close Tabs Below in a grouped list leaves the held Settings tab open", asy
 
   const firstTask = page.locator("[data-task-list-row]").first();
   await firstTask.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Close Tabs Below" }).click();
+  await page.getByRole("menuitem", { name: "Close tabs below" }).click();
 
   await expect(settingsRow).toBeVisible();
   await expect
@@ -165,7 +165,7 @@ test("Close Tabs Below in a grouped list leaves the held Settings tab open", asy
   const lastTask = page.locator("[data-task-list-row]").last();
   await lastTask.click({ button: "right" });
   await expect(
-    page.getByRole("menuitem", { name: "Close Tabs Below" }),
+    page.getByRole("menuitem", { name: "Close tabs below" }),
   ).toHaveAttribute("data-disabled", "");
 });
 
@@ -251,7 +251,7 @@ test("History can be promoted to a tab and closed from the strip", async ({
   await expect.poll(async () => (await settingsState(page)).history).toBeNull();
 });
 
-test("Close Tabs Below in a grouped list leaves the held History tab open", async ({
+test("Close tabs below in a grouped list leaves the held History tab open", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -266,7 +266,7 @@ test("Close Tabs Below in a grouped list leaves the held History tab open", asyn
   const targetTask = taskRows.nth(2);
   const lowerTask = taskRows.nth(3);
   await targetTask.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Close Tabs Below" }).click();
+  await page.getByRole("menuitem", { name: "Close tabs below" }).click();
 
   await expect(lowerTask).toHaveCount(0);
   await expect(targetTask).toBeVisible();

@@ -1,4 +1,3 @@
-import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 import { createStore } from "zustand";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import {
@@ -325,14 +324,6 @@ vi.mock("@/components/epic-canvas/dnd/epic-canvas-dnd-context-value", () => ({
 
 vi.mock("@/components/epic-canvas/snapshots/snapshot-loading-context", () => ({
   SnapshotGate: (props: { readonly children: ReactNode }) => props.children,
-}));
-
-vi.mock("@/components/epic-canvas/add-node-dropdown", () => ({
-  AddNodeDropdown: (props: { readonly children: ReactNode }) => props.children,
-}));
-
-vi.mock("@/components/epic-canvas/add-node-options", () => ({
-  ARTIFACT_PANEL_EXCLUDED_TYPES: [],
 }));
 
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-filter-menu", () => ({
@@ -706,6 +697,7 @@ vi.mock("@/hooks/epic/use-epic-node-mutations", async (importOriginal) => ({
   >()),
   useEpicCreateArtifact: () => ({
     mutate: testState.createArtifactMutate,
+    mutateAsync: testState.createArtifactMutate,
     isPending: false,
   }),
   useEpicDeleteArtifact: () => ({
@@ -1365,6 +1357,9 @@ afterEach(() => {
 
 describe("epic sidebar selection mode", () => {
   beforeEach(() => {
+    testState.createArtifactMutate.mockResolvedValue({
+      artifactId: "new-artifact",
+    });
     testState.deleteArtifactMutateAsync.mockResolvedValue({ deleted: true });
     testState.deleteChatMutateAsync.mockResolvedValue({ deleted: true });
   });
@@ -1505,20 +1500,34 @@ describe("epic sidebar selection mode", () => {
     expect(screen.getByTestId("epic-sidebar")).not.toBeNull();
   });
 
-  it("opens the create menu from the empty artifact panel", () => {
-    usePanelHeaderMenuStore.setState({ openBySurfaceKey: {} });
+  it("creates an artifact from the empty panel", async () => {
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
     const empty = screen.getByTestId("epic-artifact-sidebar-empty");
-    expect(within(empty).getByText("No artifacts yet")).not.toBeNull();
     fireEvent.click(
       within(empty).getByRole("button", { name: "Add artifact" }),
     );
+    fireEvent.click(
+      await screen.findByTestId("epic-sidebar-add-artifact-root-spec"),
+    );
+    expect(testState.createArtifactMutate).toHaveBeenCalledWith({
+      epicId: EPIC_ID,
+      parentId: null,
+      artifactType: "spec",
+      title: "New spec",
+    });
+  });
+
+  it("does not offer empty-panel creation while selection mode replaces the header menu", () => {
+    seedArtifactTree();
+    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Select artifacts" }));
+    testState.tree = { rootIds: [], childrenByParent: {}, nodeById: {} };
+    testState.records = [];
+    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const empty = screen.getByTestId("epic-artifact-sidebar-empty");
     expect(
-      usePanelHeaderMenuStore.getState().openBySurfaceKey[
-        JSON.stringify([TAB_ID, "artifacts", "create"])
-      ],
-    ).toBe(true);
-    usePanelHeaderMenuStore.setState({ openBySurfaceKey: {} });
+      within(empty).queryByRole("button", { name: "Add artifact" }),
+    ).toBeNull();
   });
 
   it("shows the filtered artifact empty state when no artifacts match the filter", () => {

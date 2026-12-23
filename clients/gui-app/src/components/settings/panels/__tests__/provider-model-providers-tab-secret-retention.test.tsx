@@ -466,7 +466,9 @@ function fillCustomProviderForm(key: string, header: string): void {
   fireEvent.change(screen.getByLabelText("Value"), {
     target: { value: header },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+  );
 }
 
 describe("custom provider form submitted inputs", () => {

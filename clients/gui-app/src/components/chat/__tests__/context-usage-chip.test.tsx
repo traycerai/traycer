@@ -720,7 +720,7 @@ describe("ContextUsageChip", () => {
       within(menu).getByTestId("layout-quick-verb-contextUsage-hide")
         .textContent,
     ).toContain("Hide Context usage");
-    expect(within(menu).getByText("Customize layout...")).toBeTruthy();
+    expect(within(menu).getByText("Customize layout")).toBeTruthy();
   });
 
   it("draws no compact action in the inline form", () => {

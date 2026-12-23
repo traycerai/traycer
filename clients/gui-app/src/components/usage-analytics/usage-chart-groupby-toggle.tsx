@@ -14,12 +14,7 @@ export interface UsageChartGroupByToggleProps {
   readonly triggerClassName: string | undefined;
 }
 
-/**
- * Harness/Model toggle for the daily chart's stacking dimension - same
- * anatomy as `UsageBreakdownToggle`. "Harness" (not "provider") because that
- * is the page's established vocabulary: the breakdown table's column header
- * and the split rows both call claude/codex/grok harnesses.
- */
+/** Choose the daily chart's stacking dimension. */
 export function UsageChartGroupByToggle(
   props: UsageChartGroupByToggleProps,
 ): ReactNode {
@@ -36,7 +31,7 @@ export function UsageChartGroupByToggle(
           className={props.triggerClassName}
           data-testid="usage-chart-groupby-harness"
         >
-          Harness
+          Provider
         </TabsTrigger>
         <TabsTrigger
           value="model"

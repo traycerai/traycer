@@ -37,15 +37,15 @@ import {
 // MCP/Plugins/Skills with it. So every rename lands here, on the label, and
 // never on the id.
 const PROVIDER_TAB_LABELS: Record<ProviderTabKey, string> = {
-  general: "CLI & Args",
+  general: "CLI and arguments",
   permissions: "Permissions",
   account: "Account",
-  usage: "Profiles & Limits",
-  env: "Env",
+  usage: "Profiles & limits",
+  env: "Variables",
   mcp: "MCP",
   plugins: "Plugins",
   skills: "Skills",
-  modelProviders: "Model Providers",
+  modelProviders: "Model providers",
 };
 
 export function ProvidersShell(props: {

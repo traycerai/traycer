@@ -1685,6 +1685,28 @@ describe("useStatusBarRateLimitSegments", () => {
       ).toEqual(["work", null]);
     });
 
+    it("refreshes only checked profiles of visible providers", () => {
+      useLayoutStore.getState().setArrangement({
+        ...useLayoutStore.getState().arrangement,
+        hiddenProviders: ["antigravity"],
+      });
+      const { result } = renderSegmentsFor(
+        [
+          codexWithAccounts(),
+          configuredProvider({
+            providerId: "antigravity",
+            lane: "ephemeralProcess",
+          }),
+        ],
+        { shownProfiles: { codex: ["work"] }, lastProfileByHarness: {} },
+        false,
+        RETRY_HOST_ID,
+      );
+      expect(result.current.refresh.ephemeralTargets).toEqual([
+        { providerId: "codex", profileId: "work" },
+      ]);
+    });
+
     it("draws one last-used segment when nothing is checked, and skips a checked id that no longer exists", () => {
       mocks.results.set("codex:personal", codexReading(40));
 

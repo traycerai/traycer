@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type JSX,
+  type KeyboardEvent,
 } from "react";
 import {
   Check,
@@ -803,6 +804,7 @@ function ProviderPackVersionManagerPanelInner(
             onDownload={onDownload}
             onUse={onUse}
             onArmDelete={onArmDelete}
+            onCancelDelete={clearNotice}
             onDelete={onDelete}
           />
         ))}
@@ -1315,6 +1317,7 @@ type VersionRowProps = {
   readonly onDownload: (version: string) => void;
   readonly onUse: (version: string) => void;
   readonly onArmDelete: (version: string) => void;
+  readonly onCancelDelete: () => void;
   readonly onDelete: (version: string) => void;
 };
 
@@ -1362,6 +1365,7 @@ function VersionRow(props: VersionRowProps): JSX.Element {
     onDownload,
     onUse,
     onArmDelete,
+    onCancelDelete,
     onDelete,
   } = props;
 
@@ -1422,6 +1426,7 @@ function VersionRow(props: VersionRowProps): JSX.Element {
           onDownload={onDownload}
           onUse={onUse}
           onArmDelete={onArmDelete}
+          onCancelDelete={onCancelDelete}
           onDelete={onDelete}
         />
       </div>
@@ -1534,6 +1539,7 @@ function VersionRowActions(props: {
   readonly onDownload: (version: string) => void;
   readonly onUse: (version: string) => void;
   readonly onArmDelete: (version: string) => void;
+  readonly onCancelDelete: () => void;
   readonly onDelete: (version: string) => void;
 }): JSX.Element {
   const {
@@ -1553,6 +1559,7 @@ function VersionRowActions(props: {
     onDownload,
     onUse,
     onArmDelete,
+    onCancelDelete,
     onDelete,
   } = props;
 
@@ -1609,6 +1616,7 @@ function VersionRowActions(props: {
           pending={deletePending}
           actionsDisabled={actionsDisabled}
           onArm={onArmDelete}
+          onCancel={onCancelDelete}
           onConfirm={onDelete}
         />
       ) : null}
@@ -1681,75 +1689,77 @@ function DeleteAction(props: {
   readonly pending: boolean;
   readonly actionsDisabled: boolean;
   readonly onArm: (version: string) => void;
+  readonly onCancel: () => void;
   readonly onConfirm: (version: string) => void;
 }): JSX.Element {
-  if (props.armed && props.eligibility.allowed) {
-    return (
-      <ArmedDeleteButton
-        version={props.version}
-        pending={props.pending}
-        disabled={props.actionsDisabled}
-        onConfirm={props.onConfirm}
-      />
-    );
-  }
-
-  return (
-    <ActionButton
-      label="Delete"
-      version={props.version}
-      icon={Trash2}
-      destructive
-      disabled={props.actionsDisabled || !props.eligibility.allowed}
-      tooltip={props.eligibility.allowed ? null : props.eligibility.reason}
-      pending={props.pending}
-      testId={props.eligibility.allowed ? undefined : "delete-disabled-blocked"}
-      onClick={() => props.onArm(props.version)}
-    />
-  );
-}
-
-/**
- * The armed half of the two-step delete, split out for the focus effect.
- *
- * Arming REPLACES a DOM node rather than restyling one: the trash
- * `ActionButton` (tooltip → span → button) unmounts and this button mounts in
- * its place. Whatever the pointer does, that drops a keyboard user's focus to
- * `<body>`, so the second press of a two-press flow has nothing to land on and
- * the state change is never announced — the confirmation step becomes a
- * mouse-only affordance. Focusing on mount is what keeps the two presses on one
- * control, and it is imperative because `jsx-a11y` forbids the `autoFocus` prop.
- *
- * The visible word can't carry the version the way the icon buttons' labels do
- * ("Delete?" has to stay short), so the accessible name restates it: in a
- * five-row list an unqualified "Delete?" names no version at all.
- */
-function ArmedDeleteButton(props: {
-  readonly version: string;
-  readonly pending: boolean;
-  readonly disabled: boolean;
-  readonly onConfirm: (version: string) => void;
-}): JSX.Element {
-  const confirmRef = useRef<HTMLButtonElement | null>(null);
+  const wrapperRef = useRef<HTMLSpanElement | null>(null);
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const returningFocus = useRef(false);
 
   useEffect(() => {
-    confirmRef.current?.focus();
-  }, []);
+    if (props.armed) cancelRef.current?.focus();
+    else if (returningFocus.current) {
+      returningFocus.current = false;
+      wrapperRef.current?.querySelector("button")?.focus();
+    }
+  }, [props.armed]);
+
+  const cancel = (): void => {
+    returningFocus.current = true;
+    props.onCancel();
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancel();
+  };
 
   return (
-    <Button
-      ref={confirmRef}
-      type="button"
-      size="xs"
-      variant="destructive"
-      data-testid={`version-delete-confirm-${props.version}`}
-      disabled={props.disabled}
-      aria-label={`Confirm delete ${props.version}`}
-      onClick={() => props.onConfirm(props.version)}
-    >
-      Delete?
-      {props.pending ? <MutedAgentSpinner /> : null}
-    </Button>
+    <span ref={wrapperRef} className="flex items-center gap-1">
+      {props.armed && props.eligibility.allowed ? (
+        <>
+          <span className="text-ui-xs">Delete version {props.version}?</span>
+          <Button
+            ref={cancelRef}
+            onKeyDown={onKeyDown}
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={cancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="destructive"
+            data-testid={`version-delete-confirm-${props.version}`}
+            onKeyDown={onKeyDown}
+            disabled={props.actionsDisabled}
+            onClick={() => props.onConfirm(props.version)}
+          >
+            Delete version
+            {props.pending ? <MutedAgentSpinner /> : null}
+          </Button>
+        </>
+      ) : (
+        <ActionButton
+          label="Delete"
+          version={props.version}
+          icon={Trash2}
+          destructive
+          disabled={props.actionsDisabled || !props.eligibility.allowed}
+          tooltip={props.eligibility.allowed ? null : props.eligibility.reason}
+          pending={props.pending}
+          testId={
+            props.eligibility.allowed ? undefined : "delete-disabled-blocked"
+          }
+          onClick={() => props.onArm(props.version)}
+        />
+      )}
+    </span>
   );
 }
 

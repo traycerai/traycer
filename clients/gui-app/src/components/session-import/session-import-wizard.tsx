@@ -540,8 +540,10 @@ function SessionImportToolbar(
 function selectedOfSelectableLabel(
   view: SessionImportWizardView,
 ): string | null {
-  if (view.selectableSessions === 0) return null;
-  return `${view.selectedCount.toLocaleString()} of ${view.selectableSessions.toLocaleString()} selected`;
+  if (view.selectableSessions === 0 && view.selectedCount === 0) return null;
+  const label = `${view.selectedCount.toLocaleString()} of ${view.selectableSessions.toLocaleString()} selected`;
+  const outside = view.selectedCount - view.visibleSelectedCount;
+  return outside > 0 ? `${label} · ${outside} outside this view` : label;
 }
 
 /**

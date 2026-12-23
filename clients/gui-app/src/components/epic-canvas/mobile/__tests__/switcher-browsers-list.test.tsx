@@ -644,7 +644,7 @@ describe("SwitcherBrowsersList", () => {
     // The shared component's plain headline: this task has no browsers this
     // window can see anywhere, so "yet" is the honest word. The other-machine
     // headline is pinned where the component is defined.
-    expect(screen.getByText("No browsers yet.")).toBeTruthy();
+    expect(screen.getByText("No browsers yet")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Add browser" })).toHaveLength(
       1,
     );
@@ -830,7 +830,11 @@ describe("SwitcherBrowsersList over the task-wide catalog", () => {
     hostListState.hosts = [
       hostOption("host-1", "Home Mac", "online"),
       hostOption("host-2", "Work Mac", "online"),
-      hostOption("host-3", "NAS", "offline"),
+      hostOption(
+        "host-3",
+        "VeryLongUnbrokenComputerNameForTheOfflineDrawer",
+        "offline",
+      ),
     ];
     renderCatalog();
 
@@ -841,9 +845,13 @@ describe("SwitcherBrowsersList over the task-wide catalog", () => {
       }),
     );
 
+    const group = screen.getByTestId("browser-device-group-host-3");
+    expect(group.textContent).toContain("Offline");
     expect(
-      screen.getByTestId("browser-device-group-host-3").textContent,
-    ).toContain("Offline");
+      within(group)
+        .getByText("VeryLongUnbrokenComputerNameForTheOfflineDrawer")
+        .classList.contains("truncate"),
+    ).toBe(true);
   });
 
   it("closes a tab through its owning device", async () => {

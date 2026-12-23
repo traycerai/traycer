@@ -506,7 +506,7 @@ function SwitcherArtifactsEmpty(props: {
     return (
       <SidebarPanelEmptyState
         icon={FileText}
-        title="No artifacts yet."
+        title="No artifacts yet"
         description={null}
         action={null}
         testId="epic-artifact-sidebar-empty"

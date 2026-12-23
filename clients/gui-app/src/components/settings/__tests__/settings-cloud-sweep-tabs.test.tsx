@@ -128,7 +128,7 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     assertCleanCloud(view.container, true);
 
     expect(screen.queryByRole("tab", { name: "MCP" })).toBeNull();
-    for (const tabName of ["Env", "Profiles & Limits"]) {
+    for (const tabName of ["Variables", "Profiles & limits"]) {
       await user.click(screen.getByRole("tab", { name: tabName }));
       await settle();
       assertCleanCloud(view.container, true);

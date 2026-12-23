@@ -2236,13 +2236,13 @@ function createRunnerHost(): MockRunnerHost {
 }
 
 /**
- * Profiles render on the `usage` tab - labelled "Profiles & Limits" - not on the CLI
+ * Profiles render on the `usage` tab - labelled "Profiles & limits" - not on the CLI
  * tab, so every profile assertion has to activate that tab after mounting.
  * Kept as one helper so the next time the section moves (or the label changes
  * again) this is a one-line change, not forty.
  */
 function openProfilesTab(): void {
-  selectTab("Profiles & Limits");
+  selectTab("Profiles & limits");
 }
 
 function expectProfileEnablementToast(message: string): void {
@@ -2986,7 +2986,7 @@ describe("<ProvidersSettingsPanel />", () => {
           </TooltipProvider>
         </QueryClientProvider>,
       );
-      await screen.findByRole("tab", { name: "Profiles & Limits" });
+      await screen.findByRole("tab", { name: "Profiles & limits" });
       await waitFor(() => {
         expect(listCalls).toBe(1);
         expect(queryClient.getQueryState(listKey)?.fetchStatus).toBe("idle");
@@ -3098,7 +3098,7 @@ describe("<ProvidersSettingsPanel />", () => {
         <ProvidersSettingsPanel />
       </TooltipProvider>,
     );
-    await screen.findByRole("tab", { name: "Profiles & Limits" });
+    await screen.findByRole("tab", { name: "Profiles & limits" });
     openProfilesTab();
     fireEvent.click(
       await screen.findByRole("button", {
@@ -3378,7 +3378,7 @@ describe("<ProvidersSettingsPanel />", () => {
         </TooltipProvider>
       </QueryClientProvider>,
     );
-    await screen.findByRole("tab", { name: "Profiles & Limits" });
+    await screen.findByRole("tab", { name: "Profiles & limits" });
     openProfilesTab();
     const addProfile = screen.getByRole("button", { name: "Add a profile" });
     expect(addProfile.getAttribute("disabled")).toBeNull();
@@ -3860,12 +3860,12 @@ describe("<ProvidersSettingsPanel />", () => {
     // Not consumed here: the pane stays on the rail's first provider rather
     // than opening the deep link's target on the wrong machine. The probe is
     // that provider's DEFAULT tab, which is the first entry of
-    // PROVIDER_TAB_ORDER it supports - "Profiles & Limits" here, since
+    // PROVIDER_TAB_ORDER it supports - "Profiles & limits" here, since
     // FULL_TABS advertises `usage` and `providerState` leaves the API key
     // unsupported so no Account tab precedes it.
     expect(
       screen
-        .getByRole("tab", { name: "Profiles & Limits" })
+        .getByRole("tab", { name: "Profiles & limits" })
         .getAttribute("data-state"),
     ).toBe("active");
     expect(screen.queryByTestId("provider-mcp-tab")).toBeNull();
@@ -4404,7 +4404,7 @@ describe("<ProvidersSettingsPanel />", () => {
         </TooltipProvider>
       </QueryClientProvider>,
     );
-    await screen.findByRole("tab", { name: "Profiles & Limits" });
+    await screen.findByRole("tab", { name: "Profiles & limits" });
     openProfilesTab();
     expect(railProviderRow(/^Claude Code/, false)).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Add a profile" }));
@@ -5086,7 +5086,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     fireEvent.click(railProviderRow(/Traycer/i, false));
     // CLI candidates live on CLI & Args; Profiles & Limits leads the tab order.
-    selectTab("CLI & Args");
+    selectTab("CLI and arguments");
 
     expect(screen.getByText("/usr/local/bin/opencode")).toBeDefined();
 
@@ -5146,8 +5146,10 @@ describe("<ProvidersSettingsPanel />", () => {
         name: "Save",
       }),
     ).toBeDefined();
-    expect(screen.getByRole("tab", { name: "CLI & Args" })).toBeDefined();
-    selectTab("CLI & Args");
+    expect(
+      screen.getByRole("tab", { name: "CLI and arguments" }),
+    ).toBeDefined();
+    selectTab("CLI and arguments");
     expect(
       screen.getByText(
         "No Amp CLI was found on this computer, and Traycer ships no bundled copy of it. Install it, or add its path below.",
@@ -5206,7 +5208,7 @@ describe("<ProvidersSettingsPanel />", () => {
         </TooltipProvider>
       </RunnerHostContext.Provider>,
     );
-    selectTab("CLI & Args");
+    selectTab("CLI and arguments");
 
     expect(
       screen.getByRole("button", { name: "claude-pack CLI version" }),
@@ -5268,8 +5270,10 @@ describe("<ProvidersSettingsPanel />", () => {
       </TooltipProvider>,
     );
 
-    expect(screen.getByRole("tab", { name: "CLI & Args" })).toBeDefined();
-    selectTab("CLI & Args");
+    expect(
+      screen.getByRole("tab", { name: "CLI and arguments" }),
+    ).toBeDefined();
+    selectTab("CLI and arguments");
     expect(
       screen.getByRole("radio", {
         name: "Select /usr/local/bin/cursor-agent",
@@ -5306,7 +5310,7 @@ describe("<ProvidersSettingsPanel />", () => {
       </TooltipProvider>,
     );
 
-    selectTab("CLI & Args");
+    selectTab("CLI and arguments");
 
     const pathRadio = screen.getByRole<HTMLInputElement>("radio", {
       name: "Select /usr/local/bin/hermes",
@@ -5337,7 +5341,7 @@ describe("<ProvidersSettingsPanel />", () => {
       </RunnerHostContext.Provider>,
     );
 
-    selectTab("CLI & Args");
+    selectTab("CLI and arguments");
 
     expect(
       screen.getByText(
@@ -5609,9 +5613,11 @@ describe("<ProvidersSettingsPanel />", () => {
       </TooltipProvider>,
     );
 
-    selectTab("Env");
+    selectTab("Variables");
 
-    expect(screen.getByText("Variables")).toBeDefined();
+    expect(
+      within(screen.getByRole("tabpanel")).getByText("Variables"),
+    ).toBeDefined();
     expect(screen.getByDisplayValue("OPENAI_API_KEY")).toBeDefined();
     expect(
       screen.getByText("Variables for the selected provider."),
@@ -5769,7 +5775,7 @@ describe("<ProvidersSettingsPanel />", () => {
         within(screen.getByRole("tabpanel")).getByLabelText("API key"),
       ).toBeDefined();
       expect(screen.queryByRole("region", { name: "Key" })).toBeNull();
-      selectTab("Profiles & Limits");
+      selectTab("Profiles & limits");
       expect(
         within(screen.getByRole("tabpanel")).queryByLabelText("API key"),
       ).toBeNull();
@@ -5959,7 +5965,7 @@ describe("<ProvidersSettingsPanel />", () => {
           <ProvidersSettingsPanel />
         </TooltipProvider>,
       );
-      selectTab("CLI & Args");
+      selectTab("CLI and arguments");
 
       expect(
         screen.getByText(
@@ -5987,7 +5993,7 @@ describe("<ProvidersSettingsPanel />", () => {
         </TooltipProvider>,
       );
 
-      selectTab("Profiles & Limits");
+      selectTab("Profiles & limits");
 
       expect(screen.queryByText(/is off\. Turn it on/)).toBeNull();
     });
@@ -6046,7 +6052,7 @@ describe("<ProvidersSettingsPanel />", () => {
         expect(hint.closest("[inert]")).toBeNull();
         expect(screen.getAllByText(/is off\. Turn it on/)).toHaveLength(1);
 
-        selectTab("Profiles & Limits");
+        selectTab("Profiles & limits");
         expect(screen.queryByText(/is off\. Turn it on/)).toBeNull();
         expect(
           within(screen.getByRole("tabpanel")).queryByLabelText("API key"),
@@ -6130,10 +6136,12 @@ describe("<ProvidersSettingsPanel />", () => {
 
     openProfilesTab();
 
-    expect(screen.getByRole("tab", { name: "CLI & Args" })).toBeDefined();
-    expect(screen.getByRole("tab", { name: "Env" })).toBeDefined();
     expect(
-      screen.getByRole("tab", { name: "Profiles & Limits" }),
+      screen.getByRole("tab", { name: "CLI and arguments" }),
+    ).toBeDefined();
+    expect(screen.getByRole("tab", { name: "Variables" })).toBeDefined();
+    expect(
+      screen.getByRole("tab", { name: "Profiles & limits" }),
     ).toBeDefined();
     // Providers draws MCP and Skills wherever the provider advertises them.
     expect(screen.getByRole("tab", { name: "MCP" })).toBeDefined();
@@ -6144,9 +6152,9 @@ describe("<ProvidersSettingsPanel />", () => {
 
     fireEvent.click(railProviderRow(/^Cursor/, false));
 
-    expect(screen.queryByRole("tab", { name: "CLI & Args" })).toBeNull();
-    expect(screen.queryByRole("tab", { name: "Profiles & Limits" })).toBeNull();
-    expect(screen.getByRole("tab", { name: "Env" })).toBeDefined();
+    expect(screen.queryByRole("tab", { name: "CLI and arguments" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Profiles & limits" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "Variables" })).toBeDefined();
     expect(screen.getByRole("tab", { name: "MCP" })).toBeDefined();
     expect(screen.getByRole("tab", { name: "Plugins" })).toBeDefined();
     expect(screen.getByRole("tab", { name: "Skills" })).toBeDefined();
@@ -6504,7 +6512,7 @@ describe("<ProvidersSettingsPanel />", () => {
     );
 
     expect(
-      screen.getByRole("tab", { name: "Profiles & Limits" }),
+      screen.getByRole("tab", { name: "Profiles & limits" }),
     ).toBeDefined();
     expect(screen.queryByRole("tab", { name: "Usage limits" })).toBeNull();
   });
@@ -6535,13 +6543,13 @@ describe("<ProvidersSettingsPanel />", () => {
       </TooltipProvider>,
     );
 
-    selectTab("Env");
+    selectTab("Variables");
     expect(screen.getByDisplayValue("A")).toBeDefined();
 
     fireEvent.click(railProviderRow(/^Cursor/, false));
     expect(screen.getByDisplayValue("B")).toBeDefined();
     expect(
-      screen.getByRole("tab", { name: "Env" }).getAttribute("data-state"),
+      screen.getByRole("tab", { name: "Variables" }).getAttribute("data-state"),
     ).toBe("active");
   });
 
@@ -6580,7 +6588,7 @@ describe("<ProvidersSettingsPanel />", () => {
     fireEvent.change(field(), { target: { value: "sk-live-secret" } });
     expect(field().value).toBe("sk-live-secret");
 
-    selectTab("Env");
+    selectTab("Variables");
     selectTab("Account");
     expect(field().value).toBe("sk-live-secret");
 
@@ -6638,7 +6646,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     it("saves the provider's own key variable through the Env tab", async () => {
       renderOnPersonalPage([withKey("cursor")]);
-      selectTab("Env");
+      selectTab("Variables");
 
       typeVariable("CURSOR_API_KEY", KEY_VALUE);
 
@@ -6656,7 +6664,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     it("saves another key-shaped name through the Env tab", async () => {
       renderOnPersonalPage([withKey("cursor")]);
-      selectTab("Env");
+      selectTab("Variables");
 
       typeVariable("NOTES", KEY_VALUE);
 
@@ -6682,7 +6690,7 @@ describe("<ProvidersSettingsPanel />", () => {
           nativeCapabilities: FULL_TABS,
         }),
       ]);
-      selectTab("Env");
+      selectTab("Variables");
 
       typeVariable("ANTHROPIC_API_KEY", KEY_VALUE);
 
@@ -6719,7 +6727,7 @@ describe("<ProvidersSettingsPanel />", () => {
       renderOnPersonalPage([
         savedOn("claude-code", "ANTHROPIC_API_KEY", false),
       ]);
-      selectTab("Env");
+      selectTab("Variables");
 
       expect(
         screen.getByLabelText("Value for ANTHROPIC_API_KEY"),
@@ -6730,7 +6738,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     it("shows the saved own key of a provider with an Account tab in its field and leaves it saved", () => {
       renderOnPersonalPage([savedOn("cursor", "CURSOR_API_KEY", true)]);
-      selectTab("Env");
+      selectTab("Variables");
 
       expect(screen.getByLabelText("Value for CURSOR_API_KEY")).toHaveProperty(
         "value",
@@ -6751,7 +6759,7 @@ describe("<ProvidersSettingsPanel />", () => {
           apiKey: { supported: true, configured: false, source: null },
         }),
       ]);
-      selectTab("Env");
+      selectTab("Variables");
       typeVariable("AMP_API_KEY", KEY_VALUE);
 
       await waitFor(() =>
@@ -6831,8 +6839,10 @@ describe("<ProvidersSettingsPanel />", () => {
 
     fireEvent.click(railProviderRow(/^Amp/, false));
     expect(screen.queryByRole("tab", { name: "Plugins" })).toBeNull();
-    expect(screen.getByRole("tab", { name: "Env" })).toBeDefined();
-    expect(screen.getByText("Variables")).toBeDefined();
+    expect(screen.getByRole("tab", { name: "Variables" })).toBeDefined();
+    expect(
+      within(screen.getByRole("tabpanel")).getByText("Variables"),
+    ).toBeDefined();
   });
 
   it("deep-links focusTab once-and-clear alongside focusHarnessId", () => {
@@ -6939,7 +6949,7 @@ describe("<ProvidersSettingsPanel />", () => {
     );
 
     expect(
-      screen.getByRole("tab", { name: "Profiles & Limits" }),
+      screen.getByRole("tab", { name: "Profiles & limits" }),
     ).toBeDefined();
     expect(
       screen.getByRole("tab", { name: "Account" }).getAttribute("data-state"),
@@ -6974,7 +6984,7 @@ describe("<ProvidersSettingsPanel />", () => {
     );
 
     expect(
-      screen.getByRole("tab", { name: "Profiles & Limits" }),
+      screen.getByRole("tab", { name: "Profiles & limits" }),
     ).toBeDefined();
     expect(
       screen.getByRole("tab", { name: "Account" }).getAttribute("data-state"),
@@ -7012,9 +7022,9 @@ describe("<ProvidersSettingsPanel />", () => {
       </TooltipProvider>,
     );
 
-    expect(screen.queryByRole("tab", { name: "CLI & Args" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "CLI and arguments" })).toBeNull();
     expect(
-      screen.getByRole("tab", { name: "Env" }).getAttribute("data-state"),
+      screen.getByRole("tab", { name: "Variables" }).getAttribute("data-state"),
     ).toBe("active");
   });
 
@@ -7110,11 +7120,11 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(screen.queryByText("Preparing Codex… 100%")).toBeNull();
     expect(screen.queryByText("Installing · 100%")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "CLI & Args" }));
+    fireEvent.click(screen.getByRole("button", { name: "CLI and arguments" }));
 
     expect(
       screen
-        .getByRole("tab", { name: "CLI & Args" })
+        .getByRole("tab", { name: "CLI and arguments" })
         .getAttribute("data-state"),
     ).toBe("active");
     expect(
@@ -7459,7 +7469,7 @@ describe("<ProvidersSettingsPanel />", () => {
         </QueryClientProvider>,
       );
       try {
-        await screen.findByRole("tab", { name: "Profiles & Limits" });
+        await screen.findByRole("tab", { name: "Profiles & limits" });
         fireEvent.click(railProviderRow(/^Codex/, false));
         openProfilesTab();
         await input.run({
@@ -7526,7 +7536,7 @@ describe("<ProvidersSettingsPanel />", () => {
             within(row).queryByRole("button", { name: "Manage profile" }),
           ).toBeNull();
 
-          for (const tabName of ["CLI & Args", "Env"]) {
+          for (const tabName of ["CLI and arguments", "Variables"]) {
             selectTab(tabName);
             expect(screen.queryByText("Local sign-ins")).toBeNull();
             expect(screen.queryByText("Not signed in")).toBeNull();
@@ -7932,7 +7942,7 @@ describe("<ProvidersSettingsPanel />", () => {
           >(listKey)?.providers[0]?.localSignIn?.status,
         ).toBe("signed-out");
       });
-      await screen.findByRole("tab", { name: "Profiles & Limits" });
+      await screen.findByRole("tab", { name: "Profiles & limits" });
       fireEvent.click(railProviderRow(/^Codex/, false));
       openProfilesTab();
       fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
@@ -8253,7 +8263,7 @@ describe("<ProvidersSettingsPanel />", () => {
     );
     const view = rtlRender(page(true, false));
     try {
-      await screen.findByRole("tab", { name: "Profiles & Limits" });
+      await screen.findByRole("tab", { name: "Profiles & limits" });
       fireEvent.click(railProviderRow(/^Codex/, false));
       openProfilesTab();
       fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
@@ -10091,7 +10101,7 @@ describe("<ProvidersSettingsPanel />", () => {
         <ProvidersSettingsPanel />
       </TooltipProvider>,
     );
-    selectTab("CLI & Args");
+    selectTab("CLI and arguments");
     openProfilesTab();
 
     expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
@@ -10389,7 +10399,7 @@ describe("<ProvidersSettingsPanel />", () => {
         <ProvidersSettingsPanel />
       </TooltipProvider>,
     );
-    await screen.findByRole("tab", { name: "Profiles & Limits" });
+    await screen.findByRole("tab", { name: "Profiles & limits" });
     openProfilesTab();
     fireEvent.click(screen.getByRole("button", { name: "Add a profile" }));
     const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
@@ -12802,7 +12812,7 @@ describe("<ProvidersSettingsPanel />", () => {
         screen.getByRole("tab", { name: "MCP" }).getAttribute("data-state"),
       ).toBe("active");
       expect(screen.getAllByRole("tab")).toHaveLength(1);
-      expect(screen.queryByRole("tab", { name: "Env" })).toBeNull();
+      expect(screen.queryByRole("tab", { name: "Variables" })).toBeNull();
       expect(screen.queryByRole("tab", { name: "Plugins" })).toBeNull();
       expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
     });
@@ -13121,7 +13131,7 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
     openSectionPicker();
     expect(
       sectionPicker()
-        .getByRole("button", { name: "Env" })
+        .getByRole("button", { name: "Variables" })
         .getAttribute("data-state"),
     ).toBe("checked");
     expect(
@@ -13218,11 +13228,11 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
         .map((button) => button.textContent),
     ).toEqual([
       "Account",
-      "Profiles & Limits",
-      "CLI & Args",
-      "Env",
+      "Profiles & limits",
+      "CLI and arguments",
+      "Variables",
       "Permissions",
-      "Model Providers",
+      "Model providers",
       "MCP",
       "Plugins",
       "Skills",
@@ -13249,10 +13259,10 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
     expect(within(panel).getByRole("button", { name: "Save" })).toBeDefined();
 
     fireEvent.click(
-      sectionPicker().getByRole("button", { name: "Profiles & Limits" }),
+      sectionPicker().getByRole("button", { name: "Profiles & limits" }),
     );
     const usage = screen.getByRole("tabpanel");
-    expect(usage.getAttribute("aria-label")).toBe("Profiles & Limits");
+    expect(usage.getAttribute("aria-label")).toBe("Profiles & limits");
     expect(within(usage).queryByLabelText("API key")).toBeNull();
     expect(within(usage).queryByRole("region", { name: "Key" })).toBeNull();
   });
@@ -13299,8 +13309,12 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
     // on a chooser for a question the caller already answered.
     expect(screen.queryByRole("tablist")).toBeNull();
     expect(screen.queryAllByRole("tab")).toHaveLength(0);
-    expect(screen.getByText("Variables")).toBeDefined();
-    expect(screen.getByRole("tabpanel").getAttribute("aria-label")).toBe("Env");
+    expect(
+      within(screen.getByRole("tabpanel")).getByText("Variables"),
+    ).toBeDefined();
+    expect(screen.getByRole("tabpanel").getAttribute("aria-label")).toBe(
+      "Variables",
+    );
   });
 
   it("does not make the section pane a scroll box on a phone", () => {

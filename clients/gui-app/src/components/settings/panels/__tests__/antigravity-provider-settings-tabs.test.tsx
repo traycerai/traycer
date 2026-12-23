@@ -1004,7 +1004,9 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByRole("tab", { name: "CLI & Args" })).toBeTruthy();
+    expect(
+      await screen.findByRole("tab", { name: "CLI and arguments" }),
+    ).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "MCP" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "Plugins" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
@@ -1231,7 +1233,9 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     const detail = await screen.findByRole("dialog");
     expect(await within(detail).findAllByText("Legacy body")).not.toEqual([]);
     expect(within(detail).queryByRole("button", { name: "Edit" })).toBeNull();
-    expect(within(detail).queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(
+      within(detail).queryByRole("button", { name: "Delete skill from disk…" }),
+    ).toBeNull();
   });
 
   /** Renders the local sign-in's Skills tab over a host listing `skills`, read-only as `answer` says. */
@@ -1367,18 +1371,24 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     );
     fireEvent.click(
       within(await screen.findByRole("dialog")).getByRole("button", {
-        name: "Remove",
+        name: "Delete skill from disk…",
       }),
     );
-    const confirm = await screen.findByRole("dialog", { name: "Remove skill" });
+    const confirm = await screen.findByRole("dialog", {
+      name: "Delete late-skill from disk?",
+    });
 
     readOnly = true;
     await queryClient.refetchQueries();
     await screen.findByTestId("antigravity-server-skills-read-only-notice");
-    fireEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Delete skill" }),
+    );
 
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Remove skill" })).toBeNull();
+      expect(
+        screen.queryByRole("dialog", { name: "Delete late-skill from disk?" }),
+      ).toBeNull();
     });
     expect(
       await within(screen.getByRole("dialog")).findByText(
@@ -1823,7 +1833,9 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Remove acme-plugin" }));
-    const confirmRemove = await screen.findByRole("button", { name: "Remove" });
+    const confirmRemove = await screen.findByRole("button", {
+      name: "Remove plugin",
+    });
     fireEvent.click(confirmRemove);
 
     await waitFor(() => {
@@ -2114,10 +2126,18 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       fireEvent.click(
         await screen.findByRole("button", { name: "Remove acme-plugin" }),
       );
-      expect(await screen.findByText("Remove plugin")).toBeTruthy();
+      expect(
+        await screen.findByRole("dialog", {
+          name: "Remove “acme-plugin” from Antigravity?",
+        }),
+      ).toBeTruthy();
       rerender(view(secondOnly));
       await waitFor(() => {
-        expect(screen.queryByText("Remove plugin")).toBeNull();
+        expect(
+          screen.queryByRole("dialog", {
+            name: "Remove “acme-plugin” from Antigravity?",
+          }),
+        ).toBeNull();
       });
 
       fireEvent.click(
@@ -2499,12 +2519,16 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     expect(editButton.disabled).toBe(false);
 
     const removeButton = screen.getByRole("button", {
-      name: "Remove",
+      name: "Delete skill from disk…",
     }) as HTMLButtonElement;
     expect(removeButton.disabled).toBe(false);
     fireEvent.click(removeButton);
 
-    expect(await screen.findByText("Remove skill")).toBeTruthy();
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Delete shared-skill from disk?",
+      }),
+    ).toBeTruthy();
     expect(
       await screen.findByText(/Delete “shared-skill” from disk\?/),
     ).toBeTruthy();

@@ -79,7 +79,7 @@ describe("WindowReloadProvider", () => {
     ).not.toBeNull();
     expect(screen.getByRole("button", { name: "Keep open" })).not.toBeNull();
     expect(
-      screen.getByRole("button", { name: "Reload anyway" }),
+      screen.getByRole("button", { name: "Discard changes and reload" }),
     ).not.toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Keep open" }));
@@ -106,7 +106,9 @@ describe("WindowReloadProvider", () => {
 
       act(() => menu.emit(command, "reload-request-b"));
       fireEvent.click(
-        await screen.findByRole("button", { name: "Reload anyway" }),
+        await screen.findByRole("button", {
+          name: "Discard changes and reload",
+        }),
       );
 
       expect(menu.respondToWindowReload).toHaveBeenCalledExactlyOnceWith(

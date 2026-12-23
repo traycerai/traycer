@@ -98,12 +98,21 @@ function startRecording(page: Page): Promise<void> {
           '[data-testid="epic-sidebar-column"] :is(button, [role="tab"], [role="button"], [role="switch"], input), [role="tablist"] :is(button, [role="tab"], [role="button"], input), [data-testid="tab-strip"] :is(button, [role="tab"], [role="button"], input)',
         ),
       ].map((element) => {
-        const named =
-          element.getAttribute("role") === "tab"
-            ? `tab`
-            : (element.getAttribute("aria-label") ??
-              element.getAttribute("data-testid") ??
-              `${element.closest("[data-testid]")?.getAttribute("data-testid") ?? "?"}:${element.tagName}`);
+        const testId = element.getAttribute("data-testid");
+        let named: string;
+        if (
+          testId === "epic-artifacts-empty-add" ||
+          testId === "epic-terminals-empty-add"
+        ) {
+          named = testId;
+        } else if (element.getAttribute("role") === "tab") {
+          named = "tab";
+        } else {
+          named =
+            element.getAttribute("aria-label") ??
+            testId ??
+            `${element.closest("[data-testid]")?.getAttribute("data-testid") ?? "?"}:${element.tagName}`;
+        }
         // A bot's title and the connection status in More's name are data, not
         // the control's name.
         const name = named
@@ -215,9 +224,11 @@ function startRecording(page: Page): Promise<void> {
             ?.querySelector("p")
             ?.parentElement?.textContent.trim() ?? null,
         artifactsHeading: rectOrNull(artifacts),
-        artifactsEmpty:
-          section("artifacts")?.textContent.includes("No artifacts yet.") ===
-          true,
+        artifactsEmpty: Boolean(
+          section("artifacts")?.querySelector(
+            '[data-testid="epic-artifact-sidebar-empty"]',
+          ),
+        ),
         terminalsText: section("terminals")?.textContent ?? null,
         terminalsHeading: rectOrNull(heading("terminals")),
         addTerminal: rectOrNull(addTerminal),
@@ -318,6 +329,9 @@ function controlProblems(drawn: readonly Frame[]): string[] {
   // The sweep reaches the canvas strip: the chat's tab and a strip action.
   const loadedKeys = [...loaded.keys()];
   expect(loadedKeys, "the chat's tab is in the sweep").toContain("strip/tab#0");
+  expect(loadedKeys, "the loaded empty panels offer their actions").toEqual(
+    expect.arrayContaining([...LIVE_EMPTY_ACTIONS]),
+  );
   expect(
     loadedKeys.filter(
       (key) => key.startsWith("strip/") && !key.includes("tab#"),
@@ -339,6 +353,10 @@ function controlProblems(drawn: readonly Frame[]): string[] {
     for (const [key, final] of loaded) {
       const control = present.get(key);
       if (control === undefined) {
+        // The panel's inline create action is mounted only once its real
+        // picker/menu is available. All opening controls still match.
+        if (LIVE_EMPTY_ACTIONS.has(key) && frame.stage !== "chat-snapshot")
+          continue;
         problems.add(`${frame.stage}: ${key} missing`);
         continue;
       }
@@ -372,6 +390,12 @@ function controlProblems(drawn: readonly Frame[]): string[] {
   }
   return [...problems];
 }
+
+/** Empty-state create actions mount with their live menu or picker. */
+const LIVE_EMPTY_ACTIONS = new Set([
+  "epic-artifacts-empty-add#0",
+  "epic-terminals-empty-add#0",
+]);
 
 /** Controls whose action needs the snapshot (Add artifact: a writable role), so they stay closed once the handle exists. */
 const HOST_GATES_WITHOUT_SNAPSHOT = new Set([
@@ -523,8 +547,8 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
     expect(frame.botsHeadingText, `bots heading ${where}`).toMatch(
       /bots\s*1$/i,
     );
-    expect(frame.terminalsText, `empty Terminals ${where}`).toBe(
-      "TerminalsNo terminals yet.",
+    expect(frame.terminalsText, `empty Terminals ${where}`).toContain(
+      "No terminals yet",
     );
     // The bot row says Working and Add folder stays through the epic snapshot's
     // record for it (titled Inspect project), the chat's own snapshot and the

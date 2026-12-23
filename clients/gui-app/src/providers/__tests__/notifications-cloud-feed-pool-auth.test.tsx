@@ -739,7 +739,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
         cloudNotificationFeedId(row.entryId)
       ],
     ).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: "Mark as read" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
     await waitFor(() => {
       expect(
         useCloudNotificationsStore.getState().rows[
@@ -979,7 +979,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
       });
       fireEvent.click(screen.getByTestId("notifications-bell"));
       await screen.findByTestId("notification-title");
-      fireEvent.click(screen.getByRole("button", { name: "Mark as read" }));
+      fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
       await waitFor(() => {
         expect(
           messenger.calls
@@ -1126,7 +1126,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     expect((await screen.findByTestId("notification-title")).textContent).toBe(
       "Cloud epic",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Mark as read" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
     await waitFor(() => {
       expect(
         messenger.calls.filter(

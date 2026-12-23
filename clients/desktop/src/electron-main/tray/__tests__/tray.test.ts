@@ -1307,7 +1307,7 @@ describe("DesktopTrayController host lifecycle", () => {
   // the remedy control.
   it("offers Restart host by default, before any host-lifecycle presentation is set", () => {
     newController();
-    expect(labels()).toContain("Restart host");
+    expect(labels()).toContain("Restart host…");
   });
 
   it("hides Restart host when offerRestartHost is false, shows and dispatches it when true", () => {
@@ -1324,17 +1324,17 @@ describe("DesktopTrayController host lifecycle", () => {
       offerQuitAndStopHost: false,
       offerRestartHost: false,
     });
-    expect(labels()).not.toContain("Restart host");
+    expect(labels()).not.toContain("Restart host…");
 
     controller.setHostLifecyclePresentation({
       line: "Host: running · stops with app",
       offerQuitAndStopHost: false,
       offerRestartHost: true,
     });
-    expect(labels()).toContain("Restart host");
+    expect(labels()).toContain("Restart host…");
 
     latestMenuTemplate()
-      .find((entry) => entry.label === "Restart host")
+      .find((entry) => entry.label === "Restart host…")
       ?.click?.();
     expect(commands).toEqual(["host.restart"]);
   });
@@ -1349,7 +1349,7 @@ describe("DesktopTrayController host lifecycle", () => {
       offerQuitAndStopHost: true,
       offerRestartHost: true,
     });
-    expect(labels()).toContain("Restart host");
+    expect(labels()).toContain("Restart host…");
     const menu = mockMenuState.lastBuiltMenu;
 
     controller.setHostLifecyclePresentation({
@@ -1359,7 +1359,7 @@ describe("DesktopTrayController host lifecycle", () => {
     });
 
     expect(mockMenuState.lastBuiltMenu).not.toBe(menu);
-    expect(labels()).not.toContain("Restart host");
+    expect(labels()).not.toContain("Restart host…");
   });
 });
 

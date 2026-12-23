@@ -98,7 +98,7 @@ const RULES_SECTION_COPY: Readonly<Record<RulesSectionKey, RulesSectionCopy>> =
       builtIn: "allowExceptions",
     },
     softDeny: {
-      label: "Ask first",
+      label: "Ask unless explicitly requested",
       tagline: "Send to you, unless you asked for exactly that",
       description: "Destructive or hard-to-undo actions that need your say-so.",
       placeholder:
@@ -106,10 +106,10 @@ const RULES_SECTION_COPY: Readonly<Record<RulesSectionKey, RulesSectionCopy>> =
       builtIn: "softBlock",
     },
     hardDeny: {
-      label: "Never allow",
+      label: "Always ask me",
       tagline: "Always send to you, whatever the conversation says",
       description:
-        "Security boundaries. You can still approve on the card; the judge never will.",
+        "Only you can approve these actions, even if you requested them in chat.",
       placeholder:
         "Sending repository contents to third-party code-review APIs",
       builtIn: "hardBlock",

@@ -1141,21 +1141,13 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       );
       // One line, once: it is the dialog's description when no subtitle is.
       expect(screen.getAllByText(spec.expectedFooter)).toHaveLength(1);
-      // Every move into a team has the warning mark; no other move does.
-      // What the team receives is not in the document until it is opened.
       if (spec.to.kind === "team") {
-        const mark = screen.getByRole("button", { name: "Details" });
         for (const line of TEAM_TRANSFER_DISCLOSURE) {
-          expect(screen.queryByText(line)).toBeNull();
+          expect(screen.getByText(line)).toBeTruthy();
         }
         expect(
           screen.getByText("Traycer restarts once on this computer."),
         ).toBeTruthy();
-
-        fireEvent.click(mark);
-        for (const line of TEAM_TRANSFER_DISCLOSURE) {
-          expect(await screen.findByText(line)).toBeTruthy();
-        }
       } else {
         expect(screen.queryByTestId("one-plan-move-team-warning")).toBeNull();
         expect(
@@ -1164,114 +1156,6 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       }
     },
   );
-
-  it("opens what the team receives by a pointer, Enter or Space, and keeps it closed after Escape, a pointer leaving, and the review opening", async () => {
-    const snapshot = makeEffectiveSnapshot({
-      hostId: TEST_HOST_ID,
-      hostOs: "macos",
-      bindingKind: "personal",
-      environmentId: TEST_PERSONAL_ENV_ID,
-      teamId: null,
-      detectedPathVersions: {},
-      declarative: { variables: { SOURCE_VAR: "source" } },
-    });
-    const teamA = makeEnvironmentDescriptor({
-      environmentId: TEST_TEAM_A_ENV_ID,
-      ownerId: TEST_TEAM_A_ID,
-      label: "Alpha",
-    });
-    mountRoutesDialog({
-      snapshot,
-      destSnapshot: makeCloudSnapshot({
-        kind: "team",
-        environmentId: TEST_TEAM_A_ENV_ID,
-        label: "Alpha",
-        teamId: TEST_TEAM_A_ID,
-      }),
-      storedSourceTeamSnapshot: null,
-      environments: [personalDescriptor(1), teamA],
-      registeredOwner: undefined,
-      online: true,
-      handshook: true,
-      activeTurns: 0,
-    });
-    openFor({
-      hostId: TEST_HOST_ID,
-      from: "personal",
-      to: { kind: "team", teamId: TEST_TEAM_A_ID },
-    });
-
-    const mark = await screen.findByRole("button", { name: "Details" });
-    const closed = (): boolean =>
-      TEAM_TRANSFER_DISCLOSURE.every(
-        (line) => screen.queryByText(line) === null,
-      );
-    vi.useFakeTimers();
-    // Testing Library checks for the Jest clock before advancing its own timers.
-    vi.stubGlobal("jest", { advanceTimersByTime: vi.advanceTimersByTime });
-    const advance = async (ms: number): Promise<void> => {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(ms);
-      });
-    };
-    const expectOpen = (): void => {
-      for (const line of TEAM_TRANSFER_DISCLOSURE) {
-        expect(screen.getByText(line)).toBeTruthy();
-      }
-    };
-    // The modal dialog leaves the body at pointer-events: none in jsdom.
-    const user = userEvent.setup({
-      pointerEventsCheck: 0,
-      advanceTimers: vi.advanceTimersByTime,
-    });
-
-    expect(closed()).toBe(true);
-    act(() => mark.focus());
-    expect(closed()).toBe(true);
-    for (const key of ["{Enter}", " "]) {
-      await user.keyboard(key);
-      expectOpen();
-      await user.keyboard("{Escape}");
-      await advance(200);
-      expect(closed()).toBe(true);
-      expect(document.activeElement).toBe(mark);
-    }
-
-    // A resting pointer opens it, and leaving closes it for good. Focus stays
-    // on the control that had it, not pulled to the mark.
-    const confirm = screen.getByTestId("one-plan-move-confirm");
-    act(() => {
-      confirm.focus();
-    });
-    expect(document.activeElement).toBe(confirm);
-    await user.hover(mark);
-    expectOpen();
-    expect(document.activeElement).toBe(confirm);
-    const content = screen.getByText(TEAM_TRANSFER_DISCLOSURE[0]);
-    await user.unhover(mark);
-    await advance(199);
-    expect(content.isConnected).toBe(true);
-    await user.hover(content);
-    await advance(200);
-    expect(content.isConnected).toBe(true);
-    await user.unhover(content);
-    await advance(199);
-    expect(content.isConnected).toBe(true);
-    await advance(1);
-    expect(closed()).toBe(true);
-    expect(document.activeElement).toBe(confirm);
-
-    await user.hover(mark);
-    expectOpen();
-    await user.click(mark);
-    await user.unhover(mark);
-    await advance(200);
-    expectOpen();
-    await user.keyboard("{Escape}");
-    await advance(200);
-    expect(closed()).toBe(true);
-    expect(document.activeElement).toBe(mark);
-  });
 
   it.each([
     {

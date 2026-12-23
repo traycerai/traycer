@@ -99,10 +99,21 @@ export const DETAILED_ONLY_REASON = "Set Density to Detailed to use this.";
 
 /** A row only the Detailed form reads, so it sits under Density (U3). */
 function detailedOnly(region: BarRegionId): RowRule {
-  return (context) =>
-    readingCompact(context, region)
+  return (context) => {
+    if (
+      region === "usageLimits" &&
+      !context.shell.phoneLayout &&
+      readingFormPlacement(context, region) === "status-bar"
+    ) {
+      return disabledBy(
+        "The desktop status bar shows Usage. Open it to see readings.",
+        null,
+      );
+    }
+    return readingCompact(context, region)
       ? disabledBy(DETAILED_ONLY_REASON, null)
       : LIVE;
+  };
 }
 
 /**
@@ -112,6 +123,18 @@ function detailedOnly(region: BarRegionId): RowRule {
 export const READING_LOCATION: RowDependency = {
   under: null,
   availability: (context) => wideLayoutRow(context.shell),
+};
+
+export const USAGE_DENSITY: RowDependency = {
+  under: null,
+  availability: (context) =>
+    !context.shell.phoneLayout &&
+    readingFormPlacement(context, "usageLimits") === "status-bar"
+      ? disabledBy(
+          "The desktop status bar shows Usage. Open it to see readings.",
+          null,
+        )
+      : LIVE,
 };
 
 /** Reading style: only the status bar's Detailed form has calm profiles to style. */

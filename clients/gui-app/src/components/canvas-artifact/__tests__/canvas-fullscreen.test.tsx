@@ -99,7 +99,9 @@ describe("<CanvasFullscreen /> board menu", () => {
     await userEvent
       .setup()
       .click(screen.getByRole("button", { name: "Choose board" }));
-    expect(screen.getByRole("menuitem", { name: "Home screen" })).toBeTruthy();
+    expect(
+      screen.getByRole("menuitemradio", { name: "Home screen" }),
+    ).toBeTruthy();
 
     view.rerender(
       <TooltipProvider>
@@ -107,7 +109,7 @@ describe("<CanvasFullscreen /> board menu", () => {
       </TooltipProvider>,
     );
 
-    expect(screen.queryByRole("menuitem")).toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 });
 

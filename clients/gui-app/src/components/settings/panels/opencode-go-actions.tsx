@@ -11,7 +11,7 @@ export function OpenModelProvidersButton({
 }): ReactNode {
   return (
     <Button type="button" variant="link" size="inline-xs" onClick={onClick}>
-      Open Model Providers
+      Open model providers
     </Button>
   );
 }

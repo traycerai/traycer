@@ -349,7 +349,7 @@ describe("tab appearance controls", () => {
     renderMenu();
 
     const retry = await screen.findByRole("menuitem", {
-      name: /Couldn't load task organization\. Retry/i,
+      name: /Retry loading task labels/i,
     });
     expect(screen.queryByText("Tab appearance")).toBeNull();
 
@@ -395,7 +395,7 @@ describe("tab appearance controls", () => {
     );
     renderMenu();
     await screen.findByRole("menuitem", {
-      name: /Couldn't load task organization\. Retry/i,
+      name: /Retry loading task labels/i,
     });
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));

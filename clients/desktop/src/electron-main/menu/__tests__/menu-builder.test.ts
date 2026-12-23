@@ -676,7 +676,7 @@ describe("buildApplicationMenu", () => {
             NO_ACTIONS,
           ),
         );
-        expect(collectLabels(items)).not.toContain("Restart host");
+        expect(collectLabels(items)).not.toContain("Restart host…");
       }
     });
 
@@ -696,13 +696,13 @@ describe("buildApplicationMenu", () => {
         );
 
         const helpMenu = menuByLabel(items, "Help").submenu ?? [];
-        const helpRestart = menuByLabel(helpMenu, "Restart host");
+        const helpRestart = menuByLabel(helpMenu, "Restart host…");
         helpRestart.click?.(null, null, MENU_CLICK);
         expect(commands).toEqual(["host.restart"]);
 
         if (platform === "darwin") {
           const appMenu = menuByLabel(items, "Traycer").submenu ?? [];
-          expect(appMenu.some((item) => item.label === "Restart host")).toBe(
+          expect(appMenu.some((item) => item.label === "Restart host…")).toBe(
             true,
           );
         } else {

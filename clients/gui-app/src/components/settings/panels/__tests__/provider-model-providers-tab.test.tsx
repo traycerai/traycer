@@ -876,7 +876,9 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     fireEvent.change(screen.getAllByLabelText("Name")[0], {
       target: { value: "GPT-4o mini" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     expect(hostMocks.authMutate.mock.calls[0]?.[0]).toEqual({
       providerId: "opencode",
       action: { action: "createCustom", modelProviderId: "my-gateway" },
@@ -969,7 +971,9 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     fireEvent.change(screen.getByLabelText("Display name"), {
       target: { value: "My gateway v2" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     expect(hostMocks.authMutate.mock.calls[0]?.[0]).toEqual({
       providerId: "opencode",
       action: { action: "updateCustom", modelProviderId: "my-gateway" },
@@ -1021,7 +1025,9 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
       capabilities: { actions: ["connect", "disconnect", "updateCustom"] },
     });
     fireEvent.click(screen.getByRole("button", { name: "Edit My gateway" }));
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     act(() => {
       hostMocks.authMutate.mock.calls[0][1].onSuccess({
         result: {
@@ -1073,7 +1079,9 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     fireEvent.change(screen.getAllByLabelText("Name")[1], {
       target: { value: "Hazard" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     act(() => {
       hostMocks.authMutate.mock.calls[0][1].onSuccess({
         result: {
@@ -1132,7 +1140,9 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     fireEvent.change(screen.getAllByLabelText("Name")[1], {
       target: { value: "b" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     // The config block committed; the credential step is what failed, so the
     // refetched catalog carries `b` while the user is still in the form.
     hostMocks.listResult = {
@@ -1314,7 +1324,9 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Edit My gateway" }));
     // No error on the id it arrived with, and Submit goes through.
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Add provider|Save changes)$/ }),
+    );
     expect(
       screen.queryByText(
         "Use lowercase letters, numbers, hyphens, or underscores",

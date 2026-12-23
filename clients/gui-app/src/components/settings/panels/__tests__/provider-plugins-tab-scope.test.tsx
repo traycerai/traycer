@@ -331,7 +331,9 @@ describe("<ProviderPluginsTab /> scope (F5)", () => {
     // aria-label uses install `name` ("pdf"), not displayName ("PDF").
     fireEvent.click(screen.getByRole("button", { name: /Remove pdf/ }));
     const confirm = screen.getByTestId("confirm-destructive-dialog");
-    fireEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Remove plugin" }),
+    );
 
     expect(pluginMocks.mutateCalls).toEqual([
       {

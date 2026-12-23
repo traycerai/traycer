@@ -209,7 +209,7 @@ async function renderStrip(
 async function beginStripRename(): Promise<HTMLInputElement> {
   const row = await screen.findByTestId(`tab-epic-${taskTab.id}`);
   fireEvent.contextMenu(row);
-  fireEvent.click(await screen.findByText("Edit Title"));
+  fireEvent.click(await screen.findByText("Rename"));
   return screen.findByTestId<HTMLInputElement>(
     `tab-title-input-epic-${taskTab.id}`,
   );

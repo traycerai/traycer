@@ -31,7 +31,7 @@ const ROWS: ReadonlyArray<TouchRowCase> = [
     rowTestId: "switcher-terminal-row-switcher-terminal-1",
     otherRowTestId: "switcher-terminal-row-switcher-terminal-2",
     triggerTestId: "switcher-more-switcher-terminal-1",
-    entries: ["Rename", "Copy ID", "Close"],
+    entries: ["Rename", "Copy ID", "Close terminal"],
     openedId: "switcher-terminal-1",
   },
   {
@@ -41,11 +41,11 @@ const ROWS: ReadonlyArray<TouchRowCase> = [
     otherRowTestId: "epic-sidebar-item-task-panel-tabs-ticket",
     triggerTestId: "epic-sidebar-more-task-panel-tabs-plan",
     entries: [
+      "Rename",
       "Export as Markdown",
       "Export as PDF",
       "Export with nested artifacts as Markdown ZIP",
       "Export with nested artifacts as PDF ZIP",
-      "Rename",
       "Copy ID",
       "Delete",
     ],
@@ -57,7 +57,7 @@ const ROWS: ReadonlyArray<TouchRowCase> = [
     rowTestId: "task-panel-bot-menu-host-task-panel-tabs-bot",
     otherRowTestId: "task-panel-thread-menu-host-task-panel-tabs-thread",
     triggerTestId: "epic-sidebar-more-task-panel-tabs-bot",
-    entries: ["Edit bot", "New thread", "Archive", "Delete"],
+    entries: ["New thread", "Edit bot", "Archive", "Delete"],
     openedId: "task-panel-tabs-bot",
   },
   {
@@ -66,7 +66,7 @@ const ROWS: ReadonlyArray<TouchRowCase> = [
     rowTestId: "task-panel-thread-menu-host-task-panel-tabs-thread",
     otherRowTestId: "task-panel-bot-menu-host-task-panel-tabs-bot",
     triggerTestId: "epic-sidebar-more-task-panel-tabs-thread",
-    entries: ["Rename", "Archive", "Share with task", "Delete"],
+    entries: ["Rename", "Share with task", "Archive", "Delete"],
     openedId: "task-panel-tabs-thread",
   },
   {
@@ -75,7 +75,7 @@ const ROWS: ReadonlyArray<TouchRowCase> = [
     rowTestId: "task-panel-archived-thread-row",
     otherRowTestId: "task-panel-bot-menu-host-task-panel-tabs-bot",
     triggerTestId: "epic-sidebar-more-task-panel-tabs-archived-thread",
-    entries: ["Rename", "Unarchive", "Share with task", "Delete"],
+    entries: ["Rename", "Share with task", "Restore", "Delete"],
     openedId: null,
   },
 ];

@@ -291,7 +291,7 @@ function EnvValueWhitespaceNotice(props: {
 
 function draftError(key: string, otherKeys: readonly string[]): string | null {
   if (!ENV_KEY_PATTERN.test(key)) {
-    return "Name must match /^[A-Za-z_][A-Za-z0-9_]*$/.";
+    return "Start with a letter or underscore. Use only English letters, digits and underscores.";
   }
   if (otherKeys.includes(key)) return `${key} already exists.`;
   return null;

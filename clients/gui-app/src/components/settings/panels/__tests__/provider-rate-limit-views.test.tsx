@@ -1486,7 +1486,7 @@ describe("ProviderRateLimitBody (unavailable state)", () => {
     ).toBeTruthy();
   });
 
-  it("offers Open Model Providers for an OpenCode 401 and hides it for a missing-key 403", () => {
+  it("offers Open model providers for an OpenCode 401 and hides it for a missing-key 403", () => {
     const openModelProviders = vi.fn();
     render(
       <ProviderRateLimitBody
@@ -1511,7 +1511,7 @@ describe("ProviderRateLimitBody (unavailable state)", () => {
       />,
     );
     fireEvent.click(
-      screen.getByRole("button", { name: "Open Model Providers" }),
+      screen.getByRole("button", { name: "Open model providers" }),
     );
     expect(openModelProviders).toHaveBeenCalledTimes(1);
 
@@ -1539,7 +1539,7 @@ describe("ProviderRateLimitBody (unavailable state)", () => {
       />,
     );
     expect(
-      screen.queryByRole("button", { name: "Open Model Providers" }),
+      screen.queryByRole("button", { name: "Open model providers" }),
     ).toBeNull();
   });
 });

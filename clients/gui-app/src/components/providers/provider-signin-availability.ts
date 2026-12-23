@@ -138,7 +138,7 @@ export function providerHostBlockLabel(
     case "cli-checking":
       return `Checking for the ${providerLabel} CLI…`;
     case "cli-selection-unavailable":
-      return `The selected ${providerLabel} CLI is not available on this host. Choose another under CLI & Args.`;
+      return `The selected ${providerLabel} CLI is not available on this host. Choose another under CLI and arguments.`;
     case "cli-missing":
       return `The ${providerLabel} CLI is not installed on this host.`;
   }

@@ -98,7 +98,7 @@ describe("Remove N offline sandboxes", () => {
     expect(names.textContent).toContain("suspended-box");
     expect(names.textContent).not.toContain("automation-box");
     expect(
-      screen.getByRole("heading", { name: "Remove 3 offline sandboxes" }),
+      screen.getByRole("heading", { name: "Destroy 3 offline sandboxes?" }),
     ).toBeTruthy();
 
     const confirm = screen.getByTestId("confirm-action");

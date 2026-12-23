@@ -1083,7 +1083,7 @@ describe("closing a window", () => {
   });
 
   it.each([
-    { label: "Close anyway", response: 0, destroyed: true },
+    { label: "Discard changes and close", response: 0, destroyed: true },
     { label: "Keep open", response: 1, destroyed: false },
   ])(
     "wedged dirty window falls back to one native prompt ($label) without touching sibling windows",

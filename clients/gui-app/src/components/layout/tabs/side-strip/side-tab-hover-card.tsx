@@ -28,7 +28,7 @@ import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-ta
  * The icon and any accessible name come from the tone.
  */
 const HOVER_CARD_STATE_TEXT: Readonly<Record<RailBadgeKind, string>> = {
-  approval: "Needs approval",
+  approval: "Needs permission",
   reply: "Needs a reply",
   failed: "Failed",
   unread: "Done, unread",

@@ -244,7 +244,7 @@ describe("switcher Artifacts narrowing", () => {
 
   it("keeps the plain empty state when no filter is on", () => {
     render(<SwitcherArtifactsList {...PROPS} />);
-    expect(screen.getByText("No artifacts yet.")).toBeDefined();
+    expect(screen.getByText("No artifacts yet")).toBeDefined();
   });
 
   it("orders by the epic's artifact sort", () => {

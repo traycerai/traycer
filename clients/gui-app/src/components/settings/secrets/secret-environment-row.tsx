@@ -1,5 +1,6 @@
 import { isManagedGithubSecret } from "@/components/settings/secrets/listed-secrets";
 import {
+  Fragment,
   useLayoutEffect,
   useRef,
   useState,
@@ -51,6 +52,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -272,18 +274,27 @@ function RowMenu(props: {
             target?.focus({ preventScroll: true });
           }}
         >
-          {props.items.map((item) => (
-            <DropdownMenuItem
-              key={item.testId}
-              onSelect={() => {
-                chose.current = true;
-                item.onSelect();
-              }}
-              data-testid={item.testId}
-            >
-              {item.icon}
-              {item.label}
-            </DropdownMenuItem>
+          {props.items.map((item, index) => (
+            <Fragment key={item.testId}>
+              {item.testId === "secret-row-remove" && index > 0 ? (
+                <DropdownMenuSeparator />
+              ) : null}
+              <DropdownMenuItem
+                variant={
+                  item.testId === "secret-row-remove"
+                    ? "destructive"
+                    : "default"
+                }
+                onSelect={() => {
+                  chose.current = true;
+                  item.onSelect();
+                }}
+                data-testid={item.testId}
+              >
+                {item.icon}
+                {item.label}
+              </DropdownMenuItem>
+            </Fragment>
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
@@ -511,7 +522,7 @@ const ACTION_ITEMS: Readonly<
   },
   remove: {
     testId: "secret-row-remove",
-    label: "Remove",
+    label: "Remove secret…",
     icon: <Trash2 className="size-3.5" aria-hidden />,
   },
 };

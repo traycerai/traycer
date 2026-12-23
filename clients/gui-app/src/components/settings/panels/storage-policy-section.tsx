@@ -270,6 +270,7 @@ function StoragePolicySectionBody(props: {
           dataTestId={undefined}
           fill={false}
         >
+          <TeamAutoArchive pick={props.pick} environment={environment} />
           <SettingsRow
             row={STORAGE.definitions.archivedChatWindow}
             control={
@@ -307,7 +308,6 @@ function StoragePolicySectionBody(props: {
         dataTestId={undefined}
         fill={false}
       >
-        <TeamAutoArchive pick={props.pick} environment={environment} />
         <SettingsRow
           row={STORAGE.definitions.fileEditSnapshotWindow}
           control={
@@ -319,7 +319,7 @@ function StoragePolicySectionBody(props: {
                   STORAGE.definitions.fileEditSnapshotWindow.label,
                 )}
                 noWindowLabel="Never"
-                noWindowLast
+                noWindowLast={false}
                 presets={SNAPSHOT_PRESETS}
                 format={afterDays}
                 value={shownSnapshots.quietChatDays}

@@ -871,7 +871,7 @@ describe("providerHostBlockLabel", () => {
     expect(
       providerHostBlockLabel({ kind: "cli-selection-unavailable" }, label),
     ).toBe(
-      `The selected ${label} CLI is not available on this host. Choose another under CLI & Args.`,
+      `The selected ${label} CLI is not available on this host. Choose another under CLI and arguments.`,
     );
   });
 

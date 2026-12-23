@@ -118,6 +118,7 @@ import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-st
 import { TabGroupView } from "@/components/epic-canvas/canvas/tab-group-view";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { paneActivationDeferProps } from "@/components/epic-canvas/pane-activation";
@@ -1713,6 +1714,7 @@ describe("<TabGroupView />", () => {
     useEpicCanvasStore.getState().setActiveTab(VIEW_TAB_ID);
     const originalBindings = useKeybindingStore.getState().bindings;
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
+    useKeybindingStore.getState().setBinding("tab.close-right", "mod+alt+u");
     const epicRef = { kind: "epic", id: VIEW_TAB_ID } as const;
     useTabsStore.getState().focusRef(epicRef);
     const keybindingRouter = buildProviderRouterSource(
@@ -1777,8 +1779,12 @@ describe("<TabGroupView />", () => {
         screen.getByTestId(`tab-item-${tabs[0].instanceId}`),
       );
       expect(
-        screen.getByRole("menuitem", { name: /^Close to the right/ }),
-      ).toBeTruthy();
+        screen.getByRole("menuitem", { name: /^Close to the right/ })
+          .textContent,
+      ).toContain(formatChordForDisplay("mod+alt+u"));
+      expect(
+        screen.getByRole("menuitem", { name: "Split right" }).textContent,
+      ).toBe("Split right");
       const duringSelection = trackTabOwners();
       act(() => {
         useEpicCanvasStore
@@ -1787,8 +1793,10 @@ describe("<TabGroupView />", () => {
       });
 
       expect(
-        screen.getByRole("menuitem", { name: /^Close to the right/ }),
-      ).toBeTruthy();
+        screen
+          .getByRole("menuitem", { name: "Close to the right" })
+          .textContent.trim(),
+      ).toBe("Close to the right");
       expect(second.getAttribute("data-preview")).toBe("true");
       expect(screen.getByTestId("tab-active-accent").parentElement).toBe(
         screen.getByTestId(`tab-item-${tabs[1].instanceId}`),

@@ -380,7 +380,9 @@ describe("Remove on a team secret", () => {
     });
     // authn answers revoked and the next versions read carries the removal.
     host.removal = removal("revoked");
-    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove secret" }),
+    );
 
     await waitFor(() => {
       expect(destroyCalls(harness)).toHaveLength(1);
@@ -426,7 +428,9 @@ describe("Remove on a team secret", () => {
         `Added on ${dayMonth(AT - 1_000)}. Version 2.`,
       );
     });
-    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove secret" }),
+    );
 
     expect((await within(dialog).findByRole("alert")).textContent).not.toBe("");
     expect(screen.queryByTestId("secret-removal-status")).toBeNull();
@@ -450,7 +454,9 @@ describe("Remove on Personal", () => {
         `Added by you on ${dayMonth(AT - 1_000)}. Version 2.`,
       );
     });
-    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove secret" }),
+    );
 
     expect((await within(dialog).findByRole("alert")).textContent).toBe(
       "This is the current value. Replace or revoke it first.",
