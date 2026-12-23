@@ -12,6 +12,7 @@ import {
   TRANSCRIPT,
   bubbleRow,
   cleanUpOldHistoryEnvironment,
+  foldToggle,
   installOldHistoryEnvironment,
   mountWithFind,
   proseRow,
@@ -201,6 +202,18 @@ describe("find in a bot's focused view", () => {
     expect(adapter().getSnapshot()).toMatchObject({ current: 1, total: 1 });
     expect(rowOf("message-1")).not.toBeNull();
     expect(activeUnit(adapter())?.textContent).toContain("Old answer prose");
+  });
+
+  it("leaves the fold closed once the reader closes it again", async () => {
+    const { adapter } = mountWithFind(scene(FOLDED, TRANSCRIPT));
+    await settle();
+    await search(adapter(), "Old answer");
+    expect(rowOf("message-1")).not.toBeNull();
+
+    fireEvent.click(foldToggle());
+    await settle();
+
+    expect(rowOf("message-1")).toBeNull();
   });
 
   it("leaves the fold closed for a match outside it", async () => {

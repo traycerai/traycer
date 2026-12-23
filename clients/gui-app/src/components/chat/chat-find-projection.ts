@@ -69,6 +69,7 @@ import {
 } from "@/components/chat/segments/question-find-units";
 import {
   questionAnswerWords,
+  recommendedAnswerLine,
   settledFieldValue,
 } from "@/components/chat/segments/request-question-values";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
@@ -471,7 +472,6 @@ function questionCardTexts(
         settlement === null
           ? null
           : (settledFieldValue(settlement, field)?.text ?? null);
-      const recommended = field.pick?.text ?? null;
       return [
         {
           unitId: questionLabelFindUnitId(requestId, index),
@@ -488,7 +488,7 @@ function questionCardTexts(
               option.description ?? "",
             ]),
             typed ?? "",
-            recommended === null ? "" : `Recommended: ${recommended}`,
+            recommendedAnswerLine(field) ?? "",
           ].join("\n"),
         },
       ];

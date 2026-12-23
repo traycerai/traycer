@@ -5329,6 +5329,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (recovery !== null) resumeRestoreAfterCancellation(recovery);
   }, [resumeRestoreAfterCancellation, rowSlice]);
 
+  // The same for the fold find opened, unless the reader has closed it again.
+  const afterFoldOpenRef = useRef<{
+    readonly run: () => void;
+    readonly onCancel: () => void;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const pending = afterFoldOpenRef.current;
+    afterFoldOpenRef.current = null;
+    if (oldHistoryOpen) pending?.run();
+    else pending?.onCancel();
+  }, [oldHistoryOpen]);
+
   useLayoutEffect(() => {
     scrollRequestRef.current = scrollRequest;
   }, [scrollRequest]);
@@ -8431,9 +8443,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [courierSkin, oldHistoryCutNow],
   );
   // Every row find searches is listed, but for those a closed old-history fold
-  // holds. A match there opens the fold, and the reveal lands once the rows it
-  // lists reach `onRenderedDataChange`. The identity holds: find registers its
-  // adapter against it.
+  // holds: a match there opens the fold first. The identity holds, since find
+  // registers its adapter against it.
   const revealRowForFind = useCallback(
     (
       rowKey: string,
@@ -8447,8 +8458,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         !first.open &&
         !rows.some((row) => row.key === rowKey)
       ) {
+        afterFoldOpenRef.current = { run: then, onCancel };
         setOldHistoryOpen(true);
-        return "unchanged";
+        return "revealing";
       }
       return revealRowInSlice(rowKey, then, onCancel);
     },

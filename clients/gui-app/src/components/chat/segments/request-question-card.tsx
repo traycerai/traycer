@@ -43,6 +43,7 @@ import {
   useRequestAnswerDownLink,
 } from "@/components/chat/segments/request-answer-links";
 import {
+  recommendedAnswerLine,
   requestTitle,
   settledFieldValue,
   valueText,
@@ -812,10 +813,11 @@ function FieldControl(props: {
   const recommended = field.pick;
   // Its own line under the field, wrapping: a long recommendation never
   // squeezes the field it answers.
+  const recommendedLine = recommendedAnswerLine(field);
   const recommendedText =
-    recommended === null || recommended.text === null ? null : (
+    recommendedLine === null ? null : (
       <span className="min-w-0 text-ui-xs break-words text-muted-foreground">
-        Recommended: {recommended.text}
+        {recommendedLine}
       </span>
     );
   const label = props.showLabel ? (

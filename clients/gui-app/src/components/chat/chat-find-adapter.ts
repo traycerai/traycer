@@ -8,6 +8,7 @@ import {
   CHAT_FIND_INDEX_MAX_PAGES,
   FULLY_LOADED_TRANSCRIPT,
   chatFindIndexCoverageMessage,
+  chatFindUnsearchedMessage,
   olderChatFindIndexHits,
   type ChatFindIndexAnswer,
   type ChatFindIndexDemandSource,
@@ -241,6 +242,11 @@ interface ChatFindScan {
    * never navigable.
    */
   readonly unreadable: number;
+  /**
+   * Whether an older message is counted by less than all of its matches: once
+   * for a whole message that is not loaded, or by its loaded rows alone.
+   */
+  readonly partlyCounted: boolean;
 }
 
 const CHAT_FIND_CAPABILITIES: ReadonlySet<TileFindCapability> =
@@ -338,6 +344,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   // the caveat's "may match", never in `stops`.
   private candidates: ReadonlyArray<ChatFindOlderHit> = [];
   private unreadable = 0;
+  private partlyCounted = false;
   // Per search, per window epoch and per queue-notice answer: what the rows
   // they were read from paint.
   private readonly verdicts = new Map<string, ChatFindIndexVerdict>();
@@ -1071,6 +1078,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.stops = scan.stops;
     this.candidates = scan.candidates;
     this.unreadable = scan.unreadable;
+    this.partlyCounted = scan.partlyCounted;
   }
 
   /**
@@ -1104,6 +1112,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
         stops: mergeStops(this.rows, matches, [], this.placement),
         candidates: [],
         unreadable: 0,
+        partlyCounted: false,
       };
     }
     const older = olderChatFindIndexHits({
@@ -1114,8 +1123,12 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     const confirmed: ChatFindOlderHit[] = [];
     const candidates: ChatFindOlderHit[] = [];
     let unreadable = 0;
+    let partlyCounted = false;
     for (const hit of older) {
-      if (hit.held && matchedRecords.has(hit.messageId)) continue;
+      if (hit.held && matchedRecords.has(hit.messageId)) {
+        partlyCounted = true;
+        continue;
+      }
       const verdict = this.verdicts.get(hit.messageId);
       // Confirmed and since evicted: a counted message-level stop again.
       if (verdict === "confirmed") confirmed.push(hit);
@@ -1127,6 +1140,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       stops: mergeStops(this.rows, matches, confirmed, this.placement),
       candidates,
       unreadable,
+      partlyCounted: partlyCounted || confirmed.length > 0,
     };
   }
 
@@ -1251,9 +1265,13 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
         answer.unsearched,
       );
     }
-    // The host looked in every kind of text the view draws, to the chat's
-    // start, and each message it named has been read: nothing is left out.
-    return answer.more || answer.unsearched.length > 0 ? this.coverage : null;
+    // Over an index still arriving, a hit can be in a row not named yet.
+    if (answer.more || this.partlyCounted || !this.placement.complete) {
+      return this.coverage;
+    }
+    // The host looked to the chat's start and each message it named has been
+    // read: all that is left out is the text it does not look in.
+    return chatFindUnsearchedMessage(answer.unsearched);
   }
 
   private activeClientMatch(): ChatFindMatch | undefined {

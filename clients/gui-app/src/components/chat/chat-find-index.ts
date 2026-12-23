@@ -541,11 +541,28 @@ export function chatFindIndexCoverageMessage(
   const count = olderMessages.toLocaleString();
   const noun = olderMessages === 1 ? "message" : "messages";
   const lead = more ? `At least ${count}` : count;
-  const tail =
-    unsearched.length === 0
-      ? ""
-      : `; older ${wordList(unsearched.map((kind) => FIND_KIND_WORDS[kind]))} are not searched`;
-  return `${lead} older ${noun} may match${tail}.`;
+  const skipped = unsearchedWords(unsearched);
+  return `${lead} older ${noun} may match${skipped === null ? "" : `; ${skipped}`}.`;
+}
+
+/** The bar's caveat once only the text the host does not look in is left. */
+export function chatFindUnsearchedMessage(
+  unsearched: ReadonlyArray<ChatFindKind>,
+): string | null {
+  const skipped = unsearchedWords(unsearched);
+  return skipped === null ? null : `Partial results: ${skipped}.`;
+}
+
+function unsearchedWords(
+  unsearched: ReadonlyArray<ChatFindKind>,
+): string | null {
+  if (unsearched.length === 0) return null;
+  const words = unsearched.map((kind) => FIND_KIND_WORDS[kind]);
+  const list =
+    words.length === 1
+      ? words[0]
+      : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+  return `older ${list} are not searched`;
 }
 
 /** Each kind as the caveat names it, after "older". */
@@ -562,12 +579,6 @@ const FIND_KIND_WORDS: Readonly<Record<ChatFindKind, string>> = {
   subagent: "subagent",
   "tool-output": "tool output",
 };
-
-function wordList(words: ReadonlyArray<string>): string {
-  return words.length < 2
-    ? words.join("")
-    : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
-}
 
 /** The caveat while a step waits on a candidate's read. */
 export const CHAT_FIND_INDEX_CHECKING_MESSAGE = "Checking an older message…";
