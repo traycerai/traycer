@@ -112,6 +112,41 @@ function setMeasuredGuestSize(
   });
 }
 
+/** An `Element.animate` call, which jsdom lacks, held until it is settled. */
+interface StartedAnimation {
+  readonly element: Element;
+  readonly ready: Promise<void>;
+  readonly settle: () => void;
+}
+
+const startedAnimations: StartedAnimation[] = [];
+
+function startAnimation(this: Element): Pick<StartedAnimation, "ready"> {
+  let settle = (): void => {};
+  const ready = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  startedAnimations.push({ element: this, ready, settle });
+  return { ready };
+}
+
+/** Runs the callbacks of the next animation frames under fake timers. */
+function runAnimationFrames(count: number): void {
+  for (let frame = 0; frame < count; frame += 1) vi.advanceTimersToNextFrame();
+}
+
+/** Reports the first frame of every animation started so far as drawn. */
+async function settleAnimations(): Promise<void> {
+  for (const { settle } of startedAnimations) settle();
+  await Promise.all(startedAnimations.map(({ ready }) => ready));
+}
+
+/** Runs one frame's callbacks and draws it, as the window does at rest. */
+async function drawFrame(): Promise<void> {
+  runAnimationFrames(1);
+  await settleAnimations();
+}
+
 interface RecordedActivation {
   readonly viewTabId: string;
   readonly paneId: string;
@@ -159,6 +194,10 @@ let hostDisposers: Array<() => void> = [];
 beforeEach(() => {
   guestResizeObservers.length = 0;
   vi.stubGlobal("ResizeObserver", ControllableGuestResizeObserver);
+  Object.defineProperty(Element.prototype, "animate", {
+    configurable: true,
+    value: startAnimation,
+  });
 });
 
 function startHost(
@@ -251,6 +290,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   __resetDocumentVisibilitySubscribersForTests();
+  vi.useRealTimers();
+  for (const { element } of startedAnimations) element.remove();
+  startedAnimations.length = 0;
+  Reflect.deleteProperty(Element.prototype, "animate");
 });
 
 /**
@@ -1340,6 +1383,7 @@ describe("persistent browser guest host", () => {
 
   describe("guest identity", () => {
     it("keeps the guest identity while applying fixed scale and reset acknowledgements", async () => {
+      vi.useFakeTimers();
       const bridge = new FakeBrowserViewBridge({});
       startHost(bridge, NOOP_ACTIVATE);
       bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
@@ -1400,6 +1444,7 @@ describe("persistent browser guest host", () => {
       expect(guestNodes(REGISTRATION_A).webview).toBe(first.webview);
       expect(first.webview.style.width).toBe("800px");
       expect(first.webview.style.height).toBe("600px");
+      await drawFrame();
       expect(first.webview.style.transform).toBe("scale(0.5)");
 
       bridge.emitGuestViewportRequested({
@@ -1438,6 +1483,7 @@ describe("persistent browser guest host", () => {
       expect(guestNodes(REGISTRATION_A).webview).toBe(first.webview);
       expect(first.webview.style.width).toBe("1280px");
       expect(first.webview.style.height).toBe("800px");
+      await drawFrame();
       expect(first.webview.style.transform).toBe("scale(1)");
     });
 
@@ -1655,6 +1701,7 @@ describe("persistent browser guest host", () => {
     });
 
     it("keeps a manual oversized scale while a native viewport request is pending", async () => {
+      vi.useFakeTimers();
       const bridge = new FakeBrowserViewBridge({});
       startHost(bridge, NOOP_ACTIVATE);
       bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
@@ -1685,6 +1732,8 @@ describe("persistent browser guest host", () => {
         zoom: 1,
         remoteHolder: false,
       });
+      await drawFrame();
+      await drawFrame();
       expect(manual.webview.style.transform).toBe("scale(2)");
 
       setOwnedPlacement(owner, {
@@ -1742,6 +1791,7 @@ describe("persistent browser guest host", () => {
         },
       });
       await waitForViewportRequest();
+      await drawFrame();
       expect(manual.webview.style.transform).toBe("scale(0.8)");
     });
 
@@ -2763,6 +2813,7 @@ describe("the press relay on a guest", () => {
 
 describe("persistent browser guest host phone density scaling", () => {
   it("applies enlarged density box, transform displayScale / densityScale, confirmed viewport, and logical retained size", async () => {
+    vi.useFakeTimers();
     const bridge = new FakeBrowserViewBridge({});
     startHost(bridge, NOOP_ACTIVATE);
     bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
@@ -2800,6 +2851,7 @@ describe("persistent browser guest host phone density scaling", () => {
 
     expect(webview.style.width).toBe("975px");
     expect(webview.style.height).toBe("2110px");
+    await drawFrame();
     expect(webview.style.transform).toBe(`scale(${displayScale / 2.5})`);
     expect(browserGuestScale(REGISTRATION_A)).toBeCloseTo(
       displayScale / 2.5,
@@ -2883,7 +2935,190 @@ describe("persistent browser guest host phone density scaling", () => {
 
     expect(webview.style.width).toBe("390px");
     expect(webview.style.height).toBe("844px");
+    await drawFrame();
     expect(webview.style.transform).toBe(`scale(${displayScale})`);
     expect(browserGuestScale(REGISTRATION_A)).toBe(displayScale);
+  });
+});
+
+describe("a guest's scale while the window has yet to draw its new geometry", () => {
+  const NEAR = 0.9999;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  function presentedAt(
+    width: number,
+    height: number,
+    scale: number,
+    requestId: string | null,
+  ): BrowserGuestTilePlacement {
+    return {
+      ...PRESENTED_A,
+      viewport: { width, height, scale, autoFit: true, requestId },
+    };
+  }
+
+  interface PlacedGuest {
+    readonly bridge: FakeBrowserViewBridge;
+    readonly webview: HTMLElement;
+    readonly owner: symbol;
+  }
+
+  /** A guest just placed at 640x480 and half scale, not drawn there yet. */
+  function placedGuest(): PlacedGuest {
+    const bridge = new FakeBrowserViewBridge({});
+    startHost(bridge, NOOP_ACTIVATE);
+    bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+    const { webview } = guestNodes(REGISTRATION_A);
+    const owner = Symbol("tile");
+    setOwnedPlacement(owner, presentedAt(640, 480, 0.5, null));
+    return { bridge, webview, owner };
+  }
+
+  /** The same guest drawn at its exact scale, that last step drawn too. */
+  async function drawnGuest(): Promise<PlacedGuest> {
+    const guest = placedGuest();
+    await drawFrame();
+    await drawFrame();
+    expect(guest.webview.style.transform).toBe("scale(0.5)");
+    return guest;
+  }
+
+  /** A drawn guest whose request sets its size and whose placement its scale. */
+  async function resizedThenRescaledGuest(): Promise<PlacedGuest> {
+    const guest = await drawnGuest();
+    guest.bridge.emitGuestViewportRequested({
+      requestId: "resize",
+      registrationId: REGISTRATION_A,
+      revision: 1,
+      width: 800,
+      height: 600,
+      intent: { mode: "fit" },
+      zoom: 1,
+      remoteHolder: true,
+    });
+    expect(guest.webview.style.width).toBe("800px");
+    expect(guest.webview.style.transform).toBe("scale(0.5)");
+    setOwnedPlacement(guest.owner, presentedAt(800, 600, 0.7, "resize"));
+    expect(guest.webview.style.transform).toBe(`scale(${0.7 * NEAR})`);
+    return guest;
+  }
+
+  it("a new size and scale stay just short of exact, however many frames run, until one is drawn", async () => {
+    const { webview } = placedGuest();
+    expect(webview.style.width).toBe("640px");
+    expect(webview.style.transform).toBe(`scale(${0.5 * NEAR})`);
+    runAnimationFrames(3);
+    expect(webview.style.transform).toBe(`scale(${0.5 * NEAR})`);
+    await settleAnimations();
+    expect(webview.style.transform).toBe("scale(0.5)");
+  });
+
+  it("a frame reported drawn in a hidden window leaves the last step to the next one drawn in view", async () => {
+    const { webview } = placedGuest();
+    runAnimationFrames(1);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    await settleAnimations();
+    expect(webview.style.transform).toBe(`scale(${0.5 * NEAR})`);
+
+    hidden.mockReturnValue(false);
+    runAnimationFrames(1);
+    expect(webview.style.transform).toBe(`scale(${0.5 * NEAR})`);
+    await settleAnimations();
+    expect(webview.style.transform).toBe("scale(0.5)");
+  });
+
+  it("no marker stays in the page once the last step is drawn", async () => {
+    await drawnGuest();
+    expect(startedAnimations.map(({ element }) => element.isConnected)).toEqual(
+      [false, false],
+    );
+  });
+
+  it("a request's size and a placement's scale in one frame count as both", async () => {
+    const { webview } = await resizedThenRescaledGuest();
+    await drawFrame();
+    expect(webview.style.transform).toBe("scale(0.7)");
+  });
+
+  it("a size and a scale drawn in separate frames are each exact at once", async () => {
+    const { webview, owner } = await drawnGuest();
+    setOwnedPlacement(owner, presentedAt(800, 600, 0.5, null));
+    expect(webview.style.width).toBe("800px");
+    expect(webview.style.transform).toBe("scale(0.5)");
+    await drawFrame();
+    setOwnedPlacement(owner, presentedAt(800, 600, 0.7, null));
+    expect(webview.style.transform).toBe("scale(0.7)");
+  });
+
+  it("a change while a frame is being drawn waits for a frame of its own", async () => {
+    const { webview, owner } = placedGuest();
+    runAnimationFrames(1);
+    setOwnedPlacement(owner, presentedAt(800, 600, 0.7, null));
+    await settleAnimations();
+    expect(webview.style.transform).toBe(`scale(${0.7 * NEAR})`);
+    await drawFrame();
+    expect(webview.style.transform).toBe("scale(0.7)");
+  });
+
+  it("a new size in the frame of the last step goes near again", async () => {
+    const { webview, owner } = placedGuest();
+    await drawFrame();
+    expect(webview.style.transform).toBe("scale(0.5)");
+    setOwnedPlacement(owner, presentedAt(800, 600, 0.5, null));
+    expect(webview.style.transform).toBe(`scale(${0.5 * NEAR})`);
+    await drawFrame();
+    expect(webview.style.transform).toBe("scale(0.5)");
+  });
+
+  it("the same placement published again neither settles nor delays the last step", async () => {
+    const { webview, owner } = await resizedThenRescaledGuest();
+    runAnimationFrames(1);
+    setOwnedPlacement(owner, presentedAt(800, 600, 0.7, "resize"));
+    expect(webview.style.transform).toBe(`scale(${0.7 * NEAR})`);
+    await settleAnimations();
+    expect(webview.style.transform).toBe("scale(0.7)");
+  });
+
+  it("a tile hidden before the last step still ends exact", async () => {
+    const { webview, owner } = await resizedThenRescaledGuest();
+    setOwnedPlacement(owner, {
+      ...PRESENTED_A,
+      presented: false,
+      viewport: null,
+    });
+    expect(webview.style.width).toBe("800px");
+    expect(webview.style.transform).toBe(`scale(${NEAR})`);
+    await drawFrame();
+    expect(webview.style.transform).toBe("scale(1)");
+  });
+
+  it("a guest that fills its tile again drops its transform at the last step", async () => {
+    const { webview, owner } = await drawnGuest();
+    setOwnedPlacement(owner, PRESENTED_A);
+    expect(webview.style.width).toBe("100%");
+    expect(webview.style.transform).toBe(`scale(${NEAR})`);
+    await drawFrame();
+    expect(webview.style.transform).toBe("none");
+  });
+
+  it("a guest removed before its last step leaves no frame pending", async () => {
+    const { bridge } = await resizedThenRescaledGuest();
+    expect(vi.getTimerCount()).toBe(1);
+    bridge.emitGuestReleaseRequested({ registrationId: REGISTRATION_A });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a guest removed while its frame is being drawn takes no last step and leaves no marker", async () => {
+    const { bridge, webview } = placedGuest();
+    runAnimationFrames(1);
+    bridge.emitGuestReleaseRequested({ registrationId: REGISTRATION_A });
+    await settleAnimations();
+    expect(webview.style.transform).toBe(`scale(${0.5 * NEAR})`);
+    expect(startedAnimations.map(({ element }) => element.isConnected)).toEqual(
+      [false],
+    );
   });
 });

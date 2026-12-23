@@ -270,6 +270,12 @@ export interface BrowserGuestViewportPresentation extends BrowserViewGuestViewpo
   readonly confirmed: boolean;
 }
 
+interface UndrawnGeometry {
+  readonly size: boolean;
+  readonly scale: boolean;
+  readonly cancelWait: () => void;
+}
+
 interface GuestRecord {
   readonly registrationId: string;
   readonly sheetClipper: HTMLElement;
@@ -285,6 +291,12 @@ interface GuestRecord {
     observer: ResizeObserver | null;
   } | null;
   displayScale: number;
+  /** As last asked for: the style itself can hold a rounded size or a near-scale. */
+  styledWidth: string;
+  styledHeight: string;
+  styledScale: number;
+  /** What changed in the frame the window has yet to draw; null at rest. */
+  undrawnGeometry: UndrawnGeometry | null;
   retainedSize: { readonly width: number; readonly height: number } | null;
   /** Main's read in flight on this guest; while set, an unshown guest draws. */
   drawHoldId: string | null;
@@ -308,6 +320,21 @@ interface RunningHost {
   readonly hostElement: HTMLElement;
   readonly bridge: BrowserViewBridge;
 }
+
+/**
+ * Works round stale input routing in Chromium: when a guest's new size and new
+ * scale reach the screen in the same frame of the window, clicks stop reaching
+ * the page's cross-origin frames until the guest's geometry changes again. So
+ * the size is drawn first, with the scale this factor short of exact (under a
+ * device pixel at the far edge of any tile), and the exact scale only follows
+ * once that frame has been drawn.
+ */
+const NEAR_SCALE_FACTOR = 0.9999;
+
+/** A real, laid-out box: Chromium keeps other animations off the compositor. */
+const DRAWN_MARKER_CSS_TEXT =
+  "position: fixed; top: 0; left: 0; width: 1px; height: 1px; pointer-events: none";
+const DRAWN_MARKER_DURATION_MS = 1_000;
 
 const guests = new Map<string, GuestRecord>();
 const agentInputHolds = new Map<string, Set<string>>();
@@ -605,6 +632,10 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     viewportAcknowledged: false,
     pendingViewport: null,
     displayScale: 1,
+    styledWidth: "100%",
+    styledHeight: "100%",
+    styledScale: 1,
+    undrawnGeometry: null,
     retainedSize: null,
     drawHoldId: null,
     inputHeld: false,
@@ -975,6 +1006,7 @@ function removeGuest(registrationId: string): void {
   guest.overlayObserver.disconnect();
   guest.sizeObserver.disconnect();
   guest.detachPressRelay();
+  guest.undrawnGeometry?.cancelWait();
   finishViewportLayout(guest, false);
   notifyViewportListeners();
   relinquishGuestFocus(guest);
@@ -1029,6 +1061,7 @@ function createGuestWebview(
   webview.style.display = "flex";
   webview.style.width = "100%";
   webview.style.height = "100%";
+  webview.style.transform = "none";
   webview.style.border = "none";
   return webview;
 }
@@ -1140,9 +1173,7 @@ function applyGuestViewport(
     ? (placement.viewport?.scale ?? 1)
     : 1;
   if (dimensions === null) {
-    guest.webview.style.width = "100%";
-    guest.webview.style.height = "100%";
-    guest.webview.style.transform = "none";
+    styleGuestGeometry(guest, "100%", "100%", 1);
     guest.retainedSize = {
       width: guest.wrapper.clientWidth,
       height: guest.wrapper.clientHeight,
@@ -1154,10 +1185,88 @@ function applyGuestViewport(
     width: Math.max(1, Math.round(dimensions.width / densityScale)),
     height: Math.max(1, Math.round(dimensions.height / densityScale)),
   };
-  guest.webview.style.width = `${dimensions.width}px`;
-  guest.webview.style.height = `${dimensions.height}px`;
   guest.webview.style.transformOrigin = "top left";
-  guest.webview.style.transform = `scale(${guest.displayScale / densityScale})`;
+  styleGuestGeometry(
+    guest,
+    `${dimensions.width}px`,
+    `${dimensions.height}px`,
+    guest.displayScale / densityScale,
+  );
+}
+
+function styleGuestGeometry(
+  guest: GuestRecord,
+  width: string,
+  height: string,
+  scale: number,
+): void {
+  const sizeChanged =
+    guest.styledWidth !== width || guest.styledHeight !== height;
+  const scaleChanged = guest.styledScale !== scale;
+  if (!sizeChanged && !scaleChanged) return;
+  guest.webview.style.width = width;
+  guest.webview.style.height = height;
+  guest.styledWidth = width;
+  guest.styledHeight = height;
+  guest.styledScale = scale;
+  const undrawn = guest.undrawnGeometry;
+  styleGuestScale(guest, {
+    size: sizeChanged || undrawn?.size === true,
+    scale: scaleChanged || undrawn?.scale === true,
+  });
+}
+
+function styleGuestScale(
+  guest: GuestRecord,
+  undrawn: { readonly size: boolean; readonly scale: boolean },
+): void {
+  const near = undrawn.size && undrawn.scale;
+  const scale = guest.styledScale * (near ? NEAR_SCALE_FACTOR : 1);
+  const style = guest.webview.style;
+  style.transform =
+    guest.styledWidth === "100%" && scale === 1 ? "none" : `scale(${scale})`;
+  guest.undrawnGeometry?.cancelWait();
+  guest.undrawnGeometry = {
+    ...undrawn,
+    cancelWait: onNextFrameDrawn(() => {
+      guest.undrawnGeometry = null;
+      // The last step is a scale change of its own, undrawn in its turn.
+      if (near) styleGuestScale(guest, { size: false, scale: true });
+    }),
+  };
+}
+
+/**
+ * Runs `drawn` once a frame holding the styles as they are now has been drawn.
+ * Later animation frames do not show that: after a stall Chromium runs two in
+ * a row and draws only the second. An animation the compositor runs is `ready`
+ * only when its first frame has been drawn. In a hidden window it is ready
+ * with nothing drawn, so it starts in an animation frame, which such a window
+ * does not run, and starts again if the window was hidden meanwhile.
+ */
+function onNextFrameDrawn(drawn: () => void): () => void {
+  let cancelled = false;
+  const start = (): number =>
+    requestAnimationFrame(() => {
+      const marker = document.createElement("div");
+      marker.style.cssText = DRAWN_MARKER_CSS_TEXT;
+      document.body.appendChild(marker);
+      const animation = marker.animate(
+        [{ opacity: 0.01 }, { opacity: 0.02 }],
+        DRAWN_MARKER_DURATION_MS,
+      );
+      void animation.ready.then(() => {
+        marker.remove();
+        if (cancelled) return;
+        if (document.hidden) frame = start();
+        else drawn();
+      });
+    });
+  let frame = start();
+  return () => {
+    cancelled = true;
+    cancelAnimationFrame(frame);
+  };
 }
 
 function relinquishGuestFocus(guest: GuestRecord): void {
