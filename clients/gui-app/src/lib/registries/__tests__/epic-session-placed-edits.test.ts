@@ -207,6 +207,74 @@ describe("what the window states with the edits it places again", () => {
   }, 30_000);
 });
 
+/** Where no server says which edits arrived, these are never placed. */
+describe("letters typed and deleted again before the server left", () => {
+  // `edits.remove` takes the character before the word with it.
+  const again = edits.remove(0, "xq");
+
+  it.each([
+    {
+      what: "at the end",
+      list: [...typing(" cat xq"), again],
+      saved: `${START} cat`,
+    },
+    {
+      what: "before others",
+      list: [...typing(" cat xq"), again, ...typing(" dog")],
+      saved: `${START} cat dog`,
+    },
+    {
+      what: "and typed once more",
+      list: [...typing(" cat xq"), again, ...typing(" xq")],
+      saved: `${START} cat xq`,
+    },
+    {
+      what: "as a part of what was pasted",
+      list: [edits.suffix(0, " cat xq"), again],
+      saved: `${START} cat`,
+    },
+  ])(
+    "are named with their deletion: $what",
+    async ({ list, saved }) => {
+      serial += 1;
+      const rig = await openReleaseRig({
+        name: `again-${String(serial)}`,
+        paragraphs: [START],
+        minors: MINORS,
+        staysOnComputer: false,
+      });
+      for (const edit of list) await rig.type(edit);
+      const { client, holds } = readShown(rig);
+      await rig.poolLeaves();
+      await rig.computerSeeds({ paragraphs: [START], position: 71 });
+      await rig.drive();
+      expect(rig.computerSaved()).toEqual([saved]);
+
+      const [placed, ...more] = placingsOf(rig.computerBodyLanes());
+      expect(more).toEqual([]);
+      expect(placed.sessions).toHaveLength(1);
+      const { sv, ds } = snapshotOf(placed.sessions[0].snapshotBase64);
+      expect(sv).toEqual(new Map([[client, holds.sv.get(client)]]));
+      expect(Y.equalDeleteSets(ds, holds.ds)).toBe(true);
+    },
+    30_000,
+  );
+
+  it("are named with their deletion where only the letters had arrived", async () => {
+    const { rig, shown } = await leavesPool({
+      paragraph: START,
+      answered: " cat xq",
+      unanswered: [again],
+    });
+    await rig.computerSeeds({ paragraphs: [`${START} cat xq`], position: 71 });
+    await rig.drive();
+    expect(rig.computerSaved()).toEqual([`${START} cat`]);
+    const [placed] = placingsOf(rig.computerBodyLanes());
+    const { ds } = snapshotOf(placed.sessions[0].snapshotBase64);
+    expect(Y.equalDeleteSets(ds, shown.holds.ds)).toBe(true);
+  }, 30_000);
+});
+
 it("names nothing again that a merge has deleted in the document since", async () => {
   const { rig, poolGuid } = await leavesPoolWithCat();
   await rig.computerSeeds({ paragraphs: [START], position: 71 });

@@ -6,9 +6,11 @@ import {
 import * as Y from "yjs";
 import {
   containsDeleteRanges,
+  intersectRanges,
   readBodyBatchProof,
   snapshotContainsBodyProof,
   type BodyBatchProof,
+  type ClockRange,
   type DeletedRanges,
 } from "../body-update-coverage";
 import { encodeBase64 } from "../dirty-watermark";
@@ -56,7 +58,12 @@ interface OwnEditCopy {
   readonly proof: BodyBatchProof;
   /** Whether it deleted there as much as the writer deleted. */
   readonly sameDeletions: boolean;
+  /** What it typed that was not written there, as the writer deleted it again. */
+  readonly leftOut: readonly ClockRange[];
 }
+
+/** What the servers have of the edits made in a document. */
+type ServedCopies = (docGuid: string) => readonly Y.Snapshot[];
 
 interface PlacedTarget {
   readonly docGuid: string;
@@ -75,8 +82,13 @@ function deletedLength({ deletes }: BodyBatchProof): number {
   return length;
 }
 
-/** The letters an update brings in, and how many of each other kind of item. */
-function broughtIn(update: Uint8Array) {
+/**
+ * The letters an update brings in, and how many of each other kind of item,
+ * without what it has at the clocks in `leftOut`.
+ */
+function broughtIn(update: Uint8Array, leftOut: readonly ClockRange[]) {
+  const isLeftOut = (at: number) =>
+    leftOut.some(({ clock, len }) => clock <= at && at < clock + len);
   let text = "";
   const others = new Map<number, number>();
   for (const struct of Y.decodeUpdate(update).structs) {
@@ -84,19 +96,28 @@ function broughtIn(update: Uint8Array) {
     const { content } = struct;
     if (content instanceof Y.ContentDeleted) continue;
     if (content instanceof Y.ContentString) {
-      text += content.str;
+      for (let index = 0; index < content.str.length; index += 1)
+        if (!isLeftOut(struct.id.clock + index)) text += content.str[index];
       continue;
     }
+    if (isLeftOut(struct.id.clock)) continue;
     const kind = content.getRef();
     others.set(kind, (others.get(kind) ?? 0) + 1);
   }
   return { text, others };
 }
 
-/** Whether `written` holds everything `typed` brought in, in the same order. */
-function writesAllOf(written: Uint8Array, typed: Uint8Array): boolean {
-  const wrote = broughtIn(written);
-  const wanted = broughtIn(typed);
+/**
+ * Whether `written` holds everything `typed` brought in but for `leftOut`, in
+ * the same order.
+ */
+function writesAllOf(
+  written: Uint8Array,
+  typed: Uint8Array,
+  leftOut: readonly ClockRange[],
+): boolean {
+  const wrote = broughtIn(written, []);
+  const wanted = broughtIn(typed, leftOut);
   for (const [kind, count] of wanted.others)
     if ((wrote.others.get(kind) ?? 0) < count) return false;
   let from = 0;
@@ -108,17 +129,81 @@ function writesAllOf(written: Uint8Array, typed: Uint8Array): boolean {
   return true;
 }
 
+/** What the edits typed in each document deleted there. */
+function deletionsOf(edits: Iterable<OwnEdit>): Map<string, DeletedRanges> {
+  const sets = new Map<string, Y.Snapshot["ds"][]>();
+  for (const { docGuid, typed } of edits) {
+    if (typed === null) continue;
+    const known = sets.get(docGuid) ?? [];
+    known.push(readBodyBatchProof(typed).deletes);
+    sets.set(docGuid, known);
+  }
+  return new Map(
+    [...sets].map(([docGuid, deletes]) => [
+      docGuid,
+      Y.mergeDeleteSets(deletes),
+    ]),
+  );
+}
+
 /**
- * The edit in every document that is known to have taken all of it. An edit
- * that was only recognised by its words anywhere in a document is left out
- * there.
+ * What an edit typed and this window deleted again. Where the server does not
+ * say which edits arrived, a placing leaves both out. An edit read back from
+ * the device may have been placed with it before.
  */
-function copiesOf({ docGuid, typed, placements }: OwnEdit): OwnEditCopy[] {
+function takenBack(
+  { restored }: OwnEdit,
+  { structs }: BodyBatchProof,
+  deleted: DeletedRanges | undefined,
+): ClockRange[] {
+  if (restored) return [];
+  return [...structs].flatMap(([client, typed]) =>
+    intersectRanges(
+      typed.map(({ clock, end }) => ({ clock, len: end - clock })),
+      deleted?.clients.get(client) ?? [],
+    ),
+  );
+}
+
+/** Whether nothing of an edit is left once `leftOut` is. */
+function leavesNothing(
+  { typed, placements }: OwnEdit,
+  { deletes }: BodyBatchProof,
+  leftOut: readonly ClockRange[],
+): boolean {
+  if (typed === null || leftOut.length === 0 || deletes.clients.size > 0)
+    return false;
+  const { text, others } = broughtIn(typed, leftOut);
+  return (
+    text === "" &&
+    others.size === 0 &&
+    placements.every(({ kind }) => kind === "recognised")
+  );
+}
+
+/**
+ * The edit in every document that is known to have taken all of it, first in
+ * the one it was typed in. An edit that was only recognised by its words
+ * anywhere in a document is left out there.
+ */
+function copiesOf(
+  edit: OwnEdit,
+  deleted: DeletedRanges | undefined,
+  served: ServedCopies,
+): OwnEditCopy[] {
+  const { docGuid, typed, placements } = edit;
   if (typed === null) return [];
   const proof = readBodyBatchProof(typed);
   // An edit is typed under one Yjs client. Bytes of several are not one edit.
   if (proof.structs.size > 1) return [];
-  const copies = [{ docGuid, update: typed, proof, sameDeletions: true }];
+  const again = takenBack(edit, proof, deleted);
+  const asTyped = { update: typed, proof, sameDeletions: true, leftOut: [] };
+  if (
+    leavesNothing(edit, proof, again) &&
+    !served(docGuid).some((copy) => snapshotContainsBodyProof(copy, proof))
+  )
+    return [{ ...asTyped, docGuid, leftOut: again }];
+  const copies: OwnEditCopy[] = [{ ...asTyped, docGuid }];
   for (const placedIn of new Set(placements.map((entry) => entry.placedIn))) {
     const here = placements.filter((entry) => entry.placedIn === placedIn);
     if (here.some(({ kind }) => kind === "recognised")) continue;
@@ -126,22 +211,19 @@ function copiesOf({ docGuid, typed, placements }: OwnEdit): OwnEditCopy[] {
       entry.kind === "translated" ? [entry.update] : [],
     );
     if (written.length === 0) {
-      copies.push({
-        docGuid: placedIn,
-        update: typed,
-        proof,
-        sameDeletions: true,
-      });
+      copies.push({ ...asTyped, docGuid: placedIn });
       continue;
     }
     const update = written.length === 1 ? written[0] : Y.mergeUpdates(written);
-    if (!writesAllOf(update, typed)) continue;
+    const leftOut = writesAllOf(update, typed, []) ? [] : again;
+    if (!writesAllOf(update, typed, leftOut)) continue;
     const placed = readBodyBatchProof(update);
     copies.push({
       docGuid: placedIn,
       update,
       proof: placed,
       sameDeletions: deletedLength(placed) === deletedLength(proof),
+      leftOut,
     });
   }
   return copies;
@@ -185,6 +267,54 @@ function gaplessEnd(saved: number, ranges: readonly OwnedRange[]): number {
   return end;
 }
 
+interface NamedCopy {
+  readonly copy: OwnEditCopy;
+  readonly deletions: boolean;
+  /** What it typed that the target never got, nor its deletion. */
+  readonly leftOut: readonly ClockRange[];
+}
+
+/**
+ * What can be named of one edit for the target `docGuid`: nothing where no
+ * server shows it there, and "lost" where somebody else deleted it since.
+ */
+function nameCopies(
+  copies: readonly OwnEditCopy[],
+  docGuid: string,
+  isKept: (copy: OwnEditCopy) => boolean | undefined,
+): readonly NamedCopy[] | "lost" {
+  const named = copies.flatMap((copy) => {
+    const kept = isKept(copy);
+    return kept === undefined ? [] : [{ copy, kept }];
+  });
+  // Where the edit went last says whether it is still there.
+  const last =
+    named.find(({ copy }) => copy.docGuid === docGuid) ?? named.at(-1);
+  if (last?.kept === false) return "lost";
+  // Of an edit that was left out as typed, nothing was there to place.
+  const leftOut = (last?.copy ?? copies.at(0))?.leftOut ?? [];
+  if (last === undefined && leftOut.length === 0) return [];
+  const deleted = named.some(({ copy, kept }) => kept && copy.sameDeletions);
+  return copies.map((copy, index) => ({
+    copy,
+    deletions: deleted && copy.sameDeletions,
+    // Of the document the edit was typed in, which is the first.
+    leftOut: index === 0 ? leftOut : [],
+  }));
+}
+
+/** What a copy deleted, with what was left out for having been deleted. */
+function namedDeletions({
+  copy: { proof },
+  deletions,
+  leftOut,
+}: NamedCopy): Y.Snapshot["ds"][] {
+  const again = Y.createDeleteSet();
+  for (const client of proof.structs.keys())
+    if (leftOut.length > 0) again.clients.set(client, [...leftOut]);
+  return deletions ? [proof.deletes, again] : [again];
+}
+
 /**
  * What this window made in one earlier document and the target now holds: its
  * own Yjs clients only, each from 0 without a gap, and its own deletions. It
@@ -192,7 +322,7 @@ function gaplessEnd(saved: number, ranges: readonly OwnedRange[]): number {
  * Null where that says no more than the server's own record.
  */
 function sessionSnapshot(
-  copies: readonly { copy: OwnEditCopy; deletions: boolean }[],
+  copies: readonly NamedCopy[],
   lost: readonly OwnEditCopy[],
   records: readonly Y.Snapshot[],
 ): Y.Snapshot | null {
@@ -213,11 +343,7 @@ function sessionSnapshot(
     if (end > 0) clocks.set(client, end);
     addsLetters ||= end > saved;
   }
-  const deletes = Y.mergeDeleteSets(
-    copies.flatMap(({ copy, deletions }) =>
-      deletions ? [copy.proof.deletes] : [],
-    ),
-  );
+  const deletes = Y.mergeDeleteSets(copies.flatMap(namedDeletions));
   const recorded: DeletedRanges = Y.mergeDeleteSets(
     records.map(({ ds }) => ds),
   );
@@ -297,23 +423,30 @@ export class OwnBodyEdits {
       const key = editKey(id);
       offered.set(key, [...(offered.get(key) ?? []), placement]);
     }
+    const served: ServedCopies = (session) =>
+      session === docGuid ? [holds] : (records.get(session) ?? []);
     const isTaken = (placement: OwnEditPlacement): boolean => {
       if (placement.kind !== "translated" || !this.refused.has(placement))
         return true;
       const { placedIn, update } = placement;
-      const served =
-        placedIn === docGuid ? [holds] : (records.get(placedIn) ?? []);
       const proof = readBodyBatchProof(update);
-      return served.some((copy) => snapshotContainsBodyProof(copy, proof));
+      return served(placedIn).some((copy) =>
+        snapshotContainsBodyProof(copy, proof),
+      );
     };
+    const deletions = deletionsOf(this.edits.values());
     const edits = [...this.edits].map(([key, edit]) =>
-      copiesOf({
-        ...edit,
-        placements: [
-          ...edit.placements.filter(isTaken),
-          ...(offered.get(key) ?? []),
-        ],
-      }),
+      copiesOf(
+        {
+          ...edit,
+          placements: [
+            ...edit.placements.filter(isTaken),
+            ...(offered.get(key) ?? []),
+          ],
+        },
+        deletions.get(edit.docGuid),
+        served,
+      ),
     );
     const arrived = new ArrivedEdits(records, null);
     for (const copy of edits.flat())
@@ -326,9 +459,7 @@ export class OwnBodyEdits {
     // Undefined where neither the target nor a record names the copy.
     const isKept = (copy: OwnEditCopy): boolean | undefined => {
       if (!addsAnything(copy.proof)) return undefined;
-      const served =
-        copy.docGuid === docGuid ? [holds] : (records.get(copy.docGuid) ?? []);
-      const naming = served.filter(
+      const naming = served(copy.docGuid).filter(
         (snapshot) =>
           (allHeld && snapshot === holds) ||
           snapshotContainsBodyProof(snapshot, copy.proof),
@@ -340,32 +471,19 @@ export class OwnBodyEdits {
           );
     };
 
-    const bySession = new Map<
-      string,
-      { copy: OwnEditCopy; deletions: boolean }[]
-    >();
+    const bySession = new Map<string, NamedCopy[]>();
     const lost: OwnEditCopy[] = [];
     for (const copies of edits) {
-      const named = copies.flatMap((copy) => {
-        const kept = isKept(copy);
-        return kept === undefined ? [] : [{ copy, kept }];
-      });
-      // Where the edit went last says whether it is still there.
-      const last =
-        named.find(({ copy }) => copy.docGuid === docGuid) ?? named.at(-1);
-      if (last === undefined) continue;
-      if (!last.kept) {
+      const names = nameCopies(copies, docGuid, isKept);
+      if (names === "lost") {
         lost.push(...copies);
         continue;
       }
-      const deleted = named.some(
-        ({ copy, kept }) => kept && copy.sameDeletions,
-      );
-      for (const copy of copies) {
-        if (copy.docGuid === docGuid) continue;
-        const session = bySession.get(copy.docGuid) ?? [];
-        session.push({ copy, deletions: deleted && copy.sameDeletions });
-        bySession.set(copy.docGuid, session);
+      for (const name of names) {
+        if (name.copy.docGuid === docGuid) continue;
+        const session = bySession.get(name.copy.docGuid) ?? [];
+        session.push(name);
+        bySession.set(name.copy.docGuid, session);
       }
     }
     return [...bySession].flatMap(([session, copies]) => {
