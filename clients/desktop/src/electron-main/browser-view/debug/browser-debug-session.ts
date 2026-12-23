@@ -1237,10 +1237,11 @@ export class BrowserDebugSession {
   ): Promise<"sent" | "late" | "outer"> {
     const button = mouse.button ?? "left";
     const isRelease = mouse.type === "mouseUp";
-    const pageScale = await this.readPageScale();
+    const viewport = await this.touchFrames.readViewportMetrics(undefined);
+    if (viewport === null) throw new Error("Could not read the page's zoom.");
     const inView = (at: Point): Point => ({
-      x: at.x / pageScale,
-      y: at.y / pageScale,
+      x: at.x / viewport.scale,
+      y: at.y / viewport.scale,
     });
     const pressedAt = inView(pressed.point);
     if (isRelease && !this.personFrames.isPressed()) {

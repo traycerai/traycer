@@ -136,6 +136,7 @@ class FrameTreeHarness {
   private failNextMouseDispatchOnce = false;
   private failBoxModel = false;
   private failLayoutMetrics = false;
+  private failNextLayoutMetricsOnce = false;
   private onBeforeHitTest: (() => void) | null = null;
   private hitTestGate: Promise<void> | null = null;
   private onNextHoverMove: (() => Promise<void>) | null = null;
@@ -175,6 +176,11 @@ class FrameTreeHarness {
 
   setFailLayoutMetrics(fail: boolean): void {
     this.failLayoutMetrics = fail;
+  }
+
+  /** Fails the next layout read, and answers those after it. */
+  failNextLayoutMetrics(): void {
+    this.failNextLayoutMetricsOnce = true;
   }
 
   deferNextHitTest(): () => void {
@@ -412,7 +418,8 @@ class FrameTreeHarness {
     }
 
     if (method === "Page.getLayoutMetrics") {
-      if (this.failLayoutMetrics) {
+      if (this.failLayoutMetrics || this.failNextLayoutMetricsOnce) {
+        this.failNextLayoutMetricsOnce = false;
         return Promise.reject(
           new Error("Transient layout metrics read failure"),
         );
@@ -3204,18 +3211,26 @@ describe("BrowserDebugSession on a zoomed page whose view has moved", () => {
     releaseLease();
   });
 
+  /** The person's mouse at `point`, which still has the zoom in it. */
+  const personMouse = (
+    harness: FrameTreeHarness,
+    type: "mouseDown" | "mouseUp",
+    point: { readonly x: number; readonly y: number },
+  ) =>
+    harness.session.sendPersonMouse(
+      { type, x: 0, y: 0, button: "left", clickCount: 1, modifiers: [] },
+      point,
+      { point, isInFrame: true },
+      () => true,
+      () => undefined,
+    );
+
   it("sends the person's mouse, whose point still has the zoom in it, to its place in the embed", async () => {
     const harness = zoomedHarness();
     const releaseLease = await harness.ready();
     const point = { x: MIDDLE.x * 2, y: MIDDLE.y * 2 };
     const click = (type: "mouseDown" | "mouseUp") =>
-      harness.session.sendPersonMouse(
-        { type, x: 0, y: 0, button: "left", clickCount: 1, modifiers: [] },
-        point,
-        { point, isInFrame: true },
-        () => true,
-        () => undefined,
-      );
+      personMouse(harness, type, point);
 
     // First a release whose press reached the page another way, then a click.
     await expect(click("mouseUp")).resolves.toBe("sent");
@@ -3231,6 +3246,64 @@ describe("BrowserDebugSession on a zoomed page whose view has moved", () => {
       { ...placed, type: "mouseReleased" },
       { ...placed, type: "mousePressed" },
       { ...placed, type: "mouseReleased" },
+    ]);
+    releaseLease();
+  });
+
+  /** Page pixels in the embed, both as they are and with the zoom taken out. */
+  const WITH_ZOOM = { x: 140, y: 340 };
+  const NO_ZOOM = {
+    status: "rejected",
+    reason: new Error("Could not read the page's zoom."),
+  };
+
+  it("sends nothing for the person's press when the page's zoom cannot be read", async () => {
+    const harness = zoomedHarness();
+    const releaseLease = await harness.ready();
+
+    harness.failNextLayoutMetrics();
+    const [pressed] = await Promise.allSettled([
+      personMouse(harness, "mouseDown", WITH_ZOOM),
+    ]);
+
+    expect(sent(harness)).toEqual([]);
+    expect(pressed).toEqual(NO_ZOOM);
+    releaseLease();
+  });
+
+  it("keeps the person's press held when the page's zoom cannot be read for its release", async () => {
+    const harness = zoomedHarness();
+    const releaseLease = await harness.ready();
+    await personMouse(harness, "mouseDown", WITH_ZOOM);
+    const sessionId = harness.sessionByFrameId.get("embed");
+    const pressed = { sessionId, type: "mousePressed", x: 8.5, y: 5 };
+
+    harness.failNextLayoutMetrics();
+    const [released] = await Promise.allSettled([
+      personMouse(harness, "mouseUp", WITH_ZOOM),
+    ]);
+
+    expect(sent(harness)).toEqual([pressed]);
+    expect(released).toEqual(NO_ZOOM);
+    expect(harness.session.isPersonPressing()).toBe(true);
+
+    await expect(
+      harness.session.endPersonPress(
+        {
+          type: "mouseUp",
+          x: 0,
+          y: 0,
+          button: "left",
+          clickCount: 1,
+          modifiers: [],
+        },
+        () => undefined,
+      ),
+    ).resolves.toBe(true);
+    // Off the page, so that nothing there is taken for clicked.
+    expect(sent(harness)).toEqual([
+      pressed,
+      { sessionId, type: "mouseReleased", x: -1, y: -1 },
     ]);
     releaseLease();
   });
