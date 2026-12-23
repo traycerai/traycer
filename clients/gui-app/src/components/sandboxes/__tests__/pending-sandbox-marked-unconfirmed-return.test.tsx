@@ -31,6 +31,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, waitFor } from "@testing-library/react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { TaskEnvironmentAttachmentResult } from "@traycer-clients/shared/host-client/task-environment-attachment";
+import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
 import {
   SANDBOX_CANNOT_OPEN_TASK_COPY,
   STAGED_ATTACH_UNANSWERED_COPY,
@@ -40,6 +41,9 @@ import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 
 /** How long a held check or a lookup that could not tell waits before it asks again. */
 const RETRY_MS = 30_000;
+
+/** How long the attachment check of a confirmed send waits after no answer. */
+const ATTACH_RECHECK_MS = 5_000;
 
 describe("an unconfirmed marked send its landing left behind", () => {
   it("goes back to Drafts after a reload, with its record gone", async () => {
@@ -465,29 +469,67 @@ describe("a marked send an older version confirmed before its task was attached"
     },
   );
 
-  it.each([
-    ["attached", { kind: "ok" }],
-    ["checked without an answer", { kind: "no_response" }],
-  ] as const)(
-    "is delivered only once its task is %s",
-    async (_name, answer) => {
-      const checked = deferred<TaskEnvironmentAttachmentResult>();
-      mocks.attachTask.mockReturnValue(checked.promise);
-      await leftConfirmed();
-      await waitFor(() => {
-        expect(mocks.attachTask).toHaveBeenCalledTimes(1);
-      });
-      expect(createChatCalls()).toHaveLength(0);
+  it("is delivered only once its task is attached", async () => {
+    const checked = deferred<TaskEnvironmentAttachmentResult>();
+    mocks.attachTask.mockReturnValue(checked.promise);
+    await leftConfirmed();
+    await waitFor(() => {
+      expect(mocks.attachTask).toHaveBeenCalledTimes(1);
+    });
+    expect(createChatCalls()).toHaveLength(0);
 
-      await act(async () => {
-        checked.resolve(answer);
-        await checked.promise;
-      });
+    await act(async () => {
+      checked.resolve({ kind: "ok" });
+      await checked.promise;
+    });
 
-      await waitForCreateChats(1);
-      expect(main.commits).toBe(0);
-    },
-  );
+    await waitForCreateChats(1);
+    expect(main.commits).toBe(0);
+  });
+
+  it("asks again until its task's computer connects, and goes back when refused then", async () => {
+    mocks.attachTask.mockResolvedValue({ kind: "team_plan_required" });
+    mocks.nullClientHosts.add("task-host");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { row } = await leftConfirmed();
+    await act(() => vi.advanceTimersByTimeAsync(ATTACH_RECHECK_MS));
+    expect(mocks.attachTask).not.toHaveBeenCalled();
+    expect(createChatCalls()).toHaveLength(0);
+
+    mocks.nullClientHosts.clear();
+    await act(() => vi.advanceTimersByTimeAsync(ATTACH_RECHECK_MS));
+
+    expect([...main.drafts.keys()]).toEqual([recoveryDraftIdOf(row.id)]);
+    expect(createChatCalls()).toHaveLength(0);
+  });
+
+  it("goes on when the check has no answer by the held-landing deadline", async () => {
+    const checked = deferred<TaskEnvironmentAttachmentResult>();
+    mocks.attachTask.mockReturnValue(checked.promise);
+    const now = Date.now.bind(Date);
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => now() - HELD_LANDING_SEND_DEADLINE_MS);
+    onTestFinished(() => {
+      clock.mockRestore();
+    });
+    await leftConfirmed();
+    await waitFor(() => {
+      expect(mocks.attachTask).toHaveBeenCalledTimes(1);
+    });
+    clock.mockRestore();
+
+    await act(async () => {
+      checked.resolve({ kind: "no_response" });
+      await checked.promise;
+    });
+
+    await waitForCreateChats(1);
+    expect(main.commits).toBe(0);
+  });
 });
 
 /** A record written before sends named their task's host. */

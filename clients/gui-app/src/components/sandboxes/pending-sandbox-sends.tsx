@@ -667,8 +667,9 @@ function useStagedTeamAttach(
  * Drives a confirmed marked send once its task's attachment is checked: a
  * send confirmed before the attachment was required, or whose team's access
  * went since, goes back with the reason instead of waiting on a sandbox that
- * cannot open the task. Only a refusal holds it, so a send that was attached
- * goes on while the check has no answer.
+ * cannot open the task. The check has no answer while the task's computer is
+ * still being reached, so it is asked again. Past the held-landing deadline
+ * the send goes on, as it may be attached: the sandbox's own answer decides.
  */
 function AttachedMarkedSendDriver(props: {
   readonly send: PendingSandboxSend;
@@ -677,6 +678,7 @@ function AttachedMarkedSendDriver(props: {
   const stage = useStagedSandbox(pendingSendSurfaceKey(send.id));
   const attachTeam = useStagedTeamAttach(send, stage);
   const [checked, setChecked] = useState(false);
+  const [checkingSince] = useState(() => Date.now());
   const [attempt, setAttempt] = useState(0);
   // A claimed create may have reached the sandbox: its own answer decides.
   const checking =
@@ -690,6 +692,9 @@ function AttachedMarkedSendDriver(props: {
     let disposed = false;
     let retry: number | null = null;
     const isCurrent = (): boolean => !disposed;
+    const retryIn = (ms: number): void => {
+      retry = window.setTimeout(() => setAttempt((count) => count + 1), ms);
+    };
     void attachTeam().then(
       () => {
         if (isCurrent()) setChecked(true);
@@ -697,30 +702,32 @@ function AttachedMarkedSendDriver(props: {
       async (error: unknown) => {
         if (!isCurrent()) return;
         if (!stagedAttachRefused(error)) {
-          setChecked(true);
+          const left =
+            checkingSince + HELD_LANDING_SEND_DEADLINE_MS - Date.now();
+          if (left <= 0) setChecked(true);
+          else retryIn(Math.min(ATTACH_RECHECK_MS, left));
           return;
         }
         const returned = await returnMarkedSendToDrafts(send, stage, {
           error,
           line: stagedAttachRefusalLine(error),
         });
-        if (returned || !isCurrent()) return;
-        retry = window.setTimeout(
-          () => setAttempt((count) => count + 1),
-          UNCONFIRMED_LOOKUP_RETRY_MS,
-        );
+        if (!returned && isCurrent()) retryIn(UNCONFIRMED_LOOKUP_RETRY_MS);
       },
     );
     return () => {
       disposed = true;
       if (retry !== null) window.clearTimeout(retry);
     };
-  }, [attachTeam, attempt, checking, send, stage]);
+  }, [attachTeam, attempt, checking, checkingSince, send, stage]);
   return checking ? null : <ActivePendingSendDriver id={send.id} />;
 }
 
 /** How long a held give-back or a lookup that could not tell waits before it asks again. */
 const UNCONFIRMED_LOOKUP_RETRY_MS = 30_000;
+
+/** How long an attachment check with no answer waits: at the app's start its computer is about to connect. */
+const ATTACH_RECHECK_MS = 5_000;
 
 /** Why a send came back, for a notice of its own. */
 interface MarkedReturnNotice {
