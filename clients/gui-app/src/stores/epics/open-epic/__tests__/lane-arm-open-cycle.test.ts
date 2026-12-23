@@ -714,6 +714,35 @@ describe("a lane reconnect holds the task's writes until its own lead frame land
       expect(rig.received.map(({ commandId }) => commandId)).toEqual([fresh]);
     },
   );
+
+  it("opens a task that was not found at first, without calling its access lost", async () => {
+    const rig = openLaneRig({ unaries: absentLaneUnaries(), migration: null });
+    onTestFinished(() => rig.handle.dispose());
+
+    // The app opens a new task before its create has reached the computer.
+    rig.emitStatusFatal({
+      code: "NOT_FOUND",
+      reason: "Task not found",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: false,
+    });
+    await settle(rig.handle);
+    expect(rig.handle.store.getState()).toMatchObject({
+      accessLost: false,
+      snapshotFetchError: { code: "NOT_FOUND" },
+    });
+
+    rig.handle.requestFreshSnapshot();
+    rig.openLanes();
+    await settle(rig.handle);
+    expect(rig.handle.store.getState()).toMatchObject({
+      accessLost: false,
+      permissionRole: "editor",
+      snapshotFetchError: null,
+      snapshotLoaded: true,
+    });
+  });
 });
 
 /**
