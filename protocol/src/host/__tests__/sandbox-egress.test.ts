@@ -101,6 +101,15 @@ describe("sandbox egress events", () => {
     ).toBe(true);
   });
 
+  it("parses a refusal with a header placeholder code", () => {
+    expect(
+      sandboxEgressEventSchema.safeParse({
+        ...REFUSED,
+        code: "placeholder_not_replaced_in_header",
+      }).success,
+    ).toBe(true);
+  });
+
   it("accepts null for every nullable refusal field", () => {
     const parsed = sandboxEgressEventSchema.safeParse({
       ...REFUSED,
@@ -158,6 +167,8 @@ describe("sandbox egress constants", () => {
     "port_not_supported",
     "endpoint_unavailable",
     "h3_only_destination",
+    "placeholder_not_replaced",
+    "placeholder_not_replaced_in_header",
     "SANDBOX_GUEST_NOT_CONFIGURED",
   ])("lists the %s refusal code", (code) => {
     expect(SANDBOX_EGRESS_REFUSAL_CODES).toContain(code);

@@ -157,6 +157,18 @@ const REFUSAL_ROWS: Readonly<Record<SandboxEgressRefusalCode, RefusalRow>> = {
       "This request put a key in its URL. Keys work only in request headers.",
     asksForGrant: false,
   },
+  placeholder_not_replaced: {
+    headline: "Request not sent",
+    describe: (subject) =>
+      `This request had the placeholder for ${secretOf(subject)} in its body or in a message, where it is never replaced, so it was not sent. Put the placeholder in a request header, or in the body only if the secret allows it.`,
+    asksForGrant: false,
+  },
+  placeholder_not_replaced_in_header: {
+    headline: "Request not sent",
+    describe: (subject) =>
+      `This request had the placeholder for ${secretOf(subject)} in a request header, but encoded or added to another value, where it is never replaced, so it was not sent. Put the placeholder in the header as it is.`,
+    asksForGrant: false,
+  },
   SANDBOX_GUEST_NOT_CONFIGURED: {
     headline: "Sandbox setup is not finished",
     describe: (subject) =>
