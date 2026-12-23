@@ -67,6 +67,26 @@ export function workerModel(
   return models.get(worker.hostId)?.get(worker.id) ?? null;
 }
 
+/**
+ * The model names read while the chat's list is closed, so an opening list
+ * names them at once (`WorkerModelsPreload`).
+ */
+export const PreloadedWorkerModelsContext =
+  createContext<WorkerModels>(NO_WORKER_MODELS);
+
+/** `fresh` over `preloaded`: a name the open list has not read yet is kept. */
+export function overlayWorkerModels(
+  preloaded: WorkerModels,
+  fresh: WorkerModels,
+): WorkerModels {
+  if (preloaded.size === 0) return fresh;
+  const merged = new Map(preloaded);
+  for (const [hostId, labels] of fresh) {
+    merged.set(hostId, new Map([...(preloaded.get(hostId) ?? []), ...labels]));
+  }
+  return merged;
+}
+
 /** The lists of the bot or thread chat below, provided by `CourierWorkersProvider`. */
 export const CourierWorkersContext =
   createContext<CourierWorkerLists>(NO_WORKER_LISTS);

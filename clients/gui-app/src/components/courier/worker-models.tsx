@@ -1,4 +1,6 @@
+import { QueryClientContext } from "@tanstack/react-query";
 import {
+  use,
   useId,
   useLayoutEffect,
   useMemo,
@@ -12,6 +14,7 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import { GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS } from "@traycer/protocol/host/epic/chat-records";
 import type {
   CourierWorker,
+  CourierWorkerLists,
   WorkerModels,
 } from "@/components/courier/courier-worker-lists";
 import {
@@ -59,8 +62,8 @@ interface HostWorkerChunks {
  * activates each chunk once a worker in it is mounted during this opening,
  * fetched fresh even where an earlier opening's answer is cached. Nothing else
  * asks again while the list stays open: an already-read chunk is not re-read on
- * scroll, and a worker that joins later or a model chosen meanwhile shows the
- * next time the list opens. A closed list asks nothing.
+ * scroll, and a model chosen meanwhile shows the next time the list opens. A
+ * worker that joins later is named by `WorkerModelsPreload`.
  *
  * Only a host that advertises the batched read is asked; a worker on any other
  * host shows no model. A model's name comes only from the model list of the
@@ -94,6 +97,63 @@ export function WorkerModelsReader(props: {
       onModels={onModels}
     />
   ));
+}
+
+interface PreloadBatch {
+  readonly key: string;
+  readonly workers: ReadonlyArray<CourierWorker>;
+}
+
+/**
+ * Reads the listed workers' models before the list opens: the first batch's
+ * worth of the lists, then only the workers that join, each once while it
+ * stays listed. The open list reads its own fresh names over these. Draws
+ * nothing.
+ */
+export function WorkerModelsPreload(props: {
+  readonly epicId: string;
+  readonly lists: CourierWorkerLists;
+  readonly onModels: Dispatch<SetStateAction<WorkerModels>>;
+}): ReactNode {
+  const { epicId, lists, onModels } = props;
+  const queryClient = use(QueryClientContext);
+  const [batches, setBatches] = useState<ReadonlyArray<PreloadBatch>>([]);
+  const next = nextPreloadBatches(batches, lists);
+  if (next !== batches) setBatches(next);
+  if (queryClient === undefined) return null;
+  return next.map((batch) => (
+    <WorkerModelsReader
+      key={batch.key}
+      epicId={epicId}
+      workers={batch.workers}
+      activeWorkerIds={null}
+      onModels={onModels}
+    />
+  ));
+}
+
+/** `batches` itself while no listed worker joined and no batch emptied. */
+function nextPreloadBatches(
+  batches: ReadonlyArray<PreloadBatch>,
+  lists: CourierWorkerLists,
+): ReadonlyArray<PreloadBatch> {
+  const listed = new Map(
+    [...lists.working, ...lists.failed].map((worker) => [worker.id, worker]),
+  );
+  const kept = batches.filter((batch) =>
+    batch.workers.some((worker) => listed.has(worker.id)),
+  );
+  const read = new Set(
+    kept.flatMap((batch) => batch.workers.map((worker) => worker.id)),
+  );
+  const joined = [...listed.values()]
+    .slice(0, GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS)
+    .filter((worker) => !read.has(worker.id));
+  if (joined.length === 0) {
+    return kept.length === batches.length ? batches : kept;
+  }
+  // A worker is in one batch at a time, so its first worker names a batch.
+  return [...kept, { key: joined[0].id, workers: joined }];
 }
 
 function hostWorkerChunks(
@@ -251,13 +311,13 @@ function HostWorkerModelsReader(props: {
     sameLabels,
   );
   useLayoutEffect(() => {
-    onModels((previous) => withHostModels(previous, hostId, labels));
-  }, [hostId, labels, onModels]);
+    onModels((previous) => withHostModels(previous, host, labels));
+  }, [host, labels, onModels]);
   useLayoutEffect(
     () => () => {
-      onModels((previous) => withHostModels(previous, hostId, NO_LABELS));
+      onModels((previous) => withHostModels(previous, host, NO_LABELS));
     },
-    [hostId, onModels],
+    [host, onModels],
   );
   return null;
 }
@@ -362,16 +422,25 @@ function chunks(
   );
 }
 
+/**
+ * `models` with `labels` as all that is known of `host`'s own workers; names
+ * another reader gave the same computer's other workers stay.
+ */
 function withHostModels(
   models: WorkerModels,
-  hostId: string,
+  host: HostWorkerChunks,
   labels: ReadonlyMap<string, string>,
 ): WorkerModels {
+  const { hostId, chunkIndexByChatId } = host;
   const current = models.get(hostId) ?? NO_LABELS;
-  if (sameLabels(current, labels)) return models;
+  const merged = new Map([
+    ...[...current].filter(([chatId]) => !chunkIndexByChatId.has(chatId)),
+    ...labels,
+  ]);
+  if (sameLabels(current, merged)) return models;
   const next = new Map(models);
-  if (labels.size === 0) next.delete(hostId);
-  else next.set(hostId, labels);
+  if (merged.size === 0) next.delete(hostId);
+  else next.set(hostId, merged);
   return next;
 }
 

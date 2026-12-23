@@ -20,12 +20,34 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
-import type { CourierWorker } from "@/components/courier/courier-worker-lists";
+import {
+  useCourierWorkerLists,
+  type CourierWorker,
+} from "@/components/courier/courier-worker-lists";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
+import {
+  CourierLineContext,
+  CourierSkinContext,
+} from "@/components/courier/courier-skin-context";
+import { CourierWorkersProvider } from "@/components/courier/courier-workers";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  createNotificationIndicatorsStore,
+  NotificationIndicatorsContext,
+} from "@/components/notifications/notification-indicator-context";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
+import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -42,6 +64,9 @@ const clientsByHost = vi.hoisted(
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
     hostId === null ? null : (clientsByHost.get(hostId) ?? null),
+}));
+vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
+  useFleetNotificationIndicators: () => [],
 }));
 vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: (props: {
@@ -453,6 +478,128 @@ afterEach(() => {
   resetNegotiatedManifests();
   clientsByHost.clear();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
+});
+
+interface PreloadWorker {
+  readonly id: string;
+  readonly harnessId: string;
+}
+
+function taskChats(workers: ReadonlyArray<PreloadWorker>) {
+  return [
+    chatProjection(CHAT_ID, { chatKind: "bot", hostId: HOST_ID }),
+    ...workers.map(({ id, harnessId }) =>
+      chatProjection(id, {
+        chatKind: "agent",
+        parentId: CHAT_ID,
+        hostId: HOST_ID,
+        title: `Worker ${id}`,
+        runSettingsSummary: harnessId,
+      }),
+    ),
+  ];
+}
+
+function allWorking(ids: ReadonlyArray<string>): void {
+  __setAgentActivityStateForTests(
+    { [EPIC_ID]: { working: [...ids], turn: [...ids] } },
+    "local",
+    "connected",
+  );
+}
+
+function ProvidedLine(): ReactNode {
+  return (
+    <CourierWorkingLine
+      epicId={EPIC_ID}
+      chatId={CHAT_ID}
+      self={{ id: CHAT_ID, title: "Bot", activity: "turn", hostId: HOST_ID }}
+      workers={useCourierWorkerLists()}
+      stopTargets={[]}
+      working
+      stepShown
+    />
+  );
+}
+
+describe("worker model names read before the list opens", () => {
+  afterEach(() => {
+    coolAllEpics();
+  });
+
+  it("shows them as the list opens, and asks for a joining worker alone", async () => {
+    const one = worker("one", "codex", {});
+    const two = worker("two", "claude", {});
+    const view = fixture({
+      workers: [one, two],
+      settingsFor: undefined,
+      unsupported: false,
+      batchError: false,
+      failBatchForChatId: undefined,
+    });
+    warmEpic(EPIC_ID, taskChats([{ id: "one", harnessId: "codex" }]));
+    allWorking(["one"]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("the task is not warm");
+    render(
+      <QueryClientProvider client={view.queryClient}>
+        <NotificationIndicatorsContext.Provider
+          value={createNotificationIndicatorsStore({ epics: {}, chats: {} })}
+        >
+          <EpicSessionContext value={handle}>
+            <CourierLineContext value>
+              <CourierSkinContext value>
+                <TabHostProvider hostId={HOST_ID}>
+                  <TooltipProvider>
+                    <CourierWorkersProvider epicId={EPIC_ID} chatId={CHAT_ID}>
+                      <ProvidedLine />
+                    </CourierWorkersProvider>
+                  </TooltipProvider>
+                </TabHostProvider>
+              </CourierSkinContext>
+            </CourierLineContext>
+          </EpicSessionContext>
+        </NotificationIndicatorsContext.Provider>
+      </QueryClientProvider>,
+    );
+    const asked = () =>
+      callsFor(view, "epic.getChatRunSettingsBatch").map(
+        (call) => call.chatIds,
+      );
+    await waitFor(() => {
+      expect(callsFor(view, "agent.gui.listModels")).toHaveLength(1);
+      expect(view.queryClient.isFetching()).toBe(0);
+    });
+    expect(asked()).toEqual([["one"]]);
+
+    act(() => {
+      setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
+    });
+    expect(
+      within(row("one")).getByTestId("courier-worker-model").textContent,
+    ).toBe("GPT-6.3-Astra");
+
+    act(() => {
+      setWorkerListOpen(EPIC_ID, CHAT_ID, null);
+    });
+    const before = asked().length;
+    const chats = taskChats([
+      { id: "one", harnessId: "codex" },
+      { id: "two", harnessId: "claude" },
+    ]);
+    act(() => {
+      handle.store.setState({
+        chats: {
+          allIds: chats.map((chat) => chat.id),
+          byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+        },
+      });
+      allWorking(["one", "two"]);
+    });
+    await waitFor(() => {
+      expect(asked().slice(before)).toEqual([["two"]]);
+    });
+  });
 });
 
 describe("worker model names", () => {
