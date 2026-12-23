@@ -1546,10 +1546,13 @@ describe("the finger count after the debugger puts fingers down", () => {
   const first = { id: 1, x: 40, y: 50 };
   const second = { id: 2, x: 60, y: 50 };
   const third = { id: 3, x: 80, y: 50 };
-  /** The lift of a finger that never was down, its id one no phone uses. */
+  /**
+   * The lift of a finger that never was down: 31 is the highest id Chromium
+   * takes, and no finger has it here.
+   */
   const evening = (sessionId: string | undefined) => ({
     type: "touchEnd",
-    ids: [1_000_000],
+    ids: [31],
     sessionId,
   });
   const sent = (
@@ -1622,6 +1625,43 @@ describe("the finger count after the debugger puts fingers down", () => {
       evening(undefined),
       sent("touchStart", [1, 2, 3], undefined),
       evening(undefined),
+    ]);
+  });
+
+  it.each([
+    { down: { ...first, id: 31 }, joining: { ...second, id: 30 }, lifted: 29 },
+    { down: first, joining: { ...second, id: 31 }, lifted: 30 },
+  ])(
+    "lifts finger $lifted, the highest no finger has, when finger $joining.id joins finger $down.id",
+    async ({ down, joining, lifted }) => {
+      const { dispatch, touches } = await readyTouches();
+
+      await dispatch(touchCommand("touchStart", [down]));
+      await dispatch(touchCommand("touchStart", [down, joining]));
+
+      expect(touches()).toEqual([
+        sent("touchStart", [down.id], undefined),
+        sent("touchStart", [down.id, joining.id], undefined),
+        sent("touchEnd", [lifted], undefined),
+      ]);
+    },
+  );
+
+  it("gives both extra lifts of three fingers put down together the highest id none of them has", async () => {
+    const { dispatch, touches } = await readyTouches();
+
+    await dispatch(
+      touchCommand("touchStart", [
+        { ...first, id: 31 },
+        { ...second, id: 30 },
+        { ...third, id: 1 },
+      ]),
+    );
+
+    expect(touches()).toEqual([
+      sent("touchStart", [31, 30, 1], undefined),
+      sent("touchEnd", [29], undefined),
+      sent("touchEnd", [29], undefined),
     ]);
   });
 
