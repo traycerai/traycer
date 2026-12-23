@@ -238,6 +238,7 @@ beforeEach(() => {
   requestHostUpdate.mockClear();
   vi.mocked(useOlderHostUpdate).mockReturnValue({
     update: requestHostUpdate,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,

@@ -572,6 +572,7 @@ import {
   deriveHostUpdateMenuVersion,
   runLaunchHostConvergeReconcile,
 } from "../../startup/host-launch-converge";
+import { MINIMUM_HOST_VERSION } from "@traycer/protocol/host/minimum-host-version";
 import { probeHostActivityBusy } from "@traycer-clients/shared/host-client/host-activity-probe";
 import { ownProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
@@ -21507,6 +21508,94 @@ describe("manual Update now selects the carried archive", () => {
     expect(commands("apply")).toHaveLength(0);
     assertNoHostDial();
   });
+
+  it("asks a host too old for this app about its work before it unpacks anything, and keeps the update waiting", async () => {
+    writeInstallRecord("production", {
+      version: "1.5.4",
+      runtimeVersion: "1.5.4",
+    });
+    writePidMetadata("production", { version: "1.5.4", pid: process.pid });
+    writeCarriedDescriptor("1.6.0");
+    vi.mocked(runBundledTraycerCliJson).mockRejectedValue(new Error("offline"));
+    vi.mocked(probeHostActivityBusy).mockResolvedValue(true);
+    const controller = newController("production");
+
+    await expect(controller.applyStaged("manual", false)).resolves.toEqual({
+      kind: "busy",
+      continuation: "retry-with-force",
+      message: expect.stringContaining("work in progress"),
+    });
+
+    expect(commands("ensure")).toHaveLength(0);
+    await vi.waitFor(async () => {
+      expect((await controller.getStatus()).olderHostUpdate).toEqual({
+        kind: "host-busy",
+        message: expect.stringContaining("work in progress"),
+      });
+    });
+  });
+
+  it("forces the restart onto an update that is installed while the old host still runs", async () => {
+    writeInstallRecord("production", {
+      version: MINIMUM_HOST_VERSION,
+      runtimeVersion: MINIMUM_HOST_VERSION,
+    });
+    writePidMetadata("production", { version: "1.5.4", pid: process.pid });
+    writeCarriedDescriptor(MINIMUM_HOST_VERSION);
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    vi.mocked(runBundledTraycerCliJson).mockRejectedValue(new Error("offline"));
+    const controller = newController("production");
+    const activate = vi
+      .spyOn(controller, "activateInstalled")
+      .mockResolvedValue({ kind: "ok", value: { activated: true } });
+
+    await controller.applyStaged("manual", true);
+
+    expect(activate).toHaveBeenCalledExactlyOnceWith(true, false);
+  });
+
+  it.each([
+    ["the release list has nothing newer", "1.5.4", "no-update"],
+    ["the release list can't be reached", null, "check-failed"],
+    ["a newer host is listed but not here", "1.6.0", "check-failed"],
+  ])(
+    "says whether an update could be looked for when %s",
+    async (_case, latest, kind) => {
+      writeInstallRecord("production", {
+        version: "1.5.4",
+        runtimeVersion: "1.5.4",
+      });
+      writePidMetadata("production", { version: "1.5.4", pid: process.pid });
+      if (latest === null) {
+        vi.mocked(runBundledTraycerCliJson).mockRejectedValue(
+          new Error("offline"),
+        );
+      } else {
+        vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+          availableSnapshotFixture(latest, [latest]),
+        );
+      }
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValue(
+        new Error("download failed"),
+      );
+      const controller = newController("production");
+
+      await expect(controller.applyStaged("manual", false)).resolves.toEqual({
+        kind: "ok",
+        value: {
+          appliedVersion: "1.5.4",
+          runningActivated: true,
+          applied: false,
+        },
+      });
+
+      await vi.waitFor(async () => {
+        expect((await controller.getStatus()).olderHostUpdate).toEqual({
+          kind,
+        });
+      });
+    },
+  );
 
   it("installs the carried archive when an older stage exists, and launch still applies with --respect-hold", async () => {
     writeInstallRecord("production", {

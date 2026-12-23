@@ -145,6 +145,7 @@ vi.mock("@/hooks/epic/use-epic-session-host-client", () => {
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: () => undefined,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,

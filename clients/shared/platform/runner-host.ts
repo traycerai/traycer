@@ -3060,7 +3060,28 @@ export interface HostControllerStatus {
    * and none for another user's.
    */
   readonly updateDeferral: HostUpdateDeferral | null;
+  /**
+   * What became of an update a person asked for while the host running here is
+   * too old for this app, or `null`. In every state but `failed` desktop main
+   * keeps trying by itself.
+   */
+  readonly olderHostUpdate?: OlderHostUpdateState | null;
 }
+
+/** See `HostControllerStatus.olderHostUpdate`. */
+export type OlderHostUpdateState =
+  /** The host has work in progress. `message` is the refusal, for the prompt to end it. */
+  | { readonly kind: "host-busy"; readonly message: string }
+  /** Whether there is a newer host could not be found out. */
+  | { readonly kind: "check-failed" }
+  /** The release list has no newer host for this computer. */
+  | { readonly kind: "no-update" }
+  /** An attempt desktop main made by itself failed; it makes no more. */
+  | {
+      readonly kind: "failed";
+      readonly message: string;
+      readonly errorCode: string | null;
+    };
 
 /** See `HostControllerStatus.updateDeferral`. */
 export interface HostUpdateDeferral {
