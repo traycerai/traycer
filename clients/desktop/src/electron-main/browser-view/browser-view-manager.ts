@@ -563,6 +563,8 @@ export class BrowserViewManager {
       displayScaleFactor: options.displayScaleFactor,
       windowZoom: options.windowZoom,
       isWindowFocused: options.isWindowFocused,
+      windowPage: (windowId) =>
+        options.getFocusWindow(windowId)?.webContents ?? null,
       pointerScreenPoint: options.pointerScreenPoint,
       windowScreenPoint: options.windowScreenPoint,
       onRescaled: (entry) => {

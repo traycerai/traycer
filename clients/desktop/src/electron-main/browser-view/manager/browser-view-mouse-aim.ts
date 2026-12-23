@@ -9,10 +9,11 @@ export type MouseButton = NonNullable<MouseInputEvent["button"]>;
 export type MouseSender = "person" | "other";
 
 /**
- * The page got the press as it was, or gets it after the change, or got it
- * aimed from here, or never gets it.
+ * The page got the press as it was, or gets it if the window's own page says it
+ * is this one's, or gets it after the change, or got it aimed from here, or
+ * never gets it.
  */
-type PressOutcome = "passed" | "held" | "sent" | "dropped";
+type PressOutcome = "passed" | "asked" | "held" | "sent" | "dropped";
 
 /** One press of the person's, until its release. */
 interface Press {
@@ -21,6 +22,8 @@ interface Press {
   point: Point | null;
   /** A page embedded in the tab's has it, in a process of its own. */
   isInFrame: boolean;
+  /** Settles once it is no longer "asked". */
+  readonly answered: Promise<void>;
 }
 
 /** The person's press or release, on its way to the page from here. */
@@ -42,6 +45,9 @@ export interface AimedMouse {
   readonly onSend: (isInFrame: boolean) => void;
 }
 
+/** Instead of a point of the window's page, for when the tab's place is not known. */
+const OFF_PAGE: Point = { x: -1, y: -1 };
+
 const HELD_BUTTON = {
   left: "leftbuttondown",
   middle: "middlebuttondown",
@@ -56,8 +62,7 @@ interface PageLayout {
 }
 
 /** Where the window draws the page, which maps a point on the screen into it. */
-interface PagePlacement {
-  readonly scale: number;
+interface PagePlacement extends PageLayout {
   /** Screen pixels the window draws for each of the page's. */
   readonly squeeze: number;
   /** The page's corner on the screen, by the last move over it or the window's report. */
@@ -73,8 +78,13 @@ interface PagePlacement {
  * while one is on its way waits behind it.
  */
 export class BrowserViewMouseAim {
-  private layout: PageLayout | null = null;
-  private placed: PagePlacement = { scale: 1, squeeze: 1, corner: null };
+  private placed: PagePlacement = {
+    scale: 1,
+    width: 0,
+    height: 0,
+    squeeze: 1,
+    corner: null,
+  };
   /** The placement before the last change, until an event arrives at the new one. */
   private previous: PagePlacement | null = null;
   private isChanging = false;
@@ -122,15 +132,14 @@ export class BrowserViewMouseAim {
   beginChange(layout: PageLayout, holdsPresses: boolean): void {
     const isChange =
       layout.scale !== this.placed.scale ||
-      this.layout?.width !== layout.width ||
-      this.layout.height !== layout.height;
-    this.layout = layout;
+      layout.width !== this.placed.width ||
+      layout.height !== this.placed.height;
     if (holdsPresses && isChange) {
       this.previous = this.placed;
       this.isChanging = true;
       this.changes += 1;
     }
-    this.placed = { ...this.placed, scale: layout.scale };
+    this.placed = { ...this.placed, ...layout };
   }
 
   /**
@@ -149,9 +158,10 @@ export class BrowserViewMouseAim {
   dropHeld(): void {
     let hasDropped = false;
     for (const { press } of this.held) {
-      if (press?.outcome !== "held") continue;
+      if (press?.outcome !== "held" && press?.outcome !== "asked") continue;
+      // One still asked about may not be the page's at all.
+      hasDropped ||= press.outcome === "held";
       press.outcome = "dropped";
-      hasDropped = true;
     }
     if (hasDropped) this.onPressDropped();
   }
@@ -162,6 +172,10 @@ export class BrowserViewMouseAim {
     this.isDelivering = true;
     while (!this.isChanging && this.held.length > 0) {
       const next = this.held[0];
+      if (next.press?.outcome === "asked") {
+        await next.press.answered;
+        continue;
+      }
       if (next.press?.outcome === "dropped" || (await this.sendAimed(next)))
         this.held.shift();
     }
@@ -253,10 +267,46 @@ export class BrowserViewMouseAim {
       point: this.pagePoint(mouse),
       // An event over an embedded page counts from that page's corner.
       isInFrame: !isHeld && at !== null && !isNear(at, mouse),
+      answered: Promise.resolve(),
     };
     this.presses.set(buttonOf(mouse), press);
     if (isHeld) this.hold({ mouse, press });
     return isHeld;
+  }
+
+  /**
+   * The person pressed at a point of this page, and the window's own page got
+   * it: Chromium takes one there while the page's box changes. It waits in its
+   * turn for `ask` to tell whether the page was meant.
+   */
+  takeWindowPress(mouse: MouseInputEvent, ask: () => Promise<boolean>): void {
+    const button = buttonOf(mouse);
+    // The one before has ended, wherever its release went.
+    this.presses.delete(button);
+    if (!this.isOnPage(mouse)) return;
+    const press: Press = {
+      outcome: "asked",
+      point: this.pagePoint(mouse),
+      isInFrame: false,
+      answered: ask().then((isMeant) => {
+        if (press.outcome === "asked")
+          press.outcome = isMeant ? "held" : "dropped";
+        if (!isMeant && this.presses.get(button) === press)
+          this.presses.delete(button);
+      }),
+    };
+    this.presses.set(button, press);
+    this.hold({ mouse: { ...mouse, ...OFF_PAGE }, press });
+  }
+
+  /** The window's own page got the release of a press that is this page's. */
+  takeWindowRelease(mouse: MouseInputEvent): void {
+    const button = buttonOf(mouse);
+    const press = this.presses.get(button);
+    if (press === undefined) return;
+    this.presses.delete(button);
+    if (press.outcome !== "dropped")
+      this.hold({ mouse: { ...mouse, ...OFF_PAGE }, press });
   }
 
   private takeRelease(mouse: MouseInputEvent, waits: boolean): boolean {
@@ -291,6 +341,23 @@ export class BrowserViewMouseAim {
       isNear(old, mouse) &&
       distance(old, mouse) < distance(at, mouse)
     );
+  }
+
+  /** Whether `mouse` is on the page, where it is now or was before the change. */
+  private isOnPage(mouse: MouseInputEvent): boolean {
+    return [this.placed, this.previous].some((placement) => {
+      if (placement === null) return false;
+      const at = pointIn({ ...placement, scale: 1 }, mouse);
+      return (
+        at !== null &&
+        // With no size known the window's page alone can tell.
+        (placement.width === 0 ||
+          (at.x >= 0 &&
+            at.y >= 0 &&
+            at.x < placement.width &&
+            at.y < placement.height))
+      );
+    });
   }
 
   /** `mouse`'s place in the page's own pixels. */

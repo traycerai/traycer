@@ -2251,6 +2251,7 @@ describe("DesktopTouchGestures", () => {
       windowZoom: () => 1,
       isWindowFocused: () => true,
       pointerScreenPoint: () => ({ x: 0, y: 0 }),
+      windowPage: () => null,
       windowScreenPoint: (_windowId, point) => point,
       onRescaled: () => undefined,
       onPressDropped: () => undefined,

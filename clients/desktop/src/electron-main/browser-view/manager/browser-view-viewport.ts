@@ -9,6 +9,7 @@ import type {
   BrowserViewGuestViewportResult,
   BrowserViewGuestViewportRequested,
 } from "@traycer-clients/shared/platform/browser-view";
+import type { BrowserGuestPressReport } from "../../../ipc-contracts/browser-guest-press-types";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import { describeLogError, log } from "../../app/logger";
 import type { BrowserViewZoomLockTarget } from "../browser-view-port";
@@ -22,7 +23,10 @@ import {
   type BrowserViewSend,
 } from "./browser-view-entry";
 import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
-import { isButtonless } from "./browser-view-agent-focus";
+import {
+  isButtonless,
+  type BrowserViewFocusHostWebContents,
+} from "./browser-view-agent-focus";
 import type { BrowserViewAnnotationHost } from "./browser-view-annotation-host";
 import type { BrowserViewDrawHolds } from "./browser-view-draw-holds";
 import { applyEntryZoom } from "./browser-view-entry-factory";
@@ -30,6 +34,7 @@ import type { BrowserViewDebugSessions } from "./debug-session-for";
 import {
   BrowserViewMouseAim,
   buttonOf,
+  isNear,
   type AimedMouse,
   type MouseButton,
   type MouseSender,
@@ -69,6 +74,10 @@ export interface BrowserViewPhoneDensityOptions {
   readonly pointerScreenPoint: () => Point;
   readonly windowZoom: (windowId: string) => number;
   readonly isWindowFocused: (windowId: string) => boolean;
+  /** The window's own page; null once the window is gone. */
+  readonly windowPage: (
+    windowId: string,
+  ) => Pick<BrowserViewFocusHostWebContents, "on"> | null;
   /** Where a point of the window's own page is on the screen; null once the window is gone. */
   readonly windowScreenPoint: (windowId: string, point: Point) => Point | null;
   /** The guest's box changed scale under an unchanged page layout. */
@@ -137,12 +146,29 @@ interface PendingPresentation {
   readonly timer: NodeJS.Timeout;
 }
 
+/** The buttons the window's page answers for: not back, forward or none. */
+const WINDOW_BUTTONS: ReadonlySet<string> = new Set([
+  "left",
+  "middle",
+  "right",
+]);
+
+/** A press the window's own page got, that may have been meant for `entry`. */
+interface AskedPress {
+  readonly entry: BrowserViewEntry;
+  readonly mouse: MouseInputEvent;
+  readonly answer: (isMeant: boolean) => void;
+}
+
 /** Orders native metrics with the persistent renderer guest's intrinsic size. */
 export class BrowserViewViewport {
   private readonly states = new Map<BrowserViewEntry, ViewportEntry>();
   private readonly pending = new Map<string, PendingPresentation>();
   private phoneDensity: BrowserViewPhoneDensityOptions | null = null;
   private lastPointer: Point | null = null;
+  /** The window pages whose mouse is read already. */
+  private readonly readPages = new WeakSet<object>();
+  private readonly askedPresses = new Set<AskedPress>();
   private debugSessions: BrowserViewDebugSessions | null = null;
   private embedderZoomLockTarget:
     | ((windowId: string) => BrowserViewZoomLockTarget | null)
@@ -498,6 +524,56 @@ export class BrowserViewViewport {
     else this.endPersonMouse(entry, state);
   }
 
+  /** Reads the mouse of the window's own page, which can get a tab's press. */
+  private readWindowMouse(windowId: string): void {
+    const page = this.phoneDensity?.windowPage(windowId) ?? null;
+    if (page === null || this.readPages.has(page)) return;
+    this.readPages.add(page);
+    page.on("before-mouse-event", (_event: Event, mouse: MouseInputEvent) => {
+      if (!isButtonEvent(mouse) || !WINDOW_BUTTONS.has(buttonOf(mouse))) return;
+      for (const [entry, { mouseAim }] of this.states) {
+        if (entry.identity.lifecycleWindowId !== windowId) continue;
+        if (mouse.type === "mouseUp") mouseAim.takeWindowRelease(mouse);
+        else
+          mouseAim.takeWindowPress(mouse, () => this.askWindow(entry, mouse));
+      }
+    });
+  }
+
+  /** Whether the window's page finds `entry`'s tab under the press it got. */
+  private async askWindow(
+    entry: BrowserViewEntry,
+    mouse: MouseInputEvent,
+  ): Promise<boolean> {
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    const asked: AskedPress = { entry, mouse, answer: resolve };
+    this.askedPresses.add(asked);
+    try {
+      return await withinViewportDeadline(
+        () => promise,
+        () => new Error("The window did not say whose press it got."),
+      );
+    } catch {
+      return false;
+    } finally {
+      this.askedPresses.delete(asked);
+    }
+  }
+
+  answerWindowPress(windowId: string, report: BrowserGuestPressReport): void {
+    const zoom = this.phoneDensity?.windowZoom(windowId) ?? 1;
+    const about = Array.from(this.askedPresses).filter(
+      ({ entry, mouse }) =>
+        entry.identity.lifecycleWindowId === windowId &&
+        buttonOf(mouse) === report.button &&
+        isNear({ x: mouse.x / zoom, y: mouse.y / zoom }, report),
+    );
+    for (const { entry, mouse, answer } of about) {
+      if (mouse === about[0].mouse)
+        answer(entry.identity.registrationId === report.registrationId);
+    }
+  }
+
   /**
    * Sends the person's press or release the page has yet to get. Electron
    * takes one only to the tab's own page, so one for a page embedded in it
@@ -812,6 +888,7 @@ export class BrowserViewViewport {
     }
     state.latest = input;
     this.states.set(entry, state);
+    this.readWindowMouse(entry.identity.lifecycleWindowId);
     const applied = state.work.then(async () => {
       this.requireCurrent(entry, state, input);
       if (

@@ -171,6 +171,10 @@ export function browserZoomStepForKey(key: string): 1 | -1 | 0 | null {
   return null;
 }
 
+/** Names a guest's registration on the element that holds its `<webview>`. */
+export const BROWSER_GUEST_REGISTRATION_ATTRIBUTE =
+  "data-browser-guest-registration";
+
 /**
  * The person's input at a guest whose input is held, or whether the app page
  * holds keyboard focus for that guest (`focused`, `blurred`).

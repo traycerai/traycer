@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { BrowserViewportGeometry } from "@traycer/protocol/host/browser/viewport";
@@ -2069,6 +2070,8 @@ function createPhoneDensityViewportHarness(input: {
   readonly setWindowFocused: (focused: boolean) => void;
   /** From now on the window cannot say where it is on the screen. */
   readonly loseWindow: () => void;
+  /** The window's own page, whose mouse the viewport reads. */
+  readonly windowPage: EventEmitter;
 } {
   const events: string[] = [];
   const rescales: boolean[] = [];
@@ -2159,7 +2162,9 @@ function createPhoneDensityViewportHarness(input: {
     () => false,
     () => ({ release: () => undefined }),
   );
+  const windowPage = new EventEmitter();
   viewport.configurePhoneDensity({
+    windowPage: (windowId) => (windowId === "window-1" ? windowPage : null),
     ensureDebugSession: (entry) => debugSessions.ensure(entry),
     displayScaleFactor: () => displayScale,
     pointerScreenPoint: () => pointer,
@@ -2220,6 +2225,7 @@ function createPhoneDensityViewportHarness(input: {
     loseWindow: () => {
       windowOrigin = null;
     },
+    windowPage,
   };
 }
 
@@ -2699,7 +2705,6 @@ describe("BrowserViewViewport phone density", () => {
   const ON_THE_TAB: Point = { x: 510, y: 400 };
   const OFF_THE_TAB: Point = { x: 2_000, y: 400 };
 
-  /** A tab the phone holds on a 2x display, and the person's mouse. */
   /**
    * Lets what is sent from here reach the page. The way there is all
    * promises, so it is over by the next task.
@@ -2709,6 +2714,7 @@ describe("BrowserViewViewport phone density", () => {
     else await new Promise((resolve) => setImmediate(resolve));
   }
 
+  /** A tab the phone holds on a 2x display, and the person's mouse. */
   function phoneHeldTab(touch: boolean) {
     return phoneHeldTabInWindow(touch, 1);
   }
@@ -4978,6 +4984,7 @@ describe("BrowserViewViewport phone density", () => {
         readonly presentations: PhoneDensityPresentation[];
         readonly webContents: PhoneDensityWebContents;
         readonly onLayoutLost: (callback: () => void) => void;
+        readonly windowPage: EventEmitter;
       };
       readonly enlarged: number;
       /** The presses and releases the page got, in order. */
@@ -6951,6 +6958,340 @@ describe("BrowserViewViewport phone density", () => {
         expect(tab.observed).toEqual(["press", "release"]);
       },
     );
+
+    describe("a press the window's own page got", () => {
+      /** Where the window's page starts on the screen. */
+      const PAGE_ORIGIN: Point = { x: 100, y: 50 };
+
+      /**
+       * A phone's tab with the person's mouse on it, and the window's page as
+       * main reads it and answers for it.
+       */
+      async function windowTab(windowZoom: number) {
+        const tab = await aimedTab({ ...PLAIN, windowZoom });
+        await tab.settled();
+        const { viewport, entry, windowPage } = tab.harness;
+        const { lifecycleWindowId, registrationId } = entry.identity;
+        /** The person's event at `at`, as the window's page gets it. */
+        const inWindow = (
+          type: "mouseDown" | "mouseUp",
+          at: Point,
+        ): MouseInputEvent => {
+          tab.pointAt(at);
+          const { globalX = 0, globalY = 0 } = tab.event(type, 1);
+          const mouse: MouseInputEvent = {
+            type,
+            button: "left",
+            x: globalX - PAGE_ORIGIN.x,
+            y: globalY - PAGE_ORIGIN.y,
+            globalX,
+            globalY,
+          };
+          windowPage.emit("before-mouse-event", {}, mouse);
+          return mouse;
+        };
+        /** The window's page says whose `mouse` was, in its own CSS pixels. */
+        const answer = (mouse: MouseInputEvent, named: string | null): void => {
+          viewport.answerWindowPress(lifecycleWindowId, {
+            button: "left",
+            x: mouse.x / windowZoom,
+            y: mouse.y / windowZoom,
+            registrationId: named,
+          });
+        };
+        return { ...tab, inWindow, answer, registrationId };
+      }
+
+      it.each([1, 1.25])(
+        "sends the tab a click the window's page got during a size change, once and at the right point, in a window at %s",
+        async (windowZoom) => {
+          vi.useFakeTimers();
+          const tab = await windowTab(windowZoom);
+          const end = await resizing(tab);
+
+          const press = tab.inWindow("mouseDown", UNDER);
+          tab.inWindow("mouseUp", UNDER);
+          tab.answer(press, tab.registrationId);
+          await sending();
+          expect(tab.reached).toEqual([]);
+          await end(true);
+
+          expect(tab.reached).toEqual(clickAt(UNDER, 1));
+          expect(tab.sent).toHaveBeenCalledTimes(2);
+          // The desktop takes the tab, as for any press of the person's.
+          expect(tab.observed).toEqual(["press", "release"]);
+        },
+      );
+
+      it("sends both when the window's page got the press and the tab the release", async () => {
+        vi.useFakeTimers();
+        const tab = await windowTab(1);
+        const end = await resizing(tab);
+
+        const press = tab.inWindow("mouseDown", UNDER);
+        tab.release(1);
+        tab.answer(press, tab.registrationId);
+        await sending();
+        expect(tab.reached).toEqual([]);
+        await end(true);
+
+        expect(tab.reached).toEqual(clickAt(UNDER, 1));
+        expect(tab.observed).toEqual(["press", "release"]);
+      });
+
+      it.each([{ release: "the window's page" }, { release: "the tab" }])(
+        "sends both when the answer comes after the change, the release in $release",
+        async ({ release }) => {
+          vi.useFakeTimers();
+          const tab = await windowTab(1);
+          const end = await resizing(tab);
+          const press = tab.inWindow("mouseDown", UNDER);
+          if (release === "the tab") tab.release(1);
+          else tab.inWindow("mouseUp", UNDER);
+          await end(true);
+          expect(tab.reached).toEqual([]);
+
+          tab.answer(press, tab.registrationId);
+          await sending();
+
+          expect(tab.reached).toEqual(clickAt(UNDER, 1));
+          expect(tab.observed).toEqual(["press", "release"]);
+        },
+      );
+
+      it("sends two clicks at one point in turn, each on its own answer", async () => {
+        vi.useFakeTimers();
+        const tab = await windowTab(1);
+        const end = await resizing(tab);
+        const presses = [1, 2].map(() => {
+          const press = tab.inWindow("mouseDown", UNDER);
+          tab.inWindow("mouseUp", UNDER);
+          return press;
+        });
+        await end(true);
+
+        tab.answer(presses[0], tab.registrationId);
+        await sending();
+        expect(tab.reached).toEqual(clickAt(UNDER, 1));
+        tab.answer(presses[1], tab.registrationId);
+        await sending();
+
+        expect(tab.reached).toEqual([
+          ...clickAt(UNDER, 1),
+          ...clickAt(UNDER, 1),
+        ]);
+      });
+
+      it.each([
+        { whose: "the app's own", named: null },
+        { whose: "another tab's", named: "registration-other" },
+      ])(
+        "sends the tab nothing for a press the window's page says is $whose, and leaves the tab the phone's",
+        async ({ named }) => {
+          vi.useFakeTimers();
+          const tab = await windowTab(1);
+          const end = await resizing(tab);
+          const press = tab.inWindow("mouseDown", UNDER);
+          tab.inWindow("mouseUp", UNDER);
+
+          tab.answer(press, named);
+          await end(true);
+
+          expect(tab.sent).not.toHaveBeenCalled();
+          expect(tab.reached).toEqual([]);
+          expect(tab.observed).toEqual([]);
+          // The next click on the tab goes through as it is.
+          const down = tab.press(1);
+          const up = tab.release(1);
+          expect(tab.reached).toHaveLength(2);
+          expect(tab.reached[0]).toBe(down);
+          expect(tab.reached[1]).toBe(up);
+        },
+      );
+
+      it("sends nothing for a press the window's page never answers for, and nothing on a late answer", async () => {
+        vi.useFakeTimers();
+        const tab = await windowTab(1);
+        const press = tab.inWindow("mouseDown", UNDER);
+        tab.inWindow("mouseUp", UNDER);
+        // A click made meanwhile waits its turn behind the one asked about.
+        tab.press(1);
+        tab.release(1);
+        expect(tab.reached).toEqual([]);
+
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(tab.reached).toEqual(clickAt(UNDER, 1));
+        tab.answer(press, tab.registrationId);
+        await sending();
+
+        expect(tab.reached).toEqual(clickAt(UNDER, 1));
+        expect(tab.sent).toHaveBeenCalledTimes(2);
+        expect(tab.observed).toEqual(["press", "release"]);
+      });
+
+      it("queues nothing for a press off the tab, so a click on the tab goes through at once", async () => {
+        vi.useFakeTimers();
+        const tab = await windowTab(1);
+        // Past the right edge of the tab's 390 pixels.
+        tab.inWindow("mouseDown", { x: 420, y: 300 });
+        tab.inWindow("mouseUp", { x: 420, y: 300 });
+        tab.pointAt(UNDER);
+
+        const down = tab.press(1);
+        const up = tab.release(1);
+
+        expect(tab.reached).toHaveLength(2);
+        expect(tab.reached[0]).toBe(down);
+        expect(tab.reached[1]).toBe(up);
+        expect(tab.sent).not.toHaveBeenCalled();
+      });
+
+      it.each(["back", "forward"])(
+        "queues nothing for the %s button in the window's page over the tab, so a click on the tab goes through at once",
+        async (button) => {
+          vi.useFakeTimers();
+          const tab = await windowTab(1);
+          tab.pointAt(UNDER);
+          const { globalX = 0, globalY = 0 } = tab.event("mouseDown", 1);
+          for (const type of ["mouseDown", "mouseUp"])
+            tab.harness.windowPage.emit(
+              "before-mouse-event",
+              {},
+              {
+                type,
+                button,
+                x: globalX - PAGE_ORIGIN.x,
+                y: globalY - PAGE_ORIGIN.y,
+                globalX,
+                globalY,
+              },
+            );
+
+          const down = tab.press(1);
+          const up = tab.release(1);
+
+          expect(tab.reached).toHaveLength(2);
+          expect(tab.reached[0]).toBe(down);
+          expect(tab.reached[1]).toBe(up);
+          expect(tab.sent).not.toHaveBeenCalled();
+        },
+      );
+
+      it("asks about a press while the tab's size is not yet known, and sends it to the tab once", async () => {
+        vi.useFakeTimers();
+        const tab = await windowTab(1);
+        const { viewport, entry } = tab.harness;
+        // As before a tab's first layout: a move shows its corner, nothing yet
+        // its size.
+        viewport.forget(entry);
+        const applied = viewport.apply(entry, {
+          ...PHONE_INPUT,
+          geometry: { width: 390, height: 844, dpr: 2 * tab.enlarged },
+        });
+        tab.moveOnto(1);
+
+        const press = tab.inWindow("mouseDown", UNDER);
+        tab.inWindow("mouseUp", UNDER);
+        tab.answer(press, tab.registrationId);
+        await applied;
+        await tab.settled();
+
+        expect(tab.reached).toEqual(clickAt(UNDER, tab.enlarged));
+      });
+
+      it("sends a release the window's page got at no point of its own when the tab is hidden before it goes out", async () => {
+        vi.useFakeTimers();
+        const tab = await windowTab(1);
+        await tab.settled();
+        const down = tab.press(1);
+        // What the window answers for this change: it no longer draws the tab.
+        tab.harness.setDrawnCorner(null);
+        const end = await resizing(tab);
+        tab.inWindow("mouseUp", UNDER);
+        expect(tab.reached).toEqual([down]);
+
+        await end(true);
+
+        expect(tab.reached).toEqual([
+          down,
+          expect.objectContaining({ type: "mouseUp", x: -1, y: -1 }),
+        ]);
+      });
+
+      it("sends nothing for a release the window's page got with no press known", async () => {
+        vi.useFakeTimers();
+        const tab = await windowTab(1);
+
+        tab.inWindow("mouseUp", UNDER);
+        await sending();
+
+        expect(tab.sent).not.toHaveBeenCalled();
+        expect(tab.reached).toEqual([]);
+        expect(tab.observed).toEqual([]);
+      });
+
+      it.each([
+        { during: "during a size change", change: true },
+        { during: "with no size change", change: false },
+      ])(
+        "sends nothing when the page is replaced while the press is asked about, $during",
+        async ({ change }) => {
+          vi.useFakeTimers();
+          const tab = await windowTab(1);
+          const end = change ? await resizing(tab) : null;
+          const press = tab.inWindow("mouseDown", UNDER);
+          tab.inWindow("mouseUp", UNDER);
+
+          tab.harness.viewport.noteDocumentReplaced(tab.harness.entry);
+          tab.answer(press, tab.registrationId);
+          await sending();
+          await end?.(true);
+
+          expect(tab.sent).not.toHaveBeenCalled();
+          expect(tab.reached).toEqual([]);
+          expect(tab.observed).toEqual([]);
+        },
+      );
+
+      it("gives the press to the tab the window's page names, of two in the window", async () => {
+        vi.useFakeTimers();
+        const tab = await windowTab(1);
+        const { entries, viewport } = tab.harness;
+        const webContents = new PhoneDensityWebContents(() => 2, "responsive");
+        const made = createEntry(webContents);
+        const names = { tabId: "tab-2", registrationId: "registration-2" };
+        const second: BrowserViewEntry = {
+          ...made,
+          guestKey: "guest-2",
+          surface: {
+            ...requireSurface(made),
+            viewTabId: "view-tab-2",
+            tileInstanceId: "tile-2",
+            pageSessionId: "page-2",
+          },
+          identity: {
+            ...made.identity,
+            ...names,
+            key: { ...made.identity.key, ...names },
+          },
+        };
+        entries.register(second);
+        await viewport.apply(second, { ...PHONE_INPUT, ...names });
+        const toSecond = vi.spyOn(webContents, "sendInputEvent");
+
+        const press = tab.inWindow("mouseDown", UNDER);
+        tab.inWindow("mouseUp", UNDER);
+        tab.answer(press, names.registrationId);
+        await sending();
+
+        expect(toSecond.mock.calls.map(([mouse]) => mouse.type)).toEqual([
+          "mouseDown",
+          "mouseUp",
+        ]);
+        expect(tab.sent).not.toHaveBeenCalled();
+        expect(tab.reached).toEqual([]);
+      });
+    });
 
     describe("over a page embedded from another site", () => {
       /** The embedded page's content, in the tab's own page pixels. */

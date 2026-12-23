@@ -1,7 +1,10 @@
 import { resolveMatchingChord } from "@/lib/keybindings/chord";
 import { isMac } from "@/lib/keybindings/platform";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
-import { browserZoomStepForKey } from "@traycer-clients/shared/platform/browser-view";
+import {
+  BROWSER_GUEST_REGISTRATION_ATTRIBUTE,
+  browserZoomStepForKey,
+} from "@traycer-clients/shared/platform/browser-view";
 import {
   browserScopedCommandForChord,
   isAppForwardedChord,
@@ -35,7 +38,6 @@ import {
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 
 const PERSISTENT_BROWSER_GUEST_HOST_TEST_ID = "persistent-browser-guest-host";
-const BROWSER_GUEST_REGISTRATION_ATTRIBUTE = "data-browser-guest-registration";
 const BROWSER_GUEST_STATE_ATTRIBUTE = "data-browser-guest-state";
 /** On the app element a guest is drawn over: its tile's surface. */
 const BROWSER_GUEST_TILE_ATTRIBUTE = "data-browser-guest-tile";

@@ -10,6 +10,7 @@ import type {
   BrowserAnnotationSetTargetChatLabelInput,
   BrowserAnnotationStartInput,
 } from "../../ipc-contracts/browser-annotation-types";
+import type { BrowserGuestPressReport } from "../../ipc-contracts/browser-guest-press-types";
 import type {
   BrowserSessionsStreamKey,
   BrowserSessionsStreamSend,
@@ -161,6 +162,14 @@ const guestHeldInputReportSchema: z.ZodType<BrowserViewGuestHeldInputReport> =
       })
       .strict(),
   ]);
+const guestPressReportSchema: z.ZodType<BrowserGuestPressReport> = z
+  .object({
+    button: z.enum(["left", "middle", "right"]),
+    x: z.number(),
+    y: z.number(),
+    registrationId: nonEmptyStringSchema.nullable(),
+  })
+  .strict();
 const pagePromptAnswerSchema: z.ZodType<BrowserViewPagePromptAnswer> = z
   .object({
     promptId: nonEmptyStringSchema,
@@ -390,6 +399,7 @@ export const browserViewIpcPayload = {
   guestDrawHoldApplied: guestDrawHoldAppliedSchema,
   guestFrameRehideResult: guestFrameRehideResultSchema,
   guestHeldInputReport: guestHeldInputReportSchema,
+  guestPressReport: guestPressReportSchema,
   pagePromptAnswer: pagePromptAnswerSchema,
   passkeyPickerAnswer: passkeyPickerAnswerSchema,
   agentFocusReport: agentFocusReportSchema,
