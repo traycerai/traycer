@@ -26,6 +26,7 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { TeamReadFailed } from "./team-read-failed";
 import { useConfigurationRevision } from "@/hooks/environment/use-configuration-revision";
+import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   usePhysicalHostOwnership,
@@ -129,6 +130,7 @@ export function ConfigurationSourceBoundary(props: {
     (props.section === "permissions" || props.section === "fallback"
       ? physicalOwnership
       : windowOwnership) !== "not-team";
+  const ownershipPending = useRegisteredHosts().isPending;
   const { list, descriptor } = useConfigurationTarget(target);
   const listFailed = list.isError;
   const source = useMemo<ConfigurationSource>(() => {
@@ -199,7 +201,7 @@ export function ConfigurationSourceBoundary(props: {
   const lines = authorityLinesOf(
     source,
     props.section,
-    listFailed,
+    { failed: listFailed, ownershipPending },
     descriptor.label,
   );
   return (
@@ -207,20 +209,23 @@ export function ConfigurationSourceBoundary(props: {
       key={JSON.stringify([viewerId, descriptor.environmentId])}
       value={source}
     >
-      {lines.readFailed ? (
-        <div className="px-5 pt-5">
-          <TeamReadFailed
-            message="Couldn't read these settings."
-            onRetry={() => void list.refetch()}
-          />
-        </div>
-      ) : null}
-      {lines.above === null ? null : (
-        <p className="px-5 pt-5 text-ui-sm text-muted-foreground">
-          {lines.above}
-        </p>
-      )}
-      {props.children}
+      {/* A page as tall as the pane gives up the line's height, not its foot. */}
+      <div className="flex h-full flex-col">
+        {lines.readFailed ? (
+          <div className="shrink-0 px-5 pt-5">
+            <TeamReadFailed
+              message="Couldn't read these settings."
+              onRetry={() => void list.refetch()}
+            />
+          </div>
+        ) : null}
+        {lines.above === null ? null : (
+          <p className="shrink-0 px-5 pt-5 text-ui-sm text-muted-foreground">
+            {lines.above}
+          </p>
+        )}
+        <div className="min-h-0 flex-1">{props.children}</div>
+      </div>
     </ConfigurationSourceContext.Provider>
   );
 }
@@ -241,8 +246,12 @@ interface AuthorityLines {
 function authorityLinesOf(
   source: ConfigurationSource,
   section: SettingsSectionId | null,
-  /** The configuration list's last re-read failed. */
-  readFailed: boolean,
+  read: {
+    /** The configuration list's last re-read failed. */
+    readonly failed: boolean;
+    /** Whether this computer is a team's is still being read. */
+    readonly ownershipPending: boolean;
+  },
   label: string,
 ): AuthorityLines {
   const none = { readFailed: false, above: null };
@@ -251,9 +260,11 @@ function authorityLinesOf(
     return none;
   if (mayChangeConfiguration(source.effectiveRole) && !source.transportReadOnly)
     return none;
-  if (readFailed && source.configuration === "team")
+  if (read.failed && source.configuration === "team")
     return { ...none, readFailed: true };
   if (section === "skills") return none;
+  // Personal is read-only until that is known, but nobody has said it is.
+  if (read.ownershipPending && source.configuration === "personal") return none;
   return { ...none, above: seeButNotChangeLine(label) };
 }
 

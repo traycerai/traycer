@@ -44,7 +44,7 @@ export function RoutingStepsTab(props: {
   // Only a step that is on has a place of its own to move.
   const on = draft.steps.filter((step) => step.on).map((step) => step.kind);
   return (
-    <div className="flex flex-col gap-4.5 p-4 sm:p-5">
+    <div className="flex flex-col gap-4.5 p-5">
       <section className="flex flex-col gap-3">
         <div>
           <h3 className="text-ui-base font-semibold">Try these in order</h3>
@@ -193,7 +193,7 @@ export function RoutingStepsTab(props: {
             <Button
               type="button"
               variant="link"
-              size="sm"
+              size="inline"
               onClick={() => setConfirmingReset(true)}
             >
               Reset model routing

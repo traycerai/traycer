@@ -1,7 +1,10 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
-import { cn } from "@/lib/utils";
+import { SettingsMasterDetail } from "@/components/settings/settings-master-detail";
+import { Button } from "@/components/ui/button";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   addTier,
   discardBlankTiers,
@@ -58,7 +61,8 @@ export function RoutingTiersTab(props: {
 }): ReactNode {
   const { draft, readOnly, onEdit, onSelect } = props;
   const catalogs = useRoutingCatalogs();
-  // On a narrow page the list and one tier take turns.
+  const mobile = useIsMobileViewport();
+  // On a phone the list and one tier take turns.
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   // Where focus goes once the change just made is on the page.
@@ -75,8 +79,8 @@ export function RoutingTiersTab(props: {
     null;
 
   const select = (key: string): void => {
-    // Takes focus only on a narrow page, where the list it was in is hidden:
-    // on a wide one the button is not shown.
+    // Takes focus only on a phone, where the list it was in is gone: on a wide
+    // page there is no such button.
     afterRender.current = (page) => focusFirst(page, "[data-tier-back]");
     onEdit((current) => discardBlankTiers(current, key));
     onSelect(key);
@@ -135,39 +139,53 @@ export function RoutingTiersTab(props: {
     });
   };
 
+  const list = (
+    <RoutingTierRail
+      tiers={draft.tiers}
+      selectedKey={selected?.key ?? null}
+      readOnly={readOnly}
+      onSelect={select}
+      onMove={(from, to) => onEdit((current) => moveTier(current, from, to))}
+      onNewTier={() => {
+        const tier = newTier();
+        afterRender.current = (page) => {
+          page
+            .querySelector(SELECTED_ROW)
+            ?.scrollIntoView({ block: "nearest" });
+          focusFirst(page, '[aria-label="Tier name"]');
+        };
+        onEdit((current) => addTier(current, tier));
+        onSelect(tier.key);
+        setOpen(true);
+      }}
+    />
+  );
+  const back = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      data-tier-back
+      onClick={() => {
+        afterRender.current = (page) => focusFirst(page, SELECTED_ROW);
+        onEdit((current) => discardBlankTiers(current, null));
+        setOpen(false);
+      }}
+    >
+      <ArrowLeft aria-hidden />
+      Tiers
+    </Button>
+  );
+  const phoneNav = open ? back : list;
+
   return (
-    <div ref={root} className="@container flex flex-col">
-      <div className="flex flex-col @2xl:grid @2xl:h-[60dvh] @2xl:grid-cols-[minmax(0,1fr)_minmax(0,2.5fr)]">
-        <RoutingTierRail
-          tiers={draft.tiers}
-          selectedKey={selected?.key ?? null}
-          readOnly={readOnly}
-          className={cn(
-            "@max-2xl:max-h-[60dvh] @2xl:border-r @2xl:border-border",
-            open && "@max-2xl:hidden",
-          )}
-          onSelect={select}
-          onMove={(from, to) =>
-            onEdit((current) => moveTier(current, from, to))
-          }
-          onNewTier={() => {
-            const tier = newTier();
-            afterRender.current = (page) => {
-              page
-                .querySelector(SELECTED_ROW)
-                ?.scrollIntoView({ block: "nearest" });
-              focusFirst(page, '[aria-label="Tier name"]');
-            };
-            onEdit((current) => addTier(current, tier));
-            onSelect(tier.key);
-            setOpen(true);
-          }}
-        />
-        <div
-          className={cn(
-            "min-w-0 overflow-y-auto p-4",
-            !open && "@max-2xl:hidden",
-          )}
+    <div ref={root} className="flex flex-col md:h-full md:min-h-0">
+      <div className="md:min-h-0 md:flex-1">
+        <SettingsMasterDetail
+          railLabel="Tiers"
+          rail={mobile ? null : list}
+          mobileSelect={mobile ? phoneNav : null}
+          phoneDetailHidden={!open}
         >
           {selected === null ? null : (
             <RoutingTierDetail
@@ -177,21 +195,15 @@ export function RoutingTiersTab(props: {
               tier={selected}
               readOnly={readOnly}
               providerNotice={props.providerNotice}
-              backClassName="@2xl:hidden"
-              onBack={() => {
-                afterRender.current = (page) => focusFirst(page, SELECTED_ROW);
-                onEdit((current) => discardBlankTiers(current, null));
-                setOpen(false);
-              }}
               onEdit={onEdit}
               onDelete={() => deleteTier(selected)}
               onRemoveModel={(index) => removeModel(selected, index)}
               onShowSteps={props.onShowSteps}
             />
           )}
-        </div>
+        </SettingsMasterDetail>
       </div>
-      <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-3 text-ui-sm">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border/60 px-5 py-3 text-ui-sm">
         If a model isn’t in any tier, use
         <RoutingSelect
           label="Tier for a model that isn’t in any tier"

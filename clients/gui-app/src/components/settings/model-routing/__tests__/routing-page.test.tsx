@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, type ReactElement, type ReactNode } from "react";
+import { Toaster } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
@@ -56,6 +57,12 @@ const lists = vi.hoisted(
     turnedOff: new Set(),
   }),
 );
+
+const viewport = vi.hoisted(() => ({ phone: false }));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
+  useIsMobileViewport: () => viewport.phone,
+}));
 
 vi.mock("@/components/settings/model-routing/use-provider-models", () => ({
   useProviderModels: (_client: unknown, harnessId: string) => ({
@@ -207,6 +214,7 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   return (
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>{props.children}</TooltipProvider>
+      <Toaster />
     </QueryClientProvider>
   );
 }
@@ -239,6 +247,7 @@ const tierRow = (name: RegExp) =>
 const ids = (policy: FallbackPolicy) => policy.tierGroups.map(({ id }) => id);
 
 beforeEach(() => {
+  viewport.phone = false;
   lists.models = {};
   lists.pending = new Set();
   lists.failed = new Set();
@@ -773,7 +782,9 @@ describe("saving", () => {
     await user.click(screen.getByRole("button", { name: "Remove sonnet" }));
 
     expect(await screen.findByText("Couldn't save.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Undo" })).toBeNull(),
+    );
   });
 
   it("resets to routing off with the default steps and tiers, after asking", async () => {
@@ -867,7 +878,7 @@ describe("tiers", () => {
     expect(document.activeElement).toBe(tierRow(/^tier 2sonnet/));
 
     await user.type(
-      screen.getByRole("searchbox", { name: "Search tiers" }),
+      screen.getByRole("textbox", { name: "Search tiers" }),
       "tier 37",
     );
     expect(
@@ -887,7 +898,7 @@ describe("tiers", () => {
     );
     mount(store, NO_COMPUTER);
     await user.type(
-      screen.getByRole("searchbox", { name: "Search tiers" }),
+      screen.getByRole("textbox", { name: "Search tiers" }),
       "tier 1",
     );
 
@@ -1031,14 +1042,23 @@ describe("tiers", () => {
     await user.click(button("Undo"));
     expect(focused()).toBe(tierRow(/^Standard/));
 
-    // A narrow page hides the list behind a tier, and the tier behind the list.
-    await user.click(tierRow(/^light/));
-    expect(focused()).toBe(button("All tiers"));
-    await user.click(button("All tiers"));
-    expect(focused()).toBe(tierRow(/^light/));
-
     await user.click(button("New tier"));
     expect(focused()).toBe(screen.getByRole("textbox", { name: "Tier name" }));
+  });
+
+  it("opens a tier over the list on a phone, and returns to its row", async () => {
+    viewport.phone = true;
+    const user = userEvent.setup();
+    const { store } = editable(policyWith({}));
+    mount(store, NO_COMPUTER);
+
+    await user.click(tierRow(/^light/));
+    expect(screen.queryByRole("list", { name: "Tiers" })).toBeNull();
+    const back = screen.getByRole("button", { name: "Tiers" });
+    expect(document.activeElement).toBe(back);
+
+    await user.click(back);
+    expect(document.activeElement).toBe(tierRow(/^light/));
   });
 
   it("leaves a row another window changed alone, and adds rather than replaces", async () => {

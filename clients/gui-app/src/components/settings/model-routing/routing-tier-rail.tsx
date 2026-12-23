@@ -1,7 +1,13 @@
 import { useId, useState, type ReactNode } from "react";
-import { Plus } from "lucide-react";
+import { Plus, Search, X } from "lucide-react";
+import { settingsRailRowClassName } from "@/components/settings/settings-rail-row";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@/components/ui/input-group";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { tierDisplayName, type RoutingTier } from "./routing-draft";
@@ -53,10 +59,12 @@ function RailRow(props: {
         sideOffset={undefined}
         align={undefined}
       >
-        <Button
+        <button
           type="button"
-          variant="pane-row"
-          size="card-row"
+          className={cn(
+            settingsRailRowClassName(selected),
+            "min-w-0 flex-col items-start gap-0.5",
+          )}
           {...drag}
           data-sort-focus={position}
           aria-current={selected ? "true" : undefined}
@@ -66,17 +74,15 @@ function RailRow(props: {
             if (!readOnly) reorderOnKey(event, position, count, onMove);
           }}
         >
-          <span className="flex min-w-0 flex-col items-start">
-            <span className="max-w-full truncate font-semibold">
-              {entry.tier.name === ""
-                ? "New tier"
-                : tierDisplayName(entry.tier.name)}
-            </span>
-            <span className="max-w-full truncate text-ui-xs text-muted-foreground">
-              {entry.models.join(", ") || "No models yet"}
-            </span>
+          <span className="max-w-full truncate">
+            {entry.tier.name === ""
+              ? "New tier"
+              : tierDisplayName(entry.tier.name)}
           </span>
-        </Button>
+          <span className="max-w-full truncate text-ui-xs text-muted-foreground">
+            {entry.models.join(", ") || "No models yet"}
+          </span>
+        </button>
       </TooltipWrapper>
     </li>
   );
@@ -87,7 +93,6 @@ export function RoutingTierRail(props: {
   readonly tiers: readonly RoutingTier[];
   readonly selectedKey: string | null;
   readonly readOnly: boolean;
-  readonly className: string;
   readonly onSelect: (key: string) => void;
   readonly onMove: (from: number, to: number) => void;
   readonly onNewTier: () => void;
@@ -122,16 +127,35 @@ export function RoutingTierRail(props: {
     (tier) => tier.name === "" && tier.candidates.length === 0,
   );
   return (
-    <div className={cn("flex min-h-0 flex-col", props.className)}>
+    <>
       {searchable ? (
-        <div className="px-2.5 pt-2.5">
-          <Input
-            type="search"
-            aria-label="Search tiers"
-            placeholder="Search tiers"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
+        <div className="flex shrink-0 px-2 pt-2 pb-1 max-md:px-0 max-md:pt-0">
+          <InputGroup className="h-7 min-w-0 flex-1">
+            <InputGroupAddon align="inline-start">
+              <Search className="size-3.5" aria-hidden />
+            </InputGroupAddon>
+            <InputGroupInput
+              type="text"
+              aria-label="Search tiers"
+              placeholder="Search"
+              autoComplete="off"
+              spellCheck={false}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            {query === "" ? null : (
+              <InputGroupAddon align="inline-end">
+                <InputGroupButton
+                  type="button"
+                  size="icon-xs"
+                  aria-label="Clear tier search"
+                  onClick={() => setQuery("")}
+                >
+                  <X className="size-3.5" aria-hidden />
+                </InputGroupButton>
+              </InputGroupAddon>
+            )}
+          </InputGroup>
         </div>
       ) : null}
       {readOnly ? null : (
@@ -146,7 +170,7 @@ export function RoutingTierRail(props: {
         <ul
           data-sort-list
           aria-label="Tiers"
-          className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2"
+          className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-2 max-md:p-0"
         >
           {entries.map((entry, position) => (
             <RailRow
@@ -162,18 +186,19 @@ export function RoutingTierRail(props: {
             />
           ))}
           {entries.length === 0 && needle !== "" ? (
-            <li className="px-2 py-1 text-ui-sm text-muted-foreground">
-              No tier matches
+            <li className="px-2.5 py-2 text-ui-xs text-muted-foreground">
+              No tiers match.
             </li>
           ) : null}
         </ul>
       </RoutingSortable>
       {readOnly ? null : (
-        <div className="flex border-t border-border px-2 py-2">
+        <div className="flex shrink-0 border-t border-border/60 p-2 max-md:mt-2 max-md:px-0 max-md:pb-0">
           <Button
             type="button"
             variant="muted"
             size="sm"
+            className="w-full justify-start"
             data-new-tier
             disabled={hasBlank}
             onClick={() => {
@@ -186,6 +211,6 @@ export function RoutingTierRail(props: {
           </Button>
         </div>
       )}
-    </div>
+    </>
   );
 }
