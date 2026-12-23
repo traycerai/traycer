@@ -299,8 +299,7 @@ test.describe("the phone strip's open tabs", () => {
     expect(phoneColor).toBe(desktopColor);
   });
 
-  // A plain row keeps its meter on hover, as the Layered view always has:
-  // only the Activity view's one-line rows gave it up to the close.
+  // Only a sectioned list's one-line rows give the meter up to the close.
   test("keeps a plain row's meter on hover, the close joining after it inside the row, and the title's start does not move", async ({
     page,
   }) => {

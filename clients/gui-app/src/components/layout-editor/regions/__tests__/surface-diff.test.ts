@@ -65,11 +65,6 @@ const LIT_CASES: ReadonlyArray<LitCase> = [
     snapshot: withArrangement({ tabStripPlacement: "top" }),
   },
   {
-    name: "topBar: the View field (side strip view)",
-    surface: "topBar",
-    snapshot: withArrangement({ sideStripView: "layered" }),
-  },
-  {
     name: "sidebar: a value change on a rail region",
     surface: "sidebar",
     snapshot: withOverrides({ railComments: { shown: "hidden" } }),
