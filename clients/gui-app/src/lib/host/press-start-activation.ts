@@ -14,17 +14,16 @@ export interface PressStartActivation {
 }
 
 /**
- * Activation that fires on PRESS rather than on click, for the launch
- * screen's escape hatch.
+ * Activation that fires on PRESS rather than on click, for the window
+ * narrator's `Open settings`.
  *
- * WHY THIS EXISTS - measured, not theorised. A launch crosses several boot
- * surfaces (`HostRuntimeBootFallback`, the gate's covers, the narrator's
- * `WindowHostStartupWait`), and they are deliberately pixel-identical, so the
- * screen looks continuous while the DOM under it is replaced. A CDP capture of a
- * real user press on the production `Open settings` link recorded:
+ * WHY THIS EXISTS - measured, not theorised. The narrator's card is replaced
+ * whenever the authority's verdict changes, with no input from the person. A CDP
+ * capture of a real press on an `Open settings` button whose surface was
+ * replaced mid-press recorded:
  *
- *   pointerdown -> button[host-boot-open-settings]
- *   mousedown   -> button[host-boot-open-settings]
+ *   pointerdown -> the button
+ *   mousedown   -> the button
  *   mouseup     -> the tree that replaced it, 198ms later
  *   (no click event at all)
  *

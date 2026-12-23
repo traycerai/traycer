@@ -7,25 +7,23 @@ import { BRAND_DARK_GROUND_CLASS } from "@/components/auth/brand-surface";
 import { isMobileApp } from "@/lib/mobile-app";
 
 /**
- * THE FIRST of a launch's three boot surfaces: what `HostRuntimeProvider`
+ * THE FIRST of a launch's boot surfaces: what `HostRuntimeProvider`
  * draws before the runtime binding exists and app tabs can mount.
  *
- * Deliberately the same component as the two after it (`HostBootSurface`), so
+ * Deliberately the same component as the gate's covers after it (`HostBootSurface`), so
  * the hand-offs between them are invisible.
  *
  * It owns the whole window. The menu header occupies the app header's slot
  * even before host startup, instead of centring against the full viewport.
- * The two surfaces after it sit under the gate frame's header, and a mark that
+ * The covers after it sit under the gate frame's header, and a mark that
  * centres once against the viewport and then against the area under a 40px
  * header moves 20px at the hand-off. Same column, same header height, same
  * `p-6` box: tabs later join the menu row, and the mark does not move.
  */
 export function HostRuntimeBootFallback(props: {
-  readonly onOpenSettings: () => void;
   /**
    * The desktop's "Settings…" (menu, tray, jump list) while this surface is
-   * up. Separate from the surface's own `Open settings`, because only the command
-   * may reach the quit card on a launch that settles signed out.
+   * up.
    */
   readonly onMenuOpenSettings: () => void;
 }): ReactNode {
@@ -61,12 +59,7 @@ export function HostRuntimeBootFallback(props: {
       <BootDesktopMenus onMenuOpenSettings={props.onMenuOpenSettings} />
       <DesktopMenuHeader variant="boot" />
       <div className="flex flex-1 items-center justify-center p-6">
-        <HostBootSurface
-          testId="host-runtime-boot-surface"
-          onRetry={null}
-          retryPending={false}
-          onOpenSettings={props.onOpenSettings}
-        />
+        <HostBootSurface testId="host-runtime-boot-surface" />
       </div>
     </div>
   );

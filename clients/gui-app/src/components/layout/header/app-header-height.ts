@@ -7,7 +7,7 @@
  * mounts at the app root and its suites do not carry the header's provider
  * stack). Two of them use it to reserve the header's slot so the boot mark
  * centres in the SAME box before, during and after the header is on screen -
- * a launch crosses three boot surfaces, and a mark that centred once against
+ * a launch crosses several boot surfaces, and a mark that centred once against
  * the whole viewport and once against the area under a 40px header moved 20px
  * at each hand-off.
  *

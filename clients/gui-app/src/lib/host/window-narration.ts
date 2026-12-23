@@ -354,15 +354,15 @@ export interface WindowNarrationInput {
  * ATTEMPT HAS CONCLUDED - the ∅ that is a vacuum rather than a verdict.
  *
  * ONE definition, two readers, in the image of `gateCardReadiness`: the
- * narrator returns `silent` on it, and the gate's attach-pending cover keeps
- * the boot surface up for exactly the same window. A second derivation of "is
+ * narrator returns `silent` on it, and the gate keeps the launch mark up for
+ * exactly the same window. A second derivation of "is
  * the narrator able to speak" is how a frame ends up with two cards, or with
  * none.
  *
  * Five conjuncts, each of which is load-bearing:
  *
  *  - `attached`: while the kernel has not attached the narrator is silent
- *    anyway, and the gate's cover already owns that window. Answering `true`
+ *    anyway, and the gate already holds that window. Answering `true`
  *    here would only make two arms claim one state.
  *  - `effectiveHostId === null`: this is a statement about ∅ ALONE. A window
  *    that has been given a host is not waiting for discovery, whatever the
@@ -714,8 +714,8 @@ export function deriveWindowNarration(
   // a shell with no local host the pre-serve grace below does not soften it, so
   // the second reading would be narrated as fact.
   //
-  // The frame is not left empty: the gate's attach-pending cover holds the
-  // shared boot surface over exactly this window, gated on the same predicate
+  // The frame is not left empty: the gate holds the launch mark over exactly
+  // this window, gated on the same predicate
   // (see `windowNarrationAwaitsDiscovery`).
   //
   // OUTSIDE the pre-serve grace below, and not gated on `hasBeenServed`: the
@@ -761,11 +761,8 @@ export function deriveWindowNarration(
     // has no clock: it reads a lease status the outage signal can hold for
     // `LOCAL_EXPECTED_OUTAGE_CEILING_MS` (15 minutes), far past the authority's
     // 20-second hold, so anything it hides it can hide for the whole outage. On
-    // `offline` there is nothing to hide - over a mounted app the start draws
-    // nothing, and on a blocked window the startup wait carries the same
-    // recovery, offering Retry + Open settings at
-    // `LOCAL_HOST_SLOW_START_THRESHOLD_MS` and becoming the failure card once
-    // the install settles in failure - and still waiting is the truer picture
+    // `offline` there is nothing to hide - a start in progress draws nothing,
+    // the app stays usable meanwhile, and still waiting is the truer picture
     // while the boot is genuinely running. `update-host` is the
     // opposite: a version fix the user could walk NOW (arm 2 of the scan - an
     // incompatible OTHER host while the target cycles), and a local restart is

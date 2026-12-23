@@ -233,6 +233,8 @@ export interface HostProvisioning {
   // True once this machine's removal sentinel has answered: until then
   // `removed: false` is not yet a finding about the machine.
   readonly removalChecked: boolean;
+  /** The first removal read is in flight. A read that failed is not pending. */
+  readonly removalPending: boolean;
   readonly canManageHost: boolean;
   readonly retry: () => void;
   // Forced update: re-run convergeReady with `force`, skipping the busy
@@ -514,6 +516,7 @@ function useHostProvisioning(args: {
       hostBusy: hasManagement && inBusyKeepFlow,
       removed: hasManagement && isRemoved,
       removalChecked: hasManagement && removalState.data !== undefined,
+      removalPending: hasManagement && removalState.isLoading,
       canManageHost: hasManagement,
       retry,
       force,
@@ -530,6 +533,7 @@ function useHostProvisioning(args: {
       isRemoved,
       progress,
       removalState.data,
+      removalState.isLoading,
       reinstall,
       retry,
     ],

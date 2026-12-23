@@ -25,8 +25,7 @@ interface BootWait {
  * How long the person had already been waiting when this boot surface mounted.
  *
  * A launch hands off between React trees that cannot share state, so the wait
- * is kept here. Without it each hand-off would replay the mark's arrival and
- * take away an `Open settings` that was already on screen.
+ * is kept here. Without it each hand-off would replay the mark's arrival.
  */
 export function useBootWaitElapsedMs(): number {
   const [wait] = useState(joinBootWait);

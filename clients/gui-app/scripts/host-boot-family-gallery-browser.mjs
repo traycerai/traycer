@@ -10,9 +10,8 @@
 // a fresh temp dir, printed), then prints one row per face: the measured box's
 // left, top, width and height in CSS px at deviceScaleFactor 1. What to expect:
 //
-//  - every WAIT face (runtime, attach, restoring, narrator-wait, narrator-slow)
-//    draws the bare mark in the SAME box: the mark does not move between
-//    surfaces, nor when Retry and Open settings appear under it;
+//  - every WAIT face (runtime, attach, restoring) draws the bare mark in the
+//    SAME box: the mark does not move between surfaces;
 //  - every CARD face has the SAME width and left edge (`HostBootCard`);
 //  - the `dialog` face is the CONTROL: a different, wider box on purpose. A
 //    run in which it matches the cards is a run from an instrument that cannot
@@ -32,8 +31,6 @@ const FACES = [
   "runtime",
   "attach",
   "restoring",
-  "narrator-wait",
-  "narrator-slow",
   "narrator-failed",
   "narrator-no-host",
   "narrator-update",
@@ -42,13 +39,7 @@ const FACES = [
   "dialog",
 ];
 /** The faces that draw the bare mark, which must not move between them. */
-const WAIT_FACES = new Set([
-  "runtime",
-  "attach",
-  "restoring",
-  "narrator-wait",
-  "narrator-slow",
-]);
+const WAIT_FACES = new Set(["runtime", "attach", "restoring"]);
 
 const args = process.argv.slice(2);
 const dark = args.includes("--dark");

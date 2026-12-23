@@ -233,51 +233,82 @@ export interface HostReadinessController {
    * ready, which latches the gate for good. Read it through {@link gateLatch}.
    */
   readonly startPageAwaitingHost: boolean;
-  readonly restoredEditorAwaitingHost?: boolean;
+  /**
+   * Whether this window opened the app before its default host was ever ready
+   * (see {@link admitsAppBeforeHost}) and that host is still not ready. Ends
+   * when {@link hasBeenDefaultHostReady} takes over. Read it through
+   * {@link gateLatch}.
+   */
+  readonly openedBeforeHost?: boolean;
 }
 
 type GateLatchController = Pick<
   HostReadinessController,
-  | "hasBeenDefaultHostReady"
-  | "startPageAwaitingHost"
-  | "restoredEditorAwaitingHost"
+  "hasBeenDefaultHostReady" | "startPageAwaitingHost" | "openedBeforeHost"
 >;
 
 /**
  * The gate's two latches, as every {@link gateBlocksApp} reader passes them:
- * the default host has been ready once, or the Start page opened before it
- * and is waiting for it.
+ * the default host has been ready once, or the app opened before it.
  */
 export function gateLatch(controller: GateLatchController): {
   readonly hasBeenReady: boolean;
-  readonly startPageAwaitingHost: boolean;
+  readonly openedBeforeHost: boolean;
 } {
   return {
     hasBeenReady: controller.hasBeenDefaultHostReady,
-    startPageAwaitingHost:
-      controller.startPageAwaitingHost ||
-      controller.restoredEditorAwaitingHost === true,
+    openedBeforeHost:
+      controller.startPageAwaitingHost || controller.openedBeforeHost === true,
   };
 }
 
 /**
- * Whether a window still waiting for its first ready default host may show
- * its Start page now, while this machine's own host starts or, already
- * running, finishes connecting.
+ * Whether a window still waiting for its first ready default host may open the
+ * app now. Every surface takes a host that is not connected, so a wait for one
+ * is not a reason to hold the window: only what decides which app to show is.
+ *
+ *  - a session the shell does not admit, or whose request context is not
+ *    restored yet;
+ *  - an unattached authority, which does not know yet whether anything serves;
+ *  - a removal check in flight, so a host the person removed keeps its
+ *    Reinstall card. A check that failed does not hold the app;
+ *  - a computer list nobody has read yet, on a shell that can turn out to have
+ *    no computer at all;
+ *  - every gate-drawn terminal: only a narrator-owned wait qualifies.
+ */
+export function admitsAppBeforeHost(args: {
+  readonly shellAdmitted: boolean;
+  readonly requestContextRestored: boolean;
+  readonly authorityAttached: boolean;
+  readonly removalPending: boolean;
+  readonly awaitingDiscovery: boolean;
+  readonly readiness: SurfaceReadiness;
+}): boolean {
+  return (
+    args.shellAdmitted &&
+    args.requestContextRestored &&
+    args.authorityAttached &&
+    !args.removalPending &&
+    !args.awaitingDiscovery &&
+    windowNarratorOwns(args.readiness)
+  );
+}
+
+/**
+ * Whether the Start page waits for this machine's own host, which starts or,
+ * already running, finishes connecting: its composer takes typing and says
+ * "Starting Traycer…" meanwhile.
  *
  * Nothing on the Start page needs the host to draw or to take typing: the
  * composer's draft is this window's own, kept by main, and every host read
- * inside it gates Send or a banner, never the editor. The cold-start block is
- * there for the wait the window narrator owns; on the Start page that wait
- * is spent typing instead.
+ * inside it gates Send or a banner, never the editor.
  *
- * Every condition is a case the block still covers:
+ * Every condition is a case this wait does not cover:
  *  - another surface (a restored chat or task tab, Settings, onboarding):
  *    the caller's `startPageShown`;
  *  - a session the shell does not admit, or whose request context is not
  *    restored yet;
- *  - an unattached authority, an unknown local host, or a host identity
- *    that does not yet match this machine;
+ *  - an unattached authority, or one aimed at another computer;
  *  - a machine whose removal check has not answered yet, so a host the person
  *    removed keeps its Reinstall card (a host the machine reports running
  *    counts as answered);
@@ -313,7 +344,7 @@ export function admitsStartPageBeforeHost(args: {
 export function gateBlocksApp(args: {
   readonly readiness: SurfaceReadiness;
   readonly hasBeenReady: boolean;
-  readonly startPageAwaitingHost: boolean;
+  readonly openedBeforeHost: boolean;
   readonly signedIn: boolean;
   readonly bypassed: boolean;
 }): boolean {
@@ -330,45 +361,42 @@ export function gateBlocksApp(args: {
   if (args.hasBeenReady && !keepsSplashAfterLatch(args.readiness.kind)) {
     return false;
   }
-  // A Start page that opened before its host is past the block as well: the
-  // local terminals it may still reach are drawn over it
-  // (`gateCoverReadiness`), never in place of it.
-  if (
-    args.startPageAwaitingHost &&
-    !keepsSplashAfterLatch(args.readiness.kind)
-  ) {
+  // An app that opened before its host is past the block as well: the local
+  // terminals it may still reach are drawn over it (`gateCoverReadiness`),
+  // never in place of it.
+  if (args.openedBeforeHost && !keepsSplashAfterLatch(args.readiness.kind)) {
     return false;
   }
   return true;
 }
 
-/** The local terminals the gate can draw over an early Start page. */
+/** The local terminals the gate can draw over an app opened before its host. */
 export type GateCoverReadiness = Extract<
   SurfaceReadiness,
   { readonly kind: "removed-host" | "provisioning-error" }
 >;
 
 /**
- * The local terminal the gate draws OVER a Start page that opened before its
- * host, or `null`.
+ * The local terminal the gate draws OVER an app that opened before its host,
+ * or `null`.
  *
  * A host the person removed, or a provision that failed (a Retry included),
- * is a verdict on the start the page was waiting for, and the gate's card is
+ * is a verdict on the start the app was waiting for, and the gate's card is
  * what carries its recovery - Reinstall and Quit, or the failure and its
- * Retry - which the window narrator does not offer. Over the page, not in
- * place of it: the composer keeps its editor and text through the recovery.
- * A terminal known before the page opened never gets here, because only a
- * narrator-owned wait opens it (`admitsStartPageBeforeHost`).
+ * Retry - which the window narrator does not offer. Over the app, not in
+ * place of it: a composer keeps its editor and text through the recovery.
+ * A terminal known before the app opened never gets here, because only a
+ * narrator-owned wait opens it (`admitsAppBeforeHost`).
  */
 export function gateCoverReadiness(args: {
   readonly readiness: SurfaceReadiness;
   readonly hasBeenReady: boolean;
-  readonly startPageAwaitingHost: boolean;
+  readonly openedBeforeHost: boolean;
   readonly signedIn: boolean;
   readonly bypassed: boolean;
 }): GateCoverReadiness | null {
   if (!args.signedIn || args.bypassed) return null;
-  if (!args.startPageAwaitingHost) return null;
+  if (!args.openedBeforeHost) return null;
   return args.readiness.kind === "removed-host" ||
     args.readiness.kind === "provisioning-error"
     ? args.readiness
@@ -379,9 +407,8 @@ export function gateCoverReadiness(args: {
  * Whether the gate is drawing a CARD of its own - which is a different question
  * from whether it is blocking.
  *
- * For a narrator-owned kind the gate still blocks (the app must not mount
- * against a host that cannot serve it) but draws only the frame, leaving the
- * words to the window modal. So "blocks" and "draws a card" come apart, and the
+ * For a narrator-owned kind the gate can still block, but it draws only the
+ * launch mark, leaving any words to the window modal. So "blocks" and "draws a card" come apart, and the
  * modal needs the second one: it must stand down exactly when this card is on
  * screen, and only then.
  *
@@ -394,11 +421,11 @@ export function gateCoverReadiness(args: {
 export function gateCardReadiness(args: {
   readonly readiness: SurfaceReadiness;
   readonly hasBeenReady: boolean;
-  readonly startPageAwaitingHost: boolean;
+  readonly openedBeforeHost: boolean;
   readonly signedIn: boolean;
   readonly bypassed: boolean;
 }): GateDrawnReadiness | null {
-  // A card drawn over an early Start page is the gate's card too: the modal
+  // A card drawn over an app opened early is the gate's card too: the modal
   // stands down for it exactly as for the blocking one.
   const cover = gateCoverReadiness(args);
   if (cover !== null) return cover;
@@ -426,7 +453,7 @@ export function gateCardReadiness(args: {
 export function gateDrawsOwnCard(args: {
   readonly readiness: SurfaceReadiness;
   readonly hasBeenReady: boolean;
-  readonly startPageAwaitingHost: boolean;
+  readonly openedBeforeHost: boolean;
   readonly signedIn: boolean;
   readonly bypassed: boolean;
 }): boolean {
@@ -830,21 +857,22 @@ export function keepsSplashAfterLatch(kind: SurfaceReadiness["kind"]): boolean {
  * as the readers that hold their own surfaces back from under it (toasts, the
  * share nudge) ask it: a narrator-owned wait over an app that is on screen.
  *
- * A Start page that opened before its host never has the dialog: its wait
- * draws nothing, and a cover that needs an answer is the non-modal startup
- * card (see `NarratingWindowHostModal`).
+ * An app that opened before its host never has the dialog: its wait draws
+ * nothing, and a cover that needs an answer is the non-modal startup card (see
+ * `NarratingWindowHostModal`).
  */
 export function narratorDialogOverApp(args: {
   readonly readiness: SurfaceReadiness;
   readonly controller: GateLatchController;
   readonly signedIn: boolean;
 }): boolean {
+  const latch = gateLatch(args.controller);
   return (
     windowNarratorOwns(args.readiness) &&
-    !args.controller.startPageAwaitingHost &&
+    !latch.openedBeforeHost &&
     !gateBlocksApp({
       readiness: args.readiness,
-      ...gateLatch(args.controller),
+      ...latch,
       signedIn: args.signedIn,
       bypassed: false,
     })

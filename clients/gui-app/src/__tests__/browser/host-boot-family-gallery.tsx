@@ -12,7 +12,6 @@ import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-h
 import {
   WindowHostModal,
   WindowHostStartupCard,
-  WindowHostStartupWait,
   type WindowHostModalProps,
 } from "@/components/layout/dialogs/window-host-modal";
 import { SurfaceReadinessFallback } from "@/components/layout/host-readiness-controller";
@@ -55,7 +54,7 @@ import { createPageQueryClient } from "./page-query-client";
  *    needs the app's provider stack; the band only has to occupy the header's
  *    exact height (`APP_HEADER_HEIGHT_CLASS`) so the box under it is the box
  *    the real frame has. The gate frame's column and `p-6` slot are copied
- *    from `DefaultHostReadyGate` / `AttachPendingCard` for the same reason.
+ *    from `DefaultHostReadyGate` / `LaunchMark` for the same reason.
  *
  * The `dialog` face is the gallery's own CONTROL: it is the one member drawn
  * at a different width on purpose (a dialog over a live app), so a report in
@@ -66,8 +65,6 @@ const FACES = [
   "runtime",
   "attach",
   "restoring",
-  "narrator-wait",
-  "narrator-slow",
   "narrator-failed",
   "narrator-no-host",
   "narrator-update",
@@ -81,7 +78,7 @@ const params = new URLSearchParams(location.search);
 const requestedFace = params.get("face");
 const face: GalleryFace = FACES.includes(requestedFace as GalleryFace)
   ? (requestedFace as GalleryFace)
-  : "narrator-wait";
+  : "attach";
 // The narrator's failed faces and the gate's provisioning-error card offer
 // `Report issue`, which gates on this store. Production sets it from the
 // desktop shell; here it is set so the row renders the way a user sees it.
@@ -254,23 +251,13 @@ function gatePresentation(
 function Face(): ReactElement {
   switch (face) {
     case "runtime":
-      return (
-        <HostRuntimeBootFallback
-          onOpenSettings={noop}
-          onMenuOpenSettings={noop}
-        />
-      );
+      return <HostRuntimeBootFallback onMenuOpenSettings={noop} />;
     case "attach":
       return (
         <GateFrame>
-          {/* `AttachPendingCard`'s slot, verbatim. */}
+          {/* `LaunchMark`'s slot, verbatim. */}
           <div className="flex flex-1 items-center justify-center p-6">
-            <HostBootSurface
-              testId="host-gate-attach-pending"
-              onRetry={null}
-              retryPending={false}
-              onOpenSettings={noop}
-            />
+            <HostBootSurface testId="host-gate-launch-mark" />
           </div>
         </GateFrame>
       );
@@ -303,23 +290,8 @@ function Face(): ReactElement {
           <WindowHostModal {...narratorProps(face)} />
         </>
       );
-    case "narrator-wait":
-    case "narrator-slow":
-      return (
-        <>
-          <GateFrame>
-            <div className="flex flex-1 items-center justify-center p-6" />
-          </GateFrame>
-          <WindowHostStartupWait
-            onRetry={face === "narrator-slow" ? noop : null}
-            retryPending={false}
-            onOpenSettings={noop}
-          />
-        </>
-      );
     default:
-      // The narrator's startup card floats in a fixed layer over the gate
-      // frame, whose own attach cover has yielded (`attached === true`).
+      // The narrator's startup card floats in a fixed layer over the app.
       return (
         <>
           <GateFrame>

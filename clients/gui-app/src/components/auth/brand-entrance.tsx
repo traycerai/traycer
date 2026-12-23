@@ -8,8 +8,8 @@ import { cn } from "@/lib/utils";
 import "@/styles/auth-arrival.css";
 
 /**
- * `hero` is the full-screen launch splash. `boot` is what a launch shows while
- * it waits for a host (`HostBootSurface`), and its mark carries a slow highlight
+ * `hero` is the full-screen launch splash. `boot` is what a launch shows until
+ * the app opens (`HostBootSurface`), and its mark carries a slow highlight
  * sweep for as long as it is up (see {@link BootMarkShimmer}).
  *
  * The hero mark is white by construction: it only ever sits on the cinematic

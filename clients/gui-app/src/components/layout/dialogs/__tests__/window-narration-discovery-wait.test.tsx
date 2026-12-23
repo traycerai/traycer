@@ -110,8 +110,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
-const REMOTE_HOST_ID = "remote-host";
-
 /**
  * The directory as this hook uses it: a concluded attempt, and the change
  * stream that announces one.
@@ -433,30 +431,6 @@ describe("the narrator across the launch, on a shell with no local host", () => 
     // The RECOVERY, not just the words: a failed read owes the user an
     // action, and re-reading the registry is it.
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-  });
-
-  it("does not wait once the authority has named a host, whatever the directory has said", async () => {
-    // The fleet answered the AUTHORITY first (on the phone the two are separate
-    // reads). A window that has been given a host is not waiting for anything,
-    // so the cold-start story is the narrator's to tell.
-    applySnapshot({
-      attached: true,
-      effectiveHostId: REMOTE_HOST_ID,
-      targetHostId: REMOTE_HOST_ID,
-      leases: [
-        {
-          hostId: REMOTE_HOST_ID,
-          status: "connecting",
-          dead: null,
-        },
-      ],
-    });
-    renderNarrator(makeShell(), () => undefined, LAUNCH_CONTROLLER);
-
-    await waitFor(() => {
-      expect(screen.getByTestId("window-host-startup-wait")).toBeTruthy();
-    });
-    expect(screen.queryByText("No host is available")).toBeNull();
   });
 });
 

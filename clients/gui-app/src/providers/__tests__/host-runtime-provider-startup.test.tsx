@@ -100,10 +100,7 @@ function renderProvider(runnerHost: MockRunnerHost): void {
           registry={hostRpcRegistry}
           fallback={
             <div data-testid="startup-fallback">
-              <HostRuntimeBootFallback
-                onOpenSettings={() => undefined}
-                onMenuOpenSettings={() => undefined}
-              />
+              <HostRuntimeBootFallback onMenuOpenSettings={() => undefined} />
             </div>
           }
           // THE POINT OF THIS SUITE. `null` is what every production shell

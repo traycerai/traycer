@@ -47,6 +47,7 @@ import type {
   LocalHostSnapshot,
 } from "@traycer-clients/shared/platform/runner-host";
 import {
+  admitsAppBeforeHost,
   admitsStartPageBeforeHost,
   gateBlocksApp,
   HostReadinessControllerContext,
@@ -225,6 +226,45 @@ describe("admitsStartPageBeforeHost", () => {
   });
 });
 
+describe("admitsAppBeforeHost", () => {
+  const admitted: Parameters<typeof admitsAppBeforeHost>[0] = {
+    shellAdmitted: true,
+    requestContextRestored: true,
+    authorityAttached: true,
+    removalPending: false,
+    awaitingDiscovery: false,
+    readiness: { kind: "loading-host" },
+  };
+
+  it("opens the app for every wait on a host", () => {
+    for (const kind of [
+      "loading-host",
+      "unavailable-host",
+      "provisioning-host",
+    ] as const) {
+      expect(admitsAppBeforeHost({ ...admitted, readiness: { kind } })).toBe(
+        true,
+      );
+    }
+  });
+
+  it("holds the app for each input that decides what to show", () => {
+    const held: readonly Parameters<typeof admitsAppBeforeHost>[0][] = [
+      { ...admitted, shellAdmitted: false },
+      { ...admitted, requestContextRestored: false },
+      { ...admitted, authorityAttached: false },
+      { ...admitted, removalPending: true },
+      { ...admitted, awaitingDiscovery: true },
+      { ...admitted, readiness: { kind: "provisioning-error" } },
+      { ...admitted, readiness: { kind: "removed-host" } },
+      { ...admitted, readiness: { kind: "mobile-no-host" } },
+    ];
+    for (const input of held) {
+      expect(admitsAppBeforeHost(input)).toBe(false);
+    }
+  });
+});
+
 describe("pool readiness", () => {
   it("lets a signed-in pool-served app mount instead of drawing a no-host card", () => {
     const readiness = resolveSurfaceReadiness({
@@ -248,7 +288,7 @@ describe("pool readiness", () => {
       gateBlocksApp({
         readiness,
         hasBeenReady: false,
-        startPageAwaitingHost: false,
+        openedBeforeHost: false,
         signedIn: true,
         bypassed: false,
       }),
@@ -959,9 +999,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       <div
         data-testid="pool-controller-probe"
         data-awaiting-host={String(controller.startPageAwaitingHost)}
-        data-restored-editor-wait={String(
-          controller.restoredEditorAwaitingHost === true,
-        )}
+        data-restored-editor-wait={String(controller.openedBeforeHost === true)}
         data-has-been-ready={String(controller.hasBeenDefaultHostReady)}
         data-stage={controller.defaultHostPresentation.stage}
         data-readiness={controller.readinessFor("default-host", null).kind}

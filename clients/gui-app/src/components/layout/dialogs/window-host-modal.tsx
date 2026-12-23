@@ -7,7 +7,6 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { PreviousAccountRemoval } from "@/components/host/previous-account";
 import { HostBootCard } from "@/components/centered-card";
-import { HostBootSurface } from "@/components/host/host-boot-surface";
 import { BELOW_APP_HEADER_TOP_CLASS } from "@/components/layout/header/app-header-height";
 import {
   ClientUpdateAction,
@@ -42,14 +41,11 @@ import { REMOTE_HOST_UPDATE_DESCRIPTION } from "@/lib/host/version-skew-copy";
  * respectively, and a window-wide modal saying them is the noise this epic
  * deletes.
  *
- * THREE PRESENTATIONS, one narrator. A start still running at launch is
- * {@link WindowHostStartupWait}: the animated mark, no card and no words. A
- * state that needs an answer while the readiness gate still BLOCKS the window
- * (there is no app behind this surface) is {@link WindowHostStartupCard}: a
- * centered card in the gate's own frame, with NO overlay, NO pointer trap and
- * NO focus trap, because a modal there leaves every toast visible but dead.
- * Once a real app is mounted, a start in progress draws nothing, the ∅ verdict
- * keeps the card so the editor keeps its focus, and a door cover renders as
+ * TWO PRESENTATIONS, one narrator. A start in progress draws neither. A state
+ * that needs an answer before the window has ever had a ready host, and the ∅
+ * verdict at any time, is {@link WindowHostStartupCard}: a centered card with
+ * NO overlay, NO pointer trap and NO focus trap, so toasts stay live and an
+ * editor underneath keeps its focus. After that a door cover renders as
  * {@link WindowHostModal}, the blocking dialog.
  *
  * Presentation only, and deliberately so - every decision (visible at all,
@@ -174,13 +170,17 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
 }
 
 /**
- * The layer both startup presentations sit in. It starts below the header so
- * its `p-6` box is the gate frame's box and nothing moves at a hand-off, and it
- * is a flex row rather than a grid so `HostBootCard`'s percentage `max-height`
- * has a definite height to resolve against. `pointer-events-none` keeps toasts
- * and the gate frame's header clickable; its contents re-enable themselves.
+ * The narration as a titled card in the gate's frame, drawn through
+ * `HostBootCard` like the gate's own terminal cards.
+ *
+ * Its layer starts below the header so its `p-6` box is the gate frame's box,
+ * and it is a flex row rather than a grid so `HostBootCard`'s percentage
+ * `max-height` has a definite height to resolve against. `pointer-events-none`
+ * keeps the app underneath live; the card re-enables itself.
  */
-function StartupLayer(props: { readonly children: ReactNode }): ReactNode {
+export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
+  const localHostId = useReactiveLocalHostId();
+  const copy = modalCopy(props.variant, props.cause, localHostId);
   return (
     <div
       className={cn(
@@ -189,33 +189,6 @@ function StartupLayer(props: { readonly children: ReactNode }): ReactNode {
       )}
       data-testid="window-host-startup-layer"
     >
-      {props.children}
-    </div>
-  );
-}
-
-/** A launch still waiting for its first host, with nothing failed. */
-export function WindowHostStartupWait(props: {
-  readonly onRetry: (() => void) | null;
-  readonly retryPending: boolean;
-  readonly onOpenSettings: () => void;
-}): ReactNode {
-  return (
-    <StartupLayer>
-      <HostBootSurface testId="window-host-startup-wait" {...props} />
-    </StartupLayer>
-  );
-}
-
-/**
- * A launch that needs an answer: the narration as a titled card in the gate's
- * frame, drawn through `HostBootCard` like the gate's own terminal cards.
- */
-export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
-  const localHostId = useReactiveLocalHostId();
-  const copy = modalCopy(props.variant, props.cause, localHostId);
-  return (
-    <StartupLayer>
       <HostBootCard
         testId="window-host-startup-card"
         dataset={{
@@ -247,7 +220,7 @@ export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
           </>
         )}
       </HostBootCard>
-    </StartupLayer>
+    </div>
   );
 }
 

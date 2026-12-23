@@ -1,25 +1,16 @@
 import type { ReactNode } from "react";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { DesktopMenuCommandPayload } from "@/lib/windows/types";
-import { LOCAL_HOST_SLOW_START_THRESHOLD_MS } from "@/components/host/host-provisioning-controller";
-import { resetBootWaitForTests } from "@/components/host/use-boot-wait";
 import { HostRuntimeBootFallback } from "@/components/host/host-runtime-boot-fallback";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 
 /**
- * The real `HostRuntimeBootFallback`, checking that a desktop menu
- * command and the card's own "Open settings" button reach two DISTINCT
- * callbacks. Fixture shape reused from `boot-desktop-menus.test.tsx`.
+ * The real `HostRuntimeBootFallback`: with no links on the launch screen, the
+ * desktop menu is the way into Settings while it is up. Fixture shape reused from `boot-desktop-menus.test.tsx`.
  */
 vi.mock("@/components/layout/dialogs/desktop/logs-chooser-dialog", () => ({
   LogsChooserDialog: (props: { readonly open: boolean }): ReactNode =>
@@ -87,16 +78,12 @@ afterEach(() => {
   cleanup();
   useDesktopDialogStore.getState().close();
   vi.restoreAllMocks();
-  vi.useRealTimers();
-  resetBootWaitForTests();
 });
 
-describe("<HostRuntimeBootFallback /> menu vs. its own 'Open settings'", () => {
+describe("<HostRuntimeBootFallback /> desktop menu", () => {
   for (const platform of ["win32", "linux"] as const) {
-    it(`routes a slow launch's ${platform} desktop menu's app.openSettings and its own button to distinct callbacks`, () => {
-      vi.useFakeTimers();
+    it(`opens Settings from the ${platform} desktop menu while the app launches`, () => {
       const fixture = createMenuFixture(platform);
-      const onOpenSettings = vi.fn();
       const onMenuOpenSettings = vi.fn();
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -104,23 +91,12 @@ describe("<HostRuntimeBootFallback /> menu vs. its own 'Open settings'", () => {
       render(
         <QueryClientProvider client={queryClient}>
           <RunnerHostProvider runnerHost={fixture.host}>
-            <HostRuntimeBootFallback
-              onOpenSettings={onOpenSettings}
-              onMenuOpenSettings={onMenuOpenSettings}
-            />
+            <HostRuntimeBootFallback onMenuOpenSettings={onMenuOpenSettings} />
           </RunnerHostProvider>
         </QueryClientProvider>,
       );
 
       act(() => fixture.emit("app.openSettings"));
-      expect(onMenuOpenSettings).toHaveBeenCalledTimes(1);
-      expect(onOpenSettings).toHaveBeenCalledTimes(0);
-
-      act(() => {
-        vi.advanceTimersByTime(LOCAL_HOST_SLOW_START_THRESHOLD_MS);
-      });
-      fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
-      expect(onOpenSettings).toHaveBeenCalledTimes(1);
       expect(onMenuOpenSettings).toHaveBeenCalledTimes(1);
     });
   }

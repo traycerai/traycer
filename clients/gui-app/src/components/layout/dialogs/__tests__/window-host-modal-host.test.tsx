@@ -452,8 +452,7 @@ const GATE_BLOCKING: SurfaceReadiness = { kind: "loading-host" };
 function narratorSurface(): HTMLElement | null {
   return (
     screen.queryByTestId("window-host-modal") ??
-    screen.queryByTestId("window-host-startup-card") ??
-    screen.queryByTestId("window-host-startup-wait")
+    screen.queryByTestId("window-host-startup-card")
   );
 }
 
@@ -3342,7 +3341,7 @@ describe("<WindowHostModalHost />", () => {
     expect(screen.queryByTestId("local-host-bootstrap-log-path")).toBeNull();
   });
 
-  it("cold-start on a REMOTE target draws the launch mark, whatever this machine's lane is doing", async () => {
+  it("cold-start on a REMOTE target draws nothing, whatever this machine's lane is doing", () => {
     // A fresh install on an account with remote hosts derives a remote as
     // effective while this machine's own host is still being installed.
     controllerStatus.data = {
@@ -3372,11 +3371,7 @@ describe("<WindowHostModalHost />", () => {
       GATE_BLOCKING,
     );
 
-    const wait = await screen.findByTestId("window-host-startup-wait");
-    expect(within(wait).getByTestId("brand-entrance")).toBeTruthy();
-    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
-    expect(screen.queryByTestId("window-host-modal-progress")).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(narratorSurface()).toBeNull();
   });
 
   it("∅ on a REMOTE-only fleet keeps this machine's diagnostics OFF the card: the settled arm is the one place the target still gates", async () => {
@@ -3413,8 +3408,7 @@ describe("<WindowHostModalHost />", () => {
     expect(screen.getByTestId("window-host-modal-open-settings")).toBeTruthy();
   });
 
-  it("cold-start, healthy: the launch mark alone - no card, no actions, no attempt summary", async () => {
-    // Markers are available, so the summary is absent by choice.
+  it("cold-start, healthy: draws nothing, though an attempt summary is available", () => {
     hostStatus.data = BOOTSTRAP_MARKERS;
     applySnapshot({
       attached: true,
@@ -3436,11 +3430,7 @@ describe("<WindowHostModalHost />", () => {
       GATE_BLOCKING,
     );
 
-    const wait = await screen.findByTestId("window-host-startup-wait");
-    expect(within(wait).getByTestId("brand-entrance")).toBeTruthy();
-    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
-    expect(screen.queryByTestId("local-host-bootstrap-details")).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(narratorSurface()).toBeNull();
   });
 
   it("cold-start older host keeps the update title and exact remote description without Report issue", async () => {
@@ -3485,7 +3475,7 @@ describe("<WindowHostModalHost />", () => {
     ).toBeNull();
   });
 
-  it("cold-start, slow (stage: slow): the launch mark with Retry and Open settings, and no Report issue", async () => {
+  it("cold-start, slow (stage: slow): still draws nothing, since nothing has failed", () => {
     applySnapshot({
       attached: true,
       effectiveHostId: LOCAL_HOST_ID,
@@ -3508,10 +3498,7 @@ describe("<WindowHostModalHost />", () => {
       GATE_BLOCKING,
     );
 
-    const wait = await screen.findByTestId("window-host-startup-wait");
-    expect(within(wait).getByTestId("brand-entrance")).toBeTruthy();
-    expect(buttonsOf(wait)).toEqual(["Retry", "Open settings"]);
-    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+    expect(narratorSurface()).toBeNull();
   });
 
   it("cold-start, settled failure (provisioningError set): Retry, Report issue and Open settings(button) present; spinner + stage line absent; attempt panel + log toggle present", async () => {
@@ -3564,13 +3551,11 @@ describe("<WindowHostModalHost />", () => {
     expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
     expect(openSettings.getAttribute("data-emphasis")).toBe("button");
 
-    // The attempt panel replaces the launch mark on this arm.
     expect(screen.getByTestId("local-host-bootstrap-details")).toBeTruthy();
     expect(
       screen.getByTestId("local-host-loading-toggle-details"),
     ).toBeTruthy();
 
-    expect(screen.queryByTestId("window-host-startup-wait")).toBeNull();
     expect(document.body.textContent).not.toContain("Starting Traycer…");
   });
 
@@ -3628,13 +3613,9 @@ describe("<WindowHostModalHost />", () => {
     // exists. Only a host that served and then stopped being ready
     // distinguishes them - and re-opening a window-wide modal there would be
     // the layered narration this epic deletes, because a host that goes quiet
-    // after the app is working is the TILE's story, not the window's.
-    // Asserted through `narratorSurface()`: the subject is the LATCH, so this
-    // fixture must not care which presentation the narrator picked. The gate
-    // state is held BLOCKING throughout because this harness's readiness is
-    // static - in production it would open once the host served, and the
-    // narrator would move from the card to the dialog with the latch
-    // behaviour below unchanged.
+    // after the app is working is the TILE's story, not the window's. The
+    // failed start is what gives the first connecting lease something to draw,
+    // and it outlives the attempt, so the last one proves the latch.
     applySnapshot({
       attached: true,
       effectiveHostId: LOCAL_HOST_ID,
@@ -3642,7 +3623,12 @@ describe("<WindowHostModalHost />", () => {
       leases: [lease({ status: "connecting", dead: null })],
     });
     renderHostWithGate(
-      { ...EMPTY_PRESENTATION, targetKind: "local", localBootIntent: true },
+      {
+        ...EMPTY_PRESENTATION,
+        targetKind: "local",
+        localBootIntent: true,
+        provisioningError: new Error("bootstrap exited 1"),
+      },
       false,
       undefined,
       GATE_BLOCKING,
@@ -4803,24 +4789,14 @@ describe("<WindowHostModalHost />", () => {
       });
     });
 
-    it("draws nothing over the open page for a slow start, while the blocked window still gets the mark with Retry", async () => {
+    it("draws nothing over the open page for a slow start", () => {
       connectingLocalHost();
-      const presentation = {
-        ...COLD_START_PRESENTATION,
-        canManageHost: true,
-        stage: "slow" as const,
-      };
-      const open = renderStartPageHost(presentation, false, GATE_BLOCKING);
-      expect(narratorSurface()).toBeNull();
-      open.unmount();
-
-      renderHostWithController(
-        controllerFor(presentation, GATE_BLOCKING),
+      renderStartPageHost(
+        { ...COLD_START_PRESENTATION, canManageHost: true, stage: "slow" },
         false,
-        undefined,
+        GATE_BLOCKING,
       );
-      const wait = await screen.findByTestId("window-host-startup-wait");
-      expect(buttonsOf(wait)).toEqual(["Retry", "Open settings"]);
+      expect(narratorSurface()).toBeNull();
     });
 
     it.each([
@@ -4833,22 +4809,13 @@ describe("<WindowHostModalHost />", () => {
         { ensureFailure: { message: "the host task is disabled", code: null } },
       ],
     ])(
-      "draws nothing over the open page for %s, while the blocked window still gets the card",
+      "draws the startup card over the open page for %s",
       async (_label, localStart) => {
         connectingLocalHost();
-        const presentation = {
-          ...COLD_START_PRESENTATION,
-          canManageHost: true,
-          ...localStart,
-        };
-        const open = renderStartPageHost(presentation, false, GATE_BLOCKING);
-        expect(narratorSurface()).toBeNull();
-        open.unmount();
-
-        renderHostWithController(
-          controllerFor(presentation, GATE_BLOCKING),
+        renderStartPageHost(
+          { ...COLD_START_PRESENTATION, canManageHost: true, ...localStart },
           false,
-          undefined,
+          GATE_BLOCKING,
         );
         await waitFor(() => {
           expectCardWithoutDialog();
@@ -4856,6 +4823,29 @@ describe("<WindowHostModalHost />", () => {
         expect(screen.getByTestId("window-host-modal-retry")).toBeTruthy();
       },
     );
+
+    it("keeps a failed local start quiet while the authority still waits for Traycer cloud", () => {
+      applySnapshot({
+        attached: true,
+        effectiveHostId: null,
+        targetHostId: LOCAL_HOST_ID,
+        servingPeer: null,
+        noPeerPresentation: "connecting",
+        leases: [
+          lease({ hostId: LOCAL_HOST_ID, status: "connecting", dead: null }),
+        ],
+      });
+      renderStartPageHost(
+        {
+          ...COLD_START_PRESENTATION,
+          canManageHost: true,
+          ensureFailure: { message: "the host task is disabled", code: null },
+        },
+        false,
+        GATE_BLOCKING,
+      );
+      expect(narratorSurface()).toBeNull();
+    });
 
     it("draws nothing over a restored task while its computer is slow to start", () => {
       connectingLocalHost();
@@ -4865,7 +4855,7 @@ describe("<WindowHostModalHost />", () => {
             { ...COLD_START_PRESENTATION, canManageHost: true, stage: "slow" },
             GATE_BLOCKING,
           ),
-          restoredEditorAwaitingHost: true,
+          openedBeforeHost: true,
         },
         false,
         undefined,

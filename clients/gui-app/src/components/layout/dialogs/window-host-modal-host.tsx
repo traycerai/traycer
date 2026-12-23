@@ -5,7 +5,6 @@ import { useEffect, type ReactNode } from "react";
 import {
   WindowHostModal,
   WindowHostStartupCard,
-  WindowHostStartupWait,
   type WindowHostModalProps,
 } from "@/components/layout/dialogs/window-host-modal";
 import {
@@ -167,13 +166,13 @@ function NarratingWindowHostModal(props: {
   const { hostTokens } = useRunnerHost();
   const presentation = controller.defaultHostPresentation;
   const localLifecycle = presentsLocalHostLifecycle(presentation);
-  const settled = hasSettledFailure(narration, presentation);
+  const failed = hasSettledFailure(narration, presentation);
   const retry = resolveRetry({
     variant: narration.variant,
     hostTokens,
     presentation,
     localLifecycle,
-    settled,
+    failed,
   });
   // ONE NARRATOR PER SCOPE, enforced from this side too.
   //
@@ -227,41 +226,27 @@ function NarratingWindowHostModal(props: {
   // nowhere.
   const showStartupCard = showsStartupCard({
     gateBlocks: gateBlocksApp(predicateInput),
-    startPageAwaitingHost: predicateInput.startPageAwaitingHost,
+    openedBeforeHost: predicateInput.openedBeforeHost,
+    failed,
     narration,
   });
   // `gateCardReadiness` rather than the boolean wrapper: the log's whole value
   // is naming WHICH card won, and re-deriving that from the readiness here
   // would be the second copy this suppression exists to avoid.
   useSuppressionLog(gateDrawn?.kind ?? null, narration);
-  const drawnDoorCoverHostId = drawsNarration(
-    gateDrawn !== null,
-    signOutQuestionOpen,
-    showStartupCard,
-    narration,
-  )
-    ? props.doorCoverHostId
-    : null;
+  // A cold start with nothing to answer draws nothing: before the app opens
+  // the gate shows the launch mark, and after it the app's own surfaces say
+  // what is still connecting.
+  const drawn =
+    gateDrawn === null &&
+    !signOutQuestionOpen &&
+    (showStartupCard || narration.cause !== "cold-start");
+  const drawnDoorCoverHostId = drawn ? props.doorCoverHostId : null;
   useMarkDrawnDoorCover(drawnDoorCoverHostId);
   // The window holds the computer it draws, which can be the target after
   // that computer lost effectiveness, where the app-wide stream no longer is.
   useHoldNobodySignedInSession(drawnDoorCoverHostId);
-  if (gateDrawn !== null || signOutQuestionOpen) {
-    return null;
-  }
-  if (
-    narration.cause === "cold-start" &&
-    narration.variant.kind === "offline" &&
-    !settled.failed
-  ) {
-    return showStartupCard ? (
-      <WindowHostStartupWait
-        onRetry={retry.onRetry}
-        retryPending={retry.pending}
-        onOpenSettings={presentation.openSettings}
-      />
-    ) : null;
-  }
+  if (!drawn) return null;
   const narrationProps: WindowHostModalProps = {
     onSwitchAccount:
       hostBinding === null
@@ -278,9 +263,7 @@ function NarratingWindowHostModal(props: {
       variant: narration.variant,
       presentation,
       localLifecycle,
-      // The same bit the action row reads, so the body and the actions agree
-      // about whether this attempt is over.
-      settledFailure: settled.failed,
+      settledFailure: failed,
     }),
     onRetry: retry.onRetry,
     retryPending: retry.pending,
@@ -288,23 +271,14 @@ function NarratingWindowHostModal(props: {
     // Report issue is offered only once something has actually failed. It is
     // the affordance that converts a false impression of breakage into
     // support load, and on a healthy first launch there is no failure for a
-    // report to be about. Not folded into `onRetry`'s gate: Retry is also
-    // right on the slow arm, where nothing has failed yet but the wait has
-    // outrun the healthy band, and a report there would still describe a
-    // start that is merely taking its time. And only on the states in
-    // `REPORTED_VARIANTS`.
-    showReportIssue: showsReportIssue(narration.variant, settled),
+    // report to be about. And only on the states in `REPORTED_VARIANTS`.
+    showReportIssue: failed && REPORTED_VARIANTS.has(narration.variant.kind),
     // Quiet link while nothing has failed, button once something has. It is
     // never removed: it is the escape hatch for a host that cannot start.
-    settingsEmphasis: settled.failed || settled.slow ? "button" : "link",
+    settingsEmphasis: failed ? "button" : "link",
   };
   if (showStartupCard) {
     return <WindowHostStartupCard {...narrationProps} />;
-  }
-  if (narration.cause === "cold-start") {
-    // The app is mounted and interactive, and its own surfaces (tiles' bounded
-    // loading, the chip) tell the connecting story.
-    return null;
   }
   if (isMobileApp()) {
     // THE MOBILE APP NEVER GETS THE DIALOG OVER A MOUNTED SHELL, whatever the
@@ -340,94 +314,58 @@ function NarratingWindowHostModal(props: {
 /**
  * Whether the narration is drawn as the startup card rather than the dialog.
  *
- * A start still running (`cold-start` in the `offline` variant) has the card
- * only while the gate blocks and there is no app behind it. Over a mounted app
- * it draws nothing, however slow: the app's own surfaces say what is still
- * connecting, and the authority's no-usable-host verdict speaks once no peer
- * can serve.
+ * A start still running (`cold-start` in the `offline` variant) never has it,
+ * however slow. One that failed does: on a first install the authority has no
+ * host to give a verdict about, so nothing else would report it.
  *
- * The card, never the dialog, is also what a Start page or a restored chat
- * waiting for its host gets for a cover that needs an answer: a dialog would
- * take focus from the composer.
- *
- * The toast stays quiet for a door refusal only while its cover is drawn, so
- * this must match the branches of `NarratingWindowHostModal` that return one.
+ * The card, never the dialog, is what a window that has not had a ready host
+ * yet gets for a cover that needs an answer: a dialog would take focus from the
+ * composer.
  */
 function showsStartupCard(args: {
   readonly gateBlocks: boolean;
-  readonly startPageAwaitingHost: boolean;
+  readonly openedBeforeHost: boolean;
+  readonly failed: boolean;
   readonly narration: Extract<
     WindowNarrationState,
     { readonly kind: "narrating" }
   >;
 }): boolean {
   const { cause, variant } = args.narration;
+  if (cause === "cold-start" && variant.kind === "offline") return args.failed;
   return (
     args.gateBlocks ||
+    args.openedBeforeHost ||
     cause === "local-record-stalled" ||
-    cause === "no-usable-host" ||
-    (args.startPageAwaitingHost && variant.kind !== "offline")
+    cause === "no-usable-host"
   );
 }
 
-function drawsNarration(
-  gateCardDrawn: boolean,
-  signOutQuestionOpen: boolean,
-  showStartupCard: boolean,
-  narration: Extract<WindowNarrationState, { readonly kind: "narrating" }>,
-): boolean {
-  if (gateCardDrawn || signOutQuestionOpen) return false;
-  return showStartupCard || narration.cause !== "cold-start";
-}
-
 /**
- * Whether this wait has produced anything a recovery action could be about.
+ * Whether the narration reports a failure a recovery action could be about,
+ * rather than a start in progress or a door's answer.
  *
- * `failed` is a settled failure of the attempt being narrated; `slow` is the
- * 10-second promotion `LOCAL_HOST_SLOW_START_THRESHOLD_MS` already computes and
- * whose own doc promises a healthy bundled-host boot "never flashes the Retry
- * UI" - a promise that had no reader left on this surface.
- *
- * Only the cold-start cause gets the healthy grace period. `no-usable-host`
- * means nothing can serve this window right now, which IS the settled failure -
- * there is no in-progress start to protect there, and withholding recovery on
- * that arm would be the mirror defect. A door response and the authority's
- * no-peer wait do not use the local startup attempt's diagnostics.
+ * `provisioningError` outlives the attempt that produced it, so it is read only
+ * under `cold-start`, where nothing has served this window yet. The authority's
+ * no-peer wait has its own deadline and verdict, so a failed local start does
+ * not end it.
  */
-interface SettledFailure {
-  readonly failed: boolean;
-  readonly slow: boolean;
-}
-
 function hasSettledFailure(
   narration: Extract<WindowNarrationState, { readonly kind: "narrating" }>,
   presentation: DefaultHostReadinessPresentation,
-): SettledFailure {
+): boolean {
   if (
     narration.cause === "no-usable-host" ||
     narration.cause === "local-record-stalled"
-  )
-    return { failed: true, slow: false };
-  if (narration.cause === "door-state" || narration.noPeerWait === true)
-    return { failed: false, slow: false };
-  return {
-    // `provisioningError` is read ONLY under this cause. Its own contract warns
-    // it outlives the attempt that produced it - a host that failed to install
-    // and then came up by another route leaves it set - so it may not be
-    // treated as ambient host state. Under `cold-start` the modal is on screen
-    // precisely because nothing has served this window yet, which is the scope
-    // that error still explains.
-    //
-    // `ensureFailure` settles it too, and has none of that staleness: it is
-    // main's record of the last ensure, launch ones included, which main
-    // clears on the next success - and it is withheld while one is in flight.
-    // Without it a launch ensure that failed left this card on "Starting
-    // Traycer…" with no failure to show and nothing to retry.
-    failed:
-      presentation.provisioningError !== null ||
-      presentation.ensureFailure !== null,
-    slow: presentation.stage === "slow",
-  };
+  ) {
+    return true;
+  }
+  return (
+    narration.cause === "cold-start" &&
+    narration.noPeerWait !== true &&
+    (presentation.provisioningError !== null ||
+      presentation.ensureFailure !== null)
+  );
 }
 
 interface ResolvedRetry {
@@ -453,9 +391,9 @@ function resolveRetry(args: {
   readonly hostTokens: HostTokenSource;
   readonly presentation: DefaultHostReadinessPresentation;
   readonly localLifecycle: boolean;
-  readonly settled: SettledFailure;
+  readonly failed: boolean;
 }): ResolvedRetry {
-  const { variant, hostTokens, presentation, localLifecycle, settled } = args;
+  const { variant, hostTokens, presentation, localLifecycle, failed } = args;
   // A failed read of the host list: re-reading it is the recovery, and it is
   // always a failure, so there is no healthy start to keep Retry off for.
   if (variant.kind === "host-list-unavailable") {
@@ -478,13 +416,8 @@ function resolveRetry(args: {
   if (variant.kind !== "offline" && variant.kind !== "unrecognised-refusal") {
     return { onRetry: null, pending: false };
   }
-  // A healthy start in progress has nothing to retry. Before this gate every
-  // local boot rendered Retry from its first frame, with no failure of any kind - the
-  // reported defect. Retry is live there too, so the impression of breakage
-  // produced a real second converge.
-  if (!settled.failed && !settled.slow) {
-    return { onRetry: null, pending: false };
-  }
+  // A start in progress has nothing to retry.
+  if (!failed) return { onRetry: null, pending: false };
   if (localLifecycle && presentation.canManageHost) {
     return {
       onRetry: presentation.retryProvisioning,
@@ -498,13 +431,6 @@ function resolveRetry(args: {
 const REPORTED_VARIANTS: ReadonlySet<WindowNarrationVariant["kind"]> = new Set<
   WindowNarrationVariant["kind"]
 >(["offline", "unrecognised-refusal", "update-client"]);
-
-function showsReportIssue(
-  variant: WindowNarrationVariant,
-  settled: SettledFailure,
-): boolean {
-  return settled.failed && REPORTED_VARIANTS.has(variant.kind);
-}
 
 /**
  * The failed attempt's diagnostics, or null when this state has none.
