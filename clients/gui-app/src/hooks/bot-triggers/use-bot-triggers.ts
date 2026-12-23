@@ -44,6 +44,8 @@ import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
+  isGitlabProjectCount,
+  isGitlabProjectRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
 import {
@@ -101,6 +103,8 @@ export type BotTriggerSaveResult =
 export type BotSettingsFieldWrite = {
   readonly field: string;
   readonly write: () => Promise<boolean>;
+  /** Called after the Save's last write. */
+  readonly reread: () => Promise<void>;
 };
 
 const TRIGGERS_FIELD = "Triggers";
@@ -371,6 +375,7 @@ export function useBotTriggers(input: {
           {
             field: TRIGGERS_FIELD,
             write: async () => (await save()) === "saved",
+            reread: () => rereadGitlabProjects(queryClient, draft),
           },
         ]
       : [],
@@ -1267,6 +1272,22 @@ function refreshBindings(io: WriteIO): Promise<void> {
   return refreshBotConnectorReads(io.queryClient, {
     // Pausing, editing or removing a rule can change a chat receipt too.
     queryKey: botConnectorQueryKeys.bindings(io.scope, io.bot),
+  });
+}
+
+/** A GitLab trigger's save can connect its project. */
+async function rereadGitlabProjects(
+  queryClient: QueryClient,
+  { touches, newDrafts }: Held,
+): Promise<void> {
+  const changed = [
+    ...Object.values(touches),
+    ...Object.values(newDrafts).filter(hasNewDraftEdit),
+  ];
+  if (!changed.some(({ provider }) => provider === "gitlab")) return;
+  await refreshBotConnectorReads(queryClient, {
+    predicate: ({ queryKey }) =>
+      isGitlabProjectRead(queryKey) || isGitlabProjectCount(queryKey),
   });
 }
 

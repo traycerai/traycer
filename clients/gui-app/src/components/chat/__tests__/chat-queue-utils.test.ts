@@ -316,8 +316,8 @@ describe("isWaitingPersonSend", () => {
     ).toBe(true);
   });
 
-  it("is false for a person's message that is paused", () => {
-    expect(isWaitingPersonSend(typedBy("m", { status: "paused" }))).toBe(false);
+  it("is true for a person's message that is paused", () => {
+    expect(isWaitingPersonSend(typedBy("m", { status: "paused" }))).toBe(true);
   });
 
   it("is true for a person's message draining into its turn, though its last status was paused", () => {
@@ -456,7 +456,7 @@ describe("splitWaitingPersonSends", () => {
     status: "paused",
   });
 
-  it("hands the person's waiting messages to the transcript and keeps only the paused one in the panel, an agent's waiting message in neither", () => {
+  it("keeps all typed sends in the focused transcript", () => {
     const waiting = waitingItem("message-waiting", "pending");
     const fallback = waitingItem("message-fallback", "fallback");
     const input = queue([
@@ -470,8 +470,13 @@ describe("splitWaitingPersonSends", () => {
 
     const split = splitWaitingPersonSends(input, true);
 
-    expect(split.waiting).toEqual([waiting, INJECTED_ITEM, fallback]);
-    expect(split.panel.items).toEqual([PAUSED_ITEM]);
+    expect(split.waiting).toEqual([
+      waiting,
+      PAUSED_ITEM,
+      INJECTED_ITEM,
+      fallback,
+    ]);
+    expect(split.panel.items).toEqual([]);
     expect(split.panel.status).toBe(input.status);
   });
 
@@ -484,13 +489,13 @@ describe("splitWaitingPersonSends", () => {
     expect(split.waiting).toEqual([]);
   });
 
-  it("returns the same queue object when it removes nothing: a person's paused message", () => {
+  it("shows a lone paused send in the conversation", () => {
     const input = queue([PAUSED_ITEM]);
 
     const split = splitWaitingPersonSends(input, true);
 
-    expect(split.panel).toBe(input);
-    expect(split.waiting).toEqual([]);
+    expect(split.panel.items).toEqual([]);
+    expect(split.waiting).toEqual([PAUSED_ITEM]);
   });
 
   it.each([
@@ -507,14 +512,14 @@ describe("splitWaitingPersonSends", () => {
     },
   );
 
-  it("takes an agent's message out of a queue of other rows and keeps their order and the queue's status", () => {
+  it("preserves human send order in a mixed queue", () => {
     const input = queue([PAUSED_ITEM, AGENT_ITEM, INJECTED_ITEM, NOTICE_ITEM]);
 
     const split = splitWaitingPersonSends(input, true);
 
-    expect(split.panel.items).toEqual([PAUSED_ITEM]);
+    expect(split.panel.items).toEqual([]);
     expect(split.panel.status).toBe("running");
-    expect(split.waiting).toEqual([INJECTED_ITEM]);
+    expect(split.waiting).toEqual([PAUSED_ITEM, INJECTED_ITEM]);
   });
 
   it.each([
@@ -594,7 +599,7 @@ describe("splitWaitingPersonSends", () => {
     },
   );
 
-  it("keeps a paused shell output in the panel of a running queue, where its Resume is", () => {
+  it("hides paused shell output in a running queue", () => {
     const pausedCommand = commandWith("next_turn", "paused");
 
     const split = splitWaitingPersonSends(
@@ -602,10 +607,10 @@ describe("splitWaitingPersonSends", () => {
       true,
     );
 
-    expect(split.panel.items).toEqual([pausedCommand]);
+    expect(split.panel.items).toEqual([]);
   });
 
-  it("keeps a pending shell output in the panel while the queue is paused", () => {
+  it("hides pending shell output in a paused queue", () => {
     const input: ChatQueueState = {
       status: "paused",
       pausedReason: "stopped",
@@ -614,11 +619,11 @@ describe("splitWaitingPersonSends", () => {
 
     const split = splitWaitingPersonSends(input, true);
 
-    expect(split.panel).toBe(input);
+    expect(split.panel.items).toEqual([]);
     expect(split.waiting).toEqual([]);
   });
 
-  it("routes a mixed queue: the person's waiting send to the transcript, waiting deliveries to neither, the paused item to the panel", () => {
+  it("shows only the typed send in a mixed conversation", () => {
     const waiting = waitingItem("message-waiting", "pending");
     const input = queue([
       waiting,
@@ -630,7 +635,7 @@ describe("splitWaitingPersonSends", () => {
     const split = splitWaitingPersonSends(input, true);
 
     expect(split.waiting).toEqual([waiting]);
-    expect(split.panel.items).toEqual([commandWith("same_turn", "paused")]);
+    expect(split.panel.items).toEqual([]);
   });
 
   const SLACK_MESSAGE: PromptItem["message"] = {
@@ -707,7 +712,7 @@ describe("splitWaitingPersonSends", () => {
     expect(split.waiting).toEqual([]);
   });
 
-  it("fills the panel only with paused items of a running queue, never a draining one", () => {
+  it("keeps paused and draining sends together in a running queue", () => {
     const draining = drainingQueuePrompt(
       promptWith("m-draining", { status: "paused" }),
     );
@@ -720,14 +725,15 @@ describe("splitWaitingPersonSends", () => {
 
     const split = splitWaitingPersonSends(input, true);
 
-    expect(split.panel.items).toEqual([PAUSED_ITEM, PAUSED_AGENT_ITEM]);
+    expect(split.panel.items).toEqual([]);
     expect(split.waiting).toEqual([
+      PAUSED_ITEM,
       draining,
       waitingItem("m-pending", "pending"),
     ]);
   });
 
-  it("hands a person's pending send and a draining one to the transcript from a paused queue, and keeps its paused and non-person items in the panel", () => {
+  it("keeps human sends in order even in a paused queue", () => {
     const draining = drainingQueuePrompt(
       promptWith("m-draining", { status: "paused" }),
     );
@@ -740,8 +746,8 @@ describe("splitWaitingPersonSends", () => {
 
     const split = splitWaitingPersonSends(input, true);
 
-    expect(split.waiting).toEqual([pending, draining]);
-    expect(split.panel.items).toEqual([PAUSED_ITEM, AGENT_ITEM]);
+    expect(split.waiting).toEqual([pending, PAUSED_ITEM, draining]);
+    expect(split.panel.items).toEqual([]);
   });
 
   it("never flashes an optimistic send in the panel of a paused queue, across an idle host update", () => {
@@ -758,7 +764,7 @@ describe("splitWaitingPersonSends", () => {
     const appended = splitWaitingPersonSends(afterAppend, true);
 
     expect(appended.waiting).toEqual([optimistic]);
-    expect(appended.panel.items).toEqual([pausedShell]);
+    expect(appended.panel.items).toEqual([]);
 
     const afterIdleMerge = mergeQueueWithOptimisticQueuedItems(
       { status: "idle", items: [] },
@@ -776,15 +782,15 @@ describe("splitWaitingPersonSends", () => {
     expect(detailed.waiting).toEqual([]);
   });
 
-  it("keeps an agent's paused message in the panel, where its Resume is", () => {
+  it("hides paused agent messages in focused view", () => {
     const input = queue([PAUSED_AGENT_ITEM, AGENT_ITEM]);
 
     const split = splitWaitingPersonSends(input, true);
 
-    expect(split.panel.items).toEqual([PAUSED_AGENT_ITEM]);
+    expect(split.panel.items).toEqual([]);
   });
 
-  it("keeps an agent's message held for sign-in in the panel, where its Cancel is", () => {
+  it("hides agent messages held for sign-in in focused view", () => {
     const parked: ChatQueuedItem = {
       ...PAUSED_AGENT_ITEM,
       signInParked: true,
@@ -792,10 +798,10 @@ describe("splitWaitingPersonSends", () => {
 
     const split = splitWaitingPersonSends(queue([parked]), true);
 
-    expect(split.panel.items).toEqual([parked]);
+    expect(split.panel.items).toEqual([]);
   });
 
-  it("keeps an agent's message in the panel while the queue is paused, since its row is the only way to resume or stop it", () => {
+  it("hides background work in a paused queue in focused view", () => {
     const input: ChatQueueState = {
       status: "paused",
       pausedReason: "stopped",
@@ -804,7 +810,7 @@ describe("splitWaitingPersonSends", () => {
 
     const split = splitWaitingPersonSends(input, true);
 
-    expect(split.panel).toBe(input);
+    expect(split.panel.items).toEqual([]);
   });
 
   it("keeps the order the queue had", () => {
@@ -849,8 +855,8 @@ describe("splitWaitingPersonSends: a person's reaction", () => {
 
     const split = splitWaitingPersonSends(queue([reaction, typed]), true);
 
-    expect(split.waiting).toEqual([reaction]);
-    expect(split.panel.items).toEqual([typed]);
+    expect(split.waiting).toEqual([reaction, typed]);
+    expect(split.panel.items).toEqual([]);
   });
 
   it.each(["pending", "paused"] as const)(
@@ -886,7 +892,7 @@ describe("splitWaitingPersonSends: a person's reaction", () => {
       const split = splitWaitingPersonSends(input, steerByDefault);
 
       expect(split.waiting).toEqual([]);
-      expect(split.panel).toBe(input);
+      expect(split.panel.items).toEqual(steerByDefault ? [] : [fromAgent]);
     },
   );
 

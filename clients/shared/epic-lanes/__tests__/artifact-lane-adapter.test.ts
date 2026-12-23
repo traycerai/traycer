@@ -669,6 +669,7 @@ describe("createArtifactLaneAdapter - send routing", () => {
       kind: "apply-update",
       docGuid: "guid-x",
       update: new Uint8Array([9, 8, 7]),
+      placed: null,
     };
     expect(adapter.send(applyUpdate)).toEqual({ kind: "sent" });
     expect(latest().client.applyUpdateCalls).toEqual([
@@ -883,6 +884,7 @@ describe("ArtifactStreamClient (real, over a stub IStreamSession)", () => {
       },
       onUnavailable: () => {},
       onSessionRecords: () => {},
+      onPlacedRefused: () => {},
       onBodySync: () => {},
       onConnectionStatus: () => {},
     };

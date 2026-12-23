@@ -459,6 +459,8 @@ export function sandboxGuestConfigFailureReason(reason: string | null): string {
       return "The sandbox couldn't connect to Traycer.";
     case "guest-runtime-unavailable":
       return "Sandbox setup isn't available right now.";
+    case "disk-full":
+      return "This sandbox's disk is full. Agents can't start here until you free up space.";
     default:
       return "Settings did not apply. Agents can't start here until they do.";
   }

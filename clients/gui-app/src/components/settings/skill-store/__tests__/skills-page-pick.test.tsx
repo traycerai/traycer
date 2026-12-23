@@ -52,6 +52,7 @@ import {
   whenQueryState,
   type MountedSkillsPage,
   type PlaceRow,
+  openPageTab,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -635,6 +636,7 @@ describe("the page and the sidebar's active Environment", () => {
         .getState()
         .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
     });
+    await openPageTab("Settings");
     expect(
       await screen.findByRole("button", {
         name: "New skills in Acme Self-evolving",
@@ -678,7 +680,11 @@ describe("a Review from the bell", () => {
 
     expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Acme", hidden: true }),
+      screen.getByRole("tab", {
+        name: /^Needs approval/,
+        selected: true,
+        hidden: true,
+      }),
     ).toBeTruthy();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "team",

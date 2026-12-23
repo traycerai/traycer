@@ -130,6 +130,7 @@ describe("ArtifactStreamClient negotiated minor", () => {
           onAwareness: () => {},
           onUnavailable: () => {},
           onSessionRecords: () => {},
+          onPlacedRefused: () => {},
           onBodySync: () => {},
           onConnectionStatus: () => {},
         },
@@ -190,8 +191,8 @@ describe("ArtifactStreamClient negotiated minor", () => {
         }
 
         if (receivedVersion.minor === 8) {
-          // This client states no placings and names no position. A host that
-          // speaks of them all the same changes nothing for it.
+          // The host answers a question and refuses a placing that never came
+          // from here. With its next document the client goes on as before.
           const address = {
             authorityEpoch: "synthetic-epoch",
             artifactId: "synthetic-artifact",
@@ -211,7 +212,7 @@ describe("ArtifactStreamClient negotiated minor", () => {
           });
           connectedPeer.fireText(docFrame);
           connectedPeer.fireBinary(new Uint8Array([4, 5, 6]));
-          artifact.applyUpdate(docFrame.docGuid, new Uint8Array([7]));
+          artifact.applyUpdate(docFrame.docGuid, new Uint8Array([7]), null);
           expect(parseText(connectedPeer.textSent.at(-1) ?? "null")).toEqual({
             kind: "applyUpdate",
             artifactId: "synthetic-artifact",

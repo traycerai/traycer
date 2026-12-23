@@ -118,6 +118,7 @@ export function epicRuntimeCorePortSourceOf(
       runtime.acquireArtifactBodyLease(artifactId),
     bodyDocKey: (artifactId) => runtime.getArtifactBodyDocKey(artifactId),
     encodeColdState: (docKey) => runtime.encodeArtifactBodyColdState(docKey),
+    bodyPublishedSeq: (docKey) => runtime.artifactBodyPublishedSeq(docKey),
     bodyAttachment: (docKey) => runtime.getArtifactBodyAttachment(docKey),
     noteOfferedAttachment: (docKey, attachment) =>
       runtime.noteOfferedArtifactBodyAttachment(docKey, attachment),
@@ -247,6 +248,7 @@ export function installEpicRuntimeCore(
       factories,
       onBodyCutCoverage: (coverage) => host.publishBodyCutCoverage?.(coverage),
       onBodyOffered: (offered) => host.publishBodyOffered?.(offered),
+      onPlacedRefused: (refused) => host.publishPlacedRefused?.(refused),
       delivery: createBatchingDelivery((patch) => {
         host.publishProjection(patch);
       }),

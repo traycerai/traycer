@@ -9,6 +9,7 @@ import type {
   EpicPromotionState,
 } from "@traycer/protocol/host/epic/subscribe";
 import type { EpicCloudSyncDurability } from "@traycer-clients/shared/epic/epic-status";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type {
   StreamCloseReason,
@@ -1123,13 +1124,16 @@ export function createEpicControlReplica(
           return;
         }
         // Host kept the WS alive so the modal's Retry button can fire
-        // `retryMigration` in-stream. Log the reason so support can diagnose
-        // failed migrations from a renderer console dump even when the host log
-        // is unavailable; the modal copy itself is fixed and never displays
-        // this string.
+        // `retryMigration` in-stream. The reason is a failure code or, on
+        // the older subscribe, an exception's text, so the line carries it only
+        // as a code. The modal copy never displays it.
         environment.logger.warn(
           "[epic-migration] host reported migrationFailed",
-          { epicId, reason: migration.reason },
+          {
+            epicId,
+            code: remoteCodeForLog(migration.reason),
+            reasonChars: migration.reason.length,
+          },
         );
         publish({
           migration: {

@@ -84,6 +84,9 @@ export interface BotSettingsFieldWrite {
     | "install";
   readonly activatesDestination?: boolean;
   readonly write: () => Promise<boolean>;
+  /** Asks again what the write may have moved. Called after the Save's last
+   * write, because the others need settled reads. */
+  readonly reread?: () => Promise<void>;
 }
 
 /** A channel row as the form shows it: stored, or added and not yet saved. */

@@ -49,7 +49,10 @@ import type {
   ArtifactSeedCoverage,
   ArtifactSubscribeSeedOffer,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
-import { MAX_ARTIFACT_SESSION_RECORDS } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  MAX_ARTIFACT_SESSION_RECORDS,
+  type ArtifactPlacing,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { EpicRoomEvent } from "./epic-runtime-events";
 import { isMethodIncompatibleClose } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -165,7 +168,11 @@ export interface EpicArtifactBodyLanes {
    * done, `queued` means keep holding these bytes, and `dropped` means stop.
    * Collapsing them to a boolean is what turns "not yet" into "never".
    */
-  sendUpdate(artifactId: string, update: Uint8Array): SendOutcome;
+  sendUpdate(
+    artifactId: string,
+    update: Uint8Array,
+    placed: ArtifactPlacing | null,
+  ): SendOutcome;
   sendAwareness(artifactId: string, frame: Uint8Array): SendOutcome;
   setPublishedSeqDemand(
     artifactId: string,
@@ -304,6 +311,15 @@ export function createEpicArtifactBodyLanes(
     reportAttachment(artifactId, demand.has(artifactId) ? "reset" : "released");
   }
 
+  /** Attaches a body anew, on a subscription of its own. */
+  function reopenLane(artifactId: string): void {
+    closeLane(artifactId, "superseded");
+    const authorityEpoch = readAuthorityEpoch();
+    if (!isDisposed() && authorityEpoch !== null && demand.has(artifactId)) {
+      openLane(artifactId, authorityEpoch, true);
+    }
+  }
+
   function reportAttachment(
     artifactId: string,
     state: "pending" | "reset" | "live" | "released",
@@ -439,6 +455,10 @@ export function createEpicArtifactBodyLanes(
           event.code === "body-moved";
         onRoomEvent(translated.event, bodyMoved);
         if (open.get(artifactId) !== lane) return;
+        if (event.kind === "doc-placed-refused") {
+          reopenLane(artifactId);
+          return;
+        }
         if (event.kind === "doc-snapshot" && hasLiveBody(lane)) {
           reportAttachment(artifactId, "live");
           statePublishedSeqNeed(artifactId, lane);
@@ -571,11 +591,7 @@ export function createEpicArtifactBodyLanes(
       if (!open.has(artifactId)) return;
       // The stock ACK has no batch identifier. Retire the old callbacks
       // before serving another named batch while preserving holder counts.
-      closeLane(artifactId, "superseded");
-      const authorityEpoch = readAuthorityEpoch();
-      if (!isDisposed() && authorityEpoch !== null && demand.has(artifactId)) {
-        openLane(artifactId, authorityEpoch, true);
-      }
+      reopenLane(artifactId);
     },
 
     retireAfterPermissionLoss(artifactId): void {
@@ -687,7 +703,7 @@ export function createEpicArtifactBodyLanes(
 
     attachedArtifactIds: () => Array.from(open.keys()),
 
-    sendUpdate(artifactId, update): SendOutcome {
+    sendUpdate(artifactId, update, placed): SendOutcome {
       const lane = open.get(artifactId);
       if (lane === undefined) {
         return { kind: "queued", reason: "no-body-lane-for-artifact" };
@@ -708,6 +724,7 @@ export function createEpicArtifactBodyLanes(
         kind: "apply-update",
         docGuid: lane.docGuid,
         update,
+        placed,
       });
     },
 

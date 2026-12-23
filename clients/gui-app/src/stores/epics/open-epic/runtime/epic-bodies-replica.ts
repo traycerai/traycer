@@ -104,6 +104,8 @@ export interface EpicBodiesReplica extends Replica<
    * has no rooms.
    */
   availabilityOfArtifact(artifactId: string): EpicArtifactRoomAvailability;
+  /** The position the server named for the copy held now. */
+  publishedSeq(artifactRoomId: string): number | undefined;
   readTakeoverSeed(
     artifactId: string,
     cursor: number | null | "release",
@@ -786,6 +788,13 @@ export function createEpicBodiesReplica(
             event.publishedSeq,
           );
           break;
+        case "room-placed-refused":
+          tier.startOverAfterRefusal(
+            event.artifactRoomId,
+            event.docGuid,
+            event.placedId,
+          );
+          break;
         case "room-awareness":
           tier.applyAwareness(event.artifactRoomId, event.frame);
           break;
@@ -858,6 +867,8 @@ export function createEpicBodiesReplica(
     },
 
     invalidateBindings,
+    publishedSeq: (artifactRoomId) =>
+      currentProof(artifactRoomId)?.publishedSeq,
     readTakeoverSeed,
     seedReceipts(artifactId, docGuid) {
       const proof = currentProof(artifactId);

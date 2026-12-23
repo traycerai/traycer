@@ -41,6 +41,8 @@ export interface UserMenuProps {
    * takes a ref; the menu toggles it open through Radix's own trigger.
    */
   readonly trigger: ReactElement | null;
+  /** What the trigger says on hover, or `null` for the person's name. */
+  readonly triggerTooltip: string | null;
 }
 
 /** The signed-in person's avatar: their picture, or their initials. */
@@ -69,7 +71,7 @@ export function UserMenu(props: UserMenuProps) {
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <TooltipWrapper
-        label={open ? null : props.userName}
+        label={open ? null : (props.triggerTooltip ?? props.userName)}
         side={placement?.side ?? "top"}
         sideOffset={6}
         align={placement?.align}

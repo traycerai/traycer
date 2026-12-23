@@ -33,6 +33,7 @@ export interface SandboxRefusalCopy {
 }
 
 const SANDBOX_FROZEN = "SANDBOX_FROZEN";
+const SANDBOX_GUEST_NOT_CONFIGURED = "SANDBOX_GUEST_NOT_CONFIGURED";
 export const FROZEN_ENDED_TURN =
   "This sandbox ran out of credits, which ended the turn.";
 
@@ -53,7 +54,7 @@ const SANDBOX_REFUSAL_COPY: Readonly<Record<string, SandboxRefusalRow>> = {
     description: `${FROZEN_ENDED_TURN} Add credits, then send a message to pick up where it stopped.`,
     showsHostDetail: false,
   },
-  SANDBOX_GUEST_NOT_CONFIGURED: {
+  [SANDBOX_GUEST_NOT_CONFIGURED]: {
     headline: "Waiting for this sandbox's setup to finish",
     description:
       "The agent could not start because this sandbox is still being set up. Retry in a minute, or once the setup notice on its card clears.",
@@ -66,6 +67,16 @@ const SANDBOX_REFUSAL_COPY: Readonly<Record<string, SandboxRefusalRow>> = {
     showsHostDetail: false,
   },
 };
+
+/** How the host's message names a full disk as what stopped the setup. */
+const DISK_FULL_DETAIL = "(disk-full)";
+const SANDBOX_DISK_FULL_ROW: SandboxRefusalRow = {
+  headline: "This sandbox's disk is full",
+  description: "Free up some space, then send again in a minute.",
+  showsHostDetail: false,
+};
+/** The same refusal in one line, for a message that never reached the chat. */
+export const SANDBOX_DISK_FULL_LINE = `${SANDBOX_DISK_FULL_ROW.headline}. ${SANDBOX_DISK_FULL_ROW.description}`;
 
 export function isSandboxFrozenRefusal(
   code: string | null,
@@ -117,10 +128,14 @@ function egressRefusalCopyOf(
 }
 
 function copyOf(
-  row: SandboxRefusalRow,
+  tableRow: SandboxRefusalRow,
   code: string,
   message: string,
 ): SandboxRefusalCopy {
+  const row =
+    code === SANDBOX_GUEST_NOT_CONFIGURED && message.includes(DISK_FULL_DETAIL)
+      ? SANDBOX_DISK_FULL_ROW
+      : tableRow;
   return {
     code,
     headline: row.headline,

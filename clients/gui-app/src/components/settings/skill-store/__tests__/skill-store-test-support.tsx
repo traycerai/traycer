@@ -1232,16 +1232,6 @@ export function diffLines(): {
   };
 }
 
-/** One of the page's tabs with its number; at zero the tab draws none. */
-export function pageTab(
-  label: "Skills" | "Deleted",
-  count: number,
-): HTMLElement {
-  return screen.getByRole("tab", {
-    name: new RegExp(`^${label}\\s*${count === 0 ? "" : String(count)}$`),
-  });
-}
-
 /**
  * A skill's row in the list: its button, not the name on a strip line above
  * it. A row with a change waiting starts with its dot's words.
@@ -1259,6 +1249,23 @@ export async function findListRow(name: string): Promise<HTMLElement> {
   );
   if (row === undefined) throw new Error(`no row for ${name}`);
   return row;
+}
+
+/**
+ * One of the page's tabs, pressed unless it is the one on screen already:
+ * a press closes what is open over the page.
+ */
+export async function openPageTab(
+  name: "Skills" | "Needs approval" | "Settings",
+): Promise<void> {
+  const tab = await screen.findByRole("tab", { name: new RegExp(`^${name}`) });
+  if (tab.getAttribute("aria-selected") !== "true") fireEvent.mouseDown(tab);
+}
+
+/** The Needs approval tab's list of what waits. */
+export async function openNeedsApproval(): Promise<HTMLElement> {
+  await openPageTab("Needs approval");
+  return screen.findByRole("region", { name: "Needs approval" });
 }
 
 const NEEDS_APPROVAL_HEADER_BUTTONS: ReadonlySet<string> = new Set([
