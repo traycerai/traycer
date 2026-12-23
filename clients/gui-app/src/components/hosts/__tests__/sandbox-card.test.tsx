@@ -921,7 +921,8 @@ describe("per state", () => {
 
   it.each([
     [{ lowDiskFreeMb: 3072 }, "3 GB"],
-    [{ lowDiskFreeMb: 450 }, "450 MB"],
+    [{ lowDiskFreeMb: 400 }, "400 MB"],
+    [{ lowDiskFreeMb: 0 }, "less than 100 MB"],
   ])("warns of an almost full disk: %o", (overrides, left) => {
     renderCard(sandboxOf("suspended", false, overrides));
     expect(screen.getByTestId("sandbox-card-low-disk").textContent).toBe(
