@@ -180,8 +180,12 @@ const usageInstall = lazySchema(() => {
     .pick({ taskId: true, botOwnerKey: true, botChatId: true })
     .extend({
       title: z.string().min(1).max(1_000),
-      /** The mascot its owner chose; absent draws the one the chat id gives. */
-      appearance: chatAppearanceSchema.optional(),
+      /**
+       * The mascot its owner chose; absent draws the one the chat id gives.
+       * One this build cannot read counts as absent, so it never costs the
+       * whole answer.
+       */
+      appearance: chatAppearanceSchema.optional().catch(undefined),
     });
   return z.discriminatedUnion("complete", [
     z

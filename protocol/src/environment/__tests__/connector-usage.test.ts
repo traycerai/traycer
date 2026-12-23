@@ -86,7 +86,7 @@ describe("connector usage projection", () => {
     ]);
   });
 
-  it("keeps a bot's chosen picture beside a bot without one, and refuses a malformed one", () => {
+  it("keeps a bot's chosen picture, and lists a bot whose picture it cannot read without one", () => {
     const chosen = {
       ...BOT,
       botChatId: "chat-b",
@@ -112,7 +112,14 @@ describe("connector usage projection", () => {
         usage(rows(chosen.appearance)),
       ),
     ).toEqual([chosen, BOT]);
-    expect(() => usage(rows({ mark: 3, color: null }))).toThrow();
+    const { appearance: _unread, ...unpictured } = chosen;
+    const unreadable = usage(
+      rows({ mark: { kind: "photo", shape: "cat" }, color: null }),
+    );
+    expect(unreadable.installs[0]?.total).toBe(2);
+    expect(
+      connectorUsageBots(service("slack", "connected"), unreadable),
+    ).toEqual([unpictured, BOT]);
   });
 
   it("keeps usage unknown for an incomplete current install", () => {
