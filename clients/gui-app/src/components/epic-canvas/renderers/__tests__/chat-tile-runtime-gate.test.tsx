@@ -49,6 +49,7 @@ import {
   type ChatTilePreContentFrame,
 } from "../chat-pre-content";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: vi.fn(),
@@ -853,17 +854,19 @@ describe("<ChatTilePreContent />: verdicts", () => {
       host: "pool",
       hostKind: "pool",
       title: "This agent could not be opened.",
+      detail: "Incompatible methods: chat.subscribe",
       offersHostUpdate: false,
     },
     {
       host: "computer",
       hostKind: "local",
       title: "Host update needed",
+      detail: olderComputerNotice(LABEL, "chat"),
       offersHostUpdate: true,
     },
   ] as const)(
     "uses the $host remedy for a producer-shaped chat.subscribe incompatibility when no published copy can open",
-    ({ hostKind, title, offersHostUpdate }) => {
+    ({ hostKind, title, detail, offersHostUpdate }) => {
       renderPreContent(
         frameForHostKind(firstRenderWait(), "reachable", vi.fn(), hostKind),
         session({
@@ -874,9 +877,7 @@ describe("<ChatTilePreContent />: verdicts", () => {
 
       expect(arm()).toBe(offersHostUpdate ? "failed-host-update" : "failed");
       expect(screen.getByText(title)).toBeTruthy();
-      expect(
-        screen.getByText("Incompatible methods: chat.subscribe"),
-      ).toBeTruthy();
+      expect(screen.getByText(detail)).toBeTruthy();
       expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
       if (offersHostUpdate) {
