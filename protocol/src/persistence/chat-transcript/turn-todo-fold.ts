@@ -1,9 +1,7 @@
 import type { PinnedTodoSnapshot } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
-  applyParsedTaskTodoItems,
-  createTaskTodoState,
+  applyTaskTodoStep,
   isTaskTodoToolName,
-  type ParsedTaskTodo,
   type TaskTodoState,
 } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
@@ -18,7 +16,7 @@ import type {
  * # The pinned to-do fold, one turn at a time
  *
  * The to-do list a chat pins above its composer, folded over the rows of
- * `projectTranscriptRows`. It differs from `foldPinnedTodoRows` in two rules:
+ * `projectTranscriptRows`. It differs from `foldPinnedTodoRows` in three rules:
  *
  * - **An empty `todo` block clears** whatever is pinned: the same list, a list
  *   under another id, or a task list.
@@ -26,6 +24,8 @@ import type {
  *   hold one. A harness reuses one id for every turn of a session, so a
  *   chat-wide lookup would show a later turn's content on an earlier row, and
  *   an unreadable block stored as text under its own id would hide a list.
+ * - **A task step that names no task pins nothing** and never starts the list
+ *   over: see `applyTaskTodoStep`.
  *
  * A row therefore needs nothing outside its turn, so a fold can stop at any
  * row and resume from the state there. The renderer's fold
@@ -108,9 +108,10 @@ export function todoBlocksByTurn(
  *   the row pins again.
  * - Of what the row still pins at its end, a `todo` list outranks the task
  *   list.
- * - Task steps accumulate across turns. The first `create` after a user or
- *   steer row starts the list over. Clearing leaves the accumulator alone, so
- *   a later step on a known task pins the task list again.
+ * - Task steps accumulate across turns (`applyTaskTodoStep`). The first
+ *   readable `create` after a user or steer row starts the list over. Clearing
+ *   leaves the accumulator alone, so a later step on a known task pins the
+ *   task list again; a step that names no task pins nothing.
  *
  * `todoBlocks` must hold every to-do block of each turn `rows` name; an id it
  * lacks is skipped.
@@ -120,9 +121,9 @@ export function foldTurnTodoRows(
   rows: readonly PinnedTodoRow[],
   todoBlocks: TurnTodoBlocks,
 ): PinnedTodoFoldState {
-  // Copied, not shared: `applyParsedTaskTodoItems` mutates the accumulator,
+  // Copied, not shared: `applyTaskTodoStep` mutates the accumulator,
   // and `state` may be a caller's held checkpoint.
-  let taskTodoState: TaskTodoState = {
+  const taskTodoState: TaskTodoState = {
     taskTodoItemsById: new Map(state.taskTodoState.taskTodoItemsById),
     taskTodoToolItemIds: new Map(state.taskTodoState.taskTodoToolItemIds),
   };
@@ -166,21 +167,15 @@ export function foldTurnTodoRows(
         continue;
       }
 
-      const parsedItems: readonly ParsedTaskTodo[] = block.taskTodoItems ?? [];
-      if (
-        resetTaskItemsOnNextCreate &&
-        parsedItems.some((parsed) => parsed.action === "create")
-      ) {
-        taskTodoState = createTaskTodoState();
-        resetTaskItemsOnNextCreate = false;
-      }
-      const items = applyParsedTaskTodoItems(
+      const step = applyTaskTodoStep(
         taskTodoState,
         block.blockId,
-        parsedItems,
+        block.taskTodoItems ?? [],
+        resetTaskItemsOnNextCreate,
       );
-      if (items.length > 0) {
-        tasks = { id: `${block.blockId}:task-todo`, items };
+      if (step.startedOver) resetTaskItemsOnNextCreate = false;
+      if (step.pinned !== null) {
+        tasks = { id: `${block.blockId}:task-todo`, items: step.pinned };
       }
     }
 

@@ -4,8 +4,7 @@ import type {
   SegmentTodoItem,
 } from "@/stores/composer/chat-store";
 import {
-  applyParsedTaskTodoItems,
-  createTaskTodoState,
+  applyTaskTodoStep,
   isTaskTodoToolName,
   seedTaskTodoState,
   type ParsedTaskTodo,
@@ -285,12 +284,14 @@ function hostAuthorityPinnedTodo(
  *    everything before it in its own message; a later list or task step of the
  *    message pins again,
  *  - task-todo `tool_call` segments fold into an accumulated task list via
- *    the protocol parse/apply helpers (id `` `${segment.id}:task-todo` ``),
+ *    the protocol's `applyTaskTodoStep` (id `` `${segment.id}:task-todo` ``);
+ *    a step that names no task pins nothing,
  *  - of what a message still pins at its end, a semantic todo outranks the
  *    task list,
- *  - the accumulated task items reset on the first `create` after a user row
- *    (steer interjections render as user rows, so they reset too). Clearing
- *    leaves them alone, so a later step on a known task pins the list again.
+ *  - the accumulated task items reset on the first readable `create` after a
+ *    user row (steer interjections render as user rows, so they reset too).
+ *    Clearing leaves them alone, so a later step on a known task pins the list
+ *    again.
  *
  * `foldTurnTodoRows` in `@traycer/protocol` applies the same rules to the
  * host's transcript rows.
@@ -304,7 +305,7 @@ function derivePinnedTodo(
   messages: ReadonlyArray<ChatMessageModel>,
   seed: PinnedTodoFoldSeed,
 ): DerivedPinnedTodo {
-  let taskTodoState = seedTaskTodoState(seed.taskItems);
+  const taskTodoState = seedTaskTodoState(seed.taskItems);
   let latestTodo = seed.todo;
   let resetTaskItemsOnNextCreate = seed.resetOnFirstCreate;
 
@@ -329,23 +330,17 @@ function derivePinnedTodo(
 
       if (!isTaskTodoToolSegment(segment)) continue;
 
-      const parsedItems = parseTaskTodoToolSegment(segment);
-      if (
-        parsedItems.some((parsed) => parsed.action === "create") &&
-        resetTaskItemsOnNextCreate
-      ) {
-        taskTodoState = createTaskTodoState();
-        resetTaskItemsOnNextCreate = false;
-      }
-      const items = applyParsedTaskTodoItems(
+      const step = applyTaskTodoStep(
         taskTodoState,
         segment.id,
-        parsedItems,
+        parseTaskTodoToolSegment(segment),
+        resetTaskItemsOnNextCreate,
       );
-      if (items.length === 0) continue;
+      if (step.startedOver) resetTaskItemsOnNextCreate = false;
+      if (step.pinned === null) continue;
       latestTaskTodo = {
         id: `${segment.id}:task-todo`,
-        items,
+        items: step.pinned,
       };
     }
 

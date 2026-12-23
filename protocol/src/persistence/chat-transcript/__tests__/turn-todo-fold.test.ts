@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 import {
   startPinnedTodoFold,
   type PinnedTodoFoldState,
@@ -36,11 +37,27 @@ function list(blockId: string, texts: readonly string[]): ContentBlock {
   });
 }
 
-/** A task tool call; `null` is one whose input the host could not read. */
-function task(
+type TaskAction = "create" | "update";
+
+function taskItem(
+  action: TaskAction,
+  id: string | null,
+  itemText: string | null,
+): ParsedTaskTodo {
+  return {
+    id,
+    text: itemText,
+    status: null,
+    priority: null,
+    activeForm: null,
+    action,
+  };
+}
+
+function taskCall(
   blockId: string,
-  action: "create" | "update",
-  taskId: string | null,
+  action: TaskAction,
+  taskTodoItems: readonly ParsedTaskTodo[] | null,
 ): ContentBlock {
   return toolCallBlockSchema.parse({
     type: "tool_call",
@@ -49,21 +66,36 @@ function task(
     timestamp: 1,
     toolName: action === "create" ? "TaskCreate" : "TaskUpdate",
     error: null,
-    taskTodoItems:
-      taskId === null
-        ? null
-        : [
-            {
-              id: taskId,
-              text: action === "create" ? `task ${taskId}` : null,
-              status: action === "create" ? "pending" : "completed",
-              priority: null,
-              activeForm: null,
-              action,
-            },
-          ],
+    taskTodoItems,
   });
 }
+
+function task(
+  blockId: string,
+  action: TaskAction,
+  taskId: string,
+): ContentBlock {
+  return taskCall(blockId, action, [
+    taskItem(action, taskId, action === "create" ? `task ${taskId}` : null),
+  ]);
+}
+
+/** What a task step that names no task the chat knows can hold. */
+const NAMELESS: readonly {
+  readonly shape: string;
+  readonly itemsOf: (action: TaskAction) => readonly ParsedTaskTodo[] | null;
+}[] = [
+  { shape: "null", itemsOf: () => null },
+  { shape: "no items", itemsOf: () => [] },
+  {
+    shape: "an item with every field empty",
+    itemsOf: (action) => [taskItem(action, null, null)],
+  },
+  {
+    shape: "an unknown id without a text",
+    itemsOf: (action) => [taskItem(action, "unknown", null)],
+  },
+];
 
 function text(blockId: string): ContentBlock {
   return textBlockSchema.parse({
@@ -190,13 +222,45 @@ describe("foldTurnTodoRows", () => {
     ).toEqual(["task 1"]);
   });
 
-  it("leaves the pin on a task call with nothing readable", () => {
-    expect(
-      pinned([
-        turn("t1", [list("x", ["held"])]),
-        turn("t2", [task("u", "update", null)]),
-      ]),
-    ).toEqual(["held"]);
+  describe.each(NAMELESS)("a task step that holds $shape", ({ itemsOf }) => {
+    it.each([
+      { after: "a clear", newer: list("x", []), left: null },
+      {
+        after: "a newer list from another agent",
+        newer: list("x", ["newer"]),
+        left: ["newer"],
+      },
+    ])("changes nothing after $after", ({ newer, left }) => {
+      const before = [
+        turn("t1", [task("c", "create", "1")]),
+        turn("t2", [newer]),
+      ];
+      const messages = [
+        ...before,
+        turn("t3", [taskCall("u", "update", itemsOf("update"))]),
+      ];
+
+      expect(pinned(messages)).toEqual(left);
+      expect(folded(messages)).toEqual(folded(before));
+    });
+
+    it("does not start the list over as a create, and the next readable one does", () => {
+      const messages = [
+        turn("t1", [task("c1", "create", "1")]),
+        user("u1"),
+        // The clear unpins the list, so only a task still held can pin again.
+        turn("t2", [
+          taskCall("c2", "create", itemsOf("create")),
+          list("x", []),
+        ]),
+        turn("t3", [task("u", "update", "1")]),
+      ];
+
+      expect(pinned(messages)).toEqual(["task 1"]);
+      expect(
+        pinned([...messages, turn("t4", [task("c3", "create", "2")])]),
+      ).toEqual(["task 2"]);
+    });
   });
 
   it("resolves a block id inside its own turn", () => {

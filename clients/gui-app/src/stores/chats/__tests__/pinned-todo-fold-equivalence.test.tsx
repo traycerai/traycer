@@ -2,12 +2,16 @@ import { describe, expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
-import { buildPinnedTodoRenderState } from "@/components/chat/chat-pinned-todos";
+import {
+  buildPinnedTodoRenderState,
+  type PinnedTodoSnapshot,
+} from "@/components/chat/chat-pinned-todos";
 import {
   useRenderedMessages,
   type RenderedMessagesDisplayContext,
   type RenderedMessagesInput,
 } from "@/stores/chats/rendered-messages";
+import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 import { startPinnedTodoFold } from "@traycer/protocol/persistence/chat-transcript/pinned-todo-fold";
 import {
   foldTurnTodoRows,
@@ -78,29 +82,46 @@ function userMessage(
   };
 }
 
+function parsedItem(
+  action: ParsedTaskTodo["action"],
+  id: string | null,
+  text: string | null,
+): ParsedTaskTodo {
+  return {
+    id,
+    text,
+    status: null,
+    priority: null,
+    activeForm: null,
+    action,
+  };
+}
+
 function taskCreateBlock(
   blockId: string,
   timestamp: number,
   text: string,
+): OpenContentBlock {
+  return taskBlock(blockId, timestamp, "TaskCreate", [
+    parsedItem("create", null, text),
+  ]);
+}
+
+function taskBlock(
+  blockId: string,
+  timestamp: number,
+  toolName: string,
+  taskTodoItems: ParsedTaskTodo[] | null,
 ): OpenContentBlock {
   return {
     blockId,
     type: "tool_call",
     status: "completed",
     timestamp,
-    toolName: "TaskCreate",
+    toolName,
     inputSummary: null,
     inputDetail: null,
-    taskTodoItems: [
-      {
-        id: null,
-        text,
-        status: null,
-        priority: null,
-        activeForm: null,
-        action: "create",
-      },
-    ],
+    taskTodoItems,
     error: null,
     agentMessageSend: null,
     managedCommand: null,
@@ -223,18 +244,19 @@ const CANONICAL_INPUT: RenderedMessagesInput = {
   ...BINDING,
 };
 
-function rendererPinnedTodoTexts(input: RenderedMessagesInput): string[] {
+function rendererPinnedTodo(
+  input: RenderedMessagesInput,
+): PinnedTodoSnapshot | null {
   const { result } = renderHook(() =>
     useRenderedMessages(input, displayContext),
   );
-  const state = buildPinnedTodoRenderState(result.current, {
-    kind: "derive",
-  });
-  return (state.todo?.items ?? []).map((item) => item.text);
+  return buildPinnedTodoRenderState(result.current, { kind: "derive" }).todo;
 }
 
 /** Runs the REAL host fold over the same raw records, for direct comparison. */
-function hostPinnedTodoTexts(input: RenderedMessagesInput): string[] {
+function hostPinnedTodo(
+  input: RenderedMessagesInput,
+): PinnedTodoSnapshot | null {
   const rows = projectTranscriptRows({
     messages: input.messages,
     events: input.events,
@@ -249,12 +271,15 @@ function hostPinnedTodoTexts(input: RenderedMessagesInput): string[] {
   // accumulator) is what the windowed client resumes from and is compared by
   // `chat-pinned-todos.test.ts` rather than here - this suite is about the two
   // implementations agreeing on the SELECTION.
-  const folded = foldTurnTodoRows(
+  return foldTurnTodoRows(
     startPinnedTodoFold(),
     rows,
     todoBlocksByTurn(input.messages),
-  );
-  return (folded.latestTodo?.items ?? []).map((item) => item.text);
+  ).latestTodo;
+}
+
+function textsOf(todo: PinnedTodoSnapshot | null): string[] {
+  return (todo?.items ?? []).map((item) => item.text);
 }
 
 /**
@@ -267,9 +292,71 @@ function bothPinnedTodoTexts(input: Partial<RenderedMessagesInput>): {
 } {
   const value: RenderedMessagesInput = { ...CANONICAL_INPUT, ...input };
   return {
-    rendererTexts: rendererPinnedTodoTexts(value),
-    hostTexts: hostPinnedTodoTexts(value),
+    rendererTexts: textsOf(rendererPinnedTodo(value)),
+    hostTexts: textsOf(hostPinnedTodo(value)),
   };
+}
+
+/** A `mulberry32` draw in [0, 1), so a failing seed can be run again. */
+function drawsOf(seed: number): () => number {
+  let state = Math.imul(seed, 0x9e3779b1);
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * User rows and turns of lists, clears, steers, and task steps: ones that name
+ * a task, ones that do not, and list calls. List ids repeat across the chat;
+ * a tool call's id is its own.
+ */
+function randomMessages(seed: number): OpenMessage[] {
+  const draw = drawsOf(seed);
+  const pick = <T,>(values: readonly T[]): T =>
+    values[Math.floor(draw() * values.length)];
+  let clock = 0;
+  const block = (): OpenContentBlock => {
+    clock += 1;
+    const at = clock;
+    const id = `block-${String(at)}`;
+    const taskId = pick(["1", "2", "3"]);
+    const action = pick(["create", "update"] as const);
+    const step = (items: ParsedTaskTodo[] | null): OpenContentBlock =>
+      taskBlock(
+        id,
+        at,
+        action === "create" ? "TaskCreate" : "TaskUpdate",
+        items,
+      );
+    return pick([
+      () => todoBlock(pick(["thread", "other"]), at, pick([["a"], ["b", "c"]])),
+      () => todoBlock(pick(["thread", "other"]), at, []),
+      () => step([parsedItem(action, taskId, `task ${id}`)]),
+      () => step([parsedItem(action, taskId, null)]),
+      () => step([parsedItem(action, null, null)]),
+      () => step([parsedItem(action, "unknown", null)]),
+      () => step([]),
+      () => step(null),
+      () => taskBlock(id, at, "TaskList", [parsedItem("list", null, null)]),
+      () => steerBlock(id, at, `queue-${id}`),
+      () => textBlock(id, at),
+    ])();
+  };
+  return Array.from({ length: 3 + Math.floor(draw() * 8) }, (_, index) => {
+    clock += 1;
+    const timestamp = clock;
+    return draw() < 0.3
+      ? userMessage(`user-${String(index)}`, timestamp)
+      : assistantMessage({
+          messageId: `message-${String(index)}`,
+          timestamp,
+          turnId: `turn-${String(index)}`,
+          blocks: Array.from({ length: 1 + Math.floor(draw() * 4) }, block),
+        });
+  });
 }
 
 describe("pinned-todo fold: renderer/host equivalence (real code, both sides)", () => {
@@ -338,6 +425,19 @@ describe("pinned-todo fold: renderer/host equivalence (real code, both sides)", 
 
     expect(rendererTexts).toEqual(texts);
     expect(hostTexts).toEqual(texts);
+  });
+
+  it("pins the same list on both sides over random chats", () => {
+    let pinned = 0;
+    for (let seed = 1; seed <= 400; seed += 1) {
+      const input = { ...CANONICAL_INPUT, messages: randomMessages(seed) };
+      const host = hostPinnedTodo(input);
+      expect(rendererPinnedTodo(input), `seed ${String(seed)}`).toEqual(host);
+      if (host !== null) pinned += 1;
+    }
+    // Neither outcome may be the only one compared.
+    expect(pinned).toBeGreaterThan(50);
+    expect(pinned).toBeLessThan(350);
   });
 
   it("accumulates task-todo items across turns", () => {

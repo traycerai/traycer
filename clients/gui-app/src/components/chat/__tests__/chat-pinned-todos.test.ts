@@ -8,12 +8,14 @@ import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
   SegmentTodoItem,
+  ToolSegment,
 } from "@/stores/composer/chat-store";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import {
   isTaskTodoToolName,
   parseTaskTodoToolPayloads,
+  type ParsedTaskTodo,
 } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 
 // Mirror the host accumulator: raw input is not persisted, so a tool segment
@@ -292,6 +294,115 @@ describe("buildPinnedTodoRenderState", () => {
 
       expect(state.todo?.id).toBe("task-create-new:task-todo");
       expect(state.todo?.items.map((item) => item.text)).toEqual(["New task"]);
+    });
+  });
+
+  describe.each<{
+    readonly shape: string;
+    readonly items: ToolSegment["taskTodoItems"];
+  }>([
+    { shape: "null", items: null },
+    { shape: "no items", items: [] },
+    {
+      shape: "an item with every field empty",
+      items: [namelessItem(null)],
+    },
+    {
+      shape: "an unknown id without a text",
+      items: [namelessItem("unknown")],
+    },
+  ])("a task step that holds $shape", ({ items }) => {
+    const step = {
+      ...toolSegment("step-1", "TaskUpdate", {}),
+      taskTodoItems: items,
+    };
+
+    it.each([
+      { after: "a clear", newer: [], left: [] },
+      {
+        after: "a newer list from another agent",
+        newer: [todoItem("newer", "pending")],
+        left: ["newer"],
+      },
+    ])("pins nothing after $after", ({ newer, left }) => {
+      const stepRow = makeAssistantMessage("live", [step], "running");
+      const tracked = [todoItem("tracked task", "in_progress")];
+
+      const derived = buildPinnedTodoRenderState(
+        [
+          makeAssistantMessage(
+            "assistant-1",
+            [toolSegment("create-1", "TaskCreate", { subject: "A task" })],
+            null,
+          ),
+          makeAssistantMessage(
+            "assistant-2",
+            [todoSegment("todo-1", newer)],
+            null,
+          ),
+          stepRow,
+        ],
+        { kind: "derive" },
+      );
+      const fromHost = buildPinnedTodoRenderState([stepRow], {
+        kind: "host",
+        todo: newer.length === 0 ? null : { id: "todo-1", items: newer },
+        taskItems: tracked,
+        activeTurnId: null,
+      });
+
+      for (const { todo } of [derived, fromHost]) {
+        expect((todo?.items ?? []).map((item) => item.text)).toEqual(left);
+      }
+    });
+
+    it("does not start the list over as a create, and the next readable one does", () => {
+      const nameless = {
+        ...step,
+        toolName: "TaskCreate",
+        taskTodoItems:
+          items?.map((item) => ({ ...item, action: "create" as const })) ??
+          null,
+      };
+      const rows = [
+        makeAssistantMessage(
+          "assistant-1",
+          [
+            toolSegment("create-1", "TaskCreate", {
+              id: "1",
+              subject: "First",
+            }),
+          ],
+          null,
+        ),
+        makeUserMessage("user-1", "go on"),
+        makeAssistantMessage(
+          "assistant-2",
+          // The clear unpins the list, so only a task still held can pin again.
+          [
+            nameless,
+            todoSegment("todo-1", []),
+            toolSegment("update-1", "TaskUpdate", { taskId: "1" }),
+          ],
+          null,
+        ),
+      ];
+      const texts = (messages: ReadonlyArray<ChatMessageModel>) =>
+        buildPinnedTodoRenderState(messages, {
+          kind: "derive",
+        }).todo?.items.map((item) => item.text);
+
+      expect(texts(rows)).toEqual(["First"]);
+      expect(
+        texts([
+          ...rows,
+          makeAssistantMessage(
+            "assistant-3",
+            [toolSegment("create-2", "TaskCreate", { subject: "Second" })],
+            null,
+          ),
+        ]),
+      ).toEqual(["Second"]);
     });
   });
 
@@ -1137,6 +1248,17 @@ function unreadableStep(id: string): MessageSegment {
   return toolSegment(id, "TaskUpdate", { status: "completed" });
 }
 
+function namelessItem(id: string | null): ParsedTaskTodo {
+  return {
+    id,
+    text: null,
+    status: null,
+    priority: null,
+    activeForm: null,
+    action: "update",
+  };
+}
+
 /** Another agent's tool that only shares a task tool's name. */
 function sameNameStep(id: string): MessageSegment {
   return toolSegment(id, "list_tasks", {});
@@ -1166,7 +1288,7 @@ function toolSegment(
   id: string,
   toolName: string,
   input: unknown,
-): MessageSegment {
+): ToolSegment {
   return {
     id,
     kind: "tool",
