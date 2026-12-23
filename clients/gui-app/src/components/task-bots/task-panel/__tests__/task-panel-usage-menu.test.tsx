@@ -593,12 +593,32 @@ describe("the task panel's More menu, its groups", () => {
     expect(parseTileRef(serializeTileRef(dashboard))).toEqual(dashboard);
     const tile = await screen.findByTestId("task-dashboard-tile");
     expect(tile.textContent).toContain("Daily deliveries");
-    await userEvent
-      .setup()
-      .click(within(tile).getByRole("button", { name: "Ask for changes" }));
+    const user = userEvent.setup();
+    const tool = within(tile).getByRole("button", {
+      name: "Comment on the dashboard or a widget",
+    });
+    await user.click(tool);
+    await user.keyboard("{Escape}");
+    expect(tool.getAttribute("aria-pressed")).toBe("false");
+    await user.click(tool);
+    await user.click(
+      within(tile).getByRole("button", { name: "Whole dashboard" }),
+    );
+    await user.type(
+      await screen.findByRole("textbox", { name: "Requested changes" }),
+      "Add a chart",
+    );
+    await user.click(screen.getByRole("button", { name: "New bot" }));
     expect(
-      screen.getByPlaceholderText("Add a chart for reviews per day…"),
-    ).toBeTruthy();
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+        ?.content?.content,
+    ).toMatchObject([
+      {
+        type: "blockquote",
+        content: [{ content: [{ text: "Task dashboard · 7 days" }] }],
+      },
+      { type: "paragraph", content: [{ text: "Add a chart" }] },
+    ]);
     expect(
       within(tile).queryByRole("button", { name: "Open as tile" }),
     ).toBeNull();
@@ -607,9 +627,21 @@ describe("the task panel's More menu, its groups", () => {
   it("quotes the selected dashboard widget and request into the new bot draft", async () => {
     await openDashboard();
     const user = userEvent.setup();
+    const tool = screen.getByRole("button", {
+      name: "Comment on the dashboard or a widget",
+    });
+    expect(
+      screen.queryByRole("button", { name: "Comment on Daily deliveries" }),
+    ).toBeNull();
+    await user.click(tool);
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("button", { name: "Whole dashboard" }),
+    ).toBeNull();
+    await user.click(tool);
     await user.click(
       screen.getByRole("button", {
-        name: "Ask for changes to Daily deliveries",
+        name: "Comment on Daily deliveries",
       }),
     );
     await user.type(
