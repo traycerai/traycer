@@ -125,8 +125,8 @@ describe("the Hosts filter, for hosts no list names", () => {
     expect(new Set(names).size).toBe(4);
   });
 
-  it("finds an unknown host by its id in the search over the named ones", () => {
-    directory.data = Array.from({ length: 7 }, (_unused, index) => ({
+  it("offers the search, over unknown hosts too, once the two kinds are more than a few", () => {
+    directory.data = Array.from({ length: 5 }, (_unused, index) => ({
       hostId: `mine-${String(index)}`,
       label: `Box ${String(index)}`,
     }));

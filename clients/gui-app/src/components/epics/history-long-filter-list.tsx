@@ -61,8 +61,9 @@ export function LongFilterList(props: {
   const [open, setOpen] = useState(false);
   const { kept, reset } = useKeptChoices(choices);
   const [long, setLong] = useState(false);
-  if (!long && choices.length > FOLDED_COUNT) setLong(true);
-  if (!long && choices.length <= FOLDED_COUNT) {
+  const all = [...choices, ...(folded?.choices ?? [])];
+  if (!long && all.length > FOLDED_COUNT) setLong(true);
+  if (!long && all.length <= FOLDED_COUNT) {
     return (
       <>
         {choices.map((item) => item.node)}
@@ -96,7 +97,7 @@ export function LongFilterList(props: {
           <Search />
         </InputGroupAddon>
       </InputGroup>
-      {[...choices, ...(folded?.choices ?? [])].some(matches) ? null : (
+      {all.some(matches) ? null : (
         <NoMatchState
           things={things}
           query={query}

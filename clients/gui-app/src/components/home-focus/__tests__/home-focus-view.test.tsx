@@ -2340,18 +2340,33 @@ describe("<HomeFocusView /> host grouping", () => {
         background,
         browsers: [
           browserRow({ epicId: "epic-shared", hostId: "host-remote" }),
+          browserRow({
+            epicId: "epic-page",
+            tabId: "page",
+            hostId: "host-remote",
+          }),
         ],
       });
       render(<HomeFocusView />, { wrapper: HostRuntime });
 
       expect(headingOf("running")).toBe("Running tasks · 1");
-      expect(screen.queryByTestId("home-focus-section-waiting")).toBeNull();
+      expect(headingOf("waiting")).toBe("Waiting tasks · 1");
       expect(
-        taskGroups().map((group) =>
-          within(group)
-            .getByTestId("home-focus-row-status")
-            .getAttribute("data-state"),
-        ),
+        screen
+          .getAllByTestId("home-focus-summary-segment")
+          .map((segment) => [segment.textContent, segment.dataset.hosts]),
+      ).toEqual([
+        ["1 running", "Laptop 1"],
+        ["1 waiting", "Remote Box 1"],
+      ]);
+      expect(
+        within(sectionOf("running"))
+          .getAllByTestId("home-focus-task-group")
+          .map((group) =>
+            within(group)
+              .getByTestId("home-focus-row-status")
+              .getAttribute("data-state"),
+          ),
       ).toEqual(states);
     },
   );

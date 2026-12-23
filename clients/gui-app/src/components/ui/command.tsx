@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/input-group";
 import { SearchIcon, CheckIcon, XIcon } from "lucide-react";
 import { Kbd } from "@/components/ui/kbd";
+import { ClearSearchShownContext } from "@/components/ui/clear-search-context";
 import { NoMatchState } from "@/components/ui/empty-state";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -24,7 +25,14 @@ const CommandSearchContext = React.createContext<{
   readonly search: string;
   readonly setSearch: (search: string) => void;
   readonly clearRef: React.RefObject<(() => void) | null>;
-}>({ search: "", setSearch: () => undefined, clearRef: { current: null } });
+  /** The list says "Clear search" itself, so the field does not as well. */
+  readonly clearShown: boolean;
+}>({
+  search: "",
+  setSearch: () => undefined,
+  clearRef: { current: null },
+  clearShown: false,
+});
 
 function Command({
   className,
@@ -53,25 +61,28 @@ function Command({
 }) {
   const [search, setSearch] = React.useState("");
   const clearRef = React.useRef<(() => void) | null>(null);
+  const [clearShown, setClearShown] = React.useState(false);
   const heldSearch = React.useMemo(
-    () => ({ search, setSearch, clearRef }),
-    [search],
+    () => ({ search, setSearch, clearRef, clearShown }),
+    [search, clearShown],
   );
   return (
     <CommandSearchContext value={heldSearch}>
-      <CommandPrimitive
-        data-slot="command"
-        data-variant={variant}
-        data-selection={selection}
-        className={cn(
-          "group/command flex size-full flex-col overflow-hidden text-popover-foreground",
-          variant === "embedded" || variant === "opener"
-            ? "bg-transparent p-0"
-            : "rounded-xl bg-[var(--command-surface-background,var(--popover))] p-1",
-          className,
-        )}
-        {...props}
-      />
+      <ClearSearchShownContext value={setClearShown}>
+        <CommandPrimitive
+          data-slot="command"
+          data-variant={variant}
+          data-selection={selection}
+          className={cn(
+            "group/command flex size-full flex-col overflow-hidden text-popover-foreground",
+            variant === "embedded" || variant === "opener"
+              ? "bg-transparent p-0"
+              : "rounded-xl bg-[var(--command-surface-background,var(--popover))] p-1",
+            className,
+          )}
+          {...props}
+        />
+      </ClearSearchShownContext>
     </CommandSearchContext>
   );
 }
@@ -128,7 +139,7 @@ function CommandInput({
             )}
           />
         </InputGroupAddon>
-        {(value ?? held.search) === "" ? null : (
+        {(value ?? held.search) === "" || held.clearShown ? null : (
           <InputGroupAddon align="inline-end">
             <TooltipWrapper
               label="Clear search"

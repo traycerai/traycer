@@ -172,7 +172,10 @@ function HomeSummaryLine(props: {
       id: SECTION_IDS.running,
       count: sectionCount(sections.running),
       label: "running",
-      perHost: sliceHosts(sections.running.slices),
+      // A host that only holds the task's open pages runs nothing.
+      perHost: sliceHosts(
+        sections.running.slices.filter((slice) => !slice.runsElsewhere),
+      ),
     },
     {
       id: SECTION_IDS.waiting,

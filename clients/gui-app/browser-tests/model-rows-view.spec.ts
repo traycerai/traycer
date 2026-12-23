@@ -100,6 +100,24 @@ test("stays the same list, on the same model, as its room changes", async ({
   }
 });
 
+test("keeps the model it opened on in view as its room changes, once the keyboard went to the end and back", async ({
+  page,
+}) => {
+  await open(page, 5);
+  for (const index of [10, 9, 8, 7, 6, 5]) {
+    await moveTo(page, index);
+    await nextFrames(page, 4);
+  }
+
+  for (const height of [140, 260, 110]) {
+    await setHeight(page, height);
+    await nextFrames(page, 10);
+    const { rows, cut } = await viewOf(page);
+    expect(rows, `at ${height}px`).toContain("m5");
+    expect(cut, `at ${height}px`).not.toContain("m5");
+  }
+});
+
 test("opens on its model once a popover being placed has its room", async ({
   page,
 }) => {

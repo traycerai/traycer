@@ -8,6 +8,7 @@ import {
 } from "react";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { splitLeadingSideChatCommand } from "@/lib/chats/side-chat-command";
+import { annotationHasCrop } from "@/lib/composer/annotation-image-atoms";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
@@ -133,6 +134,13 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
           .length ?? 0),
   );
   const draftHasImages = draftHasImageAtoms || draftAnnotationCount > 0;
+  const draftHasCrops = useComposerDraftStore(
+    (state) =>
+      storedAddress !== undefined &&
+      selectComposerDraft(state.drafts, storedAddress)?.browserAnnotations.some(
+        annotationHasCrop,
+      ) === true,
+  );
   const ownerLifetime = useSyncExternalStore(
     subscribeDraftOwnerLifetime,
     readDraftOwnerLifetimeSnapshot,
@@ -290,7 +298,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     draftHasText,
     draftAsksAside,
     draftAsksAsideQuestion:
-      draftWordsAsideQuestion || (draftAsksAside && draftHasImages),
+      draftWordsAsideQuestion || (draftAsksAside && draftHasCrops),
     draftHasImages,
     draftHasFiles,
     draftHasPendingFile,
@@ -326,7 +334,7 @@ const hasText = factPerDocument(
 const asksAside = factPerDocument(
   (content) => splitLeadingSideChatCommand(content) !== null,
 );
-/** The same with something to ask, which a bare `/btw` has not. */
+/** The same with something of its own to ask, which a bare `/btw` has not. */
 const wordsAsideQuestion = factPerDocument((content) => {
   const aside = splitLeadingSideChatCommand(content);
   return aside !== null && contentIsSubmittable(aside.rest);

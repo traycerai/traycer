@@ -65,10 +65,10 @@ describe("Clear search from the keyboard", () => {
       await user.type(field, "zzz");
       expect(screen.queryByText("Release notes")).toBeNull();
 
-      // Past the field's own icon, to the words under it.
+      // One of them, not the field's icon too.
+      const clear = screen.getByRole("button", { name: "Clear search" });
       await user.tab();
-      await user.tab();
-      expect(document.activeElement?.textContent).toBe("Clear search");
+      expect(document.activeElement).toBe(clear);
       await user.keyboard(key);
 
       expect(screen.getByText("Release notes")).toBeTruthy();

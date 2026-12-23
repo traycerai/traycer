@@ -48,22 +48,23 @@ export function useWholeModelRows(input: {
   const [fittedAt, setFittedAt] = useState<FittedAt>("opening");
   const scroller = useRef<HTMLElement | null>(null);
   const atEnd = useRef(false);
-  const pointerMoved = useRef(false);
+  /** The person moved in the list, with either; it holds for the list's life. */
+  const moved = useRef(false);
   useLayoutEffect(() => {
     if (box === null) return undefined;
     const measure = (): void => setRoom(box.clientHeight);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(box);
-    const moved = (): void => {
-      pointerMoved.current = true;
+    const onMove = (): void => {
+      moved.current = true;
     };
     for (const move of MOVES) {
-      box.addEventListener(move, moved, { passive: true });
+      box.addEventListener(move, onMove, { passive: true });
     }
     return () => {
       observer.disconnect();
-      for (const move of MOVES) box.removeEventListener(move, moved);
+      for (const move of MOVES) box.removeEventListener(move, onMove);
     };
   }, [box]);
 
@@ -80,7 +81,10 @@ export function useWholeModelRows(input: {
   const height = whole?.height ?? room;
   const first = whole?.first ?? null;
 
-  const keyboardMoved = active !== opening.active;
+  useLayoutEffect(() => {
+    if (active !== opening.active) moved.current = true;
+  }, [active, opening]);
+
   const shownHeight = useRef<number | null>(null);
   useLayoutEffect(() => {
     const before = shownHeight.current;
@@ -88,7 +92,7 @@ export function useWholeModelRows(input: {
     const view = scroller.current;
     if (view === null || height === null || before === null) return;
     if (before === height) return;
-    if (!pointerMoved.current && !keyboardMoved) {
+    if (!moved.current) {
       // Still as it opened: a popover being placed grows into its room.
       if (first !== null)
         listRef.current?.scrollToIndex({ index: first, align: "start" });
@@ -102,7 +106,7 @@ export function useWholeModelRows(input: {
     if (!wasShown) return;
     if (start < view.scrollTop) view.scrollTop = start;
     else if (end > view.scrollTop + height + 1) view.scrollTop = end - height;
-  }, [active, first, height, heights, keyboardMoved, listRef]);
+  }, [active, first, height, heights, listRef]);
 
   return {
     boxRef: setBox,
@@ -114,13 +118,11 @@ export function useWholeModelRows(input: {
     onStartReached: (reached) => {
       if (!reached) return;
       atEnd.current = false;
-      if (pointerMoved.current || keyboardMoved) setFittedAt("start");
+      if (moved.current) setFittedAt("start");
     },
     onEndReached: (reached) => {
       atEnd.current = reached;
-      if (reached && (pointerMoved.current || keyboardMoved)) {
-        setFittedAt("end");
-      }
+      if (reached && moved.current) setFittedAt("end");
     },
   };
 }

@@ -1,7 +1,8 @@
-import { use, type ReactNode } from "react";
+import { use, useLayoutEffect, type ReactNode } from "react";
 import { SearchX, type LucideIcon } from "lucide-react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import { Button } from "@/components/ui/button";
+import { ClearSearchShownContext } from "@/components/ui/clear-search-context";
 import { InsideMenuContext } from "@/components/ui/inside-menu-context";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 
@@ -104,8 +105,15 @@ function ClearAction(props: {
   readonly onClear: () => void;
 }): ReactNode {
   const inMenu = use(InsideMenuContext);
+  const setShown = use(ClearSearchShownContext);
+  const clearsSearch = props.clears === "search";
+  useLayoutEffect(() => {
+    if (!clearsSearch) return undefined;
+    setShown(true);
+    return () => setShown(false);
+  }, [clearsSearch, setShown]);
   const clear = (control: HTMLElement): void => {
-    const field = props.clears === "search" ? fieldBeside(control) : null;
+    const field = clearsSearch ? fieldBeside(control) : null;
     // First: this control leaves with the state it is in, and the focus with
     // it. Not on a touch screen, where the field would raise its keyboard.
     if (field !== null && !isCoarsePointer())
@@ -129,7 +137,7 @@ function ClearAction(props: {
             },
           })}
     >
-      {props.clears === "search" ? "Clear search" : "Clear filters"}
+      {clearsSearch ? "Clear search" : "Clear filters"}
     </Button>
   );
   if (!inMenu) return button;

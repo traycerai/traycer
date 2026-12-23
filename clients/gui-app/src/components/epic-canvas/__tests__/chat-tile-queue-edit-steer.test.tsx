@@ -17,6 +17,7 @@ import {
 } from "@testing-library/react";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
@@ -383,6 +384,66 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       }),
     );
   });
+
+  it.each([
+    { asks: "nothing", crops: [], cancelled: [] },
+    {
+      asks: "a crop alone",
+      crops: [
+        {
+          id: "crop-1",
+          fileName: "crop.png",
+          mimeType: "image/png",
+          size: 4,
+          b64content: "iVBORw==",
+          hash: "a".repeat(64),
+        },
+      ],
+      cancelled: ["queue-edit-target"],
+    },
+  ])(
+    "takes the queued message's place for a bare command only when it asks something: $asks",
+    async ({ crops, cancelled }) => {
+      chatHarness.teardown();
+      chatHarness.install("owner", [
+        queuedPromptItem("queue-edit-target", QUEUED_CONTENT),
+      ]);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      negotiateCreateChat(6);
+      projectTileChatAs("bot");
+      fireEvent.click(
+        screen.getByRole("button", { name: "Edit queued message" }),
+      );
+      await waitFor(() => {
+        expect(editingPillQueueItemId()).toBe("queue-edit-target");
+      });
+      const onSideChat = submitCapture.onSideChat;
+      if (onSideChat === null) throw new Error("no onSideChat");
+
+      act(() => {
+        void onSideChat({
+          command: "side",
+          content: appendImageAttachmentAtoms(
+            { type: "doc", content: [{ type: "paragraph" }] },
+            crops,
+          ),
+          settings: QUEUED_SETTINGS,
+        });
+      });
+      await act(async () => {
+        const { reply } = createChatCapture.calls[0];
+        reply.resolve({ chatId: "side-chat-1", initialTurnStarted: false });
+        await reply.promise;
+      });
+
+      expect(
+        chatHarness.sent.flatMap((frame) =>
+          frame.kind === "queueCancel" ? [frame.queueItemId] : [],
+        ),
+      ).toEqual(cancelled);
+    },
+  );
 
   it("does not cancel any queue item for an ordinary (non-edit) side chat", async () => {
     chatHarness.teardown();
