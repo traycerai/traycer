@@ -57,6 +57,28 @@ export function changeWords({ change }: ActivityChange): string {
   }
 }
 
+/** The two sides View shows; without `after`, only what was here. */
+export type ChangeView =
+  | { readonly before: string | null; readonly after: string }
+  | { readonly before: string; readonly after: null };
+
+/**
+ * What View shows of a change: the skill just before it beside the version it
+ * made, or only the skill before one that left nothing of it here (a removal,
+ * or a move to where this environment is not). Null for any other change
+ * without a `version`, from a store that does not say what it made.
+ */
+export function viewOf({
+  change,
+  before,
+  version,
+}: ActivityChange): ChangeView | null {
+  if (version !== null) return { before, after: version };
+  const leftNothing =
+    change.kind === "removed" || (change.kind === "changed" && change.places);
+  return leftNothing && before !== null ? { before, after: null } : null;
+}
+
 /** The person has not seen this change: someone else made it after `newAfter`. */
 export function isNewChange(change: ActivityChange, newAfter: number): boolean {
   return !change.mine && change.at > newAfter;

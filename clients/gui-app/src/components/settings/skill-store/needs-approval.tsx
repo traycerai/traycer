@@ -271,7 +271,7 @@ function MemberNeedsApproval(props: {
       aria-label="Needs approval"
       className="@container/approval flex min-w-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-foreground/3"
     >
-      <p className="px-3 py-2.5 text-ui-sm text-muted-foreground">
+      <p className="px-3 py-2 text-ui-xs text-muted-foreground">
         An admin decides.
       </p>
       {props.explainsNewSkills ? (

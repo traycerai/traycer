@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/dialog";
 import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import { useCompactRelativeTime } from "@/lib/relative-time";
-import { changeWords } from "@/lib/skill-store/skill-activity";
+import { changeWords, type ChangeView } from "@/lib/skill-store/skill-activity";
 import type {
   ActivityChange,
   ActivitySkill,
@@ -23,7 +23,7 @@ import {
 import { SkillFilesTab } from "./skill-files-tab";
 import type { OpenOverList } from "./skill-open-selection";
 import { useComparedChange } from "./skill-version-change";
-import { SkillVersionComparison } from "./skill-version-comparison";
+import { MovedChips, SkillVersionComparison } from "./skill-version-comparison";
 
 /** One change that took effect, and the skill it changed. */
 export interface SkillChange {
@@ -31,20 +31,25 @@ export interface SkillChange {
   readonly change: ActivityChange;
 }
 
+/** The change View was pressed on, and what it shows of it. */
+export interface ViewedChange extends SkillChange {
+  readonly view: ChangeView;
+}
+
 /**
- * One change: the skill just before it beside the skill as it left it.
- * Nothing waits, so there is nothing to decide; Open skill opens it while the
- * Skills tab lists it.
+ * One change: the skill just before it beside the skill as it left it, or only
+ * the skill before one that left nothing of it here. Nothing waits, so there is
+ * nothing to decide; Open skill opens it while the Skills tab lists it.
  */
 export function ActivityChangeDialog(props: {
   readonly environmentId: string;
-  readonly viewed: SkillChange;
+  readonly viewed: ViewedChange;
   readonly opens: OpenOverList | null;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onClose: () => void;
 }): ReactNode {
   const { opens } = props;
-  const { skill, change } = props.viewed;
+  const { skill, change, view } = props.viewed;
   const age = useCompactRelativeTime(change.at);
   return (
     <Dialog
@@ -81,16 +86,18 @@ export function ActivityChangeDialog(props: {
           </DialogClose>
         </div>
         <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-          {change.change.kind === "removed" && change.before !== null ? (
-            <Removed
+          {view.after === null ? (
+            <WasHere
               environmentId={props.environmentId}
-              skillId={skill.skillId}
-              version={change.before}
+              skill={skill}
+              version={view.before}
             />
           ) : (
             <ChangeComparison
               environmentId={props.environmentId}
-              changed={props.viewed}
+              skill={skill}
+              before={view.before}
+              after={view.after}
             />
           )}
         </div>
@@ -119,20 +126,21 @@ export function ActivityChangeDialog(props: {
 /** The skill just before the change beside the version the change made. */
 function ChangeComparison(props: {
   readonly environmentId: string;
-  readonly changed: SkillChange;
+  readonly skill: ActivitySkill;
+  readonly before: string | null;
+  readonly after: string;
 }): ReactNode {
-  const { skill, change } = props.changed;
   const compared = useComparedChange({
     environmentId: props.environmentId,
-    skillId: skill.skillId,
-    beforeVersion: change.before,
-    afterVersion: change.version,
+    skillId: props.skill.skillId,
+    beforeVersion: props.before,
+    afterVersion: props.after,
     keepPlaces: false,
   });
   return (
     <SkillVersionComparison
       environmentId={props.environmentId}
-      skill={skill}
+      skill={props.skill}
       compared={compared}
       headings={HISTORY_DIFF_HEADINGS}
       movedAs="chips"
@@ -144,26 +152,33 @@ function ChangeComparison(props: {
   );
 }
 
-/** What a removal removed: there is no other side to show. */
-function Removed(props: {
+/** A skill removed or moved away: where it applied, and its text as it was. */
+function WasHere(props: {
   readonly environmentId: string;
-  readonly skillId: string;
+  readonly skill: ActivitySkill;
   readonly version: string;
 }): ReactNode {
   const version = useSkillVersionQuery(
     props.environmentId,
-    props.skillId,
+    props.skill.skillId,
     props.version,
   );
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
+      {version.data === undefined ? null : (
+        <MovedChips
+          from={version.data.places}
+          to={[]}
+          owner={props.skill.owner}
+        />
+      )}
       <p className="shrink-0 text-ui-xs font-medium text-muted-foreground">
         {HISTORY_DIFF_HEADINGS.before}
       </p>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border/60">
         <SkillFilesTab
           environmentId={props.environmentId}
-          skillId={props.skillId}
+          skillId={props.skill.skillId}
           version={version}
         />
       </div>
