@@ -159,7 +159,12 @@ import {
   type UserRowStatus,
 } from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
-import { useWaitingSend, type WaitingSendOffer } from "./waiting-send-context";
+import {
+  type HeldSend,
+  useHeldSend,
+  useWaitingSend,
+  type WaitingSendOffer,
+} from "./waiting-send-context";
 import {
   createSentImageBytes,
   SentImageBytesContext,
@@ -1105,7 +1110,8 @@ function UserMessageDisplayView({
   // On its way to the model until the bot takes it: drawn with the thin bar
   // on the bubble's edge, fainter until the host has it, and "Waiting" in
   // place of its time from then until the bot takes it.
-  const status = userRowStatus(message, actions);
+  const held = useHeldSend(message.id);
+  const status = bubbleStatus(message, actions, held);
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -1266,9 +1272,42 @@ function UserMessageDisplayView({
         />
         <UserMessageCourierLine place="edge" {...courierLine} />
       </div>
+      <HeldSendActions held={held} />
       <CourierPersonMessageReaction messageId={message.id} />
       <UserMessageCourierLine place="below" {...courierLine} />
       <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
+    </div>
+  );
+}
+
+function bubbleStatus(
+  message: ChatMessageModel,
+  actions: ChatMessageUserActions | null,
+  held: HeldSend | undefined,
+): UserRowStatus | null {
+  return held ? null : userRowStatus(message, actions);
+}
+
+function HeldSendActions({
+  held,
+}: {
+  readonly held: HeldSend | undefined;
+}): ReactNode {
+  if (!held) return null;
+  return (
+    <div className="flex items-center gap-1 text-xs text-muted-foreground">
+      <span aria-hidden>Held</span>
+      {held.cancel ? (
+        <Button
+          type="button"
+          variant="muted"
+          size="xs"
+          aria-label="Cancel held message"
+          onClick={held.cancel}
+        >
+          Cancel
+        </Button>
+      ) : null}
     </div>
   );
 }

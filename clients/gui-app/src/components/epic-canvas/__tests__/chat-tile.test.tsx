@@ -17193,8 +17193,52 @@ describe("<ChatTile />", () => {
       await openWith([waitingPrompt("paused", { status: "paused" })]);
 
       expectNoQueueBlock("held message");
-      expect(waitingBars()).toHaveLength(1);
+      expect(waitingBars()).toHaveLength(0);
+      expect(
+        screen.getByText("Held", { selector: '[aria-hidden="true"]' }),
+      ).toBeTruthy();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Cancel held message" }),
+      );
+      expect(chatHarness.sent.at(-1)).toMatchObject({
+        kind: "queueCancel",
+        queueItemId: "queue-paused",
+      });
     });
+
+    it.each(["owner", "viewer"] as const)(
+      "shows a held send once on its saved row for the %s",
+      async (access) => {
+        await openWith([]);
+        const saved = hostUserMessage();
+        act(() =>
+          emitChatSnapshotWithMessages({
+            callbacks: chatHarness.callbacks(),
+            access,
+            queueItems: [
+              waitingPrompt("saved", {
+                status: "paused",
+                messageId: saved.messageId,
+              }),
+            ],
+            settings: QUEUED_SETTINGS,
+            messages: [saved],
+            activeTurn: null,
+          }),
+        );
+        await settleLegendList();
+        expectNoQueueBlock("saved held send");
+        expect(
+          screen.getAllByText("Held", { selector: '[aria-hidden="true"]' }),
+        ).toHaveLength(1);
+        expect(screen.getAllByText("Host chat content").length).toBeGreaterThan(
+          0,
+        );
+        expect(
+          screen.queryAllByRole("button", { name: "Cancel held message" }),
+        ).toHaveLength(access === "owner" ? 1 : 0);
+      },
+    );
 
     it("offers legacy Resume only when the complete transcript index excludes the queued prompt", async () => {
       const messageId = "persisted-legacy-prompt";
@@ -17319,7 +17363,10 @@ describe("<ChatTile />", () => {
       ]);
 
       expectNoQueueBlock("mixed queue");
-      expect(waitingBars()).toHaveLength(3);
+      expect(waitingBars()).toHaveLength(2);
+      expect(
+        screen.getAllByRole("button", { name: "Cancel held message" }),
+      ).toHaveLength(1);
     });
 
     function shellOutput(
@@ -17532,12 +17579,17 @@ describe("<ChatTile />", () => {
       await settleLegendList();
 
       expectNoQueueBlock("paused send");
-      expect(waitingBars()).toHaveLength(1);
+      expect(
+        screen.getByRole("button", { name: "Cancel held message" }),
+      ).toBeTruthy();
 
       emitQueue({ status: "idle", items: [] });
 
       await settleLegendList();
       expectNoQueueBlock("popped while paused");
+      expect(
+        screen.queryByRole("button", { name: "Cancel held message" }),
+      ).toBeNull();
       expect(waitingBars()).toHaveLength(1);
     });
 
