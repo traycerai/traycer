@@ -15,7 +15,10 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-audience";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
+  connectorChatMentionProviderSchema,
   connectorMentionProviderSchema,
+  type ConnectorChatMention,
+  type ConnectorGitlabConnected,
   type ConnectorMentionChoice,
   type ConnectorMentionProject,
   type ConnectorMentionNameResponse,
@@ -51,6 +54,58 @@ export const BOT = {
 } as const;
 export const STAMP = "2026-12-12T08:30:00.000Z";
 export const LATER = "2026-12-12T10:00:00.000Z";
+
+/**
+ * A mention service nothing has connected. The app reads a bot's mentions,
+ * Discord and Teams among them, only when the server lists such a service.
+ */
+export const UNCONNECTED_GITHUB: ConnectorTriggerDescriptor = {
+  provider: "github",
+  installs: [],
+  bindingSchema: {
+    triggers: [],
+    scopeKinds: ["repo"],
+    mentionScope: { key: "all", label: "All repositories", narrowKind: "repo" },
+  },
+};
+
+export const GITLAB_INSTALL = "gitlab-install";
+
+export const GITLAB_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "gitlab",
+  bindingSchema: {
+    triggers: [],
+    scopeKinds: ["project"],
+    mentionScope: {
+      key: "all",
+      label: "All connected projects",
+      narrowKind: "project",
+    },
+  },
+  installs: [{ installKey: GITLAB_INSTALL, accountDisplayName: "Acme" }],
+};
+
+/** A Discord or Teams connection the bot answers in, as the mentions read lists it. */
+export function chatMention(
+  provider: ConnectorChatMention["provider"],
+): ConnectorChatMention {
+  const installKey = `${provider}-install`;
+  return {
+    provider,
+    installKey,
+    state: "everywhere",
+    names: [
+      {
+        installKey,
+        scopeKey: null,
+        mentionName: "Triage Bot",
+        workspaceKey: "c".repeat(64),
+        workspaceLabel: "Traycer",
+        followsDisplayName: false,
+      },
+    ],
+  };
+}
 
 export const DISABLED_SLACK: SlackConnectedChannel = {
   provider: "slack",
@@ -182,6 +237,10 @@ interface ServerState {
   onBindingUpdateFailure: (() => void) | null;
   /** Holds each removal until it settles. */
   removeGate: Promise<void> | null;
+  /** Holds each read of a mention name for editing until the test releases it. */
+  nameReadGate: Promise<void> | null;
+  /** Holds each check of a mention name until the test releases it. */
+  nameCheckGate: Promise<void> | null;
   /** How many requests had been received when a removal was answered. */
   removalAnsweredAt: number | null;
   descriptors: ConnectorTriggerDescriptor[];
@@ -189,6 +248,10 @@ interface ServerState {
   descriptorsGate: Promise<void> | null;
   mentions: ConnectorMentionChoice[];
   gitlabProjects: ConnectorMentionProject[] | null;
+  /** Discord and Teams; null is a server that cannot answer them. */
+  chatMentions: ConnectorChatMention[] | null;
+  /** Every connected GitLab project; null is a server that cannot list them. */
+  gitlabConnected: ConnectorGitlabConnected[] | null;
   mentionsFailure: BotConnectorSettingsFailure | null;
   mentionsUpdateFailure: BotConnectorSettingsFailure | null;
   mentionName: ConnectorMentionNameResponse;
@@ -756,10 +819,31 @@ type MentionSettingsRequest = Extract<
   }
 >;
 
+function storeChatMention(
+  state: ServerState,
+  provider: ConnectorChatMention["provider"],
+  scopeKeys: readonly string[],
+): BotConnectorSettingsResult {
+  const current = state.chatMentions?.find(
+    (item) => item.provider === provider,
+  );
+  if (current === undefined) return { kind: "not_found" };
+  const mention: ConnectorChatMention = {
+    ...current,
+    state: scopeKeys.length === 0 ? "removed" : "everywhere",
+  };
+  state.chatMentions = (state.chatMentions ?? []).map((item) =>
+    item.provider === provider ? mention : item,
+  );
+  return { kind: "ok", answer: { op: "mentions.update", mention } };
+}
+
 function storeMention(
   state: ServerState,
   write: ConnectorMentionUpdate,
 ): BotConnectorSettingsResult {
+  const chat = connectorChatMentionProviderSchema.safeParse(write.provider);
+  if (chat.success) return storeChatMention(state, chat.data, write.scopeKeys);
   const provider = connectorMentionProviderSchema.parse(write.provider);
   const groups = [write, ...(write.otherInstalls ?? [])];
   const scopes = groups.flatMap((group) =>
@@ -797,8 +881,8 @@ function answerMentions(
             op: request.op,
             mentions: state.mentions,
             gitlabProjects: state.gitlabProjects,
-            chatMentions: null,
-            gitlabConnected: null,
+            chatMentions: state.chatMentions,
+            gitlabConnected: state.gitlabConnected,
           },
         }
       );
@@ -835,6 +919,18 @@ function answerMentions(
         mentionName: request.write.mentionName,
         followsDisplayName: false,
       };
+      state.chatMentions =
+        state.chatMentions?.map((item) =>
+          item.provider === request.write.provider
+            ? {
+                ...item,
+                names: item.names.map((name) => ({
+                  ...name,
+                  mentionName: request.write.mentionName,
+                })),
+              }
+            : item,
+        ) ?? null;
       return {
         kind: "ok",
         answer: { op: request.op, name: state.mentionName },
@@ -1011,12 +1107,16 @@ export function createServer(init: Partial<ServerState>): Server {
     widenAudienceAfterProvider: null,
     onBindingUpdateFailure: null,
     removeGate: null,
+    nameReadGate: null,
+    nameCheckGate: null,
     removalAnsweredAt: null,
     descriptors: [],
     descriptorsFailure: null,
     descriptorsGate: null,
     mentions: [],
     gitlabProjects: null,
+    chatMentions: null,
+    gitlabConnected: null,
     mentionsFailure: null,
     mentionsUpdateFailure: null,
     mentionName: {
@@ -1148,6 +1248,10 @@ function gateFor(
       return state.slackAppConnectGate;
     case "slack-app.disconnect":
       return state.slackAppDisconnectGate;
+    case "mention-name.get":
+      return state.nameReadGate;
+    case "mention-name.check":
+      return state.nameCheckGate;
     default:
       return null;
   }

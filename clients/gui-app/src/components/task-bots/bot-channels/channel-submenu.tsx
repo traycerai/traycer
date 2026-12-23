@@ -87,7 +87,12 @@ export function ChannelSubmenu(props: {
             if (!anchor.contains(event.target)) outside.current = true;
             return;
           }
-          if (event.target instanceof Node && anchor.contains(event.target))
+          // The row's own controls, its switch among them, act beside the
+          // open menu.
+          if (
+            event.target instanceof Node &&
+            anchor.parentElement?.contains(event.target)
+          )
             event.preventDefault();
           else outside.current = true;
         }}

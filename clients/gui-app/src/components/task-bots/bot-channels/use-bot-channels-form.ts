@@ -128,7 +128,6 @@ type HandleEdit = {
   readonly text: string;
 };
 
-type ChannelPanel = "add" | BotChannelProvider | null;
 type ChannelEdit = TouchedPicks | "removed";
 type ChannelEdits = Readonly<Record<string, ChannelEdit>>;
 
@@ -138,13 +137,10 @@ type ChannelEdits = Readonly<Record<string, ChannelEdit>>;
  * Only changes Save has not landed are held.
  */
 interface Draft {
-  readonly panel:
-    | "add"
-    | null
-    | {
-        readonly provider: BotChannelProvider;
-        readonly installKey: string | null;
-      };
+  readonly panel: {
+    readonly provider: BotChannelProvider;
+    readonly installKey: string | null;
+  } | null;
   readonly unavailable: readonly BotChannelProvider[];
   readonly rulesInstallKey: string | null;
   readonly installs: Partial<Record<BotChannelProvider, BotChannelUpdate>>;
@@ -165,8 +161,8 @@ interface Draft {
 export interface BotChannelsForm {
   readonly unavailable: readonly BotChannelProvider[];
   readonly discardUnavailable: () => void;
-  readonly panel: ChannelPanel;
-  readonly setPanel: (panel: ChannelPanel) => void;
+  readonly panel: BotChannelProvider | null;
+  readonly setPanel: (panel: BotChannelProvider | null) => void;
   readonly installs: Draft["installs"];
   readonly setInstall: (
     entry: ConnectedBotChannel,
@@ -357,10 +353,7 @@ export function useBotChannelsForm(args: {
     update,
     updateLater,
     discardUnavailable,
-  } = useChannelDraft(viewer, stamp, channels, {
-    rows: [args.mentionRows, slackApp.own].includes(true),
-    open: args.mentionOpen,
-  });
+  } = useChannelDraft(viewer, stamp, channels, args.mentionOpen);
   const draft = args.removalsOnly ? onlyRemovals(held) : held;
   const channelList = readStatusOf(bindings);
   const audienceRead = readStatusOf(audience);
@@ -441,26 +434,17 @@ export function useBotChannelsForm(args: {
     slackApp,
     unavailable: draft.unavailable,
     discardUnavailable,
-    panel:
-      draft.panel === null || draft.panel === "add"
-        ? draft.panel
-        : draft.panel.provider,
+    panel: draft.panel?.provider ?? null,
     setPanel: (panel) =>
       updateLater((current) => ({
         ...current,
-        panel:
-          panel === null || panel === "add"
-            ? panel
-            : { provider: panel, installKey: null },
+        panel: panel === null ? null : { provider: panel, installKey: null },
       })),
     installs,
     setInstall: (entry, edit) =>
       update((current) => {
         const next = { ...current.installs };
-        if (
-          edit === null ||
-          (edit.enabled === entry.enabled && !("scopeKey" in edit))
-        )
+        if (edit === null || edit.enabled === entry.enabled)
           delete next[entry.provider];
         else next[entry.provider] = edit;
         if (entry.provider === "slack" && edit?.enabled === false) {
@@ -1576,7 +1560,7 @@ function useChannelDraft(
   viewer: BotConnectorViewer,
   stamp: string,
   channels: UseQueryResult<readonly BotChannel[]>,
-  mentions: MentionPanels,
+  mentionOpen: boolean,
 ) {
   const { client } = viewer;
   const owns = (candidate: Draft): boolean =>
@@ -1598,7 +1582,7 @@ function useChannelDraft(
   const checked = reconcilePanel(
     channels.isSuccess ? markUnavailable(draft, channels.data) : draft,
     channels,
-    mentions,
+    mentionOpen,
   );
   if (checked !== draft) setHeld(checked);
   // Keep unavailable choices in the held draft. Never apply them to the
@@ -1620,23 +1604,6 @@ function channelOffered(
   return Boolean(channels?.length) || mentionRows === true;
 }
 
-interface MentionPanels {
-  /** Mention rows, or the bot's own Slack app, anchor Add channel. */
-  readonly rows: boolean;
-  readonly open: boolean;
-}
-
-export function hasInstalledRow(
-  entry: BotChannel,
-  installs: Draft["installs"],
-): entry is ConnectedBotChannel {
-  return (
-    entry.state === "connected" &&
-    (entry.provider === "telegram" ||
-      (installs[entry.provider]?.enabled ?? entry.enabled))
-  );
-}
-
 // A menu belongs to the install it opened on. Retire it independently of
 // any edits, including when a failed refresh leaves old data in the cache.
 // The editor shows one menu at a time: an open mention menu, including one a
@@ -1644,19 +1611,13 @@ export function hasInstalledRow(
 function reconcilePanel(
   draft: Draft,
   channels: UseQueryResult<readonly BotChannel[]>,
-  mentions: MentionPanels,
+  mentionOpen: boolean,
 ): Draft {
   const { panel } = draft;
   if (panel === null) return draft;
-  if (mentions.open) return { ...draft, panel: null };
+  if (mentionOpen) return { ...draft, panel: null };
   if (channels.isPending) return draft;
   if (channels.isError) return { ...draft, panel: null };
-  if (panel === "add") {
-    const hasAnchor =
-      mentions.rows ||
-      channels.data.some((entry) => hasInstalledRow(entry, draft.installs));
-    return hasAnchor ? draft : { ...draft, panel: null };
-  }
   const { provider, installKey } = panel;
   const entry = channels.data.find((item) => item.provider === provider);
   if (

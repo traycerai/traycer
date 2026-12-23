@@ -44,6 +44,8 @@ interface Draft {
 export interface BotMentionsForm {
   readonly services: readonly MentionService[];
   readonly installed: readonly MentionService[];
+  /** The server answers Discord and Teams, connected or not. */
+  readonly answersChats: boolean;
   readonly active: MentionService | null;
   readonly names: MentionNames;
   readonly failed: boolean;
@@ -56,9 +58,10 @@ export interface BotMentionsForm {
   readonly retry: () => void;
   readonly discard: () => void;
   readonly refreshNames: () => Promise<void>;
-  readonly connected: (provider: MentionProvider) => void;
   readonly leave: (next: () => void) => void;
   readonly show: (service: MentionService) => void;
+  /** Leaves an open name edit first. */
+  readonly toggle: (service: MentionService, on: boolean) => void;
   readonly choose: (
     service: MentionService,
     state: MentionDraft["state"],
@@ -108,11 +111,9 @@ function useMentionReads(bot: ConnectorBotKey) {
       enabled: viewer.ready && supported,
       retry: retryBotConnectorRead,
       queryFn: async (): Promise<MentionListing> => {
-        const { mentions, gitlabProjects } = await sendBotConnectorRead(
-          viewer,
-          { op: "mentions.list", bot },
-        );
-        return { mentions, gitlabProjects };
+        const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
+          await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
+        return { mentions, gitlabProjects, chatMentions, gitlabConnected };
       },
     }),
   );
@@ -134,6 +135,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
+    answersChats: Boolean(mentions.data?.chatMentions),
     notFound: isBotConnectorNotFound(descriptors.error ?? mentions.error),
     pending,
     live:
@@ -146,7 +148,7 @@ function useMentionReads(bot: ConnectorBotKey) {
 function labelKey(service: MentionService, scope: MentionScope) {
   return JSON.stringify([
     service.provider,
-    service.optionsKind,
+    service.where?.optionsKind,
     scope.installKey,
     scope.scopeKey,
   ]);
@@ -212,6 +214,7 @@ export function useBotMentions(
     queryKey,
     stamp,
     failed,
+    answersChats,
     notFound,
     pending,
     live,
@@ -267,15 +270,15 @@ export function useBotMentions(
   const refresh = () =>
     refreshBotConnectorReads(client, botConnectorReadsOf(viewer, bot));
 
+  function close(next: () => void) {
+    update((current) => ({ ...current, open: null }));
+    next();
+  }
   function leave(next: () => void) {
-    const finish = () => {
-      update((current) => ({ ...current, open: null }));
-      next();
-    };
-    if (names.lostTarget || (!names.editing && !names.pending)) finish();
+    if (names.lostTarget || (!names.editing && !names.pending)) close(next);
     else
       void names.accept().then((ok) => {
-        if (ok) finish();
+        if (ok) close(next);
       });
   }
   function choose(
@@ -301,13 +304,24 @@ export function useBotMentions(
         if (scope.label) labels.set(labelKey(service, scope), scope.label);
       if (sameChoice(original, change)) changes.delete(provider);
       else changes.set(provider, change);
-      return {
-        ...current,
-        changes,
-        labels,
-        open: state === "removed" ? null : identity,
-      };
+      return { ...current, changes, labels };
     });
+  }
+  // Off and on again before a Save gives back what is stored, places included.
+  function toggle(service: MentionService, on: boolean) {
+    const stored = live.find(
+      (item) => item.identity === service.identity,
+    )?.choice;
+    const next = () => {
+      if (on && stored && stored.state !== "removed")
+        choose(service, stored.state, stored.scopes, null);
+      else choose(service, on ? "everywhere" : "removed", [], null);
+    };
+    // Going off drops this service's name edit, refused or not. The check is
+    // still awaited: its answer would bring the edit back.
+    if (!on && names.editing?.provider === service.provider)
+      void names.accept().then(() => close(next));
+    else leave(next);
   }
 
   const writes: BotSettingsFieldWrite[] = [];
@@ -320,7 +334,7 @@ export function useBotMentions(
   if (draft.changes.size > 0)
     writes.push({
       phase: "mentions",
-      field: "Code and issues",
+      field: "Channels",
       activatesDestination: [...draft.changes.values()].some(
         (item) => item.state !== "removed",
       ),
@@ -369,6 +383,7 @@ export function useBotMentions(
   return {
     services,
     installed,
+    answersChats,
     active,
     names,
     failed,
@@ -396,19 +411,8 @@ export function useBotMentions(
         ),
       }));
     },
-    connected: (provider) => {
-      void refresh().then(() => {
-        const service = currentRows().find(
-          (row) =>
-            row.provider === provider &&
-            row.choice &&
-            row.choice.state !== "removed",
-        );
-        if (service)
-          update((current) => ({ ...current, open: service.identity }));
-      });
-    },
     leave,
+    toggle,
     choose,
     show: (service) =>
       update((current) => ({ ...current, open: service.identity })),

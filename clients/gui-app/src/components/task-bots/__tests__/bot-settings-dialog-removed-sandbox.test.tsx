@@ -28,6 +28,7 @@ import {
   createServer,
   DISABLED_SLACK,
   ENABLED_SLACK,
+  isChecked,
   opsOf,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
@@ -103,7 +104,7 @@ const TELEGRAM = {
   handle: "triage_bot",
 } as const;
 
-/** Slack, GitHub mentions and a GitHub trigger; GitLab and a webhook offered. */
+/** Slack, GitHub mentions and a GitHub trigger; Discord and a webhook offered. */
 function connectedServer(): Server {
   return createServer({
     channels: [
@@ -129,6 +130,7 @@ function connectedServer(): Server {
       { ...GITHUB_DESCRIPTOR, provider: "webhook", installs: [] },
     ],
     mentions: [{ provider: "github", state: "everywhere", scopes: [] }],
+    chatMentions: [],
   });
 }
 
@@ -176,7 +178,7 @@ async function renameMention(text: string) {
     await user.type(field, `${text}{Enter}`);
     await waitFor(() => expect(field.isConnected).toBe(false));
   }
-  return { server, user, github };
+  return { server, user };
 }
 
 function buttonNames(panel: HTMLElement): readonly string[] {
@@ -238,14 +240,18 @@ describe("a bot whose sandbox was removed", () => {
     openDialogAtTab(server, OWNER_ID, false, "channels");
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole("button", { name: "Slack" }));
-    await user.click(
-      await screen.findByRole("button", { name: "Remove Slack" }),
-    );
-
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    const slack = await within(channels).findByRole("switch", {
+      name: "Slack",
+    });
+    await user.click(slack);
+    expect(isChecked(slack)).toBe(false);
+    // Until it is saved, the removal can be taken back.
+    await user.click(slack);
+    expect(isChecked(slack)).toBe(true);
+    await user.click(slack);
     expect(channels.textContent).toContain(REMOVED);
-    expect(buttonNames(channels)).toEqual([]);
+    expect(buttonNames(channels)).toEqual(["Slack"]);
     await user.click(saveButton());
     await waitFor(() =>
       expect(opsOf(server, "channels.update")[0]?.write).toMatchObject({
@@ -267,7 +273,13 @@ describe("a bot whose sandbox was removed", () => {
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
     await within(channels).findByRole("button", { name: "GitHub" });
     expect(channels.textContent).toContain(REMOVED);
-    expect(buttonNames(channels)).toEqual(["Slack", "Telegram", "GitHub"]);
+    expect(buttonNames(channels)).toEqual([
+      "Slack",
+      "Copy @triage-bot",
+      "Telegram",
+      "Copy @triage_bot",
+      "GitHub",
+    ]);
     const audience = await within(channels).findByRole("combobox", {
       name: "Who can message",
     });
@@ -299,9 +311,12 @@ describe("a bot whose sandbox was removed", () => {
         }),
       ).disabled,
     ).toBe(true);
-    await user.click(
-      within(github).getByRole("button", { name: "Remove GitHub" }),
-    );
+    const mentions = within(channels).getByRole("switch", { name: "GitHub" });
+    await user.click(mentions);
+    expect(isChecked(mentions)).toBe(false);
+    await user.click(mentions);
+    expect(isChecked(mentions)).toBe(true);
+    await user.click(mentions);
 
     const triggers = showTriggers();
     expect(triggers.textContent).toContain(REMOVED);
@@ -388,6 +403,40 @@ describe("a bot whose sandbox was removed", () => {
     expect(within(channels).queryByRole("switch")).toBeNull();
   });
 
+  it("leaves out a service that is off", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    const server = connectedServer();
+    server.state.channels = [DISABLED_SLACK, TELEGRAM];
+    server.state.mentions = [
+      { provider: "github", state: "removed", scopes: [] },
+    ];
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+
+    const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    await within(channels).findByRole("button", { name: "Telegram" });
+    await waitFor(() => expect(dialogState.queryClient.isFetching()).toBe(0));
+    expect(buttonNames(channels)).toEqual(["Telegram", "Copy @triage_bot"]);
+    expect(within(channels).queryByRole("switch")).toBeNull();
+  });
+
+  it("leaves out Telegram when it is off", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    openDialogAtTab(
+      createServer({
+        channels: [ENABLED_SLACK, { ...TELEGRAM, enabled: false }],
+      }),
+      OWNER_ID,
+      false,
+      "channels",
+    );
+
+    const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    await within(channels).findByRole("button", { name: "Slack" });
+    expect(within(channels).queryByRole("button", { name: "Telegram" })).toBe(
+      null,
+    );
+  });
+
   it("removes the webhook, and offers no new one", async () => {
     taskHosts.view = listed(REMOVED_SANDBOX);
     const webhook = {
@@ -426,10 +475,10 @@ describe("a bot whose sandbox was removed", () => {
     openDialogAtTab(connectedServer(), OWNER_ID, false, "channels");
 
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
-    const add = await within(channels).findByRole("button", {
-      name: "Add channel",
+    const connect = await within(channels).findByRole("button", {
+      name: "Connect Discord",
     });
-    expect(buttonOf(add).disabled).toBe(false);
+    expect(buttonOf(connect).disabled).toBe(false);
     const triggers = showTriggers();
     expect(buttonNames(triggers)).toContain("Add by hand");
     expect(
@@ -504,7 +553,13 @@ describe("a bot whose sandbox was removed", () => {
 
     await within(channels).findByRole("button", { name: "Retry" });
     expect(channels.textContent).toContain(REMOVED);
-    expect(buttonNames(channels)).toEqual(["Retry", "Slack", "Telegram"]);
+    expect(buttonNames(channels)).toEqual([
+      "Retry",
+      "Slack",
+      "Copy @triage-bot",
+      "Telegram",
+      "Copy @triage_bot",
+    ]);
     const triggers = showTriggers();
     expect(triggers.textContent).toContain(REMOVED);
     expect(buttonNames(triggers)).toEqual(["Retry"]);
@@ -535,14 +590,13 @@ describe("a bot whose sandbox was removed", () => {
   });
 
   it("removes mentions whose name was left empty", async () => {
-    const { server, user, github } = await renameMention("");
+    const { server, user } = await renameMention("");
 
     await removeSandbox();
-    const remove = within(github).getByRole("button", {
-      name: "Remove GitHub",
-    });
-    await waitFor(() => expect(buttonOf(remove).disabled).toBe(false));
-    await user.click(remove);
+    const github = screen.getByRole("switch", { name: "GitHub" });
+    await waitFor(() => expect(github.hasAttribute("disabled")).toBe(false));
+    await user.click(github);
+    expect(isChecked(github)).toBe(false);
     await user.click(saveButton());
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -555,10 +609,7 @@ describe("a bot whose sandbox was removed", () => {
     server.state.mentionNameUpdateFailure = NOT_FOUND;
 
     await removeSandbox();
-    fireEvent.click(screen.getByRole("button", { name: "Slack" }));
-    await user.click(
-      await screen.findByRole("button", { name: "Remove Slack" }),
-    );
+    await user.click(screen.getByRole("switch", { name: "Slack" }));
     await user.click(saveButton());
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -616,16 +667,16 @@ describe("a bot whose sandbox was removed", () => {
     openDialogAtTab(server, OWNER_ID, false, "channels");
     const user = userEvent.setup();
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
-    await user.click(
-      await within(channels).findByRole("button", { name: "Add channel" }),
-    );
-    const picker = await screen.findByRole("dialog", { name: "Add channel" });
-    await user.click(within(picker).getByRole("button", { name: "Slack" }));
-    await user.click(await screen.findByRole("button", { name: "Add Slack" }));
-    await within(channels).findByRole("button", { name: "Slack" });
+    const slack = await within(channels).findByRole("switch", {
+      name: "Slack",
+    });
+    await user.click(slack);
+    expect(isChecked(slack)).toBe(true);
 
     await removeSandbox();
-    await waitFor(() => expect(buttonNames(channels)).toEqual(["Telegram"]));
+    await waitFor(() =>
+      expect(buttonNames(channels)).toEqual(["Telegram", "Copy @triage_bot"]),
+    );
     fireEvent.click(within(channels).getByRole("button", { name: "Telegram" }));
     await user.click(
       await screen.findByRole("switch", { name: "Direct messages" }),

@@ -1,4 +1,4 @@
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 const EMPTY_HINT = "Enter a handle like triage-bot.";
@@ -10,7 +10,6 @@ import {
   DISABLED_SLACK,
   ENABLED_SLACK,
   NOT_CONNECTED_SLACK,
-  binding,
   createServer,
   opsOf,
   mount,
@@ -20,7 +19,6 @@ import {
   connectRequests,
   handleInput,
   pendingFields,
-  isChecked,
   signIn,
   signOut,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
@@ -30,10 +28,7 @@ const BOT_B = { ...BOT, botChatId: "chat-2" };
 setupBotChannelsHooks();
 
 async function createTelegramBot(user: UserEvent): Promise<void> {
-  if (screen.queryByRole("button", { name: "Telegram" }) === null) {
-    await user.click(buttonNamed("Add channel"));
-  }
-  await user.click(await screen.findByRole("button", { name: "Telegram" }));
+  await user.click(buttonNamed("Connect Telegram"));
   await user.click(await screen.findByRole("button", { name: "Create bot" }));
 }
 
@@ -100,154 +95,6 @@ describe("Channels section visibility", () => {
 });
 
 describe("multiple channel providers", () => {
-  it("shows the destination selected by the scoped options response", async () => {
-    const server = createServer({
-      channels: [
-        {
-          provider: "discord",
-          state: "connected",
-          installKey: "D1",
-          enabled: true,
-        },
-      ],
-      options: [{ key: "channel:D1", label: "announcements" }],
-      optionsSelectedScopeKeyByCursor: { root: "channel:D1" },
-    });
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-
-    const region = await sectionLoaded();
-    const destination = within(region).getByRole("button", {
-      name: "Discord",
-    });
-    await waitFor(() =>
-      expect(destination.textContent).toContain("#announcements"),
-    );
-    await user.click(destination);
-
-    const selected = await screen.findByRole("checkbox", {
-      name: "announcements",
-    });
-    expect(isChecked(selected)).toBe(true);
-    expect(opsOf(server, "channels.update")).toEqual([]);
-  });
-
-  it("uses Teams selectedScopeKey only from the authorized channel page", async () => {
-    const server = createServer({
-      channels: [
-        {
-          provider: "teams",
-          state: "connected",
-          installKey: "M1",
-          enabled: true,
-        },
-      ],
-      optionsByCursor: {
-        root: [{ key: "TEAM-1", label: "Operations" }],
-        "TEAM-1": [{ key: "CHANNEL-1", label: "incidents" }],
-      },
-      optionsSelectedScopeKeyByCursor: { "TEAM-1": "CHANNEL-1" },
-    });
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-
-    const region = await sectionLoaded();
-    const destination = within(region).getByRole("button", { name: "Teams" });
-    await waitFor(() =>
-      expect(destination.textContent).toContain("Operations › incidents"),
-    );
-    expect(
-      opsOf(server, "options.list").map((request) => request.query.cursor),
-    ).toEqual([undefined, "TEAM-1"]);
-    await user.click(destination);
-    const selected = await screen.findByRole("checkbox", {
-      name: "incidents",
-    });
-    expect(isChecked(selected)).toBe(true);
-  });
-
-  it("names each disconnected service in server order, with its own Connect", async () => {
-    const server = createServer({
-      channels: [
-        NOT_CONNECTED_SLACK,
-        { provider: "discord", state: "not_connected" },
-        { provider: "telegram", state: "not_connected" },
-        { provider: "teams", state: "not_connected" },
-      ],
-    });
-    mount(server, EDITABLE);
-
-    const region = await sectionLoaded();
-    const labels = within(region).getAllByText(/Slack|Discord|Telegram|Teams/);
-    expect(labels.map((label) => label.lastChild?.textContent)).toEqual([
-      "Slack",
-      "Discord",
-      "Telegram",
-      "Teams",
-    ]);
-    for (const provider of ["Slack", "Discord", "Teams"]) {
-      const button = within(region).getByRole("button", {
-        name: `Connect ${provider}`,
-      });
-      expect(button.textContent).toBe("Connect");
-    }
-    expect(
-      within(region).getByRole("button", { name: "Telegram" }),
-    ).not.toBeNull();
-    expect(
-      within(region).queryByRole("button", { name: "Connect Telegram" }),
-    ).toBeNull();
-  });
-
-  it("offers each configured service under its own name, and marks Telegram as added", async () => {
-    const server = createServer({
-      channels: [
-        DISABLED_SLACK,
-        {
-          provider: "discord",
-          state: "connected",
-          installKey: "D1",
-          enabled: false,
-        },
-        {
-          provider: "telegram",
-          state: "connected",
-          installKey: "TG1",
-          enabled: false,
-          handle: "triage_bot",
-        },
-        {
-          provider: "teams",
-          state: "connected",
-          installKey: "M1",
-          enabled: false,
-        },
-      ],
-    });
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-
-    const region = await sectionLoaded();
-    expect(
-      within(region).getByRole("button", { name: "Telegram" }),
-    ).not.toBeNull();
-    await user.click(
-      within(region).getByRole("button", { name: "Add channel" }),
-    );
-    const picker = await screen.findByRole("dialog", { name: "Add channel" });
-    for (const provider of ["Slack", "Discord", "Teams"]) {
-      expect(
-        within(picker).getByRole("button", { name: provider }).textContent,
-      ).not.toContain("Added");
-      expect(
-        within(picker).queryByRole("button", { name: `Connect ${provider}` }),
-      ).toBeNull();
-    }
-    expect(
-      within(picker).getByRole("button", { name: "Telegram" }).textContent,
-    ).toContain("Added");
-  });
-
   it("claims Telegram, opens the returned link, and polls until the entry connects", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const server = createServer({
@@ -427,314 +274,6 @@ describe("multiple channel providers", () => {
     expect(opsOf(server, "channels.list")).toHaveLength(readsBeforeClaimAnswer);
   });
 
-  it("moves a Discord picker with the keyboard after its async options answer", async () => {
-    const gate = Promise.withResolvers<void>();
-    const server = createServer({
-      channels: [
-        {
-          provider: "discord",
-          state: "connected",
-          installKey: "D1",
-          enabled: false,
-        },
-      ],
-      optionsGate: gate.promise,
-      options: [
-        { key: "channel:C1", label: "general" },
-        { key: "channel:C2", label: "support" },
-      ],
-    });
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-    const region = await sectionLoaded();
-    await user.click(within(region).getByRole("button", { name: "Discord" }));
-    await waitFor(() => expect(opsOf(server, "options.list")).toHaveLength(1));
-    gate.resolve();
-    const target = await screen.findByRole("checkbox", { name: "general" });
-    await screen.findByRole("checkbox", { name: "support" });
-
-    const search = screen.getByRole("textbox", { name: "Search channels" });
-    search.focus();
-    expect(document.activeElement).toBe(search);
-    await user.tab();
-    expect(document.activeElement).toBe(target);
-    await user.keyboard(" ");
-    expect(isChecked(target)).toBe(true);
-    expect(opsOf(server, "channels.update")).toEqual([]);
-
-    await user.click(buttonNamed("Close Discord"));
-    await user.click(buttonNamed("Save"));
-    await waitFor(() =>
-      expect(opsOf(server, "channels.update")).toHaveLength(1),
-    );
-    expect(opsOf(server, "channels.update")).toEqual([
-      {
-        op: "channels.update",
-        write: {
-          ...BOT,
-          provider: "discord",
-          installKey: "D1",
-          enabled: true,
-          scopeKey: "channel:C1",
-        },
-      },
-    ]);
-  });
-
-  it("reads the Teams channel cursor and saves a selected scope after its async answer", async () => {
-    const gate = Promise.withResolvers<void>();
-    const server = createServer({
-      channels: [
-        {
-          provider: "teams",
-          state: "connected",
-          installKey: "M1",
-          enabled: false,
-        },
-      ],
-      optionsGate: gate.promise,
-      optionsByCursor: {
-        root: [{ key: "team:alpha", label: "Alpha" }],
-        "team:alpha": [{ key: "channel:A1", label: "announcements" }],
-      },
-    });
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-    const region = await sectionLoaded();
-    await user.click(within(region).getByRole("button", { name: "Teams" }));
-    await waitFor(() => expect(opsOf(server, "options.list")).toHaveLength(1));
-    gate.resolve();
-    await screen.findByRole("checkbox", {
-      name: "announcements",
-    });
-    await user.click(screen.getByRole("checkbox", { name: "announcements" }));
-    await user.click(buttonNamed("Close Teams"));
-    await user.click(buttonNamed("Save"));
-    await waitFor(() =>
-      expect(opsOf(server, "channels.update")).toHaveLength(1),
-    );
-    expect(opsOf(server, "channels.update")).toMatchObject([
-      {
-        op: "channels.update",
-        write: {
-          provider: "teams",
-          teamKey: "team:alpha",
-          scopeKey: "channel:A1",
-        },
-      },
-    ]);
-    expect(
-      new Set(
-        opsOf(server, "options.list").map(
-          (request) => request.query.cursor ?? null,
-        ),
-      ),
-    ).toEqual(new Set([null, "team:alpha"]));
-  });
-
-  it("keeps a healthy Teams channel selectable when a sibling team read fails", async () => {
-    const server = createServer({
-      channels: [
-        {
-          provider: "teams",
-          state: "connected",
-          installKey: "M1",
-          enabled: false,
-        },
-      ],
-      optionsByCursor: {
-        root: [
-          { key: "team:alpha", label: "Alpha" },
-          { key: "team:beta", label: "Beta" },
-        ],
-        "team:alpha": [{ key: "channel:A1", label: "announcements" }],
-        "team:beta": [{ key: "channel:B1", label: "general" }],
-      },
-      optionsFailureByCursor: {
-        "team:alpha": { kind: "not_connected" },
-      },
-    });
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-    const region = await sectionLoaded();
-    await user.click(within(region).getByRole("button", { name: "Teams" }));
-    await screen.findByRole("checkbox", { name: "general" });
-    expect(screen.getByText("Couldn't load Channels.")).not.toBeNull();
-    await user.click(screen.getByRole("checkbox", { name: "general" }));
-    await user.click(buttonNamed("Close Teams"));
-    await user.click(buttonNamed("Save"));
-
-    await waitFor(() =>
-      expect(opsOf(server, "channels.update")).toHaveLength(1),
-    );
-    expect(opsOf(server, "channels.update")).toMatchObject([
-      {
-        op: "channels.update",
-        write: {
-          provider: "teams",
-          teamKey: "team:beta",
-          scopeKey: "channel:B1",
-        },
-      },
-    ]);
-  });
-
-  it("retries a failed Teams team read without dropping healthy options", async () => {
-    const server = createServer({
-      channels: [
-        {
-          provider: "teams",
-          state: "connected",
-          installKey: "M1",
-          enabled: false,
-        },
-      ],
-      optionsByCursor: {
-        root: [
-          { key: "team:alpha", label: "Alpha" },
-          { key: "team:beta", label: "Beta" },
-        ],
-        "team:alpha": [{ key: "channel:A1", label: "announcements" }],
-        "team:beta": [{ key: "channel:B1", label: "general" }],
-      },
-      optionsFailureByCursor: {
-        "team:alpha": { kind: "not_connected" },
-      },
-    });
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-    const region = await sectionLoaded();
-    await user.click(within(region).getByRole("button", { name: "Teams" }));
-    await screen.findByRole("checkbox", { name: "general" });
-    expect(screen.getByText("Couldn't load Channels.")).not.toBeNull();
-    server.state.optionsFailureByCursor = null;
-    await user.click(buttonNamed("Retry"));
-    await screen.findByRole("checkbox", { name: "announcements" });
-    expect(screen.getByRole("checkbox", { name: "general" })).not.toBeNull();
-    expect(
-      opsOf(server, "options.list").filter(
-        (request) => request.query.cursor === "team:alpha",
-      ),
-    ).toHaveLength(2);
-  });
-
-  it("reads Teams choices by team cursor and connects the picked scope without replacing Slack", async () => {
-    const slack = { ...ENABLED_SLACK };
-    const teams = {
-      provider: "teams",
-      state: "connected",
-      installKey: "M1",
-      enabled: false,
-    } as const;
-    const server = createServer({
-      channels: [slack, teams],
-      optionsByCursor: {
-        root: [
-          { key: "team:alpha", label: "Alpha" },
-          { key: "team:beta", label: "Beta" },
-        ],
-        "team:alpha": [{ key: "channel:A1", label: "announcements" }],
-        "team:beta": [{ key: "channel:B1", label: "general" }],
-      },
-    });
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-    const region = await sectionLoaded();
-
-    await user.click(
-      within(region).getByRole("button", { name: "Add channel" }),
-    );
-    await user.click(
-      within(screen.getByRole("dialog", { name: "Add channel" })).getByRole(
-        "button",
-        { name: "Teams" },
-      ),
-    );
-    await screen.findByRole("checkbox", { name: "announcements" });
-    expect(screen.getByText("Alpha")).not.toBeNull();
-    expect(screen.getByText("Beta")).not.toBeNull();
-    const teamsOptions = opsOf(server, "options.list").filter(
-      (request) => request.query.provider === "teams",
-    );
-    expect(teamsOptions.map((request) => request.query.cursor ?? null)).toEqual(
-      [null, "team:alpha", "team:beta"],
-    );
-
-    await user.click(screen.getByRole("checkbox", { name: "general" }));
-    await user.click(buttonNamed("Close Teams"));
-    await user.click(buttonNamed("Save"));
-    await waitFor(() =>
-      expect(opsOf(server, "channels.update")).toHaveLength(1),
-    );
-    expect(opsOf(server, "channels.update")).toEqual([
-      {
-        op: "channels.update",
-        write: {
-          ...BOT,
-          provider: "teams",
-          installKey: "M1",
-          enabled: true,
-          teamKey: "team:beta",
-          scopeKey: "channel:B1",
-        },
-      },
-    ]);
-    expect(server.state.channels).toEqual([slack, { ...teams, enabled: true }]);
-  });
-
-  it("reads Discord as one flat channel list and writes only its scope key", async () => {
-    const discord = {
-      provider: "discord",
-      state: "connected",
-      installKey: "D1",
-      enabled: false,
-    } as const;
-    const server = createServer({
-      channels: [discord],
-      options: [
-        { key: "channel:C1", label: "general" },
-        { key: "channel:C2", label: "support" },
-      ],
-    });
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-    const region = await sectionLoaded();
-
-    await user.click(within(region).getByRole("button", { name: "Discord" }));
-    await user.click(await screen.findByRole("checkbox", { name: "support" }));
-    expect(opsOf(server, "channels.update")).toEqual([]);
-    await user.click(buttonNamed("Close Discord"));
-    await user.click(buttonNamed("Save"));
-    await waitFor(() =>
-      expect(opsOf(server, "channels.update")).toHaveLength(1),
-    );
-    const reads = opsOf(server, "options.list");
-    expect(reads.length).toBeGreaterThan(0);
-    for (const read of reads) {
-      expect(read).toEqual({
-        op: "options.list",
-        query: {
-          ...BOT,
-          provider: "discord",
-          installKey: "D1",
-          scopeKind: "channel",
-        },
-      });
-    }
-    expect(opsOf(server, "channels.update")).toEqual([
-      {
-        op: "channels.update",
-        write: {
-          ...BOT,
-          provider: "discord",
-          installKey: "D1",
-          enabled: true,
-          scopeKey: "channel:C2",
-        },
-      },
-    ]);
-  });
-
   it("shows Telegram's handle and turns direct messages off with the minimal install write", async () => {
     const server = createServer({
       channels: [
@@ -773,56 +312,6 @@ describe("multiple channel providers", () => {
       },
     ]);
   });
-
-  it("allows a Teams channel already bound to another bot", async () => {
-    const otherBotBinding = {
-      ...binding("other-bot-binding", "channel:C1", [
-        { kind: "mention", parameters: {} },
-      ]),
-      provider: "teams",
-      installKey: "M1",
-      botChatId: "another-bot",
-    } as const;
-    const server = createServer({
-      channels: [
-        {
-          provider: "teams",
-          state: "connected",
-          installKey: "M1",
-          enabled: false,
-        },
-      ],
-      optionsByCursor: {
-        root: [{ key: "team:alpha", label: "Alpha" }],
-        "team:alpha": [{ key: "channel:C1", label: "general" }],
-      },
-      bindings: [otherBotBinding],
-    });
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-    const region = await sectionLoaded();
-    await user.click(within(region).getByRole("button", { name: "Teams" }));
-    await user.click(await screen.findByRole("checkbox", { name: "general" }));
-    await user.click(buttonNamed("Close Teams"));
-    await user.click(buttonNamed("Save"));
-
-    await waitFor(() =>
-      expect(opsOf(server, "channels.update")).toHaveLength(1),
-    );
-    expect(opsOf(server, "channels.update")).toEqual([
-      {
-        op: "channels.update",
-        write: {
-          ...BOT,
-          provider: "teams",
-          installKey: "M1",
-          enabled: true,
-          teamKey: "team:alpha",
-          scopeKey: "channel:C1",
-        },
-      },
-    ]);
-  });
 });
 
 function saveResult(): string {
@@ -849,10 +338,12 @@ async function editHandle(user: UserEvent, text: string): Promise<void> {
   await user.type(handleInput(), text);
 }
 
+function slackSwitch(): HTMLElement {
+  return screen.getByRole("switch", { name: "Slack" });
+}
+
 async function addSlackAndSave(user: UserEvent): Promise<void> {
-  await user.click(
-    within(await openSlack(user)).getByRole("button", { name: "Add Slack" }),
-  );
+  await user.click(slackSwitch());
   await user.click(buttonNamed("Save"));
 }
 
@@ -867,7 +358,11 @@ describe("adding Slack", () => {
     expect(
       within(slack).getByRole("button", { name: "Edit handle" }).textContent,
     ).toBe("@my-triage-bot");
-    await user.click(within(slack).getByRole("button", { name: "Add Slack" }));
+    await user.keyboard("{Escape}");
+    await user.click(slackSwitch());
+    // A handle Slack takes leaves nothing to fix, so no menu opens.
+    expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull();
+    expect(screen.getByText("@my-triage-bot")).not.toBeNull();
     expect(pendingFields()).toBe("Channels");
     expect(opsOf(server, "channels.update")).toEqual([]);
     await user.click(buttonNamed("Save"));
@@ -908,13 +403,14 @@ describe("adding Slack", () => {
     },
   );
 
-  it("stages Add Slack for an empty or invalid handle, and holds Save until the handle is one Slack takes", async () => {
+  it("opens the handle field when Slack is switched on with no handle, and holds Save until the handle is one Slack takes", async () => {
     const server = createServer({});
     const user = userEvent.setup();
     mount(server, { ...EDITABLE, botName: "!!!" });
 
     await sectionLoaded();
-    await openSlack(user);
+    await user.click(slackSwitch());
+    await screen.findByRole("dialog", { name: "Slack" });
     expect(handleInput().value).toBe("");
     const emptyHint = await screen.findByText(EMPTY_HINT, { exact: false });
     expect(handleInput().getAttribute("aria-describedby")).toBe(emptyHint.id);
@@ -922,8 +418,6 @@ describe("adding Slack", () => {
     expect(handleInput().getAttribute("aria-invalid")).toBe("true");
     const hint = await screen.findByText(RULES_HINT, { exact: false });
     expect(handleInput().getAttribute("aria-describedby")).toBe(hint.id);
-
-    await user.click(buttonNamed("Add Slack"));
     expect(buttonNamed("Save").disabled).toBe(true);
     expect(opsOf(server, "channels.update")).toHaveLength(0);
 
@@ -1035,7 +529,7 @@ describe("adding Slack", () => {
     const { queryClient } = mount(server, EDITABLE);
     await sectionLoaded();
     await editHandle(user, "triage-bot2");
-    await user.click(buttonNamed("Add Slack"));
+    await user.click(slackSwitch());
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
     const readback = Promise.withResolvers<void>();
@@ -1173,7 +667,7 @@ describe("adding Slack", () => {
     },
   );
 
-  it("keeps Add Slack staged when the call fails for any other reason", async () => {
+  it("keeps Slack switched on as a draft when the call fails for any other reason", async () => {
     const server = createServer({
       channelUpdateFailure: { kind: "unavailable" },
     });
@@ -1188,7 +682,7 @@ describe("adding Slack", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("keeps Remove Slack staged when the call fails, and sends it again on the next Save", async () => {
+  it("keeps Slack switched off as a draft when the call fails, and sends it again on the next Save", async () => {
     const server = createServer({
       channels: [ENABLED_SLACK],
       channelUpdateFailure: { kind: "unavailable" },
@@ -1197,11 +691,7 @@ describe("adding Slack", () => {
     mount(server, EDITABLE);
 
     await sectionLoaded();
-    await user.click(
-      within(await openSlack(user)).getByRole("button", {
-        name: "Remove Slack",
-      }),
-    );
+    await user.click(slackSwitch());
     expect(opsOf(server, "channels.update")).toEqual([]);
     await user.click(buttonNamed("Save"));
 
@@ -1213,17 +703,25 @@ describe("adding Slack", () => {
     expect(opsOf(server, "channels.update")).toHaveLength(2);
   });
 
-  it("locks the Slack row while Save runs or when the person cannot edit", async () => {
-    for (const lock of [
-      { ...EDITABLE, canEdit: false },
-      { ...EDITABLE, saving: true },
-    ]) {
-      const server = createServer({});
-      mount(server, lock);
+  it("locks the Slack switch and row while Save runs", async () => {
+    mount(createServer({}), { ...EDITABLE, saving: true });
 
-      await sectionLoaded();
-      expect(buttonNamed("Slack").disabled).toBe(true);
-      cleanup();
-    }
+    await sectionLoaded();
+    expect(slackSwitch().hasAttribute("disabled")).toBe(true);
+    expect(buttonNamed("Slack").disabled).toBe(true);
+  });
+
+  it("locks the Slack switch and the handle for a person who cannot edit", async () => {
+    const user = userEvent.setup();
+    mount(createServer({}), { ...EDITABLE, canEdit: false });
+
+    await sectionLoaded();
+    expect(slackSwitch().hasAttribute("disabled")).toBe(true);
+    const slack = await openSlack(user);
+    expect(
+      within(slack).getByRole<HTMLButtonElement>("button", {
+        name: "Edit handle",
+      }).disabled,
+    ).toBe(true);
   });
 });
