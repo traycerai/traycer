@@ -133,6 +133,107 @@ describe("a Personal profile's one dialog", () => {
     expect(screen.queryByText(/Changed by/)).toBeNull();
   });
 
+  it("holds Save after the agents switch until the list shows the new revision", async () => {
+    let current = workProfile(4, true);
+    const reread = Promise.withResolvers<void>();
+    const harness = mountPersonalPage({
+      ...handlers(() => [current]),
+      "environment.configuration.items": async () => {
+        if (current.revision !== 4) await reread.promise;
+        return { items: [current] };
+      },
+      "environment.configuration.items.put": () => {
+        const revision = current.revision + 1;
+        current = workProfile(revision, false);
+        return { outcome: "saved", revision };
+      },
+    });
+    await screen.findByRole("button", {
+      name: profileTriggerName("Work", false),
+    });
+    const readsBefore = harness.paramsOf(
+      "environment.configuration.items",
+    ).length;
+    const editor = await openProfileEditor();
+    await userEvent.type(
+      within(editor).getByLabelText("Profile name"),
+      " desk",
+    );
+    const save = within(editor).getByRole("button", { name: "Save changes" });
+    expect(save).toHaveProperty("disabled", false);
+
+    await userEvent.click(
+      within(editor).getByRole("switch", { name: "Allow agents to use Work" }),
+    );
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items").length,
+      ).toBeGreaterThan(readsBefore);
+    });
+    expect(save).toHaveProperty("disabled", true);
+
+    reread.resolve();
+    await waitFor(() => {
+      expect(save).toHaveProperty("disabled", false);
+    });
+  });
+
+  it("shows the switch's result in the list when the sign-in closed before the write answered", async () => {
+    registerBorrowableRemoteSession(reachableHost.hostId);
+    let current = workProfile(4, true);
+    const answer = Promise.withResolvers<void>();
+    const harness = mountPersonalPage({
+      ...personalClaudeSignInHandlers(
+        [{ hostId: reachableHost.hostId, hostLabel: "Desktop" }],
+        {
+          "providers.startLogin": () => teamLoginStartedAnswer(),
+          "providers.awaitLogin": () =>
+            new Promise<TeamAwaitLoginWireAnswer>(() => {}),
+        },
+      ),
+      "environment.configuration.items": () => ({ items: [current] }),
+      "environment.configuration.items.put": async () => {
+        await answer.promise;
+        current = workProfile(5, false);
+        return { outcome: "saved", revision: 5 };
+      },
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Sign in again" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Sign in to Work",
+    });
+    await waitFor(() => {
+      expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1);
+    });
+    await userEvent.click(
+      within(dialog).getByRole("switch", { name: "Allow agents to use Work" }),
+    );
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(1);
+    });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Cancel sign-in" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    answer.resolve();
+
+    const editor = await openProfileEditor();
+    await waitFor(() => {
+      expect(
+        within(editor)
+          .getByRole("switch", { name: "Allow agents to use Work" })
+          .getAttribute("aria-checked"),
+      ).toBe("false");
+    });
+  });
+
   it("signs in again inside a held dialog named for the profile", async () => {
     registerBorrowableRemoteSession(reachableHost.hostId);
     const harness = mountPersonalPage(

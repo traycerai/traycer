@@ -503,7 +503,7 @@ function ProviderProfileSignInDialog({
     <Dialog open={open} onOpenChange={close}>
       <DialogContent
         layout="banded"
-        className="flex max-h-[min(85dvh,42rem)] w-[min(92vw,30rem)] flex-col overflow-hidden sm:max-w-none"
+        className="flex max-h-[min(85dvh,42rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,30rem)] flex-col overflow-hidden sm:max-w-none"
         showCloseButton={dialogShowsCloseButton(flow.state)}
         onEscapeKeyDown={(event) => {
           if (dismissalLocked) event.preventDefault();

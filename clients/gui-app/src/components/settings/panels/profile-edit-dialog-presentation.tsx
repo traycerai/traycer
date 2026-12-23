@@ -25,7 +25,7 @@ import { focusDialogItself } from "@/lib/focus-dialog-itself";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 
 const PROFILE_DIALOG_CLASS =
-  "flex max-h-[min(85dvh,40rem)] w-[min(92vw,30rem)] flex-col overflow-hidden sm:max-w-none";
+  "flex max-h-[min(85dvh,40rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,30rem)] flex-col overflow-hidden sm:max-w-none";
 const PROFILE_DIALOG_BODY_CLASS =
   "flex min-h-0 flex-col gap-5 overflow-y-auto p-5";
 const NO_OTHER_PROFILES: readonly ProviderProfile[] = [];

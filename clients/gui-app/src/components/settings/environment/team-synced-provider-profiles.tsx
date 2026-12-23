@@ -253,10 +253,9 @@ function TeamLoginEligibility(props: {
   readonly canEdit: boolean;
   readonly onSetEnabled: (profileId: string, enabled: boolean) => void;
 }): ReactNode {
-  const row = props.profiles.find(
-    ({ profileId }) => profileId === props.profile?.profileId,
-  );
-  if (row === undefined) return null;
+  if (props.profile === null) return null;
+  const row = resolvedProfileRow(props.profiles, [], props.profile.profileId);
+  if (row === null) return null;
   return (
     <ProfileEligibilityEditor
       profile={row}

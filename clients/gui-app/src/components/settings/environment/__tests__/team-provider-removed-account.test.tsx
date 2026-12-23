@@ -119,6 +119,38 @@ async function openEditorOnA() {
   return { harness, dialog };
 }
 
+describe("a team account being signed in when the list folds it", () => {
+  it("keeps the agents switch, on the row it was folded into", async () => {
+    await mountTeamProviders({
+      records: [ACCOUNT_A, ACCOUNT_B],
+      revision: () => revision,
+      answerAfterRequest: () =>
+        teamAwaitLoginOutcomeAnswer({ kind: "waiting-for-profile" }),
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Sign in again" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Sign in to Account A",
+    });
+    expect(
+      await within(dialog).findByRole("switch", {
+        name: "Allow agents to use Account A",
+      }),
+    ).toBeTruthy();
+
+    showList(aFoldedIntoB());
+    revision = "11";
+    await advance(POLL_MS);
+
+    expect(
+      await within(dialog).findByRole("switch", {
+        name: "Allow agents to use Account B",
+      }),
+    ).toBeTruthy();
+  });
+});
+
 describe("a team account whose editor is open when the list changes", () => {
   it("replaces the editor with Was removed and Done when the account is removed", async () => {
     await openEditorOnA();
