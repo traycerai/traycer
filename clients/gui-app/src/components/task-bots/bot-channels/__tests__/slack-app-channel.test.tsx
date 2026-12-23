@@ -457,6 +457,52 @@ describe("a Connect still running", () => {
     },
   );
 
+  it("does not bring the app back once the editor was left and the app disconnected", async () => {
+    vi.useFakeTimers();
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: NONE,
+      slackAppConnectGate: gate.promise,
+      onSlackAppConnect: () => ({
+        kind: "ok",
+        answer: { op: "slack-app.connect", slackApp: CONNECTED },
+      }),
+    });
+    const view = mount(server, EDITABLE);
+    await advance(10);
+    act(() => {
+      fireEvent.click(slackSwitch());
+    });
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(opsOf(server, "slack-app.connect")).toHaveLength(1);
+      });
+    });
+    server.state.slackApp = CONNECTED;
+    await advance(3_000);
+
+    view.rerender({ ...EDITABLE, bot: BOT_B }, server);
+    view.rerender(EDITABLE, server);
+    await advance(10);
+    act(() => {
+      fireEvent.click(slackSwitch());
+    });
+    await advance(10);
+    act(() => {
+      fireEvent.click(buttonNamed("Disconnect"));
+    });
+    await advance(10);
+    expect(opsOf(server, "slack-app.disconnect")).toEqual([DISCONNECT]);
+    expect(isChecked(slackSwitch())).toBe(false);
+
+    act(() => gate.resolve());
+    await advance(10);
+
+    expect(view.queryClient.isMutating()).toBe(0);
+    expect(isChecked(slackSwitch())).toBe(false);
+  });
+
   it("waits for Slack's admins: read again on focus and after 15 minutes, and ends on Cancel", async () => {
     vi.useFakeTimers();
     const server = createServer({

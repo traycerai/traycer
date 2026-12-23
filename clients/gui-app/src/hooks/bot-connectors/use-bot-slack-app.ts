@@ -284,7 +284,10 @@ async function runSlackAppWrite(input: {
   };
   try {
     const slackApp = await send();
-    if (!stands()) {
+    void refreshConnectorUsage(pressed.queryClient);
+    // A press made since, by a Cancel or in an editor opened anew, may already
+    // have changed the app: the read decides.
+    if (!stands() || lifetime.current !== pressed.lifetime) {
       await refreshBotConnectorReads(
         pressed.queryClient,
         botConnectorReadsOf(scope, pressed.bot),
@@ -294,7 +297,6 @@ async function runSlackAppWrite(input: {
     const queryKey = botConnectorQueryKeys.slackApp(scope, pressed.bot);
     await pressed.queryClient.cancelQueries({ queryKey, exact: true });
     pressed.queryClient.setQueryData<SlackAppState>(queryKey, slackApp);
-    void refreshConnectorUsage(pressed.queryClient);
     await refreshBotConnectorReads(
       pressed.queryClient,
       otherBotReads(scope, pressed.bot),
