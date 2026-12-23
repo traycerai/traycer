@@ -1,3 +1,4 @@
+import { notificationMenuEntry } from "@/components/notifications/notification-menu-entry";
 import { InlineThreadMove } from "./inline-thread-move";
 import { Bot, FolderInput } from "lucide-react";
 import { useThreadPlacementSupported } from "@/hooks/epic/use-epic-chat-mutations";
@@ -314,7 +315,9 @@ function ThreadRowMenuContent(props: {
         onPerformDelete: manage.deletion.perform,
       },
       {
-        first: [],
+        first: [
+          notificationMenuEntry({ epicId, chatId, hostId: manage.ownerHostId }),
+        ],
         beforeDelete:
           movable && supported
             ? [
