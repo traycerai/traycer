@@ -45,7 +45,7 @@ function arrivals(
 ): boolean[] {
   const arrived = new ArrivedEdits(readSessionRecords(records), null);
   for (const update of held)
-    arrived.hold(TYPED, () => readBodyBatchProof(update));
+    arrived.hold({ sourceDocGuid: TYPED }, () => readBodyBatchProof(update));
   return held.map((update) =>
     arrived.has(TYPED, readBodyBatchProof(update), () => update),
   );

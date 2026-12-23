@@ -163,7 +163,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
 
   private holdEdits(offered: readonly Placement[]): void {
     for (const carry of offered)
-      this.arrived.hold(carry.source.sourceDocGuid, () => editOf(carry));
+      this.arrived.hold(carry.source, () => editOf(carry));
     for (const work of new Set(offered.map((carry) => carry.work)))
       work.holdPlaced(this.arrived);
   }

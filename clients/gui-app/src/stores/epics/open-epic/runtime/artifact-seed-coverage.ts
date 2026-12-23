@@ -81,8 +81,7 @@ export function proveAcknowledgedArchive(
       edit: readBodyBatchProof(cut.source.rawUpdate),
     }));
     const arrived = new ArrivedEdits(withReceipt(records, seed.receipt), null);
-    for (const { source, edit } of edits)
-      arrived.hold(source.sourceDocGuid, () => edit);
+    for (const { source, edit } of edits) arrived.hold(source, () => edit);
     const cuts = new Map(
       edits.map(({ cutId, source, publishedSeq, edit }) => [
         cutId,

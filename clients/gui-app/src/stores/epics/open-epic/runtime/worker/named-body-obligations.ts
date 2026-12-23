@@ -175,6 +175,7 @@ function acknowledgedSource(
     sourceDocGuid: edit.docGuid,
     includedLocalSequence: edit.sequence,
     rawUpdate: edit.update,
+    restored: edit.basis.restored,
     get baseUpdate() {
       return read().baseUpdate;
     },

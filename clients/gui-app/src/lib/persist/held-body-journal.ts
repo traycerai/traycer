@@ -561,10 +561,11 @@ function createHeldBodyJournal(): HeldBodyJournal {
     let basis: RendererBodyBasis = {
       update: batch.data.basis,
       previous: null,
+      restored: true,
     };
     for (const [index, edit] of batch.data.edits.entries()) {
       for (const frame of edit.frames)
-        basis = { update: frame, previous: basis };
+        basis = { update: frame, previous: basis, restored: true };
       if (edit.pending)
         edits.push({
           batch,

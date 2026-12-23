@@ -292,11 +292,15 @@ function readArrivedEdits(
     holds: head,
   });
   for (const source of sources)
-    arrived.hold(source.sourceDocGuid, () =>
-      readBodyBatchProof(updateOf(source)),
+    arrived.hold(source, () => readBodyBatchProof(updateOf(source)));
+  for (const { source, update, cut } of edits)
+    arrived.hold(
+      {
+        sourceDocGuid: source.docGuid,
+        restored: cut?.readHeld?.()?.basis.restored,
+      },
+      () => readBodyBatchProof(update),
     );
-  for (const { source, update } of edits)
-    arrived.hold(source.docGuid, () => readBodyBatchProof(update));
   work?.holdPlaced(arrived);
   return arrived;
 }
