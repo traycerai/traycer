@@ -423,12 +423,19 @@ const eventsReaderSchema = lazySchema(() =>
     regularEventsReaderSchema,
   ]),
 );
+const teamsAddUrl = lazySchema(() =>
+  authorizationUrl.refine((value) =>
+    hasOrigin(value, "https://teams.microsoft.com"),
+  ),
+);
 const connectorBaseSchema = lazySchema(() =>
   z.strictObject({
     catalogueId: z.string().min(1),
     tools: toolsSchema.nullable(),
     events: eventsSchema.nullable(),
     actionSnapshot: connectorServiceActionSnapshotSchema,
+    /** Opens Microsoft Teams on adding the app to a team. Teams row only. */
+    teamsAddUrl: teamsAddUrl.optional(),
   }),
 );
 function hasConsistentConnector(connector: {
@@ -647,6 +654,7 @@ const environmentConnectorSummaryReaderSchema = lazySchema(() =>
         tools: toolsReaderSchema.nullable(),
         events: eventsReaderSchema.nullable(),
         actionSnapshot: connectorServiceActionSnapshotReaderSchema,
+        teamsAddUrl: teamsAddUrl.optional().catch(undefined),
       })
       .refine(hasConsistentConnector),
     githubSummarySchema

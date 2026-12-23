@@ -4,6 +4,7 @@ import {
   handlers,
   oauthAuthnServer,
   authnWritesSince,
+  openConnectorAuthorization,
   serverRow,
 } from "./environment-mcp-servers-test-support";
 import {
@@ -1662,6 +1663,153 @@ describe("environment-scoped service-only connector rows", () => {
           ),
       ),
     ).toHaveLength(1);
+  });
+});
+
+const TEAMS_ADD_URL =
+  "https://teams.microsoft.com/l/app/7c9e6679-7425-40de-944b-e07fc1f90ae7?tenantId=tenant-1";
+
+const HELD_INSTALL_SNAPSHOT = {
+  tools: null,
+  install: {
+    installKey: "ee0a1111-2222-4333-8444-555566667777",
+    ownershipGeneration: "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b",
+    credentialRevision: 7,
+  },
+} as const;
+
+/** A Discord or Teams row holding one install, until its disconnect lands. */
+function mountHeldServiceRow(options: {
+  readonly provider: "discord" | "teams";
+  readonly status: "connected" | "awaiting_approval";
+  readonly teamsAddUrl: string | null;
+  readonly role: "editor" | "viewer";
+}): TeamPageHarness {
+  negotiateMethods(ALL_METHODS);
+  const { provider, status, teamsAddUrl } = options;
+  let held = true;
+  const harness = mountSignedInTeamPage(
+    poolSource(options.role),
+    handlers({ servers: () => [], hostServers: [] }),
+  );
+  const heldRow = {
+    catalogueId: provider,
+    tools: null,
+    events: {
+      status,
+      installs: [
+        {
+          id: HELD_INSTALL_SNAPSHOT.install.installKey,
+          environmentId: "env-a",
+          provider,
+          vendorAccountId: "tenant-1",
+          vendorAccountLabel: null,
+          botAddress: null,
+          status,
+          statusReason: null,
+        },
+      ],
+    },
+    actionSnapshot: HELD_INSTALL_SNAPSHOT,
+    ...(teamsAddUrl === null ? {} : { teamsAddUrl }),
+  };
+  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+    status: 200,
+    text: JSON.stringify({
+      connectors: [
+        held
+          ? heldRow
+          : {
+              catalogueId: provider,
+              tools: null,
+              events: { status: "disconnected", installs: [] },
+              actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+            },
+      ],
+    }),
+  }));
+  harness.cloudResponses.set(
+    `POST ${BASE}/connector-services/${provider}/disconnect`,
+    () => {
+      held = false;
+      return { status: 200, text: JSON.stringify({ status: "disconnected" }) };
+    },
+  );
+  render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+  return harness;
+}
+
+describe("the Teams row's add-to-team link", () => {
+  it("is offered in place of Connect while no team has the app, opens outside the app and writes nothing, beside a Disconnect that ends the service", async () => {
+    const harness = mountHeldServiceRow({
+      provider: "teams",
+      status: "awaiting_approval",
+      teamsAddUrl: TEAMS_ADD_URL,
+      role: "editor",
+    });
+    const row = await rowFor("Teams");
+    expect(rowActions(row)).toEqual(["Add to a team", "Disconnect"]);
+    const requestStart = harness.cloudRequests.length;
+
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Add to a team" }),
+    );
+    // "app" is a kind that always leaves for the outside browser.
+    expect(openConnectorAuthorization.mock.calls).toEqual([
+      [TEAMS_ADD_URL, "app", expect.anything()],
+    ]);
+    expect(authnWritesSince(harness, requestStart)).toEqual([]);
+
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Disconnect" }),
+    );
+    await waitFor(() => expect(rowActions(row)).toEqual(["Connect"]));
+    expect(authnWritesSince(harness, requestStart)).toEqual([
+      {
+        method: "POST",
+        path: `${BASE}/connector-services/teams/disconnect`,
+        body: { actionSnapshot: HELD_INSTALL_SNAPSHOT },
+      },
+    ]);
+  });
+
+  it("takes Connect's place on a connected row too", async () => {
+    mountHeldServiceRow({
+      provider: "teams",
+      status: "connected",
+      teamsAddUrl: TEAMS_ADD_URL,
+      role: "editor",
+    });
+    expect(rowActions(await rowFor("Teams"))).toEqual([
+      "Add to a team",
+      "Disconnect",
+    ]);
+  });
+
+  it.each([
+    { provider: "teams", name: "Teams" },
+    { provider: "discord", name: "Discord" },
+  ] as const)(
+    "leaves a pending $name row with no link its Connect and Disconnect",
+    async ({ provider, name }) => {
+      mountHeldServiceRow({
+        provider,
+        status: "awaiting_approval",
+        teamsAddUrl: null,
+        role: "editor",
+      });
+      expect(rowActions(await rowFor(name))).toEqual(["Connect", "Disconnect"]);
+    },
+  );
+
+  it("offers a viewer neither the link nor Disconnect", async () => {
+    mountHeldServiceRow({
+      provider: "teams",
+      status: "awaiting_approval",
+      teamsAddUrl: TEAMS_ADD_URL,
+      role: "viewer",
+    });
+    expect(rowActions(await rowFor("Teams"))).toEqual([]);
   });
 });
 
