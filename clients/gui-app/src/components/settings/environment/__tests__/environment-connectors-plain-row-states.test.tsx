@@ -708,7 +708,7 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       serverConnected: false,
     },
   ] as const)(
-    "offers Connect and Disconnect on Slack's listed row when $title, and Disconnect ends the service",
+    "offers Reconnect and Disconnect on Slack's listed row under Connected when $title, and Disconnect ends the service",
     async ({ botConnected, serverConnected }) => {
       const slack = catalogueEntryById("slack");
       const declaration = serverDeclaration(
@@ -758,11 +758,12 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
 
       await waitFor(() =>
         expect(rowActions(requireSingleItem("Slack"))).toEqual([
-          "Connect",
+          "Reconnect",
           "Disconnect",
         ]),
       );
       const row = requireSingleItem("Slack");
+      expect(headingOver(row).startsWith("Connected")).toBe(true);
       expect(within(row).queryByRole("switch")).toBeNull();
       if (botConnected) {
         expect(
@@ -871,7 +872,8 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       expect(
         await within(patRow).findByText("Enabled · http · all providers"),
       ).toBeTruthy();
-      expect(rowActions(ownOAuthRow)).toEqual(["Connect", "Disconnect"]);
+      expect(rowActions(ownOAuthRow)).toEqual(["Reconnect", "Disconnect"]);
+      expect(headingOver(ownOAuthRow).startsWith("Connected")).toBe(true);
       expect(within(ownOAuthRow).queryByRole("switch")).toBeNull();
 
       await press("Linear", "Disconnect");
@@ -1490,16 +1492,16 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
         expect(itemsNamed("Work Slack")).toHaveLength(expectedWorkRows);
         return requireSingleItem(expectedItemLabel);
       });
+      // With the bots' part connected the row holds something to reconnect.
+      const action = eventsConnected ? "Reconnect" : "Connect";
       if (!eventsConnected) expectPlainConnectRow(targetRow, "Slack");
       else {
         expect(
-          within(targetRow).getByRole("button", { name: "Connect" }),
+          within(targetRow).getByRole("button", { name: action }),
         ).toHaveProperty("disabled", false);
       }
 
-      fireEvent.click(
-        within(targetRow).getByRole("button", { name: "Connect" }),
-      );
+      fireEvent.click(within(targetRow).getByRole("button", { name: action }));
       await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
       expectWaitingRow(requireSingleItem(expectedItemLabel), "Slack");
 
@@ -1516,7 +1518,7 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       const settledRow = await waitFor(() => {
         const row = requireSingleItem(expectedItemLabel);
         expect(
-          within(row).getByRole("button", { name: "Connect" }),
+          within(row).getByRole("button", { name: action }),
         ).toHaveProperty("disabled", false);
         return row;
       });
@@ -1780,7 +1782,7 @@ describe("Connected catalogue rows", () => {
       id: "linear",
       server: pastedTokenServer,
       events: { status: "disconnected", installs: [] },
-      actions: ["Connect", "Disconnect"],
+      actions: ["Reconnect", "Disconnect"],
     },
   ])(
     "asks before disconnecting $id holding $holding, then removes the server with the row's fence",
@@ -1797,6 +1799,9 @@ describe("Connected catalogue rows", () => {
       await waitFor(() =>
         expect(rowActions(requireSingleItem(entry.name))).toEqual(actions),
       );
+      expect(
+        headingOver(requireSingleItem(entry.name)).startsWith("Connected"),
+      ).toBe(true);
       await press(entry.name, "Disconnect");
       const first = within(await screen.findByRole("dialog"));
       expect(first.getByText(`Disconnect ${entry.name}?`)).toBeTruthy();
@@ -1888,7 +1893,7 @@ describe("Connected catalogue rows", () => {
     },
   );
 
-  it("offers Connect and Disconnect where Slack's events are connected with no tools server, and Disconnect ends the service", async () => {
+  it("offers Reconnect and Disconnect under Connected where Slack's events are connected with no tools server, and Disconnect ends the service", async () => {
     const service = slackServiceRow(null, true);
     const harness = mountEnvPage({
       servers: () => [],
@@ -1909,10 +1914,13 @@ describe("Connected catalogue rows", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     await waitFor(() =>
       expect(rowActions(requireSingleItem("Slack"))).toEqual([
-        "Connect",
+        "Reconnect",
         "Disconnect",
       ]),
     );
+    expect(
+      headingOver(requireSingleItem("Slack")).startsWith("Connected"),
+    ).toBe(true);
     await press("Slack", "Disconnect");
     confirmDisconnect();
     await waitFor(() =>
@@ -1922,7 +1930,7 @@ describe("Connected catalogue rows", () => {
         spinner: true,
       }),
     );
-    expect(progressOf(buttonIn("Slack", "Connect")).spinner).toBe(false);
+    expect(progressOf(buttonIn("Slack", "Reconnect")).spinner).toBe(false);
     answer.resolve();
     await settled(harness);
 
@@ -2001,14 +2009,19 @@ describe("Connected catalogue rows", () => {
       expect(offered()).toEqual([
         ["Disconnect"],
         ["Turn on Square", "Disconnect"],
-        ["Connect", "Disconnect"],
-        ["Connect", "Disconnect"],
+        ["Reconnect", "Disconnect"],
+        ["Reconnect", "Disconnect"],
       ]),
     );
+    for (const name of ["Linear", "Slack"])
+      expect(headingOver(requireSingleItem(name)).startsWith("Connected")).toBe(
+        true,
+      );
 
     view.rerender(page("viewer"));
 
     await waitFor(() => expect(offered()).toEqual([[], [], [], []]));
+    expect(screen.queryByText("Not connected")).toBeNull();
     expect(screen.getAllByText("Disabled")).toEqual([
       within(requireSingleItem("Square")).getByText("Disabled"),
     ]);
