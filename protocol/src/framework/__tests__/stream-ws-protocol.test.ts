@@ -10,6 +10,7 @@ import {
   STREAM_CAPABILITY_CREDENTIAL_UPDATE,
   STREAM_CAPABILITY_CLOUD_VERDICT_UPDATE,
   STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
+  STREAM_CAPABILITY_HOST_CREDENTIAL_STATE_UPDATES,
 } from "@traycer/protocol/framework/stream-ws-protocol";
 
 /**
@@ -131,6 +132,12 @@ describe("stream-ws-protocol cross-version compatibility", () => {
   it("pins the wire value of the cloudVerdictUpdate capability tag", () => {
     // This string is on the wire; changing it silently breaks negotiation.
     expect(STREAM_CAPABILITY_CLOUD_VERDICT_UPDATE).toBe("cloudVerdictUpdate");
+  });
+
+  it("pins the wire value of the hostCredentialStateUpdates capability tag", () => {
+    expect(STREAM_CAPABILITY_HOST_CREDENTIAL_STATE_UPDATES).toBe(
+      "hostCredentialStateUpdates",
+    );
   });
 
   describe("hostStreamOpenAckFrame (host -> client)", () => {
