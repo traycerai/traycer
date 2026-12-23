@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import {
   act,
   cleanup,
@@ -20,6 +21,10 @@ import type {
   CanvasElement,
   CanvasElementLocator,
 } from "@/lib/sandbox/canvas-bridge";
+import type {
+  CanvasLayoutNode,
+  CanvasSiblingLayout,
+} from "@/lib/sandbox/canvas-layout-bridge";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { CanvasArtifactSurface } from "../canvas-artifact-surface";
@@ -45,6 +50,11 @@ import {
   realBridge,
   settleSave,
 } from "./canvas-edit-test-support";
+import {
+  FRAME_ACTUAL,
+  frameWith,
+  installPointerCapture,
+} from "./canvas-structure-test-support";
 
 // The whole editing stack runs for real over a real Y.Doc: the surface, the
 // selection provider and its registry, the board nodes, the editing overlay,
@@ -222,6 +232,29 @@ const readSpan = vi.fn<ArtifactReadSpan>((hash, offset, length, signal) => {
   });
 });
 
+const layoutNode = (tagName: string, tid: string | null): CanvasLayoutNode => ({
+  marker: HTML.indexOf(`<${tagName}`),
+  tid,
+  tagName,
+  box: { x: 0, y: 0, width: 100, height: 50 },
+  position: "static",
+  left: 0,
+  top: 0,
+  cssWidth: 100,
+  cssHeight: 50,
+  transformed: false,
+  order: 0,
+  gridPlacement: false,
+});
+/** Where the page has the headline. */
+const HEADLINE_LAYOUT: CanvasSiblingLayout = {
+  parent: layoutNode("body", null),
+  siblings: [layoutNode("h1", "headline"), layoutNode("p", null)],
+  axis: "y",
+  reverse: false,
+  truncated: false,
+};
+
 /** A bridge whose page answers for every element the fixture can describe. */
 function pageBridge() {
   const bridge = realBridge();
@@ -241,6 +274,7 @@ function pageBridge() {
     .spyOn(bridge, "setTextSelectionTarget")
     .mockResolvedValue(true);
   vi.spyOn(bridge, "setMode").mockResolvedValue(true);
+  vi.spyOn(bridge, "siblingLayout").mockResolvedValue(HEADLINE_LAYOUT);
   return { bridge, describeElement, setTextTarget };
 }
 
@@ -319,6 +353,10 @@ function mountEditing() {
       rerender(surface(filesAt(sha256)));
       act(() => homeFrame().onBridge?.(null));
       await loadPage(pageBridge().bridge);
+    },
+    /** The artifact reports the board at another revision; nothing loads yet. */
+    reportBoard: (sha256: string): void => {
+      rerender(surface(filesAt(sha256)));
     },
     /** The board's file is deleted. */
     deleteBoard: (): void => {
@@ -808,7 +846,7 @@ describe("the editing stack over a real canvas document", () => {
           expect(screen.getByTestId("board-read").textContent).toBe(sha256),
         );
       const unanswered = async (
-        how: "no answer" | "the pool's word",
+        how: "no answer" | "the pool's word" | "the word that it was saved",
         element: CanvasElement,
         text: string,
       ) => {
@@ -820,7 +858,10 @@ describe("the editing stack over a real canvas document", () => {
         else
           await settleSave(0, {
             ok: false,
-            reason: "outcome-unknown",
+            reason:
+              how === "the pool's word"
+                ? "outcome-unknown"
+                : "accepted-pending",
             detail: MAY_BE_SAVED,
           });
         expect(screen.getByText(MAY_BE_SAVED)).toBeDefined();
@@ -828,15 +869,16 @@ describe("the editing stack over a real canvas document", () => {
         return { view, field };
       };
 
-      it.each(["no answer", "the pool's word"] as const)(
-        "goes once the board has the text, after %s",
-        async (how) => {
-          const { view } = await unanswered(how, headline(), TEXT);
-          boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
-          await view.replaceBoard(NEXT);
-          await waitFor(() => expect(texts()).toEqual([]));
-        },
-      );
+      it.each([
+        "no answer",
+        "the pool's word",
+        "the word that it was saved",
+      ] as const)("goes once the board has the text, after %s", async (how) => {
+        const { view } = await unanswered(how, headline(), TEXT);
+        boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
+        await view.replaceBoard(NEXT);
+        await waitFor(() => expect(texts()).toEqual([]));
+      });
 
       it("goes once the board has no text left, when it was emptied", async () => {
         const { view } = await unanswered("no answer", headline(), "");
@@ -1110,6 +1152,143 @@ describe("the editing stack over a real canvas document", () => {
       await settleSave(0, savedAs(NEXT));
       await view.replaceBoard(NEXT);
       expect(document.activeElement).toBe(elsewhere);
+    });
+  });
+
+  describe("a new size, until the board shows it", () => {
+    const AFTER = "b".repeat(64);
+    const preview = (): Element | null =>
+      document.querySelector("[data-canvas-saving-preview]");
+
+    /** The headline dragged to a new size, with its save on the way. */
+    async function resized() {
+      installPointerCapture();
+      const view = mountEditing();
+      select(selectionOf(headline()));
+      await loadPage(view.bridge);
+      const { ref } = homeFrame();
+      if (typeof ref !== "function") throw new Error("the frame has no ref");
+      act(() => {
+        ref(frameWith(FRAME_ACTUAL));
+      });
+      const corner = await screen.findByRole("button", {
+        name: "Resize element bottom right",
+      });
+      const at = { button: 0, pointerId: 1 };
+      fireEvent.pointerDown(corner, { ...at, clientX: 100, clientY: 50 });
+      fireEvent.pointerUp(corner, { ...at, clientX: 140, clientY: 70 });
+      await waitFor(() => expect(pendingSaves).toHaveLength(1));
+      return view;
+    }
+    const saved = (): Promise<void> =>
+      settleSave(0, {
+        ok: true,
+        tid: "headline",
+        sha256After: AFTER,
+        splices: [],
+      });
+
+    it.each([
+      ["the saved version", AFTER],
+      ["somebody else's version", "c".repeat(64)],
+    ])("stays until the page of %s is ready", async (_name, sha256) => {
+      const { reportBoard } = await resized();
+      await saved();
+      // Clicking elsewhere does not bring the old size back either.
+      select(null);
+      expect(preview()).not.toBeNull();
+
+      reportBoard(sha256);
+      act(() => homeFrame().onBridge?.(null));
+      expect(preview()).not.toBeNull();
+      act(() => homeFrame().onBridge?.(pageBridge().bridge));
+      expect(preview()).not.toBeNull();
+      act(() => homeFrame().onStatus("ready"));
+      expect(preview()).toBeNull();
+    });
+
+    it("stays when the page is replaced before the answer comes, until it is ready", async () => {
+      const { reportBoard } = await resized();
+      reportBoard(AFTER);
+      act(() => homeFrame().onBridge?.(null));
+      act(() => homeFrame().onBridge?.(pageBridge().bridge));
+      await saved();
+      expect(preview()).not.toBeNull();
+      act(() => homeFrame().onStatus("ready"));
+      expect(preview()).toBeNull();
+    });
+
+    it("goes when the page cannot be shown", async () => {
+      await resized();
+      await saved();
+      act(() => homeFrame().onStatus("crashed"));
+      expect(preview()).toBeNull();
+    });
+
+    it("goes with its message when nobody answered and the selection goes", async () => {
+      await resized();
+      await loseAnswer(0);
+      expect(preview()).not.toBeNull();
+      expect(screen.getByText(/may have been saved/)).toBeTruthy();
+      select(null);
+      expect(preview()).toBeNull();
+    });
+
+    it("goes when nobody answers after the selection went", async () => {
+      await resized();
+      select(null);
+      expect(preview()).not.toBeNull();
+      await loseAnswer(0);
+      expect(preview()).toBeNull();
+    });
+
+    const holdsSpace = (): void => {
+      fireEvent.keyDown(screen.getByLabelText("Canvas"), { code: "Space" });
+    };
+    const takesHand = (): void => {
+      fireEvent.click(screen.getByRole("button", { name: "Hand (H)" }));
+    };
+    it.each([
+      ["Space is held", holdsSpace],
+      ["the hand tool is taken", takesHand],
+    ])("stays while %s, until the board shows it", async (_name, pans) => {
+      const { reportBoard } = await resized();
+      pans();
+      expect(preview()).not.toBeNull();
+      await saved();
+      expect(preview()).not.toBeNull();
+      reportBoard(AFTER);
+      act(() => homeFrame().onBridge?.(pageBridge().bridge));
+      act(() => homeFrame().onStatus("ready"));
+      expect(preview()).toBeNull();
+    });
+
+    it("goes when the save is refused while Space is held", async () => {
+      await resized();
+      holdsSpace();
+      await settleSave(0, { ok: false, reason: "stale", detail: "Refused." });
+      expect(preview()).toBeNull();
+    });
+
+    it("goes when the board is played, and does not come back", async () => {
+      await resized();
+      await saved();
+      const user = userEvent.setup();
+      await user.click(
+        screen.getByRole("button", { name: "Play Home on canvas" }),
+      );
+      expect(preview()).toBeNull();
+      await user.click(screen.getByRole("button", { name: /^Stop Home/ }));
+      expect(preview()).toBeNull();
+    });
+
+    it("does not come back with a board that was gone meanwhile", async () => {
+      const { deleteBoard, reportBoard } = await resized();
+      await saved();
+      deleteBoard();
+      expect(preview()).toBeNull();
+      reportBoard(SHA);
+      expect(preview()).toBeNull();
     });
   });
 
