@@ -595,6 +595,78 @@ describe.each(paths)("held own words on the %s path", (path) => {
     },
   );
 
+  // The server took " local", typed key by key, and its answer never came.
+  // Another person's later save left nothing that names the writer's words.
+  // `it.fails` marks what is still wrong: the words are written twice.
+  describe("words the server took without the writer knowing", () => {
+    interface Landed {
+      readonly name: string;
+      readonly base: readonly string[];
+      readonly head: readonly string[];
+    }
+    const lines = (client: number, [first, ...rest]: readonly string[]) => {
+      const doc = replica(client, [P(first)]);
+      for (const line of rest) {
+        hardBreakAt(doc, [0]);
+        withParagraph(doc, [0], (paragraph) =>
+          paragraph.insert(paragraph.length, [new Y.XmlText(line)]),
+        );
+      }
+      return doc;
+    };
+    const expectOnce = ({ base: before, head }: Landed): void => {
+      const writer = new Writer(lines(101, before), 1);
+      for (const [offset, key] of Array.from(" local").entries())
+        writer.edit(() =>
+          withParagraph(writer.doc, [0], (paragraph) => {
+            const leaf = paragraph.get(0);
+            if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+            leaf.insert("alpha".length + offset, key);
+          }),
+        );
+      const { after } = stage(
+        path,
+        lines(201, head),
+        writer.held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual([
+        `<paragraph>${head.join("<hardbreak></hardbreak>")}</paragraph>`,
+      ]);
+    };
+
+    it.each<Landed>([
+      {
+        name: "nobody else typed beside a hard break",
+        base: ["alpha", "bravo"],
+        head: ["alpha local", "bravo"],
+      },
+      {
+        name: "another person typed after them",
+        base: ["alpha"],
+        head: ["alpha local peer"],
+      },
+    ])("stay once when $name", expectOnce);
+
+    it.fails.each<Landed>([
+      {
+        name: "another person typed across a hard break",
+        base: ["alpha", "bravo"],
+        head: ["alpha local", "bravo peer"],
+      },
+      {
+        name: "another person typed after them, before a hard break",
+        base: ["alpha", "bravo"],
+        head: ["alpha local peer", "bravo"],
+      },
+      {
+        name: "another person typed at the paragraph's start",
+        base: ["alpha"],
+        head: ["peer alpha local"],
+      },
+    ])("stay once when $name", expectOnce);
+  });
+
   it("completes the writer's word where someone else typed after its landed start", () => {
     const writer = writerOf([P(base)]);
     writer.type([0], typed);
