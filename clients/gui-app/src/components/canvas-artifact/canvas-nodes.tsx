@@ -131,6 +131,13 @@ function CanvasPlayPins(props: {
   return props.actions.frameEvents?.renderOverlay?.(props.path, false);
 }
 
+function CanvasBoardSaving(props: {
+  readonly path: string;
+  readonly actions: CanvasNodeActions;
+}) {
+  return props.actions.frameEvents?.renderSavingPreview?.(props.path);
+}
+
 function CanvasBoardButtons({
   path,
   title,
@@ -160,18 +167,25 @@ function CanvasBoardButtons({
           </Button>
         </TooltipWrapper>
       ) : (
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={`Play ${title} on canvas`}
-          onClick={(event) => {
-            event.stopPropagation();
-            actions.startPlay(path);
-          }}
+        <TooltipWrapper
+          label="Play"
+          side="bottom"
+          sideOffset={undefined}
+          align={undefined}
         >
-          <Play />
-        </Button>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={`Play ${title} on canvas`}
+            onClick={(event) => {
+              event.stopPropagation();
+              actions.startPlay(path);
+            }}
+          >
+            <Play />
+          </Button>
+        </TooltipWrapper>
       )}
       <TooltipWrapper
         label="Open board"
@@ -392,6 +406,9 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
           interactive={interactive}
           actions={actions}
         />
+        {interactive ? null : (
+          <CanvasBoardSaving actions={actions} path={data.path} />
+        )}
       </div>
     </div>
   );

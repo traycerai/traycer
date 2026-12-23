@@ -428,10 +428,16 @@ beforeEach(() => {
   state.viewportReports.length = 0;
   state.realChrome = false;
   state.acceptancePromises = [];
+  // jsdom has no animations; the guest host waits for one to be drawn.
+  Object.defineProperty(Element.prototype, "animate", {
+    configurable: true,
+    value: () => ({ ready: Promise.resolve() }),
+  });
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  Reflect.deleteProperty(Element.prototype, "animate");
 });
 
 /** A binding whose attach/detach land in {@link state.events}. */

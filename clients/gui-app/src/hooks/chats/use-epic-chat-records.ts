@@ -706,7 +706,10 @@ export function useEpicSyncChatRecords(
     void refetchOnEdge.current?.();
   }, [erroredAt, firstOpen, readFirstOpen, readSnapshotFacts, store]);
   const recordListAuthoritative = query.isSuccess;
-  const recordListFailed = query.isError;
+  // A refusal of a task that is being converted is not a failed list: the
+  // query asks again when the conversion ends. Marked failed, it would open
+  // the task on its remembered artifact before that answer.
+  const recordListFailed = query.isError && !awaitsConversion;
   // A failed list read keeps negotiated or last-known redirect support for
   // this viewer so the failed-list gate can still read known IDs.
   useEffect(() => {
@@ -714,7 +717,7 @@ export function useEpicSyncChatRecords(
     // A render whose verdict belongs to rows the store has since emptied for
     // a viewer change writes nothing; the render for the current rows does.
     if (refsViewerGeneration !== readRefsViewerGeneration()) return;
-    if (recordListFailed || recordListAuthoritative) {
+    if (recordListFailed || recordListAuthoritative || awaitsConversion) {
       store?.getState().setChatRecordListFailed(recordListFailed);
     }
     if (recordListFailed && store !== null) {
@@ -731,6 +734,7 @@ export function useEpicSyncChatRecords(
   }, [
     recordListFailed,
     recordListAuthoritative,
+    awaitsConversion,
     hostId,
     readRefsViewerGeneration,
     refsViewerGeneration,

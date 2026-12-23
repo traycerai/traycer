@@ -10,6 +10,8 @@ import {
 import {
   CANVAS_SCRIPT_TEXT_NOTE,
   canvasRetypeEdit,
+  canvasRetypeReversal,
+  type CanvasRetypeChange,
   type CanvasRetypeTarget,
 } from "./canvas-inline-text-edit";
 import { CanvasInlineTextField } from "./canvas-inline-text-field";
@@ -40,12 +42,20 @@ export function CanvasInlineTextEditor(props: {
   readonly onSend: () => void;
   /** The text is in the file, whose revision is now `sha256After`. */
   readonly onSaved: (sha256After: string) => void;
+  /** `text` was sent and may be in the file: no answer came. */
+  readonly onUnanswered: (text: string) => void;
 }) {
   const draft = useCanvasEditDraft(props.target.text);
   const action = useCanvasEditAction(props.selection.artifactId);
   const input = useRef<HTMLTextAreaElement>(null);
   const [saved, setSaved] = useState(false);
   const committing = useRef(false);
+  // From the send on. The field is only drawn read-only a moment later, and a
+  // key pressed in between must not show a text that is not the one sent.
+  const sent = useRef(false);
+  // Set once a text got no answer. The original text is a change from then on:
+  // the file may hold the text that was sent.
+  const reversal = useRef<CanvasRetypeChange | null>(null);
   const cancelled = useRef(false);
   const active = useRef(true);
   const isActive = (): boolean => active.current && !cancelled.current;
@@ -65,6 +75,10 @@ export function CanvasInlineTextEditor(props: {
       if (field !== null && hasKeyboard(field)) focusCanvasAround(field);
     };
   }, []);
+  const changeFor = (id: number | null): CanvasRetypeChange | null =>
+    id === null
+      ? reversal.current
+      : canvasRetypeEdit(props.target, draft.value, props.selection);
   const commit = async (): Promise<void> => {
     if (!isActive() || committing.current) return;
     // A kept text still belongs to the element it was typed for.
@@ -73,10 +87,13 @@ export function CanvasInlineTextEditor(props: {
       return;
     }
     const id = draft.submit(draft.value);
-    if (id === null) {
+    if (id === null && reversal.current === null) {
       props.onClose();
       return;
     }
+    const reject = (): void => {
+      if (id !== null) draft.reject(id);
+    };
     props.onSend();
     committing.current = true;
     action.setMessage(null);
@@ -89,27 +106,33 @@ export function CanvasInlineTextEditor(props: {
     committing.current = false;
     if (cancelled.current) return;
     if (hasNewerDraft()) {
-      draft.reject(id);
+      reject();
       return;
     }
-    if (liveText === null || liveText !== props.target.text) {
-      draft.reject(id);
+    if (liveText !== props.target.text) {
+      reject();
       action.setMessage(CANVAS_SCRIPT_TEXT_NOTE);
       return;
     }
-    const change = canvasRetypeEdit(props.target, draft.value, props.selection);
+    const change = changeFor(id);
     if (change === null) {
-      draft.reject(id);
+      reject();
       action.setMessage(
         "This change crosses formatted text. Ask the agent to change it.",
       );
       return;
     }
     committing.current = true;
-    const result = await action.apply(change.selection, change.edit);
-    if (result === null) {
+    sent.current = true;
+    const result = await action.attempt(change.selection, change.edit);
+    if (result === null || result === "unknown") {
       committing.current = false;
-      draft.reject(id);
+      sent.current = false;
+      reject();
+      if (result === "unknown") {
+        if (id !== null) reversal.current = canvasRetypeReversal(change);
+        props.onUnanswered(draft.value);
+      }
       return;
     }
     setSaved(true);
@@ -123,6 +146,7 @@ export function CanvasInlineTextEditor(props: {
       readOnly={waiting}
       inputRef={input}
       onChange={(value) => {
+        if (sent.current) return;
         draft.change(value);
         props.onKeep();
       }}
@@ -134,7 +158,7 @@ export function CanvasInlineTextEditor(props: {
         if (event.code === "Escape") {
           event.preventDefault();
           // Too late to take back, and a refusal must still be seen.
-          if (action.pending) return;
+          if (sent.current && !saved) return;
           cancelled.current = true;
           props.onClose();
         }

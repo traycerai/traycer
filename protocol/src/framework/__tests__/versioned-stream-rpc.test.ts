@@ -143,9 +143,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.3 adds the optional `readOnly` mark for a body served from a
     // root-inline fragment; @1.2 remains frozen for older peers. @1.4 adds
     // the seed coverage receipt, @1.5 the optional chain position, @1.6
-    // the client's minimum published-position request and @1.7 its question
-    // for the records of earlier documents.
-    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(7);
+    // the client's minimum published-position request, @1.7 its question for
+    // the records of earlier documents and @1.8 what it placed again of them.
+    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(8);
     expect(hostStreamRpcRegistry["canvas.subscribe"][1].latestMinor).toBe(1);
     // @1.50 carries the sandbox a tool call created; @1.51 shells on another
     // host; @1.52 a send's quoted person message; @1.53 a bot's reaction stamp;

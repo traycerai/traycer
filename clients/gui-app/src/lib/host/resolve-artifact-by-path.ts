@@ -27,8 +27,8 @@ export interface FetchResolveArtifactByPathArgs {
  * Imperative read of `epic.resolveArtifactByPath` for a link click - gui-app
  * mandates host RPC through TanStack Query, but a click is imperative, so this
  * routes through `queryClient.fetchQuery` rather than a render-bound
- * `useHostQuery`. The host-scoped key (`{ epicId, filePath }`) dedupes clicks
- * made while the first one's answer is on its way.
+ * `useHostQuery`. The host-scoped key (`{ epicId, filePath }`) dedupes repeat
+ * clicks on the same link and serves the cached id within the stale window.
  *
  * Only a successful `{ artifact: null }` reports a miss. Keep rejections
  * distinct so callers cannot mistake a denied or failed read for absence.
@@ -49,9 +49,19 @@ export async function fetchResolveArtifactByPath(
   const response = await args.queryClient.fetchQuery({
     queryKey,
     queryFn: request,
-    // Every click asks: a path can gain an artifact or lose one at any time,
-    // and nothing here is told.
-    staleTime: 0,
+    // A resolved id→path mapping only changes on rename/delete, which invalidate
+    // via the epic projection; a short window is enough to collapse a
+    // double-click.
+    staleTime: 15_000,
   });
+  // A `null` result means the path is not (yet) an artifact. Unlike a real id,
+  // a not-yet-minted path can BECOME resolvable moments later WITHOUT
+  // invalidating this key (minting isn't a rename/delete), so a 15s-fresh null
+  // would keep re-clicks falling back / no-oping until it expires. Evict it so
+  // the next click re-asks the host. Concurrent clicks still dedupe on the
+  // in-flight promise, so this only drops the post-settle null retention.
+  if (response.artifact === null) {
+    args.queryClient.removeQueries({ queryKey });
+  }
   return response.artifact;
 }

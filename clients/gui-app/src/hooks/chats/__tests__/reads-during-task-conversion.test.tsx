@@ -242,6 +242,10 @@ function askedFor(method: (typeof METHODS)[number]): number {
   return fixture.asked.filter((asked) => asked === method).length;
 }
 
+function listFailed(): boolean {
+  return fixture.handle.store.getState().chatRecordListFailed;
+}
+
 function listedChats(): string[] {
   return Object.keys(fixture.handle.store.getState().chats.byId);
 }
@@ -278,6 +282,25 @@ describe("reads of a task that is being converted", () => {
     await settle(0);
 
     expect(fixture.asked).toHaveLength(whileStarting + METHODS.length);
+    expect(listedChats()).toEqual(["chat-1"]);
+  });
+
+  // A failed list opens the task on its remembered artifact at once, which
+  // would use up the one automatic opening before the chats are listed.
+  it("does not call the list failed when it was refused before the conversion showed", async () => {
+    openTask();
+    await settle(10_000);
+    expect(listFailed()).toBe(true);
+
+    setConversion("running");
+    await settle(10_000);
+    expect(listFailed()).toBe(false);
+
+    fixture.host.converted = true;
+    setConversion("idle");
+    expect(listFailed()).toBe(false);
+    await settle(0);
+    expect(listFailed()).toBe(false);
     expect(listedChats()).toEqual(["chat-1"]);
   });
 

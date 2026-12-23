@@ -612,6 +612,7 @@ export function useScreencastSession(
         isCoarsePointer() &&
         (streamRef.current?.supportsNativeTouch() ?? false),
       readChannelTouch: () => streamRef.current?.servesChannelTouch() ?? false,
+      readGroupedTouch: () => streamRef.current?.servesPinch() ?? false,
       readRequestNewTab: () => requestNewTabRef.current,
       readRequestCloseTab: () => requestCloseTabRef.current,
       readTouchGestures: () =>
@@ -1499,8 +1500,10 @@ export function useScreencastSession(
     overlayBinding.setWheelHandler((event, button) => {
       controller.handleWheel(event, button);
     });
+    overlayBinding.setTouchMoveHandler(controller.handleTouchMove);
     return () => {
       overlayBinding.setWheelHandler(null);
+      overlayBinding.setTouchMoveHandler(null);
     };
   }, [controller, overlayBinding]);
 
@@ -2124,6 +2127,7 @@ interface OverlayButtonBinding {
   readonly setWheelHandler: (
     handler: ((event: WheelEvent, button: HTMLButtonElement) => void) | null,
   ) => void;
+  readonly setTouchMoveHandler: (handler: (() => void) | null) => void;
   readonly ensureAttached: () => void;
   readonly detach: () => void;
 }
@@ -2134,6 +2138,7 @@ function createOverlayButtonBinding(): OverlayButtonBinding {
   let wheelHandler:
     | ((event: WheelEvent, button: HTMLButtonElement) => void)
     | null = null;
+  let touchMoveHandler: (() => void) | null = null;
   const detach = (): void => {
     cleanup?.();
     cleanup = null;
@@ -2149,13 +2154,17 @@ function createOverlayButtonBinding(): OverlayButtonBinding {
     const onTouch = (event: TouchEvent): void => {
       if (!button.disabled && event.cancelable) event.preventDefault();
     };
+    const onTouchMove = (event: TouchEvent): void => {
+      touchMoveHandler?.();
+      onTouch(event);
+    };
     button.addEventListener("wheel", onWheel, { passive: false });
     button.addEventListener("touchstart", onTouch, { passive: false });
-    button.addEventListener("touchmove", onTouch, { passive: false });
+    button.addEventListener("touchmove", onTouchMove, { passive: false });
     cleanup = () => {
       button.removeEventListener("wheel", onWheel);
       button.removeEventListener("touchstart", onTouch);
-      button.removeEventListener("touchmove", onTouch);
+      button.removeEventListener("touchmove", onTouchMove);
     };
   };
   return {
@@ -2170,6 +2179,9 @@ function createOverlayButtonBinding(): OverlayButtonBinding {
     isShown: () => current?.hidden === false,
     setWheelHandler: (handler) => {
       wheelHandler = handler;
+    },
+    setTouchMoveHandler: (handler) => {
+      touchMoveHandler = handler;
     },
     ensureAttached: () => {
       bind(current);

@@ -164,6 +164,44 @@ describe("browserViewIpcPayload.guestDrawHoldApplied", () => {
   });
 });
 
+describe("browserViewIpcPayload.guestPressReport", () => {
+  const report = {
+    button: "left",
+    pressedAt: 1_000,
+    x: 12.5,
+    y: 40,
+    registrationId: "registration-1",
+  } as const;
+
+  it("accepts a press on a tab and one on the page's own element", () => {
+    expect(browserViewIpcPayload.guestPressReport.parse(report)).toEqual(
+      report,
+    );
+    expect(
+      browserViewIpcPayload.guestPressReport.parse({
+        ...report,
+        registrationId: null,
+      }),
+    ).toEqual({ ...report, registrationId: null });
+  });
+
+  it("rejects an empty registration, another button, a point that is not a number, no time and an extra key", () => {
+    const refused = [
+      { ...report, registrationId: "" },
+      { ...report, button: "back" },
+      { ...report, x: "12.5" },
+      { ...report, pressedAt: undefined },
+      { ...report, windowId: "window-2" },
+    ];
+    expect(
+      refused.map(
+        (payload) =>
+          browserViewIpcPayload.guestPressReport.safeParse(payload).success,
+      ),
+    ).toEqual([false, false, false, false, false]);
+  });
+});
+
 describe("browserViewIpcPayload.agentFocusReport", () => {
   it("accepts app focus into a registered tile and rejects a missing or empty registration", () => {
     const report = { kind: "appFocusesTile", registrationId: "registration-1" };

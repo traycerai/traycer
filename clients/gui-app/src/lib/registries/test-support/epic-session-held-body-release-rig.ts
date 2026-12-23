@@ -330,6 +330,8 @@ export interface ReleaseRig {
   readonly send: () => Promise<void>;
   /** The other window's word, at the end of the line on the pool. */
   readonly otherWindowTypesOnPool: (word: string) => void;
+  /** Someone else's edit on the pool, which reaches the window. */
+  readonly poolEdits: (edit: BodyEdit) => Promise<void>;
   /** The pool takes what w2 sent and answers it. */
   readonly poolAnswers: (
     position: number | undefined,
@@ -370,6 +372,8 @@ export interface ReleaseRig {
   readonly sameComputerAnswers: () => Promise<void>;
   /** That computer's lane drops. */
   readonly sameComputerAway: () => void;
+  /** Its lane comes back and serves the same document, as it is there now. */
+  readonly sameServerComesBack: () => Promise<void>;
   /**
    * That computer comes back with `paragraphs`, which may lack words it had
    * confirmed, on a new document, in a new authority epoch or the same one.
@@ -471,7 +475,8 @@ export interface ReleaseRigOptions {
   /**
    * The minor each host agreed for `artifact.subscribe` on its connection. A
    * real server always agrees on one; the app reads it before it decides
-   * whether a new server's copy may be taken. 5 is the current one.
+   * whether a new server's copy may be taken. From 7 on a server says which
+   * edits it took in.
    */
   readonly minors: { readonly pool: number; readonly computer: number };
   /** Keep the initial computer installed until the test moves the window. */
@@ -490,6 +495,8 @@ export interface ReleaseRigOptions {
   /** Typed in the editor as soon as the pool's body is shown, before anything else runs. */
   /** What the servers say they took in, by the document it was made in. */
   readonly sessionRecords?: ReadonlyMap<string, Y.Snapshot>;
+  /** Gets the delivery of each answer about that, which is otherwise made at once. */
+  readonly deliverSessionRecords?: (deliver: () => void) => void;
   readonly typeOnceShown?: BodyEdit;
   /** What the mounted editor's hand-off answers to `drain`; true when absent. */
   readonly editorDrain?: () => boolean;
@@ -527,6 +534,16 @@ export function prepareHeldBodyReleaseWorld(): () => void {
   };
 }
 
+function prepareSessionRecords(
+  spy: PoolTaskTransportSpy,
+  { sessionRecords, deliverSessionRecords }: ReleaseRigOptions,
+): void {
+  for (const [docGuid, record] of sessionRecords ?? [])
+    spy.sessionRecords.set(docGuid, record);
+  if (deliverSessionRecords !== undefined)
+    spy.deliverSessionRecords = deliverSessionRecords;
+}
+
 export async function openReleaseRig(
   options: ReleaseRigOptions,
 ): Promise<ReleaseRig> {
@@ -543,6 +560,8 @@ export async function openReleaseRig(
     profile: { userId, userName: userId, email: userId },
     contextMetadata: { userId, username: userId },
   });
+  const minorOf = (hostId: string): number =>
+    hostId === POOL_HOST_ID ? options.minors.pool : options.minors.computer;
   installTestEpicSessionEnvironment({
     ...defaultTestEpicSessionEnvironment(),
     ...(options.resolveHostClient && {
@@ -550,8 +569,7 @@ export async function openReleaseRig(
     }),
     openTransport: (hostId) => {
       const transport = fakeDurableStreamTransports().opener(hostId);
-      const minor =
-        hostId === POOL_HOST_ID ? options.minors.pool : options.minors.computer;
+      const minor = minorOf(hostId);
       return {
         ...transport,
         wsStreamClient: {
@@ -565,8 +583,7 @@ export async function openReleaseRig(
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
-  for (const [docGuid, record] of options.sessionRecords ?? [])
-    spy.sessionRecords.set(docGuid, record);
+  prepareSessionRecords(spy, options);
   const workerFatals =
     options.tapWorkerFatals === true ? tapRuntimeWorkerFatals() : [];
   const statusSnapshot = (epoch: string) => {
@@ -794,6 +811,7 @@ export async function openReleaseRig(
     await waitFor(() => expect(spy.sessions).toHaveLength(index + 1));
     const session = spy.sessions.at(index);
     assertPoolTaskLanes(session, "expected the host's task lanes");
+    session.artifactMinor = minorOf(hostId);
     act(() => {
       session.status.onConnectionStatus("open", null, null, null);
       session.state.onConnectionStatus("open", null, null, null);
@@ -1126,6 +1144,7 @@ export async function openReleaseRig(
       expect(spy.sessions).toHaveLength(priorCount + 1);
       const session = spy.sessions.at(priorCount);
       assertPoolTaskLanes(session, "expected a newly retargeted session");
+      session.artifactMinor = minorOf(hostId);
       return session;
     },
     stageSecondPool: async () => {
@@ -1133,6 +1152,7 @@ export async function openReleaseRig(
       await waitFor(() => expect(spy.sessions).toHaveLength(4));
       const session = spy.sessions.at(3);
       assertPoolTaskLanes(session, "expected the next pool task lanes");
+      session.artifactMinor = minorOf(POOL_HOST_ID);
       const epoch = `${name}-pool-2`;
       return () => {
         session.status.onConnectionStatus("open", null, null, null);
@@ -1271,6 +1291,20 @@ export async function openReleaseRig(
         poolDoc,
         Y.encodeStateAsUpdate(otherWindow, poolBeforeOtherWindow.vector),
       );
+    },
+    poolEdits: async (edit) => {
+      const before = Y.encodeStateVector(poolDoc);
+      edit(bodyOf(poolDoc));
+      await act(async () => {
+        sendUpdate(
+          pool().lane,
+          pool().guid,
+          Y.encodeStateAsUpdate(poolDoc, before),
+          undefined,
+        );
+        await pool().worker.flush();
+      });
+      await flushAll();
     },
     poolAnswers: async (position, take) => {
       await waitFor(() =>
@@ -1450,6 +1484,19 @@ export async function openReleaseRig(
           null,
         ),
       ),
+    sameServerComesBack: async () => {
+      act(() =>
+        source.lane.callbacks.onConnectionStatus("open", null, null, null),
+      );
+      await act(async () => {
+        sendDoc(source.lane, source.guid, sourceDoc, {
+          position: 71,
+          receipt: undefined,
+        });
+        await source.worker.flush();
+      });
+      await flushAll();
+    },
     sameComputerReturns: async (
       paragraphs,
       epoch,

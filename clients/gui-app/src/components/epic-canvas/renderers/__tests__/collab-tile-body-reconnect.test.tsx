@@ -54,6 +54,7 @@ import {
 } from "@traycer/protocol/host/index";
 import type { Editor } from "@tiptap/react";
 import { NodeSelection, type Transaction } from "@tiptap/pm/state";
+import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import type {
   CreateCommentThreadRequest,
   CreateCommentThreadResponse,
@@ -1265,7 +1266,7 @@ async function applyBodyTextReplacement({
   }
   await waitFor(() => expect(observedTransactions).toHaveLength(1));
   const transaction = observedTransactions[0];
-  expect(transaction.getMeta("y-sync$")).not.toBeUndefined();
+  expect(transaction.getMeta(ySyncPluginKey)).not.toBeUndefined();
   expect(transaction.steps.map((step) => step.constructor.name)).toEqual([
     "ReplaceStep",
   ]);
@@ -1304,7 +1305,9 @@ async function applyRemoteBodyMutation(
   }
   try {
     await waitFor(() => expect(observedTransactions).toHaveLength(1));
-    expect(observedTransactions[0]?.getMeta("y-sync$")).not.toBeUndefined();
+    expect(
+      observedTransactions[0]?.getMeta(ySyncPluginKey),
+    ).not.toBeUndefined();
   } finally {
     editor.off("transaction", onTransaction);
   }
@@ -1349,7 +1352,7 @@ async function replaceImageAtom(
   }
   await waitFor(() => expect(observedTransactions).toHaveLength(1));
   const transaction = observedTransactions[0];
-  expect(transaction.getMeta("y-sync$")).not.toBeUndefined();
+  expect(transaction.getMeta(ySyncPluginKey)).not.toBeUndefined();
   expect(transaction.steps.map((step) => step.constructor.name)).toEqual([
     "ReplaceStep",
   ]);

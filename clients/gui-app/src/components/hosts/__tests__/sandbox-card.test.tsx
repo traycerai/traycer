@@ -919,6 +919,33 @@ describe("per state", () => {
     ).toBeNull();
   });
 
+  it.each([
+    [{ lowDiskFreeMb: 3072 }, "3 GB"],
+    [{ lowDiskFreeMb: 400 }, "400 MB"],
+    [{ lowDiskFreeMb: 0 }, "less than 100 MB"],
+  ])("warns of an almost full disk: %o", (overrides, left) => {
+    renderCard(sandboxOf("suspended", false, overrides));
+    expect(screen.getByTestId("sandbox-card-low-disk").textContent).toBe(
+      `This sandbox's disk is almost full: ${left} left.`,
+    );
+  });
+
+  it.each([
+    ["there is room", { lowDiskFreeMb: null }],
+    ["the server doesn't say", {}],
+    [
+      "the disk is full",
+      {
+        lowDiskFreeMb: 0,
+        guestConfigured: false,
+        guestConfigFailureReason: "disk-full",
+      },
+    ],
+  ])("shows no almost-full warning when %s", (_when, overrides) => {
+    renderCard(sandboxOf("awake", false, overrides));
+    expect(screen.queryByTestId("sandbox-card-low-disk")).toBeNull();
+  });
+
   // The day the notice names is pinned where it is formatted, against both
   // call sites of the UTC formatter; this case is the card's own contract,
   // that the notice appears exactly when the server announces a withdrawal.

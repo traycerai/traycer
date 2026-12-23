@@ -83,6 +83,8 @@ export interface CanvasFrameEvents {
   readonly onAddError?: (path: string, error: CanvasPageError) => void;
   /** Replaces the edit shield; must shield everything except the selected text. */
   readonly renderOverlay?: (path: string, editing: boolean) => ReactNode;
+  /** Lies over a board that is not played, whatever tool is in use. */
+  readonly renderSavingPreview?: (path: string) => ReactNode;
   readonly renderCommentDraft?: () => ReactNode;
   /**
    * The independent commenting-mode control, for the canvas or for the board

@@ -77,7 +77,6 @@ vi.mock("@/providers/windows-bridge-context", () => ({
 
 vi.mock("@/lib/registries/epic-session-registry", () => ({
   epicHasUnsyncedEdits: (epicId: string) => mockUnsynced.epicIds.has(epicId),
-  discardEpicDeviceCopyOnClose: () => undefined,
   releaseOpenEpicSessionIfUnused: () => undefined,
   getOpenEpicRegistry: () => ({
     subscribe: () => () => undefined,
@@ -136,7 +135,7 @@ describe("phone-shell", () => {
     useMobileNavStore.setState({ open: false });
   });
 
-  it("guards epic.close on a task with unsynced edits, showing the confirmation dialog and keeping the tab open", async () => {
+  it("closes a task with unsynced edits on epic.close without a dialog", () => {
     const epicId = "one";
     useEpicCanvasStore
       .getState()
@@ -153,16 +152,16 @@ describe("phone-shell", () => {
     });
 
     expect(handled).toBe(true);
-    expect(await screen.findByRole("dialog")).not.toBeNull();
-    expect(screen.getByTestId("epic-tab-unsynced-discard")).not.toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByTestId("epic-tab-unsynced-discard")).toBeNull();
     expect(
       useTabsStore
         .getState()
         .items.some(
           (item) => item.id === tabItemId({ kind: "epic", id: epicId }),
         ),
-    ).toBe(true);
-    expect(useEpicCanvasStore.getState().tabsById[epicId]).not.toBeUndefined();
+    ).toBe(false);
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(epicId);
   });
 
   it("closes the open drawer when the focused tab changes from outside", () => {

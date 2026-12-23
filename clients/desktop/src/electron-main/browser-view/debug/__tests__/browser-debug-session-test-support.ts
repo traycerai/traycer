@@ -1,3 +1,4 @@
+import type { MouseInputEvent } from "electron";
 import { EventEmitter } from "node:events";
 import { BrowserDebugSession } from "../browser-debug-session";
 import type {
@@ -402,6 +403,19 @@ export class FakeWebContents
 
   setZoomFactor(_factor: number): void {}
 
+  /** The mouse events sent to the page from here. */
+  readonly sentMouseEvents: MouseInputEvent[] = [];
+  sendInputEvent(mouse: MouseInputEvent): void {
+    this.sentMouseEvents.push(mouse);
+  }
+
+  setVisualZoomLevelLimits(
+    _minimumLevel: number,
+    _maximumLevel: number,
+  ): Promise<void> {
+    return Promise.resolve();
+  }
+
   setBackgroundThrottling(_allowed: boolean): void {}
 
   setDevToolsWebContents(_webContents: BrowserViewDevToolsWebContents): void {}
@@ -431,6 +445,7 @@ export function createHarness(): BrowserDebugSessionHarness {
       detachReports.push(reason);
     },
     interceptFileChooser: () => false,
+    isPageChanging: () => false,
   });
   return { session, webContents, detachReports };
 }
@@ -446,6 +461,7 @@ export function createHarnessWith(options: {
       detachReports.push(reason);
     },
     interceptFileChooser: options.interceptFileChooser,
+    isPageChanging: () => false,
   });
   return { session, webContents, detachReports };
 }
