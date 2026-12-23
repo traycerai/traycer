@@ -237,6 +237,8 @@ interface ServerState {
   onBindingUpdateFailure: (() => void) | null;
   /** Holds each removal until it settles. */
   removeGate: Promise<void> | null;
+  /** Holds each read of a mention name for editing until the test releases it. */
+  nameReadGate: Promise<void> | null;
   /** Holds each check of a mention name until the test releases it. */
   nameCheckGate: Promise<void> | null;
   /** How many requests had been received when a removal was answered. */
@@ -1105,6 +1107,7 @@ export function createServer(init: Partial<ServerState>): Server {
     widenAudienceAfterProvider: null,
     onBindingUpdateFailure: null,
     removeGate: null,
+    nameReadGate: null,
     nameCheckGate: null,
     removalAnsweredAt: null,
     descriptors: [],
@@ -1245,6 +1248,8 @@ function gateFor(
       return state.slackAppConnectGate;
     case "slack-app.disconnect":
       return state.slackAppDisconnectGate;
+    case "mention-name.get":
+      return state.nameReadGate;
     case "mention-name.check":
       return state.nameCheckGate;
     default:

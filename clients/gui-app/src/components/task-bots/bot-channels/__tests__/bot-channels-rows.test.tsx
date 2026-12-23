@@ -50,6 +50,20 @@ const TELEGRAM: BotChannel = {
   handle: "triage_bot",
 };
 
+/** Discord connected, with a name that can be read for editing. */
+const EDITABLE_DISCORD = {
+  channels: [],
+  descriptors: [UNCONNECTED_GITHUB],
+  chatMentions: [chatMention("discord")],
+  mentionName: {
+    mentionName: "Triage Bot",
+    version: "00000000-0000-4000-8000-000000000031",
+    workspaceKey: chatMention("discord").names.at(0)?.workspaceKey ?? "",
+    workspaceLabel: "Traycer",
+    followsDisplayName: false,
+  },
+};
+
 /** The channels read's entry for a Discord or Teams connection. */
 function connectedChat(provider: ConnectorChatMention["provider"]): BotChannel {
   return {
@@ -190,24 +204,14 @@ describe("the channel list", () => {
   });
 
   it("takes a Connect press and a switch press while a mention name is being checked", async () => {
-    const workspaceKey = chatMention("discord").names.at(0)?.workspaceKey;
-    if (workspaceKey === undefined) throw new Error("no Discord workspace");
     const gate = Promise.withResolvers<void>();
     const server = createServer({
+      ...EDITABLE_DISCORD,
       nameCheckGate: gate.promise,
-      channels: [],
       descriptors: [
         { ...GITLAB_DESCRIPTOR, provider: "jira", installs: [] },
         UNCONNECTED_GITHUB,
       ],
-      chatMentions: [chatMention("discord")],
-      mentionName: {
-        mentionName: "Triage Bot",
-        version: "00000000-0000-4000-8000-000000000031",
-        workspaceKey,
-        workspaceLabel: "Traycer",
-        followsDisplayName: false,
-      },
     });
     const user = userEvent.setup();
     mount(server, { ...EDITABLE, botName: "Other profile" });
@@ -232,6 +236,27 @@ describe("the channel list", () => {
 
     await waitFor(() => expect(isChecked(switchNamed("Discord"))).toBe(false));
     expect(opsOf(server, "mention-name.check")).toHaveLength(1);
+  });
+
+  it("locks a switch while a mention name is read for editing", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      ...EDITABLE_DISCORD,
+      nameReadGate: gate.promise,
+    });
+    const user = userEvent.setup();
+    mount(server, { ...EDITABLE, botName: "Other profile" });
+    await sectionLoaded();
+    await user.click(await screen.findByRole("button", { name: "Discord" }));
+    await user.click(screen.getByRole("button", { name: "Edit mention name" }));
+
+    await waitFor(() =>
+      expect(switchNamed("Discord").hasAttribute("disabled")).toBe(true),
+    );
+    gate.resolve();
+
+    await screen.findByRole("textbox", { name: "Mention name" });
+    expect(switchNamed("Discord").hasAttribute("disabled")).toBe(false);
   });
 
   it("keeps Slack and Telegram when the mentions read fails", async () => {

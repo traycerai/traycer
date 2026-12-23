@@ -358,6 +358,7 @@ describe("adding Slack", () => {
     expect(
       within(slack).getByRole("button", { name: "Edit handle" }).textContent,
     ).toBe("@my-triage-bot");
+    await user.keyboard("{Escape}");
     await user.click(slackSwitch());
     // A handle Slack takes leaves nothing to fix, so no menu opens.
     expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull();

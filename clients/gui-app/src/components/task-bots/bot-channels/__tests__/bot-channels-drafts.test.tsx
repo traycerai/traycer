@@ -555,6 +555,20 @@ describe("a taken handle", () => {
     ).toBeTruthy();
   });
 
+  it("keeps the open Slack submenu when Slack is switched on beside it", async () => {
+    const server = createServer({
+      channels: [{ ...DISABLED_SLACK, refusal: "handle_taken" }],
+    });
+    const user = setupUser();
+    mount(server, EDITABLE);
+    const service = await openSlackService(user);
+
+    await user.click(slackSwitch());
+
+    expect(pendingFields()).toBe("Channels");
+    expect(screen.getByRole("dialog", { name: "Slack" })).toBe(service);
+  });
+
   it("keeps an invalid handle draft editable when its Slack submenu is reopened", async () => {
     const server = createServer({
       channels: [{ ...DISABLED_SLACK, refusal: "handle_taken" }],

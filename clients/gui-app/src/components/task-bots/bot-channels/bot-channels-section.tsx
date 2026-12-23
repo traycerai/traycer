@@ -751,7 +751,9 @@ function ChannelList(
             provider={provider}
             checked={on}
             disabled={
-              (service.answers ? removeLocked : locked) || mentions.pending
+              (service.answers ? removeLocked : locked) ||
+              mentions.pending ||
+              mentions.names.opening
             }
             onChange={(next) =>
               mentions.leave(() => mentions.toggle(service, next))

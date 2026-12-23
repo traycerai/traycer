@@ -84,6 +84,8 @@ export interface MentionNames {
   readonly editing: NameEdit | null;
   readonly failed: ReadonlySet<string>;
   readonly pending: boolean;
+  /** A name is being read for editing, and nothing can leave it yet. */
+  readonly opening: boolean;
   readonly dirty: boolean;
   readonly unavailable: boolean;
   readonly lostTarget: boolean;
@@ -391,6 +393,7 @@ export function useMentionNames(input: {
     lostTarget,
     editingService,
     pending: begin.isPending || check.isPending,
+    opening: begin.isPending,
     begin: (service, workspace) => begin.mutate({ service, workspace }),
     change: (text) =>
       update((current) =>
