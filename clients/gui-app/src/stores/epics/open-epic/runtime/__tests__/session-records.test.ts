@@ -1,7 +1,12 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import * as Y from "yjs";
 import { readBodyBatchProof } from "../body-update-coverage";
-import { ArrivedEdits, readSessionRecords } from "../session-records";
+import { MAX_ARTIFACT_SESSION_RECORDS } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  ArrivedEdits,
+  askedDocuments,
+  readSessionRecords,
+} from "../session-records";
 
 const TYPED = "typed";
 
@@ -139,4 +144,29 @@ describe("an edit has arrived", () => {
       arrived.has(TYPED, readBodyBatchProof(update), () => update);
     expect([first, second].map(has)).toEqual([true, false]);
   });
+});
+
+it("a question names the latest documents it can hold, and of the others it stays unknown what arrived", () => {
+  const { text, edit } = writer();
+  const typed = edit(() => text.insert(0, "a"));
+  const deleted = edit(() => text.delete(0, 1));
+  const later = Array.from(
+    { length: MAX_ARTIFACT_SESSION_RECORDS },
+    (_, index) => `later-${String(index)}`,
+  );
+  const asked = askedDocuments("served", [TYPED, "served", ...later]);
+  expect(asked).toEqual(later);
+
+  // The server knows every document, and answers for those it was asked about.
+  const { snapshotBase64 } = recordOf([typed, deleted], null);
+  const arrived = new ArrivedEdits(
+    readSessionRecords(asked.map((docGuid) => ({ docGuid, snapshotBase64 }))),
+    null,
+  );
+  for (const update of [typed, deleted])
+    arrived.hold({ sourceDocGuid: TYPED }, () => readBodyBatchProof(update));
+  expect(arrived.knows(TYPED)).toBe(false);
+  // Undefined would let the deletion be repeated.
+  expect(arrived.takenBack(TYPED)).toBeDefined();
+  expect(arrived.takenBack(later[0])).toBeUndefined();
 });

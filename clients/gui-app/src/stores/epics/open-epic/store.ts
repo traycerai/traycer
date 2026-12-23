@@ -2,6 +2,7 @@ import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtim
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
 import {
   NO_SESSION_RECORDS,
+  askedDocuments,
   readSessionRecords,
   type SessionRecords,
 } from "./runtime/session-records";
@@ -201,6 +202,7 @@ import {
 import {
   AcknowledgedBodyCutReader,
   combineBodyCutCapturesWith,
+  cutDocument,
   type CapturedRendererBodyCut,
   type CapturedBodyCarryManifest,
   type RendererBodyBasis,
@@ -4342,7 +4344,7 @@ export function createOpenEpicStore(
       readonly seed: Promise<ArtifactBodyTakeoverSeed | null>;
       prepared?: ArchiveReading;
       records?: {
-        readonly sessions: ReadonlySet<string>;
+        readonly asked: ReadonlySet<string>;
         readonly answer: Promise<SessionRecords>;
       };
     }
@@ -4666,7 +4668,7 @@ export function createOpenEpicStore(
         if (docGuid !== undefined) sessions.add(docGuid);
       };
       for (const { source } of acknowledged) add(source.sourceDocGuid);
-      for (const cut of cuts) add(cut.readHeld?.()?.docGuid);
+      for (const cut of cuts) add(cutDocument(cut));
       for (const origin of sources)
         add(origin.getDisplayedBodyTarget?.(artifactId)?.docGuid);
       return sessions;
@@ -4678,14 +4680,12 @@ export function createOpenEpicStore(
       { docGuid }: ArtifactBodyTakeoverSeed,
       sessions: ReadonlySet<string>,
     ): Promise<SessionRecords> {
-      const asked = reading.records;
-      if (
-        asked &&
-        [...sessions].every((session) => asked.sessions.has(session))
-      )
-        return asked.answer;
-      const answer = askSessionRecords(artifactId, docGuid, sessions);
-      reading.records = { sessions, answer };
+      const asked = askedDocuments(docGuid, sessions);
+      const earlier = reading.records;
+      if (earlier && asked.every((session) => earlier.asked.has(session)))
+        return earlier.answer;
+      const answer = askSessionRecords(artifactId, docGuid, asked);
+      reading.records = { asked: new Set(asked), answer };
       return answer;
     }
 
@@ -5536,12 +5536,12 @@ export function createOpenEpicStore(
     docGuid: string,
     sessions: Iterable<string>,
   ): Promise<SessionRecords> {
-    const others = [...new Set(sessions)].filter((other) => other !== docGuid);
-    if (others.length === 0) return NO_SESSION_RECORDS;
+    const asked = askedDocuments(docGuid, sessions);
+    if (asked.length === 0) return NO_SESSION_RECORDS;
     const answer = await callOrNullOnTeardown(() =>
       runtime.port.call(
         "body/session-records",
-        { artifactId, docGuid, sessions: others },
+        { artifactId, docGuid, sessions: asked },
         NO_TRANSFER,
       ),
     ).catch((cause: unknown) => {

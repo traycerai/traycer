@@ -54,6 +54,13 @@ export interface RendererBodyCutRef {
   readonly retire: () => void;
 }
 
+/** The document an edit was made in, while it is owed. */
+export function cutDocument(cut: RendererBodyCutRef): string | undefined {
+  return cut.archived
+    ? cut.capture()?.sourceDocGuid
+    : cut.readHeld?.()?.docGuid;
+}
+
 /** Keep an archive that cannot be reconstructed from the renderer edits after worker loss. */
 export function archiveBodyCut(
   source: OwedSource,

@@ -15,7 +15,7 @@ import { nextFakeWebLocksClient } from "@/lib/persist/test-support/fake-web-lock
  * stores and journal. Dropping a world is leaving it alone: nothing of its
  * teardown runs.
  */
-export const MINORS = { pool: 5, computer: 5 };
+export const MINORS = { pool: 7, computer: 7 };
 export const BASE = "published words";
 export const FIRST_ACCOUNT = "account-first";
 export const SECOND_ACCOUNT = "account-second";
