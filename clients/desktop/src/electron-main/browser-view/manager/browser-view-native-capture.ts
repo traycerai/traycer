@@ -467,7 +467,7 @@ export class BrowserViewNativeCapture {
     }
   }
 
-  /** The guest's top frame started, committed or stopped loading. */
+  /** What the guest's top frame does on its way to another document. */
   observeNavigation(
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -480,6 +480,7 @@ export class BrowserViewNativeCapture {
       entry.debugSession?.notifyTouchNavigationStarted();
     }
     if (event === "start") state.outstanding += 1;
+    if (event === "ready") state.outstanding = Math.min(state.outstanding, 1);
     if (event === "commit") {
       state.outstanding = Math.max(0, state.outstanding - 1);
       state.committedAtMs = performance.now();

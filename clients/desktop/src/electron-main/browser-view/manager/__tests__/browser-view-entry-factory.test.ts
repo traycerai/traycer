@@ -681,6 +681,43 @@ describe("BrowserViewEntryFactory", () => {
     expect(frameLooks).toEqual([entry, entry]);
   });
 
+  it("reports the top frame's ready for a new document to its captures, not a subframe's or a same-document one", () => {
+    const { agentFocus, contents, entry, navigations } = createHarness(
+      { now: 0 },
+      false,
+    );
+    const frameReadyToCommit = vi.spyOn(agentFocus, "frameReadyToCommit");
+    const url = "https://example.test/";
+    const ready = (
+      isSameDocument: boolean,
+      isMainFrame: boolean,
+      processId: number,
+    ): void => {
+      contents.emit(
+        READY_TO_COMMIT_EVENT,
+        {},
+        url,
+        isSameDocument,
+        isMainFrame,
+        processId,
+        1,
+      );
+    };
+
+    ready(true, true, 2);
+    ready(false, false, 3);
+    expect(navigations).toEqual([]);
+
+    ready(false, true, 4);
+
+    expect(navigations).toEqual(["ready"]);
+    // Agent focus still hears of every new document, an embedded one's too.
+    expect(frameReadyToCommit.mock.calls).toEqual([
+      [entry, { processId: 3, routingId: 1 }],
+      [entry, { processId: 4, routingId: 1 }],
+    ]);
+  });
+
   it("reports the top frame's cross-document starts, reloads and commits for its captures, and nothing for a hash change or a subframe", () => {
     const { contents, navigations } = createHarness({ now: 0 }, false);
     const url = "https://example.test/";

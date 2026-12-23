@@ -23,10 +23,15 @@ export interface NativeCaptureSourceFrame {
 
 /**
  * The guest's top frame changing documents, as the browser sees it: `start`
- * for a cross-document navigation beginning, `commit` for a document (or an
+ * for a cross-document navigation beginning, `ready` for one about to commit,
+ * which has replaced all that began before it, `commit` for a document (or an
  * error page) committing, `stop` for the guest's loading stopping.
  */
-export type NativeCaptureNavigationEvent = "start" | "commit" | "stop";
+export type NativeCaptureNavigationEvent =
+  | "start"
+  | "ready"
+  | "commit"
+  | "stop";
 
 /**
  * `drawing`: the guest can paint, so silence means an idle page. `blocked`:

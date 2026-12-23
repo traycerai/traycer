@@ -2266,6 +2266,53 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
+  it.each([
+    {
+      events: ["start", "start", "ready", "commit"] as const,
+      settled: 1,
+    },
+    // The second load began after the first was ready, so it is still to come.
+    {
+      events: ["start", "ready", "start", "commit"] as const,
+      settled: null,
+    },
+  ])(
+    "takes a ready navigation to have replaced those before it: after $events and the first paint it names $settled as settled",
+    async ({ events, settled }) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(10_000));
+      const h = setup({});
+      await h.debuggerPort.waitForStarts(1);
+      await h.settle();
+      h.debuggerPort.frameTrees.push(frameTree("next"));
+
+      for (const event of events) h.navigate(event);
+      await vi.advanceTimersByTimeAsync(0);
+      h.painted("next", "firstPaint");
+      await h.debuggerPort.waitForStarts(2);
+      vi.setSystemTime(new Date(10_100));
+      h.frame(10.05);
+
+      expect(h.source.documentGeneration()).toBe(1);
+      expect(h.source.settledNavigationGeneration()).toBe(settled);
+      h.source.stop();
+    },
+  );
+
+  it("stays settled at a ready navigation when none is outstanding", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.frame(9.99);
+
+    h.navigate("ready");
+
+    expect(h.source.settledNavigationGeneration()).toBe(0);
+    h.source.stop();
+  });
+
   it("holds one number after an earlier navigation's first paint while a later one is outstanding, unsettled until that one ends", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));

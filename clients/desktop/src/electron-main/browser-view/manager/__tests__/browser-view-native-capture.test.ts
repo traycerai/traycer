@@ -547,6 +547,28 @@ describe("BrowserViewNativeCapture navigations", () => {
     capture.source.stop();
   });
 
+  it.each([
+    {
+      events: ["start", "start", "ready", "commit"] as const,
+      isPageChanging: false,
+    },
+    // The second load began after the first was ready, so it is still to come.
+    {
+      events: ["start", "ready", "start", "commit"] as const,
+      isPageChanging: true,
+    },
+    { events: ["ready"] as const, isPageChanging: false },
+  ])(
+    "takes a ready navigation to have replaced those before it: after $events the page is changing: $isPageChanging",
+    ({ events, isPageChanging }) => {
+      const h = setup();
+
+      for (const event of events) h.capture.observeNavigation(h.entry, event);
+
+      expect(h.capture.isPageChanging(h.entry)).toBe(isPageChanging);
+    },
+  );
+
   it("starts a capture outside any navigation once the last one stopped", async () => {
     const h = setup();
     h.capture.observeNavigation(h.entry, "start");

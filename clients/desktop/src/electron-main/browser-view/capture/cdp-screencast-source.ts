@@ -232,10 +232,11 @@ interface DocumentFence {
  * - Until its commit a navigation leaves the old document on screen and in
  *   use, so the frames keep their value. What asks the document a question
  *   has to know of it all the same, as the answer can wait for the commit.
- *   Started navigations are counted until each commits; a `stop` means none
- *   is left, since the guest is not loading. A commit says that some
- *   navigation committed, not which, so it settles one count and never all
- *   of them.
+ *   Started navigations are counted until each commits. One that is ready to
+ *   commit has replaced every one before it, which leaves its own count. A
+ *   commit says that some navigation committed, not which, so it settles one
+ *   count and never all of them: another can have started since that one was
+ *   ready. A `stop` means none is left, since the guest is not loading.
  * - Each commit raises a fence for its document, replacing any earlier one:
  *   the guest names the document (`Page.getFrameTree`), and the fence is
  *   settled when that document's first paint has been presented
@@ -728,6 +729,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (this.stopped) return;
     if (event === "start") {
       this.outstanding += 1;
+      return;
+    }
+    if (event === "ready") {
+      this.outstanding = Math.min(this.outstanding, 1);
       return;
     }
     if (event === "commit") {
