@@ -17,7 +17,7 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 
 const AGENTS_WORKING =
-  "Your agents are still working. This computer updates as soon as they finish.";
+  "Your agents are still working. This computer updates when they finish. If one is waiting for your answer, stop it to update.";
 const STOPPING_AGENTS = "Stopping your agents to update this computer…";
 const UPDATE_STATE_COPY = {
   "host-busy": AGENTS_WORKING,
