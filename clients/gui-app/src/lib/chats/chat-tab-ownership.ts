@@ -7,6 +7,7 @@ import type {
   ListCloudChatsResponseV16,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
+  clearMovedChatStreamFailures,
   getChatLiveMove,
   recordChatMovedOwner,
 } from "@/lib/chats/chat-live-move-state";
@@ -17,7 +18,7 @@ import {
 } from "@/lib/chats/cloud-chat-deletions";
 import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { getAppHostClientSnapshot } from "@/lib/host/runtime";
+import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
   getEpicSessionHandleHostId,
@@ -34,7 +35,6 @@ import {
 import { chatRecordWatermarkRank } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatRecordRef } from "@/stores/epics/open-epic/chat-record-refs";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 
 /**
  * Session-registry hooks wired by `chat-session-registry.ts` at module load so
@@ -469,7 +469,7 @@ export function readCachedCloudChatsForTask(
     );
   if (lists.length === 0) return undefined;
   // The freshest list wins; on a tie, the preferred host's, then the app's.
-  const appHostId = getAppHostClientSnapshot()?.getActiveHostId() ?? null;
+  const appHostId = readEffectiveHostIdSnapshot();
   const hostPriority = (key: readonly unknown[]): number => {
     const queryHostId = key[1] === "epic.listCloudChats" ? null : key[1];
     if (preferredHostId !== null && queryHostId === preferredHostId) return 2;
@@ -647,7 +647,7 @@ export function replaceMovedChatTabsInEpic(args: {
   if (sourceHostId !== null && sourceHostId === ownerHostId) return false;
   recordChatMovedOwner(epicId, chatId, ownerHostId);
   movedChatSessionHooks.evictStaleNotVisible(epicId, chatId, ownerHostId);
-  useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+  clearMovedChatStreamFailures({
     epicId,
     chatId,
     originHostId: sourceHostId,
@@ -707,7 +707,7 @@ export function dedupeStaleMovedChatBeforeOpen(input: {
     }) !== null;
   if (cloudConfirmsDestination) {
     movedChatSessionHooks.evictStaleNotVisible(epicId, node.id, node.hostId);
-    useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+    clearMovedChatStreamFailures({
       epicId,
       chatId: node.id,
       originHostId: null,
@@ -739,7 +739,7 @@ export function dedupeStaleMovedChatBeforeOpen(input: {
       }
       recordChatMovedOwner(epicId, tile.id, node.hostId);
       movedChatSessionHooks.evictStaleNotVisible(epicId, tile.id, node.hostId);
-      useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+      clearMovedChatStreamFailures({
         epicId,
         chatId: tile.id,
         originHostId: tile.hostId,
@@ -996,7 +996,7 @@ export function relocateMovedChatsInCanvas(
     if (ownerHostId === null) continue;
     recordChatMovedOwner(epicId, tile.id, ownerHostId);
     movedChatSessionHooks.evictStaleNotVisible(epicId, tile.id, ownerHostId);
-    useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+    clearMovedChatStreamFailures({
       epicId,
       chatId: tile.id,
       originHostId: tile.hostId,
