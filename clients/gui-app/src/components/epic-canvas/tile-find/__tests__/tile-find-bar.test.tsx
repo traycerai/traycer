@@ -139,11 +139,63 @@ function registerAndOpen(adapter: TestAdapter): () => void {
 
 describe("<TileFindBar />", () => {
   afterEach(() => {
+    vi.useRealTimers();
     cleanup();
     useTileFindStore.getState().resetForTests();
   });
 
+  it("keeps its last words through a search answered at once, and says a slow one is searching", () => {
+    vi.useFakeTimers();
+    const adapter = createAdapter({
+      tileInstanceId: "tile-1",
+      tileKind: "chat",
+      capabilities: FIND_ONLY,
+    });
+    registerAndOpen(adapter);
+    render(<TileFindBar tileInstanceId="tile-1" />);
+    const publish = (
+      status: TileFindStateSnapshot["status"],
+      query: string,
+      coverageMessage: string | null,
+    ): void => {
+      act(() => {
+        adapter.publish(
+          makeSnapshot({
+            requestId: 1,
+            status,
+            capabilities: FIND_ONLY,
+            query,
+            matchCase: false,
+            replaceText: "",
+            current: 0,
+            total: 0,
+            coverageMessage,
+            errorMessage: null,
+          }),
+        );
+      });
+    };
+    publish("partial", "need", "Older notes are not searched.");
+
+    publish("searching", "needl", null);
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    expect(screen.queryByText("Searching")).toBeNull();
+    expect(screen.getByText("Older notes are not searched.")).toBeTruthy();
+
+    publish("ready", "needl", null);
+    expect(screen.getByText("No matches")).toBeTruthy();
+
+    publish("searching", "needle", null);
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(screen.getByText("Searching")).toBeTruthy();
+  });
+
   it("renders searching, ready, partial, unavailable, error, and no-match states", () => {
+    vi.useFakeTimers();
     const adapter = createAdapter({
       tileInstanceId: "tile-1",
       tileKind: "spec",
@@ -168,6 +220,9 @@ describe("<TileFindBar />", () => {
           errorMessage: null,
         }),
       );
+    });
+    act(() => {
+      vi.advanceTimersByTime(150);
     });
     expect(screen.getByText("Searching")).toBeTruthy();
 

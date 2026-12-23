@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useState,
 } from "react";
 import {
   CaseSensitive,
@@ -29,6 +30,8 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 // match on every findInPage, which flashes while typing. Mirrors the artifact
 // adapter's rescan debounce window (ARTIFACT_FIND_RESCAN_DEBOUNCE_MS).
 const TYPED_FIND_QUERY_DEBOUNCE_MS = 80;
+
+const SEARCHING_LABEL_DELAY_MS = 150;
 
 interface TileFindBarProps {
   readonly tileInstanceId: string;
@@ -394,7 +397,8 @@ function TileFindStatusLabel(props: {
   readonly snapshot: TileFindStateSnapshot;
   readonly noMatchesLabel: string;
 }) {
-  const { snapshot, noMatchesLabel } = props;
+  const { noMatchesLabel } = props;
+  const snapshot = useSettledSnapshot(props.snapshot);
   const label = statusLabel(snapshot, noMatchesLabel);
   if (label === null) return null;
   const destructive =
@@ -422,6 +426,28 @@ function TileFindStatusLabel(props: {
       </span>
     </TooltipWrapper>
   );
+}
+
+/**
+ * The snapshot to read out: a search answered within
+ * {@link SEARCHING_LABEL_DELAY_MS} never shows as searching, so the bar does
+ * not change its words and width twice on every key.
+ */
+function useSettledSnapshot(
+  snapshot: TileFindStateSnapshot,
+): TileFindStateSnapshot {
+  const [shown, setShown] = useState(snapshot);
+  const searching = snapshot.status === "searching";
+  if (!searching && shown !== snapshot) setShown(snapshot);
+  useEffect(() => {
+    if (!searching) return;
+    const timer = setTimeout(
+      () => setShown(snapshot),
+      SEARCHING_LABEL_DELAY_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [searching, snapshot]);
+  return searching ? shown : snapshot;
 }
 
 function statusLabel(
