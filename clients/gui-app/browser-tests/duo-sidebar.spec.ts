@@ -91,6 +91,43 @@ test("a swipe carries the sidebar over the content and a task pick closes it", a
   await strip(page).getByRole("tab").nth(2).tap();
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
   await expect(showButton(page)).toBeVisible();
+
+  // The task already on screen, whose pick changes no surface.
+  await swipeHorizontally(page, 8, 200, 400);
+  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
+  await strip(page).getByRole("tab", { selected: true }).tap();
+  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
+
+  await swipeHorizontally(page, 8, 200, 400);
+  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
+  await strip(page).getByTestId("side-strip-all-tasks").tap();
+  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
+});
+
+test("a turn upright under the finger leaves the sidebar closed on the way back", async ({
+  page,
+}) => {
+  const cdp = await page.context().newCDPSession(page);
+  const touchPoints = [{ x: 8, y: 400 }];
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints,
+  });
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: [{ x: 200, y: 400 }],
+  });
+  await expect(strip(page)).toBeInViewport();
+  await page.setViewportSize({ width: 669, height: 952 });
+  await expect(showButton(page)).toHaveCount(0);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await page.setViewportSize({ width: 952, height: 669 });
+  await expect(showButton(page)).toBeVisible();
+  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
+  await expect(strip(page)).not.toBeInViewport();
 });
 
 test("New Task and Notifications are on the rail in both states, once each", async ({

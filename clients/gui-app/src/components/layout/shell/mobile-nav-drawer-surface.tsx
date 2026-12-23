@@ -368,12 +368,15 @@ export function MobileNavDrawerSurface(
   // panel, so it reports travel here instead of handing over its pointer.
   useEffect(() => {
     if (!followsOpenDrag) return undefined;
-    return registerNavDrawerOpenDrag({
+    let mounted = true;
+    const unregister = registerNavDrawerOpenDrag({
       begin: beginPointerGesture,
       move: (travelPx) => {
         x.set(Math.min(Math.max(travelPx, 0), travelRef.current));
       },
       end: (release) => {
+        // A turn can unmount the drawer under the finger, which closed it.
+        if (!mounted) return;
         gestureRef.current = false;
         settle(
           resolvesToOpen({
@@ -386,6 +389,10 @@ export function MobileNavDrawerSurface(
         );
       },
     });
+    return () => {
+      mounted = false;
+      unregister();
+    };
   }, [beginPointerGesture, followsOpenDrag, settle, x]);
 
   const dismiss = useCallback((): void => {

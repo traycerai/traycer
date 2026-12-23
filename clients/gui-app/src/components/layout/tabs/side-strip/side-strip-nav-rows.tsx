@@ -157,6 +157,7 @@ export function SideStripNewTask(props: {
         size={collapsed ? "nav-tile" : "nav-row"}
         // Non-editable chrome, dimmed while a layout session is live (4.2).
         data-layout-passive
+        data-sidebar-pick=""
         data-testid="side-strip-new-task"
         aria-label={collapsed ? NEW_TASK_LABEL : undefined}
         onClick={props.onNewTab}
@@ -558,6 +559,7 @@ function AllTasksNavRow(props: {
         aria-label="All tasks"
         aria-haspopup="dialog"
         aria-expanded={active}
+        data-sidebar-pick=""
         data-testid="side-strip-all-tasks"
         onClick={openHistory}
       >

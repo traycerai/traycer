@@ -27,7 +27,11 @@ export function MobileSidebarButton(props: {
   const counted = useCountedNotificationSeverities().needs_action;
   const items = useNeedsYouItemsStillWaiting(useNeedsYouItems("all"), true);
   const waiting =
-    counted && items.some((item) => needsYouItemEpicId(item) !== epicId);
+    counted &&
+    items.some((item) => {
+      const waitingEpicId = needsYouItemEpicId(item);
+      return waitingEpicId !== null && waitingEpicId !== epicId;
+    });
   return (
     <Button
       type="button"
