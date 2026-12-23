@@ -4415,6 +4415,11 @@ describe("BrowserViewViewport phone density", () => {
 
   describe("looking for pages embedded in closed shadow roots", () => {
     const QUESTION = "question-1";
+    /** Another desktop app's window has the tab: no touch, no phone density. */
+    const DESKTOP_HOLDER: BrowserViewElectronViewport = {
+      ...viewportInput(),
+      remoteHolder: true,
+    };
 
     /** Each look starts by asking the preload for its question's name. */
     function watchLooks(webContents: PhoneDensityWebContents) {
@@ -4470,9 +4475,81 @@ describe("BrowserViewViewport phone density", () => {
       },
     );
 
+    it("looks once in a tab another desktop app takes, and detaches the debugger again", async () => {
+      const { viewport, entry, webContents } = untakenTab();
+      const looked = watchLooks(webContents);
+      const detach = vi.spyOn(webContents.debugger, "detach");
+      webContents.debugger.responses.set(
+        commandKey("Target.getTargets", undefined),
+        { targetInfos: [{ type: "iframe", targetId: "embedded" }] },
+      );
+
+      await viewport.apply(entry, DESKTOP_HOLDER);
+      await sending();
+
+      expect(looked).toHaveBeenCalledTimes(1);
+      expect(
+        webContents.debugger.commands
+          .filter((command) => command.method === "Runtime.callFunctionOn")
+          .map((command) => command.params["arguments"]),
+      ).toEqual([[{ value: QUESTION }]]);
+      expect(detach).toHaveBeenCalledTimes(1);
+      expect(webContents.debugger.attached).toBe(false);
+    });
+
+    it("looks again when a frame navigates while that app has the tab, and detaches again", async () => {
+      const { viewport, entry, webContents } = untakenTab();
+      const looked = watchLooks(webContents);
+      const detach = vi.spyOn(webContents.debugger, "detach");
+      await viewport.apply(entry, DESKTOP_HOLDER);
+      await sending();
+
+      // What a frame's commit calls.
+      viewport.findClosedFrames(entry);
+      await sending();
+
+      expect(looked).toHaveBeenCalledTimes(2);
+      expect(detach).toHaveBeenCalledTimes(2);
+      expect(webContents.debugger.attached).toBe(false);
+    });
+
+    it("detaches the debugger once a look for that app has gone unanswered too long", async () => {
+      const { viewport, entry, webContents } = untakenTab();
+      await viewport.apply(entry, DESKTOP_HOLDER);
+      await sending();
+      vi.useFakeTimers();
+      watchLooks(webContents);
+      webContents.debugger.deferResponse("Target.getTargets", undefined);
+
+      viewport.findClosedFrames(entry);
+      await sending();
+      expect(webContents.debugger.attached).toBe(true);
+      await vi.advanceTimersByTimeAsync(4_000);
+
+      expect(webContents.debugger.attached).toBe(false);
+    });
+
+    it("attaches no debugger for a look whose tab was given back before the page answered", async () => {
+      const { viewport, entry, webContents } = untakenTab();
+      const answer = Promise.withResolvers<unknown>();
+      const looked = watchLooks(webContents).mockReturnValueOnce(
+        answer.promise,
+      );
+      const attach = vi.spyOn(webContents.debugger, "attach");
+      await viewport.apply(entry, DESKTOP_HOLDER);
+      await viewport.apply(entry, { ...viewportInput(), revision: 2 });
+      expect(looked).toHaveBeenCalledTimes(1);
+
+      answer.resolve(QUESTION);
+      await sending();
+
+      expect(attach).not.toHaveBeenCalled();
+    });
+
     it("never looks in a tab no device holds, also after a frame navigates", async () => {
       const { viewport, entry, webContents } = untakenTab();
       const looked = watchLooks(webContents);
+      const attach = vi.spyOn(webContents.debugger, "attach");
 
       await viewport.apply(entry, viewportInput());
       // What a frame's commit calls.
@@ -4480,6 +4557,7 @@ describe("BrowserViewViewport phone density", () => {
       await sending();
 
       expect(looked).not.toHaveBeenCalled();
+      expect(attach).not.toHaveBeenCalled();
     });
 
     it("makes one look of the calls before it starts, and one more of those made while it runs", async () => {
