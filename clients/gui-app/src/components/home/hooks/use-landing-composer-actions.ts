@@ -3642,7 +3642,10 @@ export function useLandingComposerActions(
           return;
         }
         const opens = epicTabFocused(tabId);
-        if (opens) openReturnedDraft(navigate, draftId, tabId);
+        if (opens)
+          openReturnedDraft(navigate, draftId, tabId, () => {
+            if (sameAccount()) toastSavedInDrafts(draftId);
+          });
         else toastSavedInDrafts(draftId);
         settleAttachRefusal(error, opens ? "opened" : "saved");
       };
@@ -4090,11 +4093,13 @@ function epicTabFocused(tabId: string): boolean {
 /**
  * Opens a draft main gave back as soon as this window holds its row, while
  * the task that lost its message is still the tab the person looks at.
+ * `onLeft` runs instead once they have moved to another tab.
  */
 function openReturnedDraft(
   navigate: UseNavigateResult<string>,
   draftId: string,
   epicTabId: string,
+  onLeft: () => void,
 ): void {
   let stop: () => void = () => undefined;
   const openOnceHeld = (): void => {
@@ -4103,6 +4108,7 @@ function openReturnedDraft(
     if (focused && !drafts.some((draft) => draft.id === draftId)) return;
     stop();
     if (focused) openLandingDraft(navigate, draftId);
+    else onLeft();
   };
   stop = useLandingDraftStore.subscribe(openOnceHeld);
   openOnceHeld();

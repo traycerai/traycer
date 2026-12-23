@@ -225,4 +225,24 @@ describe("a desktop Send its team refuses", () => {
       REFUSAL_LINE,
     ]);
   });
+
+  it("says where the message is when the person moves on before its draft arrives", async ({
+    signal,
+  }) => {
+    const { refuse } = await sendToTeamSandbox(
+      signal,
+      desktopHandoff(RETURNED_DRAFT_ID),
+    );
+    await refuse();
+    expect(toast).not.toHaveBeenCalled();
+    act(() => showDraftTab("draft-typing"));
+    landingMocks.navigate.mockClear();
+    deliverReturnedDraft();
+
+    expect(landingMocks.navigate).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledExactlyOnceWith(
+      "Your message wasn't sent; it's saved in your drafts.",
+      expect.anything(),
+    );
+  });
 });
