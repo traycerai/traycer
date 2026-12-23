@@ -1,7 +1,5 @@
 import type { ReactNode } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
 import { Bot, ChevronRight, Lock, Search } from "lucide-react";
-import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
 import { useConfigurationEnvironmentId } from "@/components/settings/environment/configuration-source";
 import { DiffersOnLink } from "@/components/settings/environment/environment-host-controls";
 import {
@@ -11,9 +9,7 @@ import {
 } from "@/components/settings/environment/environment-host-controls-model";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import type { HostOverrideSummaryHostRead } from "@traycer-clients/shared/environment/host-overrides";
-import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,13 +18,11 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useNewSkillsSettingChanging } from "@/hooks/skill-store/use-new-skills-setting-mutation";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   skillName,
   type Author,
   type ListedSkill,
-  type SkillList,
 } from "@/lib/skill-store/skill-store-answers";
 import {
   authorIsAgent,
@@ -39,17 +33,13 @@ import {
   skillModeLabel,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
-import {
-  skillsPickKey,
-  skillsPickName,
-  type SkillsPick,
-} from "@/lib/skill-store/skills-pick";
+import { skillsPickName, type SkillsPick } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import type { OpenOverList } from "./skill-open-selection";
 import { AuthorChatMark } from "./author-chat-mark";
 import { InfoTip } from "./info-tip";
-import { NeedsApproval } from "./needs-approval";
+import { chooseSkillsPick } from "./open-skills-page";
 import {
   TRAYCER_SKILL_MARK,
   customizedMark,
@@ -59,37 +49,42 @@ import {
 import {
   FROM_TRAYCER,
   listedRows,
+  pickList,
   rowMatches,
+  rowTicked,
   type ListRow,
   type PickList,
-  type PickListing,
   type SubGroup,
 } from "./skill-list-model";
+import { SkillListRead } from "./skill-list-read";
+import type { SkillListView } from "./skill-list-view";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillWaitingDot } from "./skill-waiting-dot";
+import { SkillsPicker } from "./skills-picker";
 
-/**
- * The Skills tab: Needs approval, the search and the pick's three groups. A
- * read that fails keeps the last list on screen, with what is open over it;
- * the failure is said only when there is nothing to show.
- */
+/** The Skills tab: the picker, the search and the pick's three groups. */
 export function SkillListTab(props: {
   readonly pick: SkillsPick;
-  readonly list: UseQueryResult<SkillList | null>;
-  /** What the pick lists; undefined until the list has answered. */
-  readonly listing: PickListing | undefined;
+  /** The environment's; undefined until the list has answered. */
+  readonly rows: readonly ListRow[] | undefined;
   /** The list could not be read; said beside the last list, or alone with none. */
   readonly failed: boolean;
   readonly onRetry: () => void;
-  readonly search: string;
+  readonly view: SkillListView;
   readonly onSearch: (search: string) => void;
-  readonly onPick: (pick: SkillsPick) => void;
-  readonly onChangeNewSkills: () => void;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
-  const { list, listing } = props;
+  const { pick } = props;
+  const { search, ticks } = props.view;
+  const listed =
+    props.rows === undefined
+      ? undefined
+      : pickList(
+          pick,
+          props.rows.filter((row) => rowTicked(pick.environment, row, ticks)),
+        );
   const environmentId = useConfigurationEnvironmentId();
-  const isEnvPick = props.pick.kind === "environment" && environmentId !== null;
+  const isEnvPick = pick.kind === "environment" && environmentId !== null;
   const overrideHosts = useEnvironmentOverrideHosts();
   const overrideSummary = useHostOverridesSummaryReadQuery({
     environmentId,
@@ -98,64 +93,44 @@ export function SkillListTab(props: {
   const rowOverrides = isEnvPick
     ? { hosts: overrideHosts, summary: overrideSummary.data }
     : null;
-  const changingNewSkills = useNewSkillsSettingChanging(
-    props.pick.environment.environmentId,
-  );
-  const readFailure = (
-    <TeamReadFailed
-      message={skillsReadFailed(props.pick.environment.name)}
-      onRetry={props.onRetry}
-    />
-  );
-  if (list.data !== undefined && list.data !== null && listing !== undefined)
-    return (
-      <div className="flex flex-col gap-4">
-        {/* A failed re-read keeps the last list, with Retry beside it. */}
-        {props.failed ? readFailure : null}
-        <NeedsApproval
-          pickKey={skillsPickKey(props.pick)}
-          environment={props.pick.environment}
-          rows={listing.waiting}
-          newSkillsMode={list.data.newSkillsMode}
-          newSkillsDisabled={list.isError || changingNewSkills}
-          onChangeNewSkills={props.onChangeNewSkills}
-          onOpenReview={(row) =>
-            props.onOpen({
-              kind: "review",
-              skillId: row.skill.skillId,
-              version: row.changes[0].version,
-            })
-          }
-        />
-        <SkillSearch value={props.search} onChange={props.onSearch} />
-        <div
-          aria-label="Skills"
-          className="@container/skills flex flex-col overflow-hidden rounded-lg border border-border/60"
-        >
-          {props.search.trim() === "" ? (
-            <PickGroups
-              pick={props.pick}
-              list={listing.groups}
-              rowOverrides={rowOverrides}
-              onPick={props.onPick}
-              onOpen={props.onOpen}
-            />
-          ) : (
-            <SearchedRows
-              list={listing.groups}
-              search={props.search}
-              rowOverrides={rowOverrides}
-              onOpen={props.onOpen}
-            />
-          )}
-        </div>
-      </div>
-    );
-  if (props.failed) return readFailure;
   return (
-    <p role="status" className="flex items-center">
-      <MutedAgentSpinner />
-    </p>
+    <div className="flex flex-col gap-4">
+      <div className="flex min-w-0">
+        <SkillsPicker pick={pick} onPick={chooseSkillsPick} />
+      </div>
+      <SkillListRead
+        environmentName={pick.environment.name}
+        failed={props.failed}
+        onRetry={props.onRetry}
+      >
+        {listed === undefined ? null : (
+          <>
+            <SkillSearch value={search} onChange={props.onSearch} />
+            <div
+              aria-label="Skills"
+              className="@container/skills flex flex-col overflow-hidden rounded-lg border border-border/60"
+            >
+              {search.trim() === "" ? (
+                <PickGroups
+                  pick={pick}
+                  list={listed}
+                  rowOverrides={rowOverrides}
+                  onPick={chooseSkillsPick}
+                  onOpen={props.onOpen}
+                />
+              ) : (
+                <SearchedRows
+                  list={listed}
+                  search={search}
+                  rowOverrides={rowOverrides}
+                  onOpen={props.onOpen}
+                />
+              )}
+            </div>
+          </>
+        )}
+      </SkillListRead>
+    </div>
   );
 }
 

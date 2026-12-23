@@ -1,7 +1,8 @@
 import { useMemo, type ReactNode } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { pickListing } from "@/components/settings/skill-store/skill-list-model";
+import { listRows } from "@/components/settings/skill-store/skill-list-model";
 import { SkillListTab } from "@/components/settings/skill-store/skill-list-tab";
+import { OPENING_VIEW } from "@/components/settings/skill-store/skill-list-view";
 import {
   skillListSchema,
   type SkillList,
@@ -214,25 +215,22 @@ const SKILL_LIST_QUERY = queryOptions({
 
 export function SkillListPage(): ReactNode {
   const list = useQuery(SKILL_LIST_QUERY);
-  const listing = useMemo(
+  const rows = useMemo(
     () =>
       list.data === undefined || list.data === null
         ? undefined
-        : pickListing(PICK, list.data),
+        : listRows(ENVIRONMENT, list.data),
     [list.data],
   );
   return (
     <div style={{ width: WIDTH_PX }} className="bg-background text-foreground">
       <SkillListTab
         pick={PICK}
-        list={list}
-        listing={listing}
+        rows={rows}
         failed={false}
         onRetry={noop}
-        search=""
+        view={OPENING_VIEW}
         onSearch={noop}
-        onPick={noop}
-        onChangeNewSkills={noop}
         onOpen={noop}
       />
     </div>
