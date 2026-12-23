@@ -62,6 +62,7 @@ vi.mock("@/lib/bots-in-tasks", async (importOriginal) => ({
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: () => undefined,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,
