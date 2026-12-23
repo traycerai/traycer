@@ -668,7 +668,12 @@ function keepUnmerged(
 ): Block[] | null {
   if (authored.id === base.id && !typesIn(base, authored)) {
     if (!deletesIn(base, authored)) return null;
-    if (onlyDeletesIn(base, authored)) return [seed];
+    // The seed's block may already be exactly the writer's: the same text,
+    // formatting, kind, level and tick. It stays alone only because they typed
+    // nothing here. A single letter, and their block comes in, twice if need be:
+    // two people may have written the same words.
+    if (seed.key === authored.key || onlyDeletesIn(base, authored))
+      return [seed];
   }
   return seed.key === base.key && typesOn(base, authored)
     ? null
@@ -720,25 +725,21 @@ function typesIn(base: Block | undefined, authored: Block): boolean {
   ).some(({ from, to }) => from < to);
 }
 
-interface ContentPart {
-  readonly text: string;
-  /** Its marks, or for anything but text what it is and its attributes. */
-  readonly look: string;
-}
-
-/** The block's content, letter by letter. */
-function contentParts(block: Block): ContentPart[] {
+/**
+ * The block's content: each letter with its marks, and whatever is not text with
+ * its attributes.
+ */
+function contentParts(block: Block): string[] {
   const value = block.body.values.get(block.child);
   if (!value) return [];
-  const parts: ContentPart[] = [];
+  const parts: string[] = [];
   const add = (node: ProseMirrorNode): void => {
     if (node.isText) {
-      const look = JSON.stringify(node.marks);
-      for (const text of node.text ?? "") parts.push({ text, look });
+      const marks = JSON.stringify(node.marks);
+      for (const letter of node.text ?? "") parts.push(letter + marks);
       return;
     }
-    const look = JSON.stringify([node.type.name, node.attrs, node.marks]);
-    parts.push({ text: node.isLeaf ? LEAF : "\n", look });
+    parts.push(JSON.stringify([node.type.name, node.attrs, node.marks]));
     node.forEach(add);
   };
   if ("type" in value) add(value);
@@ -746,22 +747,14 @@ function contentParts(block: Block): ContentPart[] {
   return parts;
 }
 
-/** Whether what the writer left of the block looks the way it did. */
+/** Whether all that the writer left of the block was in it, and looked so. */
 function onlyDeletesIn(base: Block, authored: Block): boolean {
-  const before = contentParts(base);
-  const after = contentParts(authored);
-  const deleted = textChanges(
-    before.map(({ text }) => text),
-    after.map(({ text }) => text),
-  );
-  const left = before.filter(
-    (_, at) =>
-      !deleted.some(({ baseFrom, baseTo }) => baseFrom <= at && at < baseTo),
-  );
-  return (
-    left.length === after.length &&
-    left.every(({ look }, at) => look === after[at].look)
-  );
+  const left = contentParts(authored);
+  let found = 0;
+  for (const part of contentParts(base)) {
+    if (part === left[found]) found += 1;
+  }
+  return found === left.length;
 }
 
 /**
@@ -909,7 +902,8 @@ function validContainerChildren(
 /**
  * Whether the writer ticked the task, or set another attribute of the block,
  * and the server does not say what arrived. It is then set in the block as the
- * server has it. A second block would stand beside it with the same text.
+ * server has it. A task ticked there already stays ticked. A second block would
+ * stand beside it with the same text.
  */
 function setsUnanswered(
   base: Block,
@@ -928,17 +922,12 @@ function mergeContainer(
   const original = container(base);
   const edited = container(authored);
   const peer = container(seed);
-  if (
-    !original ||
-    !edited ||
-    !peer ||
-    !(
-      original.value.sameMarkup(edited.value) ||
-      setsUnanswered(base, authored, placing)
-    ) ||
-    !original.value.sameMarkup(peer.value)
-  )
-    return null;
+  if (!original || !edited || !peer) return null;
+  const isUnchanged = original.value.sameMarkup(peer.value);
+  const isMergeable = setsUnanswered(base, authored, placing)
+    ? isUnchanged || edited.value.sameMarkup(peer.value)
+    : isUnchanged && original.value.sameMarkup(edited.value);
+  if (!isMergeable) return null;
   const before = original.element;
   const local = edited.element;
   const fresh = peer.element;
