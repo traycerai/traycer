@@ -139,6 +139,7 @@ describe("Layout section placement and digit reassignment", () => {
       "Connectors",
       "Skills",
       "Permissions",
+      "Message review",
       "Agents",
       "Model routing",
       "Variables & shells",
