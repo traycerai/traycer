@@ -836,7 +836,7 @@ export const MAX_ARTIFACT_PLACED_SNAPSHOT_BASE64_CHARS = 2_800;
 
 const placedIdSchema = lazySchema(() => z.string().min(1).max(128));
 
-export const artifactPlacedEditsSchema = lazySchema(() =>
+export const artifactPlacingSchema = lazySchema(() =>
   z.object({
     /** The client's own name for this placing, repeated in a refusal. */
     placedId: placedIdSchema,
@@ -868,7 +868,7 @@ export const artifactPlacedEditsSchema = lazySchema(() =>
       ),
   }),
 );
-export type ArtifactPlacedEdits = z.infer<typeof artifactPlacedEditsSchema>;
+export type ArtifactPlacing = z.infer<typeof artifactPlacingSchema>;
 
 export const artifactSubscribeClientFrameSchemaV18 = lazySchema(() => {
   const [applyUpdate, ...others] =
@@ -876,7 +876,7 @@ export const artifactSubscribeClientFrameSchemaV18 = lazySchema(() => {
   return z.discriminatedUnion("kind", [
     applyUpdate.extend({
       /** Only on the message that places edits of earlier documents. */
-      placed: artifactPlacedEditsSchema.optional(),
+      placed: artifactPlacingSchema.optional(),
     }),
     ...others,
   ]);
