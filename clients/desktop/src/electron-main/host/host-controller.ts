@@ -4121,12 +4121,16 @@ export class HostController {
         // on the shared registration lock (a concurrent respawn/activation
         // cycle can be mid-cycle right now) - re-check right before the
         // bootout actually runs, so a host that picked up real work while
-        // queued isn't killed anyway.
+        // queued isn't killed anyway. Only up to the bootout: after it there
+        // is no host to be idle, and asking again would leave the service
+        // stopped and unregistered.
         const status = await registerHostLoginItemWithAttempt(
           capability,
           this.layout.rootDir,
-          async () => (await probeHostBusyVerdict(this.layout)) === "idle",
-          async () => !(await this.hasPublishedBelowFloorHost()),
+          async () => true,
+          async () =>
+            (await probeHostBusyVerdict(this.layout)) === "idle" &&
+            !(await this.hasPublishedBelowFloorHost()),
         );
         return {
           status,

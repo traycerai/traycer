@@ -383,7 +383,7 @@ export function createComposerToolbarStore(
   };
   const policyFor = (state: ComposerToolbarState): ToolbarSurfacePolicy => ({
     ...policy,
-    holdsModel: state.sandboxRunTarget !== null,
+    holdsModel: sandboxHoldsModel(state),
     account: presentedAccount(state),
   });
   const initialCatalog: ComposerToolbarCatalog = {
@@ -962,14 +962,26 @@ export function settingsFromDerived(
   });
 }
 
+/**
+ * A resting chat's Traycer models are listed by the cloud catalog, which does
+ * speak for its sandbox: one no longer offered resolves as in an awake chat.
+ */
+function sandboxHoldsModel(state: ComposerToolbarState): boolean {
+  return (
+    state.sandboxRunTarget === "staged" ||
+    (state.sandboxRunTarget === "resting" &&
+      state.values.selection.harnessId !== "traycer")
+  );
+}
+
 /** The surface's fixed choices, threaded into every derive together. */
 interface ToolbarSurfacePolicy {
   readonly purpose: ComposerToolbarPurpose;
   readonly reasoningFallback: ReasoningFallback;
   /**
-   * The send runs on a sandbox, staged or resting, so the pick's model is held
-   * as it is, name included, whatever this catalog lists. No catalog moves the
-   * chip off it; the sandbox says whether it runs that model.
+   * The send runs on a sandbox this catalog does not speak for, so the pick's
+   * model is held as it is, name included, whatever is listed here. No catalog
+   * moves the chip off it; the sandbox says whether it runs that model.
    */
   readonly holdsModel: boolean;
   readonly account: DefaultAccount | null;

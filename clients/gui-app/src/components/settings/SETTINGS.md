@@ -1023,7 +1023,9 @@ Account; the rest is the app itself.
   or reads **Session details unavailable** when none of those are present. The
   timeline is **Created** {relative} · **Last seen** {relative}, **Signed out**
   {relative}, or **Signing out**. The icon is decorative. **Sign out** is on
-  the row; **Sign out everywhere** is on the list.
+  the row; **Sign out everywhere** is on the list. Below the list, **GitHub for
+  bots and sandboxes** shows the person's own linked GitHub login with
+  **Unlink**, the same on every environment and only while they are linked.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
   Environment switcher. On desktop, the card switches directly between

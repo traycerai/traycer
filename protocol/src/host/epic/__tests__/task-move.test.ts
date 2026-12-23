@@ -234,6 +234,14 @@ describe("task move cloud routes", () => {
           outcome: "deferred",
           canConnectToPrevent: false,
         },
+        {
+          chatId: "chat-4",
+          provider: "jira",
+          scopeLabel: "PAY",
+          outcome: "may_pause",
+          keepsRunning: true,
+          canConnectToPrevent: false,
+        },
       ],
     });
     expect(preview.bindingImpacts).toEqual([
@@ -258,7 +266,16 @@ describe("task move cloud routes", () => {
         outcome: "unknown",
         canConnectToPrevent: false,
       },
+      {
+        chatId: "chat-4",
+        provider: "jira",
+        scopeLabel: "PAY",
+        outcome: "may_pause",
+        keepsRunning: true,
+        canConnectToPrevent: false,
+      },
     ]);
+    expect(preview.bindingImpacts[1]).not.toHaveProperty("keepsRunning");
   });
 
   it("names the agents whose connector binding or thread a move paused", () => {

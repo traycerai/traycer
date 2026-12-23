@@ -60,9 +60,11 @@ import {
 } from "@/lib/epics/report-epic-create-refusal";
 import {
   ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY,
-  isAttachEnvironmentUnsupported,
   isAttachPromotionPending,
   pressedSignInCurrent,
+  stagedAttachRefusalLine,
+  stagedAttachRefused,
+  stagedTeamPlanRefusalLine,
   useEpicAttachmentClient,
   useEpicAttachEnvironment,
 } from "@/hooks/epic/use-epic-attach-environment-mutation";
@@ -3581,27 +3583,19 @@ export function useLandingComposerActions(
         forgetCreate();
         giveBack();
       };
-      /** Says why, and deletes a task that had not reached the cloud once its message is back. */
-      const settleAttachRefusal = (
-        error: unknown,
-        returned: LandingGiveBack["kind"] | null,
-      ): void => {
-        const line = landingAttachRefusalLine(
-          classifySendRefusal(error),
-          returned,
-        );
-        if (line !== null) toastSendRefusal(error, line);
-        if (returned === null || !isAttachPromotionPending(error)) return;
-        void discardCreatedIfEmpty({ epicId, hostId }).then((discarded) => {
-          if (discarded) forgetCreate();
-        });
-      };
       const attachRefused = (error: unknown): void => {
         // The account moved on, or the person took the message back: nothing
         // here is theirs to hear about.
         if (!sameAccount() || !handed.isCurrent()) return;
         const returned = giveBack();
-        settleAttachRefusal(error, returned === null ? null : returned.kind);
+        const line =
+          stagedTeamPlanRefusalLine(error) ??
+          landingAttachRefusalLine(classifySendRefusal(error), returned);
+        if (line !== null) toastSendRefusal(error, line);
+        if (returned === null || !isAttachPromotionPending(error)) return;
+        void discardCreatedIfEmpty({ epicId, hostId }).then((discarded) => {
+          if (discarded) forgetCreate();
+        });
       };
       const presentReturn = (): void => {
         if (!authorized()) return;
@@ -3627,27 +3621,25 @@ export function useLandingComposerActions(
           (createdOwner?.kind === "team" ? createdOwner.teamId : null)
           ? args.sandboxTeamId
           : null;
-      // The task's sandbox can't serve it, so the message must not wait for
+      // The sandbox's team refused the task, so the message must not wait for
       // that sandbox: main takes it back to Drafts before the landing ends.
       // The draft opens again unless the person has left the task's tab.
       const desktopAttachRefused = async (
         handoff: DesktopLandingHandoff,
-        error: unknown,
+        error: HostRpcError,
       ): Promise<void> => {
         if (!currentDesktopIssue()) return;
         const draftId = await handoff.recoverUnissued();
         if (!authorized()) return;
-        if (draftId === null) {
-          settleAttachRefusal(error, null);
-          return;
+        // `null`: main could not take it back yet, and its driver will.
+        if (draftId !== null) {
+          if (epicTabFocused(tabId))
+            openReturnedDraft(navigate, draftId, tabId, () => {
+              if (sameAccount()) toastSavedInDrafts(draftId);
+            });
+          else toastSavedInDrafts(draftId);
         }
-        const opens = epicTabFocused(tabId);
-        if (opens)
-          openReturnedDraft(navigate, draftId, tabId, () => {
-            if (sameAccount()) toastSavedInDrafts(draftId);
-          });
-        else toastSavedInDrafts(draftId);
-        settleAttachRefusal(error, opens ? "opened" : "saved");
+        toastSendRefusal(error, stagedAttachRefusalLine(error));
       };
       const landDesktopCreate = (): void => {
         if (!currentDesktopIssue()) return;
@@ -3706,14 +3698,15 @@ export function useLandingComposerActions(
               operation,
             });
           } catch (error) {
-            if (!isAttachEnvironmentUnsupported(error)) {
-              logLandingSendStop("attach-refused", {
-                code: error instanceof HostRpcError ? error.code : null,
-              });
-              if (desktop === undefined) attachRefused(error);
-              else await desktopAttachRefused(desktop, error);
-              return;
-            }
+            logLandingSendStop("attach-refused", {
+              code: error instanceof HostRpcError ? error.code : null,
+            });
+            // Without a refusal, the unconfirmed desktop send's driver attaches
+            // again, then confirms it or gives the message back with the reason.
+            if (desktop === undefined) attachRefused(error);
+            else if (stagedAttachRefused(error))
+              await desktopAttachRefused(desktop, error);
+            return;
           }
         }
         if (desktop !== undefined) {
@@ -4066,7 +4059,7 @@ export function useLandingComposerActions(
  */
 function landingAttachRefusalLine(
   refusal: SendRefusal,
-  returned: LandingGiveBack["kind"] | null,
+  returned: LandingGiveBack | null,
 ): string | null {
   switch (refusal.kind) {
     case "silent":
@@ -4079,7 +4072,7 @@ function landingAttachRefusalLine(
         : "This task was still being set up. Send again in a moment.";
     case "failed":
       if (returned === null) return "Couldn't send your message.";
-      return returned === "opened"
+      return returned.kind === "opened"
         ? "Couldn't send your message. It's back in the composer."
         : null;
   }

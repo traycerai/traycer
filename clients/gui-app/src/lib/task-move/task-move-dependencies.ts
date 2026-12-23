@@ -73,7 +73,7 @@ export interface PreMoveBindingRow {
   readonly providerLabel: string;
   readonly catalogueId: string | null;
   readonly scopeLabel: string | null;
-  readonly outcome: TaskMoveBindingImpact["outcome"];
+  readonly outcome: TaskMoveBindingImpact["outcome"] | "keeps_running";
   readonly canConnectToPrevent: boolean;
   /** True only for a Slack binding where connecting before moving can prevent a pause and the viewer may edit the destination. */
   readonly showOpenConnectors: boolean;
@@ -108,6 +108,8 @@ export interface TaskMoveSetupModel {
   readonly mcpServers: ReadonlyArray<PreMoveMcpRow>;
   readonly otherBindings: ReadonlyArray<PreMoveBindingRow>;
   readonly alreadyConfigured: ReadonlyArray<AlreadyConfiguredItem>;
+  readonly hasRows: boolean;
+  /** Some row is not settled: anything but a link that keeps running. */
   readonly hasGaps: boolean;
   readonly summaryLine: string | null;
   readonly slackWarningLine: string | null;
@@ -496,6 +498,14 @@ function appendSecretSummaryParts(
   }
 }
 
+function keepsRunning(row: PreMoveBindingRow): boolean {
+  return row.outcome === "keeps_running";
+}
+
+function willPause(row: PreMoveBindingRow): boolean {
+  return row.outcome !== "may_pause" && !keepsRunning(row);
+}
+
 function appendBindingSummaryParts(
   parts: string[],
   slackImpacts: ReadonlyArray<PreMoveBindingRow>,
@@ -510,9 +520,7 @@ function appendBindingSummaryParts(
   } else if (slackProvisional.length > 1) {
     parts.push(`${String(slackProvisional.length)} Slack channels may pause`);
   }
-  const slackWillPause = slackImpacts.filter(
-    (row) => row.outcome !== "may_pause",
-  );
+  const slackWillPause = slackImpacts.filter(willPause);
   if (slackWillPause.length === 1) {
     const scope = slackWillPause[0].scopeLabel;
     parts.push(scope === null ? "Slack pauses" : `Slack ${scope} pauses`);
@@ -527,9 +535,7 @@ function appendBindingSummaryParts(
       plural(otherMayPause.length, "trigger may pause", "triggers may pause"),
     );
   }
-  const otherWillPause = otherBindings.filter(
-    (row) => row.outcome !== "may_pause",
-  );
+  const otherWillPause = otherBindings.filter(willPause);
   if (otherWillPause.length > 0) {
     parts.push(
       plural(
@@ -563,6 +569,14 @@ function buildPreMoveSummaryLine(input: {
     input.mcpServers.some((m) => m.status === "unchecked");
   if (parts.length === 0 && hasUnchecked) {
     parts.push(`Couldn’t check ${input.destinationLabel} setup`);
+  }
+  const kept = [...input.slackImpacts, ...input.otherBindings].filter(
+    keepsRunning,
+  ).length;
+  if (kept > 0) {
+    parts.push(
+      plural(kept, "connection keeps running", "connections keep running"),
+    );
   }
   return parts.length > 0 ? parts.join(" · ") : null;
 }
@@ -703,7 +717,11 @@ function classifyPreMoveBindings(input: {
   for (const impact of input.bindingImpacts) {
     const bot = input.botById.get(impact.chatId);
     if (bot === undefined) continue;
-    const id = `binding:${impact.chatId}:${impact.provider}:${impact.scopeLabel ?? ""}`;
+    const outcome =
+      impact.outcome === "may_pause" && impact.keepsRunning === true
+        ? "keeps_running"
+        : impact.outcome;
+    const id = `binding:${impact.chatId}:${impact.provider}:${impact.scopeLabel ?? ""}:${outcome}`;
     if (seenBindingIds.has(id)) continue;
     seenBindingIds.add(id);
     const row: PreMoveBindingRow = {
@@ -712,7 +730,7 @@ function classifyPreMoveBindings(input: {
       providerLabel: bindingProviderLabel(impact.provider),
       catalogueId: connectorCatalogueIdForProvider(impact.provider),
       scopeLabel: impact.scopeLabel,
-      outcome: impact.outcome,
+      outcome,
       canConnectToPrevent: impact.canConnectToPrevent,
       showOpenConnectors:
         impact.provider === "slack" &&
@@ -791,17 +809,17 @@ export function buildPreMoveSetup(input: {
       ? null
       : `${String(alreadyConfigured.length)} already configured in ${destination.label} (${alreadyConfigured.map((item) => item.label).join(", ")})`;
 
+  const bindings = [...slackImpacts, ...otherBindings];
+  const needsSetup = secrets.length > 0 || mcpServers.length > 0;
+
   return {
     slackImpacts,
     secrets,
     mcpServers,
     otherBindings,
     alreadyConfigured,
-    hasGaps:
-      slackImpacts.length > 0 ||
-      secrets.length > 0 ||
-      mcpServers.length > 0 ||
-      otherBindings.length > 0,
+    hasRows: needsSetup || bindings.length > 0,
+    hasGaps: needsSetup || !bindings.every(keepsRunning),
     summaryLine,
     slackWarningLine,
     alreadyConfiguredSummary,

@@ -3220,6 +3220,14 @@ export interface ChatSessionStoreOptions {
    * build these options by hand already have.
    */
   readonly fatalCloseNotification?: "raise" | "silent";
+  /**
+   * Whether the chat's own task refuses this person too. While it does not, a
+   * chat refused before it ever loaded is still opening (a new task's computer
+   * can refuse it before the cloud has the task), so its close raises no
+   * notification. OPTIONAL for the reason {@link transportSilentFor} is:
+   * absent, every refusal is final.
+   */
+  readonly taskRefusesAccess?: () => boolean;
   /** An address-open refusal is handled by the tile that filed the expectation. */
   readonly openedByAddress?: boolean;
   /** This attempt starts as a probe until a live view takes over its open stream. */
@@ -16368,9 +16376,17 @@ export function createChatSessionStoreWithNotificationDependencies(
         (options.openedByAddress === true &&
           reason.kind === "fatalError" &&
           ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code));
-      // The set-aside card says why too (`closeExplainsItself`).
+      const refusalUnsettled = (reason: StreamCloseReason): boolean =>
+        reason.kind === "fatalError" &&
+        reason.details.code === "EPIC_ACCESS_DENIED" &&
+        !get().snapshotLoaded &&
+        options.taskRefusesAccess?.() === false;
+      // The set-aside card says why too (`closeExplainsItself`), and a chat
+      // whose refusal isn't settled still shows that it is opening.
       const closeHasOwnSurface = (reason: StreamCloseReason): boolean =>
-        fatalCloseHasOwnSurface(reason) || closeExplainsItself(reason);
+        refusalUnsettled(reason) ||
+        fatalCloseHasOwnSurface(reason) ||
+        closeExplainsItself(reason);
       const recordPoolExpectationClose = (event: ChatStreamStatus): void => {
         if (
           storeReady &&

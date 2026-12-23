@@ -56,6 +56,7 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { useChatOriginalComputerRetry } from "./use-chat-original-computer-retry";
+import { useChatRefusalUnsettled } from "./use-reopen-refused-chat";
 
 // The chat tile's body before it has a transcript. Kept separate from
 // chat-tile.tsx so Fast Refresh stays intact: components only here. The arms
@@ -235,6 +236,7 @@ function useChatPreContentInput(
   const hostEntry = useHostDirectoryEntry(servingHostId);
   const ended = useEndedSandboxHost(servingHostId);
   const hostLabel = useChatTileHostLabel(frame.reachability, servingHostId);
+  const refusalUnsettled = useChatRefusalUnsettled(session?.fatalClose ?? null);
   const retries = session?.retries ?? null;
   const waitBeganAt =
     frame.wait === null ? null : chatLoadWaitBeganAt(frame.wait, retries);
@@ -257,8 +259,11 @@ function useChatPreContentInput(
       session === null
         ? null
         : {
-            fatalClose: session.fatalClose,
-            connectionStatus: session.connectionStatus,
+            // The refused chat opens again by itself: still a wait.
+            fatalClose: refusalUnsettled ? null : session.fatalClose,
+            connectionStatus: refusalUnsettled
+              ? "reconnecting"
+              : session.connectionStatus,
             retries,
             attemptsThisWait:
               frame.wait === null

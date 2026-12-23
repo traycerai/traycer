@@ -164,18 +164,18 @@ function useComposerPlacementForPin(
     overrideHostId ?? (pinFollowsEffective ? null : pin.resolvedHostId),
   );
   const submitClient = useHostClientForHostId(resolvedHostId);
-  // OVERRIDE ONLY. A pin that dies has already re-resolved to `effective` by
-  // the time submit runs - `pin.resolvedHostId` is the live host, so there is
-  // nothing here to refuse. A caller-NAMED host does not re-resolve (naming it
-  // is the request), so it is the one thing left that can be dead at submit.
+  // A caller-NAMED host and the landing composer's picked one do not
+  // re-resolve when they die: the person asked for that machine, so submit
+  // refuses. The in-Epic pin has re-resolved to a live tier by then.
   //
   // Derived from the lease, on the same rule the pin resolver uses, so the two
   // cannot disagree about what "dead" means.
   const leases = useHostLeases();
   const authorityAttached = useSelectionAuthorityAttached();
+  const namedHostId = overrideHostId ?? pin.honoredSelection;
   const namedHostDead =
-    overrideHostId !== null &&
-    isSurfacePinDeposed(overrideHostId, { authorityAttached, leases });
+    namedHostId !== null &&
+    isSurfacePinDeposed(namedHostId, { authorityAttached, leases });
   const directory = useHostDirectoryList();
   const entries = directory.data ?? null;
   const hostLabelFor = useCallback(

@@ -1844,7 +1844,7 @@ describe("tab command coordinator transactions", () => {
       expect(after?.settings).toEqual(before?.settings);
     });
 
-    it("a DEAD pinned host falls through to the app-wide effective host, exactly as the reactive pin resolver does", () => {
+    it("a DEAD pinned host stays the new draft's host, exactly as in the reactive pin resolver", () => {
       pinComposerTo(HOST_REMOTE);
       useSelectionAuthorityStore.setState({
         attached: true,
@@ -1861,10 +1861,8 @@ describe("tab command coordinator transactions", () => {
       });
       const draft = mintedDraft(activation);
 
-      expect(draft.workspace.primaryPath).toBe(LOCAL_FOLDER.path);
-      expect(draft.settings).toEqual(LOCAL_SETTINGS);
-      // The pin itself is untouched by the fallback - only its RESOLUTION
-      // moved (selection model: death never clears a pin).
+      expect(draft.workspace.primaryPath).toBe(REMOTE_FOLDER.path);
+      expect(draft.settings).toEqual(REMOTE_SETTINGS);
       expect(
         useSurfaceHostSelectionStore.getState().selections[composerKey],
       ).toBe(HOST_REMOTE);

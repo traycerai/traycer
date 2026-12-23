@@ -59,6 +59,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
 import { displayTitle } from "@/lib/display-title";
+import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
@@ -953,12 +954,6 @@ export function useEpicPermissionRole(): PermissionRole | null {
   return useMaybeEpicStore(actingPermissionRole, null);
 }
 
-function actingPermissionRole(
-  state: Pick<OpenEpicState, "permissionRole" | "confirmedPermissionRole">,
-): PermissionRole | null {
-  return state.permissionRole ?? state.confirmedPermissionRole;
-}
-
 export function useEpicSnapshotLoaded(): boolean {
   return useMaybeEpicStore((s) => s.snapshotLoaded, false);
 }
@@ -1035,6 +1030,15 @@ export function selectEpicMigrationState(
       ? { ...migration, waitingForConnection: true }
       : WAITING_FOR_MIGRATION_CONNECTION;
   return migration;
+}
+
+/**
+ * Whether the task is being converted, or its conversion failed. Its host
+ * refuses reads of the task's chats until the conversion is done. `false` with
+ * no session above, or before the host has said anything about a conversion.
+ */
+export function useEpicAwaitsConversion(): boolean {
+  return useMaybeEpicStore((s) => s.migration.status !== "idle", false);
 }
 
 /**

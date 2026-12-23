@@ -117,6 +117,24 @@ export const githubPersonUnlinkResponseSchema = lazySchema(() =>
 export const githubPersonUnlinkResponseReaderSchema = lazySchema(() =>
   githubPersonUnlinkResponseSchema.strip(),
 );
+/** `GET /api/v3/user/github/link`: null while the person has no usable link. */
+export const githubPersonLinkResponseReaderSchema = lazySchema(() =>
+  z.object({
+    link: z
+      .object({
+        login: z.string().min(1).nullable(),
+        version: githubSelectionVersion,
+      })
+      .nullable(),
+  }),
+);
+export type GithubPersonLink = NonNullable<
+  z.infer<typeof githubPersonLinkResponseReaderSchema>["link"]
+>;
+/** `DELETE /api/v3/user/github/link`: false when there was no link to end. */
+export const githubPersonLinkDeleteResponseReaderSchema = lazySchema(() =>
+  z.object({ unlinked: z.boolean() }),
+);
 
 export const slackConnectorInstallStartResponseSchema = lazySchema(() =>
   z.strictObject({

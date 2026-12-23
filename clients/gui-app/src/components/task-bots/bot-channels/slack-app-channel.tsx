@@ -134,7 +134,6 @@ function SlackAppControls(props: {
     <SlackAppSwitch
       slackApp={slackApp}
       connected={data.state === "connected" ? data : null}
-      refusal={data.state === "none" ? data.refusal : null}
       locked={locked}
       onSwitchOn={props.onSwitchOn}
     />
@@ -144,15 +143,15 @@ function SlackAppControls(props: {
 function SlackAppSwitch(props: {
   readonly slackApp: BotSlackApp;
   readonly connected: ConnectedSlackApp | null;
-  readonly refusal: SlackAppRefusal | null;
   readonly locked: boolean;
   readonly onSwitchOn: () => void;
 }): ReactNode {
-  const { slackApp, connected, refusal, locked } = props;
+  const { slackApp, connected, locked } = props;
   const [control, setControl] = useState<HTMLButtonElement | null>(null);
   const [asked, setAsked] = useState<ConnectedSlackApp | null>(null);
   const disconnecting = slackApp.holder === "disconnect";
-  const refused = refusal === null ? null : REFUSAL_COPY[refusal];
+  const refused =
+    slackApp.refusal === null ? null : REFUSAL_COPY[slackApp.refusal];
   const line =
     slackApp.failed === null ? refused : FAILED_COPY[slackApp.failed];
   const alert = line === null ? null : <SlackAppAlert line={line} />;
@@ -180,7 +179,7 @@ function SlackAppSwitch(props: {
           if (!open) setAsked(null);
         }}
         title="Disconnect Slack?"
-        description={`This deletes @${asked?.name ?? ""} and its direct messages in Slack.`}
+        description={`This removes @${asked?.name ?? ""} from Slack.`}
         cascadeSummary={null}
         blockedReason={null}
         actionLabel="Disconnect"

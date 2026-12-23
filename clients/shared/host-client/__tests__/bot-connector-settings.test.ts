@@ -153,6 +153,46 @@ describe("botConnectorSettingsViaHttp routes", () => {
       environmentId: usage.environmentId,
     });
     expect(sent[0]?.request.body).toBeNull();
+    expect(sent[0]?.request.headers).toEqual({
+      Authorization: `Bearer ${BEARER}`,
+      Accept: "application/json",
+      "x-traycer-host-capabilities": "connector-usage-appearance",
+    });
+  });
+
+  it("keeps the picture a usage answer carries for a bot", async () => {
+    const usage: ConnectorUsageResponse = {
+      environmentId: "env_01J0000000000000000000000A",
+      installs: [
+        {
+          provider: "slack",
+          installKey: "T1",
+          complete: true,
+          total: 1,
+          bots: [
+            {
+              ...BOT,
+              title: "Build bot",
+              appearance: {
+                mark: { kind: "mascot", shape: "cat" },
+                color: "#e5484d",
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const { transport } = transportAnswering(json(200, usage));
+
+    expect(
+      await call(transport, {
+        op: "usage.list",
+        environmentId: usage.environmentId,
+      }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "usage.list", usage },
+    });
   });
 
   it("lists channel options with the cursor only when one is given", async () => {

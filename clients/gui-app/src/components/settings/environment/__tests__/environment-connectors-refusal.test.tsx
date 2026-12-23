@@ -447,25 +447,15 @@ describe("the reread before a changed connector's line", () => {
 });
 
 describe("a GitHub removal on a list that was replaced", () => {
-  it.each([
-    {
-      button: "Disconnect octo-1",
-      path: GITHUB_PATHS.disconnect(githubAccount(1, {}).linkId),
-    },
-    { button: "Unlink", path: GITHUB_PATHS.unlink },
-  ])("refuses $button without sending it", async ({ button, path }) => {
+  it("refuses Disconnect without sending it", async () => {
+    const button = "Disconnect octo-1";
+    const path = GITHUB_PATHS.disconnect(githubAccount(1, {}).linkId);
     const world = newWorld([githubAccount(1, {})]);
-    world.personLinked = true;
     const harness = mountGithub(world, "editor", [], []);
     answerEnvironmentB(harness, world);
     openSettings(harness);
     await waitFor(() => requireSingleItem("GitHub"));
-    // Unlink sends from its confirmation, which opens before the list moves.
-    if (button === "Unlink") await press("GitHub", button);
-    const scope =
-      button === "Unlink"
-        ? await screen.findByRole("dialog")
-        : requireSingleItem("GitHub");
+    const scope = requireSingleItem("GitHub");
     const reread = holdNext(harness, SERVICES_READ);
     void rereadServices(harness);
     await reread.asked();

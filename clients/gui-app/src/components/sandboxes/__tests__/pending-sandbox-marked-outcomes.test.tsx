@@ -29,6 +29,7 @@ import {
 } from "./marked-pending-send-harness";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { SANDBOX_CANNOT_OPEN_TASK_COPY } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import {
   HostRequestAbortedError,
   HostRpcError,
@@ -152,6 +153,26 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
     await expectRecordedRefusal(row);
     expect(warning).toHaveBeenCalledTimes(1);
     expect(warning.mock.calls[0][0]).toBe(AGENT_CHAT_NOTICE);
+  });
+
+  it("refuses a create whose sandbox may not open the task, and says so once", async () => {
+    const error = vi.spyOn(toast, "error");
+    onTestFinished(() => error.mockRestore());
+    const row = await seedMarkedClaim("sending", false);
+    mocks.createChatError = new HostRpcError({
+      code: "FORBIDDEN",
+      message: "This request does not have editor access to the epic",
+      requestId: "request-1",
+      method: "epic.createChat",
+      fatalDetails: null,
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await expectRecordedRefusal(row);
+    expect(error.mock.calls.map(([message]) => message)).toEqual([
+      SANDBOX_CANNOT_OPEN_TASK_COPY,
+    ]);
   });
 
   it("records a create that may have reached the host as uncertain and offers Retry", async () => {

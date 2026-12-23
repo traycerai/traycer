@@ -13262,6 +13262,106 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
     expect(registerHostLoginItem).not.toHaveBeenCalled();
   });
 
+  // `registerHostLoginItem` asks its first callback on both sides of the
+  // bootout and its second only before it (`host-login-item.test.ts` holds
+  // that order). These stand-ins ask in the same places.
+  it("registers the service again in the same pass once the idle host is stopped", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", {
+      version: "1.7.0",
+      pid: process.pid,
+      websocketUrl: "ws://127.0.0.1:55555/rpc",
+    });
+    vi.mocked(hasUnappliedPendingLoginItemRevision).mockResolvedValue(true);
+    vi.mocked(probeHostActivityBusy).mockResolvedValue(false);
+    const exitedPid = await exitedChildPid();
+    let stopped = false;
+    let registered = false;
+    vi.mocked(registerHostLoginItem).mockImplementationOnce(
+      async (revalidate, confirmTarget) => {
+        if (revalidate === undefined || confirmTarget === null) {
+          throw new Error("the refresh cycle must pass both checks");
+        }
+        if (!(await revalidate()) || !(await confirmTarget())) {
+          return "deferred-busy";
+        }
+        // The stopped host leaves its record behind, naming a dead process.
+        writePidMetadata("production", {
+          version: "1.7.0",
+          pid: exitedPid,
+          websocketUrl: "ws://127.0.0.1:55555/rpc",
+        });
+        vi.mocked(probeHostActivityBusy).mockResolvedValue(true);
+        stopped = true;
+        if (!(await revalidate())) return "deferred-busy";
+        registered = true;
+        return "enabled";
+      },
+    );
+    vi.mocked(waitForHostReady).mockResolvedValue({
+      ready: true,
+      version: "1.7.0",
+      pid: process.pid,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      reason: "ready",
+    });
+
+    const outcome =
+      await controller.applyPendingLoginItemRevisionIfIdle("outside-lane");
+
+    expect(stopped).toBe(true);
+    expect(registered).toBe(true);
+    expect(outcome).toEqual({
+      kind: "ok",
+      value: { running: true, version: "1.7.0" },
+    });
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a host running that picked up work before the stop", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", {
+      version: "1.7.0",
+      pid: process.pid,
+      websocketUrl: "ws://127.0.0.1:55555/rpc",
+    });
+    vi.mocked(hasUnappliedPendingLoginItemRevision).mockResolvedValue(true);
+    vi.mocked(probeHostActivityBusy).mockResolvedValue(false);
+    let stopped = false;
+    vi.mocked(registerHostLoginItem).mockImplementationOnce(
+      async (revalidate, confirmTarget) => {
+        if (revalidate === undefined || confirmTarget === null) {
+          throw new Error("the refresh cycle must pass both checks");
+        }
+        // Work arrives while the cycle waits for the registration lock.
+        vi.mocked(probeHostActivityBusy).mockResolvedValue(true);
+        if (!(await revalidate()) || !(await confirmTarget())) {
+          return "deferred-busy";
+        }
+        stopped = true;
+        return "enabled";
+      },
+    );
+
+    expect(
+      await controller.applyPendingLoginItemRevisionIfIdle("outside-lane"),
+    ).toBeNull();
+
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+    expect(stopped).toBe(false);
+    expect(waitForHostReady).not.toHaveBeenCalled();
+  });
+
   it("pre-flights requires-approval, quarantines, and fails without ever bootout-ing the running host", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     const controller = newController("production");
