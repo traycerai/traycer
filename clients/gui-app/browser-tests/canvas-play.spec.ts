@@ -41,7 +41,8 @@ interface PinWatcherWindow extends Window {
   __stopPinWatcher?: () => PinWatchResult;
 }
 interface LaggingSchedulerWindow extends Window {
-  __lagSchedulerForMs?: (durationMs: number) => void;
+  __lagNextPassiveTurns?: (turns: number) => void;
+  __deferredPassiveTurns?: () => number;
 }
 
 function board(page: Page, title: string) {
@@ -2658,15 +2659,17 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     // React commits a frame's viewport and schedules passive effects (including
     // xyflow's `useViewportSync`) via MessageChannel from inside that work turn.
     // On a loaded runner BeginMainFrame ticks the next animation frame before
-    // that passive-effect macrotask runs; deferring passive flushes planted from
-    // inside a scheduler turn behind one animation frame reproduces that order.
+    // that passive-effect macrotask runs; deferring a bounded count of passive
+    // flushes planted from inside a scheduler turn behind one animation frame
+    // reproduces that order without relying on wall-clock duration.
     await page.addInitScript(() => {
-      let lagUntil = 0;
-      (window as LaggingSchedulerWindow).__lagSchedulerForMs = (
-        durationMs: number,
-      ): void => {
-        lagUntil = performance.now() + durationMs;
+      let remainingDeferrals = 0;
+      let deferredTurns = 0;
+      const probeWindow = window as LaggingSchedulerWindow;
+      probeWindow.__lagNextPassiveTurns = (turns: number): void => {
+        remainingDeferrals = turns;
       };
+      probeWindow.__deferredPassiveTurns = (): number => deferredTurns;
       const OriginalChannel = window.MessageChannel;
       class LaggingPassiveChannel extends OriginalChannel {
         constructor() {
@@ -2675,7 +2678,8 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
           let deferNext = false;
           const postToPort2 = this.port2.postMessage.bind(this.port2);
           this.port2.postMessage = (message: unknown): void => {
-            if (inSchedulerTurn && performance.now() < lagUntil) {
+            if (inSchedulerTurn && remainingDeferrals > 0) {
+              remainingDeferrals -= 1;
               deferNext = true;
             }
             postToPort2(message);
@@ -2710,14 +2714,14 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
                       inSchedulerTurn = false;
                     }
                   };
-                  if (deferNext && performance.now() < lagUntil) {
+                  if (deferNext) {
                     deferNext = false;
+                    deferredTurns += 1;
                     window.requestAnimationFrame(() => {
                       window.setTimeout(run, 0);
                     });
                     return;
                   }
-                  deferNext = false;
                   run();
                 });
               },
@@ -2739,7 +2743,7 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
       const observer = new ResizeObserver((entries) => {
         if ((entries[0]?.contentRect.width ?? initial) < initial) {
           observer.disconnect();
-          (window as LaggingSchedulerWindow).__lagSchedulerForMs?.(350);
+          (window as LaggingSchedulerWindow).__lagNextPassiveTurns?.(8);
         }
       });
       observer.observe(target);
@@ -2750,6 +2754,12 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
       .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
       .toBeLessThan(stageBefore.width);
     await waitForRevealCentred(page, boardOffCentre, 8);
+    expect(
+      await page.evaluate(
+        () =>
+          (window as LaggingSchedulerWindow).__deferredPassiveTurns?.() ?? 0,
+      ),
+    ).toBeGreaterThan(0);
 
     const stageBox = await boxOf(stage(page));
     const boardBox = await boxOf(page.locator('iframe[title="B"]'));

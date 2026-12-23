@@ -2080,18 +2080,20 @@ describe("CanvasArtifactEditor wheel settling", () => {
     expect(sourceForBoard).toHaveBeenCalledWith(FAR);
   });
 
-  it("ignores a lagging {sync: true} echo carrying an older viewport", () => {
-    mountWheelEditor();
+  it("keeps the newer viewport and settles its boards when a lagging {sync: true} end replaces the real move-end", () => {
+    const { sourceForBoard } = mountWheelEditor();
     const opening = flow.viewport;
     if (opening === null) throw new Error("the canvas never opened");
 
-    fireEvent.wheel(stageElement(), { deltaX: 4000, deltaY: 0 });
-    applyWheelFrame();
-    const panned = flow.viewport;
-    if (panned === null) throw new Error("the canvas never panned");
+    // Pan by hand onto FAR without delivering the mouseup's own onMoveEnd:
+    // xyflow shares one 0ms end timer across real moves and syncs, so a lagging
+    // sync clears the real end timer and delivers only its own `{ sync: true }` end.
+    const panned = { x: -400, y: 100, zoom: 0.6 };
     act(() => {
-      vi.advanceTimersByTime(200);
+      flow.onMoveStart?.(new MouseEvent("mousedown"), opening);
+      flow.onMove?.(new MouseEvent("mousemove"), panned);
     });
+    expect(sourceForBoard).not.toHaveBeenCalledWith(FAR);
 
     const onMove = flow.onMove;
     const onMoveEnd = flow.onMoveEnd;
@@ -2103,6 +2105,7 @@ describe("CanvasArtifactEditor wheel settling", () => {
     });
 
     expect(flow.viewport).toEqual(panned);
+    expect(sourceForBoard).toHaveBeenCalledWith(FAR);
   });
 
   it("hands React Flow a queued pan when the settle comes before any animation frame", () => {

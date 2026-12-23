@@ -1974,8 +1974,15 @@ function CanvasEditorSurface({
                       setViewport(value);
                     }}
                     onMoveEnd={(event, value) => {
-                      if (activeFullscreen !== null || isSyncMove(event))
+                      if (activeFullscreen !== null) return;
+                      if (isSyncMove(event)) {
+                        // A sync end replaces xyflow's pending end timer for
+                        // the move before it, so settle at the newest view
+                        // while ignoring the sync's stale value.
+                        if (!wheelSettling() && !revealGliding())
+                          setSettledViewport(viewportRef.current);
                         return;
+                      }
                       // Lifting the fingers is the pinch's last move: the
                       // zoom is drawn once it has been quiet, not here.
                       if (fingersMoved(event) && followPinch(value)) return;
