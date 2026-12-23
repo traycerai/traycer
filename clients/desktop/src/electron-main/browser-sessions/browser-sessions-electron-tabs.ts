@@ -1002,7 +1002,11 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       const changed =
         coordinator === null
           ? "document"
-          : coordinator.changedSince(binding.tabId, command.frameDocument);
+          : coordinator.changedSince(
+              binding.tabId,
+              command.frameDocument,
+              command.kind === "cdpDispatchTouchEvent",
+            );
       if (changed === "document")
         return NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE;
       if (

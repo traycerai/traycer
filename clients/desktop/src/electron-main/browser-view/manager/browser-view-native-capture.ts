@@ -311,21 +311,21 @@ export class BrowserViewNativeCapture {
         releaseTouchZoom = debugSession.subscribeTouchZoom({
           pageScale: (pageScaleFactor, ended) => {
             this.observeGuestScroll(entry, ended ? "end" : "update");
-            const navGen = source.settledNavigationGeneration();
+            const navGen = source.documentGeneration();
             if (navGen !== null) sink.pageScale(navGen, pageScaleFactor);
           },
           tapSettled: () => {
-            const navGen = source.settledNavigationGeneration();
+            const navGen = source.documentGeneration();
             if (navGen !== null) sink.tapSettled(navGen);
           },
         });
         releaseTouchGestures = debugSession.subscribeTouchGestures({
           touchGesture: (report) => {
-            const navGen = source.settledNavigationGeneration();
+            const navGen = source.documentGeneration();
             if (navGen !== null) sink.touchGesture(navGen, report);
           },
           touchGlide: (active) => {
-            const navGen = source.settledNavigationGeneration();
+            const navGen = source.documentGeneration();
             if (navGen !== null) sink.touchGlide(navGen, active);
           },
         });
@@ -363,6 +363,7 @@ export class BrowserViewNativeCapture {
         if (started) this.captureEnded(entry, source);
       },
       settledNavigationGeneration: () => source.settledNavigationGeneration(),
+      documentGeneration: () => source.documentGeneration(),
       newestViewGeneration: () => source.newestViewGeneration(),
     };
   }
@@ -466,7 +467,7 @@ export class BrowserViewNativeCapture {
     }
   }
 
-  /** The guest's top frame started, committed or stopped loading. */
+  /** What the guest's top frame does on its way to another document. */
   observeNavigation(
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -479,6 +480,7 @@ export class BrowserViewNativeCapture {
       entry.debugSession?.notifyTouchNavigationStarted();
     }
     if (event === "start") state.outstanding += 1;
+    if (event === "ready") state.outstanding = Math.min(state.outstanding, 1);
     if (event === "commit") {
       state.outstanding = Math.max(0, state.outstanding - 1);
       state.committedAtMs = performance.now();
@@ -495,6 +497,11 @@ export class BrowserViewNativeCapture {
       entry.debugSession?.notifyTouchNavigationSettled();
     }
     for (const listener of Array.from(state.listeners)) listener(event);
+  }
+
+  /** A navigation of the guest's top frame has yet to commit, fail or stop. */
+  isPageChanging(entry: BrowserViewEntry): boolean {
+    return (this.navigations.get(entry)?.outstanding ?? 0) > 0;
   }
 
   /** A guest's dialogs are the relay's from its first document on. */

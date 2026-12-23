@@ -157,6 +157,35 @@ describe("sandboxRefusalCopyFor", () => {
 });
 
 describe("sandboxRefusalCopyFor brokered-egress codes", () => {
+  it("renders the encoded-header refusal by its exact typed code", () => {
+    const copy = sandboxRefusalCopyFor(
+      "placeholder_not_replaced_in_header",
+      "gateway detail",
+    );
+    expect(copy).toEqual({
+      code: "placeholder_not_replaced_in_header",
+      headline: "Request not sent",
+      description:
+        "This request had the placeholder for the secret in a request header, but encoded or added to another value, where it is never replaced, so it was not sent. Put the placeholder in the header as it is.",
+      hostDetail: "gateway detail",
+    });
+  });
+
+  it("matches the encoded-header refusal prefix only when no typed code is present", () => {
+    expect(
+      sandboxRefusalCopyFor(
+        null,
+        "placeholder_not_replaced_in_header: header was encoded",
+      ),
+    ).toEqual({
+      code: "placeholder_not_replaced_in_header",
+      headline: "Request not sent",
+      description:
+        "This request had the placeholder for the secret in a request header, but encoded or added to another value, where it is never replaced, so it was not sent. Put the placeholder in the header as it is.",
+      hostDetail: "header was encoded",
+    });
+  });
+
   it("renders connector_offline with the approved transcript sentence by code", () => {
     const copy = sandboxRefusalCopyFor(
       "connector_offline",

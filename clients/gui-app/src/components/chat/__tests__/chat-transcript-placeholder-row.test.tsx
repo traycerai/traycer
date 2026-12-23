@@ -1,7 +1,10 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
-import { PlaceholderPaintLogContext } from "@/components/chat/chat-placeholder-paint-log";
+import {
+  BlankPlaceholdersContext,
+  PlaceholderPaintLogContext,
+} from "@/components/chat/chat-placeholder-paint-log";
 import { appLogger } from "@/lib/logger";
 import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
 import { ChatTranscriptPlaceholderRow } from "@/components/chat/chat-transcript-placeholder-row";
@@ -266,27 +269,38 @@ describe("placeholder paint log", () => {
         disconnect(): void {}
       },
     );
-    const view = render(
-      <PlaceholderPaintLogContext
-        value={{
-          epicId: "epic-1",
-          chatId: "chat-1",
-          botView: true,
-          visible: reader.visible,
-          atEndRef: { current: reader.atEnd },
-          transcriptRef: { current: emptyTranscriptWindow() },
-          getScroller: () => document.body,
-        }}
-      >
-        <ChatTranscriptPlaceholderRow
-          entry={entry({ role: "assistant", byteLength: 10 })}
-          ordinal={3}
-          heightMemory={null}
-        />
-      </PlaceholderPaintLogContext>,
+    const atEndRef = { current: reader.atEnd };
+    const source = {
+      epicId: "epic-1",
+      chatId: "chat-1",
+      botView: true,
+      visible: reader.visible,
+      atEndRef,
+      transcriptRef: { current: emptyTranscriptWindow() },
+      getScroller: () => document.body,
+    };
+    const skeletonRow = entry({ role: "assistant", byteLength: 10 });
+    const tree = (blank: boolean) => (
+      <PlaceholderPaintLogContext value={source}>
+        <BlankPlaceholdersContext value={blank}>
+          <ChatTranscriptPlaceholderRow
+            entry={skeletonRow}
+            ordinal={3}
+            heightMemory={null}
+          />
+        </BlankPlaceholdersContext>
+      </PlaceholderPaintLogContext>
     );
+    const view = render(tree(false));
     return {
       info,
+      reachEnd: () => {
+        const observed = reports.length;
+        atEndRef.current = true;
+        view.rerender(tree(true));
+        // The browser reports a row already on screen to each new observer.
+        reports.slice(observed).forEach((report) => report(true));
+      },
       unmount: view.unmount,
       reportOnScreen: (onScreen: boolean) =>
         reports.forEach((report) => report(onScreen)),
@@ -318,6 +332,14 @@ describe("placeholder paint log", () => {
     vi.advanceTimersByTime(1000);
     row.unmount();
     expect(row.info.mock.calls).toEqual([shown, clearedAfter(250)]);
+  });
+
+  it("records nothing for a row already on screen when the reader reaches the end", () => {
+    const row = mountRow({ atEnd: false, visible: true });
+    row.reportOnScreen(true);
+    row.reachEnd();
+    row.unmount();
+    expect(row.info).not.toHaveBeenCalled();
   });
 
   it.each([
