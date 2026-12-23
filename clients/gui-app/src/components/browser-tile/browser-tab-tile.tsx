@@ -54,6 +54,10 @@ import {
   useBrowserPeekFrameOwner,
   useLastBrowserPeekFrame,
 } from "@/lib/browser-view/sessions/peek-frame-cache";
+import {
+  takePersonTileOpening,
+  usePersonOpenedTile,
+} from "@/lib/browser-view/tiles/person-tile-opening";
 import { useDesktopWindowId } from "@/lib/windows/desktop-window-id";
 import {
   hostLabelAtSentenceStart,
@@ -416,6 +420,39 @@ function streamsTab(
       props.remoteDesktopAcceptance,
     )
   );
+}
+
+/**
+ * What a person's opening of this tile still has to do. `"ask"`: its page is
+ * live headless on the host, which moves the browser here when asked for that
+ * page. `"wait"`: the tab is not known, or not live, yet. `"done"`: it is
+ * native, crashed, or this client cannot take it.
+ *
+ * A dormant tab waits even though the activation effect asks for it: the host
+ * takes that ask for a restored tile's own and only wakes the tab where the
+ * browser is.
+ */
+function personOpeningStep(args: {
+  readonly sessions: BrowserSessionsState;
+  readonly session: BrowserSessionInfo | undefined;
+  readonly tab: BrowserSessionInfo["tabs"][number] | undefined;
+}): "ask" | "wait" | "done" {
+  const { sessions, session, tab } = args;
+  if (!sessions.inventoryReady) return "wait";
+  if (
+    !sessions.canMaterializeElectron ||
+    sessions.remoteDesktopAcceptance !== null
+  ) {
+    return "done";
+  }
+  if (session === undefined || tab === undefined) return "wait";
+  if (session.runtime.kind === "electron" || tab.status === "crashed") {
+    return "done";
+  }
+  return session.runtime.kind === "headless" &&
+    (tab.status === "ready" || tab.status === "navigating")
+    ? "ask"
+    : "wait";
 }
 
 interface StreamedTabPresentation {
@@ -1445,6 +1482,19 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     attachRequestedTabIdRef.current = props.node.tabId;
     sendAttachTab();
   }, [props.node.tabId, sendAttachTab, shouldRequestAttach]);
+  const openedByPerson = usePersonOpenedTile(props.node.instanceId);
+  const openingStep = personOpeningStep({ sessions, session, tab });
+  useEffect(() => {
+    if (!openedByPerson || !props.visible || openingStep === "wait") return;
+    const current = takePersonTileOpening(props.node.instanceId);
+    if (current && openingStep === "ask") sendAttachTab();
+  }, [
+    openedByPerson,
+    openingStep,
+    props.node.instanceId,
+    props.visible,
+    sendAttachTab,
+  ]);
 
   const onRequestClose = props.onRequestClose;
   useEffect(() => {
