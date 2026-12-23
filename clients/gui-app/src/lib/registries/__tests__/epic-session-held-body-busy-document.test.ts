@@ -11,12 +11,36 @@ import {
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import { SESSION_RECORDS_WAIT_MS } from "@/stores/epics/open-epic/runtime/session-records";
 
+/** While set, the app finds no place for an edit in the document. */
+const replay = vi.hoisted((): { findsNoPlace: () => boolean } => ({
+  findsNoPlace: () => false,
+}));
+vi.mock(
+  "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay",
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import("@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay")
+      >();
+    return {
+      ...original,
+      stageArtifactBodyReplay: (
+        ...args: Parameters<typeof original.stageArtifactBodyReplay>
+      ) =>
+        replay.findsNoPlace()
+          ? { kind: "unplaced" as const }
+          : original.stageArtifactBodyReplay(...args),
+    };
+  },
+);
+
 let reset: (() => void) | null = null;
 beforeEach(() => {
   reset = prepareHeldBodyReleaseWorld();
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  replay.findsNoPlace = () => false;
   reset?.();
   reset = null;
 });
@@ -51,28 +75,33 @@ function runLongWaitsOn(now: () => number): () => void {
  * The person typed `there`, which arrived. Then they typed `held`, and with
  * `deletes` they deleted `words` before it, and the connection was gone before
  * that was sent. Someone else types once in each second for which `isTyping`
- * holds. Until `composesUntil` the person composes a character, and nothing can
- * be placed. Gives the second in which `held` was placed, and the lines the
+ * holds. Until `blockedUntil` nothing can be placed, because of `blockedBy`.
+ * Gives the second in which `held` was placed, and the lines the
  * person wrote in.
  */
 async function placeInBusyDocument({
   name,
   deletes,
-  composesUntil,
+  blockedUntil,
+  blockedBy,
   isTyping,
 }: {
   readonly name: string;
   readonly deletes: boolean;
-  readonly composesUntil: number;
+  readonly blockedUntil: number;
+  readonly blockedBy: "composing" | "no place found";
   readonly isTyping: (second: number) => boolean;
 }): Promise<{ second: number; lines: readonly string[] }> {
   let second = 0;
+  const isBlocked = (by: typeof blockedBy) =>
+    by === blockedBy && second < blockedUntil;
+  replay.findsNoPlace = () => isBlocked("no place found");
   const rig = await openReleaseRig({
     name: `busy-document-${name}`,
     paragraphs: ["published words", "other line"],
     staysOnComputer: false,
     minors: { pool: 7, computer: 7 },
-    editorDrain: () => second >= composesUntil,
+    editorDrain: () => !isBlocked("composing"),
   });
   await rig.type(edits.append(0, "there"));
   rig.serversRecordWhatArrived("sent");
@@ -111,7 +140,8 @@ it("places held edits exactly at the first pause as long as an answer takes", as
   const { second, lines } = await placeInBusyDocument({
     name: "pause",
     deletes: true,
-    composesUntil: 0,
+    blockedUntil: 0,
+    blockedBy: "composing",
     isTyping: (at) => at < 10,
   });
 
@@ -124,7 +154,8 @@ it("places held words after a minute when others never pause, without what an an
   const { second, lines } = await placeInBusyDocument({
     name: "words",
     deletes: false,
-    composesUntil: 0,
+    blockedUntil: 0,
+    blockedBy: "composing",
     isTyping: () => true,
   });
 
@@ -133,24 +164,30 @@ it("places held words after a minute when others never pause, without what an an
   expect(second).toBeLessThan(66);
 }, 20_000);
 
-it("counts that minute from the first question, also when an answer came and nothing could be placed", async () => {
-  const { second, lines } = await placeInBusyDocument({
-    name: "composing",
-    deletes: true,
-    composesUntil: 40,
-    isTyping: (at) => at >= 40 || at % 8 === 0,
-  });
+it.each(["composing", "no place found"] as const)(
+  "counts that minute from the first question, also when an answer came and nothing could be placed (%s)",
+  async (blockedBy) => {
+    const { second, lines } = await placeInBusyDocument({
+      name: `blocked-${blockedBy === "composing" ? "composing" : "place"}`,
+      deletes: true,
+      blockedUntil: 40,
+      blockedBy,
+      isTyping: (at) => at >= 40 || at % 8 === 0,
+    });
 
-  expect(lines).toEqual(["published words there", "published there held"]);
-  expect(second).toBeGreaterThan(55);
-  expect(second).toBeLessThan(66);
-}, 20_000);
+    expect(lines).toEqual(["published words there", "published there held"]);
+    expect(second).toBeGreaterThan(55);
+    expect(second).toBeLessThan(66);
+  },
+  20_000,
+);
 
 it("repeats no held deletion after that minute", async () => {
   const { lines } = await placeInBusyDocument({
     name: "deletion",
     deletes: true,
-    composesUntil: 0,
+    blockedUntil: 0,
+    blockedBy: "composing",
     isTyping: () => true,
   });
 
