@@ -1,0 +1,136 @@
+import { describe, expect, it } from "vitest";
+import {
+  GITLAB_PROJECT_CHOICES_LIMIT,
+  GITLAB_PROJECT_LIMIT,
+  gitlabProjectChoicesResponseReaderSchema,
+  gitlabProjectChoicesResponseSchema,
+  gitlabProjectsResponseReaderSchema,
+  gitlabProjectsResponseSchema,
+  gitlabProjectsSaveBodySchema,
+} from "@traycer/protocol/environment/gitlab-projects";
+
+const HANDLE = "aZ09_-".padEnd(43, "b");
+const summary = { all: false, count: 2 };
+const project = { id: "42", name: "acme/web", selected: true };
+const choices = { handle: HANDLE, all: false, more: true, projects: [project] };
+const picked = (ids: readonly string[]) => ({
+  handle: HANDLE,
+  projects: { mode: "picked", ids },
+});
+const ids = (count: number) =>
+  Array.from({ length: count }, (_, index) => String(index + 1));
+const choicesOf = (count: number) => ({
+  ...choices,
+  projects: ids(count).map((id) => ({ ...project, id })),
+});
+
+describe("the GitLab projects summary", () => {
+  it("accepts only its own fields, and the reader drops the rest", () => {
+    const newer = { ...summary, extra: true };
+
+    expect(gitlabProjectsResponseSchema.parse(summary)).toEqual(summary);
+    expect(gitlabProjectsResponseSchema.safeParse(newer).success).toBe(false);
+    expect(gitlabProjectsResponseReaderSchema.parse(newer)).toEqual(summary);
+  });
+
+  it.each([-1, 1.5])("refuses a count of %s", (count) => {
+    expect(
+      gitlabProjectsResponseSchema.safeParse({ ...summary, count }).success,
+    ).toBe(false);
+  });
+});
+
+describe("the GitLab project choices", () => {
+  it("accepts its exact shape", () => {
+    expect(gitlabProjectChoicesResponseSchema.parse(choices)).toEqual(choices);
+  });
+
+  it.each([
+    { place: "the answer", newer: { ...choices, extra: true } },
+    {
+      place: "a project",
+      newer: { ...choices, projects: [{ ...project, extra: true }] },
+    },
+  ])("refuses an unknown field in $place, which the reader drops", (row) => {
+    expect(
+      gitlabProjectChoicesResponseSchema.safeParse(row.newer).success,
+    ).toBe(false);
+    expect(gitlabProjectChoicesResponseReaderSchema.parse(row.newer)).toEqual(
+      choices,
+    );
+  });
+
+  it.each([
+    { side: "server", schema: gitlabProjectChoicesResponseSchema },
+    { side: "reader", schema: gitlabProjectChoicesResponseReaderSchema },
+  ])("lists from none up to the limit for the $side", ({ schema }) => {
+    const accepts = (count: number) =>
+      schema.safeParse(choicesOf(count)).success;
+
+    expect(accepts(0)).toBe(true);
+    expect(accepts(GITLAB_PROJECT_CHOICES_LIMIT)).toBe(true);
+    expect(accepts(GITLAB_PROJECT_CHOICES_LIMIT + 1)).toBe(false);
+  });
+
+  it.each([
+    { length: 0, accepted: false },
+    { length: 1024, accepted: true },
+    { length: 1025, accepted: false },
+  ])(
+    "answers $accepted to a name of $length characters",
+    ({ length, accepted }) => {
+      const named = { ...project, name: "a".repeat(length) };
+
+      expect(
+        gitlabProjectChoicesResponseSchema.safeParse({
+          ...choices,
+          projects: [named],
+        }).success,
+      ).toBe(accepted);
+    },
+  );
+});
+
+describe("the GitLab projects save", () => {
+  it.each([
+    {
+      title: "all projects",
+      body: { handle: HANDLE, projects: { mode: "all" } },
+    },
+    { title: "one project", body: picked(["42"]) },
+    { title: "an id of 20 digits", body: picked(["1".repeat(20)]) },
+    { title: "the most projects", body: picked(ids(GITLAB_PROJECT_LIMIT)) },
+  ])("accepts $title", ({ body }) => {
+    expect(gitlabProjectsSaveBodySchema.parse(body)).toEqual(body);
+  });
+
+  it.each([
+    { title: "an unknown field", body: { ...picked(["42"]), extra: true } },
+    {
+      title: "ids beside all",
+      body: { handle: HANDLE, projects: { mode: "all", ids: ["42"] } },
+    },
+    { title: "no ids", body: picked([]) },
+    {
+      title: "more than the most projects",
+      body: picked(ids(GITLAB_PROJECT_LIMIT + 1)),
+    },
+    { title: "an id with a leading zero", body: picked(["042"]) },
+    { title: "an id with a non-digit", body: picked(["4a2"]) },
+    { title: "an id of 21 digits", body: picked(["1".repeat(21)]) },
+    {
+      title: "a short handle",
+      body: { ...picked(["42"]), handle: HANDLE.slice(1) },
+    },
+    {
+      title: "a long handle",
+      body: { ...picked(["42"]), handle: `${HANDLE}b` },
+    },
+    {
+      title: "a handle that is not URL-safe",
+      body: { ...picked(["42"]), handle: HANDLE.replace("_", "/") },
+    },
+  ])("refuses $title", ({ body }) => {
+    expect(gitlabProjectsSaveBodySchema.safeParse(body).success).toBe(false);
+  });
+});
