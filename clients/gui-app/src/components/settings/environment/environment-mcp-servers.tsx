@@ -631,22 +631,6 @@ function catalogueServerControls(
 }
 
 /**
- * The listed server a whole-service disconnect would take a credential of its
- * own from: a token someone pasted, which no sign-in brings back.
- */
-function pastedServiceServer(
-  service: EnvironmentConnectorSummary,
-  listed: readonly ConfigurationConnectorServer[],
-): ConfigurationConnectorServer | undefined {
-  const serverId = service.actionSnapshot.tools?.serverId;
-  return listed.find(
-    (server) =>
-      server.serverId === serverId &&
-      (server.authType !== "OAUTH" || server.ownCredential),
-  );
-}
-
-/**
  * Focus after Disconnect. The button pressed goes away with the connection,
  * so focus it dropped moves to the service's Connect or Add once that shows.
  */
@@ -662,7 +646,7 @@ function useConnectFocusAfterDisconnect() {
     disconnected.current = null;
     if (document.activeElement?.contains(connect)) connect.focus();
   });
-  const disconnecting = useCallback((catalogueId: string): void => {
+  const disconnecting = useCallback((catalogueId: string | null): void => {
     disconnected.current = catalogueId;
   }, []);
   return { section, disconnecting };
@@ -1300,6 +1284,7 @@ function EnvironmentMcpServers({
     useState<ExistingTokenConnector | null>(null);
   const [disconnect, setDisconnect] = useState<ServiceDisconnect | null>(null);
   const { section, disconnecting } = useConnectFocusAfterDisconnect();
+  const disconnectSlot = useWriteSlot<"disconnect">();
   const [search, setSearch] = useState("");
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const [connectRefusal, setConnectRefusal] =
@@ -1324,7 +1309,6 @@ function EnvironmentMcpServers({
     findingCreatedServer,
   );
   const disconnectingId = disconnectingCatalogueId(action, direct);
-  const mutateDirect = direct.mutate;
   const environmentId = source.kind === "pool" ? source.environmentId : null;
   const confirmedViewerOf = confirmedTeamViewerOf(source);
   // On a confirmed viewer's page, a GitHub install's relink offer ends for
@@ -1579,43 +1563,67 @@ function EnvironmentMcpServers({
       service.events !== null
     ) {
       startPress();
+      const toolsId = service.actionSnapshot.tools?.serverId;
+      const server = query.data.find((item) => item.serverId === toolsId);
+      if (toolsId !== undefined && server === undefined) {
+        // Its credential is unknown, so whether to ask first is too.
+        setIssue({ kind: "refused", line: DISCONNECT_FAILED });
+        void query.refetch();
+        return;
+      }
       const send = (): void => {
+        const release = disconnectSlot.take("disconnect");
+        if (release === null) return;
         disconnecting(catalogueId);
-        mutateDirect(
-          {
+        void direct
+          .mutateAsync({
             environmentId,
             catalogueId,
             actionSnapshot: service.actionSnapshot,
             read: renderedRead,
             viewCurrent: pageCurrent,
-          },
-          {
-            onSuccess: () => setIssue(null),
-            onError: () =>
-              setIssue({ kind: "refused", line: DISCONNECT_FAILED }),
-          },
-        );
+          })
+          .then(() => setIssue(null))
+          .catch(() => {
+            disconnecting(null);
+            setIssue({ kind: "refused", line: DISCONNECT_FAILED });
+          })
+          .finally(release);
       };
-      const server = pastedServiceServer(service, query.data);
-      if (server === undefined) send();
-      else setDisconnect({ server, catalogueId, send });
+      // No sign-in brings back a token someone pasted.
+      if (
+        server !== undefined &&
+        (server.authType !== "OAUTH" || server.ownCredential)
+      )
+        setDisconnect({ server, catalogueId, send });
+      else send();
       return;
     }
     const toolsServerId = service.tools?.serverId ?? null;
     if (toolsServerId === null) return;
+    const release = disconnectSlot.take("disconnect");
+    if (release === null) return;
+    setIssue(null);
+    startPress();
     disconnecting(service.catalogueId);
-    run({
-      kind: "disconnect",
-      environmentId,
-      serverId: toolsServerId,
-      fence: {
-        stamp: {
-          catalogueId: service.catalogueId,
-          actionSnapshot: service.actionSnapshot,
+    void action
+      .mutateAsync({
+        kind: "disconnect",
+        environmentId,
+        serverId: toolsServerId,
+        fence: {
+          stamp: {
+            catalogueId: service.catalogueId,
+            actionSnapshot: service.actionSnapshot,
+          },
+          read: renderedRead,
         },
-        read: renderedRead,
-      },
-    });
+      })
+      .then(() => {
+        if (pageCurrent()) void refetchConnectorServices();
+      })
+      .catch(() => disconnecting(null))
+      .finally(release);
   };
   const runService = (
     service: EnvironmentConnectorSummary,
@@ -1838,7 +1846,11 @@ function EnvironmentMcpServers({
                     }}
                     disconnectingId={disconnectingId}
                     onRemoving={disconnecting}
-                    onIssue={setIssue}
+                    onIssue={(next) => {
+                      // A removal that failed leaves no Connect to move to.
+                      if (next !== null) disconnecting(null);
+                      setIssue(next);
+                    }}
                     overrideHosts={members}
                     difference={differences.get(server.serverId)}
                   />

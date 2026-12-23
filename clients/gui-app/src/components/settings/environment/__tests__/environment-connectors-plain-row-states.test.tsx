@@ -51,6 +51,7 @@ import {
 import {
   SLACK_INSTALL_KEY,
   SLACK_OWNERSHIP_GENERATION,
+  answerWith,
   catalogueEntryById,
   connectedOAuthAuthnServer,
   defaultSlackDisconnectedService,
@@ -2369,4 +2370,152 @@ describe("Connected catalogue rows", () => {
     answer.resolve();
     await settled(harness);
   });
+
+  it("refuses Disconnect and rereads the list while it lacks the server only the stamp names, then asks", async () => {
+    const { harness } = mountPastedPagerDuty({
+      serverName: "team-pager",
+      toolsNamed: false,
+      answered: Promise.resolve(),
+    });
+    const listTheServer = answerWith(harness, `GET ${MCP_SERVERS_PATH}`, {
+      status: 200,
+      text: JSON.stringify({ servers: [] }),
+    });
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await waitFor(() =>
+      expect(buttonIn("PagerDuty", "Disconnect")).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    await settled(harness);
+    expect(screen.queryByText("Couldn't disconnect. Try again.")).toBeNull();
+    listTheServer();
+    await press("PagerDuty", "Disconnect");
+
+    expect(
+      await screen.findByText("Couldn't disconnect. Try again."),
+    ).toBeTruthy();
+    await settled(harness);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(authnWritesSince(harness, 0)).toEqual([]);
+
+    await press("PagerDuty", "Disconnect");
+    expect(
+      within(await screen.findByRole("dialog")).getByText(
+        "Disconnect PagerDuty?",
+      ),
+    ).toBeTruthy();
+    expect(authnWritesSince(harness, 0)).toEqual([]);
+  });
+
+  it.each([
+    {
+      disconnect: "a whole service",
+      row: "Discord",
+      asks: false,
+      offers: "Connect",
+      route: `POST ${DISCORD_DISCONNECT_PATH}`,
+      mount: () => mountDiscord(Promise.resolve()),
+    },
+    {
+      disconnect: "a service's tools alone",
+      row: "Notion",
+      asks: false,
+      offers: "Connect",
+      route: `POST ${MCP_SERVERS_PATH}/${SELECTED_TOOLS_SERVER_ID}/disconnect`,
+      mount: () => mountBrowserSignIn("notion", Promise.resolve()),
+    },
+    {
+      disconnect: "a server removed from its confirm",
+      row: "Square",
+      asks: true,
+      offers: "Add",
+      route: `DELETE ${MCP_SERVERS_PATH}/${SELECTED_TOOLS_SERVER_ID}`,
+      mount: () => DIALOG_REMOVAL.mount(Promise.resolve()),
+    },
+  ])(
+    "leaves focus on the body when disconnecting $disconnect fails and a later read shows it disconnected",
+    async ({ row, asks, offers, route, mount }) => {
+      const harness = mount();
+      const served = harness.cloudResponses.get(route);
+      if (served === undefined) throw new Error(`${route} is not served.`);
+      const refusal = Promise.withResolvers<void>();
+      const elsewhere: Array<() => unknown> = [];
+      harness.cloudResponses.set(route, async (request) => {
+        // Kept, to end the connection later as if from somewhere else.
+        elsewhere.push(() => served(request));
+        await refusal.promise;
+        return {
+          status: 409,
+          text: JSON.stringify({ error: "refused", code: "in_use" }),
+        };
+      });
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await waitFor(() =>
+        expect(rowActions(requireSingleItem(row))).toEqual(["Disconnect"]),
+      );
+      await clickWhenEnabled(buttonIn(row, "Disconnect"));
+      if (asks)
+        await clickWhenEnabled(
+          within(await screen.findByRole("dialog")).getByRole("button", {
+            name: "Disconnect",
+          }),
+        );
+      await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
+      dropFocusFromDisabledButton();
+      refusal.resolve();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await settled(harness);
+      expect(rowActions(requireSingleItem(row))).toEqual(["Disconnect"]);
+      // A closing confirm may hand focus back to the button that opened it.
+      const focused = document.activeElement;
+      if (focused instanceof HTMLButtonElement) act(() => focused.blur());
+      expect(document.activeElement).toBe(document.body);
+
+      expect(elsewhere).toHaveLength(1);
+      await act(async () => {
+        await elsewhere[0]();
+        await harness.queryClient.invalidateQueries();
+      });
+      await waitFor(() =>
+        expect(buttonIn(row, offers)).toHaveProperty("disabled", false),
+      );
+      await settled(harness);
+
+      expect(document.activeElement).toBe(document.body);
+    },
+  );
+
+  it.each(DISCONNECT_PRESSES.filter(({ asks }) => !asks))(
+    "sends one request when Disconnect on $disconnect is pressed twice before the row redraws",
+    async ({ row, offers, mount }) => {
+      const harness = mount(Promise.resolve());
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await waitFor(() =>
+        expect(buttonIn(row, "Disconnect")).toHaveProperty("disabled", false),
+      );
+      await settled(harness);
+      const disconnect = buttonIn(row, "Disconnect");
+
+      await holdingNotifications(async () => {
+        await act(async () => {
+          fireEvent.click(disconnect);
+          fireEvent.click(disconnect);
+          await Promise.resolve();
+        });
+      });
+      await waitFor(() =>
+        expect(rowActions(requireSingleItem(row))).toEqual([offers]),
+      );
+      await settled(harness);
+
+      expect(authnWritesSince(harness, 0).map(({ method }) => method)).toEqual([
+        "POST",
+      ]);
+    },
+  );
 });
