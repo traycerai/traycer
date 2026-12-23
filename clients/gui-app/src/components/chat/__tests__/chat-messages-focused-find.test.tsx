@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ChatFindAdapter } from "@/components/chat/chat-find";
 import {
@@ -172,6 +172,36 @@ describe("find in a bot's focused view", () => {
       expect(adapter().getSnapshot()).toMatchObject({ current: 1, total: 1 });
       expect(activeUnit(adapter())?.textContent.toLowerCase()).toContain(query);
       expect(card?.dataset.open).toBe("true");
+    });
+
+    it("stays open on the matched page once find closes", async () => {
+      const { adapter } = mountWithFind(scene(null, [asked]));
+      await settle();
+      await search(adapter(), "windowsill");
+
+      act(() => {
+        void adapter().clear();
+      });
+      await settle();
+
+      const card = document.querySelector<HTMLElement>("[data-request-card]");
+      expect(card?.dataset.open).toBe("true");
+      expect(card?.textContent).toContain("On the windowsill");
+    });
+
+    it("turns to a match on another page after the reader turned away", async () => {
+      const { adapter } = mountWithFind(scene(null, [asked]));
+      await settle();
+      await search(adapter(), "windowsill");
+      fireEvent.click(
+        screen.getByRole("button", { name: /previous question/i }),
+      );
+      await settle();
+      expect(screen.queryByText("On the windowsill")).toBeNull();
+
+      await search(adapter(), "on the windowsill");
+
+      expect(activeUnit(adapter())?.textContent).toContain("On the windowsill");
     });
 
     it("lets the reader close the card and keeps it closed", async () => {

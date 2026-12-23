@@ -900,12 +900,15 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     }
 
     const coverageMessage = this.publishedCoverage(args);
+    // The bar draws the caveat itself only for a partial result; for a ready
+    // one it reads "No matches" over text nobody has looked in yet.
+    const status = coverageMessage === null ? "ready" : "partial";
     if (this.stops.length === 0) {
       this.activeStopIndex = null;
       this.clearReveal();
       this.snapshot = createChatFindSnapshot({
         requestId: args.requestId,
-        status: "ready",
+        status,
         query: args.query,
         matchCase: args.matchCase,
         current: 0,
@@ -931,7 +934,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       this.clearReveal();
       this.snapshot = createChatFindSnapshot({
         requestId: args.requestId,
-        status: "ready",
+        status,
         query: args.query,
         matchCase: args.matchCase,
         current: 0,
@@ -948,7 +951,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     if (this.activeMatchDismissed) {
       this.snapshot = createChatFindSnapshot({
         requestId: args.requestId,
-        status: "ready",
+        status,
         query: args.query,
         matchCase: args.matchCase,
         current,
@@ -969,7 +972,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       if (args.navigate) this.clearReveal();
       this.snapshot = createChatFindSnapshot({
         requestId: args.requestId,
-        status: "ready",
+        status,
         query: args.query,
         matchCase: args.matchCase,
         current,
@@ -992,7 +995,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     const activeMatch = activeStop.match;
     this.snapshot = createChatFindSnapshot({
       requestId: args.requestId,
-      status: "ready",
+      status,
       query: args.query,
       matchCase: args.matchCase,
       current,

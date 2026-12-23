@@ -674,24 +674,25 @@ function QuestionTitle(props: {
 }
 
 /**
- * The page a card of `count` questions shows: the reader's, but for a match on
- * another page, which turns the card to it until the reader turns it again.
+ * The page a card of `count` questions shows. A match on another page turns the
+ * card as the reader would, so it stays there after find.
  */
 function useQuestionPage(
   requestId: string,
   count: number,
   find: QuestionCardFind | null,
 ): { readonly page: number; readonly setPage: (page: number) => void } {
-  const [ownPage, setOwnPage] = useState(0);
+  const [page, setPage] = useState(0);
   const matched =
     find === null
       ? null
       : questionIndexOfFindUnit(requestId, count, find.activeUnitId);
+  if (matched !== null && matched !== page) setPage(matched);
   return {
-    page: Math.min(matched ?? ownPage, count - 1),
-    setPage: (page) => {
+    page: Math.min(page, count - 1),
+    setPage: (next) => {
       find?.release();
-      setOwnPage(page);
+      setPage(next);
     },
   };
 }
