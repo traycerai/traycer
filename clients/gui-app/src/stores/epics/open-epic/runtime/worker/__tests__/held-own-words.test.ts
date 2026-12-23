@@ -7,7 +7,11 @@ import {
   type CapturedRendererBodyCut,
   type RendererBodyCutRef,
 } from "../renderer-body-cut";
-import { stageBodyObligation } from "../stage-artifact-body-replay";
+import {
+  stageArtifactBodyReplay,
+  stageBodyObligation,
+} from "../stage-artifact-body-replay";
+import type { BodyBlockTarget } from "@/lib/editor/place-uncovered-body-changes";
 import { BodyCarryAttempt, OwedBodyWork } from "../owed-body-work";
 import { stageBodyCarries } from "../stage-body-carries";
 
@@ -1489,6 +1493,34 @@ describe.each(paths)(
   },
 );
 
+it("counts text that reads like the hard break it replaced as written", () => {
+  const writer = writerOf([P("alpha")]);
+  hardBreakAt(writer.doc, [0]);
+  const head = copy(writer.doc, 201);
+  writer.edit(() =>
+    withParagraph(writer.doc, [0], (paragraph) => {
+      paragraph.delete(1, 1);
+      paragraph.insert(1, [new Y.XmlText("<hardBreak></>")]);
+    }),
+  );
+  const translated = new Map<string, BodyBlockTarget>();
+  const staged = stageArtifactBodyReplay(
+    artifactId,
+    head,
+    writer.held[0].capture,
+    {
+      previous: new Map(),
+      translated,
+      later: undefined,
+      last: undefined,
+      served: () => true,
+      client: undefined,
+    },
+  );
+  expect(staged.kind).toBe("placed");
+  expect([...translated.values()].map(({ text }) => text)).toEqual(["write"]);
+});
+
 describe("a carry from an empty document", () => {
   /** The writer's carry onto `head`, with the server's copy known or not. */
   function carryOnto(
@@ -1586,7 +1618,6 @@ describe.each(paths)(
         own,
       ],
       "deleted the one above": (_, own) => [own],
-      "moved the one above below it": (above, own) => [own, above],
     } satisfies Record<
       string,
       (above: Node, own: Node, added: Node) => readonly Node[]
@@ -1596,6 +1627,17 @@ describe.each(paths)(
       ...blocks,
       P("Last"),
     ];
+
+    it("keeps the typing in its list where they changed the first and last item and added another list below", () => {
+      const writer = writerOf(body([list("alpha", "bravo", "charlie")]));
+      writer.type([1, 1, 0], " local");
+      const others = list("alarm", "delta", "echo");
+      const head = replica(201, body([list("first", "bravo", "last"), others]));
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after)).toEqual(
+        body([list("first", "bravo local", "last"), others]).map(html),
+      );
+    });
 
     describe.each(kinds)("a %s", (_, block, at) => {
       const above = block("ship it");
