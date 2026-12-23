@@ -15,7 +15,8 @@ vi.mock("electron", () => ({
       args: unknown[];
     }) => Reflect.apply(func, undefined, args),
   },
-  ipcRenderer: { sendSync: () => true },
+  // The preload also listens for main's questions as it loads.
+  ipcRenderer: { sendSync: () => true, on: () => undefined },
   webFrame: {
     executeJavaScriptInIsolatedWorld: (
       _worldId: number,

@@ -39,6 +39,11 @@ import type {
   RuntimeTimer,
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
+import type { BodyPlacedRefused } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import {
+  MAX_ARTIFACT_SESSION_RECORDS,
+  type ArtifactPlacing,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
@@ -149,6 +154,7 @@ interface TestHarness {
   };
   readonly session: EpicSessionFacts & { readonly state: FakeSessionState };
   readonly revokedBodyReceipts: readonly string[];
+  readonly refusedPlacings: readonly BodyPlacedRefused[];
   readonly sent: EpicOutboundRequest[];
   /**
    * The frames the transport ACCEPTED, which is a different set from `sent`
@@ -177,6 +183,7 @@ function createHarness(): TestHarness {
   const environment = createFakeEnvironment();
   const session = createFakeSession();
   const revokedBodyReceipts: string[] = [];
+  const refusedPlacings: BodyPlacedRefused[] = [];
   const sent: EpicOutboundRequest[] = [];
   const delivered: EpicOutboundRequest[] = [];
   const transport: {
@@ -195,12 +202,14 @@ function createHarness(): TestHarness {
       return outcome;
     },
     onSentBatchRevoked: (key) => revokedBodyReceipts.push(key),
+    onPlacedRefused: (refused) => refusedPlacings.push(refused),
     onDivergenceChanged: () => undefined,
     isDisposed: () => false,
     budget: null,
   });
   return {
     revokedBodyReceipts,
+    refusedPlacings,
     tier,
     environment,
     session,
@@ -2913,3 +2922,188 @@ it.each(["insertion", "delete only"] as const)(
     expect(await readCovered()).toBe(true);
   },
 );
+
+describe("edits of an earlier document placed again", () => {
+  const ROOM = "placing-room";
+  const DOC_GUID = "placing-guid";
+  const PLACED = {
+    placedId: "placing-1",
+    onPublishedSeq: 4,
+    sessions: [{ docGuid: "typed", snapshotBase64: "AAA=" }],
+  };
+
+  /** A served document that takes in "again", stated as `placed`. */
+  function placeAgain(placed: ArtifactPlacing) {
+    const harness = createHarness();
+    const { tier, delivered } = harness;
+    trackTierDisposal(tier);
+    const server = new Y.Doc();
+    onTestFinished(() => server.destroy());
+    server.getText("body").insert(0, "saved ");
+    const lease = leaseOf(tier.acquireSync(ROOM));
+    onTestFinished(() => lease.release());
+    const seed = () =>
+      tier.applySnapshot({
+        artifactRoomId: ROOM,
+        docGuid: DOC_GUID,
+        seed: "full",
+        snapshotBytes: Y.encodeStateAsUpdate(server),
+        hostStateVectorBase64: encodeDocStateVectorBase64(server),
+      });
+    seed();
+    const attachment = tier.statedAttachment(ROOM);
+    if (attachment === null) throw new Error("expected the serving attachment");
+    const writer = new Y.Doc();
+    onTestFinished(() => writer.destroy());
+    Y.applyUpdate(writer, Y.encodeStateAsUpdate(server));
+    const place = (word: string, statement: ArtifactPlacing) => {
+      const before = Y.encodeStateVector(writer);
+      writer.getText("body").insert(6, word);
+      return tier.acceptExternalCarry(
+        {
+          artifactId: ROOM,
+          docGuid: DOC_GUID,
+          binding: "earlier-binding",
+          target: { docGuid: DOC_GUID, attachment, hold: "held-editor" },
+          generation: 1,
+          seedSnapshot: Y.encodeSnapshot(Y.snapshot(server)),
+          update: Y.encodeStateAsUpdate(writer, before),
+          placed: statement,
+        },
+        () => tier.statedAttachment(ROOM) === attachment,
+      );
+    };
+    const covered = place("again", placed);
+    const writes = () =>
+      delivered.filter((request) => request.kind === "room-update");
+    return { ...harness, server, seed, place, covered, writes };
+  }
+
+  it("are stated with the batch they go in, and not with the next one", async () => {
+    const { tier, server, covered, writes } = placeAgain(PLACED);
+    expect(writes().map(({ placed }) => placed)).toEqual([PLACED]);
+
+    requireHotEntry(tier, ROOM).doc.getText("body").insert(0, "typed ");
+    Y.applyUpdate(server, writes()[0].update);
+    tier.applyCoverage(
+      ROOM,
+      encodeDocStateVectorBase64(server),
+      DOC_GUID,
+      undefined,
+    );
+    expect(await covered).toBe(true);
+    expect(writes().map(({ placed }) => placed)).toEqual([PLACED, null]);
+  });
+
+  it.each([
+    ["again where the server does not have them", false],
+    ["no more where the server has them", true],
+  ])("are stated after a lost connection %s", async (_name, arrived) => {
+    const { tier, server, seed, covered, writes } = placeAgain(PLACED);
+    if (arrived) Y.applyUpdate(server, writes()[0].update);
+    tier.abandonPendingReceipt(ROOM);
+    seed();
+    requireHotEntry(tier, ROOM).doc.getText("body").insert(0, "typed ");
+    tier.flushPending(ROOM);
+
+    expect(writes().length).toBeGreaterThan(1);
+    expect(writes()[1].placed).toEqual(arrived ? null : PLACED);
+    tier.dispose();
+    await covered;
+  });
+
+  it("keep the latest statements when a lost connection joins too many", async () => {
+    const state = (docGuid: string, snapshotBase64: string) => ({
+      docGuid,
+      snapshotBase64,
+    });
+    const earlier = Array.from(
+      { length: MAX_ARTIFACT_SESSION_RECORDS },
+      (_, index) => state(`typed-${String(index)}`, "AAA="),
+    );
+    const { tier, seed, place, covered, writes } = placeAgain({
+      ...PLACED,
+      sessions: earlier,
+    });
+    const later = [state(earlier[0].docGuid, "AAE="), state("latest", "AAA=")];
+    const alsoCovered = place("later ", {
+      ...PLACED,
+      placedId: "placing-2",
+      sessions: later,
+    });
+    tier.abandonPendingReceipt(ROOM);
+    seed();
+    tier.flushPending(ROOM);
+
+    expect(writes()[1].placed).toEqual({
+      ...PLACED,
+      placedId: "placing-2",
+      sessions: [...earlier.slice(2), ...later],
+    });
+    tier.dispose();
+    await Promise.all([covered, alsoCovered]);
+  });
+
+  it("are not stated when the document did not take them", async () => {
+    const { tier, server, covered, writes } = placeAgain(PLACED);
+    Y.applyUpdate(server, writes()[0].update);
+    tier.applyCoverage(
+      ROOM,
+      encodeDocStateVectorBase64(server),
+      DOC_GUID,
+      undefined,
+    );
+    expect(await covered).toBe(true);
+
+    const attachment = tier.statedAttachment(ROOM);
+    if (attachment === null) throw new Error("expected the serving attachment");
+    const writer = new Y.Doc();
+    onTestFinished(() => writer.destroy());
+    writer.getText("body").insert(0, "never sent");
+    const before = Y.encodeStateVector(writer);
+    writer.getText("body").insert(5, "later");
+    expect(
+      tier.admitReplay(
+        ROOM,
+        {
+          id: "incomplete",
+          target: { docGuid: DOC_GUID, attachment, hold: "held-editor" },
+          sources: [],
+          rendererSequences: [],
+          placement: { kind: "write" },
+          placed: { ...PLACED, placedId: "placing-2" },
+        },
+        Y.encodeStateAsUpdate(writer, before),
+        undefined,
+      ),
+    ).toBe("refused");
+    requireHotEntry(tier, ROOM).doc.getText("body").insert(0, "typed ");
+    expect(writes().map(({ placed }) => placed)).toEqual([PLACED, null]);
+  });
+
+  it("start over when the server refuses the batch in flight, and only then", async () => {
+    const { tier, refusedPlacings, covered, server } = placeAgain(PLACED);
+    tier.startOverAfterRefusal(ROOM, DOC_GUID, "another placing");
+    tier.startOverAfterRefusal(ROOM, "another document", PLACED.placedId);
+    expect(refusedPlacings).toEqual([]);
+    expect(requireHotEntry(tier, ROOM).doc.getText("body").toJSON()).toBe(
+      "saved again",
+    );
+
+    tier.startOverAfterRefusal(ROOM, DOC_GUID, PLACED.placedId);
+    expect(refusedPlacings).toEqual([{ docKey: ROOM, docGuid: DOC_GUID }]);
+    expect(await covered).toBe(false);
+    tier.applySnapshot({
+      artifactRoomId: ROOM,
+      docGuid: DOC_GUID,
+      seed: "full",
+      snapshotBytes: Y.encodeStateAsUpdate(server),
+      hostStateVectorBase64: encodeDocStateVectorBase64(server),
+    });
+    const lease = leaseOf(tier.acquireSync(ROOM));
+    onTestFinished(() => lease.release());
+    expect(requireHotEntry(tier, ROOM).doc.getText("body").toJSON()).toBe(
+      "saved ",
+    );
+  });
+});

@@ -905,7 +905,7 @@ export const STOP = "Stop";
 
 /** The settled line's idle rule, with the configured period. */
 export function idleRuleLine(idleMinutes: number): string {
-  return `After ${idleMinutes} minutes with no agent turn, command at work or browser tab on screen, this sandbox suspends. Closing this tab does not stop running work or immediately stop charges; storage is charged while it's suspended or stopped.`;
+  return `After ${idleMinutes} minutes with no agent turn, command at work, forwarded port in use or browser tab on screen, this sandbox suspends. Closing this tab does not stop running work or immediately stop charges; storage is charged while it's suspended or stopped.`;
 }
 
 // ── Who: started, kept, paid ──────────────────────────────────────────────

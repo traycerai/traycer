@@ -59,6 +59,8 @@ export function Fixture() {
         open={open}
         onOpenChange={setOpen}
         widthClassName="w-3/4"
+        label="Menu"
+        followsOpenDrag={false}
       >
         <p>Tasks</p>
       </MobileNavDrawerSurface>

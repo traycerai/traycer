@@ -720,6 +720,9 @@ class FocusHarness {
   private clock = 0;
   private nextContextId = 10;
 
+  /** Whether the agent's tab is on its way to another document. */
+  isPageChanging = false;
+
   constructor() {
     const registry = new BrowserViewEntryRegistry<BrowserViewEntry>();
     const agent = createEntry("agent", true);
@@ -738,6 +741,7 @@ class FocusHarness {
       webContents: this.entryContents,
       onDetached: () => undefined,
       interceptFileChooser: () => false,
+      isPageChanging: () => this.isPageChanging,
     });
     vi.spyOn(this.session, "isReady").mockReturnValue(true);
     vi.spyOn(this.session, "attachment").mockImplementation(
@@ -748,6 +752,7 @@ class FocusHarness {
       debugSessions: new BrowserViewDebugSessions({
         onDetached: () => undefined,
         isOnScreen: () => false,
+        isPageChanging: () => this.isPageChanging,
       }),
       getWindow: () => (this.windowAvailable ? this.window : null),
       isRemoteDebuggingOn: () => this.isRemoteDebuggingOn,
@@ -801,6 +806,7 @@ class FocusHarness {
       webContents: contents,
       onDetached: () => undefined,
       interceptFileChooser: () => false,
+      isPageChanging: () => false,
     });
     vi.spyOn(session, "isReady").mockReturnValue(true);
     vi.spyOn(session, "attachment").mockImplementation(() => this.attachment);
@@ -1472,14 +1478,61 @@ describe("BrowserViewAgentFocus", () => {
 
   it("continues to send a touch move when no app host is available", async () => {
     const h = new FocusHarness();
+    // A move means nothing without a finger down.
+    await expect(h.dispatch(TOUCH_START)).resolves.toEqual(TOUCH_OK);
     h.stopGuard();
     h.refuseHostAttachment();
 
     await expect(h.dispatch(TOUCH_MOVE)).resolves.toEqual(TOUCH_OK);
     expect(h.matching("agent", "Input.dispatchTouchEvent")).toEqual([
+      expect.objectContaining({ type: "touchStart" }),
       expect.objectContaining({ type: "touchMove" }),
     ]);
   });
+
+  it("asks the page nothing about its focus for a touch while it loads, and does for a key", async () => {
+    const h = new FocusHarness();
+    Object.defineProperty(h.entryContents, "mainFrame", {
+      value: { processId: 1, framesInSubtree: [{ processId: 1 }] },
+    });
+    h.isPageChanging = true;
+
+    await expect(h.dispatch(TOUCH_START)).resolves.toEqual(TOUCH_OK);
+
+    expect(h.matching("agent", "Runtime.evaluate")).toEqual([]);
+    await expect(h.dispatch(KEY)).resolves.toEqual(KEY_OK);
+    expect(h.matching("agent", "Runtime.evaluate")).not.toEqual([]);
+  });
+
+  it.each([
+    {
+      whose: "a viewer's",
+      command: {
+        ...POINTER_WHEEL,
+        frameDocument: {
+          captureGeneration: 1,
+          navigationGeneration: 1,
+          viewGeneration: null,
+        },
+      },
+      result: POINTER_OK,
+      asks: false,
+    },
+    { whose: "an agent's", command: MOUSE_WHEEL, result: MOUSE_OK, asks: true },
+  ])(
+    "asks the page about its focus for $whose wheel turn while it loads: $asks",
+    async ({ command, result, asks }) => {
+      const h = new FocusHarness();
+      Object.defineProperty(h.entryContents, "mainFrame", {
+        value: { processId: 1, framesInSubtree: [{ processId: 1 }] },
+      });
+      h.isPageChanging = true;
+
+      await expect(h.dispatch(command)).resolves.toEqual(result);
+
+      expect(h.matching("agent", "Runtime.evaluate").length > 0).toBe(asks);
+    },
+  );
 
   it("still delivers a key to the focused agent page", async () => {
     const h = new FocusHarness();
@@ -5632,6 +5685,7 @@ describe("BrowserViewAgentFocus", () => {
       webContents: h.ownerContents,
       onDetached: () => undefined,
       interceptFileChooser: () => false,
+      isPageChanging: () => false,
     });
     vi.spyOn(ownerSession, "isReady").mockReturnValue(true);
     vi.spyOn(ownerSession, "attachment").mockImplementation(() => h.attachment);

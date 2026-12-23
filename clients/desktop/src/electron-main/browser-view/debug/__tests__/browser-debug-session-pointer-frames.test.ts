@@ -4,6 +4,12 @@ import type {
   BrowserCdpCommand,
   BrowserCdpTarget,
 } from "@traycer/protocol/host/browser/contracts";
+import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/browser/cdp-contracts";
+import {
+  GUEST_EMBED_ANSWER_CHANNEL,
+  GUEST_EMBED_QUESTION_CHANNEL,
+  type GuestEmbedQuestion,
+} from "../../../../ipc-contracts/guest-embed-channel";
 import { BrowserDebugSession } from "../browser-debug-session";
 import type { DesktopTouchPoint } from "../desktop-touch-frames";
 import {
@@ -136,9 +142,20 @@ class FrameTreeHarness {
   private failNextMouseDispatchOnce = false;
   private failBoxModel = false;
   private failLayoutMetrics = false;
+  private failNextLayoutMetricsOnce = false;
   private onBeforeHitTest: (() => void) | null = null;
   private hitTestGate: Promise<void> | null = null;
   private onNextHoverMove: (() => Promise<void>) | null = null;
+  /** Whether the tab is on its way to another document. */
+  private isPageChanging = false;
+  /** What the guest's preload was asked. */
+  readonly asked: GuestEmbedQuestion[] = [];
+  private unanswered: {
+    readonly matches: (command: RecordedCommand) => boolean;
+    readonly reached: () => void;
+  } | null = null;
+  /** How far the view of the tab's page has moved, as under a pinch zoom. */
+  viewOffset: Point = { x: 0, y: 0 };
 
   constructor(scenes: readonly DocumentScene[]) {
     for (const scene of scenes) {
@@ -148,6 +165,7 @@ class FrameTreeHarness {
       webContents: this.webContents,
       onDetached: () => undefined,
       interceptFileChooser: () => false,
+      isPageChanging: () => this.isPageChanging,
     });
     const fakeDebugger = this.webContents.debugger;
     fakeDebugger.sendCommand = (
@@ -163,6 +181,70 @@ class FrameTreeHarness {
     return () => lease.release();
   }
 
+  /**
+   * Gives the tab a page of another process, and has its preload say whether
+   * one is under a point.
+   */
+  embedAnotherProcess(): void {
+    Object.defineProperty(this.webContents, "mainFrame", {
+      value: {
+        processId: 1,
+        frames: [{ processId: 2, frames: [] }],
+        framesInSubtree: [{ processId: 1 }, { processId: 2 }],
+        send: (channel: string, question: GuestEmbedQuestion): void => {
+          if (channel !== GUEST_EMBED_QUESTION_CHANNEL)
+            throw new Error(`unexpected message ${channel}`);
+          this.asked.push(question);
+          this.webContents.emit("ipc-message", {}, GUEST_EMBED_ANSWER_CHANNEL, {
+            id: question.id,
+            isEmbed: this.isEmbeddedPageAt(question),
+          });
+        },
+      },
+    });
+  }
+
+  private isEmbeddedPageAt({ x, y }: Point): boolean {
+    return this.documentForSession(undefined).nodes.some(
+      (node) =>
+        node.kind === "iframe" &&
+        this.documents.get(node.frameId)?.outOfProcess === true &&
+        x >= node.borderBox.left &&
+        x < node.borderBox.left + node.borderBox.width &&
+        y >= node.borderBox.top &&
+        y < node.borderBox.top + node.borderBox.height,
+    );
+  }
+
+  startNavigation(): void {
+    this.isPageChanging = true;
+    this.session.notifyTouchNavigationStarted();
+  }
+
+  commitNavigation(): void {
+    this.isPageChanging = false;
+    this.session.notifyTouchNavigationStarted();
+    this.session.notifyDocumentCommitted();
+  }
+
+  /** A load ends with the old document still there, as after a 204. */
+  stopNavigation(): void {
+    this.isPageChanging = false;
+    this.session.notifyTouchNavigationSettled();
+  }
+
+  /**
+   * Never answers the next command that matches, as a page that is gone does
+   * not; resolves once that command is sent.
+   */
+  leaveUnanswered(
+    matches: (command: RecordedCommand) => boolean,
+  ): Promise<void> {
+    return new Promise((reached) => {
+      this.unanswered = { matches, reached };
+    });
+  }
+
   setBeforeHitTest(callback: (() => void) | null): void {
     this.onBeforeHitTest = callback;
   }
@@ -173,6 +255,11 @@ class FrameTreeHarness {
 
   setFailLayoutMetrics(fail: boolean): void {
     this.failLayoutMetrics = fail;
+  }
+
+  /** Fails the next layout read, and answers those after it. */
+  failNextLayoutMetrics(): void {
+    this.failNextLayoutMetricsOnce = true;
   }
 
   deferNextHitTest(): () => void {
@@ -274,6 +361,11 @@ class FrameTreeHarness {
     );
   }
 
+  /** An embedded page's own view does not move. */
+  private viewOffsetFor(sessionId: string | undefined): Point {
+    return sessionId === undefined ? this.viewOffset : { x: 0, y: 0 };
+  }
+
   private documentForSession(sessionId: string | undefined): DocumentScene {
     if (sessionId === undefined) {
       const root = [...this.documents.values()].find(
@@ -301,6 +393,12 @@ class FrameTreeHarness {
     const command: RecordedCommand = { method, params, sessionId };
     this.webContents.debugger.commands.push(command);
     this.webContents.debugger.onSendCommand?.(command);
+
+    if (this.unanswered?.matches(command) === true) {
+      this.unanswered.reached();
+      this.unanswered = null;
+      return new Promise(() => undefined);
+    }
 
     if (
       method === "Input.dispatchMouseEvent" &&
@@ -405,16 +503,20 @@ class FrameTreeHarness {
     }
 
     if (method === "Page.getLayoutMetrics") {
-      if (this.failLayoutMetrics) {
+      if (this.failLayoutMetrics || this.failNextLayoutMetricsOnce) {
+        this.failNextLayoutMetricsOnce = false;
         return Promise.reject(
           new Error("Transient layout metrics read failure"),
         );
       }
       const doc = this.documentForSession(sessionId);
+      const offset = this.viewOffsetFor(sessionId);
       return Promise.resolve({
         cssVisualViewport: {
-          pageX: doc.scrollX,
-          pageY: doc.scrollY,
+          pageX: doc.scrollX + offset.x,
+          pageY: doc.scrollY + offset.y,
+          offsetX: offset.x,
+          offsetY: offset.y,
           scale: doc.scale,
         },
       });
@@ -457,9 +559,11 @@ class FrameTreeHarness {
       if (node === undefined || node.kind !== "iframe") {
         return Promise.reject(new Error(`No box model for ${backendNodeId}`));
       }
+      // Chromium reports a box where the view shows it.
+      const offset = this.viewOffsetFor(sessionId);
       const origin = {
-        x: node.borderBox.left - doc.scrollX,
-        y: node.borderBox.top - doc.scrollY,
+        x: node.borderBox.left - doc.scrollX - offset.x,
+        y: node.borderBox.top - doc.scrollY - offset.y,
       };
       const border = boxQuad(
         origin,
@@ -1414,7 +1518,7 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
         outOfProcess: false,
         scrollX: 0,
         scrollY: 0,
-        scale: 1,
+        scale: 2,
         nodes: [
           {
             kind: "iframe",
@@ -1447,7 +1551,8 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     ]);
     const releaseLease = await harness.ready();
 
-    // Press inside the visible portion of the negatively-offset OOPIF: (50, 50) -> local (90, 70).
+    // Press inside the visible portion of the negatively-offset OOPIF: (50, 50)
+    // is (90, 70) in it, sent divided by the zoom.
     await harness.session.dispatch(
       ROOT_TARGET,
       mouseCommand("mousePressed", 50, 50),
@@ -1469,7 +1574,7 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
         y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
       })),
     ).toEqual([
-      { sessionId: oopifSession, type: "mousePressed", x: 90, y: 70 },
+      { sessionId: oopifSession, type: "mousePressed", x: 45, y: 35 },
       { sessionId: oopifSession, type: "mouseReleased", x: -1, y: -1 },
     ]);
 
@@ -1478,6 +1583,9 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
 
   it("releases off-page (-1, -1) on a still-live OOPIF when DOM.getBoxModel fails during release", async () => {
     const harness = simpleCrossOriginHarness();
+    const root = harness.documents.get("root");
+    if (root === undefined) throw new Error("Missing root document");
+    root.scale = 2;
     const releaseLease = await harness.ready();
 
     await harness.session.dispatch(
@@ -1503,7 +1611,7 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
         y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
       })),
     ).toEqual([
-      { sessionId: oopifSession, type: "mousePressed", x: 170, y: 50 },
+      { sessionId: oopifSession, type: "mousePressed", x: 85, y: 25 },
       { sessionId: oopifSession, type: "mouseReleased", x: -1, y: -1 },
     ]);
 
@@ -1823,7 +1931,7 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     releaseHoverLease();
   });
 
-  it("applies non-1 visual viewport scale to hit-test lookups and scales wheel deltas without mutating across retries", async () => {
+  it("takes the visual viewport scale out of a point once, at the send to an embedded page, and scales wheel deltas without mutating across retries", async () => {
     const harness = new FrameTreeHarness([
       {
         frameId: "root",
@@ -1857,10 +1965,11 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     ]);
     const releaseLease = await harness.ready();
 
-    // Point (210, 270) at visual scale 1.5:
-    // DOM.getNodeForLocation receives (20 + 210/1.5, 100 + 270/1.5) = (160, 280),
-    // which maps to layout view (140, 180) inside borderBox view [20..360] x [100..300].
-    // content quad starts at (40 - 20, 200 - 100) = (20, 100), so child-local is (120, 80).
+    // Point (210, 270) of the view, the visual scale of 1.5 already out of it:
+    // DOM.getNodeForLocation receives the page's (20 + 210, 100 + 270) = (230, 370),
+    // inside the iframe. Its content quad starts in the view at
+    // (40 - 20, 200 - 100) = (20, 100), so child-local is (190, 170), and the
+    // child session is sent that divided by 1.5.
     const wheel = await harness.session.dispatchAround(
       ROOT_TARGET,
       pointerCommand("mouseWheel", 210, 270, {
@@ -1882,8 +1991,8 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
       (cmd) =>
         cmd.method === "DOM.getNodeForLocation" && cmd.sessionId === undefined,
     );
-    expect(hitTestCalls[0]?.params["x"]).toBe(160);
-    expect(hitTestCalls[0]?.params["y"]).toBe(280);
+    expect(hitTestCalls[0]?.params["x"]).toBe(230);
+    expect(hitTestCalls[0]?.params["y"]).toBe(370);
 
     // Trigger an in-flight detach retry on a second wheel at guestScale = 2:
     // the retried root fallback must carry single-scaled deltas (20, 160), never double-scaled (40, 320).
@@ -1906,10 +2015,10 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     const dispatched = harness.dispatchedMouseCommands();
     expect(dispatched[0]?.sessionId).toBe(firstScaledSession);
     expect(Math.round(Number(dispatched[0]?.params["x"]) * 1000) / 1000).toBe(
-      120,
+      126.667,
     );
     expect(Math.round(Number(dispatched[0]?.params["y"]) * 1000) / 1000).toBe(
-      80,
+      113.333,
     );
     expect(dispatched[0]?.params["deltaX"]).toBe(15);
     expect(dispatched[0]?.params["deltaY"]).toBe(120);
@@ -3008,4 +3117,567 @@ describe("BrowserDebugSession the person's mouse in an embedded page", () => {
       releaseLease();
     },
   );
+});
+
+describe("a wheel turn on a tab whose next page is loading", () => {
+  /** A point of the tab's own page, and one on the page of another process. */
+  const BESIDE = { x: 100, y: 100 };
+  const OVER = { x: 210, y: 250 };
+  /** {@link OVER} as that page counts it. */
+  const WITHIN = { x: 170, y: 50 };
+  const VIEWER_OK = { kind: "cdpDispatchPointerEvent", ok: true };
+  const AGENT_OK = { kind: "cdpDispatchMouseEvent", ok: true };
+
+  function changed(kind: "cdpDispatchPointerEvent" | "cdpDispatchMouseEvent") {
+    return {
+      kind,
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+        code: null,
+      },
+    };
+  }
+
+  /** A viewer's turn names the picture it was made on. */
+  function viewerWheel(at: Point): BrowserCdpCommand {
+    return {
+      kind: "cdpDispatchPointerEvent",
+      type: "mouseWheel",
+      x: at.x,
+      y: at.y,
+      button: "none",
+      buttons: 0,
+      modifiers: 0,
+      clickCount: null,
+      deltaX: 0,
+      deltaY: 120,
+      frameDocument: {
+        captureGeneration: 1,
+        navigationGeneration: 1,
+        viewGeneration: null,
+      },
+    };
+  }
+
+  function agentWheel(at: Point): BrowserCdpCommand {
+    return mouseCommand("mouseWheel", at.x, at.y);
+  }
+
+  /** The page that takes the embedded one's place, in a process of its own. */
+  function nextEmbeddedPage(): DocumentScene {
+    return {
+      frameId: "oopif-next",
+      parentFrameId: "root",
+      outOfProcess: true,
+      scrollX: 0,
+      scrollY: 0,
+      scale: 1,
+      nodes: [],
+    };
+  }
+
+  const isMouseDispatch = ({ method }: RecordedCommand): boolean =>
+    method === "Input.dispatchMouseEvent";
+
+  async function embeddingTab() {
+    const harness = simpleCrossOriginHarness();
+    harness.embedAnotherProcess();
+    await harness.ready();
+    harness.webContents.debugger.commands.length = 0;
+    const turn = (command: BrowserCdpCommand) =>
+      harness.session.dispatch(ROOT_TARGET, command);
+    const sent = () =>
+      harness.dispatchedMouseCommands().map(({ sessionId, params }) => ({
+        sessionId,
+        type: params["type"],
+        x: params["x"],
+        y: params["y"],
+      }));
+    return { harness, turn, sent };
+  }
+
+  it("sends a viewer's turn at its own point and asks the tab's page nothing", async () => {
+    const tab = await embeddingTab();
+    tab.harness.startNavigation();
+
+    await expect(tab.turn(viewerWheel(BESIDE))).resolves.toEqual(VIEWER_OK);
+
+    expect(tab.harness.webContents.debugger.commands).toEqual([
+      {
+        method: "Input.dispatchMouseEvent",
+        params: expect.objectContaining({ type: "mouseWheel", ...BESIDE }),
+        sessionId: undefined,
+      },
+    ]);
+  });
+
+  it("asks whether another process's page is under a viewer's turn at the turn's own point on a page zoomed to 2", async () => {
+    const tab = await embeddingTab();
+    vi.spyOn(tab.harness.webContents, "getZoomFactor").mockReturnValue(2);
+    tab.harness.startNavigation();
+
+    await expect(tab.turn(viewerWheel(BESIDE))).resolves.toEqual(VIEWER_OK);
+
+    expect(tab.harness.asked).toEqual([
+      { id: expect.any(String), ...BESIDE, hasNestedEmbed: false },
+    ]);
+  });
+
+  it("refuses a viewer's turn over an embedded page of another process, and sends the next one beside it", async () => {
+    const tab = await embeddingTab();
+    tab.harness.startNavigation();
+
+    await expect(tab.turn(viewerWheel(OVER))).resolves.toEqual(
+      changed("cdpDispatchPointerEvent"),
+    );
+    await expect(tab.turn(viewerWheel(BESIDE))).resolves.toEqual(VIEWER_OK);
+
+    expect(tab.sent()).toEqual([
+      { sessionId: undefined, type: "mouseWheel", ...BESIDE },
+    ]);
+  });
+
+  it.each([
+    {
+      whose: "a viewer's",
+      command: viewerWheel(BESIDE),
+      refusal: changed("cdpDispatchPointerEvent"),
+    },
+    {
+      whose: "an agent's",
+      command: agentWheel(BESIDE),
+      refusal: changed("cdpDispatchMouseEvent"),
+    },
+  ])(
+    "fails $whose turn still unanswered at the commit, having sent it once, and sends the next input",
+    async ({ command, refusal }) => {
+      const tab = await embeddingTab();
+      tab.harness.startNavigation();
+      const reached = tab.harness.leaveUnanswered(isMouseDispatch);
+      const answer = tab.turn(command);
+      await reached;
+
+      tab.harness.commitNavigation();
+
+      await expect(answer).resolves.toEqual(refusal);
+      await expect(
+        tab.turn(mouseCommand("mousePressed", BESIDE.x, BESIDE.y)),
+      ).resolves.toEqual(AGENT_OK);
+      expect(tab.sent()).toEqual([
+        { sessionId: undefined, type: "mouseWheel", ...BESIDE },
+        { sessionId: undefined, type: "mousePressed", ...BESIDE },
+      ]);
+    },
+  );
+
+  it("fails a turn on an embedded page whose session goes before answering, without sending it to the page in its place", async () => {
+    const tab = await embeddingTab();
+    const reached = tab.harness.leaveUnanswered(isMouseDispatch);
+    const answer = tab.turn(viewerWheel(OVER));
+    await reached;
+    const gone = tab.harness.sessionByFrameId.get("oopif-a");
+
+    tab.harness.swapFrameProcess("oopif-a", nextEmbeddedPage(), "root");
+
+    await expect(answer).resolves.toEqual(changed("cdpDispatchPointerEvent"));
+    await expect(tab.turn(viewerWheel(OVER))).resolves.toEqual(VIEWER_OK);
+    expect(tab.sent()).toEqual([
+      { sessionId: gone, type: "mouseWheel", ...WITHIN },
+      {
+        sessionId: tab.harness.sessionByFrameId.get("oopif-next"),
+        type: "mouseWheel",
+        ...WITHIN,
+      },
+    ]);
+  });
+
+  it.each([
+    {
+      where: "beside",
+      at: BESIDE,
+      result: VIEWER_OK,
+      expected: [{ sessionId: undefined, type: "mouseWheel", ...BESIDE }],
+    },
+    {
+      where: "over",
+      at: OVER,
+      result: changed("cdpDispatchPointerEvent"),
+      expected: [],
+    },
+  ])(
+    "decides a viewer's turn $where an embedded page when the load begins between the two questions of its lookup",
+    async ({ at, result, expected }) => {
+      const tab = await embeddingTab();
+      tab.harness.webContents.debugger.onSendCommand = ({ method }) => {
+        if (method === "Page.getLayoutMetrics") tab.harness.startNavigation();
+      };
+      // A page on its way out does not answer the hit test.
+      void tab.harness.leaveUnanswered(
+        ({ method }) => method === "DOM.getNodeForLocation",
+      );
+
+      await expect(tab.turn(viewerWheel(at))).resolves.toEqual(result);
+
+      expect(tab.sent()).toEqual(expected);
+    },
+  );
+
+  it("ends a question to an embedded page whose session goes, and sends the turn to the page in its place", async () => {
+    const tab = await embeddingTab();
+    const reached = tab.harness.leaveUnanswered(
+      ({ method, sessionId }) =>
+        method === "DOM.getNodeForLocation" && sessionId !== undefined,
+    );
+    const answer = tab.turn(viewerWheel(OVER));
+    await reached;
+
+    tab.harness.swapFrameProcess("oopif-a", nextEmbeddedPage(), "root");
+
+    await expect(answer).resolves.toEqual(VIEWER_OK);
+    expect(tab.sent()).toEqual([
+      {
+        sessionId: tab.harness.sessionByFrameId.get("oopif-next"),
+        type: "mouseWheel",
+        ...WITHIN,
+      },
+    ]);
+  });
+
+  it("asks everything again after a load that stops without a new page", async () => {
+    const tab = await embeddingTab();
+    tab.harness.startNavigation();
+    await expect(tab.turn(viewerWheel(OVER))).resolves.toEqual(
+      changed("cdpDispatchPointerEvent"),
+    );
+
+    tab.harness.stopNavigation();
+
+    await expect(tab.turn(viewerWheel(OVER))).resolves.toEqual(VIEWER_OK);
+    expect(tab.sent()).toEqual([
+      {
+        sessionId: tab.harness.sessionByFrameId.get("oopif-a"),
+        type: "mouseWheel",
+        ...WITHIN,
+      },
+    ]);
+  });
+
+  it("looks up an agent's turn while the page loads, as at any other time", async () => {
+    const tab = await embeddingTab();
+    tab.harness.startNavigation();
+
+    await expect(tab.turn(agentWheel(OVER))).resolves.toEqual(AGENT_OK);
+
+    expect(tab.sent()).toEqual([
+      {
+        sessionId: tab.harness.sessionByFrameId.get("oopif-a"),
+        type: "mouseWheel",
+        ...WITHIN,
+      },
+    ]);
+  });
+
+  it("fails an agent's turn on an embedded frame of its own when that page goes unanswered, and sends the next input", async () => {
+    const tab = await embeddingTab();
+    await tab.turn({ kind: "cdpGetFrameTree" });
+    // A frame tree leaves out a page in another process; this records it.
+    tab.harness.webContents.debugger.emitMessage(
+      "Page.frameAttached",
+      { frameId: "oopif-a", parentFrameId: "root" },
+      undefined,
+    );
+    const reached = tab.harness.leaveUnanswered(isMouseDispatch);
+    const answer = tab.harness.session.dispatch(
+      { kind: "frame", frameId: "oopif-a", parentFrameId: "root" },
+      agentWheel(WITHIN),
+    );
+    await reached;
+    const gone = tab.harness.sessionByFrameId.get("oopif-a");
+
+    tab.harness.swapFrameProcess("oopif-a", nextEmbeddedPage(), "root");
+
+    await expect(answer).resolves.toEqual(changed("cdpDispatchMouseEvent"));
+    await expect(tab.turn(agentWheel(BESIDE))).resolves.toEqual(AGENT_OK);
+    expect(tab.sent()).toEqual([
+      { sessionId: gone, type: "mouseWheel", ...WITHIN },
+      { sessionId: undefined, type: "mouseWheel", ...BESIDE },
+    ]);
+  });
+});
+
+/**
+ * A page zoomed to 2, scrolled and with its view moved both ways, that embeds
+ * another process's page, which embeds one more.
+ */
+function zoomedHarness(): FrameTreeHarness {
+  const harness = new FrameTreeHarness([
+    {
+      frameId: "root",
+      parentFrameId: null,
+      outOfProcess: false,
+      scrollX: 30,
+      scrollY: 100,
+      scale: 2,
+      nodes: [
+        {
+          kind: "iframe",
+          backendNodeId: 20,
+          frameId: "embed",
+          borderBox: { left: 200, top: 300, width: 300, height: 200 },
+          inset: 0,
+          transform: null,
+          pointerEventsNone: false,
+          shadowHosted: false,
+        },
+      ],
+    },
+    {
+      frameId: "embed",
+      parentFrameId: "root",
+      outOfProcess: true,
+      scrollX: 0,
+      scrollY: 0,
+      scale: 1,
+      nodes: [
+        {
+          kind: "iframe",
+          backendNodeId: 102,
+          frameId: "inner",
+          borderBox: { left: 200, top: 100, width: 80, height: 60 },
+          inset: 0,
+          transform: null,
+          pointerEventsNone: false,
+          shadowHosted: false,
+        },
+      ],
+    },
+    {
+      frameId: "inner",
+      parentFrameId: "embed",
+      outOfProcess: true,
+      scrollX: 0,
+      scrollY: 0,
+      scale: 1,
+      nodes: [],
+    },
+  ]);
+  harness.viewOffset = { x: 117, y: 40 };
+  return harness;
+}
+
+describe("BrowserDebugSession on a zoomed page whose view has moved", () => {
+  // Points of the view, the zoom taken out. The embed starts in it at (53, 160).
+  /** (50, 30) in the embed. */
+  const MIDDLE = { x: 103, y: 190 };
+  /** (290, 190) in the embed. */
+  const FAR_EDGE = { x: 343, y: 350 };
+  /** (20, 10) in the embed inside it. */
+  const NESTED = { x: 273, y: 270 };
+  /** Off the embed: (-33, -60) from its corner. */
+  const OUTSIDE = { x: 20, y: 100 };
+
+  function sent(harness: FrameTreeHarness) {
+    return harness.dispatchedMouseCommands().map((command) => ({
+      sessionId: command.sessionId,
+      type: command.params["type"],
+      x: Math.round(Number(command.params["x"]) * 1000) / 1000,
+      y: Math.round(Number(command.params["y"]) * 1000) / 1000,
+    }));
+  }
+
+  it("sends a wheel, a press and its drag out of the embed to the embed, at its places divided by the zoom", async () => {
+    const harness = zoomedHarness();
+    const releaseLease = await harness.ready();
+    const held = {
+      button: "left" as const,
+      buttons: 1,
+      clickCount: null,
+      deltaX: null,
+      deltaY: null,
+    };
+
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseWheel", MIDDLE.x, MIDDLE.y),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", MIDDLE.x, MIDDLE.y),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseMoved", OUTSIDE.x, OUTSIDE.y, held),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", OUTSIDE.x, OUTSIDE.y),
+    );
+
+    const sessionId = harness.sessionByFrameId.get("embed");
+    expect(sent(harness)).toEqual([
+      { sessionId, type: "mouseWheel", x: 25, y: 15 },
+      { sessionId, type: "mousePressed", x: 25, y: 15 },
+      { sessionId, type: "mouseMoved", x: -16.5, y: -30 },
+      { sessionId, type: "mouseReleased", x: -16.5, y: -30 },
+    ]);
+    releaseLease();
+  });
+
+  it.each([
+    {
+      where: "near the embed's far edge",
+      at: FAR_EDGE,
+      frameId: "embed",
+      placed: { x: 145, y: 95 },
+    },
+    {
+      where: "on an embed inside the embed",
+      at: NESTED,
+      frameId: "inner",
+      placed: { x: 10, y: 5 },
+    },
+  ])(
+    "sends a press $where there, divided once by the zoom",
+    async ({ at, frameId, placed }) => {
+      const harness = zoomedHarness();
+      const releaseLease = await harness.ready();
+
+      await harness.session.dispatch(
+        ROOT_TARGET,
+        mouseCommand("mousePressed", at.x, at.y),
+      );
+
+      expect(sent(harness)).toEqual([
+        {
+          sessionId: harness.sessionByFrameId.get(frameId),
+          type: "mousePressed",
+          ...placed,
+        },
+      ]);
+      releaseLease();
+    },
+  );
+
+  it("divides the hover move sent to the embed the mouse leaves", async () => {
+    const harness = zoomedHarness();
+    const releaseLease = await harness.ready();
+
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", MIDDLE.x, MIDDLE.y),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", OUTSIDE.x, OUTSIDE.y),
+    );
+
+    const sessionId = harness.sessionByFrameId.get("embed");
+    expect(sent(harness)).toEqual([
+      // Entering the embed, the outer page is moved over its frame.
+      { sessionId: undefined, type: "mouseMoved", ...MIDDLE },
+      { sessionId, type: "mouseMoved", x: 25, y: 15 },
+      { sessionId, type: "mouseMoved", x: -16.5, y: -30 },
+      { sessionId: undefined, type: "mouseMoved", ...OUTSIDE },
+    ]);
+    releaseLease();
+  });
+
+  /** The person's mouse at `point`, which still has the zoom in it. */
+  const personMouse = (
+    harness: FrameTreeHarness,
+    type: "mouseDown" | "mouseUp",
+    point: { readonly x: number; readonly y: number },
+  ) =>
+    harness.session.sendPersonMouse(
+      { type, x: 0, y: 0, button: "left", clickCount: 1, modifiers: [] },
+      point,
+      { point, isInFrame: true },
+      () => true,
+      () => undefined,
+    );
+
+  it("sends the person's mouse, whose point still has the zoom in it, to its place in the embed", async () => {
+    const harness = zoomedHarness();
+    const releaseLease = await harness.ready();
+    const point = { x: MIDDLE.x * 2, y: MIDDLE.y * 2 };
+    const click = (type: "mouseDown" | "mouseUp") =>
+      personMouse(harness, type, point);
+
+    // First a release whose press reached the page another way, then a click.
+    await expect(click("mouseUp")).resolves.toBe("sent");
+    await expect(click("mouseDown")).resolves.toBe("sent");
+    await expect(click("mouseUp")).resolves.toBe("sent");
+
+    const placed = {
+      sessionId: harness.sessionByFrameId.get("embed"),
+      x: 25,
+      y: 15,
+    };
+    expect(sent(harness)).toEqual([
+      { ...placed, type: "mouseReleased" },
+      { ...placed, type: "mousePressed" },
+      { ...placed, type: "mouseReleased" },
+    ]);
+    releaseLease();
+  });
+
+  /** Page pixels in the embed, both as they are and with the zoom taken out. */
+  const WITH_ZOOM = { x: 140, y: 340 };
+  const NO_ZOOM = {
+    status: "rejected",
+    reason: new Error("Could not read the page's zoom."),
+  };
+
+  it("sends nothing for the person's press when the page's zoom cannot be read", async () => {
+    const harness = zoomedHarness();
+    const releaseLease = await harness.ready();
+
+    harness.failNextLayoutMetrics();
+    const [pressed] = await Promise.allSettled([
+      personMouse(harness, "mouseDown", WITH_ZOOM),
+    ]);
+
+    expect(sent(harness)).toEqual([]);
+    expect(pressed).toEqual(NO_ZOOM);
+    releaseLease();
+  });
+
+  it("keeps the person's press held when the page's zoom cannot be read for its release", async () => {
+    const harness = zoomedHarness();
+    const releaseLease = await harness.ready();
+    await personMouse(harness, "mouseDown", WITH_ZOOM);
+    const sessionId = harness.sessionByFrameId.get("embed");
+    const pressed = { sessionId, type: "mousePressed", x: 8.5, y: 5 };
+
+    harness.failNextLayoutMetrics();
+    const [released] = await Promise.allSettled([
+      personMouse(harness, "mouseUp", WITH_ZOOM),
+    ]);
+
+    expect(sent(harness)).toEqual([pressed]);
+    expect(released).toEqual(NO_ZOOM);
+    expect(harness.session.isPersonPressing()).toBe(true);
+
+    await expect(
+      harness.session.endPersonPress(
+        {
+          type: "mouseUp",
+          x: 0,
+          y: 0,
+          button: "left",
+          clickCount: 1,
+          modifiers: [],
+        },
+        () => undefined,
+      ),
+    ).resolves.toBe(true);
+    // Off the page, so that nothing there is taken for clicked.
+    expect(sent(harness)).toEqual([
+      pressed,
+      { sessionId, type: "mouseReleased", x: -1, y: -1 },
+    ]);
+    releaseLease();
+  });
 });

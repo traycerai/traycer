@@ -423,6 +423,7 @@ function MobileTilePane(props: {
   const { epicId, tabId, slot, selection, form, engaged, onEngage } = props;
   const { keyboardInset, keyboardOpen, trailing, children } = props;
   const readOnly = useRepointReadOnly();
+  const paneVisible = usePaneVisible();
   const isTerminalTile = selection.ref.type === "terminal";
   const shortKeyboardViewport = useShortKeyboardViewport();
   const openTarget = useMemo(
@@ -472,10 +473,10 @@ function MobileTilePane(props: {
           epicId={epicId}
           tabId={tabId}
           tile={selection.ref}
-          // The phone's header names the task; this bar names the tile under
-          // it, with the tile's minimap at its end.
           inHeader={false}
           onSwitch={form === "pane" ? openTaskPanel : null}
+          railEngaged={paneVisible && !readOnly ? engaged : undefined}
+          // Split and close stay with the tile they affect.
           trailing={trailing}
         />
       </div>

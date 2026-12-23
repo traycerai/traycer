@@ -2,10 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
-import { artifactSubscribeClientFrameSchemaV17 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  artifactSubscribeClientFrameSchemaV17,
+  artifactSubscribeClientFrameSchemaV18,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   ArtifactStreamClient,
+  type ArtifactPlacedRefusedFrame,
   type ArtifactSessionRecordsFrame,
 } from "../artifact-stream-client";
 import type {
@@ -67,6 +71,7 @@ function connect(minor: number) {
     session,
   );
   const answers: ArtifactSessionRecordsFrame[] = [];
+  const refusals: ArtifactPlacedRefusedFrame[] = [];
   const client = new ArtifactStreamClient({
     wsStreamClient,
     epicId: "epic-1",
@@ -83,10 +88,13 @@ function connect(minor: number) {
       onSessionRecords: (frame) => {
         answers.push(frame);
       },
+      onPlacedRefused: (frame) => {
+        refusals.push(frame);
+      },
       onConnectionStatus: () => {},
     },
   });
-  return { client, handlers, sent, answers };
+  return { client, handlers, sent, answers, refusals };
 }
 
 describe("ArtifactStreamClient - session records", () => {
@@ -147,5 +155,47 @@ describe("ArtifactStreamClient - session records", () => {
         { result: "none", docGuid: "typed-3" },
       ],
     ]);
+  });
+});
+
+describe("ArtifactStreamClient - placed edits", () => {
+  const PLACED = {
+    placedId: "placing-1",
+    onPublishedSeq: 4,
+    sessions: [{ docGuid: "typed", snapshotBase64: "AAA=" }],
+  };
+  const REFUSAL = {
+    kind: "placedRefused",
+    authorityEpoch: "epoch-1",
+    artifactId: ARTIFACT_ID,
+    docGuid: "served",
+    placedId: "placing-1",
+    hasBinaryPayload: false,
+  };
+
+  it.each([
+    [7, undefined],
+    [8, PLACED],
+  ])("states them to a host that knows the field (1.%i)", (minor, stated) => {
+    const { client, handlers, sent } = connect(minor);
+    handlers.status("open", null, null, null);
+    client.applyUpdate("served", new Uint8Array([0, 0]), PLACED);
+    client.applyUpdate("served", new Uint8Array([0, 0]), null);
+
+    const frames = sent.map((frame) =>
+      artifactSubscribeClientFrameSchemaV18.parse(frame),
+    );
+    expect(
+      frames.map((frame) => frame.kind === "applyUpdate" && frame.placed),
+    ).toEqual([stated, undefined]);
+  });
+
+  it("hands on a refusal for its own artifact only", () => {
+    const { handlers, refusals } = connect(8);
+    handlers.status("open", null, null, null);
+    for (const artifactId of ["another artifact", ARTIFACT_ID])
+      handlers.frame({ ...REFUSAL, artifactId }, null);
+
+    expect(refusals).toEqual([REFUSAL]);
   });
 });

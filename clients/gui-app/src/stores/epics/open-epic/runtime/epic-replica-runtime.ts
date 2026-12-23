@@ -6,6 +6,7 @@ import type {
   ArtifactPublishedSeqDemand,
   BodyCutCoverage,
   BodyOffered,
+  BodyPlacedRefused,
   ArtifactBodyTakeoverSeed,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { RuntimeWorkerCallRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -143,6 +144,7 @@ export interface EpicReplicaRuntimeOptions {
   readonly delivery: EpicRuntimeDelivery;
   readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
   readonly onBodyOffered?: (offered: BodyOffered) => void;
+  readonly onPlacedRefused?: (refused: BodyPlacedRefused) => void;
   /**
    * Where this runtime's bytes are reported.
    *
@@ -345,6 +347,8 @@ export interface EpicReplicaRuntime {
    * bytes: a zero-length update applies cleanly and yields an empty document.
    */
   encodeArtifactBodyColdState(docKey: string): ArtifactBodyColdState | null;
+  /** The position the server named for the copy held now. */
+  artifactBodyPublishedSeq(docKey: string): number | undefined;
   /**
    * Observe a materialized body doc; returns the detach.
    *
@@ -606,6 +610,7 @@ export function createEpicReplicaRuntime(
         return laneArm.bodies.sendUpdate(
           request.artifactRoomId,
           request.update,
+          request.placed,
         );
       case "room-awareness":
         return laneArm.bodies.sendAwareness(
@@ -624,6 +629,7 @@ export function createEpicReplicaRuntime(
     onDivergenceChanged: () => records.refreshDivergence(),
     onBodyCutCoverage: (coverage) => options.onBodyCutCoverage?.(coverage),
     onBodyOffered: (offered) => options.onBodyOffered?.(offered),
+    onPlacedRefused: (refused) => options.onPlacedRefused?.(refused),
     onSentBatchRevoked: (artifactId) => {
       if (installedArm === "lanes")
         laneArm.bodies.retireAfterPermissionLoss(artifactId);
@@ -2179,6 +2185,7 @@ export function createEpicReplicaRuntime(
     },
 
     encodeArtifactBodyColdState: (docKey) => tier.encodeColdState(docKey),
+    artifactBodyPublishedSeq: (docKey) => rooms.publishedSeq(docKey),
     observeArtifactBodyDoc: (docKey, onUpdate) => {
       const entry = tier.peek(docKey);
       if (entry === null) return () => {};

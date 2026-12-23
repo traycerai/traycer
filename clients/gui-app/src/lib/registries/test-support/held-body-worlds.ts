@@ -47,6 +47,8 @@ export interface WorldOptions {
   ) => Y.Doc;
   /** What the servers say they took in, by the document it was made in. */
   readonly sessionRecords?: ReadonlyMap<string, Y.Snapshot>;
+  /** Gets the delivery of each answer about that, which is otherwise made at once. */
+  readonly deliverSessionRecords?: (deliver: () => void) => void;
   readonly typeOnceShown?: BodyEdit;
   /** What the mounted editor's hand-off answers to `drain`; true when absent. */
   readonly editorDrain?: () => boolean;
@@ -136,6 +138,9 @@ export async function startWorld(options: WorldOptions): Promise<World> {
       ...(options.sessionRecords === undefined
         ? {}
         : { sessionRecords: options.sessionRecords }),
+      ...(options.deliverSessionRecords === undefined
+        ? {}
+        : { deliverSessionRecords: options.deliverSessionRecords }),
       ...(options.typeOnceShown === undefined
         ? {}
         : { typeOnceShown: options.typeOnceShown }),

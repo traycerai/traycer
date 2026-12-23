@@ -360,6 +360,14 @@ const PRESENTED_A: BrowserGuestTilePlacement = {
   viewport: null,
 };
 
+const HIDDEN_A: BrowserGuestTilePlacement = {
+  ...PRESENTED_A,
+  presented: false,
+};
+
+/** How far short of exact a scale is drawn first. */
+const NEAR = 0.9999;
+
 describe("focusBrowserGuest", () => {
   it("focuses the presented guest webview", () => {
     const bridge = new FakeBrowserViewBridge({});
@@ -3181,8 +3189,6 @@ describe("a confirmed phone-density box at scale 1", () => {
 });
 
 describe("a guest's scale while the window has yet to draw its new geometry", () => {
-  const NEAR = 0.9999;
-
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -3225,10 +3231,18 @@ describe("a guest's scale while the window has yet to draw its new geometry", ()
     return guest;
   }
 
-  /** A drawn guest whose request sets its size and whose placement its scale. */
-  async function resizedThenRescaledGuest(): Promise<PlacedGuest> {
+  /** A drawn guest, hidden and drawn parked at its size and scale 1. */
+  async function parkedGuest(): Promise<PlacedGuest> {
     const guest = await drawnGuest();
-    guest.bridge.emitGuestViewportRequested({
+    setOwnedPlacement(guest.owner, HIDDEN_A);
+    expect(guest.webview.style.width).toBe("640px");
+    expect(guest.webview.style.transform).toBe("scale(1)");
+    await drawFrame();
+    return guest;
+  }
+
+  function requestSize800(bridge: FakeBrowserViewBridge): void {
+    bridge.emitGuestViewportRequested({
       requestId: "resize",
       registrationId: REGISTRATION_A,
       revision: 1,
@@ -3238,6 +3252,12 @@ describe("a guest's scale while the window has yet to draw its new geometry", ()
       zoom: 1,
       remoteHolder: true,
     });
+  }
+
+  /** A drawn guest whose request sets its size and whose placement its scale. */
+  async function resizedThenRescaledGuest(): Promise<PlacedGuest> {
+    const guest = await drawnGuest();
+    requestSize800(guest.bridge);
     expect(guest.webview.style.width).toBe("800px");
     expect(guest.webview.style.transform).toBe("scale(0.5)");
     setOwnedPlacement(guest.owner, presentedAt(800, 600, 0.7, "resize"));
@@ -3323,11 +3343,7 @@ describe("a guest's scale while the window has yet to draw its new geometry", ()
 
   it("a tile hidden before the last step still ends exact", async () => {
     const { webview, owner } = await resizedThenRescaledGuest();
-    setOwnedPlacement(owner, {
-      ...PRESENTED_A,
-      presented: false,
-      viewport: null,
-    });
+    setOwnedPlacement(owner, HIDDEN_A);
     expect(webview.style.width).toBe("800px");
     expect(webview.style.transform).toBe(`scale(${NEAR})`);
     await drawFrame();
@@ -3360,6 +3376,79 @@ describe("a guest's scale while the window has yet to draw its new geometry", ()
       [false],
     );
   });
+
+  it("a guest shown again at its size and a new scale stays just short of exact until a frame is drawn", async () => {
+    const { webview, owner } = await parkedGuest();
+    setOwnedPlacement(owner, presentedAt(640, 480, 0.7, null));
+    expect(webview.style.transform).toBe(`scale(${0.7 * NEAR})`);
+    runAnimationFrames(3);
+    expect(webview.style.transform).toBe(`scale(${0.7 * NEAR})`);
+    await settleAnimations();
+    expect(webview.style.transform).toBe("scale(0.7)");
+  });
+
+  it("a guest shown again at the scale it was parked at is exact at once and stays so", async () => {
+    const { webview, owner } = await parkedGuest();
+    setOwnedPlacement(owner, presentedAt(640, 480, 1, null));
+    expect(webview.style.transform).toBe("scale(1)");
+    await drawFrame();
+    expect(webview.style.transform).toBe("scale(1)");
+  });
+
+  it("a guest hidden again before its near frame is drawn is parked at exactly its scale", async () => {
+    const { webview, owner } = await parkedGuest();
+    setOwnedPlacement(owner, presentedAt(640, 480, 0.7, null));
+    expect(webview.style.transform).toBe(`scale(${0.7 * NEAR})`);
+    setOwnedPlacement(owner, HIDDEN_A);
+    expect(webview.style.transform).toBe("scale(1)");
+    await drawFrame();
+    expect(webview.style.transform).toBe("scale(1)");
+  });
+
+  it("a guest resized by a request while parked still goes near when shown at a new scale", async () => {
+    const { bridge, webview, owner } = await parkedGuest();
+    requestSize800(bridge);
+    expect(webview.style.width).toBe("800px");
+    await drawFrame();
+    setOwnedPlacement(owner, presentedAt(800, 600, 0.7, "resize"));
+    expect(webview.style.transform).toBe(`scale(${0.7 * NEAR})`);
+    await drawFrame();
+    expect(webview.style.transform).toBe("scale(0.7)");
+  });
+
+  it("a guest shown with a new size in the same frame takes one near step", async () => {
+    const { webview, owner } = await parkedGuest();
+    setOwnedPlacement(owner, presentedAt(800, 600, 0.7, null));
+    expect(webview.style.width).toBe("800px");
+    expect(webview.style.transform).toBe(`scale(${0.7 * NEAR})`);
+    await drawFrame();
+    expect(webview.style.transform).toBe("scale(0.7)");
+    await drawFrame();
+    expect(webview.style.transform).toBe("scale(0.7)");
+  });
+
+  it("a guest shown at its parked scale goes near for a new scale given before that frame is drawn", async () => {
+    const { webview, owner } = await parkedGuest();
+    setOwnedPlacement(owner, presentedAt(640, 480, 1, null));
+    setOwnedPlacement(owner, presentedAt(640, 480, 0.7, null));
+    expect(webview.style.transform).toBe(`scale(${0.7 * NEAR})`);
+    await drawFrame();
+    expect(webview.style.transform).toBe("scale(0.7)");
+  });
+
+  it("a guest held drawn for a read goes near when shown at a new scale", async () => {
+    const { bridge, webview, owner } = await parkedGuest();
+    bridge.emitGuestDrawHoldRequested({
+      holdId: "hold-1",
+      registrationId: REGISTRATION_A,
+    });
+    expectDrawHeldPosture(guestNodes(REGISTRATION_A).wrapper);
+    await drawFrame();
+    setOwnedPlacement(owner, presentedAt(640, 480, 0.7, null));
+    expect(webview.style.transform).toBe(`scale(${0.7 * NEAR})`);
+    await drawFrame();
+    expect(webview.style.transform).toBe("scale(0.7)");
+  });
 });
 
 describe("the report of a viewport request that changes the density", () => {
@@ -3389,11 +3478,7 @@ describe("the report of a viewport request that changes the density", () => {
     bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
     const { webview } = guestNodes(REGISTRATION_A);
     const owner = Symbol("tile");
-    const ask = (asked: Asked): void => {
-      const { revision, pageWidth, densityScale, laidOut } = asked;
-      const width = Math.round(pageWidth * (densityScale ?? 1));
-      const height = Math.round(844 * (densityScale ?? 1));
-      const requestId = `viewport-${revision}`;
+    const show = (pageWidth: number, requestId: string): void => {
       setOwnedPlacement(owner, {
         ...PRESENTED_A,
         viewport: {
@@ -3404,6 +3489,16 @@ describe("the report of a viewport request that changes the density", () => {
           requestId,
         },
       });
+    };
+    const hide = (): void => {
+      setOwnedPlacement(owner, HIDDEN_A);
+    };
+    const ask = (asked: Asked): void => {
+      const { revision, pageWidth, densityScale, laidOut } = asked;
+      const width = Math.round(pageWidth * (densityScale ?? 1));
+      const height = Math.round(844 * (densityScale ?? 1));
+      const requestId = `viewport-${revision}`;
+      show(pageWidth, requestId);
       setMeasuredGuestSize(webview, laidOut ? width : width - 1, height);
       bridge.emitGuestViewportRequested({
         requestId,
@@ -3425,7 +3520,7 @@ describe("the report of a viewport request that changes the density", () => {
         applied,
       }));
     };
-    return { bridge, webview, ask, reports };
+    return { bridge, webview, show, hide, ask, reports };
   }
 
   const FIRST = { revision: 1, applied: true };
@@ -3443,6 +3538,25 @@ describe("the report of a viewport request that changes the density", () => {
     expect(await reports()).toEqual([]);
     await drawFrame();
     expect(await reports()).toEqual([FIRST]);
+  });
+
+  it("is made after both steps when asked while a shown guest's near step is undrawn", async () => {
+    const { webview, show, hide, ask, reports } = phoneGuest();
+    ask(DENSE);
+    await drawFrame();
+    await drawFrame();
+    hide();
+    await drawFrame();
+    show(DENSE.pageWidth, "viewport-1");
+    expect(webview.style.transform).toBe(`scale(${(0.8 / 2.5) * NEAR})`);
+
+    ask({ ...DENSE, revision: 2, densityScale: 2 });
+
+    expect(await reports()).toEqual([FIRST]);
+    await drawFrame();
+    expect(await reports()).toEqual([FIRST]);
+    await drawFrame();
+    expect(await reports()).toEqual([FIRST, SECOND]);
   });
 
   it("is made at once for a request with no density", async () => {

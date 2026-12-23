@@ -24,7 +24,8 @@ type PressOutcome = "passed" | "asked" | "held" | "sent" | "dropped";
 /** One press of the person's, until its release. */
 interface Press {
   outcome: PressOutcome;
-  readonly heardAt: number;
+  /** Its place among all that was heard: a time can be that of two events. */
+  readonly turn: number;
   /** Where it is on the page, in the page's own pixels; null when not known. */
   point: Point | null;
   /** A page embedded in the tab's has it or is to get it, in its own process. */
@@ -40,7 +41,7 @@ interface PassedPress {
   readonly heardAt: number;
   /** Where that page heard it, in its own pixels. */
   readonly point: Point;
-  release: MouseInputEvent | null;
+  release: HeldMouse | null;
 }
 
 /** The person's press or release, on its way to the page from here. */
@@ -48,6 +49,7 @@ interface HeldMouse {
   readonly mouse: MouseInputEvent;
   /** The press itself, or the one a release ends; null when none was seen. */
   readonly press: Press | null;
+  readonly turn: number;
 }
 
 export interface AimedMouse {
@@ -113,8 +115,9 @@ export class BrowserViewMouseAim {
   private readonly presses = new Map<MouseButton, Press>();
   /** The latest ones, which the page may still say were an embedded page's. */
   private passed: PassedPress[] = [];
-  /** When the last press of each button that an embedded page got was heard. */
-  private readonly framePressedAt = new Map<MouseButton, number>();
+  /** The turn of the last press of each button that an embedded page got. */
+  private readonly framePressTurns = new Map<MouseButton, number>();
+  private lastTurn = 0;
   /** The buttons someone else has down, and whether that is known or guessed. */
   private readonly othersButtons = new Map<MouseButton, "known" | "guessed">();
   /** The event sent from here that has yet to come by again. */
@@ -207,7 +210,14 @@ export class BrowserViewMouseAim {
         await next.press.answered;
         continue;
       }
-      if (next.press?.outcome === "dropped" || (await this.sendAimed(next)))
+      const { mouse, press } = next;
+      // An embedded page has got a later press of the button.
+      if (
+        press?.outcome === "held" &&
+        (this.framePressTurns.get(buttonOf(mouse)) ?? 0) > press.turn
+      )
+        press.outcome = "dropped";
+      if (press?.outcome === "dropped" || (await this.sendAimed(next)))
         this.held = this.held.filter((held) => held !== next);
     }
     this.isDelivering = false;
@@ -306,22 +316,22 @@ export class BrowserViewMouseAim {
     const at = pointIn(this.placed, mouse);
     const press: Press = {
       outcome: isHeld ? "held" : "passed",
-      heardAt: Date.now(),
+      turn: this.nextTurn(),
       point: this.pagePoint(mouse),
       // An event over an embedded page counts from that page's corner.
       isInFrame: !isHeld && at !== null && !isNear(at, mouse),
       answered: Promise.resolve(),
     };
     this.presses.set(buttonOf(mouse), press);
-    if (isHeld) this.hold({ mouse, press });
+    if (isHeld) this.hold({ mouse, press, turn: press.turn });
     else if (press.isInFrame)
-      this.framePressedAt.set(buttonOf(mouse), press.heardAt);
+      this.framePressTurns.set(buttonOf(mouse), press.turn);
     else this.notePassed(mouse, press);
     return isHeld;
   }
 
   private notePassed(mouse: MouseInputEvent, press: Press): void {
-    const { heardAt } = press;
+    const heardAt = Date.now();
     this.passed = this.passed.filter(
       (one) => heardAt - one.heardAt < REPORT_LIMIT_MS,
     );
@@ -346,19 +356,15 @@ export class BrowserViewMouseAim {
     );
     if (passed === null) return false;
     this.passed.splice(this.passed.indexOf(passed), 1);
-    const { mouse, press, heardAt, release } = passed;
-    if ((this.framePressedAt.get(button) ?? 0) > heardAt) {
-      press.outcome = "dropped";
-      return true;
-    }
+    const { mouse, press, release } = passed;
     press.outcome = "held";
     press.isInFrame = true;
-    const events: HeldMouse[] = [{ mouse, press }];
-    if (release !== null) events.push({ mouse: release, press });
-    // They take the place of a release that waits already.
-    const waiting = this.held.findIndex((held) => held.press === press);
-    if (waiting === -1) this.held.push(...events);
-    else this.held.splice(waiting, 1, ...events);
+    this.insertHeld({ mouse, press, turn: press.turn });
+    if (release !== null) {
+      // Again even when it is on its way: that one goes ahead of its press.
+      this.held = this.held.filter((held) => held !== release);
+      this.insertHeld({ ...release });
+    }
     void this.deliver();
     return true;
   }
@@ -375,7 +381,7 @@ export class BrowserViewMouseAim {
     if (!this.isOnPage(mouse)) return;
     const press: Press = {
       outcome: "asked",
-      heardAt: Date.now(),
+      turn: this.nextTurn(),
       point: this.pagePoint(mouse),
       isInFrame: false,
       answered: ask().then((isMeant) => {
@@ -386,7 +392,11 @@ export class BrowserViewMouseAim {
       }),
     };
     this.presses.set(button, press);
-    this.hold({ mouse: { ...mouse, ...OFF_PAGE }, press });
+    this.hold({
+      mouse: { ...mouse, ...OFF_PAGE },
+      press,
+      turn: press.turn,
+    });
   }
 
   /** The window's own page got the release of a press that is this page's. */
@@ -396,9 +406,13 @@ export class BrowserViewMouseAim {
     if (press === undefined) return;
     this.presses.delete(button);
     if (press.outcome === "dropped") return;
-    const release = { ...mouse, ...OFF_PAGE };
-    this.noteReleased(release, press);
-    this.hold({ mouse: release, press });
+    const release = {
+      mouse: { ...mouse, ...OFF_PAGE },
+      press,
+      turn: this.nextTurn(),
+    };
+    this.noteReleased(release);
+    this.hold(release);
   }
 
   private takeRelease(mouse: MouseInputEvent, waits: boolean): boolean {
@@ -406,27 +420,44 @@ export class BrowserViewMouseAim {
     const press = this.presses.get(button) ?? null;
     this.presses.delete(button);
     if (press?.outcome === "dropped") return true;
-    if (press !== null) this.noteReleased(mouse, press);
+    const turn = this.nextTurn();
     if (press === null || press.outcome === "passed") {
       // Chromium takes the release to the embedded page that has the press.
-      if (!waits || press?.isInFrame === true) return false;
+      if (!waits || press?.isInFrame === true) {
+        this.noteReleased({ mouse, press, turn });
+        return false;
+      }
     }
     // Once a layout was lost the window may draw the page elsewhere, and the
     // event's own point is the right one. In an embedded page it is not: there
     // it counts from that page's corner.
     const isPlaced = this.placed.width > 0 || press?.isInFrame === true;
-    this.hold({
+    const release = {
       mouse: isPlaced
         ? mouse
         : { ...mouse, globalX: undefined, globalY: undefined },
       press,
-    });
+      turn,
+    };
+    this.noteReleased(release);
+    this.hold(release);
     return true;
   }
 
-  private noteReleased(mouse: MouseInputEvent, press: Press): void {
-    const passed = this.passed.find((one) => one.press === press);
-    if (passed !== undefined) passed.release = mouse;
+  private noteReleased(release: HeldMouse): void {
+    const passed = this.passed.find((one) => one.press === release.press);
+    if (passed !== undefined) passed.release = release;
+  }
+
+  private nextTurn(): number {
+    this.lastTurn += 1;
+    return this.lastTurn;
+  }
+
+  /** Puts what was reported late ahead of all that was heard after it. */
+  private insertHeld(late: HeldMouse): void {
+    const next = this.held.findIndex(({ turn }) => turn > late.turn);
+    this.held.splice(next === -1 ? this.held.length : next, 0, late);
   }
 
   private hold(held: HeldMouse): void {
@@ -507,7 +538,7 @@ export class BrowserViewMouseAim {
         if (!isPress || press === null) return;
         press.outcome = "sent";
         press.isInFrame = isInFrame;
-        if (isInFrame) this.framePressedAt.set(buttonOf(mouse), press.heardAt);
+        if (isInFrame) this.framePressTurns.set(buttonOf(mouse), press.turn);
       },
     });
     try {

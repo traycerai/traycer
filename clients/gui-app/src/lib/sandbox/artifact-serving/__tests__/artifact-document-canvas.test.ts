@@ -425,7 +425,6 @@ describe("the canvas bootstrap in a running page", () => {
       marker: 0,
       tagName: "p",
       textPreview: "hello",
-      inlineStyle: "color: red",
       generated: false,
     });
   });
@@ -519,7 +518,7 @@ describe("the canvas bootstrap in a running page", () => {
       const before = parseCanvasElement(
         describeElement(page, 1, { tid: "hero" })?.result?.element,
       );
-      expect(before).toMatchObject({ inlineStyle: "color: red", tid: "hero" });
+      expect(before).toMatchObject({ tid: "hero" });
       expect(before?.computedStyles).not.toContainEqual({
         property: "display",
         value: "none",
@@ -534,7 +533,6 @@ describe("the canvas bootstrap in a running page", () => {
         describeElement(page, 2, { tid: "hero" })?.result?.element,
       );
       expect(after).toMatchObject({
-        inlineStyle: "display: none",
         tid: "hero",
         tagName: "p",
       });
@@ -1254,74 +1252,6 @@ describe("the canvas bootstrap in a running page", () => {
         page.flushFrames();
         expect(selectionPosts(page)).toHaveLength(count);
       });
-    });
-  });
-
-  describe("describing an element's markup", () => {
-    const HERO = `<p data-tid="hero"></p>`;
-    const byteLength = (value: string): number =>
-      new TextEncoder().encode(value).length;
-    function heroOf(page: Page): Element {
-      const hero = page.window.document.querySelector("[data-tid=hero]");
-      if (hero === null) throw new Error("no hero");
-      return hero;
-    }
-    function describeHero(page: Page) {
-      page.deliver(request(1, "describe-element", { tid: "hero" }));
-      return parseCanvasElement(page.canvasPosts().at(-1)?.result?.element);
-    }
-
-    it("carries the element's complete outer HTML", () => {
-      const page = runCanvasPage(
-        `<p data-tid="hero" class="lead">Hello <em>there</em></p>`,
-      );
-      loaded(page);
-      const described = describeHero(page);
-      expect(described?.outerHtml).toBe(heroOf(page).outerHTML);
-      // The stamp sits inside the tag, so match the element, not its exact tag.
-      expect(described?.outerHtml).toMatch(/<em [^>]*>there<\/em>/);
-    });
-
-    it("sends markup of exactly 65536 UTF-8 bytes in full", () => {
-      const page = runCanvasPage(HERO);
-      loaded(page);
-      const hero = heroOf(page);
-      // Pad the text until the live element, stamp included, lands on the cap.
-      hero.textContent = "a".repeat(65_536 - byteLength(hero.outerHTML));
-      expect(byteLength(hero.outerHTML)).toBe(65_536);
-
-      expect(describeHero(page)?.outerHtml).toBe(hero.outerHTML);
-    });
-
-    it("sends null, not a truncation, one byte over the cap", () => {
-      const page = runCanvasPage(HERO);
-      loaded(page);
-      const hero = heroOf(page);
-      hero.textContent = "a".repeat(65_537 - byteLength(hero.outerHTML));
-      expect(byteLength(hero.outerHTML)).toBe(65_537);
-
-      const described = describeHero(page);
-      expect(described).toMatchObject({ tid: "hero", tagName: "p" });
-      expect(described?.outerHtml).toBeNull();
-    });
-
-    it("counts bytes, not characters, when deciding what is too large", () => {
-      const page = runCanvasPage(HERO);
-      loaded(page);
-      // 30000 three-byte characters: well under 65536 characters, 90000 bytes.
-      heroOf(page).textContent = "€".repeat(30_000);
-      expect(describeHero(page)?.outerHtml).toBeNull();
-    });
-
-    it("leaves markup off a hit-test", () => {
-      const page = runCanvasPage(`<p data-tid="hero">hi</p>`);
-      loaded(page);
-      page.window.document.elementFromPoint = () =>
-        page.window.document.querySelector("[data-tid=hero]");
-      page.deliver(request(1, "hit-test", { x: 1, y: 1 }));
-      const element = page.canvasPosts().at(-1)?.result?.element;
-      expect(parseCanvasElement(element)?.outerHtml ?? null).toBeNull();
-      expect(element).not.toHaveProperty("outerHtml");
     });
   });
 

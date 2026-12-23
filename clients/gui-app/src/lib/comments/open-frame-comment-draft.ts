@@ -1,4 +1,4 @@
-import { frameLocator } from "@/components/canvas-artifact/canvas-structure-identity";
+import { frameLocator } from "@/components/canvas-artifact/canvas-element-locator";
 import { shallow } from "zustand/shallow";
 import type { QueryClient } from "@tanstack/react-query";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";

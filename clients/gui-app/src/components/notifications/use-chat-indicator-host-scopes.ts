@@ -114,7 +114,7 @@ export function useChatIndicatorHostScopes(
   // While the cloud feed is live the serving host's local partition is empty,
   // and under a copy delta the merged set already holds its rows: neither
   // answer would add a row, so neither is asked for.
-  const unaskedHostIds = useMemo(() => {
+  const unaskedHosts = useMemo(() => {
     if (!isCloud) return NO_UNASKED_HOSTS;
     const unasked = new Set<string>();
     for (const scope of scopes) {
@@ -128,6 +128,13 @@ export function useChatIndicatorHostScopes(
     }
     return unasked;
   }, [isCloud, scopes, servingHostId, cloudFresh, deltaHostIds]);
+  // Each new set drops its hosts' cached answers, a walk of the query cache
+  // for each host, so it is new only when its members are.
+  const unaskedHostIds = useStableValue(
+    unaskedHosts,
+    (held, next) =>
+      held.size === next.size && [...held].every((id) => next.has(id)),
+  );
   const hosts = useFleetNotificationIndicators({
     scopes,
     unaskedHostIds,

@@ -34,12 +34,6 @@ function isTextNote(note: CanvasNote): boolean {
   );
 }
 
-function noteColorLabel(note: CanvasNote): string {
-  if (note.type === undefined || note.type === "sticky") return "Note colour";
-  if (note.type === "title") return "Text colour";
-  return "Stroke colour";
-}
-
 function CanvasNoteSizes({
   id,
   note,
@@ -93,7 +87,7 @@ function CanvasNoteColors({
 }) {
   const actions = useCanvasNodeActions();
   const sticky = note.type === undefined || note.type === "sticky";
-  const label = noteColorLabel(note);
+  const label = sticky ? "Note colour" : "Text colour";
   const colors = sticky ? NOTE_COLORS : INK_COLORS;
   const color = note.color ?? colors[0].value;
   return (
@@ -162,36 +156,5 @@ export function CanvasNoteToolbar({
         </div>
       </div>
     </NodeToolbar>
-  );
-}
-
-export function CanvasNoteProperties({
-  id,
-  note,
-}: {
-  readonly id: string;
-  readonly note: CanvasNote;
-}) {
-  if (note.type === "image") return null;
-  return (
-    <div
-      role="group"
-      aria-label="Note properties"
-      data-canvas-note-controls=""
-      className="flex flex-col gap-4"
-    >
-      {isTextNote(note) ? (
-        <div className="space-y-2">
-          <p className="text-ui-xs text-muted-foreground">Text size</p>
-          <CanvasNoteSizes id={id} note={note} />
-        </div>
-      ) : null}
-      <div className="space-y-2">
-        <p className="text-ui-xs text-muted-foreground">
-          {noteColorLabel(note)}
-        </p>
-        <CanvasNoteColors id={id} note={note} />
-      </div>
-    </div>
   );
 }

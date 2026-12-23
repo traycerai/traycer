@@ -5,6 +5,8 @@ import { MAX_ARTIFACT_SESSION_RECORDS } from "@traycer/protocol/host/epic/artifa
 import {
   ArrivedEdits,
   askedDocuments,
+  heldLast,
+  outdatedRecords,
   readSessionRecords,
 } from "../session-records";
 
@@ -146,6 +148,29 @@ describe("an edit has arrived", () => {
   });
 });
 
+it("says nothing of an edit it does not name once the document has changed", () => {
+  const { text, edit } = writer();
+  const [first, second] = ["a", "b"].map((key) =>
+    edit(() => text.insert(text.length, key)),
+  );
+  const records = readSessionRecords([recordOf([first], null)]);
+  const read = (known: typeof records) => {
+    const arrived = new ArrivedEdits(known, null);
+    return {
+      arrived: [first, second].map((update) =>
+        arrived.has(TYPED, readBodyBatchProof(update), () => update),
+      ),
+      showsAll: arrived.showsAll(TYPED),
+    };
+  };
+
+  expect(read(records)).toEqual({ arrived: [true, false], showsAll: true });
+  expect(read(outdatedRecords(records))).toEqual({
+    arrived: [true, false],
+    showsAll: false,
+  });
+});
+
 it("a question names the latest documents it can hold, and of the others it stays unknown what arrived", () => {
   const { text, edit } = writer();
   const typed = edit(() => text.insert(0, "a"));
@@ -169,4 +194,16 @@ it("a question names the latest documents it can hold, and of the others it stay
   // Undefined would let the deletion be repeated.
   expect(arrived.takenBack(TYPED)).toBeDefined();
   expect(arrived.takenBack(later[0])).toBeUndefined();
+});
+
+it("asks about the document of a held edit that was placed in many since", () => {
+  const placedIn = Array.from(
+    { length: MAX_ARTIFACT_SESSION_RECORDS },
+    (_, index) => `later-${String(index)}`,
+  );
+  const documents = heldLast([TYPED, ...placedIn], [TYPED]);
+  expect(askedDocuments("served", documents)).toEqual([
+    ...placedIn.slice(1),
+    TYPED,
+  ]);
 });

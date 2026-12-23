@@ -28,9 +28,10 @@ import {
 } from "./canvas-retype-fields";
 import { useCanvasEditComputerNeeded } from "./use-artboard-edit";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
-import { canvasRetypeTarget } from "./canvas-inline-text-edit";
-import { CANVAS_SCRIPT_TEXT_NOTE } from "./canvas-text-validation";
-import { CanvasStructureOverlay } from "./canvas-structure-overlay";
+import {
+  CANVAS_SCRIPT_TEXT_NOTE,
+  canvasRetypeTarget,
+} from "./canvas-inline-text-edit";
 import { selectCanvasParentElement } from "./canvas-select-parent";
 
 function currentRetype(
@@ -136,10 +137,7 @@ export function CanvasEditingOverlay(
     readonly registry: CanvasFrameRegistry;
     /** See `CanvasSelectionOverlay`'s `pointerInPage`. */
     readonly pointerInPage: boolean;
-    readonly onPick: (
-      path: string,
-      point: { x: number; y: number; additive?: boolean },
-    ) => void;
+    readonly onPick: (path: string, point: { x: number; y: number }) => void;
     readonly onRetire: (path: string) => void;
     readonly onEscape: () => void;
   },
@@ -149,9 +147,6 @@ export function CanvasEditingOverlay(
     boardSelection(state, props.scope.artifactId, props.boardPath),
   );
   const generation = useCanvasSelectionStore((state) => state.generation);
-  const additional = useCanvasSelectionStore(
-    (state) => state.additionalElements,
-  );
   const document = useCanvasBoardDocument(
     props.scope.artifactId,
     props.boardPath,
@@ -173,7 +168,6 @@ export function CanvasEditingOverlay(
     registry.get(boardPath),
   );
   const request = currentRetype(selection, entry, generation);
-  const boardDocument = document.data ?? null;
   // Comment mode comes from the registry this component already subscribes
   // to, not a prop: a memoized board node can render before the editor's
   // effect publishes the new view, and a prop captured then would stay stale.
@@ -196,7 +190,6 @@ export function CanvasEditingOverlay(
           {...props}
           commenting
           hideAction
-          hideHandles
           onSelectParent={null}
         />
         {unsaved}
@@ -215,20 +208,9 @@ export function CanvasEditingOverlay(
     <>
       <CanvasSelectionOverlay
         {...props}
-        controls={
-          <>
-            {controls}
-            {selection !== null && request === null ? (
-              <CanvasStructureOverlay
-                selection={selection}
-                registry={props.registry}
-                document={boardDocument}
-              />
-            ) : null}
-          </>
-        }
+        controls={controls}
         actionControls={
-          request === null && selection !== null && additional.length === 0 ? (
+          request === null && selection !== null ? (
             <CanvasCommentAction
               scope={props.scope}
               tileId={props.tileId}
@@ -239,9 +221,8 @@ export function CanvasEditingOverlay(
           ) : null
         }
         onSelectParent={selectParent}
-        hideAction={request !== null || additional.length > 0}
+        hideAction={request !== null}
         concealAction={draftOpen}
-        hideHandles
       />
       {unsaved}
     </>

@@ -28,6 +28,8 @@ function Harness(props: { readonly open: boolean }) {
         open={props.open}
         onOpenChange={() => undefined}
         widthClassName="w-3/4"
+        label="Menu"
+        followsOpenDrag={false}
       >
         <div>Menu</div>
       </MobileNavDrawerSurface>

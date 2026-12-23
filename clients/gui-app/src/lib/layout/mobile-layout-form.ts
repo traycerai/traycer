@@ -44,7 +44,15 @@ export const MOBILE_PHONE_PORTRAIT_WIDTH_LIMIT_PX = 467;
 /** The person's own choice between the two strips, where both fit. */
 export type MobileStripPreference = "expanded" | "rail";
 
-export type MobileLevel1Form = "drawer" | "rail" | "expanded";
+/**
+ * What the open Duo on its side does with level 1, or `"none"` on every other
+ * screen: `"hidden"` off screen until it is asked for, `"docked"` beside the
+ * content.
+ */
+export type MobileSidebar = "none" | "hidden" | "docked";
+
+/** `"hidden"` is the expanded strip, off screen and taking no width. */
+export type MobileLevel1Form = "drawer" | "rail" | "expanded" | "hidden";
 
 export type MobileLevel2Form =
   | "bar"
@@ -64,6 +72,7 @@ export interface MobileLayoutFormInput {
   /** The screen held upright, whatever its width. */
   readonly portrait: boolean;
   readonly stripPreference: MobileStripPreference;
+  readonly sidebar: MobileSidebar;
   /** How many tiles the person has open; `tiles` answers how many of them show. */
   readonly openTiles: MobileTileCount;
 }
@@ -84,9 +93,38 @@ export function mobileExpandedStripFits(contentWidth: number): boolean {
   );
 }
 
+const LEVEL1_WIDTH_PX: Record<MobileLevel1BesideContent, number> = {
+  rail: MOBILE_RAIL_WIDTH_PX,
+  expanded: MOBILE_EXPANDED_STRIP_WIDTH_PX,
+  hidden: 0,
+};
+
+type MobileLevel1BesideContent = Exclude<MobileLevel1Form, "drawer">;
+
+/**
+ * Two tiles and the docked sidebar do not fit the Duo together, and the second
+ * tile is the later ask, so the sidebar hides while two are open.
+ */
+function level1BesideContent(
+  input: MobileLayoutFormInput,
+): MobileLevel1BesideContent {
+  if (input.sidebar !== "none") {
+    return input.sidebar === "docked" && input.openTiles === 1
+      ? "expanded"
+      : "hidden";
+  }
+  return input.stripPreference === "expanded" &&
+    mobileExpandedStripFits(input.contentWidth)
+    ? "expanded"
+    : "rail";
+}
+
 /** Level 2 beside one tile: the widest column that leaves the pane its minimum. */
-function level2BesideOneTile(contentWidth: number): MobileLevel2Form {
-  const besidePane = MOBILE_RAIL_WIDTH_PX + MOBILE_PANE_MIN_WIDTH_PX;
+function level2BesideOneTile(
+  contentWidth: number,
+  level1Width: number,
+): MobileLevel2Form {
+  const besidePane = level1Width + MOBILE_PANE_MIN_WIDTH_PX;
   if (contentWidth >= besidePane + MOBILE_COLUMN_WIDTH_PX) {
     return { column: MOBILE_COLUMN_WIDTH_PX };
   }
@@ -110,22 +148,15 @@ function level2BesideOneTile(contentWidth: number): MobileLevel2Form {
 export function resolveMobileLayoutForm(
   input: MobileLayoutFormInput,
 ): MobileLayoutForm {
-  const { contentWidth, phonePortrait, portrait, stripPreference, openTiles } =
-    input;
+  const { contentWidth, phonePortrait, portrait, openTiles } = input;
   if (
     phonePortrait ||
     contentWidth < MOBILE_RAIL_WIDTH_PX + MOBILE_PANE_MIN_WIDTH_PX
   ) {
     return { level1: "drawer", level2: "bar", tiles: 1 };
   }
-  const level1 =
-    stripPreference === "expanded" && mobileExpandedStripFits(contentWidth)
-      ? "expanded"
-      : "rail";
-  const level1Width =
-    level1 === "expanded"
-      ? MOBILE_EXPANDED_STRIP_WIDTH_PX
-      : MOBILE_RAIL_WIDTH_PX;
+  const level1 = level1BesideContent(input);
+  const level1Width = LEVEL1_WIDTH_PX[level1];
   if (
     openTiles === 2 &&
     !portrait &&
@@ -133,5 +164,9 @@ export function resolveMobileLayoutForm(
   ) {
     return { level1, level2: "menu", tiles: 2 };
   }
-  return { level1, level2: level2BesideOneTile(contentWidth), tiles: 1 };
+  return {
+    level1,
+    level2: level2BesideOneTile(contentWidth, level1Width),
+    tiles: 1,
+  };
 }
