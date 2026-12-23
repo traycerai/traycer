@@ -3,7 +3,7 @@ import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import type { BotBindingsList } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { bindingWrite } from "@/hooks/bot-triggers/bot-trigger-model";
-import { useContext, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   useQueryClient,
   type QueryClient,
@@ -37,9 +37,7 @@ import {
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
-  BotPictureRoutesContext,
-  connectPicture,
-  publishSavedLook,
+  sendBotPicture,
   type SavedBotLook,
 } from "@/hooks/bot-connectors/bot-picture-upload";
 import { useBotAudienceQuery } from "@/hooks/bot-connectors/use-bot-audience-query";
@@ -49,7 +47,6 @@ import {
   type BotChannelUpdate,
 } from "@/hooks/bot-connectors/use-bot-channel-update-mutation";
 import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
-import { useBotPictureQuery } from "@/hooks/bot-connectors/use-bot-picture-query";
 import { useSlackChannelBindingsQuery } from "@/hooks/bot-connectors/use-slack-channel-bindings-query";
 import {
   useSlackChannelOptionsQuery,
@@ -210,15 +207,12 @@ export interface BotChannelsForm {
    */
   readonly saveBlocked: boolean;
   /**
-   * The picture step of a Save, run once the host holds the look as `saved`:
-   * while the bot is live on Slack, it sends the saved look's picture when
-   * the stored one does not show it, against the picture read as the Save
-   * is pressed. Null while the bot is not live: a Save then sends or clears
-   * no picture.
+   * The picture a Save sends once the host holds the look as `saved`: while
+   * the bot is live on Slack, the saved look's when the stored one does not
+   * show it. It reads the bot's settings version itself, so it runs after the
+   * Save's own audience write, which moves that version.
    */
-  readonly pictureStep: (
-    saved: SavedBotLook,
-  ) => (() => Promise<boolean>) | null;
+  readonly sendPicture: (saved: SavedBotLook) => Promise<void>;
 }
 
 export const HANDLE_FIELD = "Handle";
@@ -295,17 +289,10 @@ export function useBotChannelsForm(args: {
   const installKey = slack?.installKey ?? null;
   const bindings = useSlackChannelBindingsQuery(bot, installKey);
   const options = useSlackChannelOptionsQuery(bot, installKey);
-  const offered = channelOffers(args.mentionRows, channels.data);
-  const audience = useBotAudienceQuery(bot, offered.any);
-  const pictures = useBotPictures({
+  const audience = useBotAudienceQuery(
     bot,
-    saved: args.saved,
-    viewer,
-    canEdit,
-    channels,
-    slack,
-    offered: offered.chat,
-  });
+    channelOffered(args.mentionRows, channels.data),
+  );
 
   const { draft, update, updateLater, discardUnavailable } = useChannelDraft(
     viewer,
@@ -323,9 +310,15 @@ export function useBotChannelsForm(args: {
   const slackEdit = installs.slack;
   const handle = handleDraft(slack, draft, args.botName);
   const rename = slackEdit === undefined ? handle.rename : null;
-  const installMutation = useBotChannelUpdateMutation(
-    bot,
-    pictures.connectPicture,
+  const sendPicture = (
+    saved: SavedBotLook,
+    wanted: () => boolean,
+  ): Promise<void> =>
+    sendBotPicture({ queryClient, viewer, bot, saved, wanted });
+  // Slack is turned on only after this, so the press alone decides that the
+  // picture is wanted.
+  const installMutation = useBotChannelUpdateMutation(bot, () =>
+    sendPicture(args.saved, () => true),
   );
   const context: WriteContext = {
     viewer,
@@ -519,78 +512,26 @@ export function useBotChannelsForm(args: {
       update((current) => ({ ...current, audienceEdit })),
     writes,
     saveBlocked,
-    pictureStep: pictures.pictureStep,
+    sendPicture: async (saved) => {
+      const onSlack = (): boolean => slackIsOn(queryClient, viewer, bot);
+      if (canEdit && onSlack()) await sendPicture(saved, onSlack);
+    },
   };
 }
 
-/** The pictures a Save and a Connect send, while the server serves them. */
-function useBotPictures(args: {
-  readonly bot: ConnectorBotKey;
-  readonly saved: SavedBotLook;
-  readonly viewer: BotConnectorViewer;
-  readonly canEdit: boolean;
-  readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
-  /** The connected Slack the last channels answer named. */
-  readonly slack: SlackConnectedChannel | null;
-  /**
-   * The channels read names a chat platform for the bot. Mentions alone do
-   * not count: nothing but a live Slack sends a picture.
-   */
-  readonly offered: boolean;
-}): {
-  pictureStep: BotChannelsForm["pictureStep"];
-  connectPicture: (() => Promise<boolean>) | null;
-} {
-  const { bot, viewer } = args;
-  const queryClient = useQueryClient();
-  const routes = useContext(BotPictureRoutesContext);
-  const picture = useBotPictureQuery(bot, routes && args.offered);
-  const live = args.slack !== null && args.slack.enabled;
-  const channelsKey = botConnectorQueryKeys.channels(viewer, bot);
-  /**
-   * Whether Slack is on as the channels read answers now, asked as the step
-   * runs after the host write and again before its picture is named; null,
-   * with the read sent again, while it has no successful answer, including
-   * one kept through a failed refetch.
-   */
-  const liveNow = (): boolean | null => {
-    if (queryClient.getQueryState(channelsKey)?.status !== "success") {
-      void args.channels.refetch();
-      return null;
-    }
-    const now = connectedSlack(
-      queryClient.getQueryData<ReadonlyArray<BotChannel>>(channelsKey),
-    );
-    return now !== null && now.enabled;
-  };
-  return {
-    pictureStep: (saved) => {
-      if (!routes || !args.canEdit || !live) return null;
-      // The version token is the one the press read.
-      const read = picture.isSuccess ? picture.data : null;
-      return () => {
-        const now = liveNow();
-        if (now !== true) return Promise.resolve(now === false);
-        // An unread picture is not a known one: the step fails, and the
-        // next Save reads it again.
-        if (read === null) {
-          void picture.refetch();
-          return Promise.resolve(false);
-        }
-        return publishSavedLook({
-          queryClient,
-          viewer,
-          bot,
-          saved,
-          read,
-          wanted: liveNow,
-        });
-      };
-    },
-    connectPicture: routes
-      ? () => connectPicture({ queryClient, viewer, bot, saved: args.saved })
-      : null,
-  };
+/** Whether Slack is on as the last channels read answers; false if it failed. */
+function slackIsOn(
+  queryClient: QueryClient,
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+): boolean {
+  const channels = queryClient.getQueryState<ReadonlyArray<BotChannel>>(
+    botConnectorQueryKeys.channels(viewer, bot),
+  );
+  return (
+    channels?.status === "success" &&
+    connectedSlack(channels.data)?.enabled === true
+  );
 }
 
 /**
@@ -1589,13 +1530,12 @@ function useChannelDraft(
   };
 }
 
-/** A chat platform the channels read names, and any destination at all. */
-function channelOffers(
+/** Whether any destination is offered: a chat platform or a mention. */
+function channelOffered(
   mentionRows: boolean | undefined,
   channels: readonly BotChannel[] | undefined,
-): { readonly chat: boolean; readonly any: boolean } {
-  const chat = Boolean(channels?.length);
-  return { chat, any: chat || mentionRows === true };
+): boolean {
+  return Boolean(channels?.length) || mentionRows === true;
 }
 
 interface MentionPanels {

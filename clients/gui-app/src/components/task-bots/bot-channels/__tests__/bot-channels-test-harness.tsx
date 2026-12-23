@@ -13,7 +13,6 @@ import {
   type BotSettingsFieldWrite,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
-import { BotPictureRoutesContext } from "@/hooks/bot-connectors/bot-picture-upload";
 import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
@@ -99,9 +98,7 @@ export function HarnessTree(props: {
     <QueryClientProvider client={props.queryClient}>
       <RunnerHostContext value={props.runnerHost}>
         <BotConnectorSettingsClientContext value={props.server.client}>
-          <BotPictureRoutesContext value={props.options.pictureRoutes}>
-            <Harness {...props.options} />
-          </BotPictureRoutesContext>
+          <Harness {...props.options} />
         </BotConnectorSettingsClientContext>
       </RunnerHostContext>
     </QueryClientProvider>
