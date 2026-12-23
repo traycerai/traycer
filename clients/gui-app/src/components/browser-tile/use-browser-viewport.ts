@@ -1363,12 +1363,17 @@ function viewportDimensions(
   readonly intrinsic: BrowserViewportController["size"];
   readonly zoom: number;
 } {
-  if (request !== null)
+  if (request !== null) {
+    const size = nativeViewportSize(request);
     return {
-      size: nativeViewportSize(request),
-      intrinsic: { width: request.width, height: request.height },
+      size,
+      intrinsic:
+        request.densityScale !== undefined
+          ? size
+          : { width: request.width, height: request.height },
       zoom: request.zoom,
     };
+  }
   const size =
     state.applied ?? (state.intent.mode === "fixed" ? state.intent : null);
   return {
@@ -1386,9 +1391,10 @@ function nativeViewportSize(request: BrowserViewGuestViewportRequested): {
   readonly height: number;
 } {
   if (request.intent.mode === "fixed") return request.intent;
+  const scale = request.densityScale ?? request.zoom;
   return {
-    width: Math.max(1, Math.round(request.width / request.zoom)),
-    height: Math.max(1, Math.round(request.height / request.zoom)),
+    width: Math.max(1, Math.round(request.width / scale)),
+    height: Math.max(1, Math.round(request.height / scale)),
   };
 }
 

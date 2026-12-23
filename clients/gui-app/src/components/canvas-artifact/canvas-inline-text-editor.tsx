@@ -40,12 +40,17 @@ export function CanvasInlineTextEditor(props: {
   readonly onSend: () => void;
   /** The text is in the file, whose revision is now `sha256After`. */
   readonly onSaved: (sha256After: string) => void;
+  /** `text` was sent and may be in the file: no answer came. */
+  readonly onUnanswered: (text: string) => void;
 }) {
   const draft = useCanvasEditDraft(props.target.text);
   const action = useCanvasEditAction(props.selection.artifactId);
   const input = useRef<HTMLTextAreaElement>(null);
   const [saved, setSaved] = useState(false);
   const committing = useRef(false);
+  // From the send on. The field is only drawn read-only a moment later, and a
+  // key pressed in between must not show a text that is not the one sent.
+  const sent = useRef(false);
   const cancelled = useRef(false);
   const active = useRef(true);
   const isActive = (): boolean => active.current && !cancelled.current;
@@ -106,10 +111,13 @@ export function CanvasInlineTextEditor(props: {
       return;
     }
     committing.current = true;
-    const result = await action.apply(change.selection, change.edit);
-    if (result === null) {
+    sent.current = true;
+    const result = await action.attempt(change.selection, change.edit);
+    if (result === null || result === "unknown") {
       committing.current = false;
+      sent.current = false;
       draft.reject(id);
+      if (result === "unknown") props.onUnanswered(draft.value);
       return;
     }
     setSaved(true);
@@ -123,6 +131,7 @@ export function CanvasInlineTextEditor(props: {
       readOnly={waiting}
       inputRef={input}
       onChange={(value) => {
+        if (sent.current) return;
         draft.change(value);
         props.onKeep();
       }}

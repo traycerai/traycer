@@ -1223,6 +1223,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewGuestDrawHoldApplied,
           RunnerHostInvoke.browserViewGuestFrameRehideResult,
           RunnerHostInvoke.browserViewGuestHeldInputReport,
+          RunnerHostInvoke.browserViewGuestPressReport,
           RunnerHostInvoke.browserViewPagePromptAnswer,
           RunnerHostInvoke.browserViewPasskeyPickerAnswer,
           RunnerHostInvoke.browserViewAgentFocusReport,

@@ -1,7 +1,10 @@
 import { resolveMatchingChord } from "@/lib/keybindings/chord";
 import { isMac } from "@/lib/keybindings/platform";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
-import { browserZoomStepForKey } from "@traycer-clients/shared/platform/browser-view";
+import {
+  BROWSER_GUEST_REGISTRATION_ATTRIBUTE,
+  browserZoomStepForKey,
+} from "@traycer-clients/shared/platform/browser-view";
 import {
   browserScopedCommandForChord,
   isAppForwardedChord,
@@ -35,7 +38,6 @@ import {
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 
 const PERSISTENT_BROWSER_GUEST_HOST_TEST_ID = "persistent-browser-guest-host";
-const BROWSER_GUEST_REGISTRATION_ATTRIBUTE = "data-browser-guest-registration";
 const BROWSER_GUEST_STATE_ATTRIBUTE = "data-browser-guest-state";
 /** On the app element a guest is drawn over: its tile's surface. */
 const BROWSER_GUEST_TILE_ATTRIBUTE = "data-browser-guest-tile";
@@ -270,6 +272,12 @@ export interface BrowserGuestViewportPresentation extends BrowserViewGuestViewpo
   readonly confirmed: boolean;
 }
 
+interface UndrawnGeometry {
+  readonly size: boolean;
+  readonly scale: boolean;
+  readonly cancelWait: () => void;
+}
+
 interface GuestRecord {
   readonly registrationId: string;
   readonly sheetClipper: HTMLElement;
@@ -285,6 +293,14 @@ interface GuestRecord {
     observer: ResizeObserver | null;
   } | null;
   displayScale: number;
+  /** As last asked for: the style itself can hold a rounded size or a near-scale. */
+  styledWidth: string;
+  styledHeight: string;
+  styledScale: number;
+  /** What changed in the frame the window has yet to draw; null at rest. */
+  undrawnGeometry: UndrawnGeometry | null;
+  /** Called once `undrawnGeometry` is at rest, or the guest is gone. */
+  readonly drawnWaiters: Set<() => void>;
   retainedSize: { readonly width: number; readonly height: number } | null;
   /** Main's read in flight on this guest; while set, an unshown guest draws. */
   drawHoldId: string | null;
@@ -308,6 +324,28 @@ interface RunningHost {
   readonly hostElement: HTMLElement;
   readonly bridge: BrowserViewBridge;
 }
+
+/**
+ * Works round stale input routing in Chromium: when a guest's new size and new
+ * scale reach the screen in the same frame of the window, clicks stop reaching
+ * the page's cross-origin frames until the guest's geometry changes again. So
+ * the size is drawn first, with the scale this factor short of exact (under a
+ * device pixel at the far edge of any tile), and the exact scale only follows
+ * once that frame has been drawn.
+ */
+const NEAR_SCALE_FACTOR = 0.9999;
+
+/**
+ * How long a new density waits for the window to draw it. A locked or covered
+ * window may draw nothing without being hidden, and a phone must still get the
+ * tab then.
+ */
+const DRAWN_WAIT_LIMIT_MS = 300;
+
+/** A real, laid-out box: Chromium keeps other animations off the compositor. */
+const DRAWN_MARKER_CSS_TEXT =
+  "position: fixed; top: 0; left: 0; width: 1px; height: 1px; pointer-events: none";
+const DRAWN_MARKER_DURATION_MS = 1_000;
 
 const guests = new Map<string, GuestRecord>();
 const agentInputHolds = new Map<string, Set<string>>();
@@ -352,7 +390,9 @@ export function subscribeBrowserGuestViewport(
 
 /** The transform actually applied, even while a new placement awaits layout. */
 export function browserGuestScale(registrationId: string): number {
-  return guests.get(registrationId)?.displayScale ?? 1;
+  const guest = guests.get(registrationId);
+  if (guest === undefined) return 1;
+  return guest.displayScale / (guest.viewportRequest?.densityScale ?? 1);
 }
 
 export function readBrowserGuestViewport(
@@ -364,6 +404,32 @@ export function readBrowserGuestViewport(
 }
 
 /** A React placement cannot retire a request before its host confirmation. */
+function shouldRetireUnappliedViewport(
+  request: BrowserGuestViewportPresentation,
+  state: BrowserViewportState,
+  acknowledged: boolean,
+): boolean {
+  return (
+    state.applied === null &&
+    (state.revision > request.revision ||
+      (request.intent.mode === "fit" && acknowledged))
+  );
+}
+
+/**
+ * A remote holder's size stays until the next request, so that main hears of
+ * the change before the page moves under the person's mouse.
+ */
+function retainConfirmedViewportRequest(
+  request: BrowserGuestViewportPresentation,
+): BrowserGuestViewportPresentation | null {
+  return request.intent.mode === "fixed" ||
+    request.densityScale !== undefined ||
+    request.remoteHolder
+    ? { ...request, confirmed: true }
+    : null;
+}
+
 export function confirmBrowserGuestViewport(input: {
   readonly registrationId: string | null;
   readonly state: BrowserViewportState | null;
@@ -371,21 +437,18 @@ export function confirmBrowserGuestViewport(input: {
 }): void {
   if (input.registrationId === null || input.state === null) return;
   const guest = guests.get(input.registrationId);
-  const request = guest?.viewportRequest;
-  if (
-    guest === undefined ||
-    request === undefined ||
-    request === null ||
-    input.state.revision < request.revision
-  )
-    return;
+  const request = guest?.viewportRequest ?? null;
+  if (guest === undefined || request === null) return;
+  if (input.state.revision < request.revision) return;
   // No applied size means the host gave up confirming: a newer revision rolled
   // back, or this Fit was kept unconfirmed because the window drew no frame in
   // time. Once that Fit has laid out, it is done; the guest follows its tile.
   if (
-    input.state.applied === null &&
-    (input.state.revision > request.revision ||
-      (request.intent.mode === "fit" && guest.viewportAcknowledged))
+    shouldRetireUnappliedViewport(
+      request,
+      input.state,
+      guest.viewportAcknowledged,
+    )
   ) {
     finishViewportLayout(guest, false);
     guest.viewportRequest = null;
@@ -394,10 +457,10 @@ export function confirmBrowserGuestViewport(input: {
   }
   if (request.confirmed || !guest.viewportAcknowledged) return;
   if (!matchesViewportConfirmation(request, input.state, input.zoom)) return;
-  // Keep the exact intrinsic pixels chosen by native readback. Reconstructing
-  // them from CSS dimensions × zoom can undo its adjacent-pixel correction.
-  guest.viewportRequest =
-    request.intent.mode === "fixed" ? { ...request, confirmed: true } : null;
+  // Keep the exact intrinsic pixels chosen by native readback (and any active
+  // phone density box). Reconstructing them from CSS dimensions × zoom can
+  // undo adjacent-pixel correction or collapse the enlarged k× phone surface.
+  guest.viewportRequest = retainConfirmedViewportRequest(request);
   notifyViewportListeners();
 }
 
@@ -415,9 +478,10 @@ function matchesViewportConfirmation(
       applied.width === request.intent.width &&
       applied.height === request.intent.height
     );
+  const scale = request.densityScale ?? request.zoom;
   return (
-    Math.abs(applied.width - request.width / request.zoom) < 1 &&
-    Math.abs(applied.height - request.height / request.zoom) < 1
+    Math.abs(applied.width - request.width / scale) < 1 &&
+    Math.abs(applied.height - request.height / scale) < 1
   );
 }
 
@@ -458,15 +522,22 @@ export function startPersistentBrowserGuestHost(
   });
   const inputHeldSub = bridge.onGuestInputHeld(handleInputHeld);
   const viewportSub = bridge.onGuestViewportRequested((request) => {
-    void applyViewportRequest(request)
-      .then((applied) =>
-        bridge.reportGuestViewportResult({
+    void applyDrawnViewportRequest(request)
+      .then((applied) => {
+        const guest = guests.get(request.registrationId);
+        const drawn =
+          guest !== undefined && isPresented(guest.wrapper)
+            ? guest.webview.getBoundingClientRect()
+            : null;
+        return bridge.reportGuestViewportResult({
           requestId: request.requestId,
           registrationId: request.registrationId,
           revision: request.revision,
           applied,
-        }),
-      )
+          squeeze: guest?.displayScale ?? 1,
+          corner: drawn === null ? null : { x: drawn.x, y: drawn.y },
+        });
+      })
       .catch(() => undefined);
   });
   // Ahead of every app listener, this host being the first to start.
@@ -585,6 +656,11 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     viewportAcknowledged: false,
     pendingViewport: null,
     displayScale: 1,
+    styledWidth: "100%",
+    styledHeight: "100%",
+    styledScale: 1,
+    undrawnGeometry: null,
+    drawnWaiters: new Set(),
     retainedSize: null,
     drawHoldId: null,
     inputHeld: false,
@@ -599,9 +675,10 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     // so a read then finds no anchor and measures the bare 300x150 webview.
     sizeObserver: new ResizeObserver(() => {
       if (!isPresented(guest.wrapper)) return;
+      const densityScale = guest.viewportRequest?.densityScale ?? 1;
       guest.retainedSize = {
-        width: webview.offsetWidth,
-        height: webview.offsetHeight,
+        width: Math.max(1, Math.round(webview.offsetWidth / densityScale)),
+        height: Math.max(1, Math.round(webview.offsetHeight / densityScale)),
       };
     }),
     // A press inside the guest reaches nothing in this document, so the
@@ -888,6 +965,24 @@ function reapplyUnshownPresentation(guest: GuestRecord): void {
   applyGuestPresentation(guest, placement);
 }
 
+/**
+ * Applies `request`, and when that changes the guest's density, waits until the
+ * window has drawn it: until then Chromium places a tap or a click by the old
+ * one.
+ */
+async function applyDrawnViewportRequest(
+  request: BrowserViewGuestViewportRequested,
+): Promise<boolean> {
+  const guest = guests.get(request.registrationId);
+  const previousScale = guest?.viewportRequest?.densityScale ?? 1;
+  const applied = await applyViewportRequest(request);
+  if (!applied || guest === undefined) return applied;
+  const isChange = (request.densityScale ?? 1) !== previousScale;
+  // A waiter: an earlier request's density is not drawn yet.
+  if (isChange || guest.drawnWaiters.size > 0) await guestGeometryDrawn(guest);
+  return true;
+}
+
 function applyViewportRequest(
   request: BrowserViewGuestViewportRequested,
 ): Promise<boolean> {
@@ -954,6 +1049,8 @@ function removeGuest(registrationId: string): void {
   guest.overlayObserver.disconnect();
   guest.sizeObserver.disconnect();
   guest.detachPressRelay();
+  guest.undrawnGeometry?.cancelWait();
+  for (const settle of guest.drawnWaiters) settle();
   finishViewportLayout(guest, false);
   notifyViewportListeners();
   relinquishGuestFocus(guest);
@@ -1008,6 +1105,7 @@ function createGuestWebview(
   webview.style.display = "flex";
   webview.style.width = "100%";
   webview.style.height = "100%";
+  webview.style.transform = "none";
   webview.style.border = "none";
   return webview;
 }
@@ -1119,20 +1217,116 @@ function applyGuestViewport(
     ? (placement.viewport?.scale ?? 1)
     : 1;
   if (dimensions === null) {
-    guest.webview.style.width = "100%";
-    guest.webview.style.height = "100%";
-    guest.webview.style.transform = "none";
+    styleGuestGeometry(guest, "100%", "100%", 1);
     guest.retainedSize = {
       width: guest.wrapper.clientWidth,
       height: guest.wrapper.clientHeight,
     };
     return;
   }
-  guest.retainedSize = { width: dimensions.width, height: dimensions.height };
-  guest.webview.style.width = `${dimensions.width}px`;
-  guest.webview.style.height = `${dimensions.height}px`;
+  const densityScale = request?.densityScale ?? 1;
+  guest.retainedSize = {
+    width: Math.max(1, Math.round(dimensions.width / densityScale)),
+    height: Math.max(1, Math.round(dimensions.height / densityScale)),
+  };
   guest.webview.style.transformOrigin = "top left";
-  guest.webview.style.transform = `scale(${guest.displayScale})`;
+  styleGuestGeometry(
+    guest,
+    `${dimensions.width}px`,
+    `${dimensions.height}px`,
+    guest.displayScale / densityScale,
+  );
+}
+
+function styleGuestGeometry(
+  guest: GuestRecord,
+  width: string,
+  height: string,
+  scale: number,
+): void {
+  const sizeChanged =
+    guest.styledWidth !== width || guest.styledHeight !== height;
+  const scaleChanged = guest.styledScale !== scale;
+  if (!sizeChanged && !scaleChanged) return;
+  guest.webview.style.width = width;
+  guest.webview.style.height = height;
+  guest.styledWidth = width;
+  guest.styledHeight = height;
+  guest.styledScale = scale;
+  const undrawn = guest.undrawnGeometry;
+  styleGuestScale(guest, {
+    size: sizeChanged || undrawn?.size === true,
+    scale: scaleChanged || undrawn?.scale === true,
+  });
+}
+
+function styleGuestScale(
+  guest: GuestRecord,
+  undrawn: { readonly size: boolean; readonly scale: boolean },
+): void {
+  const near = undrawn.size && undrawn.scale;
+  const scale = guest.styledScale * (near ? NEAR_SCALE_FACTOR : 1);
+  const style = guest.webview.style;
+  style.transform =
+    guest.styledWidth === "100%" && scale === 1 ? "none" : `scale(${scale})`;
+  guest.undrawnGeometry?.cancelWait();
+  guest.undrawnGeometry = {
+    ...undrawn,
+    cancelWait: onNextFrameDrawn(() => {
+      guest.undrawnGeometry = null;
+      // The last step is a scale change of its own, undrawn in its turn.
+      if (near) styleGuestScale(guest, { size: false, scale: true });
+      else for (const settle of guest.drawnWaiters) settle();
+    }),
+  };
+}
+
+/**
+ * Runs `drawn` once a frame holding the styles as they are now has been drawn.
+ * Later animation frames do not show that: after a stall Chromium runs two in
+ * a row and draws only the second. An animation the compositor runs is `ready`
+ * only when its first frame has been drawn. In a hidden window it is ready
+ * with nothing drawn, so it starts in an animation frame, which such a window
+ * does not run, and starts again if the window was hidden meanwhile.
+ */
+function onNextFrameDrawn(drawn: () => void): () => void {
+  let cancelled = false;
+  const start = (): number =>
+    requestAnimationFrame(() => {
+      const marker = document.createElement("div");
+      marker.style.cssText = DRAWN_MARKER_CSS_TEXT;
+      document.body.appendChild(marker);
+      const animation = marker.animate(
+        [{ opacity: 0.01 }, { opacity: 0.02 }],
+        DRAWN_MARKER_DURATION_MS,
+      );
+      void animation.ready.then(() => {
+        marker.remove();
+        if (cancelled) return;
+        if (document.hidden) frame = start();
+        else drawn();
+      });
+    });
+  let frame = start();
+  return () => {
+    cancelled = true;
+    cancelAnimationFrame(frame);
+  };
+}
+
+/** Settles when the window has drawn `guest` as it is styled now, or draws nothing. */
+function guestGeometryDrawn(guest: GuestRecord): Promise<void> {
+  if (guest.undrawnGeometry === null || document.hidden)
+    return Promise.resolve();
+  return new Promise((resolve) => {
+    const settle = (): void => {
+      clearTimeout(limit);
+      guest.drawnWaiters.delete(settle);
+      resolve();
+    };
+    const limit = setTimeout(settle, DRAWN_WAIT_LIMIT_MS);
+    guest.drawnWaiters.add(settle);
+  });
 }
 
 function relinquishGuestFocus(guest: GuestRecord): void {

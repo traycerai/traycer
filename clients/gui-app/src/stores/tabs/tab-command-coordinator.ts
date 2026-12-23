@@ -2464,10 +2464,12 @@ export class TabCommandCoordinator {
       this.applyExpectedSourceMutation(() => {
         useEpicCanvasStore.getState().closeTab(ref.id);
       });
-      const tab = useEpicCanvasStore.getState().tabsById[ref.id];
-      // `"discard"` preserves this path's existing behaviour.
-      if (tab !== undefined)
-        releaseOpenEpicSessionIfUnused(tab.epicId, "discard", null);
+      // The session controller drains pending edits when the last tab leaves.
+      if (reason === "detach") {
+        const tab = useEpicCanvasStore.getState().tabsById[ref.id];
+        if (tab !== undefined)
+          releaseOpenEpicSessionIfUnused(tab.epicId, "discard", null);
+      }
       return;
     }
     if (ref.kind === "draft") {

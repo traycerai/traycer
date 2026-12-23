@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { WindowRegistry, type RegistryManagedWindow } from "../window-registry";
 
 class FakeWebContents {
@@ -402,4 +402,42 @@ describe("WindowRegistry", () => {
       /not registered/,
     );
   });
+
+  it.each([
+    { platform: "linux", moveEvent: "move" },
+    { platform: "darwin", moveEvent: "moved" },
+    { platform: "win32", moveEvent: "moved" },
+  ])(
+    "reports a window's $moveEvent on $platform until the window closes",
+    ({ platform, moveEvent }) => {
+      const originalPlatform = process.platform;
+      Object.defineProperty(process, "platform", {
+        configurable: true,
+        value: platform,
+      });
+      onTestFinished(() => {
+        Object.defineProperty(process, "platform", {
+          configurable: true,
+          value: originalPlatform,
+        });
+      });
+      const window = new FakeWindow(60);
+      const registry = new WindowRegistry<FakeWindow>({
+        createWindow: () => window,
+        loadWindow: async () => undefined,
+      });
+      let moves = 0;
+      registry.on("moved", () => {
+        moves += 1;
+      });
+      registry.register("moving-window", window);
+
+      window.emit(moveEvent);
+      expect(moves).toBe(1);
+
+      window.close();
+      window.emit(moveEvent);
+      expect(moves).toBe(1);
+    },
+  );
 });

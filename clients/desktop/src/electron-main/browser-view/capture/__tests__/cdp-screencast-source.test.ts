@@ -337,6 +337,7 @@ interface SetupOptions {
   guestGone?: () => boolean;
   dialogsUnrelayed?: () => boolean;
   pageZoom?: number | (() => number);
+  isRescaling?: () => boolean;
   deviceWidth?: number;
   deviceHeight?: number;
   navigation?: { outstanding: number; committedAtMs: number | null };
@@ -349,6 +350,8 @@ interface SetupOptions {
   textFocusReady?: (supported: boolean) => void;
   /** Counts the focus observations the page reports. */
   textFocusObserved?: () => void;
+  /** The page's size while an override pins it. */
+  landedSize?: { readonly width: number; readonly height: number };
 }
 
 function setup(options: SetupOptions) {
@@ -412,6 +415,8 @@ function setup(options: SetupOptions) {
       typeof options.pageZoom === "function"
         ? options.pageZoom()
         : (options.pageZoom ?? 1),
+    isRescaling: options.isRescaling ?? (() => false),
+    landedSize: () => options.landedSize ?? null,
     dialogsUnrelayed: options.dialogsUnrelayed ?? (() => false),
     monotonicMs: () => performance.now(),
     claimSession: (sessionId) => claimed.push(sessionId),
@@ -1483,6 +1488,155 @@ describe("CdpScreencastSource", () => {
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(h.debuggerPort.commands).toHaveLength(commandCountAfterStop);
+  });
+
+  it("sends no frame while its guest is rescaled, and sends them again afterwards", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    let rescaling = false;
+    const h = setup({ isRescaling: () => rescaling });
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.frame(100);
+    rescaling = true;
+    vi.setSystemTime(new Date(100_100));
+    h.frame(100.1);
+    expect(h.frames).toHaveLength(1);
+
+    rescaling = false;
+    vi.setSystemTime(new Date(100_200));
+    h.frame(100.2);
+
+    expect(h.frames).toHaveLength(2);
+    h.source.stop();
+  });
+
+  it("restarts once its guest is rescaled, keeping the newest view current and dropping frames taken before", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    let pageZoom = 1;
+    const h = setup({ pageZoom: () => pageZoom });
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.frame(100);
+    const commandsBefore = h.debuggerPort.commands.length;
+    vi.setSystemTime(new Date(100_100));
+
+    // The rescale moved the page zoom, which is no layout change.
+    pageZoom = 1.25;
+    h.source.rescaled();
+
+    expect(h.source.newestViewGeneration()).toBe(0);
+    await h.debuggerPort.waitForStarts(2);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandsBefore)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    h.frame(100.05);
+    expect(h.frames).toHaveLength(1);
+    vi.setSystemTime(new Date(100_200));
+    h.frame(100.2);
+    expect(h.views).toEqual([0, 1]);
+    h.source.stop();
+  });
+
+  it.each([
+    {
+      label: "1 px off the landed size reports the landed size",
+      pageZoom: 1,
+      landedSize: { width: 412, height: 751 },
+      box: { deviceWidth: 413, deviceHeight: 752 },
+      reported: { width: 412, height: 751 },
+    },
+    {
+      label: "2 px off the landed size reports what it measured",
+      pageZoom: 1,
+      landedSize: { width: 412, height: 751 },
+      box: { deviceWidth: 414, deviceHeight: 753 },
+      reported: { width: 414, height: 753 },
+    },
+    {
+      label: "with no landed size reports its own rounded",
+      pageZoom: 1.25,
+      landedSize: undefined,
+      box: { deviceWidth: 516, deviceHeight: 939 },
+      reported: { width: 413, height: 751 },
+    },
+  ])(
+    "a frame whose box measures $label",
+    async ({ pageZoom, landedSize, box, reported }) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(100_000));
+      const h = setup({ pageZoom: () => pageZoom, landedSize, ...box });
+      await h.debuggerPort.waitForStarts(1);
+      await h.settle();
+
+      h.frame(100);
+
+      expect(h.frames).toEqual([expect.objectContaining(reported)]);
+      h.source.stop();
+    },
+  );
+
+  it("retires the view on show when the layout is lost, and accepts a later frame at the same zoom as a new view", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.frame(100);
+    expect(h.source.newestViewGeneration()).toBe(0);
+    vi.setSystemTime(new Date(100_100));
+
+    h.source.layoutLost();
+
+    expect(h.source.newestViewGeneration()).toBeNull();
+    await h.debuggerPort.waitForStarts(2);
+    vi.setSystemTime(new Date(100_200));
+    h.frame(100.2);
+    expect(h.views).toEqual([0, 1]);
+    expect(h.source.newestViewGeneration()).toBe(1);
+    h.source.stop();
+  });
+
+  it("takes no layout as lost before it knows a zoom", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    let pageZoom = 1;
+    const attach = gate();
+    const h = setup({ pageZoom: () => pageZoom, attachGate: attach.promise });
+
+    h.source.layoutLost();
+
+    // The zoom the first frame is checked against is read at the first start.
+    pageZoom = 1.25;
+    attach.open();
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.frame(100);
+    expect(h.frames).toHaveLength(1);
+    h.source.stop();
+  });
+
+  it("leaves nothing running when the layout is lost after stop", async () => {
+    vi.useFakeTimers();
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.source.stop();
+    const commands = h.debuggerPort.commands.length;
+    const timers = vi.getTimerCount();
+
+    h.source.layoutLost();
+
+    expect(vi.getTimerCount()).toBe(timers);
+    expect(h.debuggerPort.commands).toHaveLength(commands);
   });
 
   it("drops and restarts on a page zoom change before sending the new viewport", async () => {
