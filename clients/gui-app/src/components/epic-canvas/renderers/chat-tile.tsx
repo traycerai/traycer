@@ -5000,13 +5000,7 @@ function useChatTileSessionViewModel(
       state.drainingQueueItems,
     ],
   );
-  // In a bot's or a thread's chat shown as its conversation, the person's
-  // non-paused messages are sent messages in the transcript, not queue rows,
-  // and the queue panel keeps only paused items and paused queues. Nothing
-  // merely waiting or in transit ever mounts the panel, whatever its kind or
-  // status. The Detailed view lists the whole queue in the panel as ever.
-  // The same message moves between the two as the view switches: both draw
-  // it from its one queue item.
+  // Switching views changes where pending sends appear without changing delivery.
   const steerByDefault = useCourierChatSkin(node.id);
   const courierChat = useIsCourierChat(node.id);
   const viewPending = useChatViewPending(node.id, courierChat);

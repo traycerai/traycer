@@ -17189,12 +17189,11 @@ describe("<ChatTile />", () => {
       ).toBeNull();
     }
 
-    it("keeps a paused message in the queue and does not say Sending for it", async () => {
+    it("shows a held human message in the conversation", async () => {
       await openWith([waitingPrompt("paused", { status: "paused" })]);
 
-      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
-      expectHeldQueueRow();
-      expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
+      expectNoQueueBlock("held message");
+      expect(waitingBars()).toHaveLength(1);
     });
 
     it("offers legacy Resume only when the complete transcript index excludes the queued prompt", async () => {
@@ -17206,6 +17205,7 @@ describe("<ChatTile />", () => {
         targetTurnId: null,
       });
       await openWith([]);
+      act(() => setCourierDetailedView(CHAT_ARTIFACT.id, true));
       const frame = poolWindowedSnapshot({ canAct: true });
       act(() => {
         chatHarness.callbacks().onWindowedSnapshot({
@@ -17304,31 +17304,22 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
     });
 
-    it("keeps an agent's paused message in the queue and does not say Sending for it", async () => {
+    it("hides a paused agent message in the conversation", async () => {
       await openWith([{ ...AGENT_PROMPT, status: "paused" }]);
 
-      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
-      expectHeldQueueRow();
+      expectNoQueueBlock("held agent message");
       expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
     });
 
-    it("splits a mixed queue: the person's waiting messages are sent messages, the person's paused message stays a row, an agent's waiting message is drawn nowhere", async () => {
+    it("keeps all three human sends in the conversation and hides the agent row", async () => {
       await openWith([
         ...TWO_WAITING,
         AGENT_PROMPT,
         waitingPrompt("paused", { status: "paused", createdAt: 5 }),
       ]);
 
-      const rows = screen.getAllByTestId("queued-message-row");
-      expect(rows).toHaveLength(1);
-      // The one row is the person's paused message: it names no sender, as an
-      // agent's message does.
-      expect(
-        within(rows[0]).queryByTestId("queued-message-sender-badge"),
-      ).toBeNull();
-      expect(within(rows[0]).queryByText("Reviewer")).toBeNull();
-      expectHeldQueueRow();
-      expect(waitingBars()).toHaveLength(2);
+      expectNoQueueBlock("mixed queue");
+      expect(waitingBars()).toHaveLength(3);
     });
 
     function shellOutput(
@@ -17403,7 +17394,7 @@ describe("<ChatTile />", () => {
       }
     });
 
-    it("keeps shell output in a paused queue as a paused row", async () => {
+    it("shows paused shell output only in Detailed view", async () => {
       await openWith([shellOutput("shell-a", {})]);
       act(() => {
         chatHarness.callbacks().onQueueChanged({
@@ -17419,6 +17410,9 @@ describe("<ChatTile />", () => {
         });
       });
 
+      await settleLegendList();
+      expectNoQueueBlock("paused shell output");
+      act(() => setCourierDetailedView(CHAT_ARTIFACT.id, true));
       await waitFor(() => {
         expect(screen.getByTestId("queued-message-rows")).toBeTruthy();
       });
@@ -17528,7 +17522,7 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByText("Queued prompt").length).toBeGreaterThan(0);
     });
 
-    it("draws a paused person send as a row and lets go of it the moment the host pops it", async () => {
+    it("keeps a held person send in the transcript through queue handoff", async () => {
       await openWith([]);
       emitQueue({
         status: "paused",
@@ -17537,12 +17531,14 @@ describe("<ChatTile />", () => {
       });
       await settleLegendList();
 
-      expect(screen.getByTestId("queued-message-rows")).toBeTruthy();
-      expectHeldQueueRow();
+      expectNoQueueBlock("paused send");
+      expect(waitingBars()).toHaveLength(1);
 
       emitQueue({ status: "idle", items: [] });
 
+      await settleLegendList();
       expectNoQueueBlock("popped while paused");
+      expect(waitingBars()).toHaveLength(1);
     });
 
     it("still draws the person's waiting message in the conversation while shell output waiting beside it draws no queue block", async () => {
