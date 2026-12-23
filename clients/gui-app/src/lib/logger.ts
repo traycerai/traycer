@@ -1,3 +1,7 @@
+import {
+  STRUCTURED_LOG_PREFIX,
+  hostErrorLabels,
+} from "@traycer-clients/shared/platform/console-breadcrumb";
 import { readRunnerHostFailure } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import {
@@ -19,12 +23,6 @@ export type AppLogValue =
 
 export type AppLogFields = Readonly<Record<string, AppLogValue>>;
 
-/**
- * Starts every line the logger writes, before its record as JSON. The
- * phone's crash reporting reads it to keep a record's labels and drop its
- * fields (`clients/mobile/src/report-egress.ts`).
- */
-export const STRUCTURED_LOG_PREFIX = "[traycer-gui]";
 const MAX_LOG_STRING_LENGTH = 1_000;
 const MAX_LOG_DEPTH = 4;
 const MAX_LOG_ARRAY_ITEMS = 20;
@@ -104,6 +102,14 @@ export function sanitizeLogValue(value: unknown, depth: number): AppLogValue {
   return safeLogTextFromUnknown(value);
 }
 
+/**
+ * An error in full, for the log on this computer. The message can be a host's
+ * own words, and support needs them; crash reports record console lines too,
+ * and cut the text there: the desktop in
+ * `clients/shared/platform/console-breadcrumb.ts`, the phone in
+ * `clients/mobile/src/report-egress.ts`. A host's error is logged with its
+ * code, method and request id, which is also how the phone knows it as one.
+ */
 export function describeLogError(error: unknown): AppLogFields {
   const runnerHostFailure = readRunnerHostFailure(error);
   if (runnerHostFailure !== null) return runnerHostFailure.runnerHostFault;
@@ -113,6 +119,7 @@ export function describeLogError(error: unknown): AppLogFields {
       message: redactLogText(error.message),
       stack:
         typeof error.stack === "string" ? redactLogText(error.stack) : null,
+      ...hostErrorLabels(error),
     };
   }
   return {

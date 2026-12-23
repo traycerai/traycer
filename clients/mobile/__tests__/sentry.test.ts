@@ -32,6 +32,7 @@ import {
 import { type Envelope } from "@sentry/core";
 import { scrubSentryEventInPlace } from "@traycer-clients/shared/platform/sentry-scrub";
 import { appLogger } from "@traycer-clients/gui-app/src/lib/logger";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { reportRuntimeWorkerFatal } from "@/stores/epics/open-epic/runtime/worker/worker-error-reports";
 import { maskReportText } from "../src/report-text-mask";
 import {
@@ -1934,6 +1935,46 @@ describe("what leaves the phone", () => {
     expect(wire).not.toContain("epicId");
     expect(wire).not.toContain("logger.ts");
     expect(wire).not.toContain("<path-");
+  });
+
+  it("keeps a computer's error text off the wire and its labels on", async () => {
+    const sent = startClientWith([
+      breadcrumbsIntegration({
+        console: true,
+        dom: false,
+        fetch: false,
+        history: false,
+        sentry: false,
+        xhr: false,
+      }),
+    ]);
+    const failure = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "could not open the secret plan for the launch",
+      requestId: "req-77",
+      method: "epic.get",
+      fatalDetails: null,
+    });
+    appLogger.error("sync failed", { epicId: "e-1" }, failure);
+    console.error("label for a bare error", failure);
+    captureException(new Error("after the log"));
+    await flushed();
+
+    const crumbs = breadcrumbsOf(eventsFrom(sent)[0]);
+    const logged =
+      '[traycer-gui] {"source":"gui-app","level":"error","message":"sync failed","fields":{"error":{"name":"HostRpcError","code":"RPC_ERROR","method":"epic.get","requestId":"req-77"}}}';
+    const bare =
+      "label for a bare error HostRpcError: code=RPC_ERROR method=epic.get requestId=req-77";
+    expect(
+      fieldOf(fieldOf(consoleMessage(crumbs, logged), "data"), "arguments"),
+    ).toEqual([logged]);
+    expect(
+      fieldOf(fieldOf(consoleMessage(crumbs, bare), "data"), "arguments"),
+    ).toEqual([
+      "label for a bare error",
+      "HostRpcError: code=RPC_ERROR method=epic.get requestId=req-77",
+    ]);
+    expect(eventWire(sent)).not.toContain("secret plan");
   });
 
   it("masks a console line the same way at record time and on the wire", async () => {

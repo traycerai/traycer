@@ -9,7 +9,8 @@
  *
  * What the bar keeps out: an email address, a credential, a raw object dumped
  * into a report, and the path and query of a URL in the trail. What it keeps
- * in: an error's own wording as written, ids included, and everything else a
+ * in: an error's own wording as written, ids included, except in a console
+ * line for one a host wrote (a computer's own words), and everything else a
  * report needs to be read - the trail, the build and phone it came from, the
  * tags gui-app and push registration set.
  *
@@ -39,10 +40,6 @@ import {
   type SeverityLevel,
   type StackFrame,
 } from "@sentry/browser";
-// `@/`, not gui-app's package name: gui-app's tests and type-check reach this
-// file too (through mobile's Sentry test support), and only `@/` resolves on
-// both sides.
-import { STRUCTURED_LOG_PREFIX } from "@/lib/logger";
 import {
   getFilenameToDebugIdMap,
   isError,
@@ -62,6 +59,10 @@ import {
   type SessionItem,
   type SessionStatus,
 } from "@sentry/core";
+import {
+  STRUCTURED_LOG_PREFIX,
+  hostErrorLabels,
+} from "@traycer-clients/shared/platform/console-breadcrumb";
 import type { PushRegistrationFailure } from "./push-registration";
 import { REDACTED, maskReportText, originOf } from "./report-text-mask";
 
@@ -366,7 +367,7 @@ function debugImagesFor(
  */
 export function projectBreadcrumb(raw: unknown): Breadcrumb {
   const category = oneOf(PAGE_BREADCRUMB_CATEGORIES, fieldOf(raw, "category"));
-  const message = fieldOf(raw, "message");
+  const message = consoleMessageOf(category, raw);
   return {
     timestamp: numberOf(fieldOf(raw, "timestamp")),
     category,
@@ -409,6 +410,18 @@ function projectBreadcrumbData(
   }
 }
 
+/**
+ * An entry's message. The SDK joins a console line's arguments into it, so a
+ * line that was passed a host's error is joined again from the reduced ones.
+ */
+function consoleMessageOf(category: string | undefined, raw: unknown): unknown {
+  const args = arrayOf(fieldOf(fieldOf(raw, "data"), "arguments"));
+  return category === "console" &&
+    args?.some((argument) => hostErrorLabels(argument) !== null) === true
+    ? args.map(maskedArgumentOf).join(" ")
+    : fieldOf(raw, "message");
+}
+
 /** The trail's URL fields keep their origin, as approved for the trail. */
 function trailUrlOf(value: unknown): string | undefined {
   if (value === undefined) return undefined;
@@ -426,8 +439,9 @@ function statusCodeOf(value: unknown): number | undefined {
 
 /**
  * A console argument as text: a value as written, an Error as its name and
- * message, and anything else only as its type - never the object, which the
- * SDK would otherwise send dumped field by field.
+ * message - a host's error as its name and labels, without the message - and
+ * anything else only as its type, never the object, which the SDK would
+ * otherwise send dumped field by field.
  */
 function maskedArgumentOf(argument: unknown): string {
   if (
@@ -442,11 +456,13 @@ function maskedArgumentOf(argument: unknown): string {
     // Read at record time, inside the app's own console call: a throwing
     // getter must not become that call's error.
     try {
-      const name: unknown = argument.name;
-      const message: unknown = argument.message;
-      return maskReportText(
-        `${typeof name === "string" ? name : "Error"}: ${typeof message === "string" ? message : ""}`,
-      );
+      const name = textOf(argument.name) ?? "Error";
+      const host = hostErrorLabels(argument);
+      const detail =
+        host === null
+          ? (textOf(argument.message) ?? "")
+          : `code=${host.code} method=${host.method} requestId=${host.requestId}`;
+      return maskReportText(`${name}: ${detail}`);
     } catch {
       return "[error]";
     }
@@ -519,8 +535,9 @@ function maskedLogTextOf(value: unknown): string | undefined {
  * and then the record as JSON (`appLogger`), and the console integration
  * records that line whole. Its fields carry whatever the call site passed, so
  * a line that parses as such a record keeps only the labels the logger itself
- * writes - source, level, message, and an error's name and message - in the
- * record's own shape, which a second pass leaves as it is. Any other text,
+ * writes - source, level, message, and an error's name and message, or a
+ * host's error's name, code, method and request id without its message - in
+ * the record's own shape, which a second pass leaves as it is. Any other text,
  * one that merely starts like a record included, is unchanged.
  */
 function logRecordLabelsOnly(text: string): string {
@@ -532,9 +549,10 @@ function logRecordLabelsOnly(text: string): string {
     return text;
   }
   const error = fieldOf(fieldOf(record, "fields"), "error");
+  const host = hostErrorLabels(error);
   const errorLabels = withoutUndefined({
     name: textOf(fieldOf(error, "name")),
-    message: textOf(fieldOf(error, "message")),
+    ...(host ?? { message: textOf(fieldOf(error, "message")) }),
   });
   return `${STRUCTURED_LOG_PREFIX} ${JSON.stringify({
     source: textOf(fieldOf(record, "source")),

@@ -4,6 +4,7 @@ import {
   type Event,
   type WebContentsConsoleMessageEventParams,
 } from "electron";
+import { STRUCTURED_LOG_PREFIX } from "@traycer-clients/shared/platform/console-breadcrumb";
 import { canOpenDevTools, isDevBuild } from "../../config";
 import { createInitialRouteArg } from "../../ipc-contracts/window-bootstrap";
 import {
@@ -43,8 +44,6 @@ import {
   shouldUseBuiltRendererForResolutionTest,
 } from "./resolution-test-env";
 import { windowsTitleBarOverlayHeight } from "./windows-title-bar-overlay";
-
-const STRUCTURED_RENDERER_LOG_PREFIX = "[traycer-gui]";
 
 let firstWindowShownLogged = false;
 
@@ -317,10 +316,10 @@ interface StructuredRendererLog {
 function parseStructuredRendererLog(
   message: string,
 ): StructuredRendererLog | null {
-  if (!message.startsWith(STRUCTURED_RENDERER_LOG_PREFIX)) {
+  if (!message.startsWith(STRUCTURED_LOG_PREFIX)) {
     return null;
   }
-  const rawJson = message.slice(STRUCTURED_RENDERER_LOG_PREFIX.length).trim();
+  const rawJson = message.slice(STRUCTURED_LOG_PREFIX.length).trim();
   try {
     const parsed: unknown = JSON.parse(rawJson);
     if (!isRecord(parsed)) return null;
