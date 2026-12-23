@@ -1467,6 +1467,34 @@ describe("useChatComposerDraft facts across chats", () => {
   });
 });
 
+describe("several files picked at once into a box with no draft yet", () => {
+  it("attaches every one of them", async () => {
+    const put = okPut();
+    const { container } = render(
+      <ChatDraftWithAttachHarness chatId="task-first-pick" put={put} />,
+    );
+    const editor = editorOf(
+      await screen.findByRole("textbox", { name: "test" }),
+    );
+    const fileInput =
+      container.querySelector<HTMLInputElement>('input[type="file"]');
+    if (fileInput === null) throw new Error("toolbar file picker missing");
+    const names = ["a.mp3", "b.m4a", "c.mov", "d.pdf"];
+
+    fireEvent.click(screen.getByRole("button", { name: "Attach" }));
+    fireEvent.change(fileInput, {
+      target: { files: names.map((name) => new File([name], name)) },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("attaching-file").textContent).toBe("false");
+    });
+    const content = JSON.stringify(editor.getJSON());
+    expect(names.filter((name) => content.includes(name))).toEqual(names);
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(names.length));
+  });
+});
+
 describe("a chip another chat left, taken while the box is busy or synced", () => {
   it("keeps a file still being read, which uploads once", async () => {
     const chatId = "task-mention-held-file";

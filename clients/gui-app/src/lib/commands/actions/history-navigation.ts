@@ -33,8 +33,10 @@ import {
   evictMovedChatNotVisibleSessions,
   resolveCurrentChatOwnerHostId,
 } from "@/lib/chats/chat-tab-ownership";
-import { recordChatMovedOwner } from "@/lib/chats/chat-live-move-state";
-import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import {
+  clearMovedChatStreamFailures,
+  recordChatMovedOwner,
+} from "@/lib/chats/chat-live-move-state";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
 /**
@@ -326,7 +328,7 @@ function resolveRestoredTileNode(
   if (movedHostId === null) return preserved.node;
   recordChatMovedOwner(epicId, preserved.node.id, movedHostId);
   evictMovedChatNotVisibleSessions(epicId, preserved.node.id, movedHostId);
-  useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+  clearMovedChatStreamFailures({
     epicId,
     chatId: preserved.node.id,
     originHostId: preserved.node.hostId,
