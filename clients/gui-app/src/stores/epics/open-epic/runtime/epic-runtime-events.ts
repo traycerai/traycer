@@ -1,4 +1,7 @@
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
+import type {
+  ArtifactPlacing,
+  ArtifactSeedCoverage,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   EpicCloudSyncStatus,
@@ -132,6 +135,13 @@ export type EpicRoomEvent =
       readonly kind: "room-awareness";
       readonly artifactRoomId: string;
       readonly frame: Uint8Array;
+    }
+  /** The host refused a placing: this room starts over on a fresh copy. */
+  | {
+      readonly kind: "room-placed-refused";
+      readonly artifactRoomId: string;
+      readonly docGuid: string;
+      readonly placedId: string;
     }
   /**
    * A room's availability transition, as ONE tri-state value.
@@ -298,6 +308,8 @@ export type EpicOutboundRequest =
       readonly kind: "room-update";
       readonly artifactRoomId: string;
       readonly update: Uint8Array;
+      /** What `update` places again of earlier documents, or null. */
+      readonly placed: ArtifactPlacing | null;
     }
   | {
       readonly kind: "room-awareness";

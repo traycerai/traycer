@@ -196,23 +196,9 @@ vi.mock("@/components/canvas-artifact/use-artboard-edit", async () =>
 vi.mock("@/components/canvas-artifact/canvas-editing-overlay", () => ({
   CanvasEditingOverlay: () => null,
 }));
-vi.mock("@/components/canvas-artifact/canvas-clipboard-controls", () => ({
-  CanvasClipboardBoundary: (props: { readonly children: ReactNode }) =>
-    props.children,
-}));
-vi.mock("@/components/canvas-artifact/canvas-editing-panel", () => ({
-  CanvasEditingPanel: () => null,
-  CanvasElementEditingPanel: () => null,
-}));
 vi.mock("@/components/canvas-artifact/canvas-annotation-action", () => ({
   CanvasAnnotationAction: () => null,
   CanvasSelectionAction: () => null,
-}));
-vi.mock("@/components/canvas-artifact/canvas-properties-panel", () => ({
-  CanvasPropertiesPanel: () => null,
-}));
-vi.mock("@/components/canvas-artifact/canvas-board-panel", () => ({
-  CanvasBoardPanel: () => null,
 }));
 vi.mock("@/components/canvas-artifact/canvas-comments", () => ({
   CanvasCommentIndex: () => null,

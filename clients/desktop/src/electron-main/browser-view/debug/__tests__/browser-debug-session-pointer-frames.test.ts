@@ -4,6 +4,12 @@ import type {
   BrowserCdpCommand,
   BrowserCdpTarget,
 } from "@traycer/protocol/host/browser/contracts";
+import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/browser/cdp-contracts";
+import {
+  GUEST_EMBED_ANSWER_CHANNEL,
+  GUEST_EMBED_QUESTION_CHANNEL,
+  type GuestEmbedQuestion,
+} from "../../../../ipc-contracts/guest-embed-channel";
 import { BrowserDebugSession } from "../browser-debug-session";
 import type { DesktopTouchPoint } from "../desktop-touch-frames";
 import {
@@ -140,6 +146,14 @@ class FrameTreeHarness {
   private onBeforeHitTest: (() => void) | null = null;
   private hitTestGate: Promise<void> | null = null;
   private onNextHoverMove: (() => Promise<void>) | null = null;
+  /** Whether the tab is on its way to another document. */
+  private isPageChanging = false;
+  /** What the guest's preload was asked. */
+  readonly asked: GuestEmbedQuestion[] = [];
+  private unanswered: {
+    readonly matches: (command: RecordedCommand) => boolean;
+    readonly reached: () => void;
+  } | null = null;
   /** How far the view of the tab's page has moved, as under a pinch zoom. */
   viewOffset: Point = { x: 0, y: 0 };
 
@@ -151,6 +165,7 @@ class FrameTreeHarness {
       webContents: this.webContents,
       onDetached: () => undefined,
       interceptFileChooser: () => false,
+      isPageChanging: () => this.isPageChanging,
     });
     const fakeDebugger = this.webContents.debugger;
     fakeDebugger.sendCommand = (
@@ -164,6 +179,70 @@ class FrameTreeHarness {
     const lease = this.session.acquire();
     await lease.ready();
     return () => lease.release();
+  }
+
+  /**
+   * Gives the tab a page of another process, and has its preload say whether
+   * one is under a point.
+   */
+  embedAnotherProcess(): void {
+    Object.defineProperty(this.webContents, "mainFrame", {
+      value: {
+        processId: 1,
+        frames: [{ processId: 2, frames: [] }],
+        framesInSubtree: [{ processId: 1 }, { processId: 2 }],
+        send: (channel: string, question: GuestEmbedQuestion): void => {
+          if (channel !== GUEST_EMBED_QUESTION_CHANNEL)
+            throw new Error(`unexpected message ${channel}`);
+          this.asked.push(question);
+          this.webContents.emit("ipc-message", {}, GUEST_EMBED_ANSWER_CHANNEL, {
+            id: question.id,
+            isEmbed: this.isEmbeddedPageAt(question),
+          });
+        },
+      },
+    });
+  }
+
+  private isEmbeddedPageAt({ x, y }: Point): boolean {
+    return this.documentForSession(undefined).nodes.some(
+      (node) =>
+        node.kind === "iframe" &&
+        this.documents.get(node.frameId)?.outOfProcess === true &&
+        x >= node.borderBox.left &&
+        x < node.borderBox.left + node.borderBox.width &&
+        y >= node.borderBox.top &&
+        y < node.borderBox.top + node.borderBox.height,
+    );
+  }
+
+  startNavigation(): void {
+    this.isPageChanging = true;
+    this.session.notifyTouchNavigationStarted();
+  }
+
+  commitNavigation(): void {
+    this.isPageChanging = false;
+    this.session.notifyTouchNavigationStarted();
+    this.session.notifyDocumentCommitted();
+  }
+
+  /** A load ends with the old document still there, as after a 204. */
+  stopNavigation(): void {
+    this.isPageChanging = false;
+    this.session.notifyTouchNavigationSettled();
+  }
+
+  /**
+   * Never answers the next command that matches, as a page that is gone does
+   * not; resolves once that command is sent.
+   */
+  leaveUnanswered(
+    matches: (command: RecordedCommand) => boolean,
+  ): Promise<void> {
+    return new Promise((reached) => {
+      this.unanswered = { matches, reached };
+    });
   }
 
   setBeforeHitTest(callback: (() => void) | null): void {
@@ -314,6 +393,12 @@ class FrameTreeHarness {
     const command: RecordedCommand = { method, params, sessionId };
     this.webContents.debugger.commands.push(command);
     this.webContents.debugger.onSendCommand?.(command);
+
+    if (this.unanswered?.matches(command) === true) {
+      this.unanswered.reached();
+      this.unanswered = null;
+      return new Promise(() => undefined);
+    }
 
     if (
       method === "Input.dispatchMouseEvent" &&
@@ -3032,6 +3117,294 @@ describe("BrowserDebugSession the person's mouse in an embedded page", () => {
       releaseLease();
     },
   );
+});
+
+describe("a wheel turn on a tab whose next page is loading", () => {
+  /** A point of the tab's own page, and one on the page of another process. */
+  const BESIDE = { x: 100, y: 100 };
+  const OVER = { x: 210, y: 250 };
+  /** {@link OVER} as that page counts it. */
+  const WITHIN = { x: 170, y: 50 };
+  const VIEWER_OK = { kind: "cdpDispatchPointerEvent", ok: true };
+  const AGENT_OK = { kind: "cdpDispatchMouseEvent", ok: true };
+
+  function changed(kind: "cdpDispatchPointerEvent" | "cdpDispatchMouseEvent") {
+    return {
+      kind,
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+        code: null,
+      },
+    };
+  }
+
+  /** A viewer's turn names the picture it was made on. */
+  function viewerWheel(at: Point): BrowserCdpCommand {
+    return {
+      kind: "cdpDispatchPointerEvent",
+      type: "mouseWheel",
+      x: at.x,
+      y: at.y,
+      button: "none",
+      buttons: 0,
+      modifiers: 0,
+      clickCount: null,
+      deltaX: 0,
+      deltaY: 120,
+      frameDocument: {
+        captureGeneration: 1,
+        navigationGeneration: 1,
+        viewGeneration: null,
+      },
+    };
+  }
+
+  function agentWheel(at: Point): BrowserCdpCommand {
+    return mouseCommand("mouseWheel", at.x, at.y);
+  }
+
+  /** The page that takes the embedded one's place, in a process of its own. */
+  function nextEmbeddedPage(): DocumentScene {
+    return {
+      frameId: "oopif-next",
+      parentFrameId: "root",
+      outOfProcess: true,
+      scrollX: 0,
+      scrollY: 0,
+      scale: 1,
+      nodes: [],
+    };
+  }
+
+  const isMouseDispatch = ({ method }: RecordedCommand): boolean =>
+    method === "Input.dispatchMouseEvent";
+
+  async function embeddingTab() {
+    const harness = simpleCrossOriginHarness();
+    harness.embedAnotherProcess();
+    await harness.ready();
+    harness.webContents.debugger.commands.length = 0;
+    const turn = (command: BrowserCdpCommand) =>
+      harness.session.dispatch(ROOT_TARGET, command);
+    const sent = () =>
+      harness.dispatchedMouseCommands().map(({ sessionId, params }) => ({
+        sessionId,
+        type: params["type"],
+        x: params["x"],
+        y: params["y"],
+      }));
+    return { harness, turn, sent };
+  }
+
+  it("sends a viewer's turn at its own point and asks the tab's page nothing", async () => {
+    const tab = await embeddingTab();
+    tab.harness.startNavigation();
+
+    await expect(tab.turn(viewerWheel(BESIDE))).resolves.toEqual(VIEWER_OK);
+
+    expect(tab.harness.webContents.debugger.commands).toEqual([
+      {
+        method: "Input.dispatchMouseEvent",
+        params: expect.objectContaining({ type: "mouseWheel", ...BESIDE }),
+        sessionId: undefined,
+      },
+    ]);
+  });
+
+  it("asks whether another process's page is under a viewer's turn at the turn's own point on a page zoomed to 2", async () => {
+    const tab = await embeddingTab();
+    vi.spyOn(tab.harness.webContents, "getZoomFactor").mockReturnValue(2);
+    tab.harness.startNavigation();
+
+    await expect(tab.turn(viewerWheel(BESIDE))).resolves.toEqual(VIEWER_OK);
+
+    expect(tab.harness.asked).toEqual([
+      { id: expect.any(String), ...BESIDE, hasNestedEmbed: false },
+    ]);
+  });
+
+  it("refuses a viewer's turn over an embedded page of another process, and sends the next one beside it", async () => {
+    const tab = await embeddingTab();
+    tab.harness.startNavigation();
+
+    await expect(tab.turn(viewerWheel(OVER))).resolves.toEqual(
+      changed("cdpDispatchPointerEvent"),
+    );
+    await expect(tab.turn(viewerWheel(BESIDE))).resolves.toEqual(VIEWER_OK);
+
+    expect(tab.sent()).toEqual([
+      { sessionId: undefined, type: "mouseWheel", ...BESIDE },
+    ]);
+  });
+
+  it.each([
+    {
+      whose: "a viewer's",
+      command: viewerWheel(BESIDE),
+      refusal: changed("cdpDispatchPointerEvent"),
+    },
+    {
+      whose: "an agent's",
+      command: agentWheel(BESIDE),
+      refusal: changed("cdpDispatchMouseEvent"),
+    },
+  ])(
+    "fails $whose turn still unanswered at the commit, having sent it once, and sends the next input",
+    async ({ command, refusal }) => {
+      const tab = await embeddingTab();
+      tab.harness.startNavigation();
+      const reached = tab.harness.leaveUnanswered(isMouseDispatch);
+      const answer = tab.turn(command);
+      await reached;
+
+      tab.harness.commitNavigation();
+
+      await expect(answer).resolves.toEqual(refusal);
+      await expect(
+        tab.turn(mouseCommand("mousePressed", BESIDE.x, BESIDE.y)),
+      ).resolves.toEqual(AGENT_OK);
+      expect(tab.sent()).toEqual([
+        { sessionId: undefined, type: "mouseWheel", ...BESIDE },
+        { sessionId: undefined, type: "mousePressed", ...BESIDE },
+      ]);
+    },
+  );
+
+  it("fails a turn on an embedded page whose session goes before answering, without sending it to the page in its place", async () => {
+    const tab = await embeddingTab();
+    const reached = tab.harness.leaveUnanswered(isMouseDispatch);
+    const answer = tab.turn(viewerWheel(OVER));
+    await reached;
+    const gone = tab.harness.sessionByFrameId.get("oopif-a");
+
+    tab.harness.swapFrameProcess("oopif-a", nextEmbeddedPage(), "root");
+
+    await expect(answer).resolves.toEqual(changed("cdpDispatchPointerEvent"));
+    await expect(tab.turn(viewerWheel(OVER))).resolves.toEqual(VIEWER_OK);
+    expect(tab.sent()).toEqual([
+      { sessionId: gone, type: "mouseWheel", ...WITHIN },
+      {
+        sessionId: tab.harness.sessionByFrameId.get("oopif-next"),
+        type: "mouseWheel",
+        ...WITHIN,
+      },
+    ]);
+  });
+
+  it.each([
+    {
+      where: "beside",
+      at: BESIDE,
+      result: VIEWER_OK,
+      expected: [{ sessionId: undefined, type: "mouseWheel", ...BESIDE }],
+    },
+    {
+      where: "over",
+      at: OVER,
+      result: changed("cdpDispatchPointerEvent"),
+      expected: [],
+    },
+  ])(
+    "decides a viewer's turn $where an embedded page when the load begins between the two questions of its lookup",
+    async ({ at, result, expected }) => {
+      const tab = await embeddingTab();
+      tab.harness.webContents.debugger.onSendCommand = ({ method }) => {
+        if (method === "Page.getLayoutMetrics") tab.harness.startNavigation();
+      };
+      // A page on its way out does not answer the hit test.
+      void tab.harness.leaveUnanswered(
+        ({ method }) => method === "DOM.getNodeForLocation",
+      );
+
+      await expect(tab.turn(viewerWheel(at))).resolves.toEqual(result);
+
+      expect(tab.sent()).toEqual(expected);
+    },
+  );
+
+  it("ends a question to an embedded page whose session goes, and sends the turn to the page in its place", async () => {
+    const tab = await embeddingTab();
+    const reached = tab.harness.leaveUnanswered(
+      ({ method, sessionId }) =>
+        method === "DOM.getNodeForLocation" && sessionId !== undefined,
+    );
+    const answer = tab.turn(viewerWheel(OVER));
+    await reached;
+
+    tab.harness.swapFrameProcess("oopif-a", nextEmbeddedPage(), "root");
+
+    await expect(answer).resolves.toEqual(VIEWER_OK);
+    expect(tab.sent()).toEqual([
+      {
+        sessionId: tab.harness.sessionByFrameId.get("oopif-next"),
+        type: "mouseWheel",
+        ...WITHIN,
+      },
+    ]);
+  });
+
+  it("asks everything again after a load that stops without a new page", async () => {
+    const tab = await embeddingTab();
+    tab.harness.startNavigation();
+    await expect(tab.turn(viewerWheel(OVER))).resolves.toEqual(
+      changed("cdpDispatchPointerEvent"),
+    );
+
+    tab.harness.stopNavigation();
+
+    await expect(tab.turn(viewerWheel(OVER))).resolves.toEqual(VIEWER_OK);
+    expect(tab.sent()).toEqual([
+      {
+        sessionId: tab.harness.sessionByFrameId.get("oopif-a"),
+        type: "mouseWheel",
+        ...WITHIN,
+      },
+    ]);
+  });
+
+  it("looks up an agent's turn while the page loads, as at any other time", async () => {
+    const tab = await embeddingTab();
+    tab.harness.startNavigation();
+
+    await expect(tab.turn(agentWheel(OVER))).resolves.toEqual(AGENT_OK);
+
+    expect(tab.sent()).toEqual([
+      {
+        sessionId: tab.harness.sessionByFrameId.get("oopif-a"),
+        type: "mouseWheel",
+        ...WITHIN,
+      },
+    ]);
+  });
+
+  it("fails an agent's turn on an embedded frame of its own when that page goes unanswered, and sends the next input", async () => {
+    const tab = await embeddingTab();
+    await tab.turn({ kind: "cdpGetFrameTree" });
+    // A frame tree leaves out a page in another process; this records it.
+    tab.harness.webContents.debugger.emitMessage(
+      "Page.frameAttached",
+      { frameId: "oopif-a", parentFrameId: "root" },
+      undefined,
+    );
+    const reached = tab.harness.leaveUnanswered(isMouseDispatch);
+    const answer = tab.harness.session.dispatch(
+      { kind: "frame", frameId: "oopif-a", parentFrameId: "root" },
+      agentWheel(WITHIN),
+    );
+    await reached;
+    const gone = tab.harness.sessionByFrameId.get("oopif-a");
+
+    tab.harness.swapFrameProcess("oopif-a", nextEmbeddedPage(), "root");
+
+    await expect(answer).resolves.toEqual(changed("cdpDispatchMouseEvent"));
+    await expect(tab.turn(agentWheel(BESIDE))).resolves.toEqual(AGENT_OK);
+    expect(tab.sent()).toEqual([
+      { sessionId: gone, type: "mouseWheel", ...WITHIN },
+      { sessionId: undefined, type: "mouseWheel", ...BESIDE },
+    ]);
+  });
 });
 
 /**

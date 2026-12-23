@@ -259,7 +259,7 @@ function SwitcherArtifactWindow(props: {
   // measurement below.
   const [rootFontSizePx] = useState(readRootFontSizePx);
   // Measurements are read on each render, never passed through memoized
-  // children - the same arrangement as the canvas layers tree.
+  // children.
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
     count: rows.length,

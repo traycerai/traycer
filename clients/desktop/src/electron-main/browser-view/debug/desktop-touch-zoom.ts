@@ -41,6 +41,8 @@ export interface DesktopTouchZoomPort {
   readonly onBindingCalled: (
     listener: (params: Record<string, unknown>) => void,
   ) => () => void;
+  /** Cancels the touch for the tab's page. */
+  readonly cancelTouch: () => Promise<void>;
   readonly onRenewed: (listener: (attached: boolean) => void) => () => void;
   readonly now: () => number;
 }
@@ -448,12 +450,18 @@ export class DesktopTouchZoom {
     this.documentGeneration += 1;
     this.contextId = null;
     this.installing = null;
-    // Chromium has no fingers since a pinch took them, on the next page too:
-    // it would refuse the rest of the gesture.
+    this.forgetGesture();
+    this.settleAllPendingTaps();
+  }
+
+  /**
+   * Ends what the gesture began, but not that a pinch took it: Chromium has no
+   * fingers since, on the next page too, and would refuse the rest of it.
+   */
+  private forgetGesture(): void {
     const { pinchConsumedGesture } = this;
     this.clearGestureState();
     this.pinchConsumedGesture = pinchConsumedGesture;
-    this.settleAllPendingTaps();
   }
 
   navigationSettled(): void {
@@ -543,6 +551,10 @@ export class DesktopTouchZoom {
       this.clearGestureState();
       return {};
     }
+    if (plan.isPlain) {
+      this.forgetGesture();
+      return {};
+    }
 
     const scale =
       plan.pageScale > 0 && Number.isFinite(plan.pageScale)
@@ -603,6 +615,13 @@ export class DesktopTouchZoom {
           }
         }
       }
+    }
+
+    // The step names the fingers that lifted. Those left are measured afresh
+    // at their next move.
+    if (input.type === "touchEnd" && plan.nextContactCount > 0) {
+      this.pinch = null;
+      return {};
     }
 
     // Once a pinch took the gesture the page gets no raw touches, so a finger
@@ -716,13 +735,7 @@ export class DesktopTouchZoom {
             this.awaitingZoomEndLift = true;
             if (!this.pinchConsumedGesture) {
               this.pinchConsumedGesture = true;
-              await this.port
-                .sendCommand(
-                  "Input.dispatchTouchEvent",
-                  { type: "touchCancel", touchPoints: [] },
-                  undefined,
-                )
-                .catch(() => undefined);
+              await this.port.cancelTouch();
             }
             const freshVp = await this.port.readViewportMetrics();
             if (freshVp !== null && stepCurrent()) {

@@ -445,6 +445,7 @@ export function createHarness(): BrowserDebugSessionHarness {
       detachReports.push(reason);
     },
     interceptFileChooser: () => false,
+    isPageChanging: () => false,
   });
   return { session, webContents, detachReports };
 }
@@ -460,6 +461,7 @@ export function createHarnessWith(options: {
       detachReports.push(reason);
     },
     interceptFileChooser: options.interceptFileChooser,
+    isPageChanging: () => false,
   });
   return { session, webContents, detachReports };
 }

@@ -3446,6 +3446,64 @@ describe("WsStreamClient", () => {
       warnSpy.mockRestore();
       vi.useRealTimers();
     });
+
+    it("logs a refusal by code and reason length, never the host's text, and again only for another code", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: false });
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const hostile = "/Users/ann/secret plan\nforged line";
+      const refusal = (code: string) => ({
+        kind: "fatalError",
+        details: { ...RETRYABLE_STORE_FATAL.details, code, reason: hostile },
+      });
+      const line = (code: string) =>
+        `[stream] host closed the stream as retryable; reconnecting (method=epic.subscribe, code=${code}, reasonChars=${hostile.length})`;
+
+      const { factory, sockets } = makeFactory();
+      const client = new WsStreamClient({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: hostStreamRpcRegistry,
+        endpoint: () => mockLocalHostEntry,
+        hostId: mockLocalHostEntry.hostId,
+        bearer: () => makeRequestContext("t")?.credentials ?? null,
+        userId: AUTHENTICATED_USER_FIXTURE_ID,
+        auth: null,
+        clock: null,
+        hostCredentialMint: null,
+        onHostCredentialState: null,
+        evidence: NO_TRANSPORT_EVIDENCE,
+        webSocketFactory: factory,
+        dialTimeoutMs: 10_000,
+        openAckTimeoutMs: 10_000,
+        pingIntervalMs: 60_000,
+        pongTimeoutMs: 120_000,
+        initialBackoffMs: 5,
+        maxBackoffMs: 10,
+      });
+
+      const session = client.subscribe("epic.subscribe", { epicId: "epic-42" });
+      completeHandshake(sockets[0].socket);
+      sockets[0].socket.fireText(refusal("CHAT_STORE_TOO_NEW"));
+      expect(warnSpy.mock.calls).toEqual([[line("CHAT_STORE_TOO_NEW")]]);
+
+      await vi.advanceTimersByTimeAsync(5);
+      expect(sockets).toHaveLength(2);
+      completeHandshake(sockets[1].socket);
+      sockets[1].socket.fireText(refusal("CHAT_STORE_TOO_NEW"));
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(10);
+      expect(sockets).toHaveLength(3);
+      completeHandshake(sockets[2].socket);
+      sockets[2].socket.fireText(refusal(hostile));
+      expect(warnSpy.mock.calls).toEqual([
+        [line("CHAT_STORE_TOO_NEW")],
+        [line("OTHER")],
+      ]);
+
+      session.close();
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    });
   });
 
   it("treats a socket error as a recoverable drop without waiting for close", async () => {

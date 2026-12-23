@@ -73,6 +73,19 @@ const RELAY_SOCKET_ERROR_CLOSE_REASON = "relay-socket-error";
 const RELAY_MISSED_PONGS_CLOSE_REASON = "relay-missed-pongs";
 const RELAY_PING_SEND_FAILED_CLOSE_REASON = "relay-ping-send-failed";
 
+/**
+ * The reasons this client itself ends a leg with. Any other reason came from
+ * the other end of the socket and can be any text.
+ */
+export const RELAY_CLIENT_CLOSE_REASONS: ReadonlySet<string> = new Set([
+  RELAY_WAKE_PROBE_TIMEOUT_CLOSE_REASON,
+  RELAY_RELINK_CLOSE_REASON,
+  RELAY_DIAL_TIMEOUT_CLOSE_REASON,
+  RELAY_SOCKET_ERROR_CLOSE_REASON,
+  RELAY_MISSED_PONGS_CLOSE_REASON,
+  RELAY_PING_SEND_FAILED_CLOSE_REASON,
+]);
+
 /** The relay Worker's bound on the whole `prev` value. */
 const RELAY_PREV_MAX_CHARS = 64;
 

@@ -3,6 +3,7 @@
    need CSP `script-src` widening for `file://`); migrating to AudioWorklet is a
    follow-up. */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 import { SPEECH_INPUT_SAMPLE_RATE } from "@traycer/protocol/host/speech/schemas";
 import { SpeechStreamClient } from "@traycer-clients/shared/host-transport/speech-stream-client";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -822,7 +823,7 @@ export function useVoiceDictation(
                 // DICTATION_FAILED.
                 fail(
                   "host_error_frame",
-                  { hostErrorCode: frame.code },
+                  { hostErrorCode: remoteCodeForLog(frame.code) },
                   frame.message,
                   frame,
                 );

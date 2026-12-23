@@ -25,6 +25,10 @@ export const SKILLS_ROUTES = [
   "repository/scan",
   "repository/import",
   "repository/check",
+  "repository/list",
+  "repository/follow",
+  "repository/change",
+  "repository/stop",
 ] as const;
 
 export type SkillsRoute = (typeof SKILLS_ROUTES)[number];

@@ -34,6 +34,7 @@ import {
 import { seedLanes } from "@/lib/registries/test-support/pool-task-tab-fixture";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
+import { appLogger } from "@/lib/logger";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
@@ -209,6 +210,40 @@ describe("a task the pool must convert first", () => {
     pressRetry();
     expect(retryMigration).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    {
+      name: "an exception's text",
+      reason: "/Users/ann/secret plan\nforged line",
+      code: "OTHER",
+    },
+    { name: "a failure code", reason: "SOURCE", code: "SOURCE" },
+  ])(
+    "logs a failed conversion carrying $name by code and reason length",
+    async ({ reason, code }) => {
+      const warn = vi.spyOn(appLogger, "warn");
+      const { spy } = mountTask(POOL_HOST_ID);
+      await waitFor(() => expect(spy.sessions).toHaveLength(1));
+      const session = spy.sessions.at(0);
+      openWithConversion(session, RUNNING);
+      await screen.findByText("Migrating your task");
+
+      reportFailure(session, reason);
+      await screen.findByRole("button", { name: "Retry" });
+
+      expect(
+        warn.mock.calls.filter(
+          ([message]) =>
+            message === "[epic-migration] host reported migrationFailed",
+        ),
+      ).toEqual([
+        [
+          "[epic-migration] host reported migrationFailed",
+          { epicId: EPIC_ID, code, reasonChars: reason.length },
+        ],
+      ]);
+    },
+  );
 
   it("shows the progress of a conversion that is still running", async () => {
     const { spy } = mountTask(POOL_HOST_ID);

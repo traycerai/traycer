@@ -55,6 +55,7 @@ import {
 import {
   ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
   artifactSubscribeServerFrameSchemaV17,
+  type ArtifactPlacing,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
@@ -268,6 +269,7 @@ export interface CapturedPoolBodyLane {
   readonly updates: Array<{
     readonly docGuid: string;
     readonly update: Uint8Array;
+    readonly placed: ArtifactPlacing | null;
   }>;
   closed: boolean;
 }
@@ -290,6 +292,8 @@ export interface PoolTaskTransportSpy {
    * that has no entry here is one that keeps no record at all.
    */
   readonly sessionRecords: Map<string, Y.Snapshot>;
+  /** Runs once a server was asked for its records, before it answers. */
+  beforeRecordsAnswer: ((asked: CapturedPoolBodyLane) => void) | null;
   /** Hands the app a server's answer on what it took in; at once by default. */
   deliverSessionRecords: (deliver: () => void) => void;
   /** Answers the migration screen's Retry; it rejects until a suite sets it. */
@@ -354,6 +358,7 @@ export function installPoolTaskTransportSpy(
     sessions: [],
     workers: [],
     sessionRecords: new Map(),
+    beforeRecordsAnswer: null,
     deliverSessionRecords: queueMicrotask,
     retryMigration: () => absentLaneUnaries().retryMigration(),
     waitForSession: (index) => {
@@ -477,8 +482,8 @@ export function installPoolTaskTransportSpy(
         }
         if (waiters.length === 0) bodyLaneWaiters.delete(key);
         const client: ArtifactLaneStreamClient = {
-          applyUpdate: (docGuid, update) => {
-            lane.updates.push({ docGuid, update });
+          applyUpdate: (docGuid, update, placed) => {
+            lane.updates.push({ docGuid, update, placed });
             const waiters = bodyUpdateWaiters.get(key) ?? [];
             for (const waiter of [...waiters]) {
               if (lane.updates.length < waiter.count) continue;
@@ -516,9 +521,10 @@ export function installPoolTaskTransportSpy(
             });
             if (frame.kind !== "sessionRecords")
               throw new Error("expected session records");
-            spy.deliverSessionRecords(() =>
-              lane.callbacks.onSessionRecords(frame),
-            );
+            spy.deliverSessionRecords(() => {
+              spy.beforeRecordsAnswer?.(lane);
+              lane.callbacks.onSessionRecords(frame);
+            });
             return true;
           },
           close: () => {
