@@ -6,6 +6,7 @@ import {
   type ConnectorMentionProject,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
+import { normalizeConnectorMentionName } from "@traycer/protocol/environment/connector-mention-text";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 
 export type MentionProvider = ConnectorMentionChoice["provider"];
@@ -137,6 +138,34 @@ export function mentionServices(
     byProvider.delete(provider);
   }
   return byProvider.size === 0 ? rows : null;
+}
+
+/** Whether an automatic name comes from `title`; a taken one gets a number. */
+export function nameFollowsTitle(name: string, title: string): boolean {
+  const base = normalizeConnectorMentionName(title);
+  return (
+    name === base ||
+    (name.startsWith(`${base} `) &&
+      /^[1-9][0-9]*$/u.test(name.slice(base.length + 1)))
+  );
+}
+
+/** Whether every connected service answers names that fit a rename to `title`. */
+export function mentionNamesFollow(
+  choices: readonly ConnectorMentionChoice[],
+  title: string,
+): boolean {
+  return choices.every(({ state, names }) => {
+    if (state === "removed" || names === undefined) return true;
+    return (
+      names.length > 0 &&
+      names.every(
+        (name) =>
+          name.followsDisplayName !== true ||
+          nameFollowsTitle(name.mentionName, title),
+      )
+    );
+  });
 }
 
 export function sameChoice(

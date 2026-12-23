@@ -54,6 +54,7 @@ import {
   toastRequestedRecordWrite,
 } from "@/lib/epics/record-write-outcome-toast";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { useBotRenameStore } from "@/stores/task-bots/bot-rename-store";
 import { refuseChatOnOlderComputer } from "@/lib/bots-in-tasks/older-computer";
 import { reportThreadCreateRefusal } from "@/lib/bots-in-tasks/start-thread";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -965,6 +966,8 @@ export function useEpicRenameChat() {
         viewerHostId: sessionClient?.getActiveHostId() ?? null,
       }),
       onSuccess: (_data, variables, ctx) => {
+        const { epicId, chatId, title } = variables;
+        useBotRenameStore.getState().note(epicId, chatId, title);
         void refreshConnectorUsage(queryClient);
         // The visible session too: it may have been replaced while the
         // rename travelled, and its list fetched before it landed.
