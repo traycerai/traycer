@@ -406,6 +406,12 @@ export interface ReleaseRig {
   /** What the computer has saved, paragraph by paragraph. */
   readonly computerSaved: () => readonly string[];
   readonly computerSavedUpdate: () => Uint8Array;
+  /**
+   * From now on a server says that it took in all that the pool and the
+   * computer hold at this moment. With `sent` the pool also took what the
+   * window sent and it never answered. Without it, no server keeps a record.
+   */
+  readonly serversRecordWhatArrived: (pool: "answered" | "sent") => void;
   readonly poolSavedUpdate: () => Uint8Array;
   /** The person closes the document's tile, or opens it again. */
   readonly closeTile: () => void;
@@ -471,6 +477,8 @@ export interface ReleaseRigOptions {
   /** Keep the initial computer installed until the test moves the window. */
   readonly staysOnComputer: boolean;
   readonly startsOnPool?: true;
+  /** The servers serve other documents than those of the run before. */
+  readonly afterRestart?: true;
   readonly sourcePosition?: number;
   /** A test-owned recording handoff is registered separately when false. */
   readonly recordMountedEditor?: boolean;
@@ -480,6 +488,8 @@ export interface ReleaseRigOptions {
   /** The signed-in account the window runs as; `synthetic-user` when absent. */
   readonly userId?: string;
   /** Typed in the editor as soon as the pool's body is shown, before anything else runs. */
+  /** What the servers say they took in, by the document it was made in. */
+  readonly sessionRecords?: ReadonlyMap<string, Y.Snapshot>;
   readonly typeOnceShown?: BodyEdit;
   /** What the mounted editor's hand-off answers to `drain`; true when absent. */
   readonly editorDrain?: () => boolean;
@@ -555,6 +565,8 @@ export async function openReleaseRig(
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+  for (const [docGuid, record] of options.sessionRecords ?? [])
+    spy.sessionRecords.set(docGuid, record);
   const workerFatals =
     options.tapWorkerFatals === true ? tapRuntimeWorkerFatals() : [];
   const statusSnapshot = (epoch: string) => {
@@ -819,7 +831,7 @@ export async function openReleaseRig(
       lane,
       worker,
       epoch,
-      guid: `${epoch}-guid`,
+      guid: `${epoch}-guid${options.afterRestart === true ? "-next" : ""}`,
       releaseFirstLease,
     };
   };
@@ -1313,6 +1325,21 @@ export async function openReleaseRig(
         await worker.flush();
       });
       if (autoAnswer !== false) await serveComputer();
+    },
+    serversRecordWhatArrived: (taken) => {
+      const { sessionRecords } = spy;
+      sessionRecords.set(source.guid, Y.snapshot(sourceDoc));
+      if (poolSession !== null) {
+        const held = new Y.Doc();
+        Y.applyUpdate(held, Y.encodeStateAsUpdate(poolDoc));
+        if (taken === "sent")
+          for (const { update } of poolSession.lane.updates)
+            Y.applyUpdate(held, update);
+        sessionRecords.set(poolSession.guid, Y.snapshot(held));
+        held.destroy();
+      }
+      if (computerRef.doc !== null)
+        sessionRecords.set(computerRef.guid, Y.snapshot(computerRef.doc));
     },
     poolSavedUpdate: () => Y.encodeStateAsUpdate(poolDoc),
     computerSavedUpdate: () => {

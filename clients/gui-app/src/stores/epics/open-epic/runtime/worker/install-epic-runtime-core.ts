@@ -126,6 +126,8 @@ export function epicRuntimeCorePortSourceOf(
     readOwedSources: (docKey) => runtime.readArtifactBodyOwedSources(docKey),
     readBodyTakeoverSeed: (input) =>
       runtime.readArtifactBodyTakeoverSeed(input),
+    readBodySessionRecords: (input) =>
+      runtime.readArtifactBodySessionRecords(input),
     acceptBodyCarry: (input, currentTarget) =>
       runtime.acceptArtifactBodyCarry(input, currentTarget),
     cancelBodyCarryAvailability: (docKey) =>

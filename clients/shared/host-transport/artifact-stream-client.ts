@@ -36,16 +36,19 @@
  */
 import {
   ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
+  ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
   artifactSubscribeServerFrameSchemaV10,
   artifactSubscribeServerFrameSchemaV11,
   artifactSubscribeServerFrameSchemaV12,
   artifactSubscribeServerFrameSchemaV13,
   artifactSubscribeServerFrameSchemaV14,
   artifactSubscribeServerFrameSchemaV15,
+  artifactSubscribeServerFrameSchemaV17,
   type ArtifactSubscribeClientFrameV10,
   type ArtifactSubscribeClientFrameV16,
+  type ArtifactSubscribeClientFrameV17,
   type ArtifactSubscribeSeedOffer,
-  type ArtifactSubscribeServerFrameV15,
+  type ArtifactSubscribeServerFrameV17,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -64,10 +67,13 @@ const ARTIFACT_SERVER_FRAME_SCHEMAS = [
   artifactSubscribeServerFrameSchemaV13,
   artifactSubscribeServerFrameSchemaV14,
   artifactSubscribeServerFrameSchemaV15,
+  // `@1.6` added a client frame only.
+  artifactSubscribeServerFrameSchemaV15,
+  artifactSubscribeServerFrameSchemaV17,
 ];
 
-type ArtifactServerFrame<Kind extends ArtifactSubscribeServerFrameV15["kind"]> =
-  Extract<ArtifactSubscribeServerFrameV15, { readonly kind: Kind }>;
+type ArtifactServerFrame<Kind extends ArtifactSubscribeServerFrameV17["kind"]> =
+  Extract<ArtifactSubscribeServerFrameV17, { readonly kind: Kind }>;
 
 export type ArtifactDocFrame = ArtifactServerFrame<"doc"> & {
   /**
@@ -82,6 +88,7 @@ export type ArtifactDocAckFrame = ArtifactServerFrame<"docAck">;
 export type ArtifactAwarenessFrame = ArtifactServerFrame<"awareness">;
 export type ArtifactUnavailableFrame = ArtifactServerFrame<"unavailable">;
 export type ArtifactBodySyncFrame = ArtifactServerFrame<"bodySync">;
+export type ArtifactSessionRecordsFrame = ArtifactServerFrame<"sessionRecords">;
 
 export interface ArtifactStreamCallbacks {
   /**
@@ -110,6 +117,8 @@ export interface ArtifactStreamCallbacks {
    * after the next `doc`. Never delivered by a host on `@1.0`.
    */
   readonly onBodySync: (frame: ArtifactBodySyncFrame) => void;
+  /** The answer to a `needSessionRecords` this client sent. */
+  readonly onSessionRecords: (frame: ArtifactSessionRecordsFrame) => void;
   readonly onConnectionStatus: StatusChangeHandler;
 }
 
@@ -205,6 +214,35 @@ export class ArtifactStreamClient {
     return true;
   }
 
+  /**
+   * Asks what saved revisions hold of the documents in `sessions`. False when
+   * this connection cannot be asked, so no answer comes.
+   */
+  needSessionRecords(
+    docGuid: string,
+    requestId: string,
+    sessions: readonly string[],
+  ): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    if (
+      this.closed ||
+      !this.streamOpen ||
+      version?.major !== 1 ||
+      version.minor < ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR
+    )
+      return false;
+    const frame: ArtifactSubscribeClientFrameV17 = {
+      kind: "needSessionRecords",
+      artifactId: this.artifactId,
+      docGuid,
+      requestId,
+      sessions: [...sessions],
+      hasBinaryPayload: false,
+    };
+    this.session.sendClientFrame(frame, null);
+    return true;
+  }
+
   /** Presence for this body. Ephemeral: loss is correct, replay is wrong. */
   awareness(awarenessBytes: Uint8Array): void {
     if (this.closed) return;
@@ -233,10 +271,10 @@ export class ArtifactStreamClient {
       (version === null
         ? undefined
         : ARTIFACT_SERVER_FRAME_SCHEMAS[version.minor]) ??
-      artifactSubscribeServerFrameSchemaV15;
+      artifactSubscribeServerFrameSchemaV17;
     const parsed = schema.safeParse(envelope);
     if (!parsed.success) return;
-    const frame: ArtifactSubscribeServerFrameV15 = parsed.data;
+    const frame: ArtifactSubscribeServerFrameV17 = parsed.data;
     // The address invariant the contract STATES but cannot enforce: every
     // non-`pong` frame names the artifact it belongs to, and it must be this
     // stream's. Bodies share one multiplexed connection with every other open
@@ -286,6 +324,11 @@ export class ArtifactStreamClient {
       case "bodySync": {
         if (binaryPayload !== null) return;
         this.callbacks.onBodySync(frame);
+        return;
+      }
+      case "sessionRecords": {
+        if (binaryPayload !== null) return;
+        this.callbacks.onSessionRecords(frame);
         return;
       }
       case "pong":

@@ -203,8 +203,11 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 31 removes the attachment calls. A v30 renderer's picture read would
  * come back `unserved` and reject, where it used to answer `null`.
+ *
+ * Version 32 adds the session records call. A v31 worker would leave it
+ * unserved, and every held edit would be placed again.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 31;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 32;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -1264,6 +1267,19 @@ export interface RuntimeWorkerCallMap {
     };
     readonly response: { readonly seed: ArtifactBodyTakeoverSeed | null };
   };
+  /**
+   * What the server holds of the documents held edits were made in, as said of
+   * the document `docGuid` it serves now. Only what it states: an empty answer
+   * proves nothing.
+   */
+  readonly "body/session-records": {
+    readonly request: {
+      readonly artifactId: string;
+      readonly docGuid: string;
+      readonly sessions: readonly string[];
+    };
+    readonly response: { readonly records: readonly ArtifactSeedCoverage[] };
+  };
   readonly "body/read-carry": {
     readonly request: {
       readonly artifactId?: string;
@@ -1333,6 +1349,11 @@ export interface ArtifactBodyReplaySource {
   readonly baseUpdate: Uint8Array;
   readonly localUpdate: Uint8Array;
   readonly includedLocalSequence: number;
+  /**
+   * Read back from the device: the app closed since the edit was typed, and no
+   * longer knows whether it had placed it in a later document already.
+   */
+  readonly restored?: true | undefined;
 }
 
 export interface ArtifactBodyTakeoverSeed {
@@ -1790,6 +1811,7 @@ const RUNTIME_WORKER_CALL_COVERAGE: {
   "body/demote": true,
   "body/accept-carry": true,
   "body/takeover-seed": true,
+  "body/session-records": true,
   "body/read-carry": true,
   "body/pause-sending": true,
   "body/update": true,
@@ -1861,6 +1883,10 @@ const CALL_BUILDERS: {
   "body/demote": (request) => ({ kind: "body/demote", request }),
   "body/accept-carry": (request) => ({ kind: "body/accept-carry", request }),
   "body/takeover-seed": (request) => ({ kind: "body/takeover-seed", request }),
+  "body/session-records": (request) => ({
+    kind: "body/session-records",
+    request,
+  }),
   "body/read-carry": (request) => ({ kind: "body/read-carry", request }),
   "body/pause-sending": (request) => ({ kind: "body/pause-sending", request }),
   "body/update": (request) => ({ kind: "body/update", request }),
@@ -2270,6 +2296,14 @@ export const CALL_RESPONSE_PARSERS: {
         ...(positioned === null ? {} : { publishedSeq: positioned }),
       },
     };
+  },
+  "body/session-records": (value) => {
+    if (!isRecord(value) || !Array.isArray(value.records)) return null;
+    const records = value.records.flatMap((entry: unknown) => {
+      const record = artifactSeedCoverageSchema.safeParse(entry);
+      return record.success ? [record.data] : [];
+    });
+    return { records };
   },
   "body/pause-sending": (value) => (isRecord(value) ? {} : null),
   "body/read-carry": (value) => {

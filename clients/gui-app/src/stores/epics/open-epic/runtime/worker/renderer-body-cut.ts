@@ -14,6 +14,8 @@ export interface RendererBodyBasis {
   readonly authority?: object | undefined;
   readonly update: Uint8Array;
   readonly previous: RendererBodyBasis | null;
+  /** As {@link ArtifactBodyReplaySource.restored}, for the edit typed on it. */
+  readonly restored?: true | undefined;
 }
 
 export interface CapturedRendererBodyCut extends ArtifactBodyReplaySource {
@@ -173,6 +175,7 @@ export function captureRendererBodyCut(
     includedLocalSequence: sequence,
     baseUpdate,
     localUpdate: Y.mergeUpdates([baseUpdate, update]),
+    restored: basis.restored,
   };
 }
 
@@ -180,15 +183,20 @@ export function captureRendererBodyCut(
 export class SequentialRendererCut implements CapturedRendererBodyCut {
   readonly baseUpdate: Uint8Array;
   readonly localUpdate: Uint8Array;
+  readonly restored?: true | undefined;
 
   constructor(
     readonly sourceDocGuid: string,
     readonly includedLocalSequence: number,
     readonly rawUpdate: Uint8Array,
-    interval: Pick<ArtifactBodyReplaySource, "baseUpdate" | "localUpdate">,
+    interval: Pick<
+      ArtifactBodyReplaySource,
+      "baseUpdate" | "localUpdate" | "restored"
+    >,
   ) {
     this.baseUpdate = interval.baseUpdate;
     this.localUpdate = interval.localUpdate;
+    this.restored = interval.restored;
   }
 }
 
@@ -257,6 +265,7 @@ export class AcknowledgedBodyCutReader {
     return new SequentialRendererCut(docGuid, sequence, update, {
       baseUpdate,
       localUpdate: endpoint,
+      restored: basis.restored,
     });
   }
 }

@@ -143,6 +143,7 @@ function named(
     edits: [],
     previous: options.previous,
     work: options.work,
+    records: new Map([[source.sourceDocGuid, [Y.emptySnapshot]]]),
   });
   if (result === null) throw new Error("expected a named settlement");
   return result;

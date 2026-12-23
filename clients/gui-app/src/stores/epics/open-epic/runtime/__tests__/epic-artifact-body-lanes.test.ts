@@ -35,6 +35,7 @@ import type { ReplicaReplacementReason } from "@traycer-clients/shared/replica-r
 import {
   artifactSubscribeServerFrameSchemaV10,
   artifactSubscribeServerFrameSchemaV12,
+  MAX_ARTIFACT_SESSION_RECORDS,
   type ArtifactSubscribeUnavailableCodeV12,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
@@ -118,6 +119,8 @@ interface ConstructedArtifactClient {
   readonly callbacks: ArtifactStreamCallbacks;
   readonly applyUpdateCalls: readonly ApplyUpdateCall[];
   readonly awarenessCalls: readonly Uint8Array[];
+  /** The earlier documents each question about saved edits named. */
+  readonly recordQuestions: readonly (readonly string[])[];
   closeCount(): number;
 }
 
@@ -135,6 +138,7 @@ function createCountingArtifactFactory(): CountingArtifactFactory {
   }): ArtifactLaneStreamClient => {
     const applyUpdateCalls: ApplyUpdateCall[] = [];
     const awarenessCalls: Uint8Array[] = [];
+    const recordQuestions: (readonly string[])[] = [];
     let closes = 0;
     clients.push({
       artifactId,
@@ -142,6 +146,7 @@ function createCountingArtifactFactory(): CountingArtifactFactory {
       callbacks,
       applyUpdateCalls,
       awarenessCalls,
+      recordQuestions,
       closeCount: () => closes,
     });
     return {
@@ -150,6 +155,10 @@ function createCountingArtifactFactory(): CountingArtifactFactory {
       },
       awareness: (frame) => {
         awarenessCalls.push(frame);
+      },
+      needSessionRecords: (_docGuid, _requestId, sessions) => {
+        recordQuestions.push(sessions);
+        return false;
       },
       close: () => {
         closes += 1;
@@ -387,6 +396,29 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
     expect(outcome.kind).toBe("sent");
     expect(client.applyUpdateCalls).toHaveLength(1);
     expect(requireAt(client.applyUpdateCalls, 0).docGuid).toBe("guid-xyz");
+  });
+
+  it("asks about the latest documents a question can name, and only of the document it is served", async () => {
+    const rig = createLanesRig("epoch-1");
+    rig.lanes.ensureAttached("art-1");
+    const client = requireAt(rig.artifacts.clients, 0);
+    client.callbacks.onDoc(
+      buildDocFrame({
+        authorityEpoch: "epoch-1",
+        artifactId: "art-1",
+        docGuid: "served",
+      }),
+      new Uint8Array([9, 9]),
+    );
+    const earlier = Array.from(
+      { length: MAX_ARTIFACT_SESSION_RECORDS + 2 },
+      (_, index) => `earlier-${index}`,
+    );
+
+    await rig.lanes.readSessionRecords("art-1", "replaced", earlier);
+    await rig.lanes.readSessionRecords("art-1", "served", earlier);
+
+    expect(client.recordQuestions).toEqual([earlier.slice(2)]);
   });
 
   it("(g) sendAwareness with no lane is dropped, not queued - the opposite of sendUpdate, because presence is fire-and-forget", () => {

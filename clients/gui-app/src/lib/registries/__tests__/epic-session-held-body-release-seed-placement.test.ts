@@ -57,6 +57,7 @@ async function openAnsweredRelease(
   rig.otherWindowTypesOnPool(A);
   await typeOnPool(rig, edits.append(0, B));
   await rig.poolAnswers(position, undefined);
+  rig.serversRecordWhatArrived("answered");
   const withB = rig.poolSavedUpdate();
   await rig.poolLeaves();
 
@@ -251,6 +252,7 @@ describe("an independent seed with no certified prefix", () => {
     await rig.type(edits.append(0, B));
     await rig.poolAnswers(undefined, undefined);
     await rig.poolLeaves();
+    rig.serversRecordWhatArrived("answered");
     await rig.computerSeeds({
       paragraphs: line(B),
       typedBeforeSeed: edits.append(0, "vn2c"),
@@ -318,6 +320,7 @@ describe("another person changed the paragraph beside the typing", () => {
     });
     await rig.type(edits.append(2, "vda"));
     await rig.poolAnswers(72, undefined);
+    rig.serversRecordWhatArrived("answered");
     await rig.poolLeaves();
     rig.typeWithoutSending(typed);
     await rig.computerSeeds({
