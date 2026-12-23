@@ -291,7 +291,7 @@ describe("<HarnessModelPickerModelSettingsFooter /> reasoning overflow", () => {
       />,
     );
 
-    expect(screen.queryByRole("group", { name: "Thinking effort" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Effort" })).toBeNull();
     expect(screen.getByRole("button", { name: "Fast mode" })).toBeDefined();
   });
 });

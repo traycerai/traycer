@@ -358,8 +358,6 @@ describe("a held queue and an in-flight save (finding 9)", () => {
         "queued-message-in-flight-mark",
       ),
     ).not.toBeNull();
-    expect(tooltipTextNear(savingPill)).toBe(
-      "Sent from this device. Waiting for the host to answer.",
-    );
+    expect(tooltipTextNear(savingPill)).toBe("Sending…");
   });
 });

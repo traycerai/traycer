@@ -31,7 +31,7 @@ interface WebLinkContextMenuProps {
  * The right-click menu on a web link in rendered markdown. A plain click
  * follows the per-kind link setting; this menu lets the user pick the
  * destination for one link without changing that setting, and replaces the
- * OS menu that offered only "Copy Link".
+ * OS menu that offered only "Copy link".
  */
 export function WebLinkContextMenu(props: WebLinkContextMenuProps) {
   return (
@@ -110,19 +110,19 @@ function WebLinkContextMenuItems(props: { readonly url: string }) {
       {canOpenInApp || opensOnlyInApp(props.url) ? (
         <ContextMenuItem onSelect={() => openIn("in-app")}>
           <Globe2 className="size-3.5" aria-hidden />
-          <span>Open in Browser</span>
+          <span>Open in browser</span>
         </ContextMenuItem>
       ) : null}
       {opensOnlyInApp(props.url) ? null : (
         <ContextMenuItem onSelect={() => openIn("external")}>
           <ExternalLink className="size-3.5" aria-hidden />
-          <span>Open in External Browser</span>
+          <span>Open in external browser</span>
         </ContextMenuItem>
       )}
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={() => copy(props.url)}>
         <Copy className="size-3.5" aria-hidden />
-        <span>Copy Link</span>
+        <span>Copy link</span>
       </ContextMenuItem>
     </>
   );

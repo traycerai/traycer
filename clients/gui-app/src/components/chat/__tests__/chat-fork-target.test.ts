@@ -2,9 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   BOUNDARY_SYNCING_NOTICE,
   CHAT_FORK_NEEDS_UPDATE_WORD,
-  CHAT_FORK_SECOND_CHAT_NOTICE,
   chatForkHostRefusals,
-  chatForkLatestDescription,
+  chatForkDescription,
   chatNotBackedUpNotice,
   chatPublicationDefinitiveNotice,
   chatForkTargetSupport,
@@ -656,30 +655,23 @@ describe("the fork notices name the source chat by its kind", () => {
     });
   });
 
-  it("names the original chat in the latest-point description", () => {
+  it("says what the fork copies, and warns only where work may be missing", () => {
     expect(
-      chatForkLatestDescription({ crossHost: false, chatKind: "bot" }),
+      chatForkDescription({ latest: false, crossHost: true, chatKind: "bot" }),
     ).toBe(
-      "The fork uses the latest saved checkpoint available when you click Fork. The original bot continues working.",
+      "Copies the conversation up to this point into a new one. This bot keeps going.",
     );
     expect(
-      chatForkLatestDescription({ crossHost: true, chatKind: "thread" }),
+      chatForkDescription({
+        latest: true,
+        crossHost: true,
+        chatKind: "thread",
+      }),
     ).toBe(
-      "The fork uses the latest usable cloud backup available when you click Fork. Work still in progress may not be included. The original thread continues working.",
+      "Copies the conversation so far into a new one. This thread keeps going. Work still in progress may be missing.",
     );
     expect(
-      chatForkLatestDescription({ crossHost: false, chatKind: "chat" }),
-    ).toContain("The original agent continues working.");
-  });
-});
-
-describe("the second-chat fork notice", () => {
-  it("says a fork is a second bot, whatever the source chat is", () => {
-    expect(CHAT_FORK_SECOND_CHAT_NOTICE).toBe(
-      "Creates a second bot there. This one stays where it is.",
-    );
-    expect(CHAT_FORK_SECOND_CHAT_NOTICE).not.toMatch(
-      /second (agent|thread|chat)/,
-    );
+      chatForkDescription({ latest: true, crossHost: false, chatKind: "chat" }),
+    ).not.toContain("missing");
   });
 });

@@ -506,10 +506,10 @@ describe("compaction outcome labels", () => {
         },
       ]),
     ).toEqual([
-      "Compaction not applied",
-      "Compaction failed",
-      "Conversation compacted",
-      "Conversation compacted",
+      "Older messages not summarized",
+      "Couldn't summarize older messages",
+      "Older messages summarized",
+      "Older messages summarized",
     ]);
   });
 });

@@ -197,7 +197,7 @@ const DOING_TEXT: Readonly<Record<CourierBotDoing, string>> = {
   browsing: "Browsing",
   usingTool: "Using a tool",
   runningSubagent: "Running a subagent",
-  compacting: "Compacting",
+  compacting: "Summarizing",
   retrying: "Retrying",
   stopping: "Stopping",
   waiting: "Waiting",

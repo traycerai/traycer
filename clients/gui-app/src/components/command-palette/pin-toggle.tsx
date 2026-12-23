@@ -38,6 +38,9 @@ export function PinToggle(props: PinToggleProps) {
         event.stopPropagation();
         onToggle();
       }}
+      // A refused pin leaves the row in place, so the click that follows the
+      // press would still reach it and run the command.
+      onClick={(event) => event.stopPropagation()}
       className={cn(
         "size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground group-data-[selected=true]/command-item:text-primary",
         pinned

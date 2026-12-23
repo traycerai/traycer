@@ -2528,21 +2528,12 @@ describe("chat find projection of an unsuccessful compaction", () => {
       .join("\n");
   }
 
-  it("indexes a not-applied manual compaction by the neutral label it paints, not the hidden error", () => {
+  it("indexes a not-applied compaction by the neutral label it paints, not the hidden error", () => {
     const text = findTextOf(persistedCompaction({ notApplied: true }));
 
-    expect(text).toContain("Compaction not applied");
+    expect(text).toContain("Older messages not summarized");
     expect(text).not.toContain(REFUSED_COMPACTION_ERROR);
     expect(text).not.toContain("errored");
-  });
-
-  it("indexes a not-applied automatic compaction by the automatic label", () => {
-    const text = findTextOf(
-      persistedCompaction({ notApplied: true, trigger: "auto" }),
-    );
-
-    expect(text).toContain("Auto-compaction not applied");
-    expect(text).not.toContain(REFUSED_COMPACTION_ERROR);
   });
 
   it("keeps indexing an ordinary failed compaction's error and status", () => {

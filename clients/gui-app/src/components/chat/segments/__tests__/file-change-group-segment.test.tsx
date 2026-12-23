@@ -276,7 +276,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
     });
 
     expect(button.disabled).toBe(false);
-    expect(await tooltipText()).toBe("Undo this turn.");
+    expect(await tooltipText()).toBe("Undo this turn's file changes");
   });
 
   it("disables Undo for non-owners", async () => {
@@ -286,7 +286,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
     });
 
     expectUndoUnavailable();
-    expect(await tooltipText()).toBe("Only the agent owner can restore files.");
+    expect(await tooltipText()).toBe("Only the owner can undo file changes");
   });
 
   it("disables Undo on the wrong host", async () => {
@@ -296,7 +296,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
     });
 
     expectUndoUnavailable();
-    expect(await tooltipText()).toBe("Undo unavailable on this device.");
+    expect(await tooltipText()).toBe("Undo unavailable on this device");
   });
 
   it("disables Undo for pre-clear local snapshot manifests", async () => {
@@ -306,7 +306,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
     });
 
     expectUndoUnavailable();
-    expect(await tooltipText()).toBe("Undo unavailable on this device.");
+    expect(await tooltipText()).toBe("Undo unavailable on this device");
   });
 
   it("keeps Undo enabled for manifests captured after local snapshots were cleared", async () => {
@@ -320,7 +320,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
     });
 
     expect(button.disabled).toBe(false);
-    expect(await tooltipText()).toBe("Undo this turn.");
+    expect(await tooltipText()).toBe("Undo this turn's file changes");
   });
 
   it("disables Undo while a chat turn is active", async () => {
@@ -330,9 +330,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
     });
 
     expectUndoUnavailable();
-    expect(await tooltipText()).toBe(
-      "Wait for the active turn to finish or stop it before restoring.",
-    );
+    expect(await tooltipText()).toBe("Wait for the turn to finish, then undo");
   });
 
   it("disables Undo when nothing is undoable", async () => {
@@ -350,7 +348,7 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
     });
 
     expectUndoUnavailable();
-    expect(await tooltipText()).toBe("Nothing to restore.");
+    expect(await tooltipText()).toBe("Nothing to undo");
   });
 
   it("renders mixed undoability counts and dispatches restore", () => {
@@ -374,12 +372,8 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
     expect(screen.getByTestId("restore-cumulative-note").textContent).toContain(
       "later turns",
     );
-    expect(screen.getByTestId("restore-summary").textContent).toContain(
-      "Restoring",
-    );
-    expect(screen.getByTestId("restore-summary").textContent).toContain("2");
-    expect(screen.getByTestId("restore-summary").textContent).toContain(
-      "1 cannot be undone",
+    expect(screen.getByTestId("restore-summary").textContent).toBe(
+      "2 of 3 files go back to the start of this turn. 1 can't be undone.",
     );
 
     fireEvent.click(screen.getByTestId("restore-confirm"));
@@ -422,11 +416,10 @@ describe("<FileChangeGroupSegment /> checkpoint undo", () => {
     // The real change is listed; the net-zero touch is not.
     expect(screen.getByText("/repo/src/app.ts")).toBeTruthy();
     expect(screen.queryByText("/repo/src/touched-noop.ts")).toBeNull();
-    // "Restoring 1 file ..." - the no-op is excluded from the count.
-    const summary = screen.getByTestId("restore-summary").textContent;
-    expect(summary).toContain("Restoring");
-    expect(summary).toContain("1 file to the state at the start of this turn");
-    expect(summary).not.toContain("2");
+    // The no-op is excluded from the count.
+    expect(screen.getByTestId("restore-summary").textContent).toBe(
+      "1 file goes back to how it was at the start of this turn.",
+    );
   });
 
   it("offers no Undo button when every entry is a net-zero no-op", () => {

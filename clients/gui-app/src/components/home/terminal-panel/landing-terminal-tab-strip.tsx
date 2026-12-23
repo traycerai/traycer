@@ -253,7 +253,7 @@ function LandingPlaceholderTab(props: {
       </ContextMenuTrigger>
       <ContextMenuContent onCloseAutoFocus={(event) => event.preventDefault()}>
         <ContextMenuItem onSelect={props.onDismiss}>Close</ContextMenuItem>
-        <ContextMenuItem onSelect={props.onCloseAll}>Close All</ContextMenuItem>
+        <ContextMenuItem onSelect={props.onCloseAll}>Close all</ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
   );
@@ -457,7 +457,7 @@ function LandingPanelTab(props: {
         <ContextMenuItem onSelect={() => props.onClose(tab)}>
           Close
         </ContextMenuItem>
-        <ContextMenuItem onSelect={props.onCloseAll}>Close All</ContextMenuItem>
+        <ContextMenuItem onSelect={props.onCloseAll}>Close all</ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
   );

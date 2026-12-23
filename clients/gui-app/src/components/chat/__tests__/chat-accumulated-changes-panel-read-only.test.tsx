@@ -129,7 +129,7 @@ describe("the changes panel's revert controls on a chat that takes no person's w
 
     expect(undoAll().hasAttribute("disabled")).toBe(true);
     expect(await tooltipOf(undoAll())).toBe(
-      "Only the agent owner can revert files.",
+      "Only the agent owner can undo file changes",
     );
   });
 
@@ -144,7 +144,7 @@ describe("the changes panel's revert controls on a chat that takes no person's w
       renderPanelInTile(kind, { accessRole: "viewer" });
 
       expect(await tooltipOf(undoAll())).toBe(
-        `Only the ${noun} owner can revert files.`,
+        `Only the ${noun} owner can undo file changes`,
       );
     },
   );
@@ -160,7 +160,7 @@ describe("the Undo all dialog names the chat by its kind", () => {
     fireEvent.click(undoAll());
 
     expect(screen.getByTestId("undo-all-dialog").textContent).toContain(
-      `it was edited by this ${noun}.`,
+      `before this ${noun} first edited it.`,
     );
   });
 
@@ -169,7 +169,7 @@ describe("the Undo all dialog names the chat by its kind", () => {
     fireEvent.click(undoAll());
 
     const text = screen.getByTestId("undo-all-dialog").textContent;
-    expect(text).toContain("it was edited by this agent.");
-    expect(text).not.toMatch(/edited by this (bot|thread)\./);
+    expect(text).toContain("before this agent first edited it.");
+    expect(text).not.toMatch(/before this (bot|thread)/);
   });
 });

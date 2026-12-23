@@ -140,7 +140,7 @@ describe("a bot's chat, a message of the person's waiting for its turn", () => {
       .getByText("edited queue item")
       .closest("[data-message-id]");
     if (!(row instanceof HTMLElement)) throw new Error("expected the row");
-    within(row).getByRole("button", { name: "Copy text" });
+    within(row).getByRole("button", { name: "Copy" });
     expect(within(row).queryByRole("button", { name: "More" })).toBeNull();
     expect(personWritesSent()).toEqual([]);
   });

@@ -117,7 +117,7 @@ describe("ProfileRateLimitSwitchBanner Antigravity usage sign-in", () => {
     const user = userEvent.setup();
     renderBanner(onSwitchProfile);
 
-    screen.getByRole("button", { name: "Choose another profile" }).focus();
+    screen.getByRole("button", { name: "More profiles" }).focus();
     await user.keyboard("{Enter}");
     const menu = await screen.findByRole("menu");
     const items = within(menu).getAllByRole("menuitem");
@@ -141,9 +141,7 @@ describe("ProfileRateLimitSwitchBanner Antigravity usage sign-in", () => {
     const user = userEvent.setup();
     renderBanner(onSwitchProfile);
 
-    await user.click(
-      screen.getByRole("button", { name: "Choose another profile" }),
-    );
+    await user.click(screen.getByRole("button", { name: "More profiles" }));
     const row = await screen.findByRole("menuitem", { name: /^Work/ });
     row.focus();
     await user.keyboard("{Enter}");
@@ -158,9 +156,7 @@ describe("ProfileRateLimitSwitchBanner Antigravity usage sign-in", () => {
     const user = userEvent.setup();
     renderBanner(() => undefined);
 
-    await user.click(
-      screen.getByRole("button", { name: "Choose another profile" }),
-    );
+    await user.click(screen.getByRole("button", { name: "More profiles" }));
     await user.click(
       await screen.findByRole("menuitem", { name: SIGN_IN_NAME }),
     );
@@ -183,9 +179,7 @@ describe("ProfileRateLimitSwitchBanner Antigravity usage sign-in", () => {
       const user = userEvent.setup();
       renderBanner(() => undefined);
 
-      await user.click(
-        screen.getByRole("button", { name: "Choose another profile" }),
-      );
+      await user.click(screen.getByRole("button", { name: "More profiles" }));
       const action = await screen.findByRole("menuitem", {
         name: SIGN_IN_NAME,
       });

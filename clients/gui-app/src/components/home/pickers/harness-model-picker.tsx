@@ -1874,7 +1874,7 @@ function HarnessModelPickerTooltip({
     <div className="flex min-w-0 flex-col gap-1 text-left">
       <div className="truncate font-medium">{presentation.label}</div>
       <TooltipSummaryRow
-        label="Harness"
+        label="Provider"
         value={selectedHarness?.label ?? selection.harnessId}
       />
       {reasoningLabel === null ? null : (
@@ -1960,7 +1960,7 @@ function serviceTierTooltip(
   }
   const upgrade = selectableServiceTiersForModel(selectedModel)[0];
   return {
-    label: "Fast",
+    label: "Speed",
     value: `${upgrade.label} ${selected === null ? "off" : "on"}`,
   };
 }
@@ -1980,7 +1980,7 @@ function labelForLocalPin(input: {
     provider?.localSignIn?.status === "disabled" &&
     provider.profiles.length > 0
   )
-    return "Choose an account";
+    return "Choose a profile";
   return input.pinned && provider?.localSignIn?.status === "signed-out"
     ? input.label
     : null;

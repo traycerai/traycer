@@ -52,7 +52,7 @@ export function WireframeNodeView(props: NodeViewProps) {
     <NodeViewWrapper
       className={cn("tc-node-wireframe", selected && "is-selected")}
     >
-      <BlockErrorBoundary title="Wireframe block crashed" onCopy={handleCopy}>
+      <BlockErrorBoundary title="Can't show this preview" onCopy={handleCopy}>
         <EditorOverlayPortal editor={editor}>
           <WireframeBlockToolbar
             onOpenFullscreen={openFullscreen}

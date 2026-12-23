@@ -740,7 +740,7 @@ describe("Landing rate-limit banner durability", () => {
         screen.getByRole("button", { name: "Switch to First" }),
       ).toBeDefined();
       fireEvent.pointerDown(
-        screen.getByRole("button", { name: "Choose another profile" }),
+        screen.getByRole("button", { name: "More profiles" }),
       );
       await macrotaskTick();
       fireEvent.click(

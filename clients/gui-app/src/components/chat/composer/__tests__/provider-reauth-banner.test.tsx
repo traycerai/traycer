@@ -3586,7 +3586,7 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
     expect(
       screen.getByRole("button", { name: "Try another account" }),
     ).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
   });
 
@@ -3638,7 +3638,7 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
     ).toBeDefined();
   });
 
-  it("keeps the flow's own wording and 'Try again' for a failure that is not a refusal", async () => {
+  it("keeps the flow's own wording and 'Retry' for a failure that is not a refusal", async () => {
     mocks.startLoginMutate.mockImplementation(
       (_vars: unknown, opts: { readonly onError: (error: Error) => void }) => {
         opts.onError(new Error("host refused"));
@@ -3649,7 +3649,7 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
     await clickAuthenticate();
 
     expect(screen.getByText("Sign-in did not start. Try again.")).toBeDefined();
-    expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
     expect(screen.queryByText(HEADLINE)).toBeNull();
     expect(screen.queryByRole("button", { name: "Verify account" })).toBeNull();
     expect(

@@ -158,14 +158,14 @@ describe("mention provider registry", () => {
     expect(
       labels(mentionProviderRegistry.entries(ROOT_MENTION_STEP, context({}))),
     ).toEqual([
-      "Artifacts",
       "Files",
       "Folders",
-      "Worktrees",
+      "Artifacts",
       "Git",
       "Pull requests",
       "Issues",
-      "Task",
+      "Worktrees",
+      "Tasks",
     ]);
   });
 
@@ -191,12 +191,12 @@ describe("mention provider registry", () => {
     );
 
     expect(labels(entries)).toEqual([
-      "Artifacts",
       "Files",
       "Folders",
-      "Worktrees",
+      "Artifacts",
       "Git",
-      "Task",
+      "Worktrees",
+      "Tasks",
     ]);
   });
 
@@ -224,14 +224,14 @@ describe("mention provider registry", () => {
         context({ query: "#123" }),
       ),
     );
-    expect(supportedLabels).toContain("Resolve in Pull requests...");
-    expect(supportedLabels).toContain("Resolve in Issues...");
+    expect(supportedLabels).toContain("Look up in pull requests…");
+    expect(supportedLabels).toContain("Look up in issues…");
 
     const unsupportedLabels = labels(
       mentionProviderRegistry.entries(ROOT_MENTION_STEP, unsupported),
     );
-    expect(unsupportedLabels).not.toContain("Resolve in Pull requests...");
-    expect(unsupportedLabels).not.toContain("Resolve in Issues...");
+    expect(unsupportedLabels).not.toContain("Look up in pull requests…");
+    expect(unsupportedLabels).not.toContain("Look up in issues…");
   });
 
   it("counts an author-login root match toward the zero-match verdict", () => {
@@ -397,15 +397,15 @@ describe("mention provider registry", () => {
     );
 
     expect(labels(entries)).toEqual([
-      "Artifacts",
       "Files",
       "Folders",
-      "Worktrees",
+      "Artifacts",
       "Git",
       "Pull requests",
       "Issues",
-      "Task",
+      "Worktrees",
       "Workers",
+      "Tasks",
       "Terminals",
     ]);
 
@@ -419,7 +419,7 @@ describe("mention provider registry", () => {
       mentionProviderRegistry.menuCopy(
         navigateEntry(entryByLabel(entries, "Workers")),
       ),
-    ).toEqual({ header: "Workers", empty: "No workers available" });
+    ).toEqual({ header: "Workers", empty: "No workers match" });
 
     expect(completeEntry(workerRows[1])).toMatchObject({
       contextType: "chat",
@@ -466,7 +466,7 @@ describe("mention provider registry", () => {
     ]);
     expect(mentionProviderRegistry.menuCopy(terminalsStep)).toEqual({
       header: "Terminals",
-      empty: "No terminals available",
+      empty: "No terminals found",
     });
   });
 
@@ -766,8 +766,8 @@ describe("mention provider registry", () => {
     expect(labels(gitRows)).toEqual([
       "Back",
       "Diff against branch 'main'",
-      "Diff against branch...",
-      "Diff against commit...",
+      "Diff against branch…",
+      "Diff against commit…",
     ]);
     expect(navigateEntry(gitRows[2])).toMatchObject({
       providerId: "git",
@@ -948,7 +948,7 @@ describe("mention provider registry", () => {
     expect(completeEntry(entries[4]).contextType).toBe("review");
     expect(mentionProviderRegistry.menuCopy(artifactStep)).toEqual({
       header: "Artifacts",
-      empty: "No artifacts available",
+      empty: "No artifacts found",
     });
   });
 
@@ -1577,7 +1577,7 @@ describe("Browser mention category", () => {
       ROOT_MENTION_STEP,
       context({ browserTabEntries: [] }),
     );
-    expect(labels(entries)).not.toContain("Browser");
+    expect(labels(entries)).not.toContain("Browser tabs");
   });
 
   it("lists every tab flat across sessions, co-located tab ranked first", () => {
@@ -1614,10 +1614,10 @@ describe("Browser mention category", () => {
       ROOT_MENTION_STEP,
       context({ currentEpicId: "epic-1", browserTabEntries }),
     );
-    expect(labels(entries)).toContain("Browser");
+    expect(labels(entries)).toContain("Browser tabs");
 
     const rows = mentionProviderRegistry.entries(
-      navigateEntry(entryByLabel(entries, "Browser")),
+      navigateEntry(entryByLabel(entries, "Browser tabs")),
       context({ currentEpicId: "epic-1", browserTabEntries }),
     );
     // Back row, then co-located first, then the rest by session recency.

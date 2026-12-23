@@ -235,8 +235,8 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
           maxLength={CHAT_SEARCH_MAX_QUERY_CHARS}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={onInputKeyDown}
-          placeholder="Search agents…"
-          aria-label="Search agents"
+          placeholder="Search messages and titles…"
+          aria-label="Search messages"
           className="h-8 min-w-0 flex-1 bg-transparent text-ui-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
         />
         {status.kind === "loading" ? (

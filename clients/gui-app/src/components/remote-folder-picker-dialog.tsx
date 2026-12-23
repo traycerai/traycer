@@ -7,10 +7,9 @@ import {
   type ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { CornerLeftUp, Folder, Settings2 } from "lucide-react";
+import { CornerLeftUp, Folder } from "lucide-react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostKind } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   WorkspaceBrowseFolderEntryV11,
   WorkspaceBrowseFoldersResponseV11,
@@ -24,12 +23,8 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { isMac } from "@/lib/keybindings/platform";
 import { Kbd } from "@/components/ui/kbd";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
 import { Skeleton } from "@/components/ui/skeleton";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -38,7 +33,6 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { Switch } from "@/components/ui/switch";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { FilePathTooltip } from "@/components/file-path-tooltip";
 import {
@@ -326,7 +320,7 @@ function RemoteFolderPickerBody(): ReactNode {
       <RemoteFolderPickerHeader
         activeOptionId={rowCount > 0 ? pickerOptionId(clampedIndex) : undefined}
         addDisabled={addTarget === null}
-        addLabel={createDirectory ? "Create & Add" : "Add"}
+        addLabel={createDirectory ? "Create and add" : "Add"}
         onAdd={addCurrent}
         upDisabled={upPath === null}
         onUp={goUp}
@@ -361,9 +355,7 @@ function RemoteFolderPickerBody(): ReactNode {
             requestPathFocus();
           }}
         />
-        <p className="px-2 pb-1 text-ui-xs text-muted-foreground">
-          Directories
-        </p>
+        <p className="px-2 pb-1 text-ui-xs text-muted-foreground">Folders</p>
         <RemoteFolderPickerListing
           invalid={!parsed.valid}
           isPending={parsed.valid ? browseQuery.isPending : false}
@@ -391,7 +383,7 @@ function RemoteFolderPickerBody(): ReactNode {
         activeIndex={clampedIndex}
         chooseNatively={nativePicker.chooseNatively}
         nativePickerAvailable={nativePicker.nativePickerAvailable}
-        nativePickerDisabledReason={nativePicker.nativePickerDisabledReason}
+        nativePickerPending={nativePicker.nativePickerPending}
         rowCount={rowCount}
         showHiddenFolders={showHiddenFolders}
         upPath={upPath}
@@ -477,21 +469,14 @@ function useRemoteFolderPickerNative(args: {
   const activeHost = client?.getActiveHost() ?? null;
   // A shell that can never open a native dialog (the phone, or a desktop
   // launched with no local host of its own) shows no button at all rather
-  // than one that is permanently disabled.
+  // than one that is permanently disabled. So does another computer's folder
+  // list: the native dialog only sees this one.
   const nativePickerAvailable =
-    runnerHost?.workspaceFolders.canPickNatively === true;
-  const nativePickerDisabledReason = readNativePickerDisabledReason(
-    nativePickerPending,
-    activeHost?.kind ?? null,
-    nativePickerAvailable,
-  );
+    runnerHost?.workspaceFolders.canPickNatively === true &&
+    (activeHost?.kind === "local" || activeHost?.kind === "mock");
 
   const chooseNatively = async (): Promise<void> => {
-    if (
-      nativePickerDisabledReason !== null ||
-      runnerHost === null ||
-      nativePickerPendingRef.current
-    ) {
+    if (!nativePickerAvailable || nativePickerPendingRef.current) {
       return;
     }
     nativePickerPendingRef.current = true;
@@ -526,7 +511,7 @@ function useRemoteFolderPickerNative(args: {
     }
   };
 
-  return { chooseNatively, nativePickerAvailable, nativePickerDisabledReason };
+  return { chooseNatively, nativePickerAvailable, nativePickerPending };
 }
 
 function isCurrentPickerRequest(requestId: number): boolean {
@@ -534,25 +519,11 @@ function isCurrentPickerRequest(requestId: number): boolean {
   return picker.open && picker.requestId === requestId;
 }
 
-function readNativePickerDisabledReason(
-  pending: boolean,
-  hostKind: HostKind | null,
-  canPickNatively: boolean,
-): string | null {
-  if (pending) return "Opening native picker…";
-  if (hostKind === null) return "Select a host first.";
-  if (hostKind !== "local" && hostKind !== "mock") {
-    return "Native picker is only available for local hosts.";
-  }
-  if (!canPickNatively) return "Native picker is unavailable in this app.";
-  return null;
-}
-
 function RemoteFolderPickerFooter(props: {
   readonly activeIndex: number;
   readonly chooseNatively: () => Promise<void>;
   readonly nativePickerAvailable: boolean;
-  readonly nativePickerDisabledReason: string | null;
+  readonly nativePickerPending: boolean;
   readonly rowCount: number;
   readonly showHiddenFolders: boolean;
   readonly upPath: string | null;
@@ -585,68 +556,30 @@ function RemoteFolderPickerFooter(props: {
       </ShortcutHint>
       <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
         {props.nativePickerAvailable ? (
-          <TooltipWrapper
-            label={props.nativePickerDisabledReason}
-            side="top"
-            sideOffset={4}
-            align="end"
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={props.nativePickerPending}
+            data-testid="remote-folder-picker-native"
+            onClick={() => {
+              void props.chooseNatively();
+            }}
           >
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-              aria-disabled={
-                props.nativePickerDisabledReason === null ? undefined : true
-              }
-              data-testid="remote-folder-picker-native"
-              onClick={() => {
-                void props.chooseNatively();
-              }}
-            >
-              Open native picker
-            </Button>
-          </TooltipWrapper>
+            {isMac() ? "Browse in Finder…" : "Browse files…"}
+          </Button>
         ) : null}
-        <Popover>
-          <PopoverTrigger asChild>
-            <TooltipWrapper
-              label="Folder picker settings"
-              side="top"
-              sideOffset={4}
-              align="end"
-            >
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Folder picker settings"
-              >
-                <Settings2 aria-hidden />
-              </Button>
-            </TooltipWrapper>
-          </PopoverTrigger>
-          <PopoverContent
-            side="right"
-            sideOffset={8}
-            align="end"
-            className="w-[min(86vw,16rem)]"
-          >
-            <div className="flex items-center justify-between gap-3">
-              <label
-                htmlFor="folder-picker-show-hidden"
-                className="text-ui-sm font-medium"
-              >
-                Show hidden folders
-              </label>
-              <Switch
-                id="folder-picker-show-hidden"
-                checked={props.showHiddenFolders}
-                onCheckedChange={props.onShowHiddenFoldersChange}
-              />
-            </div>
-          </PopoverContent>
-        </Popover>
+        <label
+          htmlFor="folder-picker-show-hidden"
+          className="flex items-center gap-2 pl-2"
+        >
+          Show hidden folders
+          <Switch
+            id="folder-picker-show-hidden"
+            checked={props.showHiddenFolders}
+            onCheckedChange={props.onShowHiddenFoldersChange}
+          />
+        </label>
       </div>
     </div>
   );
@@ -926,7 +859,7 @@ function RemoteFolderPickerListing(props: {
         className="flex flex-col"
         role="listbox"
         id="remote-folder-picker-listbox"
-        aria-label="Directories"
+        aria-label="Folders"
         data-testid="remote-folder-picker-rows"
       >
         {rows}
@@ -1058,7 +991,7 @@ function RemoteFolderPickerListingStatus(props: {
   if (props.matches.length === 0) {
     return (
       <p className="p-2 text-ui-sm text-muted-foreground">
-        {props.filtering ? "Nothing here matches." : "No subfolders."}
+        {props.filtering ? "No folders match" : "No subfolders"}
       </p>
     );
   }

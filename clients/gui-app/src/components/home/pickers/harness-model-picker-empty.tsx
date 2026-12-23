@@ -205,7 +205,7 @@ function modelCatalogErrorState(
   if (error instanceof HostMethodVersionUnsatisfiedError) {
     return (
       <PickerStateRow
-        label="Update this host to load models for this account."
+        label="Update this host to load models for this profile."
         icon={undefined}
         action={
           <Button
@@ -310,9 +310,9 @@ function profileRefusalAction(
     case "PROFILE_NOT_FOUND":
     case "PROFILE_DISABLED":
     case "PROFILE_NOT_INHERITED":
-      return { label: "Choose an account", onClick: props.onChooseAccount };
+      return { label: "Choose a profile", onClick: props.onChooseAccount };
     case "PROFILE_NOT_READY":
-      return { label: "Try again", onClick: props.onRetryModels };
+      return { label: "Retry", onClick: props.onRetryModels };
     case "E_INVALID_ARGUMENT":
     case "RPC_ERROR":
       return olderHostRefusalAction(error.message, props);
@@ -335,9 +335,9 @@ function olderHostRefusalAction(
   switch (message) {
     case MISSING_PROFILE_MESSAGE:
     case PROFILE_REMOVED_LABEL:
-      return { label: "Choose an account", onClick: props.onChooseAccount };
+      return { label: "Choose a profile", onClick: props.onChooseAccount };
     case PROFILE_NOT_READY_MESSAGE:
-      return { label: "Try again", onClick: props.onRetryModels };
+      return { label: "Retry", onClick: props.onRetryModels };
     default:
       return null;
   }

@@ -5,8 +5,8 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // A bot's chat answers approvals in the classic approval queue, as every chat
-// does: one card for all of them with Approve all and Deny all, never a card
-// per approval. Approve all leaves out the cautious row and the one still
+// does: one card for all of them with Allow all and Deny all, never a card
+// per approval. Allow all leaves out the cautious row and the one still
 // with the judge; the conversation's settled approvals are outcome lines
 // reading Allowed once and Denied, each followed by its command.
 //
@@ -66,9 +66,7 @@ test("a bot's chat shows the classic queue and its settled approvals read Allowe
 }, testInfo) => {
   await open(page);
   const queue = page.getByTestId("approval-prompt");
-  await expect(
-    queue.getByRole("button", { name: /Approve all/ }),
-  ).toBeVisible();
+  await expect(queue.getByRole("button", { name: /Allow all/ })).toBeVisible();
   await expect(queue.getByRole("button", { name: /Deny all/ })).toBeVisible();
   await expect(queue.getByTestId("approval-individual-count")).toBeVisible();
   await expect(page.getByTestId("courier-pending-approval")).toHaveCount(0);
@@ -119,17 +117,17 @@ test("at phone width the queue's header wraps inside its card with a mixed batch
   await expect(
     page
       .getByTestId("approval-prompt")
-      .getByRole("button", { name: /Approve all/ }),
+      .getByRole("button", { name: /Allow all/ }),
   ).toBeInViewport({ ratio: 1 });
 });
 
-test("Approve all approves the two answerable approvals and leaves the cautious one and the judge's", async ({
+test("Allow all approves the two answerable approvals and leaves the cautious one and the judge's", async ({
   page,
 }, testInfo) => {
   await open(page);
   await page
     .getByTestId("approval-prompt")
-    .getByRole("button", { name: /Approve all/ })
+    .getByRole("button", { name: /Allow all/ })
     .click();
   await expect
     .poll(() => page.evaluate(() => window.__botChatApprovals?.decisions()))

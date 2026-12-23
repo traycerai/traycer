@@ -35,7 +35,7 @@ export function MermaidBlockToolbar(props: MermaidBlockToolbarProps) {
   } = props;
 
   return (
-    <BlockFloatingToolbar label="Mermaid block actions">
+    <BlockFloatingToolbar label="Diagram actions">
       {editable ? (
         <ToolbarButton
           icon={

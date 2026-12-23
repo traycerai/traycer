@@ -41,7 +41,7 @@ describe("ModesTab", () => {
     // is the sentence a user reads before turning the mode on.
     fireEvent.click(
       screen.getByRole("menuitemradio", {
-        name: /A judge approves routine commands and asks you about risky ones\./,
+        name: /Runs routine commands\. Asks you about risky ones\./,
       }),
     );
 

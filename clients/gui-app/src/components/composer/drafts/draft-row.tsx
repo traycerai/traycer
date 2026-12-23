@@ -108,7 +108,7 @@ export function DraftRowBody(props: {
         )}
         {row.open ? (
           <Badge variant="secondary" size="xs" className="shrink-0">
-            Open
+            In a tab
           </Badge>
         ) : null}
         {trailing}
@@ -153,7 +153,7 @@ export function DraftRowTrailing(props: {
     // timestamp: the cell then measures the WIDER of the two, so the row
     // reserves the space the action cluster needs and the preview beside it
     // truncates. An absolutely-positioned cluster left the cell sized to the
-    // timestamp alone and painted over the source and `Open` badges.
+    // timestamp alone and painted over the source and `In a tab` badges.
     //
     // Only the visible layer takes the pointer. An element below opacity 1
     // paints, and hit-tests, above the in-flow layer it shares the cell with,
@@ -277,7 +277,7 @@ function DraftRowIconButton(props: {
   );
   return (
     <TooltipWrapper
-      label={onPress === null ? disabledReason : null}
+      label={onPress === null ? disabledReason : label}
       side="top"
       sideOffset={undefined}
       align={undefined}

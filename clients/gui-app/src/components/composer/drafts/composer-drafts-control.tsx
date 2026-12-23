@@ -316,7 +316,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
       <CommandList ref={listRef} className="max-h-none min-h-0">
         {rows.length === 0 ? (
           <p className="px-2.5 py-6 text-center text-ui-sm text-muted-foreground">
-            No drafts here yet
+            No drafts yet. Messages you don't send are kept here.
           </p>
         ) : (
           <CommandGroup>

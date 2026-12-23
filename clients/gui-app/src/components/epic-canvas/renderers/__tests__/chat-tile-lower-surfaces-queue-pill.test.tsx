@@ -340,7 +340,7 @@ afterEach(() => {
   bindingRef.value = null;
 });
 
-const ROUTING_SENTENCE = "Held by routing after the last turn failed.";
+const ROUTING_SENTENCE = "Held after the last turn failed.";
 const TURN_ERROR_SENTENCE =
   "Waiting for the chat to recover after the last turn failed.";
 const HOLD_REASON = "Queue paused while routing recovers the failed turn.";

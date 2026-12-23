@@ -843,7 +843,7 @@ describe("History scope bar: task controls placement", () => {
       if (header === null || header === undefined) throw new Error("no header");
       const group = within(header);
       for (const name of [
-        /^Most recent|^Relevance/,
+        /^Last updated|^Relevance/,
         /^Filter/,
         "Select history items",
         "Refresh tasks",
@@ -861,7 +861,7 @@ describe("History scope bar: task controls placement", () => {
     await screen.findByRole("tablist");
 
     for (const name of [
-      /^Most recent|^Relevance/,
+      /^Last updated|^Relevance/,
       /^Filter/,
       "Select history items",
       "Refresh tasks",
@@ -1847,7 +1847,7 @@ describe("History scope bar: the Messages pane without a searchable query", () =
       const user = userEvent.setup();
 
       expect(
-        screen.getByText("Type 2 characters to search messages"),
+        screen.getByText("Type at least 2 characters to search messages"),
       ).toBeTruthy();
       expect(hitButton()).toBeNull();
 
@@ -1898,7 +1898,7 @@ describe("History scope bar: the Messages pane without a searchable query", () =
 
     await waitFor(() => {
       expect(
-        screen.getByText("Type 2 characters to search messages"),
+        screen.getByText("Type at least 2 characters to search messages"),
       ).toBeTruthy();
     });
     expect(isSelected("messages")).toBe(true);

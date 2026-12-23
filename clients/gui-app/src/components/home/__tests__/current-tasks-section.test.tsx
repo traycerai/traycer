@@ -950,10 +950,10 @@ describe("<CurrentTasksSection />", () => {
         screen.queryByRole("menuitem", { name: "Task appearance" }),
       ).toBeNull();
       expect(
-        screen.getByRole("menuitem", { name: "Open in Background" }),
+        screen.getByRole("menuitem", { name: "Open in background" }),
       ).not.toBeNull();
       expect(
-        screen.getByRole("menuitem", { name: "Open in New Window" }),
+        screen.getByRole("menuitem", { name: "Open in new window" }),
       ).not.toBeNull();
     });
 
@@ -964,7 +964,7 @@ describe("<CurrentTasksSection />", () => {
       fireEvent.contextMenu(rowCard("a"));
 
       expect(
-        await screen.findByRole("menuitem", { name: "Open in Background" }),
+        await screen.findByRole("menuitem", { name: "Open in background" }),
       ).not.toBeNull();
       expect(screen.queryByRole("menuitem", { name: "Labels" })).toBeNull();
     });
@@ -975,7 +975,7 @@ describe("<CurrentTasksSection />", () => {
 
       fireEvent.contextMenu(rowCard("a"));
       fireEvent.click(
-        await screen.findByRole("menuitem", { name: "Open in Background" }),
+        await screen.findByRole("menuitem", { name: "Open in background" }),
       );
 
       expect(testState.openInBackground).toHaveBeenCalledWith(
@@ -1014,7 +1014,7 @@ describe("<CurrentTasksSection />", () => {
 
       fireEvent.contextMenu(rowCard("a"));
       fireEvent.click(
-        await screen.findByRole("menuitem", { name: "Open in New Window" }),
+        await screen.findByRole("menuitem", { name: "Open in new window" }),
       );
 
       expect(testState.requestOpenInNewWindow).toHaveBeenCalledWith(item);
@@ -1026,9 +1026,9 @@ describe("<CurrentTasksSection />", () => {
 
       fireEvent.contextMenu(rowCard("a"));
 
-      await screen.findByRole("menuitem", { name: "Open in Background" });
+      await screen.findByRole("menuitem", { name: "Open in background" });
       expect(
-        screen.queryByRole("menuitem", { name: "Open in New Window" }),
+        screen.queryByRole("menuitem", { name: "Open in new window" }),
       ).toBeNull();
     });
 
@@ -1040,21 +1040,23 @@ describe("<CurrentTasksSection />", () => {
       fireEvent.contextMenu(rowCard("p"));
 
       expect(
-        await screen.findByRole("menuitem", { name: "Open in New Window" }),
+        await screen.findByRole("menuitem", { name: "Open in new window" }),
       ).not.toBeNull();
       expect(screen.queryByRole("menuitem", { name: "Labels" })).toBeNull();
       expect(
-        screen.queryByRole("menuitem", { name: "Open in Background" }),
+        screen.queryByRole("menuitem", { name: "Open in background" }),
       ).toBeNull();
     });
 
-    it("mounts no context menu for a phase when nothing is left to offer", () => {
+    it("offers a phase only Open when nothing else works on it", () => {
       setGroups({ open: [task("p", { taskType: "phase" })] });
       renderSection();
 
       fireEvent.contextMenu(rowCard("p"));
 
-      expect(screen.queryByRole("menu")).toBeNull();
+      expect(
+        screen.getAllByRole("menuitem").map((item) => item.textContent),
+      ).toEqual(["Open"]);
     });
   });
 
@@ -1279,10 +1281,10 @@ describe("<CurrentTasksSection />", () => {
 
       expect(screen.queryByRole("menu")).toBeNull();
       expect(
-        screen.queryByRole("menuitem", { name: "Open in Background" }),
+        screen.queryByRole("menuitem", { name: "Open in background" }),
       ).toBeNull();
       expect(
-        screen.queryByRole("menuitem", { name: "Open in New Window" }),
+        screen.queryByRole("menuitem", { name: "Open in new window" }),
       ).toBeNull();
     });
 

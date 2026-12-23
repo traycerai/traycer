@@ -23,8 +23,7 @@ import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-exp
 import {
   CourierBubbleActions,
   CourierBubbleLine,
-  CourierBubbleMore,
-  type CourierBubbleMoreEntry,
+  type CourierBubbleCopy,
 } from "@/components/courier/courier-bubble-actions";
 import {
   CourierChatScopeContext,
@@ -73,12 +72,9 @@ const SCOPE: CourierChatScope = {
   canCreateThread: false,
 };
 
-function copyEntry(copied: boolean): CourierBubbleMoreEntry {
-  return { kind: "copy-text", copied, onCopy: vi.fn() };
+function copyEntry(copied: boolean): CourierBubbleCopy {
+  return { copied, onCopy: vi.fn() };
 }
-
-/** Two entries of one kind: the menu has two items though only Copy exists. */
-const TWO_ENTRIES = [copyEntry(false), { ...copyEntry(false), copied: true }];
 
 function installClipboard(): Mock<(value: string) => Promise<void>> {
   const writeText = vi.fn((_value: string) => Promise.resolve());
@@ -123,36 +119,8 @@ function renderIn(ui: React.ReactNode): void {
   );
 }
 
-describe("CourierBubbleMore", () => {
-  it("draws one copy-text entry as a Copy text button, with no More menu", () => {
-    renderIn(<CourierBubbleMore entries={[copyEntry(false)]} />);
-
-    screen.getByRole("button", { name: "Copy text" });
-    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
-    expect(screen.getByRole("status").textContent).toBe("");
-  });
-
-  it("draws two entries as the More menu with one item each, and no standalone Copy text button", () => {
-    renderIn(<CourierBubbleMore entries={TWO_ENTRIES} />);
-
-    expect(screen.queryByRole("button", { name: "Copy text" })).toBeNull();
-    // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
-    fireEvent.pointerDown(screen.getByRole("button", { name: "More" }), {
-      button: 0,
-    });
-    expect(screen.getAllByRole("menuitem")).toHaveLength(2);
-  });
-
-  it("draws nothing for no entries", () => {
-    renderIn(<CourierBubbleMore entries={[]} />);
-
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.queryByRole("status")).toBeNull();
-  });
-});
-
 describe("a bot's bubble in its conversation", () => {
-  it("copies its text from the Copy text button, and the status reads Copied once the write lands", async () => {
+  it("copies its text from the Copy button, and the status reads Copied once the write lands", async () => {
     const writeText = installClipboard();
     renderIn(
       <CourierSkinContext value>
@@ -193,7 +161,7 @@ describe("a bot's bubble in its conversation", () => {
     );
 
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Copy text" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
     await waitFor(() => {
       expect(screen.getByRole("status").textContent).toBe("Copied");
     });
@@ -202,7 +170,7 @@ describe("a bot's bubble in its conversation", () => {
 });
 
 describe("on a phone", () => {
-  it("draws Copy text as a menu row in the focus overlay a tap on the bubble opens", () => {
+  it("draws Copy as a menu row in the focus overlay a tap on the bubble opens", () => {
     mobile.phone = true;
     renderIn(<TappableBubble />);
     expect(
@@ -214,7 +182,7 @@ describe("on a phone", () => {
 
     const dialog = screen.getByRole("dialog", { name: "Message actions" });
     const menu = within(dialog).getByRole("menu", { name: "Actions" });
-    const copy = within(menu).getByRole("menuitem", { name: "Copy text" });
+    const copy = within(menu).getByRole("menuitem", { name: "Copy" });
     const reply = within(menu).getByRole("menuitem", { name: "Reply" });
     expect(copy.className).toBe(reply.className);
   });
@@ -248,7 +216,7 @@ function TappableBubble(): ReactNode {
               rowId="m-1"
               quoted={{ kind: "message", messageId: "m-1" }}
               details={null}
-              more={[copyEntry(false)]}
+              copy={copyEntry(false)}
               react={null}
               edit={null}
             />

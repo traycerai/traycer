@@ -9,6 +9,7 @@ import { SegmentRow } from "./segment-row";
 import { StreamingActivityFooter } from "./streaming-activity-footer";
 import { SegmentEndStateBadge } from "./segment-end-state-badge";
 import { LiveElapsed } from "./segment-elapsed";
+import { commandRowText } from "./tool-row-display";
 import type { SegmentEndState } from "@/stores/composer/chat-store";
 
 interface CommandSegmentProps {
@@ -83,7 +84,7 @@ export function CommandSegment(props: CommandSegmentProps) {
 
   const commandLabelEl = (
     <span className="min-w-0 flex-1 truncate font-mono text-code text-foreground/85">
-      {command}
+      {commandRowText(command)}
     </span>
   );
 

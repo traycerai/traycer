@@ -132,7 +132,7 @@ describe("a turn's Undo on a chat that takes no person's write", () => {
 
     expect(undoButton().getAttribute("aria-disabled")).toBe("true");
     expect(await tooltipOf(undoButton())).toBe(
-      "Only the agent owner can restore files.",
+      "Only the owner can undo file changes",
     );
   });
 });

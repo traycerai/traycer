@@ -284,9 +284,7 @@ describe("Courier question card reply actions", () => {
 
     const sentBefore = session.sent.length;
     const line = screen.getByTestId("courier-bubble-line");
-    expect(
-      within(line).getByRole("button", { name: "Copy text" }),
-    ).toBeDefined();
+    expect(within(line).getByRole("button", { name: "Copy" })).toBeDefined();
     fireEvent.click(within(line).getByRole("button", { name: "Reply" }));
 
     const reply = readCourierReply({

@@ -217,7 +217,7 @@ const queryClient = new QueryClient({
 });
 
 /**
- * Light up the desktop "Open in New Window" path: both the renderer context
+ * Light up the desktop "Open in new window" path: both the renderer context
  * bridge (gates the menu item via `useWindowsBridge`) and the module-level
  * ownership bridge (gates `useEpicOpenInNewWindowFlow.isAvailable`) must be set.
  */
@@ -1067,7 +1067,11 @@ describe("<EpicsListPanel />", () => {
     // hover-reveal treatment used elsewhere) but must be inert: clicking it
     // must not open the destructive delete-confirmation flow.
     fireEvent.click(await screen.findByTestId("epics-list-row-delete"));
-    expect(screen.queryByText("This action cannot be undone.")).toBeNull();
+    expect(
+      screen.queryByText(
+        "The conversations and artifacts in it are deleted too. This can't be undone.",
+      ),
+    ).toBeNull();
   });
 
   // Deletion runs in the background and the dialog closes at kickoff, so the
@@ -1510,7 +1514,7 @@ describe("<EpicsListPanel />", () => {
       });
       fireEvent.change(input, { target: { value: "picked" } });
 
-      fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+      fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
 
       expect((input as HTMLInputElement).value).toBe("");
       expect(useHistorySearchStore.getState().search.query).toBe("ambient");
@@ -1705,7 +1709,7 @@ describe("<EpicsListPanel />", () => {
     expect(
       (await screen.findByTestId("task-history-open-epic-from-history"))
         .textContent,
-    ).toBe("Open");
+    ).toBe("In a tab");
   });
 
   it("unpins a pinned app history epic from the row control", async () => {
@@ -3461,11 +3465,9 @@ describe("<EpicsListPanel />", () => {
     expect(screen.queryByTestId("epics-list-row-open-background")).toBeNull();
   });
 
-  it("mounts no context menu for a phase row in browser mode (no windows bridge)", async () => {
-    // Browser build: no windows bridge, so Open in New Window is unavailable and
-    // the phase row already suppresses Open in Background. With no action left,
-    // the row must not wrap itself in a context menu - right-click must never
-    // pop an empty menu.
+  it("offers a phase row only what works on it in browser mode (no windows bridge)", async () => {
+    // Browser build: no windows bridge, so Open in new window is unavailable,
+    // and a phase has no background open, pin, rename or labels.
     testState.items = [
       historyItem({
         id: "history-phase-web",
@@ -3478,9 +3480,29 @@ describe("<EpicsListPanel />", () => {
 
     fireEvent.contextMenu(await screen.findByTestId("epics-list-row-card"));
 
-    expect(screen.queryByRole("menu")).toBeNull();
+    expect(
+      (await screen.findAllByRole("menuitem")).map((item) => item.textContent),
+    ).toEqual(["Open", "Delete task…"]);
     expect(screen.queryByTestId("epics-list-row-open-background")).toBeNull();
     expect(screen.queryByTestId("epics-list-row-open-new-window")).toBeNull();
+  });
+
+  it("orders the row menu: open, then organise, then remove last", async () => {
+    renderPanel("page", "/");
+
+    fireEvent.contextMenu(await screen.findByTestId("epics-list-row-card"));
+
+    const labels = (await screen.findAllByRole("menuitem")).map(
+      (item) => item.textContent,
+    );
+    expect(labels[0]).toBe("Open");
+    expect(labels.indexOf("Pin")).toBeLessThan(labels.indexOf("Rename"));
+    expect(labels.at(-1)).toBe("Delete task…");
+    const menu = screen.getByRole("menu");
+    const last = menu.lastElementChild;
+    expect(last?.getAttribute("role")).toBe("menuitem");
+    fireEvent.click(screen.getByTestId("epics-list-row-delete-menu"));
+    expect(await screen.findByTestId("delete-tasks-dialog")).toBeTruthy();
   });
 
   it("shows the running activity status on history rows", async () => {
@@ -4901,7 +4923,7 @@ describe("<EpicsListPanel />", () => {
     expect(await screen.findByText("Delete 2 tasks?")).toBeTruthy();
     expect(
       screen.getByText(
-        "This deletes every selected task, including any not on screen. This action cannot be undone.",
+        "This deletes every selected task, including any not on screen, with the conversations and artifacts in them. This can't be undone.",
       ),
     ).toBeTruthy();
   });
@@ -5558,7 +5580,7 @@ describe("<EpicsListPanel />", () => {
       "delete-tasks-worktree-checkbox",
     );
     expect(checkbox.getAttribute("aria-checked")).toBe("false");
-    screen.getByText(/local-only commits not on the default branch/i);
+    screen.getByText(/commits that were never pushed/i);
   });
 
   it("includes a dirty worktree once its warning row is checked", async () => {
@@ -5616,7 +5638,7 @@ describe("<EpicsListPanel />", () => {
       "delete-tasks-worktree-checkbox",
     );
     expect(checkbox.getAttribute("aria-checked")).toBe("false");
-    screen.getByText(/detached head — commits could be orphaned/i);
+    screen.getByText(/not on a branch, so its commits could be lost/i);
   });
 
   it("omits the worktree cleanup section when there are no candidates", async () => {
@@ -5686,7 +5708,7 @@ describe("<EpicsListPanel />", () => {
     };
     renderPanel("page", "/");
 
-    fireEvent.click(await screen.findByRole("button", { name: /filter/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^filter/i }));
     expect(await screen.findByTestId("epics-filter-popover")).not.toBeNull();
     expect(screen.getByText("Folders")).toBeTruthy();
 
@@ -5743,7 +5765,7 @@ describe("<EpicsListPanel />", () => {
     };
     renderPanel("page", "/");
 
-    fireEvent.click(await screen.findByRole("button", { name: /filter/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^filter/i }));
 
     const workspaceOptions = screen
       .getAllByRole("checkbox")
@@ -6012,7 +6034,7 @@ describe("<EpicsListPanel />", () => {
 
     renderPanel("page", "/");
     const filterButton = await screen.findByRole("button", {
-      name: /filter/i,
+      name: /^filter/i,
     });
     expect(within(filterButton).getByText("1")).toBeTruthy();
 
@@ -6034,7 +6056,7 @@ describe("<EpicsListPanel />", () => {
     });
     expect(await within(filterButton).findByText("2")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => {
       expect(useHistorySearchStore.getState().search).toMatchObject({
         taskKinds: [],

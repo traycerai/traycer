@@ -139,8 +139,8 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
       {exhausted ? (
         <p className="px-3 py-6 text-center text-ui-sm text-muted-foreground">
           {indexing
-            ? "No agents match yet. Some messages are still being added to search."
-            : "No agents match."}
+            ? "Nothing matches yet. Some messages are still being added to search."
+            : "Nothing matches"}
         </p>
       ) : null}
 
@@ -213,7 +213,7 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
 
       {!messagesSearched ? (
         <p className="px-3 pt-2 text-ui-xs text-muted-foreground">
-          Type at least two characters to search messages.
+          Type at least 2 characters to search messages
         </p>
       ) : null}
       {loadingMore ? (

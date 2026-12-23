@@ -104,7 +104,7 @@ describe("<CommandPalette />", () => {
     // Nav source always emits Open App Settings on a
     // non-`/settings` route; assert it renders as a smoke test
     // that sources are wired.
-    expect(await screen.findByText("Open App Settings")).not.toBeNull();
+    expect(await screen.findByText("Open settings…")).not.toBeNull();
   });
 
   it("returns focus to the field that opened it when Escape closes it", async () => {
@@ -234,7 +234,7 @@ describe("<CommandPalette />", () => {
     });
     await screen.findByTestId("command-palette-list");
     expect(screen.queryByText("Open into pane")).toBeNull();
-    expect(await screen.findByText("Open App Settings")).not.toBeNull();
+    expect(await screen.findByText("Open settings…")).not.toBeNull();
   });
 
   it("registers the app.palette.open action handler while mounted", () => {

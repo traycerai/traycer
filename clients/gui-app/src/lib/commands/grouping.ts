@@ -16,6 +16,7 @@ export interface CommandGroupBucket {
 
 const GROUP_LABELS: Readonly<Record<CommandGroupId, string>> = {
   pinned: "Pinned",
+  missingPins: "Pinned, not available here",
   recents: "Recent",
   suggested: "Suggested",
   actions: "Actions",
@@ -42,7 +43,7 @@ const DEFAULT_GROUP_ORDER: ReadonlyArray<CommandGroupId> = [
 /**
  * Partition items into their declared groups, drop empty groups,
  * and sort each group's items alphabetically by label. Returns the
- * groups in `DEFAULT_GROUP_ORDER`; `pinned` and `recents` are
+ * groups in `DEFAULT_GROUP_ORDER`; the pin groups and `recents` are
  * composed separately by the renderer, on top of everything but the
  * main bots.
  */
@@ -88,6 +89,71 @@ export function buildRecentsBucket(
   }
   if (resolved.length === 0) return null;
   return { id: "recents", label: GROUP_LABELS.recents, items: resolved };
+}
+
+/**
+ * Rows that were merged into another, by the id a saved pin may still hold.
+ * Such a pin shows and runs the row that took over. A row still listed under
+ * its old id (the model list, where the composer has no picker) keeps its pin.
+ */
+const MERGED_ROW_IDS: ReadonlyMap<string, string> = new Map([
+  ["nav:epics", "action:app.history.open"],
+  ["action:app.settings.open", "nav:settings"],
+  ["history:back", "action:nav.back"],
+  ["history:forward", "action:nav.forward"],
+  ["composer:switch-model", "composer:open-model-picker"],
+]);
+
+export interface ResolvedPins {
+  /** Each pinned row's id, in pin order, to every saved id that shows as it. */
+  readonly savedIdsByRowId: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** Saved ids that show as no row in the pool. */
+  readonly missingIds: ReadonlyArray<string>;
+}
+
+/** Match saved pins to the rows they show as. */
+export function resolvePins(
+  pinnedIds: ReadonlyArray<string>,
+  pool: ReadonlyArray<CommandItem>,
+): ResolvedPins {
+  const rowIds = new Set(pool.map((item) => item.id));
+  const savedIdsByRowId = new Map<string, ReadonlyArray<string>>();
+  const missingIds: Array<string> = [];
+  for (const savedId of pinnedIds) {
+    const rowId = rowIds.has(savedId) ? savedId : MERGED_ROW_IDS.get(savedId);
+    if (rowId === undefined || !rowIds.has(rowId)) {
+      missingIds.push(savedId);
+      continue;
+    }
+    savedIdsByRowId.set(rowId, [
+      ...(savedIdsByRowId.get(rowId) ?? []),
+      savedId,
+    ]);
+  }
+  return { savedIdsByRowId, missingIds };
+}
+
+/** One row per saved pin that has none of its own, so it can be unpinned. */
+export function buildMissingPinsBucket(
+  missingIds: ReadonlyArray<string>,
+): CommandGroupBucket | null {
+  if (missingIds.length === 0) return null;
+  return {
+    id: "missingPins",
+    label: GROUP_LABELS.missingPins,
+    items: missingIds.map((id) => ({
+      id,
+      label: "Unpin command",
+      description: null,
+      keywords: [],
+      group: "missingPins",
+      scope: "actions",
+      shortcut: null,
+      actionId: null,
+      run: () => undefined,
+      subpage: null,
+    })),
+  };
 }
 
 /**

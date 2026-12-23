@@ -6,6 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RevertOnEditDialog } from "@/components/chat/segments/revert-on-edit-dialog";
 import {
@@ -78,7 +79,7 @@ function openQuestion(): void {
 }
 
 const checkbox = (): HTMLElement =>
-  screen.getByRole("checkbox", { name: /also revert/i });
+  screen.getByRole("checkbox", { name: /also undo/i });
 
 describe("<RevertOnEditDialog /> as the chat tile holds it", () => {
   afterEach(() => {
@@ -87,7 +88,7 @@ describe("<RevertOnEditDialog /> as the chat tile holds it", () => {
     onOpenChange.mockClear();
   });
 
-  it("checks 'Also revert artifacts' again each time the question opens", () => {
+  it("checks 'Also undo artifacts' again each time the question opens", () => {
     render(<TileQuestion />);
     openQuestion();
     expect(checkbox().getAttribute("aria-checked")).toBe("true");
@@ -181,13 +182,23 @@ describe("<RevertOnEditDialog /> while its exit plays out", () => {
     },
   );
 
-  it("still confirms with Enter while it is open", () => {
+  it("undoes files on Enter and keeps them on Shift+Enter, as its key hints say", async () => {
+    const user = userEvent.setup();
     render(<TileQuestion />);
     openQuestion();
-    fireEvent.keyDown(screen.getByTestId("revert-on-edit-dialog"), {
-      key: "Enter",
-    });
-    expect(onRevert).toHaveBeenCalledWith(true);
+    expect(screen.getByTestId("revert-on-edit-confirm").textContent).toBe(
+      "Send and undo files↵",
+    );
+    expect(screen.getByTestId("revert-on-edit-keep").textContent).toBe(
+      "Send and keep files⇧↵",
+    );
+    await user.keyboard("{Enter}");
+    expect(onRevert).toHaveBeenCalledExactlyOnceWith(true);
+    expect(onDontRevert).not.toHaveBeenCalled();
+    openQuestion();
+    await user.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(onDontRevert).toHaveBeenCalledOnce();
+    expect(onRevert).toHaveBeenCalledOnce();
   });
 });
 
@@ -269,7 +280,7 @@ describe("<RevertOnEditDialog /> uncountable artifact scope", () => {
         queuedCount={0}
       />,
     );
-    const checkbox = screen.getByRole("checkbox", { name: /also revert/i });
+    const checkbox = screen.getByRole("checkbox", { name: /also undo/i });
     expect(checkbox.getAttribute("aria-checked")).toBe("true");
   });
 
@@ -287,7 +298,7 @@ describe("<RevertOnEditDialog /> uncountable artifact scope", () => {
       />,
     );
     const label = screen.getByRole("dialog").textContent;
-    expect(label).toMatch(/also revert artifacts changed since this message/i);
+    expect(label).toMatch(/also undo artifacts changed since this message/i);
     // A digit here would be a measurement the client is not in a position to
     // make - the failure this whole three-state exists to prevent.
     expect(label).not.toMatch(/also revert \d+ artifact/i);

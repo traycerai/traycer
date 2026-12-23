@@ -99,8 +99,8 @@ export function judgeWaitDisclosure(
  */
 export function judgeCouldNotRunSentence(cause: string | null): string {
   return cause === null
-    ? "The judge couldn't run."
-    : `The judge couldn't run: ${cause}.`;
+    ? "Auto mode couldn't check this."
+    : `Auto mode couldn't check this: ${cause}.`;
 }
 
 /**
@@ -112,22 +112,22 @@ export const JUDGE_FIX_IN_SETTINGS_LABEL = "Fix in Permissions ▸ Judge";
 
 /** The judge answered, but not with a verdict this build could read. */
 export const JUDGE_NO_VERDICT_HUMAN_LINE =
-  "The judge reviewed this but didn't reach a verdict, so it's asking you instead.";
+  "Auto mode couldn't decide on this, so it's asking you instead.";
 
 /** The judge was still working when its budget ran out. */
 export const JUDGE_OUT_OF_TIME_HUMAN_LINE =
-  "The judge didn't finish in time, so it's asking you instead.";
+  "Auto mode ran out of time on this, so it's asking you instead.";
 
 /**
  * The person's own message moved while the judge was deciding, so its allow
  * no longer stood for what they asked.
  */
 const JUDGE_INSTRUCTIONS_MOVED_HUMAN_LINE =
-  "You sent a new message while the judge was checking this, so it's asking you instead.";
+  "You sent a new message while Auto mode was checking this, so it's asking you instead.";
 
 /** The workspace moved under the judge's allow. */
 const JUDGE_WORKSPACE_MOVED_HUMAN_LINE =
-  "The workspace changed while the judge was checking this, so it's asking you instead.";
+  "The workspace changed while Auto mode was checking this, so it's asking you instead.";
 
 /**
  * Which situation a recognised machine string describes: the three judge
@@ -349,18 +349,18 @@ export function judgeUnavailableHumanLine(
 export const APPROVAL_PAUSED_LINE = "This turn is paused until you answer.";
 
 /**
- * The marker on a row "Approve all" leaves out: the provider stamped the ask
+ * The marker on a row "Allow all" leaves out: the provider stamped the ask
  * `cautious` (its own "no one-key approve", or a user's ask rule forced it).
  * Shown only beside the bulk actions - a lone card has no "all" to leave it
  * out of.
  */
-export const INDIVIDUAL_APPROVAL_MARKER = "Needs individual approval";
+export const INDIVIDUAL_APPROVAL_MARKER = "Needs its own answer";
 
-/** The header's count of the answerable rows "Approve all" leaves out. */
+/** The header's count of the answerable rows "Allow all" leaves out. */
 export function individualApprovalCountLine(count: number): string {
   return count === 1
-    ? "1 needs individual approval"
-    : `${count} need individual approval`;
+    ? "1 needs its own answer"
+    : `${count} need their own answers`;
 }
 
 /**

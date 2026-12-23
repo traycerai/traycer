@@ -625,19 +625,13 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     });
 
     expect(
-      screen.getByText(/uses the latest usable cloud backup available/),
+      screen.getByText(/Copies the conversation so far into a new one/),
     ).not.toBeNull();
     expect(
-      screen.getByText(/Work still in progress may not be included/),
+      screen.getByText(/Work still in progress may be missing/),
     ).not.toBeNull();
-    expect(
-      screen.getByText(/The original agent continues working/),
-    ).not.toBeNull();
-    const secondChat = screen.getByText(
-      "Creates a second bot there. This one stays where it is.",
-    );
+    expect(screen.getByText(/This agent keeps going/)).not.toBeNull();
     const controls = screen.getByTestId("fork-workspace");
-    expect(secondChat.nextElementSibling).toBe(controls);
     expect(dialogMocks.layout).toBe("stacked");
     expect(screen.queryByLabelText("Run location")).toBeNull();
     const empty = screen.getByTestId("chat-fork-empty-sandbox");
@@ -650,7 +644,7 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     const lead = screen.getByText(
-      /uses the latest usable cloud backup available/,
+      /Copies the conversation so far into a new one/,
     );
     expect(lead.contains(empty)).toBe(false);
     expect(lead.textContent).not.toContain("empty sandbox");
@@ -661,13 +655,7 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     );
     expect(lead.contains(session)).toBe(false);
     expect(empty.contains(session)).toBe(false);
-    expect(
-      screen.getByText(
-        "Creates a second bot there. This one stays where it is.",
-      ),
-    ).toBeDefined();
     expect(screen.queryByText(/pick this host's folder/)).toBeNull();
-    expect(screen.queryByText(/latest saved checkpoint/)).toBeNull();
   });
 
   it("stages nothing and skips the publication read for a single-host fork", () => {

@@ -19,6 +19,7 @@ import {
   ChatFileLinkDragContext,
   type ChatFileLinkDrag,
 } from "@/components/chat/use-file-link-drag-source";
+import { ChatWorkspaceRootsContext } from "@/components/chat/chat-workspace-roots-context";
 import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
 import { toast } from "sonner";
 
@@ -167,7 +168,9 @@ export function ChatMarkdownLinkProvider({
   return (
     <MarkdownLinkContext.Provider value={linkPolicy}>
       <ChatFileLinkDragContext.Provider value={fileLinkDrag}>
-        {children}
+        <ChatWorkspaceRootsContext value={workspaceRoots}>
+          {children}
+        </ChatWorkspaceRootsContext>
       </ChatFileLinkDragContext.Provider>
     </MarkdownLinkContext.Provider>
   );

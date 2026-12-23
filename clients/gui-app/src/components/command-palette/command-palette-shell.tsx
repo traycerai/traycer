@@ -59,9 +59,11 @@ import {
 } from "@/components/command-palette/palette-cmdk-controller";
 import {
   bucketItems,
+  buildMissingPinsBucket,
   buildPinnedBucket,
   buildRecentsBucket,
   filterByScope,
+  resolvePins,
   type CommandGroupBucket,
 } from "@/lib/commands/grouping";
 import { parseScopePrefix } from "@/lib/commands/scopes";
@@ -211,7 +213,7 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
         }}
       >
         <DialogHeader className="sr-only">
-          <DialogTitle>Command Palette</DialogTitle>
+          <DialogTitle>Command palette</DialogTitle>
           <DialogDescription>Search for a command to run.</DialogDescription>
         </DialogHeader>
         <Command
@@ -293,16 +295,52 @@ export function RootView(props: RootViewProps) {
     () => scopedItems.filter((item) => item.group !== "mainBots"),
     [scopedItems],
   );
-  const pinned = useMemo(
-    () => buildPinnedBucket(pinnedIds, belowMainBots),
-    [pinnedIds, belowMainBots],
+  // Against every row, not the scoped ones: a prefix hides a pin's row
+  // without making the pin missing.
+  const { savedIdsByRowId, missingIds } = useMemo(
+    () => resolvePins(pinnedIds, items),
+    [pinnedIds, items],
   );
+  const pinned = useMemo(
+    () => buildPinnedBucket([...savedIdsByRowId.keys()], belowMainBots),
+    [savedIdsByRowId, belowMainBots],
+  );
+  // A missing pin still holds a slot, and the main process counts it too. Its
+  // row shows from the first pin it blocks, so a pin that only belongs to
+  // another task or composer is not listed everywhere else.
+  const [pinBlocked, setPinBlocked] = useState(false);
+  const missingPins = useMemo(
+    () => (pinBlocked ? buildMissingPinsBucket(missingIds) : null),
+    [pinBlocked, missingIds],
+  );
+  const handleTogglePin = (rowId: string): void => {
+    const savedIds = savedIdsByRowId.get(rowId);
+    if (savedIds !== undefined) {
+      savedIds.forEach((id) => onTogglePin(id));
+      return;
+    }
+    if (
+      !missingIds.includes(rowId) &&
+      pinnedIds.length >= COMMAND_PALETTE_LIMITS.pinned
+    ) {
+      // A row pinned under both its ids needs only one of them.
+      const spareIds = [...savedIdsByRowId.values()].flatMap((ids) =>
+        ids.slice(1),
+      );
+      spareIds.forEach((id) => onTogglePin(id));
+      if (spareIds.length === 0) setPinBlocked(true);
+    }
+    onTogglePin(rowId);
+  };
   const recents = useMemo(
     () => buildRecentsBucket(recentIds, belowMainBots),
     [recentIds, belowMainBots],
   );
 
-  const pinnedIdSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  const pinnedIdSet = useMemo(
+    () => new Set([...savedIdsByRowId.keys(), ...missingIds]),
+    [savedIdsByRowId, missingIds],
+  );
   const recentIdSet = useMemo(() => new Set(recentIds), [recentIds]);
   const showRecents = effectiveQuery.trim().length === 0;
 
@@ -319,6 +357,7 @@ export function RootView(props: RootViewProps) {
     const mainBots = defaultBuckets.find((bucket) => bucket.id === "mainBots");
     if (mainBots !== undefined) buckets.push(mainBots);
     if (pinned !== null) buckets.push(pinned);
+    if (missingPins !== null) buckets.push(missingPins);
     if (showRecents && recents !== null) buckets.push(recents);
     const ordered = [...buckets, ...trimmed];
     if (showRecents) return ordered;
@@ -341,6 +380,7 @@ export function RootView(props: RootViewProps) {
   }, [
     defaultBuckets,
     pinned,
+    missingPins,
     recents,
     pinnedIdSet,
     recentIdSet,
@@ -351,14 +391,18 @@ export function RootView(props: RootViewProps) {
   return (
     <>
       {loading && items.length === 0 ? null : (
-        <CommandEmpty>No commands match.</CommandEmpty>
+        <CommandEmpty>No commands match</CommandEmpty>
       )}
       {orderedBuckets.map((bucket, index) => (
         <GroupBlock
           key={bucket.id}
           bucket={bucket}
-          onSelect={onSelect}
-          onTogglePin={onTogglePin}
+          onSelect={
+            bucket.id === "missingPins"
+              ? (item) => handleTogglePin(item.id)
+              : onSelect
+          }
+          onTogglePin={handleTogglePin}
           pinnedIdSet={pinnedIdSet}
           withLeadingSeparator={index > 0}
         />

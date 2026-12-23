@@ -311,7 +311,7 @@ describe("what each person's bubble offers in a group chat, with the chat's real
         "Reply",
         "Create thread",
         "Message details",
-        "Copy text",
+        "Copy",
       ]),
     );
     expect(names).not.toContain("Edit");

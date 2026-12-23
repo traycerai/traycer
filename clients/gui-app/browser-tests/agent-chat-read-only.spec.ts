@@ -109,7 +109,7 @@ test("Stop, the approval and Delete still act", async ({ page }) => {
 
   await page
     .getByTestId("approval-prompt")
-    .getByRole("button", { name: /^Approve/ })
+    .getByRole("button", { name: /^Allow/ })
     .first()
     .click();
   await expect

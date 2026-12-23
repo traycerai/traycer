@@ -281,7 +281,9 @@ export function DraftsDialog(
               <CommandList className="max-h-none min-h-0 flex-1">
                 {visibleRows.length === 0 ? (
                   <p className="py-6 text-center text-ui-sm text-muted-foreground">
-                    {rows.length === 0 ? "No drafts yet" : "No drafts match"}
+                    {rows.length === 0
+                      ? "No drafts yet. Messages you don't send are kept here."
+                      : "No drafts match"}
                   </p>
                 ) : (
                   <CommandGroup>

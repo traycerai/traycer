@@ -217,13 +217,13 @@ function undoButtonState(
     return {
       enabled: true,
       pending,
-      tooltip: "Restore in progress.",
+      tooltip: "Undoing…",
     };
   }
   return {
     enabled: true,
     pending,
-    tooltip: "Undo this turn.",
+    tooltip: "Undo this turn's file changes",
   };
 }
 
@@ -242,28 +242,28 @@ function checkpointRestorePending(
 
 function undoBlockedTooltip(
   manifest: TurnCheckpointManifest,
-  // No-op-filtered entries (see undoButtonState): "Nothing to restore" must
-  // reflect the set that would actually be restored, not the raw capture log.
+  // No-op-filtered entries (see undoButtonState): "Nothing to undo" must
+  // reflect the set that would actually be undone, not the raw capture log.
   effectiveEntries: ReadonlyArray<TurnCheckpointManifestEntry>,
   restore: ChatRestoreContextValue | null,
 ): string | null {
-  if (restore === null) return "Restore unavailable.";
+  if (restore === null) return "Undo isn't available here";
   if (restore.accessRole !== "owner") {
-    return "Only the agent owner can restore files.";
+    return "Only the owner can undo file changes";
   }
   const readOnlyNotice = restore.readOnlyNotice ?? null;
   if (readOnlyNotice !== null) return readOnlyNotice;
   if (restore.activeHostId !== manifest.capturingHostId) {
-    return "Undo unavailable on this device.";
+    return "Undo unavailable on this device";
   }
   if (restore.activeTurnStatus !== null) {
-    return "Wait for the active turn to finish or stop it before restoring.";
+    return "Wait for the turn to finish, then undo";
   }
   if (restoreBlockedByLocalSnapshotClear(manifest, restore)) {
-    return "Undo unavailable on this device.";
+    return "Undo unavailable on this device";
   }
   if (!effectiveEntries.some((entry) => entry.undoable)) {
-    return "Nothing to restore.";
+    return "Nothing to undo";
   }
   return null;
 }

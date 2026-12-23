@@ -1041,13 +1041,6 @@ describe("ChatForkDialog cross-host routing", () => {
   it("cross-host resets the workspace to an empty seed, drops A/B override, and does not apply the staged-preselection gate", async () => {
     renderDialog(abForkTarget(), ignoreOpenChange);
 
-    const secondChat = screen.getByText(
-      "Creates a second bot there. This one stays where it is.",
-    );
-    expect(secondChat.tagName).toBe("P");
-    expect(secondChat.nextElementSibling).toBe(
-      screen.getByTestId("fork-workspace-controls"),
-    );
     expect(dialogMocks.lastWorkspace?.layout).toBe("stacked");
     expect(screen.queryByLabelText("Run location")).toBeNull();
     expect(screen.queryByText(/provider session stays/)).toBeNull();
@@ -1848,8 +1841,6 @@ describe("ChatForkDialog cross-host routing", () => {
         "The fork copies the transcript; the provider session stays on the source computer.",
       ),
     ).toBeDefined();
-    expect(screen.queryByText(/latest saved checkpoint/)).toBeNull();
-    expect(screen.queryByText(/latest usable cloud backup/)).toBeNull();
     expect(forkButton().disabled).toBe(false);
   });
 
@@ -1933,27 +1924,25 @@ describe("ChatForkDialog cross-host routing", () => {
     expect(screen.queryByTestId("chat-fork-publication-notice")).toBeNull();
   });
 
-  it("names the latest checkpoint on this computer and the cloud backup on another", () => {
+  it("warns that work in progress may be missing only for another computer", () => {
     renderDialog(forkTarget({ assistantMessageId: null }), ignoreOpenChange);
 
     expect(
-      screen.getByText(/uses the latest saved checkpoint available/),
+      screen.getByText(/Copies the conversation so far into a new one/),
     ).not.toBeNull();
-    expect(screen.queryByText(/latest usable cloud backup/)).toBeNull();
     expect(
-      screen.queryByText(/Work still in progress may not be included/),
+      screen.queryByText(/Work still in progress may be missing/),
     ).toBeNull();
     expect(screen.queryByText(/provider session stays/)).toBeNull();
 
     fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
 
     expect(
-      screen.getByText(/uses the latest usable cloud backup available/),
+      screen.getByText(/Copies the conversation so far into a new one/),
     ).not.toBeNull();
     expect(
-      screen.getByText(/Work still in progress may not be included/),
+      screen.getByText(/Work still in progress may be missing/),
     ).not.toBeNull();
-    expect(screen.queryByText(/latest saved checkpoint/)).toBeNull();
     expect(
       screen.getByText(
         "Folder paths don't travel between computers - pick this host's folder for the fork.",
@@ -1981,8 +1970,6 @@ describe("ChatForkDialog cross-host routing", () => {
     );
 
     expect(selectedHostScopeHostId()).toBe(OTHER_HOST_ID);
-    expect(screen.queryByText(/latest usable cloud backup/)).toBeNull();
-    expect(screen.queryByText(/latest saved checkpoint/)).toBeNull();
     expect(
       screen.getByText(
         "Folder paths don't travel between computers - pick this host's folder for the fork.",

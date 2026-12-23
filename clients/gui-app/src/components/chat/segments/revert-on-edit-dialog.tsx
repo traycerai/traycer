@@ -8,13 +8,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Kbd } from "@/components/ui/kbd";
+import { ShortcutHint } from "@/components/ui/shortcut-hint";
 import { RevertArtifactsCheckbox } from "./revert-artifacts-checkbox";
 
 interface RevertOnEditDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   /**
-   * "Also revert artifacts", held by the owner beside `open`, which checks it
+   * "Also undo artifacts", held by the owner beside `open`, which checks it
    * again each time the question opens.
    */
   readonly revertArtifacts: boolean;
@@ -40,12 +42,12 @@ interface RevertOnEditDialogProps {
 
 /**
  * Shown when the owner submits an edit to a previous message that has file
- * edits below it. Revert restores those files to before the edited message
- * (and clears later messages); Don't revert keeps the files as-is. Enter
- * confirms Revert, Shift+Enter confirms Don't revert, Esc cancels - matching
- * the keyboard hints in the footer. Each action closes the dialog
- * synchronously (the composer/message list reflects the result), so there is
- * no in-dialog pending state.
+ * edits below it. Both choices send the message and clear later ones; "Send
+ * and undo files" also puts those files back to before the edited message.
+ * From anywhere in the dialog, Enter sends and undoes files, Shift+Enter
+ * sends and keeps them, and Esc cancels - matching the key hints in the
+ * footer. Each action closes the dialog synchronously (the composer/message
+ * list reflects the result), so there is no in-dialog pending state.
  */
 export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
   const {
@@ -83,12 +85,12 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
         }}
       >
         <DialogHeader className="space-y-1">
-          <DialogTitle>Submit from a previous message?</DialogTitle>
+          <DialogTitle>Send the edited message?</DialogTitle>
         </DialogHeader>
         <div className="-m-1 min-h-0 space-y-3 overflow-y-auto px-6 py-5">
           <DialogDescription>
-            Submitting from a previous message will revert file changes to
-            before this message and clear the messages after this one.
+            The messages after this one are cleared. File changes made since
+            then can be undone or kept.
             {queuedCount > 0
               ? ` ${queuedCount} queued ${queuedCount === 1 ? "message stays" : "messages stay"} queued and will send after the edited message when the queue next runs.`
               : null}
@@ -113,7 +115,10 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
               onOpenChange(false);
             }}
           >
-            Cancel <span className="text-muted-foreground">(esc)</span>
+            Cancel
+            <ShortcutHint>
+              <Kbd>Esc</Kbd>
+            </ShortcutHint>
           </Button>
           <Button
             type="button"
@@ -124,7 +129,10 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
             }}
             data-testid="revert-on-edit-keep"
           >
-            Don't revert
+            Send and keep files
+            <ShortcutHint>
+              <Kbd>⇧↵</Kbd>
+            </ShortcutHint>
           </Button>
           <Button
             type="button"
@@ -136,7 +144,10 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
             }}
             data-testid="revert-on-edit-confirm"
           >
-            Revert
+            Send and undo files
+            <ShortcutHint>
+              <Kbd>↵</Kbd>
+            </ShortcutHint>
           </Button>
         </DialogFooter>
       </DialogContent>

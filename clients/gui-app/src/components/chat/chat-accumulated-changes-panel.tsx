@@ -81,7 +81,7 @@ interface RevertGate {
   readonly tooltip: string;
 }
 
-const LOADING_CHANGES_TOOLTIP = "Still loading the full list of changes.";
+const LOADING_CHANGES_TOOLTIP = "Still loading the full list of changes";
 
 const LOADING_CHANGES_GATE: RevertGate = {
   enabled: false,
@@ -179,14 +179,14 @@ export function ChatAccumulatedChangesPanel(
   // correctly disables the control once its summaries arrive.
   const hasUndoable = changes.some((change) => change.undoable);
   // What a prefix DOES change is what the disabled state may claim. "Nothing
-  // here can be reverted." is a statement about the whole set, and while
+  // here can be undone" is a statement about the whole set, and while
   // summaries are still arriving this side does not know the whole set - the
   // host may well hold undoable files behind the count. So the copy says what
   // is actually true in that state, and only the settled set makes the
   // stronger claim. (Line 255 already treats a non-zero `undelivered` as "the
   // set is a prefix"; this keeps the two controls saying one thing about it.)
   const undoableTooltip =
-    undelivered > 0 ? LOADING_CHANGES_TOOLTIP : "Nothing here can be reverted.";
+    undelivered > 0 ? LOADING_CHANGES_TOOLTIP : "Nothing here can be undone";
   const fileCount = changes.length + undelivered;
   const artifactCount = useMemo(
     () => distinctArtifactCount(changes.filter((change) => change.undoable)),
@@ -293,6 +293,13 @@ export function ChatAccumulatedChangesPanel(
         undelivered > 0 || !restore.accumulatedSetComplete
           ? null
           : artifactCount
+      }
+      fileCount={
+        undelivered > 0 || !restore.accumulatedSetComplete
+          ? null
+          : changes.filter(
+              (change) => change.undoable && change.artifact === null,
+            ).length
       }
       onConfirm={(revertArtifacts) => {
         restore.revertFileChanges(null, null, revertArtifacts);
@@ -417,6 +424,11 @@ interface UndoAllDialogProps {
   readonly isPending: boolean;
   /** `null` when the accumulated set is still a prefix - see the call site. */
   readonly artifactCount: number | null;
+  /**
+   * The ordinary files the undo puts back, artifacts not counted. `null` while
+   * the accumulated set is still a prefix.
+   */
+  readonly fileCount: number | null;
   readonly onConfirm: (revertArtifacts: boolean) => void;
 }
 
@@ -429,6 +441,11 @@ function UndoAllDialog(props: UndoAllDialogProps) {
 function UndoAllDialogContent(props: UndoAllDialogProps) {
   const chatKind = useTileChatTitleKind();
   const [revertArtifacts, setRevertArtifacts] = useState(true);
+  // Null when there is no file count to state: still loading, or artifacts only.
+  const files =
+    props.fileCount === null || props.fileCount === 0
+      ? null
+      : `${props.fileCount} ${props.fileCount === 1 ? "file" : "files"}`;
   return (
     <Dialog
       open={props.open}
@@ -441,10 +458,12 @@ function UndoAllDialogContent(props: UndoAllDialogProps) {
         data-testid="undo-all-dialog"
       >
         <div className="min-w-0 shrink-0 space-y-3 p-5">
-          <DialogTitle>Undo all changes?</DialogTitle>
+          <DialogTitle>
+            {files === null ? "Undo all changes?" : `Undo changes to ${files}?`}
+          </DialogTitle>
           <DialogDescription>
-            This reverts every changed file to the snapshot from the first time
-            it was edited by this {chatNoun(chatKind)}.
+            Each file goes back to how it was before this {chatNoun(chatKind)}{" "}
+            first edited it.
           </DialogDescription>
         </div>
         <div className="-m-1 min-h-0 min-w-0 overflow-y-auto px-6 pt-1 pb-6">
@@ -483,7 +502,7 @@ function UndoAllDialogContent(props: UndoAllDialogProps) {
                 variant={undefined}
               />
             ) : null}
-            Undo all
+            {files === null ? "Undo all" : `Undo ${files}`}
           </Button>
         </div>
       </DialogContent>
@@ -665,7 +684,7 @@ function RowUndoButton(props: {
   const undoEnabled = gate.enabled && undoable && !props.pending;
   return (
     <TooltipWrapper
-      label={undoable ? gate.tooltip : "This change cannot be reverted."}
+      label={undoable ? gate.tooltip : "This change can't be undone"}
       side="top"
       sideOffset={undefined}
       align={undefined}
@@ -843,7 +862,7 @@ function revertGate(
   if (restore.accessRole !== "owner") {
     return {
       enabled: false,
-      tooltip: `Only the ${chatNoun(chatKind)} owner can revert files.`,
+      tooltip: `Only the ${chatNoun(chatKind)} owner can undo file changes`,
     };
   }
   const readOnlyNotice = restore.readOnlyNotice ?? null;
@@ -853,11 +872,14 @@ function revertGate(
   if (restore.activeTurnStatus !== null) {
     return {
       enabled: false,
-      tooltip: "Wait for the active turn to finish before reverting.",
+      tooltip: "Wait for the turn to finish, then undo",
     };
   }
   if (restore.restoreActionPending) {
-    return { enabled: false, tooltip: "Revert in progress." };
+    return { enabled: false, tooltip: "Undoing…" };
   }
-  return { enabled: true, tooltip: "Revert to the first snapshot." };
+  return {
+    enabled: true,
+    tooltip: `Undo everything this ${chatNoun(chatKind)} changed`,
+  };
 }

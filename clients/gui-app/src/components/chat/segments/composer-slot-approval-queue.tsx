@@ -100,10 +100,10 @@ const JUDGE_REVIEWING_LABEL: Record<
  * `reviewing`, and renders its stage with no buttons (plan decision 19 - there
  * is no human override while the judge runs; the stage-2 cap bounds the wait).
  * The bulk actions therefore act on - and count - only the rows a human can
- * actually answer, so "Approve all" can never resolve a call the judge is still
+ * actually answer, so "Allow all" can never resolve a call the judge is still
  * thinking about.
  *
- * "Approve all" also leaves out a row the provider stamped `cautious`, and the
+ * "Allow all" also leaves out a row the provider stamped `cautious`, and the
  * header says how many it left: those are asks the provider or the user's own
  * rule wants answered one by one. "Deny all" takes them with the rest.
  */
@@ -119,7 +119,7 @@ export function ComposerSlotApprovalQueue(
   const individualCount = leftOutIds.size;
   const showBulk = actionable.length >= 2;
   // Nothing is needed from the user while every row is still with the judge, so
-  // the heading does not claim otherwise. It flips to "Approval needed" the
+  // the heading does not claim otherwise. It flips to "Permission needed" the
   // moment one row is actually answerable - including the same card's other
   // rows, which is the common case in a queue of several calls.
   const awaitingJudgeOnly = actionable.length === 0;
@@ -136,7 +136,7 @@ export function ComposerSlotApprovalQueue(
     // post-retirement flicker: once an allowed command retires its own card,
     // EVERY judged command puts a row on screen for the ~5 s stage-1 spawn. A
     // five-second muted line saying what the pause is for is good feedback; an
-    // "Approval needed" alert saying the same thing is what makes a working feature
+    // "Permission needed" alert saying the same thing is what makes a working feature
     // feel like it is malfunctioning. The alert returns the instant any row
     // becomes answerable, which this flag already tracks. No timer and no
     // hold: a threshold delay would open a race where a retire arriving during
@@ -166,7 +166,7 @@ export function ComposerSlotApprovalQueue(
             aria-hidden
           />
           <span className="select-none font-medium text-ui-xs text-warning-foreground">
-            Approval needed
+            Permission needed
           </span>
           {showBulk ? (
             <>
@@ -193,6 +193,20 @@ export function ComposerSlotApprovalQueue(
                 <Button
                   type="button"
                   size="sm"
+                  variant="default"
+                  disabled={!canAct || bulkApprovable.length === 0}
+                  onClick={() => {
+                    for (const approval of bulkApprovable) {
+                      onDecision(approval.approvalId, true);
+                    }
+                  }}
+                >
+                  <Check className="size-3.5" aria-hidden />
+                  Allow all
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
                   variant="outline"
                   disabled={!canAct}
                   onClick={() => {
@@ -203,20 +217,6 @@ export function ComposerSlotApprovalQueue(
                 >
                   <X className="size-3.5" aria-hidden />
                   Deny all
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="default"
-                  disabled={!canAct || bulkApprovable.length === 0}
-                  onClick={() => {
-                    for (const approval of bulkApprovable) {
-                      onDecision(approval.approvalId, true);
-                    }
-                  }}
-                >
-                  <Check className="size-3.5" aria-hidden />
-                  Approve all
                 </Button>
               </div>
             </>
@@ -257,7 +257,7 @@ interface ApprovalRowProps {
   readonly highlightGeneration: number;
   /** The card's header already shows this row's judge stage. */
   readonly stageInHeader: boolean;
-  /** "Approve all" is showing and skips this row (`cautious`). */
+  /** "Allow all" is showing and skips this row (`cautious`). */
   readonly leftOutOfApproveAll: boolean;
   readonly ruleDraftWorkspace: AutoModeRuleDraftWorkspace;
   readonly canDraftRule: boolean;
@@ -354,6 +354,18 @@ function ApprovalRow(props: ApprovalRowProps) {
           <Button
             type="button"
             size="sm"
+            variant="default"
+            disabled={!canAct}
+            onClick={() => {
+              onDecision(approval.approvalId, true);
+            }}
+          >
+            <Check className="size-3.5" aria-hidden />
+            Allow
+          </Button>
+          <Button
+            type="button"
+            size="sm"
             variant="outline"
             disabled={!canAct}
             onClick={() => {
@@ -362,18 +374,6 @@ function ApprovalRow(props: ApprovalRowProps) {
           >
             <X className="size-3.5" aria-hidden />
             Deny
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="default"
-            disabled={!canAct}
-            onClick={() => {
-              onDecision(approval.approvalId, true);
-            }}
-          >
-            <Check className="size-3.5" aria-hidden />
-            Approve
           </Button>
         </div>
       ) : null}

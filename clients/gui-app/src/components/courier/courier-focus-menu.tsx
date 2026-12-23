@@ -19,7 +19,7 @@ function slotOf(label: string): CourierFocusSlot {
     case "Create thread":
     case "Open thread":
       return "thread";
-    case "Copy text":
+    case "Copy":
       return "copy";
     case "Edit":
       return "edit";

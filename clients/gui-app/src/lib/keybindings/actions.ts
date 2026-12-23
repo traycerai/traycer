@@ -721,7 +721,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   "app.resources.open": {
     id: "app.resources.open",
     label: "Open resource monitor",
-    description: "Open the global Resource Monitor.",
+    description: "Open the resource monitor.",
     category: "app",
     kind: "chord",
     // Chromium's task-manager shortcut on Windows/Linux; kept on macOS for
@@ -777,9 +777,9 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "app.chat-search.open": {
     id: "app.chat-search.open",
-    label: "Search agents",
+    label: "Search messages",
     description:
-      "Search agent titles and messages on the connected computer, in this task or across all tasks.",
+      "Search titles and messages on the connected computer, in this task or across all tasks.",
     category: "app",
     kind: "chord",
     // ⌘⇧F: "find everywhere" in most editors, the wide twin of the in-tile ⌘F

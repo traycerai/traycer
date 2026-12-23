@@ -911,7 +911,7 @@ describe("<McpAppRow /> approving a tool call", () => {
     expect(card.textContent).toContain(SERVER);
     expect(mcpRpc.callTool).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Allow" }));
 
     await expect(answer).resolves.toEqual(TOOL_RESULT);
     expect(mcpRpc.callTool).toHaveBeenCalledTimes(2);

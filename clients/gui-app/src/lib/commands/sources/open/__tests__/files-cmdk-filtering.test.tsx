@@ -174,7 +174,7 @@ describe("Files result rows through the real cmdk pipeline", () => {
 
   it("ready-empty stays distinct: an empty result list shows the sub-page empty copy, no notice", () => {
     renderPipeline({ shouldFilter: false, query: "zzz", items: [] });
-    expect(screen.getByText("Nothing available.")).toBeTruthy();
+    expect(screen.getByText("Nothing available")).toBeTruthy();
     expect(screen.queryByText("Artifacts are unavailable")).toBeNull();
     expect(screen.queryByRole("option")).toBeNull();
   });

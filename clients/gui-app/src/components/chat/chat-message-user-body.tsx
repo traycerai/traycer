@@ -10,7 +10,6 @@ import {
   Pencil,
   SendHorizontal,
   Trash2,
-  X,
 } from "lucide-react";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { peerSenderTitle } from "@traycer/protocol/agent/agent-sender-reservation";
@@ -102,14 +101,15 @@ import {
   BubbleActionButton,
   CourierBubbleActions,
   CourierBubbleLine,
-  CourierBubbleMore,
-  type CourierBubbleMoreEntry,
+  CourierCopyButton,
+  type CourierBubbleCopy,
 } from "@/components/courier/courier-bubble-actions";
 import {
   courierBubbleTabIndex,
   useCourierPointerBubbles,
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
 import {
   CourierStampedBubble,
@@ -202,7 +202,7 @@ import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import type { ProviderId } from "@/components/home/data/landing-options";
 import type { ReplyQuoteTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
-import { useCourierCopiedToast } from "@/components/courier/use-copy-text-entry";
+import { useCourierCopiedToast } from "@/components/courier/use-copy-text-action";
 import {
   composerAttachmentsHoldSend,
   useComposerHashPaste,
@@ -232,7 +232,7 @@ function visibleUserSteerBadge(
   return message.steerBadge;
 }
 
-// Keep long prompts compact: ~3-4 lines (leading-7 ≈ 28px/line) stay visible
+// Keep long prompts compact: about five lines stay visible
 // before the bubble clamps and fades, with "Show more" revealing the rest.
 const DISPLAY_MAX_HEIGHT_PX = 120;
 
@@ -1323,15 +1323,15 @@ const USER_BUBBLE_QUOTE =
   "[&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-0 [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
 
 /**
- * The frame around the person's bubble. In a bot's conversation it caps the
- * bubble's width, a pointer's (`pointerBubbles`) or a touch screen's, and
+ * The frame around the person's bubble, with its width cap. A bot's
+ * conversation has its own cap on a touch screen (`pointerBubbles` false) and
  * draws a reply's quote.
  */
 function userBubbleFrameClass(
   courierSkin: boolean,
   pointerBubbles: boolean,
 ): string {
-  if (!courierSkin) return "relative min-w-0 max-w-full";
+  if (!courierSkin) return cn("relative min-w-0", COURIER_PERSON_BUBBLE_WIDTH);
   return cn(
     "relative min-w-0 outline-none",
     pointerBubbles ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
@@ -1346,20 +1346,34 @@ interface UserMessageActionsInput {
   readonly structuredContent: JsonContent | null;
 }
 
-/** The action chip on the bubble's corner, and its touch menu; none in a bot's conversation. */
+/** The action chip on the bubble's corner, its touch menu and the delete confirm; none in a bot's conversation. */
 function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
   const courierSkin = useCourierSkin();
   if (courierSkin) return null;
+  const { actions } = props;
   return (
     <>
+      {actions === null ? null : (
+        <ConfirmDestructiveDialog
+          open={props.confirmingDelete}
+          onOpenChange={(open) => {
+            if (!open) actions.onDeleteCancel();
+          }}
+          title="Delete this message?"
+          description="Every message after it is deleted too."
+          cascadeSummary={null}
+          actionLabel="Delete messages"
+          isPending={false}
+          blockedReason={actions.enabled ? null : ""}
+          onConfirm={actions.onDeleteConfirm}
+        />
+      )}
       <UserMessageActionOverlay
-        confirmingDelete={props.confirmingDelete}
         actions={props.actions}
         copyText={props.copyText}
         structuredContent={props.structuredContent}
       />
       <UserMessageTouchMenu
-        confirmingDelete={props.confirmingDelete}
         actions={props.actions}
         copyText={props.copyText}
         structuredContent={props.structuredContent}
@@ -1514,15 +1528,12 @@ function CourierUserMessageActionsLine(props: {
     input.structuredContent,
     useCourierCopiedToast(),
   );
-  // With no text to copy, More would hold nothing: the bubble draws none.
-  const more: ReadonlyArray<CourierBubbleMoreEntry> =
-    input.copyText.trim().length > 0
-      ? [{ kind: "copy-text", copied, onCopy }]
-      : [];
+  const copy: CourierBubbleCopy | null =
+    input.copyText.trim().length > 0 ? { copied, onCopy } : null;
   return (
     <CourierBubbleLine
       align={props.align}
-      actions={userMessageCourierLineActions(props.scope, input, more)}
+      actions={userMessageCourierLineActions(props.scope, input, copy)}
       bubble={input.bubble}
       column={input.column}
     />
@@ -1532,11 +1543,11 @@ function CourierUserMessageActionsLine(props: {
 function userMessageCourierLineActions(
   scope: CourierChatScope | null,
   props: UserMessageCourierInput,
-  more: ReadonlyArray<CourierBubbleMoreEntry>,
+  copy: CourierBubbleCopy | null,
 ): ReactNode {
   if (scope === null) return null;
   if (props.unstored) {
-    return more.length > 0 ? <CourierBubbleMore entries={more} /> : null;
+    return copy === null ? null : <CourierCopyButton copy={copy} />;
   }
   return (
     <CourierBubbleActions
@@ -1568,7 +1579,7 @@ function userMessageCourierLineActions(
           />
         ) : null
       }
-      more={more}
+      copy={copy}
     />
   );
 }
@@ -1596,12 +1607,10 @@ function ReceivedHeaderStamp({
 }
 
 function UserMessageActionOverlay({
-  confirmingDelete,
   actions,
   copyText,
   structuredContent,
 }: {
-  readonly confirmingDelete: boolean;
   readonly actions: ChatMessageUserActions | null;
   readonly copyText: string;
   readonly structuredContent: JsonContent | null;
@@ -1616,13 +1625,10 @@ function UserMessageActionOverlay({
         // otherwise reveal the chip on top of it. The chip's own
         // focus-within reveal stays unscoped so tabbing into its buttons with
         // a hardware keyboard still shows them on any device.
-        confirmingDelete
-          ? "pointer-events-auto opacity-100"
-          : "pointer-events-none opacity-0 group-hover/user-message:pointer-events-auto group-hover/user-message:opacity-100 pointer-fine:group-focus-within/user-message:pointer-events-auto pointer-fine:group-focus-within/user-message:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100",
+        "pointer-events-none opacity-0 group-hover/user-message:pointer-events-auto group-hover/user-message:opacity-100 pointer-fine:group-focus-within/user-message:pointer-events-auto pointer-fine:group-focus-within/user-message:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100",
       )}
     >
       <UserMessageActions
-        confirmingDelete={confirmingDelete}
         actions={actions}
         copyText={copyText}
         structuredContent={structuredContent}
@@ -1632,21 +1638,24 @@ function UserMessageActionOverlay({
   );
 }
 
-/** Edit and delete, or their confirm, then copy whenever there is text. */
-function UserMessageActions(
-  props: UserMessageActionsInput & { readonly size: MessageActionIconSize },
-): ReactNode {
+/** Copy whenever there is text, then edit, then delete last. */
+function UserMessageActions(props: {
+  readonly actions: ChatMessageUserActions | null;
+  readonly copyText: string;
+  readonly structuredContent: JsonContent | null;
+  readonly size: MessageActionIconSize;
+}): ReactNode {
   return (
     <>
-      {props.actions !== null ? (
-        <MessageActionBar actions={props.actions} size={props.size} />
-      ) : null}
-      {!props.confirmingDelete && props.copyText.trim().length > 0 ? (
+      {props.copyText.trim().length > 0 ? (
         <MessageCopyButton
           text={props.copyText}
           structuredContent={props.structuredContent}
           size={props.size}
         />
+      ) : null}
+      {props.actions !== null ? (
+        <MessageActionBar actions={props.actions} size={props.size} />
       ) : null}
     </>
   );
@@ -2216,43 +2225,14 @@ function MessageActionBar({
 }): ReactNode {
   if (!actions.enabled && actions.editing === null) return null;
 
-  if (actions.confirmingDelete) {
-    return (
-      <>
-        <MessageActionButton
-          label="Confirm delete"
-          variant="success-ghost"
-          size={size}
-          tooltip={false}
-          disabled={!actions.enabled}
-          className={undefined}
-          onClick={actions.onDeleteConfirm}
-        >
-          <Check className="size-3.5" aria-hidden />
-        </MessageActionButton>
-        <MessageActionButton
-          label="Cancel delete"
-          variant="destructive-ghost"
-          size={size}
-          tooltip={false}
-          disabled={!actions.enabled}
-          className={undefined}
-          onClick={actions.onDeleteCancel}
-        >
-          <X className="size-3.5" aria-hidden />
-        </MessageActionButton>
-      </>
-    );
-  }
-
   return (
     <>
       {actions.onEdit === null ? null : (
         <MessageActionButton
-          label="Edit message"
+          label="Edit"
           variant="ghost"
           size={size}
-          tooltip={false}
+          tooltip
           disabled={!actions.enabled}
           className={undefined}
           onClick={actions.onEdit}
@@ -2265,7 +2245,7 @@ function MessageActionBar({
           label="Delete message"
           variant="destructive-ghost"
           size={size}
-          tooltip={false}
+          tooltip
           disabled={!actions.enabled}
           className={undefined}
           onClick={actions.onDeleteRequest}
@@ -2284,8 +2264,7 @@ function MessageActionButton(props: {
     | "ghost"
     | "muted"
     | "secondary"
-    | "destructive-ghost"
-    | "success-ghost";
+    | "destructive-ghost";
   readonly size: "default" | MessageActionIconSize;
   readonly tooltip: boolean;
   readonly disabled: boolean;
@@ -2309,8 +2288,6 @@ function MessageActionButton(props: {
       {props.children}
     </Button>
   );
-  // The pencil/trash glyphs are self-explanatory, so the action chip skips the
-  // hover tooltip; text buttons (editor Cancel/Send) keep theirs.
   if (!props.tooltip) return button;
   return (
     <TooltipWrapper
@@ -2458,10 +2435,10 @@ function MessageCopyButton({
 
   return (
     <MessageActionButton
-      label={copied ? "Copied" : "Copy message"}
+      label={copied ? "Copied" : "Copy"}
       variant="ghost"
       size={size}
-      tooltip={false}
+      tooltip
       disabled={false}
       className={undefined}
       onClick={onCopy}
@@ -2478,16 +2455,14 @@ function MessageCopyButton({
 /**
  * Coarse-pointer replacement for the hover action chip: a single muted "…"
  * trigger straddling the bubble's bottom-right border (the chip's exact spot)
- * opening a menu with Edit / Copy / Delete wired to the same handlers the chip
+ * opening a menu with Copy / Edit / Delete wired to the same handlers the chip
  * uses. Hidden on fine pointers via `hidden pointer-coarse:flex`, so
  * hover-capable desktops keep today's chip untouched; hover reveals never
  * apply on coarse pointers (Tailwind gates `hover:` behind
  * `@media (hover: hover)`), which is exactly the gap this menu fills.
  *
- * Delete hands off to the existing confirm flow: `onDeleteRequest` sets the
- * chip's `confirmingDelete` state, which force-reveals the inline check/cross
- * confirm on every pointer type - so this trigger unmounts while that confirm
- * occupies the same corner, and no second confirm surface is introduced.
+ * Delete opens the same confirm dialog the chip's Delete does
+ * (`UserMessageCornerActions`).
  *
  * Mirrors the chip's gating: Edit/Delete only while `actions` is present and
  * enabled (`canModifyMessages`, not pending), each only on a message that
@@ -2495,12 +2470,10 @@ function MessageCopyButton({
  * including mid-stream when `actions` is null.
  */
 function UserMessageTouchMenu({
-  confirmingDelete,
   actions,
   copyText,
   structuredContent,
 }: {
-  readonly confirmingDelete: boolean;
   readonly actions: ChatMessageUserActions | null;
   readonly copyText: string;
   readonly structuredContent: JsonContent | null;
@@ -2510,20 +2483,14 @@ function UserMessageTouchMenu({
   const onEdit = canModify ? actions.onEdit : null;
   const onDeleteRequest = canModify ? actions.onDeleteRequest : null;
   const canCopy = copyText.trim().length > 0;
-  if (
-    confirmingDelete ||
-    (onEdit === null && onDeleteRequest === null && !canCopy)
-  ) {
-    return null;
-  }
+  if (onEdit === null && onDeleteRequest === null && !canCopy) return null;
 
   return (
     // Tucked onto the bubble's bottom-right corner, straddling the border
     // (`top-full -translate-y-1/2`): the glyph's upper half only ever covers
     // the bubble's bottom padding, so it can't collide with message text on
     // short or multi-line bubbles, and it reads as attached to the bubble
-    // edge rather than floating beneath it. The confirming-delete chip takes
-    // this same corner region while this trigger is unmounted.
+    // edge rather than floating beneath it.
     <div className="absolute right-1 top-full z-10 hidden -translate-y-1/2 pointer-coarse:flex">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -2544,16 +2511,16 @@ function UserMessageTouchMenu({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {onEdit !== null ? (
-            <DropdownMenuItem onSelect={onEdit}>
-              <Pencil className="size-3.5" />
-              Edit
-            </DropdownMenuItem>
-          ) : null}
           {canCopy ? (
             <DropdownMenuItem onSelect={onCopy}>
               <Copy className="size-3.5" />
               Copy
+            </DropdownMenuItem>
+          ) : null}
+          {onEdit !== null ? (
+            <DropdownMenuItem onSelect={onEdit}>
+              <Pencil className="size-3.5" />
+              Edit
             </DropdownMenuItem>
           ) : null}
           {onDeleteRequest !== null ? (
@@ -2564,7 +2531,7 @@ function UserMessageTouchMenu({
                 onSelect={onDeleteRequest}
               >
                 <Trash2 className="size-3.5" />
-                Delete
+                Delete message
               </DropdownMenuItem>
             </>
           ) : null}

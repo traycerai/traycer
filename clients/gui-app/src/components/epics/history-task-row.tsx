@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Pin } from "lucide-react";
+import { Pin, PinOff } from "lucide-react";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { HistoryRowLeadingIcon } from "@/components/epics/epics-list-shared";
@@ -37,6 +37,8 @@ import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuTrigger,
+  ContextMenuSeparator,
+  ContextMenuItem,
 } from "@/components/ui/context-menu";
 import {
   Tooltip,
@@ -75,10 +77,15 @@ export interface HistoryTaskRowProps {
   readonly renameEditor: ReactNode;
   readonly deleteControl: ReactNode;
   readonly sweepControl: ReactNode;
-  readonly sweepMenuItem: ReactNode;
   readonly hasSweepControl: boolean;
-  readonly contextMenuItems: ReactNode;
-  readonly openInNewWindowControl: ReactNode;
+  /**
+   * The row's right-click menu, in three groups: ways to open it, then pin,
+   * rename and labels, then what removes something. Pin comes from
+   * `onSetPinned`.
+   */
+  readonly openMenuItems: ReactNode;
+  readonly organizeMenuItems: ReactNode;
+  readonly removeMenuItems: ReactNode;
   readonly onSetPinned: ((epicId: string, pinned: boolean) => void) | null;
   readonly isPinPending: boolean;
   readonly pinAlwaysVisible: boolean;
@@ -240,10 +247,7 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
           {props.selectionControl}
         </div>
       )}
-      {isDeleting ||
-      (props.contextMenuItems === null &&
-        props.openInNewWindowControl === null &&
-        props.sweepMenuItem === null) ? (
+      {isDeleting ? (
         rowCard
       ) : (
         <ContextMenu>
@@ -251,9 +255,21 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
           <ContextMenuContent
             onCloseAutoFocus={(event) => event.preventDefault()}
           >
-            {props.contextMenuItems}
-            {props.openInNewWindowControl}
-            {props.sweepMenuItem}
+            {props.openMenuItems}
+            <ContextMenuSeparator className="last:hidden" />
+            {props.onSetPinned === null || props.selectionMode ? null : (
+              <HistoryPinMenuItem
+                item={props.item}
+                isPending={props.isPinPending}
+                onSetPinned={props.onSetPinned}
+              />
+            )}
+            {props.organizeMenuItems}
+            {props.removeMenuItems === null ||
+            props.item.taskType === "phase" ? null : (
+              <ContextMenuSeparator className="last:hidden" />
+            )}
+            {props.removeMenuItems}
           </ContextMenuContent>
         </ContextMenu>
       )}
@@ -348,8 +364,42 @@ function HistoryOpenBadge(props: {
       data-testid={`task-history-open-${props.epicId}`}
       className="shrink-0 text-ui-xs text-muted-foreground"
     >
-      Open
+      In a tab
     </span>
+  );
+}
+
+/** Pin or unpin from the menu; left out where the row cannot be pinned. */
+function HistoryPinMenuItem(props: {
+  readonly item: HistoryItem;
+  readonly isPending: boolean;
+  readonly onSetPinned: (epicId: string, pinned: boolean) => void;
+}): ReactNode {
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const localHomePinSupported = useHistoryRowLocalHomePinSupported(props.item);
+  if (
+    props.item.taskType === "phase" ||
+    historyPinUnavailableReason(
+      props.item,
+      cloudAuthorized,
+      localHomePinSupported,
+    ) !== null
+  ) {
+    return null;
+  }
+  return (
+    <ContextMenuItem
+      disabled={props.isPending}
+      onSelect={() =>
+        props.onSetPinned(props.item.epicId, !props.item.isPinned)
+      }
+      data-testid="epics-list-row-pin-menu"
+    >
+      {props.item.isPinned ? <PinOff /> : <Pin />}
+      {props.item.isPinned ? "Unpin" : "Pin"}
+    </ContextMenuItem>
   );
 }
 

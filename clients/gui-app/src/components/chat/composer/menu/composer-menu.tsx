@@ -59,7 +59,7 @@ import { ZERO_DOM_RECT } from "./zero-dom-rect";
 
 const SLASH_MENU_COPY = {
   header: "Slash commands",
-  empty: "No matching commands",
+  empty: "No commands match",
 };
 const LOAD_FAILED_LABEL = "Couldn't load commands";
 
@@ -569,7 +569,7 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
   );
   if (loading && renderedItems.length === 0) return loadingRow;
   // A failed catalog load with nothing to show is an error state, not an
-  // empty result - "No matching commands" would misreport a provider failure
+  // empty result - "No commands match" would misreport a provider failure
   // as a legitimately empty catalog.
   if (loadFailed && renderedItems.length === 0) {
     return (
@@ -659,7 +659,7 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
   }
   if (showEmptyLabelWithItems) {
     // `appendedStatus` is non-null while a remote search is in flight OR after
-    // one failed, and "No matching pull requests" is a SETTLED claim - true in
+    // one failed, and "No pull requests match" is a SETTLED claim - true in
     // neither state. Rendering both at once told the user nothing matched and
     // that the search was still running, in that order - so the
     // honest-but-premature verdict is the one that waits.

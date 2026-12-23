@@ -53,7 +53,7 @@ function compactionMetricText(
   return metricParts.length === 0 ? "" : ` · ${metricParts.join(" · ")}`;
 }
 
-// "Compacted" is a claim about what happened to the context. When compaction
+// "Summarized" is a claim about what happened to the context. When compaction
 // was unsuccessful nothing was folded, so the bar marks the attempt. A real
 // failure shows its reason; a not-applied outcome stays neutral.
 function terminalCompactionLabel(
@@ -62,12 +62,13 @@ function terminalCompactionLabel(
   notApplied: boolean,
 ): string {
   if (status === "errored") {
-    if (notApplied) {
-      return isAuto ? "Auto-compaction not applied" : "Compaction not applied";
-    }
-    return isAuto ? "Auto-compaction failed" : "Compaction failed";
+    return notApplied
+      ? "Older messages not summarized"
+      : "Couldn't summarize older messages";
   }
-  return isAuto ? "Auto-compacted" : "Compacted";
+  return isAuto
+    ? "Older messages summarized to free up space"
+    : "Older messages summarized";
 }
 
 export function CompactionSegment(props: CompactionSegmentProps) {
@@ -109,7 +110,7 @@ export function CompactionSegment(props: CompactionSegmentProps) {
         testId={undefined}
         variant={undefined}
       />
-      <span>{isAuto ? "Auto-compacting…" : "Compacting…"}</span>
+      <span>Summarizing older messages…</span>
     </div>
   ) : (
     <div className="flex items-center gap-2 text-ui-xs text-muted-foreground">

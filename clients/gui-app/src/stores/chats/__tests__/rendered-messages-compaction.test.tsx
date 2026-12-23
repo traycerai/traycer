@@ -46,8 +46,8 @@ describe("a decoded compaction block through the rendered-message mapper and the
 
     drawn(segment);
 
-    expect(screen.getByText("Compaction not applied")).toBeDefined();
-    expect(screen.queryByText("Compaction failed")).toBeNull();
+    expect(screen.getByText("Older messages not summarized")).toBeDefined();
+    expect(screen.queryByText("Couldn't summarize older messages")).toBeNull();
     expect(screen.queryByText(REFUSED)).toBeNull();
     expect(screen.queryByText(/tokens/)).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
@@ -60,8 +60,8 @@ describe("a decoded compaction block through the rendered-message mapper and the
 
     drawn(segment);
 
-    expect(screen.getByText("Auto-compaction not applied")).toBeDefined();
-    expect(screen.queryByText("Auto-compaction failed")).toBeNull();
+    expect(screen.getByText("Older messages not summarized")).toBeDefined();
+    expect(screen.queryByText("Couldn't summarize older messages")).toBeNull();
     expect(screen.queryByText(REFUSED)).toBeNull();
   });
 
@@ -71,8 +71,8 @@ describe("a decoded compaction block through the rendered-message mapper and the
 
     drawn(segment);
 
-    expect(screen.getByText("Compaction failed")).toBeDefined();
-    expect(screen.queryByText("Compaction not applied")).toBeNull();
+    expect(screen.getByText("Couldn't summarize older messages")).toBeDefined();
+    expect(screen.queryByText("Older messages not summarized")).toBeNull();
     expect(screen.getByText(REFUSED)).toBeDefined();
   });
 
@@ -83,7 +83,7 @@ describe("a decoded compaction block through the rendered-message mapper and the
 
     drawn(segment);
 
-    expect(screen.getByText("Compaction failed")).toBeDefined();
+    expect(screen.getByText("Couldn't summarize older messages")).toBeDefined();
     expect(screen.getByText(REFUSED)).toBeDefined();
   });
 
@@ -103,7 +103,7 @@ describe("a decoded compaction block through the rendered-message mapper and the
 
     drawn(segment);
 
-    expect(screen.getByText("Compacted")).toBeDefined();
+    expect(screen.getByText("Older messages summarized")).toBeDefined();
     expect(screen.getByText(/→ .* tokens · 1m 25s/)).toBeDefined();
     expect(screen.getByRole("button")).toBeDefined();
   });
@@ -121,6 +121,6 @@ describe("a decoded compaction block through the rendered-message mapper and the
 
     drawn(segment);
 
-    expect(screen.getByText("Auto-compacting…")).toBeDefined();
+    expect(screen.getByText("Summarizing older messages…")).toBeDefined();
   });
 });

@@ -44,7 +44,7 @@ import { cn } from "@/lib/utils";
  * nothing will retry, it just needs a decision.
  *
  * Stop ends a working forward. On an interrupted one the same RPC is labelled
- * **Clear**, since there is nothing left to stop - the listener is already
+ * **Remove**, since there is nothing left to stop - the listener is already
  * closed - and what the press really does is make the record go away. The
  * tooltip says so, because a row that vanishes on click should have said it
  * would.
@@ -71,10 +71,10 @@ export function PortForwardRow(props: {
     "local";
   const interrupted = forward.state === "interrupted";
   const port = portForwardListenPort(forward);
-  const stopLabel = interrupted ? "Clear" : "Stop";
+  const stopLabel = interrupted ? "Remove" : "Stop";
   const StopIcon = interrupted ? X : Square;
   const stopTooltip = interrupted
-    ? "Clear this port forward. Its record goes away; ask the agent to forward the port again if you still need it."
+    ? "Remove from this list. Ask the agent if you need the port again."
     : "Stop forwarding this port. Open connections close.";
 
   return (

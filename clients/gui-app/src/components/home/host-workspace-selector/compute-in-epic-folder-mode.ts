@@ -22,13 +22,13 @@ export function computeInEpicFolderMode(args: {
   readonly visibleIntent: WorktreeFolderIntent | null;
 }): { readonly mode: "local" | "worktree"; readonly label: string } {
   const intent = args.visibleIntent;
-  if (intent?.kind === "local") return { mode: "local", label: "Local" };
+  if (intent?.kind === "local") return { mode: "local", label: "This folder" };
   if (intent?.kind === "import") return { mode: "worktree", label: "Worktree" };
   if (intent?.kind === "worktree" && intent.branch.name.length > 0) {
     return { mode: "worktree", label: intent.branch.name };
   }
   if ((args.boundMode ?? "local") === "local") {
-    return { mode: "local", label: "Local" };
+    return { mode: "local", label: "This folder" };
   }
   return { mode: "worktree", label: args.boundBranch ?? "Worktree" };
 }

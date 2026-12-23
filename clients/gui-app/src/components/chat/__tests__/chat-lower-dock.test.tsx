@@ -469,7 +469,9 @@ describe("<ChatLowerDock />", () => {
       fireEvent.click(within(panel).getByRole("button", { name: /^Goal/ }));
       expect(within(panel).getByTestId("codex-goal-usage")).toBeTruthy();
       expect(within(panel).queryByRole("button", { name: "Pause" })).toBeNull();
-      expect(within(panel).queryByRole("button", { name: "Clear" })).toBeNull();
+      expect(
+        within(panel).queryByRole("button", { name: "Remove goal" }),
+      ).toBeNull();
     });
 
     it("draws a folded goal only as its open pill's attached panel, above the queue", () => {
@@ -489,7 +491,7 @@ describe("<ChatLowerDock />", () => {
         within(attached)
           .getAllByRole("button")
           .map((button) => button.textContent),
-      ).toEqual(["Pause", "Edit", "Clear"]);
+      ).toEqual(["Pause", "Edit", "Remove goal"]);
       expect(
         attached.compareDocumentPosition(
           screen.getByTestId("queued-message-rows"),

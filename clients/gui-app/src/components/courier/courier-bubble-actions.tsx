@@ -1,18 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
-import {
-  Check,
-  Copy,
-  MessageSquarePlus,
-  MoreHorizontal,
-  Reply,
-} from "lucide-react";
+import { Check, Copy, MessageSquarePlus, Reply } from "lucide-react";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { COURIER_CHAT_TILE_SELECTOR } from "@/components/courier/courier-message-details";
 import { CourierFocusMenuItem } from "@/components/courier/courier-focus-menu";
 import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
 import { useCourierSiblingThreads } from "@/components/courier/courier-sibling-threads";
 import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
-import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
+import { useCopyTextAction } from "@/components/courier/use-copy-text-action";
 import {
   CourierActionLineContext,
   useCourierActionLine,
@@ -22,12 +16,6 @@ import {
   type CourierActionLine,
 } from "@/components/courier/use-courier-touch-line";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   createBotThread,
@@ -604,12 +592,8 @@ function placeCapsule(parts: CapsuleParts): void {
   rail.style.height = `${(Math.max(foot, top + height) - top) / scale}px`;
 }
 
-/**
- * An entry of a bubble's More: copying the bubble's text, with whether a copy
- * just landed.
- */
-export interface CourierBubbleMoreEntry {
-  readonly kind: "copy-text";
+/** Copying the bubble's text, with whether a copy just landed. */
+export interface CourierBubbleCopy {
   readonly copied: boolean;
   readonly onCopy: () => void;
 }
@@ -646,7 +630,7 @@ export function CourierQuestionBubbleActions(props: {
   readonly blockId: string;
   readonly text: string;
 }): ReactNode {
-  const copyText = useCopyTextEntry(props.text);
+  const copyText = useCopyTextAction(props.text);
   return (
     <>
       <CourierReplyActionButton
@@ -655,7 +639,7 @@ export function CourierQuestionBubbleActions(props: {
         text={props.text}
         quoted={{ kind: "block", blockId: props.blockId }}
       />
-      <CourierBubbleMore entries={[copyText]} />
+      <CourierCopyButton copy={copyText} />
     </>
   );
 }
@@ -665,8 +649,8 @@ export function CourierQuestionBubbleActions(props: {
  * with a quote that names `author` and carries `quoted`, so the reply's quote
  * leads back to this bubble; react to a bot's bubble (`react`) or edit the
  * person's own (`edit`); start a thread from it or open the one it has; open
- * the message's details as `details` draws them; and the entries of its More.
- * On a touch screen Edit comes last instead, after the entries of More.
+ * the message's details as `details` draws them; and copy its text.
+ * On a touch screen Edit comes last instead, after Copy.
  */
 export function CourierBubbleActions(props: {
   readonly scope: CourierChatScope;
@@ -679,7 +663,8 @@ export function CourierBubbleActions(props: {
   readonly rowId: string | null;
   readonly quoted: CourierQuotedMessage;
   readonly details: ReactNode;
-  readonly more: ReadonlyArray<CourierBubbleMoreEntry>;
+  /** Copy, or `null` on a bubble with no text. */
+  readonly copy: CourierBubbleCopy | null;
   /** React, after Reply, on a bubble the person may react to; else `null`. */
   readonly react: ReactNode;
   /**
@@ -689,7 +674,7 @@ export function CourierBubbleActions(props: {
   readonly edit: ReactNode;
 }): ReactNode {
   const { scope, anchor } = props;
-  // A touch screen's dock keeps Edit last, after Copy text.
+  // A touch screen's dock keeps Edit last, after Copy.
   const touch = useCourierActionLine().size === "icon-sm-touch";
   return (
     <>
@@ -707,7 +692,7 @@ export function CourierBubbleActions(props: {
         rowId={props.rowId}
       />
       {props.details}
-      <CourierBubbleMore entries={props.more} />
+      {props.copy === null ? null : <CourierCopyButton copy={props.copy} />}
       {touch ? props.edit : null}
     </>
   );
@@ -770,83 +755,26 @@ function CourierCreateThreadButton(props: {
 }
 
 /**
- * A bubble's More on its own. It is all a person's bubble offers while the
- * host has not accepted it: a reply's quote and a thread both point at a
- * message in the conversation, and until it is accepted the message may never
- * be there. With no entries it draws nothing, and an entry that can stand on
- * its own is drawn as its own button in place of a menu that would hold only
- * it.
- */
-export function CourierBubbleMore(props: {
-  readonly entries: ReadonlyArray<CourierBubbleMoreEntry>;
-}): ReactNode {
-  const { size, tooltipBoundary } = useCourierActionLine();
-  if (props.entries.length === 0) return null;
-  const alone =
-    props.entries.length === 1 ? soleEntryButton(props.entries[0]) : null;
-  if (alone !== null) return alone;
-  return (
-    <DropdownMenu>
-      <TooltipWrapper
-        label="More"
-        side="top"
-        sideOffset={undefined}
-        align={undefined}
-        collisionBoundary={tooltipBoundary}
-      >
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size={size}
-            aria-label="More"
-            data-own-hit-area={ownHitArea(size)}
-            tabIndex={actionTabIndex(size)}
-          >
-            <MoreHorizontal className="size-3.5" aria-hidden />
-          </Button>
-        </DropdownMenuTrigger>
-      </TooltipWrapper>
-      <DropdownMenuContent align="start">
-        {props.entries.map((entry) => (
-          <MoreMenuItem key={entry.kind} entry={entry} />
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function MoreMenuItem(props: {
-  readonly entry: CourierBubbleMoreEntry;
-}): ReactNode {
-  return (
-    <DropdownMenuItem onSelect={props.entry.onCopy}>Copy text</DropdownMenuItem>
-  );
-}
-
-/** The button an entry is drawn as when it is More's only one. */
-function soleEntryButton(entry: CourierBubbleMoreEntry): ReactNode {
-  return <CopyTextButton entry={entry} />;
-}
-
-/**
  * Copies the bubble's text, showing a check while the copy has just landed,
- * which a status beside it announces.
+ * which a status beside it announces. It is all a person's bubble offers while
+ * the host has not accepted it: a reply's quote and a thread both point at a
+ * message in the conversation, and until it is accepted the message may never
+ * be there.
  */
-function CopyTextButton(props: {
-  readonly entry: CourierBubbleMoreEntry;
+export function CourierCopyButton(props: {
+  readonly copy: CourierBubbleCopy;
 }): ReactNode {
   return (
     <>
-      <BubbleActionButton label="Copy text" onClick={props.entry.onCopy}>
-        {props.entry.copied ? (
+      <BubbleActionButton label="Copy" onClick={props.copy.onCopy}>
+        {props.copy.copied ? (
           <Check className="size-3.5" aria-hidden />
         ) : (
           <Copy className="size-3.5" aria-hidden />
         )}
       </BubbleActionButton>
       <span className="sr-only" role="status">
-        {props.entry.copied ? "Copied" : ""}
+        {props.copy.copied ? "Copied" : ""}
       </span>
     </>
   );

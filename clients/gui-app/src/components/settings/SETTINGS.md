@@ -1146,13 +1146,11 @@ computer, so this fork starts from the folder you pick here.** It also shows
 **The fork copies the transcript; the provider session stays on the source
 computer.** A new sandbox shows **This fork starts in an empty sandbox, with no
 files.** instead of the folder-pick sentences, and **Uncommitted changes stay on
-the source computer.** when uncommitted changes would have been carried. Forking
-the latest point is the dialog description: **The fork uses the latest saved
-checkpoint available when you click Fork. The original agent continues
-working.** on this computer, or **The fork uses the latest usable cloud backup
-available when you click Fork. Work still in progress may not be included. The
-original agent continues working.** on another computer. A fork from one turn
-has no snapshot sentence. Code identifiers remain workspace-based. Invitation review,
+the source computer.** when uncommitted changes would have been carried. The
+dialog description (`chatForkDescription`) is **Copies the conversation so far
+into a new one. This agent keeps going.** for the latest point, with **Work
+still in progress may be missing.** added on another computer, and **up to this
+point** in place of **so far** for a fork from one turn. Code identifiers remain workspace-based. Invitation review,
 Invite and Add an MCP server name the team or environment once in
 the heading; subsequent copy uses the team or this environment and keeps every
 grant, seat and sharing consequence. The first tab a member opens on a team
@@ -5293,21 +5291,21 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     the constants describe three situations and one sentence is false for two
     of them:
     - **did not run** (`auto: no judge configured`, `auto: judge unavailable
-(…)`, `auto: judge failed`): `judgeCouldNotRunSentence` says "The judge
-      couldn't run." or, when the machine string carries a cause in its
-      parentheses, "The judge couldn't run: {cause}.", followed by the "Fix in
+(…)`, `auto: judge failed`): `judgeCouldNotRunSentence` says "Auto mode
+      couldn't check this." or, when the machine string carries a cause in its
+      parentheses, "Auto mode couldn't check this: {cause}.", followed by the "Fix in
       Permissions ▸ Judge" link.
     - **ran without deciding** (`auto: judge returned no verdict`,
-      `auto: unparseable verdict`): "The judge reviewed this but didn't reach a
-      verdict, so it's asking you instead."
+      `auto: unparseable verdict`): "Auto mode couldn't decide on this,
+      so it's asking you instead."
     - **ran out of time** (`auto: judge timed out`, `auto: judge exceeded <n>
-min`): "The judge didn't finish in time, so it's asking you instead."
+min`): "Auto mode ran out of time on this, so it's asking you instead."
 
     The second family is the one a single sentence got wrong: the judge's own
     reasoning about the action sits directly above that line. The wire carries
     `{ rule, text }` and no outcome, so the family is read off the STRING. An
-    `auto: ` constant this build does not know falls back to the "couldn't run"
-    sentence. That includes the four the host emits outside the three families
+    `auto: ` constant this build does not know falls back to the "couldn't check
+    this" sentence. That includes the four the host emits outside the three families
     (`turn stopped`, `judge preflight timed out`, `judge tools unavailable`,
     `account policy could not be read`), all of which that sentence describes
     truthfully. Activity's Couldn't decide rows use the same three sentences:

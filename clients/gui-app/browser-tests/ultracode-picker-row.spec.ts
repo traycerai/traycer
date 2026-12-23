@@ -222,7 +222,7 @@ function railOf(page: Page): Locator {
 
 function effortOf(page: Page): Locator {
   return page
-    .getByRole("group", { name: "Thinking effort" })
+    .getByRole("group", { name: "Effort" })
     .locator("xpath=ancestor::div[contains(@class,'border-t')][1]");
 }
 

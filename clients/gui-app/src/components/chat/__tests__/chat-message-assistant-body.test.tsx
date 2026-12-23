@@ -1450,7 +1450,7 @@ describe("AssistantMessageBody, a bot's message to the person in the Detailed vi
     expect(screen.getByText("Here is the answer.")).toBeTruthy();
     expect(screen.queryByText("Message to you")).toBeNull();
     expect(screen.queryByRole("button", { name: /Sent message/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
     // Not folded into an activity group either: no group header to open.
     expect(
       screen.queryByRole("button", { name: /request|tool call/i }),

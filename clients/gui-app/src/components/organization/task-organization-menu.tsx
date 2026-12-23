@@ -33,6 +33,8 @@ export function TaskOrganizationMenu(props: {
   readonly title: string | undefined;
   readonly dropdown?: boolean;
   readonly poolLabelFallback?: boolean;
+  /** Whether the caller's own menu divides what follows these items. */
+  readonly endsGroup?: boolean;
   /** Whether the menu offers the task's Type, which a sidebar row's does not. */
   readonly includeType: boolean;
   /** Whether the read that says if the person may change the task failed. */
@@ -54,7 +56,8 @@ export function TaskOrganizationMenu(props: {
   if (!showType && !hasOrganizationEntry) return null;
   // A row's context menu goes on with its own items below these; the "⋯"
   // dropdown holds these alone, and a divider would end it.
-  const trailingSeparator = isDropdown ? null : <MenuSeparator />;
+  const trailingSeparator =
+    isDropdown || props.endsGroup === true ? null : <MenuSeparator />;
   const labelsEntry = organizationLabelsEntry({
     props,
     isDropdown,
@@ -168,18 +171,19 @@ export function HistoryTaskOrganizationMenu({
     return null;
   return (
     <>
+      <TaskOrganizationMenu
+        taskId={item.epicId}
+        canEdit={canEdit}
+        title={item.title}
+        endsGroup
+        includeType
+        rightsUnknown={false}
+      />
       <TaskMoveSubmenu
         taskId={item.epicId}
         title={item.title}
         source={moveSourceOf(item)}
         dropdown={false}
-      />
-      <TaskOrganizationMenu
-        taskId={item.epicId}
-        canEdit={canEdit}
-        title={item.title}
-        includeType
-        rightsUnknown={false}
       />
     </>
   );

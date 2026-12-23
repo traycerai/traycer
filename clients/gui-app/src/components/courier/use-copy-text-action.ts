@@ -1,4 +1,4 @@
-import type { CourierBubbleMoreEntry } from "@/components/courier/courier-bubble-actions";
+import type { CourierBubbleCopy } from "@/components/courier/courier-bubble-actions";
 import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { toast } from "sonner";
@@ -28,15 +28,14 @@ export function useCourierCopiedToast(): (() => void) | null {
   return useCourierTouchLine() ? toastCopied : null;
 }
 
-/** The More entry that copies `text` as plain text. */
-export function useCopyTextEntry(text: string): CourierBubbleMoreEntry {
+/** Copies `text` as plain text. */
+export function useCopyTextAction(text: string): CourierBubbleCopy {
   const { copied, copy } = useClipboardCopy({
     resetMs: COPIED_RESET_MS,
     onSuccess: useCourierCopiedToast(),
     onError: reportCopyError,
   });
   return {
-    kind: "copy-text",
     copied,
     onCopy: () => {
       copy(text);

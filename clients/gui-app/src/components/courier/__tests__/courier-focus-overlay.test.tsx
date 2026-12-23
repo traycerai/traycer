@@ -85,7 +85,7 @@ function buildActions(input: {
           {input.includeCopy === false ? null : (
             <BubbleActionButton
               key={input.copyKey}
-              label="Copy text"
+              label="Copy"
               onClick={input.onCopy}
             >
               <svg aria-hidden />
@@ -235,7 +235,7 @@ describe("CourierFocusOverlay", () => {
     expect(items.map((item) => item.textContent)).toEqual([
       "Reply",
       "Create thread",
-      "Copy text",
+      "Copy",
       "Edit",
       "Message details",
     ]);
@@ -279,7 +279,7 @@ describe("CourierFocusOverlay", () => {
 
     cleanup();
     const second = mountOverlay({ rect: VISIBLE_RECT, includeReactions: true });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Copy text" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy" }));
     expect(second.onCopy).toHaveBeenCalledTimes(1);
     expect(second.onDismiss).toHaveBeenCalledExactlyOnceWith("action");
   });
@@ -515,17 +515,17 @@ describe("CourierFocusOverlay", () => {
       rect: VISIBLE_RECT,
       includeReactions: true,
     });
-    const copy = screen.getByRole("menuitem", { name: "Copy text" });
+    const copy = screen.getByRole("menuitem", { name: "Copy" });
     copy.focus();
     rerenderOverlay({ closing: false, copyKey: "replacement" });
     await act(async () => {
       await Promise.resolve();
     });
     expect(document.activeElement).toBe(
-      screen.getByRole("menuitem", { name: "Copy text" }),
+      screen.getByRole("menuitem", { name: "Copy" }),
     );
 
-    screen.getByRole("menuitem", { name: "Copy text" }).focus();
+    screen.getByRole("menuitem", { name: "Copy" }).focus();
     rerenderOverlay({ closing: false, includeCopy: false });
     await act(async () => {
       await Promise.resolve();

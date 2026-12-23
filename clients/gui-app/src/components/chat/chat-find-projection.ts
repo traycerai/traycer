@@ -56,6 +56,7 @@ import {
 } from "@/components/chat/segments/plan-display";
 import { normalizeSearchableText } from "@/lib/find-engine/searchable-text";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
+import { commandRowText } from "@/components/chat/segments/tool-row-display";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import type { DrawnReplyQuoteReader } from "@/components/chat/drawn-reply-quote";
@@ -758,13 +759,7 @@ function segmentSearchText(segment: MessageSegment): ReadonlyArray<string> {
       ];
     case "compaction":
       if (segment.status === "errored" && segment.notApplied) {
-        return [
-          normalizeSearchableText(
-            segment.trigger === "auto"
-              ? "Auto-compaction not applied"
-              : "Compaction not applied",
-          ),
-        ];
+        return [normalizeSearchableText("Older messages not summarized")];
       }
       return [
         normalizeSearchableText(
@@ -979,7 +974,7 @@ function fileChangeGroupSearchText(
 function commandSegmentSearchText(
   segment: CommandSegment,
 ): ReadonlyArray<string> {
-  return [normalizeSearchableText(segment.command)];
+  return [normalizeSearchableText(commandRowText(segment.command))];
 }
 
 function providerNoticeSegmentSearchText(

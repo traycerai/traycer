@@ -49,7 +49,7 @@ describe("computeInEpicFolderMode", () => {
         boundBranch: null,
         visibleIntent: null,
       }),
-    ).toEqual({ mode: "local", label: "Local" });
+    ).toEqual({ mode: "local", label: "This folder" });
   });
 
   it("treats a missing binding entry as local", () => {
@@ -59,7 +59,7 @@ describe("computeInEpicFolderMode", () => {
         boundBranch: null,
         visibleIntent: null,
       }),
-    ).toEqual({ mode: "local", label: "Local" });
+    ).toEqual({ mode: "local", label: "This folder" });
   });
 
   it("shows the bound branch when bound to a worktree with no staged create", () => {
@@ -94,7 +94,7 @@ describe("computeInEpicFolderMode", () => {
           isPrimary: false,
         },
       }),
-    ).toEqual({ mode: "local", label: "Local" });
+    ).toEqual({ mode: "local", label: "This folder" });
   });
 
   it("shows a visible import as a worktree over a local binding", () => {
@@ -120,6 +120,6 @@ describe("computeInEpicFolderMode", () => {
         boundBranch: null,
         visibleIntent: worktreeIntent(""),
       }),
-    ).toEqual({ mode: "local", label: "Local" });
+    ).toEqual({ mode: "local", label: "This folder" });
   });
 });

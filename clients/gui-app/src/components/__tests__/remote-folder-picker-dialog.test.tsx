@@ -1,3 +1,4 @@
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   act,
   cleanup,
@@ -302,10 +303,10 @@ describe("<RemoteFolderPickerDialog />", () => {
       "flex-1",
     );
     expect(pathInput().className).not.toMatch(/border|ring/);
-    expect(screen.getByText("Directories")).toBeTruthy();
+    expect(screen.getByText("Folders")).toBeTruthy();
 
     const footer = screen
-      .getByRole("button", { name: "Folder picker settings" })
+      .getByRole("switch", { name: "Show hidden folders" })
       .closest(".border-t");
     expect(footer).not.toBeNull();
     expect(footer?.querySelector(".flex-wrap")).toBeNull();
@@ -340,7 +341,7 @@ describe("<RemoteFolderPickerDialog />", () => {
     expect(pathInput().scrollLeft).toBe(100);
     expect(
       screen.getByTestId("remote-folder-picker-add").textContent,
-    ).toContain("Create & Add");
+    ).toContain("Create and add");
   });
 
   it("keeps a selected fuzzy match visible on hover", async () => {
@@ -385,9 +386,6 @@ describe("<RemoteFolderPickerDialog />", () => {
     render(<RemoteFolderPickerDialog />);
     void useRemoteFolderPickerStore.getState().requestPick(makeClient());
     await screen.findAllByTestId("remote-folder-picker-row");
-    fireEvent.click(
-      screen.getByRole("button", { name: "Folder picker settings" }),
-    );
     fireEvent.click(screen.getByRole("switch"));
     expect(rowNames()).toContain(".config");
     expect(useRemoteFolderPickerStore.getState().showHiddenFolders).toBe(true);
@@ -400,9 +398,6 @@ describe("<RemoteFolderPickerDialog />", () => {
       .requestPick(makeClient());
     await screen.findAllByTestId("remote-folder-picker-row");
     fireEvent.keyDown(pathInput(), { key: "ArrowDown" });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Folder picker settings" }),
-    );
     fireEvent.click(screen.getByRole("switch"));
     // Rebuilding the visible list resets the selected row; Add falls back to
     // the current home instead of resurrecting the old consulting aim.
@@ -987,7 +982,7 @@ describe("<RemoteFolderPickerDialog />", () => {
       const add = screen.getByTestId("remote-folder-picker-add");
       expect(add.hasAttribute("disabled")).toBe(true);
       expect(add.textContent).toContain("Add");
-      expect(add.textContent).not.toContain("Create & Add");
+      expect(add.textContent).not.toContain("Create and add");
     },
   );
 
@@ -1741,7 +1736,7 @@ describe("<RemoteFolderPickerDialog />", () => {
       fireEvent.change(pathInput(), {
         target: { value: "/Users/tester/zzz" },
       });
-      expect(screen.getByText("Nothing here matches.")).toBeTruthy();
+      expect(screen.getByText("No folders match")).toBeTruthy();
     });
 
     it("marks the matched characters inside each name", async () => {
@@ -1974,11 +1969,24 @@ describe("<RemoteFolderPickerDialog /> - native picker availability", () => {
     expect(screen.queryByTestId("remote-folder-picker-native")).toBeNull();
   });
 
-  it("shows the native picker button when canPickNatively is true", async () => {
-    renderWithCanPickNatively(true);
-    void useRemoteFolderPickerStore.getState().requestPick(makeClient());
-    await screen.findAllByTestId("remote-folder-picker-row");
+  it.each([
+    { kind: "local" as const, shown: true },
+    { kind: "remote" as const, shown: false },
+  ])(
+    "offers the native dialog on a $kind host: $shown",
+    async ({ kind, shown }) => {
+      renderWithCanPickNatively(true);
+      const client = makeClient();
+      vi.spyOn(client, "getActiveHost").mockReturnValue({
+        ...mockLocalHostEntry,
+        kind,
+      });
+      void useRemoteFolderPickerStore.getState().requestPick(client);
+      await screen.findAllByTestId("remote-folder-picker-row");
 
-    expect(screen.getByTestId("remote-folder-picker-native")).toBeTruthy();
-  });
+      expect(screen.queryByTestId("remote-folder-picker-native") !== null).toBe(
+        shown,
+      );
+    },
+  );
 });

@@ -46,7 +46,11 @@ import type {
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { connectorCatalogueName } from "./connector-proposal-policy";
 import { ToolImageGallery } from "./tool-image-gallery";
-import { firstLineOf, genericToolRowName } from "./tool-row-display";
+import {
+  firstLineOf,
+  genericToolRowName,
+  commandRowText,
+} from "./tool-row-display";
 import {
   cleanSubagentNotificationText,
   subagentHasChildText,
@@ -579,7 +583,7 @@ interface SubagentDetailsProps {
 function SubagentDetails(props: SubagentDetailsProps) {
   const { displayTask, isStreaming, nested, progressUpdates } = props;
   // A running card with a conversation already shows its liveness there; the
-  // "Starting..." placeholder is for a card that has nothing else to show.
+  // "Starting…" placeholder is for a card that has nothing else to show.
   const showProgress =
     progressUpdates.length > 0 || (isStreaming && nested.length === 0);
   return (
@@ -614,7 +618,7 @@ function SubagentDetails(props: SubagentDetailsProps) {
             <ProgressTimeline
               updates={progressUpdates}
               isStreaming={isStreaming}
-              emptyLabel="Starting..."
+              emptyLabel="Starting…"
             />
           </div>
         ) : null}
@@ -720,7 +724,7 @@ function subagentChildLine(
     case "file_change":
       return { text: child.filePath, cutFrom: "start" };
     case "command":
-      return endTruncatedLine(firstLineOf(child.command));
+      return endTruncatedLine(firstLineOf(commandRowText(child.command)));
     case "text":
       return endTruncatedLine(firstLineOf(child.markdown));
     case "subagent":

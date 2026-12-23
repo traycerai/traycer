@@ -132,7 +132,7 @@ const THREADS = [
 const WORKER = chatEntry("worker-1", "Review worker", "Auth epic", 50);
 
 describe("Bots and Threads root rows", () => {
-  it("leads the root list with Bots, then Artifacts and Hosts, and keeps Threads before Workers", () => {
+  it("leads the root list with files, groups the people and bots, and ends on Hosts", () => {
     const entries = mentionProviderRegistry.entries(
       ROOT_MENTION_STEP,
       context({
@@ -143,19 +143,19 @@ describe("Bots and Threads root rows", () => {
       }),
     );
     expect(labels(entries)).toEqual([
-      "Bots",
-      "Artifacts",
-      "Hosts",
       "Files",
       "Folders",
-      "Worktrees",
+      "Artifacts",
       "Git",
       "Pull requests",
       "Issues",
-      "Task",
+      "Worktrees",
+      "Bots",
       "Threads",
       "Workers",
+      "Tasks",
       "Terminals",
+      "Hosts",
     ]);
     expect(ids(entries)).toContain("provider:bots");
     expect(ids(entries)).toContain("provider:threads");
@@ -293,11 +293,11 @@ describe("Bots and Threads steps", () => {
   it("titles the steps", () => {
     expect(mentionProviderRegistry.menuCopy(stepFor("bots"))).toEqual({
       header: "Bots",
-      empty: "No bots available",
+      empty: "No bots match",
     });
     expect(mentionProviderRegistry.menuCopy(stepFor("threads"))).toEqual({
       header: "Threads",
-      empty: "No threads available",
+      empty: "No threads match",
     });
   });
 });

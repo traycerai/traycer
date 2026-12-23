@@ -79,9 +79,7 @@ describe("an old chat whose host recorded an old conversation", () => {
     await editMessageAndSend("message-1");
     await settleLegendList();
 
-    expect(
-      await screen.findByText("Submit from a previous message?"),
-    ).not.toBeNull();
+    expect(await screen.findByText("Send the edited message?")).not.toBeNull();
     expect(screen.getByTestId("revert-on-edit-dialog")).not.toBeNull();
     expect(chatHarness.sent.map((frame) => frame.kind)).not.toContain(
       "editUserMessage",

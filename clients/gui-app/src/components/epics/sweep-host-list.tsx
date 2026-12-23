@@ -152,7 +152,7 @@ function sweepListStatus(props: SweepHostListProps): ReactNode {
           onClick={props.onRetryLists}
           data-testid="sweep-host-retry"
         >
-          Try again
+          Retry
         </Button>
       </div>
     );

@@ -301,7 +301,7 @@ describe("FolderLocationControl", () => {
   it("non-git folder offers Local only with an explanation (no menu)", async () => {
     renderControl({ isGitRepo: false, mode: "local", summary: null });
     const trigger = screen.getByTestId("folder-location-trigger");
-    expect(trigger.textContent).toContain("Local");
+    expect(trigger.textContent).toContain("This folder");
     expect(trigger.hasAttribute("disabled")).toBe(false);
     expect(trigger.getAttribute("aria-disabled")).toBe("true");
     // No git → no worktree options → no menu content rendered.
@@ -309,7 +309,7 @@ describe("FolderLocationControl", () => {
 
     fireEvent.focus(trigger);
     expect((await screen.findByRole("tooltip")).textContent).toContain(
-      "Worktrees require a Git repository",
+      "Worktrees need a Git repository",
     );
   });
 

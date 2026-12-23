@@ -167,7 +167,7 @@ function usable(button: HTMLElement): boolean {
 
 function expectOwnerControls(on: boolean): void {
   const stop = screen.queryByRole("button", { name: "Stop" });
-  const approve = screen.queryByRole("button", { name: "Approve" });
+  const approve = screen.queryByRole("button", { name: "Allow" });
   if (on) {
     expect(stop).not.toBeNull();
     expect(approve).not.toBeNull();

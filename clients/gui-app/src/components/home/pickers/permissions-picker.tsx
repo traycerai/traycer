@@ -189,7 +189,12 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
   );
 
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        // Closing the menu that showed it counts as having read the notice.
+        if (!open) dismissRemovedModesNotice?.();
+      }}
+    >
       {compact ? (
         <TooltipWrapper
           label={accessibleLabel}
@@ -223,20 +228,6 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
           if (focused) event.preventDefault();
         }}
       >
-        {dismissRemovedModesNotice === null ? null : (
-          <>
-            <p
-              className="max-w-80 px-2 py-1.5 text-ui-sm text-muted-foreground"
-              data-testid="removed-permission-modes-notice"
-            >
-              {REMOVED_PERMISSION_MODES_NOTICE}
-            </p>
-            <DropdownMenuItem onSelect={dismissRemovedModesNotice}>
-              Got it
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-          </>
-        )}
         <DropdownMenuRadioGroup
           value={displayValue}
           onValueChange={(next) => {
@@ -318,6 +309,14 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
             );
           })}
         </DropdownMenuRadioGroup>
+        {dismissRemovedModesNotice === null ? null : (
+          <p
+            className="max-w-80 px-2 py-1.5 text-ui-sm text-muted-foreground"
+            data-testid="removed-permission-modes-notice"
+          >
+            {REMOVED_PERMISSION_MODES_NOTICE}
+          </p>
+        )}
         {onOpenPermissionSettings !== null ? (
           <>
             <DropdownMenuSeparator />

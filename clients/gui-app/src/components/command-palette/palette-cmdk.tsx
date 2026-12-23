@@ -1374,7 +1374,7 @@ export function SubpageView(props: SubpageViewProps) {
   }
   let emptyMessage: string | null = null;
   if (items.length === 0) {
-    emptyMessage = "Nothing available.";
+    emptyMessage = "Nothing available";
   } else if (emptySearchMessage !== undefined && search.trim().length > 0) {
     emptyMessage = emptySearchMessage;
   }
@@ -1776,7 +1776,7 @@ function OpenerRootOption(props: {
 export function OpenerRootView(props: OpenerRootViewProps) {
   const { items, onSelect } = props;
   if (items.length === 0) {
-    return <CommandEmpty>Nothing to open.</CommandEmpty>;
+    return <CommandEmpty>Nothing to open</CommandEmpty>;
   }
   const byId = new Map(items.map((item) => [item.id, item]));
   const placedIds = new Set<string>();

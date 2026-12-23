@@ -12,19 +12,19 @@ interface InterviewForkActionsProps {
 }
 
 /**
- * Cross Question and A/B Fork, shared by pending questions and resolved Q&A
- * rows. Cross Question forks, in a bot's or a thread's chat into a thread of
+ * Cross question and A/B fork, shared by pending questions and resolved Q&A
+ * rows. Cross question forks, in a bot's or a thread's chat into a thread of
  * the bot.
  */
 export function InterviewForkActions(props: InterviewForkActionsProps) {
   const iconOnly = props.display === "icons";
   const kind = useTileChatTitleKind();
-  // A bot's or a thread's Cross Question asks in a thread of the bot, or
+  // A bot's or a thread's Cross question asks in a thread of the bot, or
   // forks where `/side` would: said so it holds either way.
   const crossQuestionLabel =
     kind === "bot" || kind === "thread"
       ? "Ask about this question"
-      : `Fork on this ${chatNoun(kind)}'s folder from this Q&A checkpoint`;
+      : `Ask about this question in a fork that uses this ${chatNoun(kind)}'s folder`;
   return (
     <div className="flex shrink-0 items-center gap-1">
       <TooltipWrapper
@@ -37,16 +37,16 @@ export function InterviewForkActions(props: InterviewForkActionsProps) {
           type="button"
           size={iconOnly ? "icon-xs" : "sm"}
           variant="muted"
-          aria-label="Cross Question"
+          aria-label="Cross question"
           disabled={props.disabled}
           onClick={() => props.onFork("cross-question")}
         >
           <MessageSquareQuote className="size-3.5" aria-hidden />
-          {iconOnly ? null : "Cross Question"}
+          {iconOnly ? null : "Cross question"}
         </Button>
       </TooltipWrapper>
       <TooltipWrapper
-        label="Fork into new worktrees carrying your working tree from this Q&A checkpoint"
+        label="Try another answer in a fork, in new worktrees with your current changes"
         side="top"
         sideOffset={undefined}
         align={undefined}
@@ -55,12 +55,12 @@ export function InterviewForkActions(props: InterviewForkActionsProps) {
           type="button"
           size={iconOnly ? "icon-xs" : "sm"}
           variant="muted"
-          aria-label="A/B Fork"
+          aria-label="A/B fork"
           disabled={props.disabled}
           onClick={() => props.onFork("ab-worktree")}
         >
           <Split className="size-3.5 rotate-90" aria-hidden />
-          {iconOnly ? null : "A/B Fork"}
+          {iconOnly ? null : "A/B fork"}
         </Button>
       </TooltipWrapper>
     </div>

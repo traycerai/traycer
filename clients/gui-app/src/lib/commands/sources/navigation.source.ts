@@ -1,7 +1,6 @@
 /**
  * Root:
- *   - Open Tasks (flat, filtered out on `/epics`)
- *   - Open App Settings (sub-page entry; displays the live
+ *   - Open settings… (sub-page entry; displays the live
  *     `app.settings.open` chord so keyboard users see the direct
  *     shortcut even though the palette row opens a section picker)
  *
@@ -35,13 +34,12 @@ export const navigationSource: ReactCommandSource = {
     const sectionItems = SETTINGS_SUBPAGE.useItems(ctx);
     return useMemo<ReadonlyArray<CommandItem>>(() => {
       const items: Array<CommandItem> = [];
-      if (ctx.pathname !== "/epics") items.push(OPEN_EPICS_ITEM);
       items.push(buildSettingsEntryItem(settingsChord, sectionItems));
       if (import.meta.env.DEV) {
         items.push(ARTIFACT_PROOF_ITEM);
       }
       return items;
-    }, [ctx.pathname, settingsChord, sectionItems]);
+    }, [settingsChord, sectionItems]);
   },
 };
 
@@ -55,19 +53,6 @@ const ARTIFACT_PROOF_ITEM: CommandItem = {
   shortcut: null,
   actionId: null,
   run: (ctx) => ctx.router.navigateSettingsSection("dev-artifact-proof"),
-  subpage: null,
-};
-
-const OPEN_EPICS_ITEM: CommandItem = {
-  id: "nav:epics",
-  label: "Open Tasks",
-  description: null,
-  keywords: ["tasks", "epics", "history", "list", "browse"],
-  group: "navigation",
-  scope: "actions",
-  shortcut: null,
-  actionId: null,
-  run: (ctx) => ctx.router.navigateToEpicList(),
   subpage: null,
 };
 
@@ -92,7 +77,7 @@ function buildSettingsEntryItem(
 ): CommandItem {
   return {
     id: "nav:settings",
-    label: "Open App Settings",
+    label: "Open settings…",
     description: null,
     keywords: withSubpageLabels(
       ["settings", "preferences", "config"],

@@ -193,7 +193,7 @@ describe("rate-limit banner task-wide switch", () => {
       name: "Switch to Fresh profile",
     });
     const menuTrigger = screen.getByRole("button", {
-      name: "Choose another profile",
+      name: "More profiles",
     });
     const group = primaryAction.closest('[data-slot="button-group"]');
 
@@ -229,7 +229,7 @@ describe("rate-limit banner task-wide switch", () => {
     });
 
     const menuTrigger = screen.getByRole("button", {
-      name: "Choose another profile",
+      name: "More profiles",
     });
     fireEvent.focus(menuTrigger);
     expect((await screen.findByRole("tooltip")).textContent).toBe(
@@ -275,13 +275,13 @@ describe("rate-limit banner task-wide switch", () => {
     ).toBeDefined();
 
     fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Choose another profile" }),
+      screen.getByRole("button", { name: "More profiles" }),
     );
     expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe(
       "true",
     );
     fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Choose another profile" }),
+      screen.getByRole("button", { name: "More profiles" }),
     );
     expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe(
       "true",
@@ -306,7 +306,7 @@ describe("rate-limit banner task-wide switch", () => {
       onSwitchProfileForTask,
     });
     fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Choose another profile" }),
+      screen.getByRole("button", { name: "More profiles" }),
     );
     fireEvent.click(screen.getByRole("menuitem", { name: /Second profile/ }));
     expect(onSwitchProfile).toHaveBeenCalledWith(SECOND.profileId);
@@ -353,7 +353,7 @@ describe("rate-limit banner task-wide switch", () => {
       onSwitchProfileForTask: () => undefined,
     });
     fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Choose another profile" }),
+      screen.getByRole("button", { name: "More profiles" }),
     );
     const row = screen.getByRole("menuitem", { name: /Second profile/ });
     expect(row.getAttribute("aria-disabled")).toBe("true");
@@ -465,7 +465,7 @@ describe("rate-limit banner task-wide switch", () => {
     ).toBeDefined();
 
     fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Choose another profile" }),
+      screen.getByRole("button", { name: "More profiles" }),
     );
 
     // Opening is passive: presentation is cache-only; no refresh is issued.
@@ -522,7 +522,7 @@ describe("rate-limit banner task-wide switch", () => {
     });
 
     fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Choose another profile" }),
+      screen.getByRole("button", { name: "More profiles" }),
     );
     const row = screen.getByRole("menuitem", { name: /Fresh profile/ });
     // Real focus, matching Radix's genuine auto-focus-on-open: with a

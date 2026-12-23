@@ -267,7 +267,7 @@ describe("<ToolSegment /> A2A send refusals", () => {
 
       // The card is closed: its message body, and the copy button inside it,
       // are not mounted. The refusal is visible all the same.
-      expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
       expect(screen.getByTestId("a2a-send-refusal").textContent).toBe(sentence);
       expect(screen.queryByText("Error")).toBeNull();
       // The tool badge reads "error" in the DOM (CSS uppercases it), so the
@@ -281,7 +281,7 @@ describe("<ToolSegment /> A2A send refusals", () => {
 
     openSend();
 
-    expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
     expect(screen.getByTestId("a2a-send-refusal").textContent).toBe(
       TEAM_SENTENCE,
     );

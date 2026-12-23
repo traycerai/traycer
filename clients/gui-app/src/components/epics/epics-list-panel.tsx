@@ -37,6 +37,7 @@ import { ContextMenuItem } from "@/components/ui/context-menu";
 import {
   HistoryOpenInBackgroundMenuItem,
   HistoryOpenInNewWindowMenuItem,
+  HistoryOpenMenuItem,
 } from "@/components/epics/history-row-open-menu-items";
 import { openHistoryItemInBackground } from "@/components/epics/open-history-item-in-background";
 import {
@@ -1385,6 +1386,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
         }}
         title={describeDeleteTitle(pendingDeleteIds, items)}
         description={describeDeleteDescription(pendingDeleteIds)}
+        taskIds={pendingDeleteIds}
         isCheckingWorktrees={worktreeCandidatesFetching}
         onConfirm={handleConfirmDelete}
         candidates={worktreeCandidates}
@@ -1657,9 +1659,9 @@ function PanelChromeBar(props: {
  */
 function describeDeleteDescription(ids: ReadonlyArray<string> | null): string {
   if (ids !== null && ids.length > 1) {
-    return "This deletes every selected task, including any not on screen. This action cannot be undone.";
+    return "This deletes every selected task, including any not on screen, with the conversations and artifacts in them. This can't be undone.";
   }
-  return "This action cannot be undone.";
+  return "The conversations and artifacts in it are deleted too. This can't be undone.";
 }
 
 function describeDeleteTitle(
@@ -2326,11 +2328,17 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
       sweepControl={
         <HistoryRowSweepControl sweep={rowSweep} displayTitle={displayTitle} />
       }
-      sweepMenuItem={
-        rowSweep.canSweep ? <HistorySweepMenuItem sweep={rowSweep} /> : null
-      }
       hasSweepControl={rowSweep.isVisible}
-      contextMenuItems={
+      openMenuItems={
+        <>
+          <HistoryOpenMenuItem onSelect={openEpic} />
+          <HistoryOpenInBackgroundMenuItem item={item} isOpen={isOpen} />
+          {openInNewWindowAvailable ? (
+            <HistoryOpenInNewWindowMenuItem onSelect={openInNewWindow} />
+          ) : null}
+        </>
+      }
+      organizeMenuItems={
         isPhase ? null : (
           <>
             {selectionMode ? null : (
@@ -2344,16 +2352,22 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
               </ContextMenuItem>
             )}
             <HistoryTaskOrganizationMenu item={item} canEdit={canEditTitle} />
-            <HistoryOpenInBackgroundMenuItem item={item} isOpen={isOpen} />
+          </>
+        )
+      }
+      removeMenuItems={
+        selectionMode ? null : (
+          <>
+            <HistorySweepMenuItem sweep={rowSweep} />
+            <HistoryDeleteMenuItem
+              epicId={item.epicId}
+              canDelete={canDeleteItem}
+              onRequestDelete={onRequestDelete}
+            />
           </>
         )
       }
       organization={{ canEdit: canEditTitle }}
-      openInNewWindowControl={
-        openInNewWindowAvailable ? (
-          <HistoryOpenInNewWindowMenuItem onSelect={openInNewWindow} />
-        ) : null
-      }
       onSetPinned={onSetPinned}
       isPinPending={isPinPending}
       pinAlwaysVisible={false}
@@ -2532,7 +2546,7 @@ function HistoryRowSweepControl(props: {
             <Paintbrush />
           </Button>
         </TooltipTrigger>
-        <TooltipContent>Sweep this task's worktrees</TooltipContent>
+        <TooltipContent>Sweep: remove this task's worktrees</TooltipContent>
       </Tooltip>
     );
   }
@@ -2572,7 +2586,26 @@ function HistorySweepMenuItem(props: {
       data-testid="epics-list-row-sweep-menu"
     >
       <Paintbrush />
-      Sweep Worktrees…
+      Sweep worktrees…
+    </ContextMenuItem>
+  );
+}
+
+/** Left out where the task cannot be deleted; the row's own button says why. */
+function HistoryDeleteMenuItem(props: {
+  readonly epicId: string;
+  readonly canDelete: boolean;
+  readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
+}): ReactNode {
+  if (!props.canDelete) return null;
+  return (
+    <ContextMenuItem
+      variant="destructive"
+      onSelect={() => props.onRequestDelete([props.epicId])}
+      data-testid="epics-list-row-delete-menu"
+    >
+      <Trash2 />
+      Delete task…
     </ContextMenuItem>
   );
 }
@@ -2648,21 +2681,26 @@ function HistoryRowDeleteControl(props: {
 }): ReactNode {
   if (props.canDeleteItem) {
     return (
-      <Button
-        type="button"
-        variant="muted-destructive"
-        size="icon-sm"
-        aria-label={`Delete ${historyItemDisplayTitle(props.item)}`}
-        aria-haspopup="dialog"
-        data-history-row-action=""
-        data-testid="epics-list-row-delete"
-        className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
-        onClick={() => {
-          props.onRequestDelete([props.item.epicId]);
-        }}
-      >
-        <Trash2 />
-      </Button>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            type="button"
+            variant="muted-destructive"
+            size="icon-sm"
+            aria-label={`Delete ${historyItemDisplayTitle(props.item)}`}
+            aria-haspopup="dialog"
+            data-history-row-action=""
+            data-testid="epics-list-row-delete"
+            className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
+            onClick={() => {
+              props.onRequestDelete([props.item.epicId]);
+            }}
+          >
+            <Trash2 />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>Delete task…</TooltipContent>
+      </Tooltip>
     );
   }
   return (

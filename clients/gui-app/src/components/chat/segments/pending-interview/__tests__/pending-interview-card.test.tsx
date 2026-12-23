@@ -505,18 +505,21 @@ function cardElement(args: {
   );
 }
 
+/** The button that sends the answers, named for how many there are. */
+const SEND = /^Send answers?$/;
+
 function card(): HTMLElement {
   return screen.getByTestId("interview-card");
 }
 
-// The proceed (Next/Submit) action button, identified by its exact accessible
+// The proceed (Next/Send) action button, identified by its exact accessible
 // name - distinct from the pager's "Next question" / "Previous question"
 // buttons. `PrimaryActionShortcutHint` marks its chord `aria-hidden`, so the
 // name carries no "↵"; the anchored regex is what rules out "Next question"
 // matching "Next".
 function proceedButton(): HTMLButtonElement {
   return screen.getByRole<HTMLButtonElement>("button", {
-    name: /^(Submit|Next)$/,
+    name: /^(Send answers?|Next)$/,
   });
 }
 
@@ -601,7 +604,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
   it("keeps the Submit shortcut keycaps at the primary action contrast", () => {
     renderCard([singleSelect("free", "Describe it", [])], vi.fn(), null);
 
-    const submit = screen.getByRole("button", { name: "Submit" });
+    const submit = screen.getByRole("button", { name: SEND });
     const keycaps = submit.querySelectorAll('[data-slot="kbd"]');
     expect(keycaps).toHaveLength(2);
     for (const keycap of keycaps) {
@@ -691,7 +694,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     });
 
     const submit = screen.getByRole<HTMLButtonElement>("button", {
-      name: /^Submit$/,
+      name: SEND,
     });
     expect(submit.disabled).toBe(true);
 
@@ -725,7 +728,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     });
 
     const submit = screen.getByRole<HTMLButtonElement>("button", {
-      name: /^Submit$/,
+      name: SEND,
     });
     expect(submit.disabled).toBe(false);
     fireEvent.click(submit);
@@ -753,7 +756,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       ]?.["interview-1"],
     ).toBeDefined();
 
-    fireEvent.click(screen.getByRole("button", { name: /Submit/ }));
+    fireEvent.click(screen.getByRole("button", { name: SEND }));
 
     // Clearing is deferred to the host interviewAnswered frame; the isolated
     // card never clears on dispatch acceptance.
@@ -826,7 +829,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     );
 
     const submitWhileBusy = screen.getByRole<HTMLButtonElement>("button", {
-      name: /Submit/,
+      name: SEND,
     });
     const skipWhileBusy = screen.getByRole<HTMLButtonElement>("button", {
       name: /Skip/,
@@ -865,7 +868,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       </TooltipProvider>,
     );
     const submitUnlocked = screen.getByRole<HTMLButtonElement>("button", {
-      name: /Submit/,
+      name: SEND,
     });
     expect(submitUnlocked.disabled).toBe(false);
     expect(
@@ -1045,11 +1048,11 @@ describe("PendingInterviewCard keyboard navigation", () => {
     ).toBe(true);
     expect(
       screen.getByRole<HTMLButtonElement>("button", {
-        name: "Cross Question",
+        name: "Cross question",
       }).disabled,
     ).toBe(true);
     expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "A/B Fork" })
+      screen.getByRole<HTMLButtonElement>("button", { name: "A/B fork" })
         .disabled,
     ).toBe(true);
     // Option and Other affordances must be natively disabled too, not just
@@ -1065,8 +1068,8 @@ describe("PendingInterviewCard keyboard navigation", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "2. Beta" }));
     fireEvent.click(screen.getByRole("button", { name: "Other" }));
-    fireEvent.click(screen.getByRole("button", { name: "Cross Question" }));
-    fireEvent.click(screen.getByRole("button", { name: "A/B Fork" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cross question" }));
+    fireEvent.click(screen.getByRole("button", { name: "A/B fork" }));
     fireEvent.keyDown(card(), { key: "2" });
     fireEvent.keyDown(card(), { key: "ArrowRight" });
     fireEvent.keyDown(card(), { key: "Enter", metaKey: true });
@@ -1680,10 +1683,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
       // sends what the user actually picked. A green assertion above must not
       // be the card having silently lost the answer instead.
       expect(
-        screen.getByRole<HTMLButtonElement>("button", { name: "Submit" })
-          .disabled,
+        screen.getByRole<HTMLButtonElement>("button", { name: SEND }).disabled,
       ).toBe(false);
-      fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
       expect(onSubmit).toHaveBeenCalledWith(
         "interview-1",
         expect.arrayContaining([
@@ -1809,8 +1811,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
       // so a green assertion above cannot be the card having submitted and
       // moved on.
       expect(
-        screen.getByRole<HTMLButtonElement>("button", { name: "Submit" })
-          .disabled,
+        screen.getByRole<HTMLButtonElement>("button", { name: SEND }).disabled,
       ).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -2260,7 +2261,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     const textarea = screen.getByLabelText("Interview answer");
     fireEvent.change(textarea, { target: { value: "typed details" } });
     fireEvent.keyDown(card(), { key: "1" });
-    fireEvent.click(screen.getByRole("button", { name: /Submit/ }));
+    fireEvent.click(screen.getByRole("button", { name: SEND }));
 
     expect(onSubmit).toHaveBeenCalledWith("interview-1", [
       expect.objectContaining({
@@ -2328,7 +2329,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     expect(screen.getByText("Second question?")).toBeTruthy();
 
     const submit = screen.getByRole<HTMLButtonElement>("button", {
-      name: /Submit/,
+      name: SEND,
     });
     expect(submit.disabled).toBe(false);
     fireEvent.click(submit);
@@ -2344,7 +2345,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     renderCard([singleSelect("q", "Question?", ["Alpha"])], onSubmit, null);
 
     const submit = screen.getByRole<HTMLButtonElement>("button", {
-      name: /Submit/,
+      name: SEND,
     });
     fireEvent.click(submit);
 
@@ -2386,7 +2387,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "2. Same" }));
-    fireEvent.click(screen.getByRole("button", { name: /Submit/ }));
+    fireEvent.click(screen.getByRole("button", { name: SEND }));
 
     expect(onSubmit.mock.calls).toEqual([
       [
@@ -2478,7 +2479,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     ).toBeUndefined();
 
     fireEvent.click(screen.getByRole("button", { name: "Next question" }));
-    fireEvent.click(screen.getByRole("button", { name: /Submit/ }));
+    fireEvent.click(screen.getByRole("button", { name: SEND }));
 
     expect(onSubmit).toHaveBeenCalledWith("interview-1", [
       expect.objectContaining({
@@ -2513,7 +2514,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "2. Same" }));
-    fireEvent.click(screen.getByRole("button", { name: /Submit/ }));
+    fireEvent.click(screen.getByRole("button", { name: SEND }));
 
     expect(onSubmit.mock.calls[0]?.[1]?.[0]?.selection).toEqual({
       questionIndex: 0,
@@ -2547,7 +2548,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
     fireEvent.change(screen.getByLabelText("Other answer"), {
       target: { value: "Custom" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /Submit/ }));
+    fireEvent.click(screen.getByRole("button", { name: SEND }));
 
     expect(onSubmit.mock.calls[0]?.[1]?.[0]?.selection).toEqual({
       questionIndex: 0,
@@ -3065,7 +3066,7 @@ describe("PendingInterviewCard choice mode chrome", () => {
     );
 
     expect(screen.getByTestId("interview-choice-mode-hint").textContent).toBe(
-      "Pick any, then Submit",
+      "Pick any",
     );
     expect(
       document.querySelectorAll('[data-interview-choice-glyph="checkbox"]'),
@@ -3086,7 +3087,7 @@ describe("PendingInterviewCard choice mode chrome", () => {
     );
 
     expect(screen.getByTestId("interview-choice-mode-hint").textContent).toBe(
-      "Pick any, then Next",
+      "Pick any",
     );
   });
 

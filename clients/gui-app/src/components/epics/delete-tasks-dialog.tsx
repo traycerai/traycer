@@ -17,6 +17,7 @@ interface DeleteTasksDialogProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly title: string;
   readonly description: string;
+  readonly taskIds: ReadonlyArray<string> | null;
   readonly isCheckingWorktrees: boolean;
   readonly onConfirm: () => void;
   /**
@@ -90,8 +91,8 @@ export function DeleteTasksDialog(props: DeleteTasksDialogProps) {
               id="delete-tasks-worktree-description"
               className="mt-1 text-ui-xs leading-relaxed text-muted-foreground"
             >
-              Only worktrees on this host no longer used by any other Task are
-              shown. Proven-removable worktrees are pre-selected.
+              Worktrees on this host that no other task uses. The ones with
+              nothing to lose are selected.
             </p>
             <ul className="mt-3 flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain rounded-lg border border-border/60 bg-background/40 p-1">
               {candidates.map((candidate) => (
@@ -135,12 +136,24 @@ export function DeleteTasksDialog(props: DeleteTasksDialogProps) {
                 variant={undefined}
               />
             ) : null}
-            Delete
+            {deleteTasksLabel(
+              props.taskIds?.length ?? 0,
+              candidates.filter((candidate) =>
+                isPathChecked(candidate.worktreePath),
+              ).length,
+            )}
           </Button>
         </div>
       </DialogContent>
     </Dialog>
   );
+}
+
+/** Names everything the press deletes, ticked worktrees included. */
+function deleteTasksLabel(taskCount: number, worktreeCount: number): string {
+  const tasks = taskCount === 1 ? "task" : `${taskCount} tasks`;
+  if (worktreeCount === 0) return `Delete ${tasks}`;
+  return `Delete ${tasks} and ${worktreeCount} ${worktreeCount === 1 ? "worktree" : "worktrees"}`;
 }
 
 function WorktreeCleanupRow(props: {
@@ -171,7 +184,7 @@ function WorktreeCleanupRow(props: {
     hint = (
       <span className="mt-0.5 flex items-center gap-1 text-ui-xs text-warning-foreground">
         <AlertTriangle className="size-3 shrink-0" aria-hidden />
-        Detached HEAD — commits could be orphaned by removal
+        Not on a branch, so its commits could be lost
       </span>
     );
   } else if (
@@ -198,13 +211,13 @@ function WorktreeCleanupRow(props: {
     hint = (
       <span className="mt-0.5 flex items-center gap-1 text-ui-xs text-warning-foreground">
         <AlertTriangle className="size-3 shrink-0" aria-hidden />
-        Local-only commits not on the default branch — never pushed
+        Has commits that were never pushed
       </span>
     );
   } else if (status === null) {
     hint = (
       <span className="mt-0.5 block text-ui-xs text-muted-foreground">
-        Branch status unverified — unpushed work not proven
+        Could not check for unpushed work
       </span>
     );
   }

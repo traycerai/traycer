@@ -491,7 +491,7 @@ export abstract class ComposerMentionProvider {
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
     return {
       header: this.label,
-      empty: `No matching ${this.label.toLowerCase()}`,
+      empty: `No ${this.label.toLowerCase()} match`,
     };
   }
 
@@ -522,9 +522,9 @@ export abstract class ComposerMentionProvider {
  */
 class HostMentionProvider extends ComposerMentionProvider {
   readonly id = "hosts" as const;
-  readonly rootOrder = 4;
+  readonly rootOrder = 130;
   protected readonly label = "Hosts";
-  protected readonly description = "Hosts";
+  protected readonly description = "";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (context.hostCount === 0) return null;
@@ -544,9 +544,9 @@ class HostMentionProvider extends ComposerMentionProvider {
 
 class FileMentionProvider extends ComposerMentionProvider {
   readonly id = "files" as const;
-  readonly rootOrder = 10;
+  readonly rootOrder = 0;
   protected readonly label = "Files";
-  protected readonly description = "Files in a folder";
+  protected readonly description = "Search by name or path";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (context.roots.length === 0) return null;
@@ -603,9 +603,9 @@ class FileMentionProvider extends ComposerMentionProvider {
 
 class FolderMentionProvider extends ComposerMentionProvider {
   readonly id = "folders" as const;
-  readonly rootOrder = 20;
+  readonly rootOrder = 5;
   protected readonly label = "Folders";
-  protected readonly description = "Linked folders";
+  protected readonly description = "";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (context.roots.length === 0) return null;
@@ -662,9 +662,9 @@ class FolderMentionProvider extends ComposerMentionProvider {
 
 class WorktreeMentionProvider extends ComposerMentionProvider {
   readonly id = "worktree" as const;
-  readonly rootOrder = 25;
+  readonly rootOrder = 40;
   protected readonly label = "Worktrees";
-  protected readonly description = "Git worktrees";
+  protected readonly description = "";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (context.roots.length === 0) return null;
@@ -785,7 +785,7 @@ class GitMentionProvider extends ComposerMentionProvider {
         ),
         navigateEntry({
           id: "git-step:branches",
-          label: "Diff against branch...",
+          label: "Diff against branch…",
           detail: "",
           description: "Branches",
           icon: gitIcon(),
@@ -793,7 +793,7 @@ class GitMentionProvider extends ComposerMentionProvider {
         }),
         navigateEntry({
           id: "git-step:commits",
-          label: "Diff against commit...",
+          label: "Diff against commit…",
           detail: "",
           description: "Commits",
           icon: gitIcon(),
@@ -816,20 +816,20 @@ class GitMentionProvider extends ComposerMentionProvider {
       return { header: "Choose folder", empty: "No attached folders" };
     }
     if (step.stepId === "branches") {
-      return { header: "Branches", empty: "No matching branches" };
+      return { header: "Branches", empty: "No branches match" };
     }
     if (step.stepId === "commits") {
-      return { header: "Commits", empty: "No matching commits" };
+      return { header: "Commits", empty: "No commits match" };
     }
-    return { header: "Git", empty: "No matching git context" };
+    return { header: "Git", empty: "No branches or commits match" };
   }
 }
 
 class EpicMentionProvider extends ComposerMentionProvider {
   readonly id = "epic" as const;
-  readonly rootOrder = 40;
-  protected readonly label = "Task";
-  protected readonly description = "Accessible tasks";
+  readonly rootOrder = 90;
+  protected readonly label = "Tasks";
+  protected readonly description = "";
 
   rootEntry(_context: ComposerMentionProviderContext): MentionMenuEntry | null {
     return providerEntry({
@@ -875,15 +875,15 @@ class EpicMentionProvider extends ComposerMentionProvider {
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
-    return { header: "Tasks", empty: "No matching tasks" };
+    return { header: "Tasks", empty: "No tasks match" };
   }
 }
 
 class TeamMemberMentionProvider extends ComposerMentionProvider {
   readonly id = "members" as const;
-  readonly rootOrder = 1;
+  readonly rootOrder = 80;
   protected readonly label = "Team members";
-  protected readonly description = "People on this team";
+  protected readonly description = "";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (
@@ -955,9 +955,9 @@ class TeamMemberMentionProvider extends ComposerMentionProvider {
  */
 class TaskBotMentionProvider extends ComposerMentionProvider {
   readonly id = "bots" as const;
-  readonly rootOrder = 0;
+  readonly rootOrder = 50;
   protected readonly label = "Bots";
-  protected readonly description = "Task bots";
+  protected readonly description = "";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (context.currentEpicId === null || context.botEntries.length === 0)
@@ -994,7 +994,7 @@ class TaskBotMentionProvider extends ComposerMentionProvider {
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
-    return { header: "Bots", empty: "No bots available" };
+    return { header: "Bots", empty: "No bots match" };
   }
 }
 
@@ -1006,9 +1006,9 @@ class TaskBotMentionProvider extends ComposerMentionProvider {
  */
 class TaskThreadMentionProvider extends ComposerMentionProvider {
   readonly id = "threads" as const;
-  readonly rootOrder = 43;
+  readonly rootOrder = 60;
   protected readonly label = "Threads";
-  protected readonly description = "Task threads";
+  protected readonly description = "";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (context.currentEpicId === null || context.threadEntries.length === 0)
@@ -1039,7 +1039,7 @@ class TaskThreadMentionProvider extends ComposerMentionProvider {
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
-    return { header: "Threads", empty: "No threads available" };
+    return { header: "Threads", empty: "No threads match" };
   }
 }
 
@@ -1051,9 +1051,9 @@ class TaskThreadMentionProvider extends ComposerMentionProvider {
  */
 class WorkerMentionProvider extends ComposerMentionProvider {
   readonly id = "workers" as const;
-  readonly rootOrder = 45;
+  readonly rootOrder = 70;
   protected readonly label = "Workers";
-  protected readonly description = "Task workers";
+  protected readonly description = "";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (context.workerEntries.length === 0) return null;
@@ -1083,7 +1083,7 @@ class WorkerMentionProvider extends ComposerMentionProvider {
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
-    return { header: "Workers", empty: "No workers available" };
+    return { header: "Workers", empty: "No workers match" };
   }
 }
 
@@ -1096,9 +1096,9 @@ class WorkerMentionProvider extends ComposerMentionProvider {
  */
 class BrowserTabMentionProvider extends ComposerMentionProvider {
   readonly id = "browser-tab" as const;
-  readonly rootOrder = 47;
-  protected readonly label = "Browser";
-  protected readonly description = "Browser tabs";
+  readonly rootOrder = 100;
+  protected readonly label = "Browser tabs";
+  protected readonly description = "";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (context.browserTabEntries.length === 0) return null;
@@ -1125,7 +1125,7 @@ class BrowserTabMentionProvider extends ComposerMentionProvider {
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
-    return { header: "Browser tabs", empty: "No browser tabs available" };
+    return { header: "Browser tabs", empty: "No browser tabs match" };
   }
 }
 
@@ -1140,9 +1140,9 @@ class BrowserTabMentionProvider extends ComposerMentionProvider {
  */
 class TerminalMentionProvider extends ComposerMentionProvider {
   readonly id = "terminals" as const;
-  readonly rootOrder = 48;
+  readonly rootOrder = 110;
   protected readonly label = "Terminals";
-  protected readonly description = "Task terminals";
+  protected readonly description = "";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (context.currentEpicId === null) return null;
@@ -1170,7 +1170,7 @@ class TerminalMentionProvider extends ComposerMentionProvider {
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
-    return { header: "Terminals", empty: "No terminals available" };
+    return { header: "Terminals", empty: "No terminals found" };
   }
 }
 
@@ -1198,9 +1198,9 @@ export function isArtifactMentionStep(step: MentionFlowStep): boolean {
  */
 class ArtifactMentionProvider extends ComposerMentionProvider {
   readonly id = "artifacts" as const;
-  readonly rootOrder = 2;
+  readonly rootOrder = 10;
   protected readonly label = "Artifacts";
-  protected readonly description = "Task artifacts";
+  protected readonly description = "";
 
   rootEntry(_context: ComposerMentionProviderContext): MentionMenuEntry | null {
     return providerEntry({
@@ -1250,7 +1250,7 @@ class ArtifactMentionProvider extends ComposerMentionProvider {
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
     return {
       header: "Artifacts",
-      empty: "No artifacts available",
+      empty: "No artifacts found",
     };
   }
 
@@ -1299,19 +1299,16 @@ class GithubMentionProvider extends ComposerMentionProvider {
     this.section = section;
     const isPullRequests = section === "pull-requests";
     this.id = isPullRequests ? "pull-requests" : "issues";
-    // After Git's 30 (repo-flavoured context belongs beside it), before the
-    // Task category at 40.
+    // Between Git and Worktrees: repo-flavoured context belongs together.
     this.rootOrder = isPullRequests ? 32 : 34;
     this.label = isPullRequests ? "Pull requests" : "Issues";
-    this.description = isPullRequests
-      ? "Repository pull requests"
-      : "Repository issues";
+    this.description = "";
     this.emptyCopy = isPullRequests
-      ? "No matching pull requests"
-      : "No matching issues";
+      ? "No pull requests match"
+      : "No issues match";
     this.resolveLabel = isPullRequests
-      ? "Resolve in Pull requests..."
-      : "Resolve in Issues...";
+      ? "Look up in pull requests…"
+      : "Look up in issues…";
   }
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
@@ -1604,7 +1601,7 @@ class MentionProviderRegistry {
   // A property, so the menu can take it as its copy unbound.
   readonly menuCopy = (step: MentionFlowStep): MentionMenuCopy => {
     if (step.kind === "root") {
-      return { header: "Mentions", empty: "No matching mentions" };
+      return { header: "Mentions", empty: "Nothing matches" };
     }
     return this.provider(step.providerId).menuCopy(step);
   };

@@ -130,7 +130,7 @@ import {
   useCourierPointerBubbles,
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
-import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
+import { useCopyTextAction } from "@/components/courier/use-copy-text-action";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
@@ -988,7 +988,7 @@ function CourierTextItem({
   const quote = courierSegmentQuote(segment);
   const nextSteps = segment.nextSteps ?? [];
   const hasNextSteps = nextSteps.length > 0;
-  const copyText = useCopyTextEntry(segment.markdown);
+  const copyText = useCopyTextAction(segment.markdown);
   const at = courierSegmentTime(segment) ?? sentAt;
   const liftedFrom = courierLiftedSendCard(segment);
   const pointerBubbles = useCourierPointerBubbles();
@@ -999,7 +999,7 @@ function CourierTextItem({
       <CourierBubbleActions
         scope={scope}
         author={scope.botName}
-        more={[copyText]}
+        copy={copyText}
         react={<CourierSendReactPicker blockId={segment.id} />}
         edit={null}
         anchor={{ messageId: segment.id, at, text: segment.markdown }}
@@ -1420,7 +1420,7 @@ function AssistantElapsedFooter({
     <button
       type="button"
       data-testid="assistant-elapsed-footer"
-      className="flex w-fit cursor-default items-center gap-1.5 py-0.5 text-ui-sm text-muted-foreground"
+      className="flex w-fit cursor-default items-center gap-1.5 py-0.5 text-ui-sm text-muted-foreground transition-colors hover:text-foreground"
     >
       {elapsedContent}
     </button>
@@ -1473,24 +1473,31 @@ function AssistantReplyCopyButton({ text }: { text: string }) {
   const onClick = useCallback(() => copy(text), [copy, text]);
 
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={copied ? "Copied" : "Copy reply"}
-      data-testid="assistant-reply-copy"
-      className={cn(
-        "inline-flex size-6 shrink-0 items-center justify-center rounded-md",
-        "text-muted-foreground/70 transition-colors",
-        "hover:bg-accent hover:text-foreground",
-        "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-      )}
+    <TooltipWrapper
+      label={copied ? "Copied" : "Copy reply"}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
     >
-      {copied ? (
-        <Check className="size-3.5" aria-hidden />
-      ) : (
-        <Copy className="size-3.5" aria-hidden />
-      )}
-    </button>
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label={copied ? "Copied" : "Copy reply"}
+        data-testid="assistant-reply-copy"
+        className={cn(
+          "inline-flex size-6 shrink-0 items-center justify-center rounded-md",
+          "text-muted-foreground/70 transition-colors",
+          "hover:bg-accent hover:text-foreground",
+          "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+        )}
+      >
+        {copied ? (
+          <Check className="size-3.5" aria-hidden />
+        ) : (
+          <Copy className="size-3.5" aria-hidden />
+        )}
+      </button>
+    </TooltipWrapper>
   );
 }
 
@@ -1512,25 +1519,32 @@ function ReadAloudButton({
   if (!available) return null;
 
   return (
-    <button
-      ref={buttonRef}
-      type="button"
-      onClick={toggle}
-      aria-label={reading ? "Stop reading" : "Read reply aloud"}
-      data-testid="assistant-reply-read-aloud"
-      className={cn(
-        "inline-flex size-6 shrink-0 items-center justify-center rounded-md",
-        "text-muted-foreground/70 transition-colors",
-        "hover:bg-accent hover:text-foreground",
-        "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-      )}
+    <TooltipWrapper
+      label={reading ? "Stop reading" : "Read reply aloud"}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
     >
-      {reading ? (
-        <Square className="size-3" aria-hidden />
-      ) : (
-        <Volume2 className="size-3.5" aria-hidden />
-      )}
-    </button>
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={toggle}
+        aria-label={reading ? "Stop reading" : "Read reply aloud"}
+        data-testid="assistant-reply-read-aloud"
+        className={cn(
+          "inline-flex size-6 shrink-0 items-center justify-center rounded-md",
+          "text-muted-foreground/70 transition-colors",
+          "hover:bg-accent hover:text-foreground",
+          "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+        )}
+      >
+        {reading ? (
+          <Square className="size-3" aria-hidden />
+        ) : (
+          <Volume2 className="size-3.5" aria-hidden />
+        )}
+      </button>
+    </TooltipWrapper>
   );
 }
 
@@ -1806,7 +1820,7 @@ function AssistantMetaTooltip({
             <AssistantMetaRow label="Model" value={meta.modelLabel} />
           )}
           {reasoning === null ? null : (
-            <AssistantMetaRow label="Reasoning" value={reasoning} />
+            <AssistantMetaRow label="Effort" value={reasoning} />
           )}
           <AssistantSpeedMetaRow meta={meta} />
           {meta.costUsd !== null && meta.costUsd > 0 ? (

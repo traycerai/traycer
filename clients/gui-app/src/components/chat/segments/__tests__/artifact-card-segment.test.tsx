@@ -387,7 +387,7 @@ describe("<ArtifactCardSegment />", () => {
     expect(screen.getByText("Updated")).toBeTruthy();
     expect(screen.getByText("Wire the card")).toBeTruthy();
     // Live ticket status appears in the secondary kind + status line.
-    expect(screen.getByText("Ticket · In Progress")).toBeTruthy();
+    expect(screen.getByText(/^Ticket · In progress$/i)).toBeTruthy();
   });
 
   it("renders a delete from the tombstone: strikethrough title, no Open, '−' badge", () => {

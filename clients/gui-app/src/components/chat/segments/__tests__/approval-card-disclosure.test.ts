@@ -206,12 +206,14 @@ describe("judgeUnavailableCause", () => {
 describe("judgeCouldNotRunSentence", () => {
   it("names the cause when one is given", () => {
     expect(judgeCouldNotRunSentence("not signed in")).toBe(
-      "The judge couldn't run: not signed in.",
+      "Auto mode couldn't check this: not signed in.",
     );
   });
 
   it("falls back to the bare sentence when there is no cause", () => {
-    expect(judgeCouldNotRunSentence(null)).toBe("The judge couldn't run.");
+    expect(judgeCouldNotRunSentence(null)).toBe(
+      "Auto mode couldn't check this.",
+    );
   });
 });
 
@@ -228,14 +230,14 @@ describe("judgeUnavailableHumanLine", () => {
         "auto: judge unavailable (traycer: not signed in)",
       ),
     ).toEqual({
-      sentence: "The judge couldn't run: traycer: not signed in.",
+      sentence: "Auto mode couldn't check this: traycer: not signed in.",
       fixInJudgeSettings: true,
     });
   });
 
   it("returns the bare couldn't-run sentence with the settings link for a cause-less did-not-run string", () => {
     expect(judgeUnavailableHumanLine("auto: no judge configured")).toEqual({
-      sentence: "The judge couldn't run.",
+      sentence: "Auto mode couldn't check this.",
       fixInJudgeSettings: true,
     });
   });
@@ -263,7 +265,7 @@ describe("judgeUnavailableHumanLine", () => {
       ),
     ).toEqual({
       sentence:
-        "You sent a new message while the judge was checking this, so it's asking you instead.",
+        "You sent a new message while Auto mode was checking this, so it's asking you instead.",
       fixInJudgeSettings: false,
     });
     expect(
@@ -272,7 +274,7 @@ describe("judgeUnavailableHumanLine", () => {
       ),
     ).toEqual({
       sentence:
-        "The workspace changed while the judge was checking this, so it's asking you instead.",
+        "The workspace changed while Auto mode was checking this, so it's asking you instead.",
       fixInJudgeSettings: false,
     });
   });
@@ -284,37 +286,37 @@ describe("judgeUnavailableHumanLine", () => {
   // so the link, which claims WHERE the fix is, stays off.
   it("falls back to the couldn't-run sentence, with no settings link, for an unrecognised 'auto: ' string", () => {
     expect(judgeUnavailableHumanLine("auto: judge went fishing")).toEqual({
-      sentence: "The judge couldn't run.",
+      sentence: "Auto mode couldn't check this.",
       fixInJudgeSettings: false,
     });
   });
 
   it("falls back to the couldn't-run sentence, with no settings link, for each recognised-but-uncategorised constant", () => {
     expect(judgeUnavailableHumanLine("auto: turn stopped")).toEqual({
-      sentence: "The judge couldn't run.",
+      sentence: "Auto mode couldn't check this.",
       fixInJudgeSettings: false,
     });
     expect(
       judgeUnavailableHumanLine("auto: judge preflight timed out"),
     ).toEqual({
-      sentence: "The judge couldn't run.",
+      sentence: "Auto mode couldn't check this.",
       fixInJudgeSettings: false,
     });
     expect(judgeUnavailableHumanLine("auto: judge tools unavailable")).toEqual({
-      sentence: "The judge couldn't run.",
+      sentence: "Auto mode couldn't check this.",
       fixInJudgeSettings: false,
     });
     expect(
       judgeUnavailableHumanLine("auto: account policy could not be read"),
     ).toEqual({
-      sentence: "The judge couldn't run.",
+      sentence: "Auto mode couldn't check this.",
       fixInJudgeSettings: false,
     });
   });
 
   it("keeps the settings link for the did-not-run constant that names no cause ('auto: judge failed')", () => {
     expect(judgeUnavailableHumanLine("auto: judge failed")).toEqual({
-      sentence: "The judge couldn't run.",
+      sentence: "Auto mode couldn't check this.",
       fixInJudgeSettings: true,
     });
   });
@@ -360,7 +362,8 @@ describe("judgeUnavailableHumanLine with an appended stage-one explanation", () 
         "auto: judge unavailable (the judge provider is not signed in) (This rewrites remote history.)",
       ),
     ).toEqual({
-      sentence: "The judge couldn't run: the judge provider is not signed in.",
+      sentence:
+        "Auto mode couldn't check this: the judge provider is not signed in.",
       fixInJudgeSettings: true,
     });
   });

@@ -101,7 +101,7 @@ function renderStatefulFooter(initial: string): ReadonlyArray<string> {
 }
 
 function thumb(): HTMLElement {
-  return screen.getByRole("slider", { name: "Thinking effort" });
+  return screen.getByRole("slider", { name: "Effort" });
 }
 
 function stops(): ReadonlyArray<HTMLElement> {
@@ -531,9 +531,7 @@ describe("<HarnessModelPickerModelSettingsFooter /> reasoning slider", () => {
   it("keeps the thinking-effort group's name in either control", () => {
     renderFooter(reasoningConfig("high", FOUR_OPTIONS, vi.fn()));
 
-    expect(
-      screen.getByRole("group", { name: "Thinking effort" }),
-    ).not.toBeNull();
+    expect(screen.getByRole("group", { name: "Effort" })).not.toBeNull();
   });
 
   it("refuses every route while the model's levels are disabled", () => {

@@ -89,7 +89,7 @@ describe("a pending question drawn in full", () => {
       fireEvent.click(
         within(card).getByRole("button", { name: "1. Option A" }),
       );
-      const submit = within(card).getByRole("button", { name: "Submit" });
+      const submit = within(card).getByRole("button", { name: "Send answer" });
       const skip = within(card).getByRole("button", { name: /^Skip/ });
       expect(submit.hasAttribute("disabled")).toBe(true);
       expect(skip.hasAttribute("disabled")).toBe(true);
@@ -123,7 +123,7 @@ describe("a pending question drawn in full", () => {
         .getByRole("button", { name: /^Skip/ })
         .hasAttribute("disabled"),
     ).toBe(false);
-    fireEvent.click(within(card).getByRole("button", { name: "Submit" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Send answer" }));
     expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
       "interviewAnswer",
     ]);

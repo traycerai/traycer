@@ -150,10 +150,10 @@ const TIER_PILL_CLASS: Record<WorktreeTier, string> = {
 };
 
 const NOTE_COPY: Record<NonNullable<EpicSweepWorktreeRow["note"]>, string> = {
-  shared: "Also used by a Task outside this sweep",
+  shared: "Also used by a task outside this sweep",
   "in-use": "In use",
-  checking: "Still checking — facts unverified",
-  "not-landed": "Not proven landed — work here may be lost",
+  checking: "Still checking",
+  "not-landed": "May hold work that is not merged",
 };
 
 /**
@@ -1242,8 +1242,8 @@ function SweepChooseHeader(props: {
           {sweepDialogTitle(props.taskCount, props.taskTitle)}
         </DialogTitle>
         <DialogDescription className="wrap-anywhere">
-          Choose the worktrees to remove from this host. Proven-safe worktrees
-          are selected for you.
+          Choose the worktrees to remove from this host. The ones with nothing
+          to lose are selected.
         </DialogDescription>
         {host?.chip}
       </div>

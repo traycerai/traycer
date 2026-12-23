@@ -426,7 +426,7 @@ describe("useMentionItems mounted publication", () => {
     await waitFor(() => expect(mentionDirectory.subscribed).toBe(false));
   });
 
-  it("lists Hosts once, after Artifacts and before the workspace categories", async () => {
+  it("lists Hosts once, last", async () => {
     mentionDirectory.data = [
       { hostId: "studio-1", label: "Studio", kind: "personal" },
     ];
@@ -435,13 +435,13 @@ describe("useMentionItems mounted publication", () => {
     renderMentionItems(pickerStore, null);
     await waitFor(() => {
       expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
-        "provider:artifacts",
-        "provider:hosts",
         "provider:files",
         "provider:folders",
-        "provider:worktree",
+        "provider:artifacts",
         "provider:git",
+        "provider:worktree",
         "provider:epic",
+        "provider:hosts",
       ]);
     });
   });

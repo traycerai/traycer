@@ -1133,7 +1133,7 @@ test.describe("capsule yields to controls under its keys", () => {
       return {
         minimap:
           (hit?.closest('[data-testid="chat-turn-minimap"]') ?? null) !== null,
-        copy: (hit?.closest('button[aria-label="Copy text"]') ?? null) !== null,
+        copy: (hit?.closest('button[aria-label="Copy"]') ?? null) !== null,
       };
     });
     expect(target.minimap).toBe(true);

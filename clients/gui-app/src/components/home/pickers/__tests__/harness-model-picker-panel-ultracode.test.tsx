@@ -274,7 +274,7 @@ describe("the picker panel's Ultracode row with the global switch off", () => {
 
     const row = screen.getByTestId("picker-ultracode-row");
     const list = screen.getByRole("option").closest("[role='listbox']");
-    const effort = screen.getByRole("group", { name: "Thinking effort" });
+    const effort = screen.getByRole("group", { name: "Effort" });
     expect(list).not.toBeNull();
     expect(
       list !== null &&

@@ -7,7 +7,7 @@ import { ComposerSlotFileEditApprovalQueue } from "@/components/chat/segments/co
 /**
  * A `cautious` file-edit card (`chat.subscribe@1.20`) - an edit a user's ask
  * rule forced to a person - is treated as a cautious command card is: never
- * approved by "Approve all", which says how many it left, and marked on its
+ * approved by "Allow all", which says how many it left, and marked on its
  * own row. Its rule line shows as the command card's facts do.
  */
 
@@ -66,14 +66,14 @@ function threeRows(): ChatFileEditApprovalState[] {
 }
 
 describe("a cautious file-edit card in the queue", () => {
-  it("Approve all approves only the non-cautious rows and says how many it left; Deny all takes every row", () => {
+  it("Allow all approves only the non-cautious rows and says how many it left; Deny all takes every row", () => {
     const onDecision = vi.fn();
     renderQueue(threeRows(), onDecision);
     expect(
       screen.getByTestId("file-edit-approval-individual-count").textContent,
-    ).toBe("1 needs individual approval");
+    ).toBe("1 needs its own answer");
 
-    screen.getByRole("button", { name: /Approve all/ }).click();
+    screen.getByRole("button", { name: /Allow all/ }).click();
     expect(onDecision.mock.calls).toEqual([
       ["a", true],
       ["c", true],
@@ -97,16 +97,16 @@ describe("a cautious file-edit card in the queue", () => {
     expect(
       within(rowFor("b")).getByTestId("file-edit-approval-individual-marker")
         .textContent,
-    ).toBe("Needs individual approval");
+    ).toBe("Needs its own answer");
     expect(
       within(rowFor("c")).queryByTestId("file-edit-approval-individual-marker"),
     ).toBeNull();
 
-    within(rowFor("b")).getByRole("button", { name: "Approve" }).click();
+    within(rowFor("b")).getByRole("button", { name: "Allow" }).click();
     expect(onDecision).toHaveBeenCalledWith("b", true);
   });
 
-  it("says '2 need individual approval' in the plural", () => {
+  it("says '2 need their own answers' in the plural", () => {
     renderQueue(
       [
         fileEdit({ approvalId: "a" }),
@@ -117,10 +117,10 @@ describe("a cautious file-edit card in the queue", () => {
     );
     expect(
       screen.getByTestId("file-edit-approval-individual-count").textContent,
-    ).toBe("2 need individual approval");
+    ).toBe("2 need their own answers");
   });
 
-  it("disables Approve all when every row is cautious, and Deny all still works", () => {
+  it("disables Allow all when every row is cautious, and Deny all still works", () => {
     const onDecision = vi.fn();
     renderQueue(
       [
@@ -129,7 +129,7 @@ describe("a cautious file-edit card in the queue", () => {
       ],
       onDecision,
     );
-    expect(screen.getByRole("button", { name: /Approve all/ })).toHaveProperty(
+    expect(screen.getByRole("button", { name: /Allow all/ })).toHaveProperty(
       "disabled",
       true,
     );
@@ -153,7 +153,7 @@ describe("a cautious file-edit card in the queue", () => {
     ).toBeNull();
   });
 
-  it("control: no cautious row - no count line, no marker, Approve all takes every row", () => {
+  it("control: no cautious row - no count line, no marker, Allow all takes every row", () => {
     const onDecision = vi.fn();
     renderQueue(
       [fileEdit({ approvalId: "a" }), fileEdit({ approvalId: "b" })],
@@ -165,7 +165,7 @@ describe("a cautious file-edit card in the queue", () => {
     expect(
       screen.queryByTestId("file-edit-approval-individual-marker"),
     ).toBeNull();
-    screen.getByRole("button", { name: /Approve all/ }).click();
+    screen.getByRole("button", { name: /Allow all/ }).click();
     expect(onDecision.mock.calls).toEqual([
       ["a", true],
       ["b", true],
@@ -175,11 +175,11 @@ describe("a cautious file-edit card in the queue", () => {
   it("a lone cautious card shows no bulk bar and no marker, and its own Approve works", () => {
     const onDecision = vi.fn();
     renderQueue([fileEdit({ approvalId: "solo", cautious: true })], onDecision);
-    expect(screen.queryByRole("button", { name: /Approve all/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Allow all/ })).toBeNull();
     expect(
       screen.queryByTestId("file-edit-approval-individual-marker"),
     ).toBeNull();
-    within(rowFor("solo")).getByRole("button", { name: "Approve" }).click();
+    within(rowFor("solo")).getByRole("button", { name: "Allow" }).click();
     expect(onDecision).toHaveBeenCalledWith("solo", true);
   });
 });

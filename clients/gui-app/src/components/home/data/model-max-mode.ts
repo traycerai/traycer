@@ -13,7 +13,7 @@ export type MaxModeContext =
   | { kind: "none" };
 
 const MAX_MODE_COPY =
-  "Cursor lists this choice as Max Mode only, which uses a larger context window. On legacy request-based Cursor plans, Max Mode is billed at a higher rate.";
+  "Costs more on older Cursor plans that bill per request. Cursor only offers this choice in Max Mode.";
 
 export function maxModeTooltipCopy(): string {
   return MAX_MODE_COPY;

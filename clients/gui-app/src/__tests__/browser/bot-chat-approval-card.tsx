@@ -35,7 +35,7 @@ import "@/index.css";
  * `window.__botChatApprovals.decisions()` lists what the queue decided.
  *
  * Beside it, an edit's revert question held as the chat tile holds it (its
- * open state and its "Also revert artifacts" choice in the tile's UI state):
+ * open state and its "Also undo artifacts" choice in the tile's UI state):
  * `openRevertQuestion` and `revertCalls` drive and read it.
  */
 

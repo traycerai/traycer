@@ -1676,7 +1676,7 @@ describe("<HarnessModelPicker />", () => {
 
     const tooltipText = (await screen.findByRole("tooltip")).textContent;
     expect(tooltipText).toContain("GPT-5.5");
-    expect(tooltipText).toContain("Harness");
+    expect(tooltipText).toContain("Provider");
     expect(tooltipText).toContain("Codex");
     expect(tooltipText).toContain("Effort");
     expect(tooltipText).toContain("High");
@@ -4505,7 +4505,7 @@ describe("<HarnessModelPicker />", () => {
   }
 
   it.each(["PROFILE_NOT_READY", "E_INVALID_ARGUMENT"] as const)(
-    "asks the host for the browsed account's models again from Try again after %s, and lists them once it answers",
+    "asks the host for the browsed account's models again from Retry after %s, and lists them once it answers",
     async (code) => {
       const sentence =
         "The selected provider profile is not ready yet. Try again shortly.";
@@ -4520,7 +4520,7 @@ describe("<HarnessModelPicker />", () => {
 
       // The host now answers the browsed slot.
       queryMock.refusedModelSlots.delete("claude:work-profile");
-      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
       expect(queryMock.calls.modelRefetches.slice(refetchesBefore)).toEqual([
         "claude:work-profile",
@@ -4723,10 +4723,8 @@ describe("<HarnessModelPicker />", () => {
 
     await openPicker();
 
-    expect(
-      screen.getByRole("group", { name: "Thinking effort" }),
-    ).not.toBeNull();
-    const slider = screen.getByRole("slider", { name: "Thinking effort" });
+    expect(screen.getByRole("group", { name: "Effort" })).not.toBeNull();
+    const slider = screen.getByRole("slider", { name: "Effort" });
     expect(slider.getAttribute("aria-valuetext")).toBe("High");
 
     fireEvent.keyDown(slider, { key: "ArrowLeft" });
@@ -4754,9 +4752,7 @@ describe("<HarnessModelPicker />", () => {
 
     await openPicker();
 
-    expect(
-      screen.getByRole("group", { name: "Thinking effort" }),
-    ).not.toBeNull();
+    expect(screen.getByRole("group", { name: "Effort" })).not.toBeNull();
     expect(
       screen.getByRole("button", { name: "High" }).getAttribute("aria-pressed"),
     ).toBe("true");
@@ -6149,7 +6145,7 @@ describe("<HarnessModelPicker />", () => {
 
   describe("Max Mode", () => {
     const MAX_COPY =
-      "Cursor lists this choice as Max Mode only, which uses a larger context window. On legacy request-based Cursor plans, Max Mode is billed at a higher rate.";
+      "Costs more on older Cursor plans that bill per request. Cursor only offers this choice in Max Mode.";
     const maxModeMetadata = {
       maxMode: {
         chat: [{ reasoningEffort: null, fast: false }],

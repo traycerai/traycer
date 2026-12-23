@@ -30,7 +30,7 @@ const PANE = '[data-testid="chat-tile"]';
 const HEADER_CONTROL = '[data-testid="fixture-header-control"]';
 const COMPOSER = '[data-testid="fixture-composer"]';
 const CHIP = '[data-testid="courier-thread-chip"]';
-const NAMES = ["Reply", "Create thread", "Message details", "Copy text"];
+const NAMES = ["Reply", "Create thread", "Message details", "Copy"];
 /** What `ease-in` and the capsule's show easing compute to. */
 const EASE_IN = "cubic-bezier(0.4, 0, 1, 1)";
 const CAPSULE_SHOW_EASE = "cubic-bezier(0.2, 0.75, 0.25, 1)";
@@ -285,7 +285,7 @@ test.describe("desktop 1280x900", () => {
       "Edit",
       "Create thread",
       "Message details",
-      "Copy text",
+      "Copy",
     ]);
   });
 
@@ -374,7 +374,7 @@ test.describe("desktop 1280x900", () => {
     await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
 
     await hoverBubble(subject);
-    await subject.line.getByRole("button", { name: "Copy text" }).click();
+    await subject.line.getByRole("button", { name: "Copy" }).click();
     await expect(subject.group.getByRole("status")).toHaveText("Copied");
   });
 

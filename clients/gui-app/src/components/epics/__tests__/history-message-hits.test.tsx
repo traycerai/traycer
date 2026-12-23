@@ -429,7 +429,7 @@ describe("HistoryMessageHits: the header", () => {
     renderSection({});
 
     expect(
-      screen.getByRole("button", { name: "Refine in messages search" }),
+      screen.getByRole("button", { name: "Open in message search" }),
     ).toBeTruthy();
   });
 
@@ -753,7 +753,7 @@ describe("HistoryMessageHits: the standalone Messages pane", () => {
     const { onShowTasks } = renderSection({ query: "b", standalone: true });
 
     expect(
-      screen.getByText("Type 2 characters to search messages"),
+      screen.getByText("Type at least 2 characters to search messages"),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Show tasks" }));
     expect(onShowTasks).toHaveBeenCalledTimes(1);
@@ -764,7 +764,7 @@ describe("HistoryMessageHits: the standalone Messages pane", () => {
     renderSection({ query: "", standalone: true });
 
     expect(
-      screen.getByText("Type 2 characters to search messages"),
+      screen.getByText("Type at least 2 characters to search messages"),
     ).toBeTruthy();
   });
 
@@ -860,7 +860,7 @@ describe("HistoryMessageHits: loading and failure", () => {
 
     renderSection({});
 
-    expect(screen.getByText("No agents match.")).toBeTruthy();
+    expect(screen.getByText("Nothing matches")).toBeTruthy();
   });
 });
 
@@ -941,7 +941,7 @@ describe("HistoryMessageHits: the two ways out", () => {
 
     renderSection({ query: "  browser  " });
     fireEvent.click(
-      screen.getByRole("button", { name: "Refine in messages search" }),
+      screen.getByRole("button", { name: "Open in message search" }),
     );
 
     const state = useChatSearchStore.getState();

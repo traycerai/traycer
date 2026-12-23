@@ -4075,7 +4075,7 @@ async function waitForChatTileLoaded(): Promise<void> {
  */
 async function chooseOwnMessageAction(
   messageId: string,
-  action: "Edit" | "Delete",
+  action: "Edit" | "Delete message",
 ): Promise<void> {
   const trigger = await waitFor(() => {
     // The minimap's tick for the message carries its id too.
@@ -12940,16 +12940,16 @@ describe("<ChatTile />", () => {
     expect(measureFreeImageBytes()).toBe(beforeEdit);
   });
 
-  it("sends delete-message-suffix after inline confirmation", async () => {
+  it("sends delete-message-suffix once the delete is confirmed", async () => {
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
 
-    await chooseOwnMessageAction(hostUserMessage().messageId, "Delete");
+    await chooseOwnMessageAction(hostUserMessage().messageId, "Delete message");
     expect(chatHarness.sent).toHaveLength(0);
 
-    fireEvent.click(getButtonByAriaLabel("Confirm delete"));
+    fireEvent.click(screen.getByRole("button", { name: "Delete messages" }));
 
     expect(chatHarness.sent).toHaveLength(1);
     const frame = chatHarness.sent[0];
@@ -13729,7 +13729,7 @@ describe("<ChatTile />", () => {
       within(genericQueue).getByText("bun test | head -50"),
     ).not.toBeNull();
 
-    fireEvent.click(within(fileQueue).getByRole("button", { name: "Approve" }));
+    fireEvent.click(within(fileQueue).getByRole("button", { name: "Allow" }));
 
     expect(chatHarness.sent).toHaveLength(1);
     const frame = chatHarness.sent[0];
@@ -14179,7 +14179,7 @@ describe("<ChatTile />", () => {
 
       screen.getByTestId("approval-prompt");
       within(screen.getByTestId("approval-row")).getByRole("button", {
-        name: "Approve",
+        name: "Allow",
       });
       expect(screen.queryByTestId("courier-pending-approval")).toBeNull();
     });
@@ -14207,7 +14207,7 @@ describe("<ChatTile />", () => {
       await loadedAs({ access: "owner", canAct: true });
       requestMixed();
 
-      fireEvent.click(screen.getByRole("button", { name: /Approve all/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Allow all/ }));
 
       expect(decisionsSent()).toEqual([
         ["answerable-a", true],
@@ -14239,9 +14239,9 @@ describe("<ChatTile />", () => {
       });
 
       const buttons = [
-        screen.getByRole("button", { name: /Approve all/ }),
+        screen.getByRole("button", { name: /Allow all/ }),
         screen.getByRole("button", { name: /Deny all/ }),
-        ...screen.getAllByRole("button", { name: "Approve" }),
+        ...screen.getAllByRole("button", { name: "Allow" }),
         ...screen.getAllByRole("button", { name: "Deny" }),
       ];
       expect(buttons).toHaveLength(6);
@@ -14266,7 +14266,7 @@ describe("<ChatTile />", () => {
       const approve = (): void => {
         fireEvent.click(
           within(screen.getByTestId("approval-row")).getByRole("button", {
-            name: "Approve",
+            name: "Allow",
           }),
         );
       };
@@ -14475,11 +14475,11 @@ describe("<ChatTile />", () => {
     });
 
     expect(
-      await screen.findByRole("button", { name: "Cross Question" }),
+      await screen.findByRole("button", { name: "Cross question" }),
     ).not.toBeNull();
-    expect(screen.getByRole("button", { name: "A/B Fork" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "A/B fork" })).not.toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Cross Question" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cross question" }));
 
     const titleInput = await screen.findByLabelText("Fork worker title");
     if (!(titleInput instanceof HTMLInputElement)) {
@@ -14515,9 +14515,9 @@ describe("<ChatTile />", () => {
     });
 
     expect(
-      await screen.findByRole("button", { name: "Cross Question" }),
+      await screen.findByRole("button", { name: "Cross question" }),
     ).not.toBeNull();
-    expect(screen.getByRole("button", { name: "A/B Fork" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "A/B fork" })).not.toBeNull();
   });
 
   it("falls back to client-local last-used settings when the chat has no session settings", async () => {
@@ -20562,7 +20562,7 @@ describe("<ChatTile />", () => {
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
       const tile = renderHiddenStreamingTile();
       await waitForChatTileLoaded();
-      fireEvent.click(getButtonByAriaLabel("Edit message"));
+      fireEvent.click(getButtonByAriaLabel("Edit"));
       pasteInlineEditText(" updated");
       fireEvent.click(getButtonByAriaLabel("Send edit"));
       await waitFor(() => {
@@ -21480,7 +21480,9 @@ describe("<ChatTile />", () => {
       expect(retry).toHaveBeenCalledTimes(1);
 
       fireEvent.click(screen.getByTestId("chat-live-move-change-host"));
-      expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
+      expect(
+        screen.getByRole("dialog", { name: "Move to another host" }),
+      ).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(screen.queryByTestId("chat-live-move-failed")).toBeNull();
     });

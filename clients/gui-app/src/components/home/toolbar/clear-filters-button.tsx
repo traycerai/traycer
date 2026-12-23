@@ -10,7 +10,7 @@ export function ClearFiltersButton(props: ClearFiltersButtonProps) {
   return (
     <Button type="button" variant="muted" size="sm" onClick={onClick}>
       <X className="size-4" />
-      Clear
+      Clear filters
     </Button>
   );
 }
