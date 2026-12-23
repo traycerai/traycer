@@ -12,31 +12,22 @@ import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/sk
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { RELEASE_BOT_PICK, RELEASE_TASK_PICK } from "./skill-list-world";
 import {
-  bySource,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
-  WHOLE_ENVIRONMENT,
   answered,
   byBot,
-  chooseMode,
-  findListRow,
   findNotice,
   listedSkill,
   minutesAgo,
-  labeledModeSelectOf,
-  modeTooltipTriggerOf,
-  modeValue,
   mountSkillsPage,
   mountSkillsPageForPick,
   mountSkillsPageWithHandlers,
-  needsApprovalRowButtons,
   noticeIsShown,
   tooltipOf,
   unmountSkillsPage,
   waitingChange,
   whenQueryState,
-  openNeedsApproval,
   openPageTab,
 } from "./skill-store-test-support";
 
