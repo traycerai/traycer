@@ -73,8 +73,8 @@ import {
 } from "@/lib/skill-store/skills-pick";
 import type {
   DeletedSkill,
-  NewSkillsMode,
   SkillDerivation,
+  SkillList,
   SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
 import {
@@ -147,6 +147,7 @@ export function SkillsPage(props: {
     showTab(asked.opens === "activity" ? "activity" : "needs-approval"),
   );
   const page = useNeedsApprovalFromTop(pageOpen);
+  const settingsTab = useRef<HTMLButtonElement>(null);
   return (
     <SkillsPageShell
       description={reachLine}
@@ -181,7 +182,9 @@ export function SkillsPage(props: {
             />
           </TabsTrigger>
           <TabsTrigger value="deleted">Deleted</TabsTrigger>
-          <TabsTrigger value="settings">Settings</TabsTrigger>
+          <TabsTrigger ref={settingsTab} value="settings">
+            Settings
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="skills">
           <SkillListTab
@@ -204,8 +207,13 @@ export function SkillsPage(props: {
               <NeedsApproval
                 environment={environment}
                 rows={read.waiting}
-                newSkillsMode={read.newSkillsMode}
-                onChangeNewSkills={() => showTab("settings")}
+                newSkillsMode={read.list.newSkillsMode}
+                onChangeNewSkills={() => {
+                  showTab("settings");
+                  // The pressed button leaves with its tab, so the keyboard
+                  // goes on from the one it opened.
+                  settingsTab.current?.focus();
+                }}
                 onOpenReview={(row) =>
                   openManually({
                     kind: "review",
@@ -255,9 +263,9 @@ export function SkillsPage(props: {
   );
 }
 
-/** The list as last read. */
+/** The list as last read, with what the tabs draw from it. */
 interface ReadList {
-  readonly newSkillsMode: NewSkillsMode;
+  readonly list: SkillList;
   readonly rows: readonly ListRow[];
   /** What Needs approval lists. */
   readonly waiting: readonly WaitingRow[];
@@ -288,7 +296,7 @@ function useSkillLists(environment: SkillsPickEnvironment) {
     answer === null
       ? null
       : {
-          newSkillsMode: answer.newSkillsMode,
+          list: answer,
           rows: listRows(environment, answer),
           waiting: waitingRows(environment, answer.skills),
         };
@@ -360,7 +368,7 @@ function OpenedOverTabs(props: {
             environmentId={environmentId}
             skill={shown.skill}
             change={shown.change}
-            newSkillsMode={read.newSkillsMode}
+            newSkillsMode={read.list.newSkillsMode}
             steps={steps}
             onStep={openManually}
             onDecided={() => onDecided(shown)}
