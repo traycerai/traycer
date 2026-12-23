@@ -27,7 +27,7 @@ export function DesktopComposerExpansionFixture(): ReactElement {
       <div className="flex h-full w-full bg-background">
         <aside
           data-probe-sidebar=""
-          className="h-full w-60 shrink-0 border-r border-border bg-sidebar"
+          className="h-full w-1/5 shrink-0 border-r border-border bg-sidebar"
         />
         <main
           data-probe-tile=""

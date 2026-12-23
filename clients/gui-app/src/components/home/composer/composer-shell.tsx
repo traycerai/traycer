@@ -302,6 +302,46 @@ function hasOpenFloatingLayer(): boolean {
   );
 }
 
+function isShellVisibleAndInteractive(shell: HTMLElement): boolean {
+  if (!shell.isConnected) return false;
+  if (
+    shell.closest(
+      "[hidden], [inert], [aria-hidden='true'], [data-visible='false']",
+    ) !== null
+  ) {
+    return false;
+  }
+  const style = window.getComputedStyle(shell);
+  return style.display !== "none" && style.visibility !== "hidden";
+}
+
+/**
+ * Picks which expanded desktop composer owns an unhandled `Escape`:
+ * 1. When focus sits inside a visible expanded composer, only that composer
+ *    answers so another split pane cannot steal the keypress.
+ * 2. When focus sits outside every expanded composer, the last visible
+ *    expanded composer in DOM order answers, skipping mounted hidden tabs.
+ */
+function isEscapeTargetShell(shell: HTMLElement | null): boolean {
+  if (shell === null || !isShellVisibleAndInteractive(shell)) return false;
+  const active = document.activeElement;
+  if (active instanceof Element) {
+    const focusedExpanded = active.closest<HTMLElement>(
+      "[data-composer-expanded]",
+    );
+    if (
+      focusedExpanded !== null &&
+      isShellVisibleAndInteractive(focusedExpanded)
+    ) {
+      return focusedExpanded === shell;
+    }
+  }
+  const visibleExpanded = Array.from(
+    document.querySelectorAll<HTMLElement>("[data-composer-expanded]"),
+  ).filter(isShellVisibleAndInteractive);
+  return visibleExpanded.at(-1) === shell;
+}
+
 function isDesktopExpandShortcut(event: globalThis.KeyboardEvent): boolean {
   const modPressed = isMac()
     ? event.metaKey && !event.ctrlKey
@@ -336,7 +376,13 @@ function useDesktopComposerExpansionKeys(params: {
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.defaultPrevented) return;
       if (event.key === "Escape" && expanded) {
-        if (pickerStore.getState().open || hasOpenFloatingLayer()) return;
+        if (
+          !isEscapeTargetShell(sheetRef.current) ||
+          pickerStore.getState().open ||
+          hasOpenFloatingLayer()
+        ) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         onExpandedChange(false);
@@ -532,7 +578,7 @@ export interface ComposerAreaProps {
 function PhoneComposerSheetSlot({
   slotRef,
 }: {
-  readonly slotRef: RefObject<HTMLDivElement | null>;
+  readonly slotRef: RefCallback<HTMLDivElement>;
 }): ReactNode {
   const browserKeyboardInset = useVirtualKeyboardInset();
   return (
@@ -557,7 +603,7 @@ function PhoneComposerSheetSlot({
 function DesktopComposerSheetSlot({
   slotRef,
 }: {
-  readonly slotRef: RefObject<HTMLDivElement | null>;
+  readonly slotRef: RefCallback<HTMLDivElement>;
 }): ReactNode {
   const readingWidth = useReadingWidthStyle();
   return (
@@ -578,7 +624,7 @@ function ComposerSheetBackdrop({
   phoneLayout,
   onDismiss,
 }: {
-  readonly slotRef: RefObject<HTMLDivElement | null>;
+  readonly slotRef: RefCallback<HTMLDivElement>;
   readonly phoneLayout: boolean;
   readonly onDismiss: (() => void) | null;
 }): ReactNode {

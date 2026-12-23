@@ -958,4 +958,57 @@ describe("ComposerShell desktop expansion and scroll fades", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(expansion.onExpandedChange).toHaveBeenCalledWith(false);
   });
+
+  it("collapses only the focused expanded desktop composer when two are open", () => {
+    const first = makeExpansion(true);
+    const second = makeExpansion(true);
+    render(
+      <>
+        {shellWith(
+          first,
+          <textarea
+            aria-label="First draft"
+            data-testid="first-editor"
+            data-composer-editor=""
+          />,
+        )}
+        {shellWith(
+          second,
+          <textarea
+            aria-label="Second draft"
+            data-testid="second-editor"
+            data-composer-editor=""
+          />,
+        )}
+      </>,
+    );
+
+    screen.getByTestId("second-editor").focus();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(first.onExpandedChange).not.toHaveBeenCalled();
+    expect(second.onExpandedChange).toHaveBeenCalledTimes(1);
+    expect(second.onExpandedChange).toHaveBeenCalledWith(false);
+  });
+
+  it("skips a hidden tab's expanded composer on Escape and collapses the visible one", () => {
+    const hiddenExpansion = makeExpansion(true);
+    const visibleExpansion = makeExpansion(true);
+    render(
+      <>
+        <div aria-hidden="true" data-visible="false">
+          {shellWith(hiddenExpansion, FITTING_EDITOR)}
+        </div>
+        <div data-visible="true">
+          {shellWith(visibleExpansion, FITTING_EDITOR)}
+        </div>
+      </>,
+    );
+
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(hiddenExpansion.onExpandedChange).not.toHaveBeenCalled();
+    expect(visibleExpansion.onExpandedChange).toHaveBeenCalledTimes(1);
+    expect(visibleExpansion.onExpandedChange).toHaveBeenCalledWith(false);
+  });
 });
