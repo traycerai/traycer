@@ -4696,9 +4696,17 @@ export function createOpenEpicStore(
       return sessions;
     }
 
-    /** The wait ends with an answer; once over, it stays over. */
-    function settleRecordsWait({ outdated }: SessionRecords): void {
-      if (outdated !== true) endRecordsWait();
+    /**
+     * The wait ends once edits are placed with an answer, and not when that
+     * came: they may have to be placed again after another question. Once over,
+     * it stays over.
+     */
+    function settleRecordsWait(
+      result: BodyProgressResult,
+      { outdated }: SessionRecords,
+    ): void {
+      const isPlaced = result.kind !== "wait" || result.for === "coverage";
+      if (isPlaced && outdated !== true) endRecordsWait();
     }
 
     /** One question for each seed, and another when more edits are held. */
@@ -4852,7 +4860,6 @@ export function createOpenEpicStore(
       const waiting = waitForPoolProof(prepared, seed, records, resumed);
       reading.prepared = prepared;
       if (waiting) return { kind: "wait", for: "proof" };
-      settleRecordsWait(records);
       return {
         kind: "ready",
         seed,
@@ -5049,7 +5056,10 @@ export function createOpenEpicStore(
         });
         if (held !== null && seed !== null && proof !== null) {
           const handedOff = await handOffProvedArchive(held, seed, capture);
-          if (handedOff !== null) return handedOff;
+          if (handedOff !== null) {
+            settleRecordsWait(handedOff, records);
+            return handedOff;
+          }
         }
         // A successor can begin placing while an earlier worker's apply
         // reply is in transit. Resolve custody before translating again.
@@ -5059,7 +5069,9 @@ export function createOpenEpicStore(
         if (capture.kind !== "captured") return capture;
         if (!capture.isCurrent()) return { kind: "wait", for: "capture" };
         const { settlement } = await placeCaptured(capture);
-        return settlement;
+        const result = await settlement;
+        settleRecordsWait(result, records);
+        return result;
 
         /**
          * Follow a held display when every carry source's current work is an
