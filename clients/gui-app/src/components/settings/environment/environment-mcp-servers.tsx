@@ -1568,7 +1568,9 @@ function EnvironmentMcpServers({
       if (toolsId !== undefined && server === undefined) {
         // Its credential is unknown, so whether to ask first is too.
         setIssue({ kind: "refused", line: DISCONNECT_FAILED });
+        // Either read may be the older one.
         void query.refetch();
+        void refetchConnectorServices();
         return;
       }
       const send = (): void => {
@@ -2360,6 +2362,7 @@ function McpServerRow(props: {
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const removal = useWriteSlot<"remove">();
   const using = providersUsing(server, props.providers);
   const enabled = server.item !== null;
   const removing = [remove, fencedRemove].some((write) => write.isPending);
@@ -2435,6 +2438,8 @@ function McpServerRow(props: {
           onOpenChange={setConfirming}
           onConfirm={() => {
             if (source.kind !== "pool" || !props.canEdit) return;
+            const release = removal.take("remove");
+            if (release === null) return;
             catalogue?.onRemoving();
             const failedLine =
               catalogue === null
@@ -2443,7 +2448,10 @@ function McpServerRow(props: {
             const settled = {
               onSuccess: (result: EnvironmentConfigurationWriteResponse) =>
                 props.onIssue(typedWriteIssue(result, failedLine)),
-              onSettled: () => setConfirming(false),
+              onSettled: () => {
+                release();
+                setConfirming(false);
+              },
             };
             if (props.fence === null) {
               remove.mutate(

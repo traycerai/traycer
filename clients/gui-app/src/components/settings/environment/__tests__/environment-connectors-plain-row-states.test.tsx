@@ -51,6 +51,7 @@ import {
 import {
   SLACK_INSTALL_KEY,
   SLACK_OWNERSHIP_GENERATION,
+  CUSTOM_NAME,
   answerWith,
   catalogueEntryById,
   connectedOAuthAuthnServer,
@@ -494,6 +495,34 @@ function mountSwitchedOff(options: {
       text: JSON.stringify({ item: null, replayed: false, revision: 1 }),
     };
   });
+  return harness;
+}
+
+/** A hand-added server with a pasted token, until it is removed. */
+function mountHandAdded() {
+  const declaration = serverDeclaration(
+    SELECTED_TOOLS_SERVER_ID,
+    CUSTOM_NAME,
+    "https://tools.example.com/mcp",
+    null,
+  );
+  let removed = false;
+  const harness = mountEnvPage({
+    servers: () => (removed ? [] : [declaration]),
+    hostServers: [],
+    revision: () => "1",
+    mcpServers: () => ({
+      servers: removed ? [] : [pastedTokenServer(declaration)],
+    }),
+    services: () => ({ connectors: [] }),
+  });
+  harness.cloudResponses.set(
+    `DELETE ${MCP_SERVERS_PATH}/${SELECTED_TOOLS_SERVER_ID}`,
+    () => {
+      removed = true;
+      return { status: 200, text: JSON.stringify({ deleted: true }) };
+    },
+  );
   return harness;
 }
 
@@ -2515,6 +2544,121 @@ describe("Connected catalogue rows", () => {
 
       expect(authnWritesSince(harness, 0).map(({ method }) => method)).toEqual([
         "POST",
+      ]);
+    },
+  );
+
+  it("rereads the services when its stamp names a removed server, then disconnects with the fresh stamp", async () => {
+    const stale = connectedEvents("pagerduty");
+    const fresh = stale.actionSnapshot;
+    let removedElsewhere = false;
+    const harness = mountEnvPage({
+      servers: () => [],
+      hostServers: [],
+      revision: () => "1",
+      mcpServers: () => ({ servers: [] }),
+      services: () => ({
+        connectors: [
+          {
+            catalogueId: "pagerduty",
+            tools: null,
+            events: stale.events,
+            actionSnapshot: removedElsewhere
+              ? fresh
+              : {
+                  tools: connectedToolsService(
+                    "pagerduty",
+                    SELECTED_TOOLS_SERVER_ID,
+                  ).actionSnapshot.tools,
+                  install: fresh.install,
+                },
+          },
+        ],
+      }),
+    });
+    harness.cloudResponses.set(`POST ${PAGERDUTY_DISCONNECT_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({ status: "disconnected" }),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await waitFor(() =>
+      expect(buttonIn("PagerDuty", "Disconnect")).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    await settled(harness);
+    removedElsewhere = true;
+    await press("PagerDuty", "Disconnect");
+
+    expect(
+      await screen.findByText("Couldn't disconnect. Try again."),
+    ).toBeTruthy();
+    await settled(harness);
+    expect(authnWritesSince(harness, 0)).toEqual([]);
+
+    await press("PagerDuty", "Disconnect");
+    await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
+    await settled(harness);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(authnWritesSince(harness, 0)).toEqual([
+      {
+        method: "POST",
+        path: PAGERDUTY_DISCONNECT_PATH,
+        body: { actionSnapshot: fresh },
+      },
+    ]);
+  });
+
+  it.each([
+    {
+      confirm: "Disconnect",
+      row: "Square",
+      opens: "Disconnect",
+      mount: () =>
+        mountRemovableService({
+          id: "square",
+          server: pastedTokenServer,
+          events: null,
+          answered: Promise.resolve(),
+        }).harness,
+    },
+    {
+      confirm: "Remove server",
+      row: CUSTOM_NAME,
+      opens: `Remove ${CUSTOM_NAME}`,
+      mount: mountHandAdded,
+    },
+  ])(
+    "sends one DELETE when $confirm on $row's confirm is pressed twice before it redraws",
+    async ({ confirm, row, opens, mount }) => {
+      const harness = mount();
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await press(row, opens);
+      const button = within(await screen.findByRole("dialog")).getByRole(
+        "button",
+        { name: confirm },
+      );
+      await waitFor(() => expect(button).toHaveProperty("disabled", false));
+      await settled(harness);
+
+      await holdingNotifications(async () => {
+        await act(async () => {
+          fireEvent.click(button);
+          fireEvent.click(button);
+          await Promise.resolve();
+        });
+      });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await settled(harness);
+
+      expect(
+        authnWritesSince(harness, 0).map(({ method, path }) => [method, path]),
+      ).toEqual([
+        ["DELETE", `${MCP_SERVERS_PATH}/${SELECTED_TOOLS_SERVER_ID}`],
       ]);
     },
   );
