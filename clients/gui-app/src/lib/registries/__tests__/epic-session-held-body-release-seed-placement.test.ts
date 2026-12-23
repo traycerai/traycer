@@ -76,16 +76,13 @@ async function openAnsweredRelease(
             },
       }),
     reaches: async (
-      native: readonly string[],
-      divergent: readonly string[],
+      text: readonly string[],
       computerWrites: number,
+      { deletes }: { readonly deletes: boolean },
     ) => {
-      await rig.reaches({
-        text: copied ? native : [...line(A, B), ...divergent],
-        order: "exact",
-      });
+      await rig.reaches({ text, order: "exact" });
       expect(rig.snapshot()).toMatchObject({ poolWrites: 1, computerWrites });
-      if (!copied) target.expectIntact(rig);
+      if (!copied && !deletes) target.expectIntact(rig);
     },
   };
 }
@@ -96,37 +93,37 @@ describe.each(["copied history", "independent history"] as const)(
     it.each([
       {
         label: "an insertion at the end",
+        deletes: false,
         typed: [edits.append(0, "vn2c")],
-        native: line(A, B, "vn2c"),
-        divergent: line(B, "vn2c"),
+        text: line(A, B, "vn2c"),
       },
       {
         label: "an insertion in the middle",
+        deletes: false,
         typed: [edits.after(0, "published", "vn2c")],
-        native: [`published vn2c words ${A} ${B}`],
-        divergent: [`published vn2c words ${B}`],
+        text: [`published vn2c words ${A} ${B}`],
       },
       {
         label: "a correction of a confirmed word",
+        deletes: true,
         typed: [edits.replace(0, B, "vn2B")],
-        native: line(A, "vn2B"),
-        divergent: line("vn2B"),
+        text: line(A, "vn2B"),
       },
       {
         label: "a deletion of a confirmed word",
+        deletes: true,
         typed: [edits.remove(0, B)],
-        native: line(A),
-        divergent: line(),
+        text: line(A),
       },
       {
         label: "a replacement of an unsent word",
+        deletes: false,
         typed: [edits.append(0, "vn2c"), edits.replace(0, "vn2c", "vn2d")],
-        native: line(A, B, "vn2d"),
-        divergent: line(B, "vn2d"),
+        text: line(A, B, "vn2d"),
       },
     ])(
       "positions: $label is placed against the peer revision in the first seed",
-      async ({ typed, native, divergent }) => {
+      async ({ typed, text, deletes }) => {
         const { seedWithB, reaches } = await openAnsweredRelease(lineage, 72);
         await seedWithB({
           paragraphs: line(A, B),
@@ -135,7 +132,7 @@ describe.each(["copied history", "independent history"] as const)(
             for (const edit of typed) edit(fragment);
           },
         });
-        await reaches(native, divergent, 1);
+        await reaches(text, 1, { deletes });
       },
       20_000,
     );
@@ -150,15 +147,12 @@ describe.each(["copied history", "independent history"] as const)(
         position: 72,
         typedBeforeSeed: edits.append(0, "vn2c"),
       });
-      await reaches(line(A, B, "vn2c"), line(B, "vn2c"), 1);
+      await reaches(line(A, B, "vn2c"), 1, { deletes: false });
 
       const writesBeforeE = rig.snapshot().computerWrites;
       await rig.type(edits.append(0, "vn2d"));
       await rig.reaches({
-        text:
-          lineage === "copied history"
-            ? line(A, B, "vn2c", "vn2d")
-            : [...line(A, B, "vn2d"), ...line(B, "vn2c")],
+        text: line(A, B, "vn2c", "vn2d"),
         order: "exact",
       });
       expect(rig.snapshot()).toMatchObject({
@@ -175,7 +169,7 @@ describe.each(["copied history", "independent history"] as const)(
         typedBeforeSeed: edits.append(0, "vn2c"),
       });
 
-      await reaches(line(A, B, "vn2c"), line(B, "vn2c"), 1);
+      await reaches(line(A, B, "vn2c"), 1, { deletes: false });
     }, 20_000);
 
     it("no position, the seed names the pool's document: the typing made before it is placed once", async () => {
@@ -189,7 +183,7 @@ describe.each(["copied history", "independent history"] as const)(
         typedBeforeSeed: edits.append(0, "vn2c"),
       });
 
-      await reaches(line(A, B, "vn2c"), line(B, "vn2c"), 1);
+      await reaches(line(A, B, "vn2c"), 1, { deletes: false });
     }, 20_000);
   },
 );

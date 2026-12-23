@@ -133,6 +133,7 @@ const openLink = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicWriteCommands: () => writeCommandMocks.commands,
+  useEpicRefusedChanges: () => [],
 }));
 
 interface MockedOpenEpicState {

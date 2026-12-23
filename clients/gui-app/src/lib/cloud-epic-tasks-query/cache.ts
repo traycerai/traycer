@@ -762,6 +762,41 @@ export function followUpUncoveredHistoryInvalidation(
 }
 
 /**
+ * Restarts in-flight FIRST `epic.getTaskContexts` fetches whose key `matches`,
+ * so a response requested before a change cannot become the cached answer after
+ * it: those entries hold no data yet, and the stale time would keep the late
+ * answer.
+ *
+ * `refetchQueries({ cancelRefetch: true })` alone is NOT enough: TanStack only
+ * cancels a running fetch on refetch when the query already has data, and
+ * otherwise hands back the running promise - the very read being replaced.
+ * Cancelling on its own would strand the entry pending and idle, so a fresh
+ * fetch always follows. The entries themselves are kept, so their observers
+ * receive the replacement. A query with no observer is skipped by
+ * `refetchQueries` and left pending, which is harmless: the next observer to
+ * mount fetches it from scratch.
+ */
+export async function restartInFlightFirstTaskContextsReads(
+  queryClient: QueryClient,
+  matches: (queryKey: readonly unknown[]) => boolean,
+): Promise<void> {
+  const firstReads = new Set(
+    queryClient.getQueryCache().findAll({
+      fetchStatus: "fetching",
+      predicate: (query) =>
+        query.state.data === undefined && matches(query.queryKey),
+    }),
+  );
+  if (firstReads.size === 0) return;
+  const restarted = { predicate: (query: Query) => firstReads.has(query) };
+  // `revert: true`: with no data to keep, reverting returns the entry to
+  // pending-idle quietly, where `revert: false` would dispatch the
+  // cancellation as a query ERROR (and log it).
+  await queryClient.cancelQueries(restarted, { revert: true });
+  void queryClient.refetchQueries(restarted);
+}
+
+/**
  * Refreshes every cached `cloud.listTasks` query in `scope` when an account
  * History invalidation marker moves:
  * - Active kept-pages-eligible queries refetch in place while keeping retained
@@ -779,6 +814,12 @@ export function refreshCloudEpicTasksOnHistoryInvalidation(
   queryClient: QueryClient,
   scope: CloudEpicTasksCacheScope,
 ): void {
+  const isTaskContexts = (queryKey: readonly unknown[]): boolean =>
+    epicTaskContextsQueryKeyMatchesScope(queryKey, scope);
+  void queryClient.invalidateQueries({
+    predicate: (query) => isTaskContexts(query.queryKey),
+  });
+  void restartInFlightFirstTaskContextsReads(queryClient, isTaskContexts);
   const queries = queryClient.getQueryCache().findAll({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope),

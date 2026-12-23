@@ -8,7 +8,11 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import type { UseQueryResult } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type {
   HostRpcError,
@@ -25,7 +29,11 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
-import { useTeammateTaskBots } from "../use-teammate-task-bots";
+import { useOpenTaskBots } from "../use-task-bots";
+import {
+  useTeammateTaskBots,
+  useTeammateThreadsOfOwnBots,
+} from "../use-teammate-task-bots";
 
 type CloudChatListResult = UseQueryResult<
   ResponseOfMethod<HostRpcRegistry, "epic.listCloudChats">,
@@ -256,5 +264,145 @@ describe("useTeammateTaskBots", () => {
     rerender();
 
     expect(result.current).toBe(first);
+  });
+});
+
+describe("a mixed team's task on a team's computer", () => {
+  const OWNER = "env_team";
+  const ROWS = [
+    { id: "my-bot", mine: true, chatKind: "bot" },
+    { id: "their-bot", mine: false, chatKind: "bot" },
+    { id: "mine-on-mine", mine: true, chatKind: "thread", threadOf: "my-bot" },
+    {
+      id: "theirs-on-mine",
+      mine: false,
+      chatKind: "thread",
+      threadOf: "my-bot",
+    },
+    {
+      id: "mine-on-theirs",
+      mine: true,
+      chatKind: "thread",
+      threadOf: "their-bot",
+    },
+    {
+      id: "theirs-on-theirs",
+      mine: false,
+      chatKind: "thread",
+      threadOf: "their-bot",
+    },
+  ] as const;
+
+  const factsOf = (row: (typeof ROWS)[number]) => ({
+    chatKind: row.chatKind,
+    ...("threadOf" in row ? { threadOf: row.threadOf } : {}),
+  });
+
+  /** Every bot and thread the two lists show, as often as they show it. */
+  function listed(): string[] {
+    const client = new QueryClient();
+    const { result } = renderHook(
+      () => ({
+        own: useOpenTaskBots(EPIC_ID),
+        teammates: useTeammateTaskBots(EPIC_ID),
+        underOwn: useTeammateThreadsOfOwnBots(EPIC_ID),
+      }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>
+            <InOpenTask>{children}</InOpenTask>
+          </QueryClientProvider>
+        ),
+      },
+    );
+    const { own, teammates, underOwn } = result.current;
+    return [
+      ...own.flatMap((bot) => [
+        bot.chat.id,
+        ...bot.threads.map((thread) => thread.chat.id),
+      ]),
+      ...teammates.flatMap((bot) => [
+        bot.chat.identity.chatId,
+        ...bot.threads.map((thread) => thread.identity.chatId),
+      ]),
+      ...[...underOwn.values()].flatMap((threads) =>
+        threads.map((thread) => thread.identity.chatId),
+      ),
+    ].sort();
+  }
+
+  it.each([
+    ["that computer, which records every member's chats", false],
+    ["the pool, which records the person's own", true],
+  ] as const)("lists each chat once while served by %s", (_name, onlyMine) => {
+    coolAllEpics();
+    warmEpic(
+      EPIC_ID,
+      ROWS.filter((row) => row.mine || !onlyMine).map((row) =>
+        chatProjection(row.id, { userId: OWNER, ...factsOf(row) }),
+      ),
+    );
+    listAnswers({
+      data: {
+        chats: ROWS.map((row) =>
+          chat(row.id, {
+            identity: { taskId: EPIC_ID, chatId: row.id, ownerUserId: OWNER },
+            isOwnedByViewer: row.mine,
+            ...factsOf(row),
+          }),
+        ),
+      },
+      isError: false,
+    });
+
+    expect(listed()).toEqual(ROWS.map((row) => row.id).sort());
+  });
+
+  it.each([
+    ["only the window's temporary entry stands for it", { userId: "me" }],
+    ["the cloud has it and its record has not arrived", null],
+    ["its record has arrived", { userId: OWNER }],
+  ] as const)("lists the person's new copy once while %s", (_when, held) => {
+    coolAllEpics();
+    warmEpic(
+      EPIC_ID,
+      held === null
+        ? []
+        : [
+            chatProjection("copy", {
+              ...held,
+              hostId: "team-host",
+              chatKind: "bot",
+            }),
+          ],
+    );
+    listAnswers({
+      data: {
+        chats: [
+          chat("copy", {
+            identity: { taskId: EPIC_ID, chatId: "copy", ownerUserId: OWNER },
+            ownerHostId: "team-host",
+            isOwnedByViewer: true,
+            chatKind: "bot",
+          }),
+        ],
+      },
+      isError: false,
+    });
+
+    expect(listed()).toEqual(["copy"]);
+  });
+
+  it("still lists a colleague's chat whose id one of the person's own has under another owner", () => {
+    coolAllEpics();
+    warmEpic(EPIC_ID, [
+      chatProjection("same", { userId: "me", chatKind: "bot" }),
+    ]);
+    listAnswers({
+      data: { chats: [chat("same", { chatKind: "bot" })] },
+      isError: false,
+    });
+
+    expect(listed()).toEqual(["same", "same"]);
   });
 });

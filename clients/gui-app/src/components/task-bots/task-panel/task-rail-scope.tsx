@@ -22,7 +22,9 @@ import {
 } from "./task-rail-context";
 import {
   TeammateTaskBotsContext,
+  TeammateThreadsOfOwnBotsContext,
   useTeammateTaskBots,
+  useTeammateThreadsOfOwnBots,
 } from "./use-teammate-task-bots";
 import {
   TaskPanelCanvasScreenProvider,
@@ -68,6 +70,7 @@ function TaskRailBotsScope(props: {
     handle?.hostId ?? handoff?.hostId ?? UNKNOWN_HOST_PLACEHOLDER;
   const bots = useOpenTaskBots(epicId);
   const teammateBots = useTeammateTaskBots(epicId);
+  const threadsOfOwnBots = useTeammateThreadsOfOwnBots(epicId);
   const frontBotId = useFrontBotChatId(tabId);
   const addFolder = useAddFolderAction({
     epicId,
@@ -88,11 +91,13 @@ function TaskRailBotsScope(props: {
   return (
     <TaskRailBotsContext value={railBots}>
       <TeammateTaskBotsContext value={teammateBots}>
-        <TaskBotsSearchingContext value={searching}>
-          <NoGitWorktreesActionContext value={addFolder}>
-            {props.children}
-          </NoGitWorktreesActionContext>
-        </TaskBotsSearchingContext>
+        <TeammateThreadsOfOwnBotsContext value={threadsOfOwnBots}>
+          <TaskBotsSearchingContext value={searching}>
+            <NoGitWorktreesActionContext value={addFolder}>
+              {props.children}
+            </NoGitWorktreesActionContext>
+          </TaskBotsSearchingContext>
+        </TeammateThreadsOfOwnBotsContext>
       </TeammateTaskBotsContext>
     </TaskRailBotsContext>
   );

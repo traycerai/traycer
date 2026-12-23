@@ -136,7 +136,6 @@ const attachmentMocks = vi.hoisted(() => {
     // returning a fresh object each render re-runs that effect forever.
     epicFetcher: { scopeKey: "test-epic-scope", fetch },
     chatFetcher: { scopeKey: "test-chat-scope", fetch },
-    hasBytes: vi.fn(() => true),
     readChatBytes: vi.fn(
       (_hash: string): Promise<Uint8Array<ArrayBuffer> | null> =>
         Promise.resolve(new Uint8Array([1, 2, 3])),
@@ -155,30 +154,17 @@ const fileDropMocks = vi.hoisted(() => ({
 }));
 /** This renderer's own host id: `null` is the real answer with no host runtime. */
 const localHost = vi.hoisted(() => ({ id: null as string | null }));
-const openEpicHandleMocks = vi.hoisted(() => {
-  const hasAttachmentBytes = vi.fn((_hash: string) => false);
-  const readAttachmentBytes = vi.fn(
-    (_hash: string, _signal: AbortSignal): Promise<Uint8Array | null> =>
-      Promise.resolve(null),
-  );
-  return {
-    hasAttachmentBytes,
-    readAttachmentBytes,
-    /** A real open task's session, which wins over `handle` while set. */
-    warm: null as OpenEpicStoreHandle | null,
-    handle: null as {
-      store: {
-        getState: () => {
-          hasAttachmentBytes: (hash: string) => boolean;
-          readAttachmentBytes: (
-            hash: string,
-            signal: AbortSignal,
-          ) => Promise<Uint8Array | null>;
-        };
+const openEpicHandleMocks = vi.hoisted(() => ({
+  /** A real open task's session, which wins over `handle` while set. */
+  warm: null as OpenEpicStoreHandle | null,
+  handle: null as {
+    store: {
+      getState: () => {
+        chats: { byId: Record<string, never>; allIds: string[] };
       };
-    } | null,
-  };
-});
+    };
+  } | null,
+}));
 
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: reportableErrorToastMock,
@@ -353,7 +339,6 @@ vi.mock(
     return {
       ...actual,
       useEpicImageFetcher: () => attachmentMocks.epicFetcher,
-      useEpicAttachmentBytesPresence: () => attachmentMocks.hasBytes,
     };
   },
 );
@@ -490,8 +475,6 @@ describe("<UserMessageBody /> agent messages", () => {
     attachmentMocks.fetch.mockImplementation((_hash, _signal) =>
       Promise.resolve({ bytes: new Uint8Array([1, 2, 3]), mediaType: null }),
     );
-    attachmentMocks.hasBytes.mockReset();
-    attachmentMocks.hasBytes.mockReturnValue(true);
     attachmentMocks.readChatBytes.mockReset();
     attachmentMocks.readChatBytes.mockImplementation((_hash) =>
       Promise.resolve(new Uint8Array([1, 2, 3])),
@@ -1338,7 +1321,6 @@ describe("<UserMessageBody /> agent messages", () => {
       },
     });
 
-    expect(attachmentMocks.hasBytes).toHaveBeenCalledWith("same-epic-hash");
     const readySend = screen.getByRole("button", { name: "Send edit" });
     expect(readySend.getAttribute("disabled")).toBeNull();
     fireEvent.click(readySend);
@@ -3386,8 +3368,6 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     openEpicHandleMocks.handle = {
       store: createStore(() => ({
         chats: { byId: {}, allIds: [] },
-        hasAttachmentBytes: openEpicHandleMocks.hasAttachmentBytes,
-        readAttachmentBytes: openEpicHandleMocks.readAttachmentBytes,
       })),
     };
   });

@@ -91,7 +91,6 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import {
   openCloudNotificationsStream,
   useCloudNotificationsStore,
@@ -550,7 +549,6 @@ beforeEach(async () => {
   vi.useFakeTimers();
   focusManager.setFocused(true);
   __resetTabNavigationControllerForTesting();
-  __resetNotificationsStoreForTests();
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   useHostNotificationsStore.getState().applySnapshot({

@@ -38,6 +38,7 @@ import {
   applyAwarenessUpdate,
   encodeAwarenessUpdate,
 } from "y-protocols/awareness";
+import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
 import type {
   CommentThreadWire,
@@ -155,7 +156,7 @@ import {
   type ArtifactBodyRetention,
 } from "./runtime/worker/artifact-body-lease-bridge";
 import { createRendererRuntimeEnvironment } from "./runtime/runtime-environment";
-import { ARTIFACT_ROOM_LEASE_POLICY } from "./runtime/artifact-room-tier";
+import { ARTIFACT_BODY_LEASE_POLICY } from "./runtime/artifact-body-tier";
 import { createHotBodyBudgetAdapter } from "./runtime/worker/hot-body-budget-adapter";
 import { createMainThreadBodyDocStore } from "./runtime/worker/main-thread-body-docs";
 import {
@@ -220,7 +221,6 @@ import {
   EMPTY_RECORDS_PROJECTION,
   EMPTY_ROOMS_PROJECTION,
   INITIAL_CONTROL_PROJECTION,
-  INITIAL_HELD_ATTACHMENT_HASHES,
 } from "./runtime/epic-runtime-projection";
 import type {
   EpicMigrationSlice,
@@ -471,17 +471,6 @@ export interface OpenEpicState {
    * bytes have crossed and been installed here.
    */
   readonly bodyResidencyVersion: number;
-  /**
-   * Whether the root replica holds bytes for `hash`, SYNCHRONOUSLY.
-   *
-   * The one member of the attachment-read class that cannot become a promise:
-   * three paste handlers read it inside a ProseMirror handler that decides
-   * whether to accept a paste and cannot await. It stays on the store, as
-   * `lib/epic-replica-reads.ts`'s header always said it would - what changed
-   * is the answer's source, which is now the projected hash set rather than a
-   * live doc read.
-   */
-  hasAttachmentBytes: (hash: string) => boolean;
 
   // ── Projected slices (owned by the runtime's records plane) ───────────
   readonly epic: EpicHeader;
@@ -575,13 +564,6 @@ export interface OpenEpicState {
   readonly poolTaskUnserved: EpicRuntimeProjection["poolTaskUnserved"];
   readonly poolReplacementWriteEvidence: EpicRuntimeProjection["poolReplacementWriteEvidence"];
   readonly poolReplacementReparentFailures: readonly PoolReplacementReparentFailure[];
-  /**
-   * Every attachment hash the root replica holds, projected.
-   *
-   * The source `hasAttachmentBytes` answers from. Declared here rather than
-   * inherited because this interface names its projected fields explicitly.
-   */
-  readonly heldAttachmentHashes: readonly string[];
   /**
    * Projected incomplete-apply counters - see `EpicRecordsProjection`.
    *
@@ -750,6 +732,12 @@ export interface OpenEpicState {
   readonly liveUpdatesDelayed: boolean;
   /** Whether outbound sync is blocked by a refusal (`epic.status.subscribe@1.3`). */
   readonly outboundSyncBlocked: boolean;
+  /**
+   * The reader's own changes that were refused after they had been accepted,
+   * as the host last listed them (`epic.status.subscribe@1.3`). Empty when
+   * there are none, and when the host does not report them.
+   */
+  readonly refusedChanges: readonly RefusedChange[];
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`. Every one of
@@ -971,8 +959,9 @@ export interface OpenEpicState {
    */
   applyChatRecordSnapshot: (snapshot: ChatRecordSnapshotWrite) => void;
   /**
-   * Applies ONE `host.chatRecords.subscribe` delta - the push half of the same
-   * record table {@link OpenEpicState.applyChatRecords} fills from the poll.
+   * Applies `host.chatRecords.subscribe` deltas, in order and as one change -
+   * the push half of the same record table
+   * {@link OpenEpicState.applyChatRecords} fills from the poll.
    *
    * Push is the trigger and the poll is the backup, so both write the same
    * slice and neither owns it: a host without the stream loses latency and
@@ -991,19 +980,19 @@ export interface OpenEpicState {
    * Callers must route by `delta.epicId` before calling: the subscription is
    * host-scoped and covers every open epic, and this store is one of them.
    */
-  applyChatRecordDelta: (delta: ChatRecordDelta) => void;
+  applyChatRecordDeltas: (deltas: readonly ChatRecordDelta[]) => void;
   /**
-   * Folds ONE `host.chatRecords.subscribe` chat delta into
+   * Folds `host.chatRecords.subscribe` chat deltas into
    * {@link OpenEpicState.chatRecordRefs}, beside
-   * {@link OpenEpicState.applyChatRecordDelta}. Ordered by the stream, not by
+   * {@link OpenEpicState.applyChatRecordDeltas}. Ordered by the stream, not by
    * revision: an upsert restates its own row, its public id stated when the
    * frame's minor carries the key, and a removal drops every owner's row
    * under the chat id. `answeredForViewer` is the user the stream instance
    * that answered was built for; a frame from an unknown viewer (`null`) or
    * any but the signed-in one changes nothing.
    */
-  applyChatRecordRefDelta: (
-    delta: ChatRecordDelta,
+  applyChatRecordRefDeltas: (
+    deltas: readonly ChatRecordDelta[],
     answeredForViewer: string | null,
   ) => void;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
@@ -1204,34 +1193,6 @@ export interface OpenEpicState {
    * "still loading" from "no body".
    */
   getArtifactFragment: (artifactId: string) => Y.XmlFragment | null;
-  /**
-   * Live-Y escape hatch: reads content-addressed image bytes from the root
-   * doc's top-level `attachments` map (the host-deduped image store). Waits
-   * for the hash to sync in (surviving replica swaps); resolves null only when
-   * the caller's `signal` aborts.
-   */
-  readAttachmentBytes: (hash: string) => Promise<Uint8Array | null>;
-  /**
-   * WAITS for bytes that have not synced in yet; `null` only when the caller
-   * aborts or the runtime tears down.
-   *
-   * A SEPARATE member from {@link readAttachmentBytes}, not a flag on it, and
-   * the two must not be merged - `epic-replica-reads.ts` says so in its own
-   * headers. The prompt read answers "does the replica hold this NOW"; this
-   * one is the acquisition an image referenced by a still-replicating artifact
-   * depends on. Collapsing them turns "still syncing" into "missing" for
-   * exactly the images the design expects to be late.
-   *
-   * The `signal` is load-bearing here, unlike on the prompt read: it is what
-   * drives `attachment/cancel`, and without it a caller that unmounts leaves
-   * the worker holding a wait forever.
-   */
-  awaitAttachmentBytes: (
-    hash: string,
-    signal: AbortSignal,
-  ) => Promise<Uint8Array | null>;
-  /** Synchronously reports whether the root attachment map has this hash. */
-
   /**
    * Returns the artifact-room-scoped Awareness instance hosting `artifactId`'s body
    * presence channel, or `null` when the artifactRoom is not currently `ready`.
@@ -2061,14 +2022,6 @@ export function createOpenEpicStore(
     publishDirtyState();
   }
   /**
-   * Ids for pending attachment WAITS, unique per store.
-   *
-   * The worker keys its pending waits on this, and `attachment/cancel` names
-   * one - so a reused id would cancel somebody else's wait.
-   */
-  let nextAttachmentAwaitId = 1;
-
-  /**
    * Chat-record inputs sent to this session's worker - see
    * {@link PendingChatCreationsRead.isCurrent}.
    */
@@ -2272,7 +2225,7 @@ export function createOpenEpicStore(
    *
    * Keyed on AVAILABILITY rather than on `bindingEpoch`, which was the obvious
    * signal and the wrong one: the epoch advances on every room SEED
-   * (`epic-rooms-replica.ts:281`), so acting on it dropped every live body
+   * (`epic-bodies-replica.ts:281`), so acting on it dropped every live body
    * each time any room was seeded. A ready room's own GUID identifies a
    * replacement without disturbing the siblings that still match.
    *
@@ -2519,13 +2472,7 @@ export function createOpenEpicStore(
    * binding was invalidated, and only this side knows the consequence is a
    * React remount.
    *
-   * The `doc` / `awareness` republish that used to ride this write is gone
-   * with them. They were live `Y` objects the runtime exposed as getters plus
-   * a generation counter; the root replica is worker-side now, so there is no
-   * pair to republish and no generation to compare - which is why
-   * `replicaGeneration` stopped having a question to answer.
-   *
-   * Batching is gone too, and deliberately: the WORKER batches, publishing one
+   * No batching here, and deliberately: the WORKER batches, publishing one
    * coalesced slice per commit. Re-batching here would be a second window over
    * an already-windowed stream.
    */
@@ -5749,8 +5696,8 @@ export function createOpenEpicStore(
     docs: bodyDocs,
     budget: bodyBudget,
     scheduler: bodyScheduler,
-    lingerMs: ARTIFACT_ROOM_LEASE_POLICY.cooldownMs,
-    maxHotDocs: ARTIFACT_ROOM_LEASE_POLICY.maxMaterialized,
+    lingerMs: ARTIFACT_BODY_LEASE_POLICY.cooldownMs,
+    maxHotDocs: ARTIFACT_BODY_LEASE_POLICY.maxMaterialized,
     positionsCoverEarlierAcks: hostId === POOL_HOST_ID,
     readProof: (key) => {
       const rooms = storeApi?.getState().artifactRooms;
@@ -5963,10 +5910,10 @@ export function createOpenEpicStore(
     // UX property this preserves is "a tab switch must not pay to
     // re-materialize", and a second number beside the first is how one
     // silently becomes the other.
-    lingerMs: ARTIFACT_ROOM_LEASE_POLICY.cooldownMs,
+    lingerMs: ARTIFACT_BODY_LEASE_POLICY.cooldownMs,
     // Same source as the linger, and the same reason: the hot docs are here
     // now, so the ceiling on how many of them exist is here too.
-    maxHotDocs: ARTIFACT_ROOM_LEASE_POLICY.maxMaterialized,
+    maxHotDocs: ARTIFACT_BODY_LEASE_POLICY.maxMaterialized,
     // The availability map says this body's room is ready and the runtime
     // still has no bytes for it. The retry stays armed - the next projection
     // push tries again - but the disagreement is reported, because the symptom
@@ -6244,11 +6191,8 @@ export function createOpenEpicStore(
           artifactRooms: EMPTY_ROOMS_PROJECTION.artifactRooms,
           displayedWriterByArtifactId: {},
           ...INITIAL_CONTROL_PROJECTION,
-          // Its own key now, so its own seed - see the projection's comment on
-          // why it left the control slice.
-          heldAttachmentHashes: INITIAL_HELD_ATTACHMENT_HASHES,
-          // Same: its own key, so its own seed. `null` is "no arm selected
-          // yet", which is what every reader already treats it as.
+          // Not on the control slice, so it has its own seed. `null` is "no arm
+          // selected yet", which is what every reader already treats it as.
           installedArm: null,
           poolTaskStatus: null,
           poolTaskUnserved: null,
@@ -6718,29 +6662,43 @@ export function createOpenEpicStore(
               },
             });
           },
-          applyChatRecordRefDelta: (delta, answeredForViewer) => {
+          applyChatRecordRefDeltas: (deltas, answeredForViewer) => {
             const viewer =
               useAuthStore.getState().contextMetadata?.userId ?? null;
             if (answeredForViewer === null || answeredForViewer !== viewer) {
               return;
             }
             const heldRefs = get().chatRecordRefs;
-            const nextRefs =
-              delta.kind === "upsert"
-                ? applyChatRecordRefUpsert(
-                    heldRefs,
-                    delta.record,
-                    Object.hasOwn(delta.record, "publicId"),
-                  )
-                : applyChatRecordRefRemoval(heldRefs, delta);
+            const nextRefs = deltas.reduce(
+              (refs, delta) =>
+                delta.kind === "upsert"
+                  ? applyChatRecordRefUpsert(
+                      refs,
+                      delta.record,
+                      Object.hasOwn(delta.record, "publicId"),
+                    )
+                  : applyChatRecordRefRemoval(refs, delta),
+              heldRefs,
+            );
             if (nextRefs !== heldRefs) set({ chatRecordRefs: nextRefs });
           },
-          applyChatRecordDelta: (delta) => {
+          applyChatRecordDeltas: (deltas) => {
             // The main-thread caches' push half, scoped by `ChatRef` and
             // ordered by transfer watermark before each plane's own rule.
-            if (delta.kind === "upsert") {
-              writeStatePatch(mainThreadRowsPatch(get(), [delta.record], null));
-            } else {
+            // Rows between two removals land as one patch.
+            const rows: Extract<
+              ChatRecordDelta,
+              { kind: "upsert" }
+            >["record"][] = [];
+            const landRows = (): void => {
+              writeStatePatch(mainThreadRowsPatch(get(), rows.splice(0), null));
+            };
+            for (const delta of deltas) {
+              if (delta.kind === "upsert") {
+                rows.push(delta.record);
+                continue;
+              }
+              landRows();
               const removedKey = admitMainThreadRemoval(delta);
               if (removedKey !== null) {
                 const held = get().chatRecordHeads;
@@ -6758,10 +6716,11 @@ export function createOpenEpicStore(
                 }
               }
             }
+            landRows();
             chatCreationInputSeq += 1;
             runtime.command({
-              kind: "apply-chat-record-delta",
-              payload: { delta },
+              kind: "apply-chat-record-deltas",
+              payload: { deltas },
             });
           },
           republishChatRecordsForCurrentUser: () => {
@@ -6965,95 +6924,10 @@ export function createOpenEpicStore(
               ? result.value.latest
               : false;
           },
-          /**
-           * The WAITING leg. `signal` is LOAD-BEARING here.
-           *
-           * This header used to describe the prompt read and said the opposite
-           * - that the signal bounded nothing and survived only because
-           * callers held one. That was true of `readAttachmentBytes`, which
-           * has since dropped the parameter entirely; it is false of this
-           * member, whose signal is what drives `attachment/cancel`. A reader
-           * trusting the old text would delete the parameter this depends on.
-           *
-           * The two legs are deliberately separate members - see the
-           * declaration and `epic-replica-reads.ts`, whose own headers say
-           * they must not be merged.
-           */
-          awaitAttachmentBytes: async (hash, signal) => {
-            if (signal.aborted) return null;
-            const awaitId = nextAttachmentAwaitId;
-            nextAttachmentAwaitId += 1;
-            // Cancel is its own CALL, and the abort listener is what turns the
-            // caller's signal into one. Registered BEFORE the await is posted:
-            // an abort that fires between posting and subscribing would
-            // otherwise never be delivered, and the worker would hold the wait
-            // for the life of the session.
-            const onAbort = (): void => {
-              void runtime.port
-                .call("attachment/cancel", { awaitId }, NO_TRANSFER)
-                .catch(() => {
-                  // The bridge is gone, so the wait is gone with it. Nothing
-                  // to cancel and nobody to tell.
-                });
-            };
-            signal.addEventListener("abort", onAbort, { once: true });
-            try {
-              const answer = await runtime.port.call(
-                "attachment/await",
-                { awaitId, hash },
-                NO_TRANSFER,
-              );
-              return answer.bytes;
-            } catch (cause: unknown) {
-              // Teardown settles null, exactly as the prompt read does - see
-              // its comment for why this is narrowed on the error type.
-              if (cause instanceof BridgeDisposedError) return null;
-              throw cause;
-            } finally {
-              signal.removeEventListener("abort", onAbort);
-            }
-          },
-          readAttachmentBytes: async (hash) => {
-            try {
-              const answer = await runtime.port.call(
-                "attachment/read",
-                { hash },
-                NO_TRANSFER,
-              );
-              return answer.bytes;
-            } catch (cause: unknown) {
-              // TEARDOWN SETTLES NULL. Disposing the session rejects every
-              // call still in flight, but this read's contract has always been
-              // "bytes, or `null` when they are not coming" - a session going
-              // away is the second case, not an error the caller can act on.
-              //
-              // Before the relocation this was structurally impossible: the
-              // read was in-process and teardown cancelled its waiter, which
-              // resolved null. Across the bridge the same teardown arrives as
-              // a rejection, and a paste handler awaiting it would get an
-              // unhandled one instead of a decision.
-              //
-              // Narrowed to the disposal case ON THE ERROR TYPE, not a blanket
-              // catch: a decode failure or a worker that threw is a real
-              // fault, and swallowing it as "no bytes" would turn a bug into a
-              // paste that silently does nothing.
-              if (cause instanceof BridgeDisposedError) return null;
-              throw cause;
-            }
-          },
           // Answered from the MAIN-SIDE docs. Both stay SYNCHRONOUS, which
           // is the whole reason the hot half is on this thread: a
           // `Y.XmlFragment` is what Tiptap binds to by reference and cannot
           // become a promise at the binding site.
-          // Answered from the PROJECTION, one push of staleness and no call.
-          // A hash that just landed reads as absent until the next publish,
-          // and the paste path treats absent as "not ours to accept" - the
-          // fail-closed direction, which is why the staleness is acceptable.
-          // `includes` rather than a memoised `Set`: this is read once per
-          // paste against a handful of hashes, and a cache here is a
-          // cache-invalidation bug waiting for the next projection field.
-          hasAttachmentBytes: (hash) =>
-            get().heldAttachmentHashes.includes(hash),
           getArtifactFragment: (artifactId) => {
             if (servesRetiredRoom(artifactId)) return null;
             const docKey = get().getArtifactBodyDocKey(artifactId);
@@ -7069,7 +6943,7 @@ export function createOpenEpicStore(
           getArtifactBodyAvailability: (artifactId) =>
             // Zero new payload: the runtime's own implementation was already a
             // projection read - `sink.read().artifactRooms.stateByArtifactId[id]
-            // ?? "unavailable"` (`epic-rooms-replica.ts:411`). This is the same
+            // ?? "unavailable"` (`epic-bodies-replica.ts:411`). This is the same
             // expression against the same slice, one layer up, so the value and
             // its default are identical rather than merely equivalent. A retired
             // room is ready there, and is not this document.
@@ -7158,19 +7032,8 @@ export function createOpenEpicStore(
           acquireResidentArtifactBodyLease: (artifactId, retention) =>
             acquireResidentBodyLease(artifactId, retention),
           readArtifactTitle: (artifactId) => {
-            // The PROJECTION, in the doc read's own family order: artifacts,
-            // then chats, falling through on ENTRY
-            // PRESENCE exactly as the doc version falls through on a missing
-            // map entry.
-            //
-            // RESIDUAL, stated precisely rather than waved at: the projected
-            // maps carry `readMaybeString`, which collapses "no `title` key"
-            // and `""` into `""`. So the two forms differ in exactly one case -
-            // an entry that EXISTS in an earlier family with no `title` key
-            // AND the same id existing in a later family. The doc read falls
-            // through on the missing key and finds the later title; this
-            // returns `""`. For every id that lives in one family, which is
-            // every id the projector builds, the two are identical.
+            // Artifacts first, then chats, falling through on ENTRY PRESENCE:
+            // an entry with an empty title still answers.
             const state = get();
             if (Object.hasOwn(state.artifacts.byId, artifactId)) {
               return state.artifacts.byId[artifactId].title;

@@ -185,6 +185,7 @@ function ChannelRules(props: {
   readonly row: SlackChannelRow;
   readonly label: string;
   readonly locked: boolean;
+  readonly removeLocked: boolean;
   readonly onRemove: (() => void) | null;
   readonly onChange: (selection: SlackChannelSelection) => void;
 }): ReactNode {
@@ -242,7 +243,7 @@ function ChannelRules(props: {
           variant="destructive-ghost"
           className="self-start"
           size="sm"
-          disabled={locked}
+          disabled={props.removeLocked}
           onClick={props.onRemove}
         >
           Remove #{props.label}
@@ -478,6 +479,7 @@ function SlackPicker(props: {
   readonly entry: Extract<ConnectedBotChannel, { provider: "slack" }>;
   readonly form: BotChannelsForm;
   readonly locked: boolean;
+  readonly removeLocked: boolean;
   readonly onRules: ((id: string) => void) | null;
 }): ReactNode {
   const { form, locked } = props;
@@ -540,7 +542,11 @@ function SlackPicker(props: {
         />
       ) : null}
       {form.channelList === "ready" && onRules === null ? (
-        <DesktopSlackRows form={form} locked={locked} />
+        <DesktopSlackRows
+          form={form}
+          locked={locked}
+          removeLocked={props.removeLocked}
+        />
       ) : null}
       {onRules === null ? (
         <SlackHandle form={form} locked={locked} field={handleField} />
@@ -590,9 +596,11 @@ function ChannelSheet(props: {
   readonly entry: BotChannel;
   readonly form: BotChannelsForm;
   readonly locked: boolean;
+  /** Removing outlives the bot's sandbox, which locks everything else. */
+  readonly removeLocked: boolean;
   readonly close: () => void;
 }): ReactNode {
-  const { entry, form, locked, close } = props;
+  const { entry, form, locked, removeLocked, close } = props;
   const phone = useBotEditorSheet();
   const [rules, setRules] = useState<string | null>(null);
   const row =
@@ -607,6 +615,7 @@ function ChannelSheet(props: {
     entry,
     form,
     locked,
+    removeLocked,
     row,
     onRules: phone ? setRules : null,
     back,
@@ -616,7 +625,12 @@ function ChannelSheet(props: {
     row === undefined &&
     entry.provider !== "telegram" &&
     enabled(entry, form) ? (
-      <RemoveService entry={entry} form={form} locked={locked} close={close} />
+      <RemoveService
+        entry={entry}
+        form={form}
+        locked={removeLocked}
+        close={close}
+      />
     ) : null;
   if (!phone) {
     if (props.anchor === null) return null;
@@ -738,10 +752,17 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
       mentions.unavailable ||
       mentions.failed ||
       mentions.pending);
-  if (!mentionPart && chats === null)
-    return <ChannelsReadStatus channels={channels} />;
-  if (!mentionPart && offersNothing(form))
-    return <UnavailableChannels form={form} disabled={props.disabled} />;
+  if (!mentionPart && (chats === null || offersNothing(form)))
+    return (
+      <div className="flex min-w-0 flex-col gap-3 empty:hidden">
+        {props.sandboxRemoved === true ? <SandboxRemovedLine /> : null}
+        {chats === null ? (
+          <ChannelsReadStatus channels={channels} />
+        ) : (
+          <UnavailableChannels form={form} disabled={props.disabled} />
+        )}
+      </div>
+    );
   return (
     <ChannelList {...props} channels={chats ?? []} chatsRead={chats !== null} />
   );
@@ -788,11 +809,11 @@ function MentionStatus({
   locked: boolean;
   sandboxRemoved: boolean;
 }) {
-  if (sandboxRemoved) return <SandboxRemovedLine />;
   return (
     <>
       {" "}
-      {mentions?.failed ? (
+      {sandboxRemoved ? <SandboxRemovedLine /> : null}
+      {mentions?.failed && !(sandboxRemoved && mentions.notFound) ? (
         <LoadFailed fetching={mentions.pending} onRetry={mentions.retry} />
       ) : null}
       {mentions?.pending ? (
@@ -861,8 +882,28 @@ function AddChannelButton(props: {
 function offersShown(
   chatsRead: boolean,
   mentions: BotMentionsForm | undefined,
+  sandboxRemoved: boolean,
 ): boolean {
-  return chatsRead || (mentions?.services.length ?? 0) > 0;
+  return !sandboxRemoved && (chatsRead || (mentions?.services.length ?? 0) > 0);
+}
+/** A removed sandbox locks every edit except removing a connection. */
+function channelLocks(props: ChannelSectionProps) {
+  const sandboxRemoved = props.sandboxRemoved === true;
+  const removeLocked = !props.form.canEdit || props.disabled;
+  return {
+    sandboxRemoved,
+    removeLocked,
+    locked: removeLocked || sandboxRemoved,
+  };
+}
+/** After its sandbox is gone, a bot's app can only be removed. */
+function ownSlackShown(
+  { slackApp }: BotChannelsForm,
+  sandboxRemoved: boolean,
+): boolean {
+  if (!slackApp.own || !sandboxRemoved) return slackApp.own;
+  const { data } = slackApp.query;
+  return data === undefined || "installKey" in data;
 }
 function rowless(
   installed: readonly ConnectedBotChannel[],
@@ -908,7 +949,8 @@ function ChannelList(
   const [mentionAnchor, setMentionAnchor] = useState<HTMLButtonElement | null>(
     null,
   );
-  const locked = !form.canEdit || props.disabled;
+  const { sandboxRemoved, removeLocked, locked } = channelLocks(props);
+  const canAdd = chatsRead && !sandboxRemoved;
   const installed = channels.filter((entry) =>
     hasInstalledRow(entry, form.installs),
   );
@@ -923,8 +965,8 @@ function ChannelList(
       locked={locked}
     />
   );
-  const ownSlack = chatsRead && form.slackApp.own;
-  const offers = offersShown(chatsRead, mentions) ? (
+  const ownSlack = chatsRead && ownSlackShown(form, sandboxRemoved);
+  const offers = offersShown(chatsRead, mentions, sandboxRemoved) ? (
     <>
       <h2 className="text-ui-sm font-medium">Reach this bot on</h2>
       {picker}
@@ -939,8 +981,8 @@ function ChannelList(
       {chatsRead ? null : <ChannelsReadStatus channels={form.channels} />}
       <MentionStatus
         mentions={mentions}
-        locked={locked}
-        sandboxRemoved={props.sandboxRemoved === true}
+        locked={removeLocked}
+        sandboxRemoved={sandboxRemoved}
       />
       {!ownSlack && rowless(installed, mentions) ? (
         offers
@@ -956,7 +998,7 @@ function ChannelList(
             <OwnSlackRow
               shown={ownSlack}
               form={form}
-              locked={locked}
+              locked={removeLocked}
               onConnect={props.onConnect}
             />
             {installed.map((entry) => (
@@ -1020,9 +1062,9 @@ function ChannelList(
               );
             })}
           </div>
-          {chatsRead ? (
+          {canAdd ? (
             <AddChannelButton
-              shown={offersShown(channels.length > 0, mentions)}
+              shown={offersShown(channels.length > 0, mentions, sandboxRemoved)}
               form={form}
               installed={installed}
               locked={locked}
@@ -1036,6 +1078,7 @@ function ChannelList(
         <MentionPanel
           {...mentionProps}
           key={mentions.active.identity}
+          removeLocked={mentionRowProps(props, removeLocked).locked}
           form={mentions}
           service={mentions.active}
           anchor={mentionAnchor}
@@ -1043,7 +1086,7 @@ function ChannelList(
         />
       ) : null}
       {chatsRead ? <AudienceField form={form} locked={locked} /> : null}
-      {chatsRead && panel === "add" ? (
+      {canAdd && panel === "add" ? (
         <AddChannelPicker anchor={anchor} onClose={() => setPanel(null)}>
           {picker}
         </AddChannelPicker>
@@ -1055,6 +1098,7 @@ function ChannelList(
           entry={active}
           form={form}
           locked={locked}
+          removeLocked={removeLocked}
           close={() => setPanel(null)}
         />
       )}
@@ -1198,9 +1242,11 @@ function UnavailableChannels({
 function DesktopSlackRows({
   form,
   locked,
+  removeLocked,
 }: {
   readonly form: BotChannelsForm;
   readonly locked: boolean;
+  readonly removeLocked: boolean;
 }): ReactNode {
   const [adding, setAdding] = useState(false);
   return (
@@ -1213,6 +1259,7 @@ function DesktopSlackRows({
               row={row}
               form={form}
               locked={locked}
+              removeLocked={removeLocked}
             />
           ))}
         </div>
@@ -1255,10 +1302,12 @@ function DesktopSlackRow({
   form,
   row,
   locked,
+  removeLocked,
 }: {
   readonly form: BotChannelsForm;
   readonly row: SlackChannelRow;
   readonly locked: boolean;
+  readonly removeLocked: boolean;
 }): ReactNode {
   const { selection } = row;
   const label = slackLabel(form, row);
@@ -1303,6 +1352,7 @@ function DesktopSlackRow({
             row={row}
             label={label}
             locked={locked}
+            removeLocked={removeLocked}
             onChange={(selection) => form.setSelection(row.id, selection)}
             onRemove={null}
           />
@@ -1313,7 +1363,7 @@ function DesktopSlackRow({
         variant="ghost"
         size="icon-xs"
         aria-label={`Remove #${label}`}
-        disabled={locked}
+        disabled={removeLocked}
         onClick={() => form.removeChannel(row.id)}
       >
         <X aria-hidden />
@@ -1525,6 +1575,7 @@ function channelDetails({
   entry,
   form,
   locked,
+  removeLocked,
   row,
   onRules,
   back,
@@ -1532,12 +1583,23 @@ function channelDetails({
   readonly entry: BotChannel;
   readonly form: BotChannelsForm;
   readonly locked: boolean;
+  readonly removeLocked: boolean;
   readonly row: SlackChannelRow | undefined;
   readonly onRules: ((id: string) => void) | null;
   readonly back: () => void;
 }): ReactNode {
   if (entry.provider === "telegram")
-    return <TelegramChannel form={form} entry={entry} locked={locked} />;
+    return (
+      <TelegramChannel
+        form={form}
+        entry={entry}
+        locked={locked}
+        // The switch is also how a running Telegram bot is turned off.
+        switchLocked={
+          entry.state === "connected" && entry.enabled ? removeLocked : locked
+        }
+      />
+    );
   if (entry.state !== "connected") return null;
   if (entry.provider !== "slack")
     return <ScopedPicker entry={entry} form={form} locked={locked} />;
@@ -1547,6 +1609,7 @@ function channelDetails({
         entry={entry}
         form={form}
         locked={locked}
+        removeLocked={removeLocked}
         onRules={onRules}
       />
     );
@@ -1555,6 +1618,7 @@ function channelDetails({
       row={row}
       label={slackLabel(form, row)}
       locked={locked}
+      removeLocked={removeLocked}
       onChange={(selection) => form.setSelection(row.id, selection)}
       onRemove={() => {
         form.removeChannel(row.id);

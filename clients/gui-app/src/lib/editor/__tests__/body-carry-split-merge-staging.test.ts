@@ -86,7 +86,7 @@ describe("staging edits to two changed seed paragraphs", () => {
       throw new Error("expected staged paragraphs");
     expect([
       blockId(paragraph(seed, 0).block),
-      blockId(paragraph(seed, 2).block),
+      blockId(paragraph(seed, 1).block),
     ]).toEqual(ids);
 
     const left = createDoc(884);
@@ -100,19 +100,12 @@ describe("staging edits to two changed seed paragraphs", () => {
     for (const doc of [left, right]) {
       expect([
         blockId(paragraph(doc, 0).block),
-        blockId(paragraph(doc, 2).block),
+        blockId(paragraph(doc, 1).block),
       ]).toEqual(ids);
       expect([
         paragraph(doc, 0).text.toString(),
         paragraph(doc, 1).text.toString(),
-        paragraph(doc, 2).text.toString(),
-        paragraph(doc, 3).text.toString(),
-      ]).toEqual([
-        "alpha peer",
-        "alpha local",
-        "key bravo peer",
-        "bravo local",
-      ]);
+      ]).toEqual(["alpha peer local", "key bravo peer local"]);
     }
   });
 });

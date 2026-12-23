@@ -47,7 +47,7 @@ export interface BotMentionsForm {
   readonly active: MentionService | null;
   readonly names: MentionNames;
   readonly failed: boolean;
-  /** The descriptors read, which Triggers shares, answered not found. */
+  /** The read that failed answered not found. */
   readonly notFound: boolean;
   readonly pending: boolean;
   readonly unavailable: boolean;
@@ -134,7 +134,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
-    notFound: isBotConnectorNotFound(descriptors.error),
+    notFound: isBotConnectorNotFound(descriptors.error ?? mentions.error),
     pending,
     live:
       rename === null
@@ -152,9 +152,22 @@ function labelKey(service: MentionService, scope: MentionScope) {
   ]);
 }
 
-function useMentionDraft(stamp: string, live: readonly MentionService[]) {
+/** The same draft when it holds nothing else, so a render settles on it. */
+function onlyRemovals(draft: Draft): Draft {
+  const changes = new Map(
+    [...draft.changes].filter(([, change]) => change.state === "removed"),
+  );
+  return changes.size === draft.changes.size ? draft : { ...draft, changes };
+}
+
+function useMentionDraft(
+  stamp: string,
+  live: readonly MentionService[],
+  removalsOnly: boolean,
+) {
   const [held, setHeld] = useState(() => empty(stamp));
-  const draft = held.stamp === stamp ? held : empty(stamp);
+  const owned = held.stamp === stamp ? held : empty(stamp);
+  const draft = removalsOnly ? onlyRemovals(owned) : owned;
   const update = (change: (current: Draft) => Draft) =>
     setHeld((current) => (current.stamp === stamp ? change(current) : current));
   const valid = (change: MentionDraft) =>
@@ -189,6 +202,8 @@ function useMentionDraft(stamp: string, live: readonly MentionService[]) {
 export function useBotMentions(
   bot: ConnectorBotKey,
   canEdit: boolean,
+  /** Drops every held edit except the removal of a service. */
+  removalsOnly: boolean,
 ): BotMentionsForm {
   const {
     viewer,
@@ -206,6 +221,7 @@ export function useBotMentions(
   const { draft, update, valid, services, installed, active } = useMentionDraft(
     stamp,
     live,
+    removalsOnly,
   );
 
   // Re-read both cache entries at the point of use. Save may have awaited
@@ -232,7 +248,8 @@ export function useBotMentions(
   const names = useMentionNames({
     bot,
     viewer,
-    stamp,
+    // Another stamp starts the names clean, whichever edit is open or accepted.
+    stamp: removalsOnly ? `${stamp}:removals-only` : stamp,
     services: installed,
     ready,
     currentRows,

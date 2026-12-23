@@ -1,10 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostNotificationsCloudFeedRowV113 } from "@traycer/protocol/host/notifications/contracts";
 import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
-import {
-  EVERY_SEVERITY_COUNTED,
-  notificationCountsTowardUnread,
-} from "@/lib/notifications/notification-count-gate";
+import { notificationSummaryContribution } from "@/lib/notifications/dropped-notification-kinds";
+import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
 import {
   routeNotification,
   type NotificationNavigate,
@@ -62,17 +60,18 @@ describe("a task move's notification rows", () => {
       section: "attention",
       tier: "invitation",
     });
-    // Unlike an invitation, it waits for an answer: it counts on the bell.
+    // It waits for an answer: it counts on the bell.
     expect(
-      notificationCountsTowardUnread(
+      notificationSummaryContribution(
         {
-          plane: "feed",
           kind: "task.move.requested",
           severity: "needs_action",
+          readAt: null,
+          payload: null,
         },
         EVERY_SEVERITY_COUNTED,
       ),
-    ).toBe(true);
+    ).toEqual({ unread: 1, attention: 1 });
 
     if (row.payload === null) throw new Error("no payload");
     const navigate: NotificationNavigate = vi.fn();

@@ -285,7 +285,6 @@ import {
 } from "@/lib/view-replica/notification-feed-replica";
 import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
 import {
   cloudNotificationFeedId,
@@ -453,8 +452,8 @@ function recordRemoteCloudFeedManifest(): void {
 
 function recordTeamComputerManifest(): void {
   const current = accountWideManifestFixtures().current;
-  if (current.size !== 21) {
-    throw new Error("the current team computer manifest must have 21 methods");
+  if (current.size !== 18) {
+    throw new Error("the current team computer manifest must have 18 methods");
   }
   const manifest: Record<string, { major: number; minor: number }> = {};
   for (const method of current) {
@@ -639,7 +638,6 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     stageNotificationPartitionFloors([mockLocalHostEntry.hostId]);
     mockAuth.onChange.mockClear();
     mockAuth.revalidateCurrentContext.mockClear();
-    __resetNotificationsStoreForTests();
     __resetHostNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
     useAppLocalNotificationsStore.getState().resetForTests();
@@ -655,7 +653,6 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     harness.localCloudFeedMinor = 2;
     harness.cloudFeedUnavailable = false;
     harness.streams.clear();
-    __resetNotificationsStoreForTests();
     __resetHostNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
     useAppLocalNotificationsStore.getState().resetForTests();
@@ -797,7 +794,6 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
           "agent.activity.subscribe",
           "host.notifications.cloudFeed.subscribe",
           "host.notifications.feed.subscribe",
-          "notifications.subscribe",
         ].sort(),
       );
       expect(
@@ -898,7 +894,6 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
         "agent.activity.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
-        "notifications.subscribe",
       ].sort(),
     );
     expect(pool.subscribes).toEqual([]);
@@ -922,7 +917,6 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
       const expectedLocalMethods = [
         "agent.activity.subscribe",
         "host.notifications.feed.subscribe",
-        "notifications.subscribe",
       ];
       if (cloudPeer === "computer") {
         expectedLocalMethods.push("host.notifications.cloudFeed.subscribe");
@@ -1005,7 +999,6 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     const localLegacyMethods = [
       "agent.activity.subscribe",
       "host.notifications.feed.subscribe",
-      "notifications.subscribe",
     ].sort();
     await waitFor(() => {
       expect(serving.subscribes.map(({ method }) => method).sort()).toEqual(
@@ -1047,7 +1040,6 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
           "agent.activity.subscribe",
           "host.notifications.cloudFeed.subscribe",
           "host.notifications.feed.subscribe",
-          "notifications.subscribe",
         ].sort(),
         remote: [],
         pool: [],
@@ -1066,7 +1058,6 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
           "agent.activity.subscribe",
           "host.notifications.cloudFeed.subscribe",
           "host.notifications.feed.subscribe",
-          "notifications.subscribe",
         ].sort(),
         remote: [],
         pool: [],
@@ -1102,7 +1093,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
       id: "team-1",
       name: "Team",
     });
-    expect(accountWideManifestFixtures().current.size).toBe(21);
+    expect(accountWideManifestFixtures().current.size).toBe(18);
     expect(
       pool.subscribes.filter(
         ({ method }) => method === "host.notifications.cloudFeed.subscribe",
@@ -1145,7 +1136,6 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
 
   it.each([
     "agent.activity.subscribe",
-    "notifications.subscribe",
     "host.notifications.feed.subscribe",
   ] as const)(
     "does not revalidate sign-in when serving-host %s closes",

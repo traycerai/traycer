@@ -462,11 +462,13 @@ describe("the Bots panel lists bots and threads only", () => {
       act(() => {
         if (order === "stream-first") {
           warm.getState().applyChatRecords([botRecord], null);
-          warm.getState().applyChatRecordDelta({
-            kind: "upsert",
-            epicId: EPIC_ID,
-            record: streamThread,
-          });
+          warm.getState().applyChatRecordDeltas([
+            {
+              kind: "upsert",
+              epicId: EPIC_ID,
+              record: streamThread,
+            },
+          ]);
         } else {
           if (list113.kind !== "snapshot")
             throw new Error("Expected a snapshot");

@@ -233,7 +233,6 @@ const BOT_ROW: MergedNotificationRow = {
   },
   hostKind: "approval.requested",
   appLocalKind: null,
-  globalEntry: null,
   severity: "needs_action",
   outcome: null,
   resolvedAt: null,

@@ -6,7 +6,7 @@ import type {
   EpicEditArtboardRequest,
 } from "@traycer/protocol/host/epic/artboard-edit";
 import { useHostMutation } from "@/hooks/host/use-host-query";
-import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   sameCanvasElement,
@@ -52,14 +52,12 @@ function structureSelectionIsCurrent(
 }
 
 /**
- * Whether an element edit needs a computer this tile cannot reach: its
- * requester is Traycer cloud, or names no host while the cloud serves.
- * `epic.editArtboard` runs on a computer, so the edit surfaces draw disabled
- * and send nothing.
+ * Whether the peer serving the task cannot take an element edit, so the edit
+ * surfaces draw disabled and send nothing. The routing table decides it.
  */
 export function useCanvasEditComputerNeeded(): boolean {
   return useComputerNeededFor(
-    useRequesterHostId(useTabHostClient()),
+    useRequesterHostId(useEpicSessionHostClient()),
     "epic.editArtboard",
   );
 }
@@ -69,7 +67,7 @@ export function useCanvasEditComputerNeeded(): boolean {
  * `computerNeeded` from {@link useCanvasEditComputerNeeded}.
  */
 export function useArtboardEdit(artifactId: string) {
-  const client = useTabHostClient();
+  const client = useEpicSessionHostClient();
   const epicId = useEpicStore((state) => state.epicId);
   const requesterHostId = useRequesterHostId(client);
   const computerNeeded = useComputerNeededFor(

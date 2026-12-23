@@ -113,7 +113,7 @@ const testState = vi.hoisted(() => ({
   installEditor: null as (() => void) | null,
   ingesting: false,
   resolvingPaths: false,
-  attachmentPresence: null as ((hash: string) => boolean) | null,
+  taskLoaded: false,
   bodyAttachmentPresence: null as ((hash: string) => boolean) | null,
   bodyPickerStore: null as ComposerPickerStore | null,
   bodyInitialSelection: null as { from: number; to: number } | null,
@@ -461,6 +461,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
   }),
+  useMaybeEpicStore: () => testState.taskLoaded,
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -584,7 +585,6 @@ vi.mock(
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => testState.attachmentPresence,
 }));
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: {
@@ -620,7 +620,7 @@ afterEach(() => {
   testState.installEditor = null;
   testState.ingesting = false;
   testState.resolvingPaths = false;
-  testState.attachmentPresence = null;
+  testState.taskLoaded = false;
   testState.bodyAttachmentPresence = null;
   testState.bodyPickerStore = null;
   testState.bodyInitialSelection = null;
@@ -855,12 +855,7 @@ describe("NewConversationModalBody direct submit gate", () => {
     expect(request.initialMessage?.sentFromHostId ?? null).toBeNull();
   });
 
-  it("treats every hash as present before snapshot readiness, then defers to the real predicate", () => {
-    // The modal's `hasPastedImageBytes` is now the union of this window's
-    // composer image store (always available, hash-first) and the epic's
-    // attachment-presence snapshot. Before that snapshot is ready it treats
-    // every hash as present rather than withholding a predicate entirely -
-    // there is no longer a "no predicate" state.
+  it("treats every hash as present before the task loads, then only what this window's image store holds", () => {
     const view = render(
       <NewConversationModalBody
         epicId="epic-1"
@@ -876,7 +871,7 @@ describe("NewConversationModalBody direct submit gate", () => {
 
     expect(testState.bodyAttachmentPresence?.("anything")).toBe(true);
 
-    testState.attachmentPresence = (hash) => hash === "present-hash";
+    testState.taskLoaded = true;
     view.rerender(
       <NewConversationModalBody
         epicId="epic-1"
@@ -889,7 +884,6 @@ describe("NewConversationModalBody direct submit gate", () => {
       />,
     );
 
-    expect(testState.bodyAttachmentPresence?.("present-hash")).toBe(true);
     expect(testState.bodyAttachmentPresence?.("missing-hash")).toBe(false);
   });
 

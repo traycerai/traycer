@@ -128,6 +128,8 @@ export interface ChatRecordTable {
     patches: readonly RecordListRecencyPatch[],
   ): ChatRecordPublication | null;
   applyDelta(delta: ChatRecordDelta): ChatRecordPublication | null;
+  /** Runs several of these writes, in order, and publishes once at the end. */
+  applyTogether(writes: () => void): ChatRecordPublication | null;
   applyConfirmedMutation(
     mutation: ConfirmedChatMutation,
   ): ChatRecordPublication | null;
@@ -1467,6 +1469,8 @@ export function createChatRecordTable(
       }
       return published(table.republish());
     },
+
+    applyTogether: (writes) => published(table.applyTogether(writes)),
 
     applyDelta: (delta) => {
       observeViewer();

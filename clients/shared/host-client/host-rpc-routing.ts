@@ -43,7 +43,7 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   `environment.binding.read`, `organization.*`, `autoPolicy.*` and
  *   `chatAutoArchive.*` (the account's auto-archive policy), a
  *   configuration's own cloud state (its records, secrets, members, host
- *   list, history and plans, and the skills and guide its room holds: what
+ *   list, history, plans and skills: what
  *   its Settings pages read and edit, so they work with no host running it; a
  *   member's running work, which only the computer running it can count, is
  *   the one members read that stays `target-host`). In a build with a pool,
@@ -57,8 +57,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * - `pool-only` - what no host serves: the environment arm
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe`) and the chat serving witness
- *   (`chat.serving.subscribe`), the server's published fact. Always the pool
- *   in a build with one.
+ *   (`chat.serving.subscribe`), the server's published fact. Also a team's
+ *   agent guide (`environment.configuration.guide.*`), so it works with no
+ *   computer of the team running. Always the pool in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor method `host.status`.
@@ -72,8 +73,10 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   pool answers itself: a task's browser tabs (`browser.catalog.read`), its
  *   titles and contexts (`epic.getTaskContexts`), its host list
  *   (`epic.listTaskHosts`), its simulator catalog (`simulator.catalog.read`),
- *   its agent graph feed (`host.communicationGraph.subscribe`) and the agent
- *   a reference names (`agent.resolveReference`).
+ *   the change hints for both catalogs (`host.catalog.subscribe`),
+ *   its agent graph feed (`host.communicationGraph.subscribe`), the agent
+ *   a reference names (`agent.resolveReference`), and a canvas with its board
+ *   edits (`canvas.subscribe`, `epic.editArtboard`).
  * - `target-host-live-pool-at-rest` - a chat's transcript: its host serves
  *   it while it is live, the pool at rest (a team sandbox that is not awake,
  *   or a machine that dropped the chat's records). Which one is the caller's
@@ -239,15 +242,12 @@ export const NO_SERVING_PEER_DECISION: HostServingDecision = Object.freeze({
 
 /**
  * The account-wide methods a team computer serves, for the environment it
- * serves only: its Guide and the Skills its room holds. Everything else
+ * serves only: skill uploads. Everything else
  * account-wide is the member's own (their bell and cloud feed, organisation,
  * auto-policy, the account-wide task list, unscoped lookups) and goes to the
  * pool even when the team computer's manifest names it.
  */
 const TEAM_COMPUTER_ENVIRONMENT_METHODS: ReadonlySet<string> = new Set([
-  "environment.configuration.guide.get",
-  "environment.configuration.guide.reset",
-  "environment.configuration.guide.set",
   "environment.configuration.skills.upload",
 ]);
 
@@ -257,8 +257,7 @@ export function isTeamComputer(entry: HostDirectoryEntry): boolean {
 }
 
 /**
- * The environment a call names, read from its params: the Guide and Skills
- * requests carry `environmentId`. `null` for a call with none.
+ * The environment a call names in its params, or `null` for a call with none.
  */
 export function callEnvironmentIdOf(params: unknown): string | null {
   if (typeof params !== "object" || params === null) return null;
@@ -730,11 +729,11 @@ export const HOST_UNARY_RPC_ROUTES = {
   // Built-in skill reads go to the computer the caller targets.
   "environment.builtInSkills.list": "target-host",
   "environment.builtInSkills.read": "target-host",
-  // The configuration's room: its guide, read and written with no host running
-  // the configuration.
-  "environment.configuration.guide.get": "account-wide",
-  "environment.configuration.guide.reset": "account-wide",
-  "environment.configuration.guide.set": "account-wide",
+  // The team's guide from its record: read and written with no computer of
+  // the team running.
+  "environment.configuration.guide.get": "pool-only",
+  "environment.configuration.guide.reset": "pool-only",
+  "environment.configuration.guide.set": "pool-only",
   // A configuration's cloud state, from the cloud: its records, secrets,
   // members, host list, history and plans. A configuration's pages read and
   // edit it with no host running that configuration. What is about one host
@@ -825,7 +824,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.deletedArtifacts.list": "target-host",
   "epic.deletedArtifacts.read": "target-host",
   "epic.deletedArtifacts.revive": "target-host",
-  "epic.editArtboard": "target-host",
+  "epic.editArtboard": "addressed-peer",
   "epic.editComment": "addressed-peer",
   "epic.fetchArtifactAttachment": "addressed-peer",
   "epic.finishArtifactImage": "addressed-peer",
@@ -883,6 +882,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.readThreadStarts": "target-host",
   "epic.recordViewed": "addressed-peer",
   "epic.removeRepo": "target-host",
+  // The computer that queued an offline change keeps its refusal.
+  "epic.refusedChanges.dismiss": "target-host",
   "epic.renameArtifact": "addressed-peer",
   "epic.renameChat": "target-host",
   "epic.reparentArtifact": "addressed-peer",
@@ -891,7 +892,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.resolveArtifactByPath": "target-host",
   "epic.resolveCloudChatHead": "target-host-live-pool-at-rest",
   "epic.retryChatMigration": "target-host",
-  "epic.retryMigration": "target-host",
+  "epic.retryMigration": "addressed-peer",
   "epic.revokeCollaborator": "addressed-peer",
   "epic.searchArtifacts": "target-host",
   "epic.setChatAppearance": "target-host",
@@ -997,7 +998,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "permissionAllows.list": "target-host",
   "permissionAllows.remove": "target-host",
   "permissionAllows.removeRule": "target-host",
-  "phase.migrateToEpic": "target-host",
   "portForward.cutLease": "target-host",
   "portForward.listForHost": "target-host",
   "portForward.stop": "target-host",
@@ -1133,7 +1133,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "artifact.subscribe": "addressed-peer",
   "browser.screencast": "target-host",
   "browser.sessions": "target-host",
-  "canvas.subscribe": "target-host",
+  "canvas.subscribe": "addressed-peer",
   "chat.draftPrestart.subscribe": "target-host",
   "chat.serving.subscribe": "pool-only",
   "chat.subscribe": "target-host-live-pool-at-rest",
@@ -1157,6 +1157,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "host.browserPreparation.subscribe": "target-host",
   "host.chatRecords.subscribe": "target-host",
   "host.communicationGraph.subscribe": "addressed-peer",
+  "host.catalog.subscribe": "addressed-peer",
   "host.hostInventory.subscribe": "target-host",
   "host.notifications.cloudFeed.subscribe": "account-wide",
   "host.notifications.feed.subscribe": "target-host",

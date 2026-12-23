@@ -18,6 +18,7 @@ import { Focus, Play, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Input } from "@/components/ui/input";
+import { focusCanvasAround } from "@/lib/canvas-page";
 import { cn } from "@/lib/utils";
 import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
 import { CanvasBoardFrame } from "./canvas-frame";
@@ -293,9 +294,9 @@ function CanvasBoardNameInput({
         event.stopPropagation();
         if (event.code === "Escape") {
           cancelled.current = true;
-          event.currentTarget.blur();
+          focusCanvasAround(event.currentTarget);
         }
-        if (event.code === "Enter") event.currentTarget.blur();
+        if (event.code === "Enter") focusCanvasAround(event.currentTarget);
       }}
     />
   );
@@ -449,7 +450,7 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
         editing={editing}
         onEdit={() => actions.setEditingNote(data.path)}
         onCommit={(text) => {
-          actions.setNoteText(data.path, text);
+          if (text !== null) actions.setNoteText(data.path, text);
           actions.setEditingNote(null);
         }}
         onGrow={(height) => {

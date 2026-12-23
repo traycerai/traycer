@@ -459,6 +459,7 @@ export function useCloudEpicTasksQueryForClient(
     userId,
     enabled: options.enabled,
     request: effectiveRequest,
+    replicaPage,
   });
   const firstPage = useMemo(() => {
     if (sourcePage === undefined || hostId === null) return undefined;
@@ -500,8 +501,26 @@ export function useCloudEpicTasksQueryForClient(
     () =>
       hostId === null
         ? []
-        : rawExtraPages.map((page) => projectPoolPage(page, hostId, true)),
-    [rawExtraPages, projectPoolPage, hostId],
+        : rawExtraPages.map((page) =>
+            projectPoolPage(
+              hostId !== POOL_HOST_ID &&
+                firstPage &&
+                !isPlaceholderData &&
+                !presentsCachedPage
+                ? { ...page, syncPendingTaskIds: firstPage.syncPendingTaskIds }
+                : page,
+              hostId,
+              true,
+            ),
+          ),
+    [
+      rawExtraPages,
+      projectPoolPage,
+      hostId,
+      firstPage,
+      isPlaceholderData,
+      presentsCachedPage,
+    ],
   );
   const appendPage = useCloudEpicTasksPagesStore((state) => state.appendPage);
   const filterUnsupported =
@@ -961,6 +980,8 @@ export function useCloudEpicTasksQueryForClient(
           hostId,
           request: effectiveRequest,
           ...local,
+          userId,
+          replicaPage,
           cursorPage: false,
         }),
         ...(
@@ -970,6 +991,7 @@ export function useCloudEpicTasksQueryForClient(
             hostId,
             request: effectiveRequest,
             ...local,
+            userId,
             cursorPage: true,
           }),
         ),
@@ -987,6 +1009,7 @@ export function useCloudEpicTasksQueryForClient(
       mutateNextPageAsync,
       queryClient,
       queryData,
+      replicaPage,
       userId,
     ],
   );
@@ -1128,6 +1151,7 @@ function readPoolHistoryContribution(
 }
 
 function usePoolHistoryProjection(input: {
+  readonly replicaPage: ListTasksResponse | undefined;
   readonly hostId: string | null;
   readonly userId: string | null;
   readonly enabled: boolean;
@@ -1137,7 +1161,7 @@ function usePoolHistoryProjection(input: {
   answeringHostId: string,
   cursorPage: boolean,
 ) => HistoryListedPage {
-  const { hostId, request } = input;
+  const { hostId, request, replicaPage } = input;
   const userId = input.enabled ? input.userId : null;
   const { filters } = request;
   const computerId = useSelectionAuthorityStore((state) =>
@@ -1162,13 +1186,18 @@ function usePoolHistoryProjection(input: {
   return useCallback(
     (page, answeringHostId, cursorPage) =>
       projectHistoryPage(page, {
+        replicaPage: !cursorPage ? replicaPage : undefined,
+        userId,
         hostId: answeringHostId,
         request,
-        contribution: localContribution,
+        contribution:
+          answeringHostId === POOL_HOST_ID || !userId
+            ? localContribution
+            : historyContribution(userId, answeringHostId, filters),
         contributingPeerId: computerId,
         cursorPage,
       }),
-    [computerId, localContribution, request],
+    [computerId, localContribution, request, replicaPage, userId, filters],
   );
 }
 

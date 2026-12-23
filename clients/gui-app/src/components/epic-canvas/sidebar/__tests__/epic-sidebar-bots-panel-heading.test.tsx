@@ -92,9 +92,7 @@ vi.mock(
     return {
       ...actual,
       useTeammateTaskBots: () =>
-        teammateTaskBots(teammateRows.value, {
-          artifactIds: [],
-        }),
+        teammateTaskBots(teammateRows.value, { artifactIds: [] }, new Set()),
     };
   },
 );

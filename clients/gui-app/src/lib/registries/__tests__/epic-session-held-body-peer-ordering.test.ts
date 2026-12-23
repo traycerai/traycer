@@ -257,8 +257,7 @@ it("restages when the renderer receives the peer key before the prepare reply", 
     "new",
     "anchor",
     "alpha local-a",
-    "PEER bravo",
-    "bravo local-b",
+    "PEER bravo local-b",
   ]);
   expect(bridge.writes).toHaveLength(2);
   expect(bridge.writes[1]).not.toEqual(bridge.writes[0]);
@@ -334,12 +333,9 @@ it.each(acknowledgedPrefixCases())(
       await rig.reaches({ text: authored, order: "exact" });
       await rig.computerEdits(peerEdit, 73, "now");
     }
-    const expected = authored.flatMap((text, index) => {
-      if (index !== peerIndex) return [text];
-      if (order === "peer first" && peerIndex === localIndex)
-        return [`PEER ${saved[index]}`, text];
-      return [`PEER ${text}`];
-    });
+    const expected = authored.map((text, index) =>
+      index === peerIndex ? `PEER ${text}` : text,
+    );
     await rig.reaches({ text: expected, order: "exact" });
     expect(bridge.commits).toHaveLength(1);
   },

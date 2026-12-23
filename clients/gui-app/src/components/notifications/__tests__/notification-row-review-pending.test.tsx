@@ -58,7 +58,6 @@ const REVIEW_ROW: MergedNotificationRow = {
   reviewQueue: { environmentId: "env-1", pendingCount: 2 },
   hostKind: "a2a.review.pending",
   appLocalKind: null,
-  globalEntry: null,
   severity: "needs_action",
   outcome: "completed",
   resolvedAt: null,

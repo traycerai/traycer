@@ -278,6 +278,8 @@ export interface CapturedPoolTaskSession {
 export interface PoolTaskTransportSpy {
   readonly sessions: CapturedPoolTaskSession[];
   readonly workers: InProcessEpicRuntimeWorker[];
+  /** Answers the migration screen's Retry; it rejects until a suite sets it. */
+  retryMigration: () => Promise<void>;
   waitForSession(index: number): Promise<CapturedPoolTaskSession>;
   waitForBodyLane(
     index: number,
@@ -337,6 +339,7 @@ export function installPoolTaskTransportSpy(
   const spy: PoolTaskTransportSpy = {
     sessions: [],
     workers: [],
+    retryMigration: () => absentLaneUnaries().retryMigration(),
     waitForSession: (index) => {
       const session = spy.sessions.at(index);
       if (session !== undefined) return Promise.resolve(session);
@@ -391,7 +394,10 @@ export function installPoolTaskTransportSpy(
   > = {
     support: (method) => supportByMethod.get(method) ?? "unknown",
     subscribeSupport: () => () => undefined,
-    unaries: absentLaneUnaries(),
+    unaries: {
+      ...absentLaneUnaries(),
+      retryMigration: () => spy.retryMigration(),
+    },
   };
   __setEpicRuntimeWorkerFactoryForTests(() => {
     const workerSession: { current: CapturedPoolTaskSession | null } = {

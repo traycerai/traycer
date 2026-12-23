@@ -747,6 +747,23 @@ describe("useCloseTabFlow", () => {
     ]);
   });
 
+  it("asks about a canvas note that still has the cursor", () => {
+    const { a, refA, refB, refC } = seedThreeTabs();
+    render(
+      <>
+        <CloseTabHarness tab={epicHeaderTab("epic-a", a, "Alpha")} />
+        <textarea
+          data-canvas-note-text=""
+          onBlur={() => mockUnsynced.epicIds.add("epic-a")}
+        />
+      </>,
+    );
+    act(() => screen.getByRole("textbox").focus());
+    fireEvent.click(screen.getByTestId("close-tab"));
+    expect(screen.getByTestId("epic-tab-unsynced-dialog")).toBeTruthy();
+    expect(useTabsStore.getState().stripOrder).toEqual([refA, refB, refC]);
+  });
+
   it("asks before closing the active tab with unsynced edits, and drops its device copy once the discard is confirmed", () => {
     const { a, b, c, refA, refB, refC } = seedThreeTabs();
     mockUnsynced.epicIds.add("epic-a");

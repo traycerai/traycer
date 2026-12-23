@@ -62,6 +62,7 @@ import type {
 } from "../../stream-websocket";
 import type {
   IStreamSession,
+  StreamCloseReason,
   StreamConnectionStatus,
   StreamContinuity,
 } from "../../stream-session";
@@ -1477,6 +1478,28 @@ describe("RemoteSession host-leg resume", () => {
     });
   });
 
+  it("forwards a RemoteSessionAuth sign-in verdict to its real LogicalStream", async () => {
+    const signInVerdict = { signIn: "sign-in-key" } as const;
+    const auth: RemoteSessionAuth = {
+      ...hostAuth(),
+      revalidateForReconnect: () => Promise.resolve(signInVerdict),
+    };
+    const fixture = await readyFixture({ ...LIVE, auth });
+    let closeReason: StreamCloseReason | null = null;
+    fixture.stream.onStatusChange((status, reason) => {
+      if (status === "closed") closeReason = reason;
+    });
+
+    await fixture.host.sendSessionFatal("UNAUTHORIZED");
+    await until(() => closeReason !== null);
+
+    expect(closeReason).toMatchObject({
+      kind: "fatalError",
+      details: { code: "UNAUTHORIZED" },
+      signInVerdict,
+    });
+  });
+
   describe("mask, down and hold", () => {
     it("holds streams at mask expiry, announcing nothing inside the mask, and a host_attached within the hold continues them on the resumed edge", async () => {
       const fixture = await readyFixture(LIVE);
@@ -1745,6 +1768,61 @@ describe("RemoteSession host-leg resume", () => {
       await host.settle();
       expect(host.subscribedStreams).toHaveLength(2);
       expect(host.clientStreamFrames).toEqual([]);
+    });
+
+    it.each([
+      { label: "accepted resume", refuse: false },
+      { label: "refused resume and rebuild", refuse: true },
+    ])("delivers a delayed first frame before $label", async ({ refuse }) => {
+      const fixture = await openFixture({ ...LIVE, autoTick: false }, false);
+      const { host, session, ticks, statuses } = fixture;
+      await until(
+        () => session.isReady() && host.subscribedStreams.length === 1,
+      );
+      if (refuse) host.resumeReply = "fatal";
+
+      host.holdOutbound = true;
+      await host.tick(0);
+      expect(ticks).toEqual([]);
+
+      host.detach();
+      await step(RESUME_MASK_MS);
+      expect(statuses).toEqual([HELD]);
+      expect(session.isHostAttached()).toBe(false);
+
+      host.holdOutbound = false;
+      host.releaseHeld();
+      await until(() => ticks.length === 1);
+
+      expect(ticks).toEqual([0]);
+      expect(statuses).toEqual([HELD, { status: "open", continuity: null }]);
+      expect(session.isHostAttached()).toBe(false);
+
+      host.attach();
+      if (refuse) {
+        await advanceUntil(() => host.connections.length === 2, 10_000);
+        await advanceUntil(() => session.isReady(), 10_000);
+        await until(() => host.subscribedStreams.length === 2);
+        expect(statuses).toEqual([
+          HELD,
+          { status: "open", continuity: null },
+          REBUILDING,
+        ]);
+        expect(session.isHostAttached()).toBe(true);
+        await host.tick(1);
+        await until(() => ticks.length === 2);
+        expect(ticks).toEqual([0, 1]);
+        expect(statuses).toEqual([
+          HELD,
+          { status: "open", continuity: null },
+          REBUILDING,
+          { status: "open", continuity: null },
+        ]);
+      } else {
+        await until(() => session.isHostAttached());
+        expect(session.isHostAttached()).toBe(true);
+        expect(statuses).toEqual([HELD, { status: "open", continuity: null }]);
+      }
     });
 
     it("keeps a stream whose subscribe was never answered reconnecting through the resumed edge until its first frame", async () => {

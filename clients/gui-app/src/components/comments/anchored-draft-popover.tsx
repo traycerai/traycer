@@ -336,8 +336,8 @@ export function AnchoredDraftPopover(
       });
       return null;
     }
-    // The element needs an id written into its source first, and that edit
-    // runs on a computer: nothing is sent, and the draft stays.
+    // The element needs an id written into its source first. Without a server
+    // that can write it, nothing is sent, and the draft stays.
     if (edit.computerNeeded) {
       setFailure({ draftId: target.draftId, computerNeeded: true });
       return null;

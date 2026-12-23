@@ -5,6 +5,7 @@ import {
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
@@ -70,6 +71,7 @@ import {
   chatSubscribeV166,
   chatSubscribeV167,
   chatSubscribeV168,
+  chatSubscribeV169,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -959,7 +961,9 @@ import {
   epicFinishArtifactImageV10,
   epicGetTaskContextsV15,
   epicGetTaskContextsV16,
+  epicGetTaskContextsV17,
   epicGetTaskContextsUpgradeV15ToV16,
+  epicGetTaskContextsUpgradeV16ToV17,
   epicGrantAccessV10,
   epicGrantAccessV11,
   epicGrantAccessUpgradeV10ToV11,
@@ -1018,6 +1022,8 @@ import {
   epicResolveCloudChatHeadUpgradeV12ToV13,
   epicGetChatTitleV10,
   epicListTasksV111,
+  epicListTasksV112,
+  epicListTasksUpgradeV111ToV112,
   epicMentionArtifactsV10,
   epicMentionEpicsV10,
   epicMentionReviewsV10,
@@ -1051,6 +1057,8 @@ import {
   epicAttachEnvironmentV10,
   epicAttachEnvironmentV20,
   epicLocalHistoryReadV10,
+  epicLocalHistoryReadV11,
+  epicLocalHistoryReadUpgradeV10ToV11,
   epicSetChatArchivedV10,
   epicSetChatArchivedV11,
   epicSetChatArchivedUpgradeV10ToV11,
@@ -1085,6 +1093,7 @@ import {
   epicKeptFilesReadV10,
   epicKeptFilesRemoveV10,
   epicKeptFilesRestoreV10,
+  epicRefusedChangesDismissV10,
   epicArtifactVersionSettingsGetV10,
   epicArtifactVersionSettingsSetEnabledV10,
   epicArtifactVersionSettingsSetRetentionPolicyV10,
@@ -1115,7 +1124,10 @@ import {
   artifactSubscribeV15,
   artifactSubscribeV16,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
-import { canvasSubscribeV10 } from "@traycer/protocol/host/epic/canvas-subscribe";
+import {
+  canvasSubscribeV10,
+  canvasSubscribeV11,
+} from "@traycer/protocol/host/epic/canvas-subscribe";
 import {
   epicGetWorkspaceContextV10,
   epicRetryChatMigrationV10,
@@ -1381,10 +1393,7 @@ import {
   speechGetModelStatusV10,
 } from "@traycer/protocol/host/speech/contracts";
 import { speechDictateV10 } from "@traycer/protocol/host/speech/subscribe";
-import {
-  migrationRunV10,
-  phaseMigrateToEpicV10,
-} from "@traycer/protocol/host/migration/contracts";
+import { migrationRunV10 } from "@traycer/protocol/host/migration/run";
 import {
   sessionImportScanV10,
   sessionImportScanV11,
@@ -1496,6 +1505,7 @@ import {
   hostCommunicationGraphCloudFeedSubscribeV11,
   hostCommunicationGraphReadPairPageV10,
 } from "@traycer/protocol/host/epic/communication-graph";
+import { catalogSubscribeV10 } from "@traycer/protocol/host/catalog-stream";
 import { epicMoveSourceFactsV10 } from "@traycer/protocol/host/epic/task-move";
 import {
   hostInventorySubscribeV10,
@@ -9598,27 +9608,18 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "phase.migrateToEpic": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: phaseMigrateToEpicV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "epic.listTasks": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 11,
+      latestMinor: 12,
       versions: {
         11: {
           contract: epicListTasksV111,
           upgradeFromPreviousVersion: null,
+        },
+        12: {
+          contract: epicListTasksV112,
+          upgradeFromPreviousVersion: epicListTasksUpgradeV111ToV112,
         },
       },
       downgradePathsFromLatest: {},
@@ -9709,7 +9710,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   // E_HOST_UNSUPPORTED for this call only and degrade to cache-only titles.
   "epic.getTaskContexts": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         5: {
           contract: epicGetTaskContextsV15,
@@ -9718,6 +9719,10 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         6: {
           contract: epicGetTaskContextsV16,
           upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV15ToV16,
+        },
+        7: {
+          contract: epicGetTaskContextsV17,
+          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV16ToV17,
         },
       },
       downgradePathsFromLatest: {},
@@ -10681,11 +10686,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // refuses this call alone; the app then states reduced coverage.
   "epic.localHistory.read": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicLocalHistoryReadV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicLocalHistoryReadV11,
+          upgradeFromPreviousVersion: epicLocalHistoryReadUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -11168,6 +11177,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicKeptFilesRemoveV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.refusedChanges.dismiss": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicRefusedChangesDismissV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -15298,8 +15320,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
           contract: hostStatusV111,
           upgradeFromPreviousVersion: hostStatusUpgradeV110ToV111,
         },
-        // @1.12 adds `recordsHub`: whether the app reads and writes this
-        // host's records.
+        // @1.12 carries the canvas capability for older apps.
         12: {
           contract: hostStatusV112,
           upgradeFromPreviousVersion: hostStatusUpgradeV111ToV112,
@@ -16743,10 +16764,15 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   },
   "canvas.subscribe": {
     1: {
-      latestMinor: 0,
+      // @1.1 numbers the edits and puts Records positions on the open request
+      // and the snapshots, so a client can move a canvas to another server.
+      latestMinor: 1,
       versions: {
         0: {
           contract: canvasSubscribeV10,
+        },
+        1: {
+          contract: canvasSubscribeV11,
         },
       },
     },
@@ -17232,6 +17258,12 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
+  "host.catalog.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: { 0: { contract: catalogSubscribeV10 } },
+    },
+  },
   // Additive, post-v1.0.0 OPTIONAL stream method: the account's host registry,
   // pushed by the viewer's own host instead of fetched by every window. The
   // rows are the cloud's own `HostListItem`s, so a client keeps the projection
@@ -17580,7 +17612,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17877,6 +17909,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.68: deferred trigger cards, foreground resolution and dismissal.
         [CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR]: {
           contract: chatSubscribeV168,
+        },
+        // @1.69: the delivery names the opening's sender (`senderUserId`, stripped below).
+        [CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR]: {
+          contract: chatSubscribeV169,
         },
       },
     },

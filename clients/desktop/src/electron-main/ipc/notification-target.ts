@@ -16,6 +16,7 @@
  * so a malformed or future-shaped payload can never mis-route a click - it
  * just falls through to the existing owned-or-MRU behavior.
  */
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type {
   JsonValue,
   PerWindowSnapshot,
@@ -155,9 +156,13 @@ function readRouteFields(route: unknown): {
   if (!CHAT_TARGET_ROUTE_KINDS.has(route.kind)) {
     return { epicId, ...allNullFields };
   }
+  const chatId = readString(route.chatId);
   return {
     epicId,
-    chatId: readString(route.chatId),
+    chatId:
+      chatId === null || route.surface === "terminal"
+        ? chatId
+        : cloudChatIdOf(chatId),
     tabId: null,
     artifactId: null,
   };
@@ -235,7 +240,14 @@ function tileMatchesContent(
   allowedTypes: ReadonlySet<string> | null,
 ): boolean {
   if (!isJsonRecord(tile)) return false;
-  if (tile.id !== contentId) return false;
+  // Main can still hold the serialized tile from before renderer hydration.
+  const id =
+    allowedTypes === CHAT_TILE_TYPES &&
+    tile.type === "chat" &&
+    typeof tile.id === "string"
+      ? cloudChatIdOf(tile.id)
+      : tile.id;
+  if (id !== contentId) return false;
   if (
     allowedTypes !== null &&
     (typeof tile.type !== "string" || !allowedTypes.has(tile.type))

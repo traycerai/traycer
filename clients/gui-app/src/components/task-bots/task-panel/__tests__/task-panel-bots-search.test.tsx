@@ -860,9 +860,8 @@ describe("TaskPanelBotsTab task search", () => {
   it("reveals the task's own flat bot when a teammate's bot has the same id", () => {
     panel.teammates = teammateTaskBots(
       [teammateRow(BOT_ID, { chatKind: "bot" })],
-      {
-        artifactIds: [],
-      },
+      { artifactIds: [] },
+      new Set(),
     );
     render(<SearchPanel />);
     const own = screen.getByTestId("task-panel-bot-row");
@@ -896,9 +895,11 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
   }
 
   it("marks a teammate's not-updated bot Not updated yet, and says the notice once, with the collaborator's name, as the tooltip on focus", async () => {
-    panel.teammates = teammateTaskBots([teammateRow("their-unlabelled", {})], {
-      artifactIds: [],
-    });
+    panel.teammates = teammateTaskBots(
+      [teammateRow("their-unlabelled", {})],
+      { artifactIds: [] },
+      new Set(),
+    );
 
     const result = await searchFor("their-unlabelled");
 
@@ -913,9 +914,11 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
   });
 
   it("keeps the notice for a screen reader in the result where tooltips are off", async () => {
-    panel.teammates = teammateTaskBots([teammateRow("their-unlabelled", {})], {
-      artifactIds: [],
-    });
+    panel.teammates = teammateTaskBots(
+      [teammateRow("their-unlabelled", {})],
+      { artifactIds: [] },
+      new Set(),
+    );
     panel.tooltipsSuppressed = true;
 
     const result = await searchFor("their-unlabelled");
@@ -924,9 +927,11 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
   });
 
   it("shows the whole notice visibly under the mark in the phone drawer", async () => {
-    panel.teammates = teammateTaskBots([teammateRow("their-unlabelled", {})], {
-      artifactIds: [],
-    });
+    panel.teammates = teammateTaskBots(
+      [teammateRow("their-unlabelled", {})],
+      { artifactIds: [] },
+      new Set(),
+    );
     panel.inDrawer = true;
 
     const result = await searchFor("their-unlabelled");
@@ -940,6 +945,7 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
     panel.teammates = teammateTaskBots(
       [teammateRow("their-labelled", { chatKind: "bot" })],
       { artifactIds: [] },
+      new Set(),
     );
 
     const result = await searchFor("their-labelled");

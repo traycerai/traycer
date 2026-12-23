@@ -36,7 +36,6 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -474,7 +473,6 @@ function focusedFeedId(): string | null {
 function resetNotificationStores(): void {
   __resetTabNavigationControllerForTesting();
   __resetHostNotificationsStoreForTests();
-  __resetNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   useNotificationsPopoverStore.setState({
     open: false,

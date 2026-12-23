@@ -12,12 +12,16 @@ import type {
   ArtifactVersionsListResponse,
   ArtifactVersionsRestoreResponse,
 } from "@traycer/protocol/host/epic/artifact-versions";
-import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CollaboratorEntry,
+  PermissionRole,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import {
   EpicSessionContext,
   EpicSessionPresentationContext,
 } from "@/lib/registries/epic-session-registry";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
@@ -84,9 +88,9 @@ const state = vi.hoisted(() => ({
   historyIsError: false,
   historyDataUpdatedAt: 1,
   hostLabels: new Map<string, string | null>(),
+  collaborators: [] as CollaboratorEntry[],
   historyRefetchCalls: 0,
   olderEntries: [] as ArtifactVersionObservationEntry[],
-  settingsEnabled: true,
   blobByObservationId: new Map<
     string,
     { readonly contentHash: string; readonly markdown: string }
@@ -189,19 +193,8 @@ vi.mock("@/hooks/host/use-host-query", () => ({
         },
       };
     }
-    if (args.method === "epic.artifactVersionSettings.get") {
-      return {
-        data: {
-          settings: {
-            enabled: state.settingsEnabled,
-            retentionDays: 30,
-            maxVersionsPerArtifact: 100,
-            maxBytesPerArtifact: 16 * 1024 * 1024,
-          },
-        },
-        isLoading: false,
-        isError: false,
-      };
+    if (args.method === "epic.listCollaborators") {
+      return { data: { collaborators: state.collaborators }, error: null };
     }
     const observationId = args.params.observationId;
     const blobFailed =
@@ -287,7 +280,6 @@ const HISTORY_METHODS = [
   "epic.artifactVersions.list",
   "epic.artifactVersions.getBlob",
   "epic.artifactVersions.restore",
-  "epic.artifactVersionSettings.get",
 ] as const;
 
 function observation(
@@ -316,13 +308,14 @@ function observation(
 
 function userSessionObservation(
   observationId: string,
+  userId: string,
   hostId: string | undefined,
 ): ArtifactVersionObservationEntry {
   return {
     ...observation(observationId, null),
     provenance: {
       kind: "user_session",
-      userId: "private-user-value",
+      userId,
       ...(hostId === undefined ? {} : { hostId }),
     },
   };
@@ -404,9 +397,9 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     state.historyIsError = false;
     state.historyDataUpdatedAt = 1;
     state.hostLabels.clear();
+    state.collaborators = [];
     state.historyRefetchCalls = 0;
     state.olderEntries = [];
-    state.settingsEnabled = true;
     state.blobByObservationId.clear();
     state.blobErrorObservationIds.clear();
     state.blobRefetchCalls = [];
@@ -424,6 +417,7 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
   afterEach(() => {
     viewportMock.phone = false;
     cleanup();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
     epicHandle.dispose();
     vi.restoreAllMocks();
   });
@@ -456,12 +450,14 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
         fireEvent.click(
           screen.getByTestId("artifact-version-history-maximize"),
         );
+      state.queryCalls = [];
       result.rerender(historyTree(epicHandle, true));
       const panel = screen.getByTestId("artifact-version-history-panel");
       expect(panel.hasAttribute("inert")).toBe(false);
-      expect(
-        state.queryCalls.slice(-4).every((query) => !query.options.enabled),
-      ).toBe(true);
+      expect(state.queryCalls.length).toBeGreaterThan(0);
+      expect(state.queryCalls.every((query) => !query.options.enabled)).toBe(
+        true,
+      );
       expect(
         screen
           .getByRole("button", { name: "Load older versions" })
@@ -581,9 +577,8 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(screen.queryByTestId("artifact-version-history-entry")).toBeNull();
   });
 
-  it("keeps read-only history available without restore or settings RPCs", () => {
+  it("keeps read-only history available without the restore RPC", () => {
     state.supportedMethods.delete("epic.artifactVersions.restore");
-    state.supportedMethods.delete("epic.artifactVersionSettings.get");
     state.historyEntries = [observation("observation-a", "Read-only history")];
 
     openHistory();
@@ -591,11 +586,6 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(new Set(state.supportCalls)).toEqual(new Set(HISTORY_METHODS));
     expect(screen.getByText("Read-only history")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
-    expect(
-      state.queryCalls.find(
-        (call) => call.method === "epic.artifactVersionSettings.get",
-      )?.options.enabled,
-    ).toBe(false);
   });
 
   it("preserves capture order while using observation identity for duplicate content", () => {
@@ -983,9 +973,21 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
   it("labels user edits without showing user or host ids", () => {
     state.hostLabels.set("named-host", "Studio Mac");
     state.historyEntries = [
-      userSessionObservation("named-user-edit", "named-host"),
-      userSessionObservation("unnamed-user-edit", "unnamed-host"),
-      userSessionObservation("hostless-user-edit", undefined),
+      userSessionObservation(
+        "named-user-edit",
+        "private-user-value",
+        "named-host",
+      ),
+      userSessionObservation(
+        "unnamed-user-edit",
+        "private-user-value",
+        "unnamed-host",
+      ),
+      userSessionObservation(
+        "hostless-user-edit",
+        "private-user-value",
+        undefined,
+      ),
     ];
 
     openHistory();
@@ -1001,32 +1003,91 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(historyText).not.toContain("unnamed-host");
   });
 
-  it("keeps frozen versions browsable below the off-state explanation", () => {
-    state.settingsEnabled = false;
-    state.historyEntries = [
-      observation("observation-frozen", "Frozen snapshot"),
-    ];
-    state.blobByObservationId.set("observation-frozen", {
-      contentHash: HASH_A,
-      markdown: "frozen body",
+  describe("who made a version", () => {
+    const OLIVE = { userId: "user-olive", userName: "Olive" };
+    const PERCY = { userId: "user-percy", userName: "Percy" };
+
+    function signIn(person: typeof OLIVE): void {
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { ...person, email: `${person.userId}@example.invalid` },
+          { userId: person.userId, username: person.userName },
+          [],
+        );
+    }
+
+    function collaborator(person: typeof OLIVE): CollaboratorEntry {
+      return {
+        role: "editor",
+        accessType: "direct",
+        environmentId: null,
+        grantedAt: 1,
+        grantedBy: OLIVE.userId,
+        user: {
+          userId: person.userId,
+          profile: {
+            displayName: person.userName,
+            avatarUrl: "",
+            email: "",
+            handle: "",
+          },
+        },
+      };
+    }
+
+    function labels(): (string | undefined)[] {
+      return screen
+        .getAllByTestId(/^artifact-version-observation-/)
+        .map((row) => row.getAttribute("aria-label")?.split(", ")[0]);
+    }
+
+    beforeEach(() => {
+      state.historyEntries = [
+        userSessionObservation("restored-by-olive", OLIVE.userId, "host-a"),
+        userSessionObservation("typed-by-percy", PERCY.userId, "host-b"),
+        observation("written-by-an-agent", "Chat"),
+      ];
     });
 
-    openHistory();
+    it.each([false, true])(
+      "calls a change yours only for the person who made it (phone: %s)",
+      (phone) => {
+        viewportMock.phone = phone;
+        state.collaborators = [collaborator(OLIVE), collaborator(PERCY)];
 
-    const explanation = screen.getByText(
-      "Version history is off — turn it on in Settings.",
+        signIn(PERCY);
+        openHistory();
+        expect(labels()).toEqual(["Olive's edit", "Your edit", "Agent edit"]);
+        expect(screen.getByText("Olive's edit")).toBeTruthy();
+        cleanup();
+
+        signIn(OLIVE);
+        openHistory();
+        expect(labels()).toEqual(["Your edit", "Percy's edit", "Agent edit"]);
+      },
     );
-    const frozen = screen.getByText("Frozen snapshot");
-    expect(
-      explanation.compareDocumentPosition(frozen) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).not.toBe(0);
-    fireEvent.click(
-      screen.getByTestId("artifact-version-observation-observation-frozen"),
-    );
-    expect(
-      screen.getByRole("button", { name: "Restore this version" }),
-    ).toBeTruthy();
+
+    it("says someone else when the name is not loaded, and asks no server for it", () => {
+      signIn(PERCY);
+      openHistory();
+
+      expect(labels()).toEqual([
+        "Someone else's edit",
+        "Your edit",
+        "Agent edit",
+      ]);
+      const nameReads = state.queryCalls.filter(
+        (query) => query.method === "epic.listCollaborators",
+      );
+      expect(nameReads.some((query) => query.options.enabled)).toBe(false);
+    });
+
+    it("claims nobody's change as yours when it does not know who is looking", () => {
+      openHistory();
+
+      expect(labels()).toEqual(["User edit", "User edit", "Agent edit"]);
+    });
   });
 
   it("keeps version history browsable but disables restore without a role", () => {

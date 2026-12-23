@@ -114,9 +114,7 @@ describe("another person changed the paragraph the typing is in", () => {
       );
       const copied = lineage === "copied history";
       await rig.reaches({
-        text: copied
-          ? ["one", "word old x vdb", "two vda"]
-          : ["one", "word old x", "word old vdb", "two vda"],
+        text: ["one", "word old x vdb", "two vda"],
         order: "exact",
       });
       expect(rig.snapshot()).toMatchObject({
@@ -129,8 +127,8 @@ describe("another person changed the paragraph the typing is in", () => {
   );
 
   // The pool may hold the typing or not, so the window takes the computer's
-  // copy and keeps both lines.
-  it("positions: the same typing, sent to the pool and not answered, is its own line", async () => {
+  // copy and puts the typing into its line.
+  it("positions: the same typing, sent to the pool and not answered, goes into the line once", async () => {
     const { rig } = await typedBesideOther(
       "word old x",
       edits.append(1, "vdb"),
@@ -138,7 +136,7 @@ describe("another person changed the paragraph the typing is in", () => {
       "independent history",
     );
     await rig.reaches({
-      text: ["one", "word old x", "word old vdb", "two vda"],
+      text: ["one", "word old x vdb", "two vda"],
       order: "exact",
     });
     expect(rig.snapshot().poolWrites, "the pool was sent each word once").toBe(
@@ -146,7 +144,7 @@ describe("another person changed the paragraph the typing is in", () => {
     );
   }, 20_000);
 
-  it("positions: both replaced the same words with different text, both lines are kept", async () => {
+  it("positions: both replaced the same words with different text, both words are kept", async () => {
     const { rig } = await typedBesideOther(
       "word new",
       edits.replace(1, "old", "mine"),
@@ -154,7 +152,7 @@ describe("another person changed the paragraph the typing is in", () => {
       "independent history",
     );
     await rig.reaches({
-      text: ["one", "word new", "word mine", "two vda"],
+      text: ["one", "word new mine", "two vda"],
       order: "exact",
     });
   }, 20_000);
@@ -182,16 +180,16 @@ describe("the pool never answered the window's last typing", () => {
     rig.typeWithoutSending(edits.append(0, C));
     await rig.computerSeeds({ paragraphs: line(B, A), position: 72 });
 
-    await rig.reaches({ text: [...line(B, A), ...line(B, C)], order: "exact" });
+    await rig.reaches({ text: line(B, A, C), order: "exact" });
   }, 20_000);
 
   it("the pool saves the word after the window took the copy without it: the word is there twice, not more", async () => {
     const rig = await sentAndLeft(edits.append(0, B));
     await rig.computerSeeds({ paragraphs: line(A), position: 71 });
-    await rig.reaches({ text: [...line(A), ...line(B)], order: "exact" });
+    await rig.reaches({ text: line(A, B), order: "exact" });
     await rig.computerEdits(edits.append(0, B), 72, "now");
 
-    await rig.reaches({ text: [...line(A, B), ...line(B)], order: "exact" });
+    await rig.reaches({ text: line(A, B, B), order: "exact" });
   }, 20_000);
 
   it("a deletion the computer's copy has too ends as one line", async () => {
@@ -236,9 +234,9 @@ describe("the pool never answered the window's last typing", () => {
     const rig = await sentAndLeft(edits.append(0, B));
     await rig.computerSeeds({ paragraphs: ["published"], position: 69 });
     await rig.drive();
-    await rig.reaches({ text: ["published", ...line(B)], order: "exact" });
+    await rig.reaches({ text: [`published ${B}`], order: "exact" });
     await rig.computerEdits(edits.append(0, "words"), 70, "now");
-    await rig.reaches({ text: [BASE, ...line(B)], order: "exact" });
+    await rig.reaches({ text: [`published ${B} words`], order: "exact" });
     expect(rig.snapshot().computerWrites).toBe(1);
   }, 20_000);
 
@@ -259,7 +257,7 @@ describe("the pool never answered the window's last typing", () => {
       await rig.drive();
       expect(timeouts.fire(5_000)).toBe(1);
 
-      await rig.reaches({ text: [...line(A), ...line(B, C)], order: "exact" });
+      await rig.reaches({ text: line(A, B, C), order: "exact" });
       expect(rig.snapshot().computerWrites).toBe(1);
     } finally {
       timeouts.restore();
@@ -300,7 +298,7 @@ describe("a held duplicate paragraph deletion reaches a newer independent succes
   );
 });
 
-it("places Alpha local beside Alpha peer when peer edits in the successor seed", async () => {
+it("puts what was typed after Alpha into Alpha peer when peer edits in the successor seed", async () => {
   const rig = await openReleaseRig({
     name: nextName(),
     paragraphs: ["Alpha", "Bravo", "Closing"],
@@ -316,17 +314,12 @@ it("places Alpha local beside Alpha peer when peer edits in the successor seed",
     position: 73,
   });
 
-  const expected = [
-    "Alpha peer",
-    "Alpha local",
-    "Bravo peer",
-    "Closing confirmed",
-  ];
+  const expected = ["Alpha peer local", "Bravo peer", "Closing confirmed"];
   await rig.reaches({ text: expected, order: "exact" });
   expect(rig.snapshot().computer).toEqual(expected);
 }, 20_000);
 
-it("places a held Status continuation after the peer-edited Status paragraph", async () => {
+it("puts a held Status continuation into the peer-edited Status paragraph", async () => {
   const rig = await openReleaseRig({
     name: nextName(),
     paragraphs: ["Heading", "Status draft approved", "Footer"],
@@ -350,8 +343,7 @@ it("places a held Status continuation after the peer-edited Status paragraph", a
 
   const expected = [
     "Heading",
-    "Status draft approved by Lee",
-    "Status approved today",
+    "Status draft approved by Lee today",
     "Footer",
     "Status approved",
   ];

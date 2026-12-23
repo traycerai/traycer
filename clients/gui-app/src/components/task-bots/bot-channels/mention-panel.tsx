@@ -491,6 +491,8 @@ export function MentionTokens(props: ServiceProps) {
 
 export function MentionPanel(
   props: ServiceProps & {
+    /** Removing outlives the bot's sandbox, which locks everything else. */
+    readonly removeLocked: boolean;
     readonly anchor: HTMLElement | null;
     readonly title: ReactNode;
   },
@@ -509,7 +511,7 @@ export function MentionPanel(
             type="button"
             variant="ghost"
             size="xs"
-            disabled={locked}
+            disabled={props.removeLocked}
             onClick={form.names.discardUnavailable}
           >
             Discard changes
@@ -565,7 +567,7 @@ export function MentionPanel(
       type="button"
       variant="destructive-ghost"
       size="sm"
-      disabled={locked}
+      disabled={props.removeLocked}
       onClick={() =>
         form.leave(() => form.choose(service, "removed", [], null))
       }

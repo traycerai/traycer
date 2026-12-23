@@ -33,7 +33,10 @@ import {
   type SetStateAction,
 } from "react";
 import { useMutation, type Mutation } from "@tanstack/react-query";
-import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type {
+  CloudChatSummaryV13,
+  CloudChatSummaryV14,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { Lock, Plus } from "lucide-react";
 import {
@@ -195,7 +198,10 @@ import {
   TaskBotsSearchDraftContext,
   TaskBotsSearchingContext,
 } from "./task-rail-context";
-import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
+import {
+  TeammateTaskBotsContext,
+  TeammateThreadsOfOwnBotsContext,
+} from "./use-teammate-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
 import {
   RowPressMenuContext,
@@ -371,6 +377,7 @@ function TaskBotsList(
     filter === null;
   const archived = useArchivedTaskBots(showArchived);
   const teammateBots = use(TeammateTaskBotsContext);
+  const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
   const open = useOpenCloudTaskChat(epicId, use(MobileTileOpenTargetContext));
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
@@ -441,13 +448,16 @@ function TaskBotsList(
   );
   const empty = props.bots.length === 0 && !loaded;
   // A teammate's threads are listed under All threads only: the person
-  // started none of them. Each of their bots is its own tree, as an own bot
-  // is (`liveBotSection`).
+  // started none of them. The person's own under a teammate's bot, which only
+  // a team's computer has, are listed either way. Each of their bots is its
+  // own tree, as an own bot is (`liveBotSection`).
   const teammateBlocks = useMemo(
     () =>
       teammateBots.map((bot): BotRowBlock => {
-        const shown = threadFilter === "all" ? bot.threads : [];
-        const threads = teammateThreadRows(shown);
+        const shown =
+          threadFilter === "all"
+            ? bot.threads
+            : bot.threads.filter((thread) => thread.isOwnedByViewer);
         return {
           rank: {
             rankKey: teammateBotRankKey(bot.chat.identity.chatId),
@@ -468,30 +478,12 @@ function TaskBotsList(
                 />
               ),
             },
-            ...threads.map((row, index): PanelVirtualRow => {
-              const line = drawnAt(row, levels);
-              return {
-                key: `teammate-thread:${bot.key}:${row.thread.identity.chatId}`,
-                nodeId: null,
-                estimate: 29,
-                content: (
-                  <ThreadRowPlace
-                    line={line}
-                    className={cn(
-                      "ms-5.5 me-1.5",
-                      index > 0 && "pt-px",
-                      index === threads.length - 1 && "mb-1",
-                    )}
-                  >
-                    <TeammateBotThreadRow
-                      epicId={epicId}
-                      chat={row.thread}
-                      elbow={threadElbowClass(line.startsAtParent)}
-                      open={open}
-                    />
-                  </ThreadRowPlace>
-                ),
-              };
+            ...teammateThreadPanelRows({
+              epicId,
+              botKey: bot.key,
+              threads: shown,
+              levels,
+              open,
             }),
           ],
         };
@@ -501,15 +493,54 @@ function TaskBotsList(
   // This mounted list: the reorder line is drawn in the list under the
   // pointer only, though one task's list can be drawn twice in a view tab.
   const listId = useId();
+  // The person's own among them are new ones the records do not have yet.
+  const ownBlocks = useMemo(
+    () =>
+      filter !== null || threadsOfOwnBots.size === 0
+        ? live.blocks
+        : live.blocks.map((block, index) => {
+            const botId = props.bots[index].chat.id;
+            const threads = threadsOfOwnBots
+              .get(botId)
+              ?.filter(
+                (thread) => threadFilter === "all" || thread.isOwnedByViewer,
+              );
+            return threads === undefined || threads.length === 0
+              ? block
+              : {
+                  ...block,
+                  rows: [
+                    ...block.rows,
+                    ...teammateThreadPanelRows({
+                      epicId,
+                      botKey: botId,
+                      threads,
+                      levels,
+                      open,
+                    }),
+                  ],
+                };
+          }),
+    [
+      epicId,
+      filter,
+      levels,
+      live,
+      open,
+      props.bots,
+      threadFilter,
+      threadsOfOwnBots,
+    ],
+  );
   const bots = useMemo(
     () =>
       botRowsInOrder(
-        live.blocks,
+        ownBlocks,
         filter === null ? teammateBlocks : [],
         order,
         listId,
       ),
-    [filter, listId, live, order, teammateBlocks],
+    [filter, listId, order, ownBlocks, teammateBlocks],
   );
   const hidden = useMemo(() => {
     if (chats.size === 0) return [];
@@ -617,6 +648,46 @@ function TaskBotsList(
       <BotOrderAnnouncer said={target.said} />
     </PendingRestoresContext>
   );
+}
+
+/** The rows of a bot's threads that the task's cloud list gives, as its tree. */
+function teammateThreadPanelRows(input: {
+  readonly epicId: string;
+  readonly botKey: string;
+  readonly threads: ReadonlyArray<CloudChatSummaryV14>;
+  readonly levels: number;
+  readonly open: (
+    chat: CloudChatSummaryV13,
+    name: string,
+    pane: CloudChatPane,
+  ) => void;
+}): ReadonlyArray<PanelVirtualRow> {
+  const rows = teammateThreadRows(input.threads);
+  return rows.map((row, index) => {
+    const line = drawnAt(row, input.levels);
+    return {
+      key: `teammate-thread:${input.botKey}:${row.thread.identity.chatId}`,
+      nodeId: null,
+      estimate: 29,
+      content: (
+        <ThreadRowPlace
+          line={line}
+          className={cn(
+            "ms-5.5 me-1.5",
+            index > 0 && "pt-px",
+            index === rows.length - 1 && "mb-1",
+          )}
+        >
+          <TeammateBotThreadRow
+            epicId={input.epicId}
+            chat={row.thread}
+            elbow={threadElbowClass(line.startsAtParent)}
+            open={input.open}
+          />
+        </ThreadRowPlace>
+      ),
+    };
+  });
 }
 
 function HiddenChatAttention({ hidden }: { hidden: readonly AttentionItem[] }) {
@@ -2063,9 +2134,9 @@ function ThreadRowStateMarks(props: {
 }
 
 /**
- * A teammate's thread, under their bot while All threads is on: read-only, as
- * their bot is, so it carries the lock and opens their published copy beside
- * the task. Why it is read-only is read out, and shown in the phone's drawer.
+ * A thread the task's cloud list gives, under its bot. One that opens read-only
+ * carries the lock and opens the published copy beside the task. Why it is
+ * read-only is read out, and shown in the phone's drawer.
  */
 function TeammateBotThreadRow(props: {
   readonly epicId: string;
@@ -2080,7 +2151,7 @@ function TeammateBotThreadRow(props: {
 }): ReactNode {
   const { chat } = props;
   const title = displayTitle(chat.title ?? "", "thread");
-  const line = useTeammateChatLine(props.epicId, chat);
+  const { line, locked } = useTeammateChatLine(props.epicId, chat);
   const inFront = useChatInFrontOnCanvas([
     {
       id: chat.identity.chatId,
@@ -2105,7 +2176,7 @@ function TeammateBotThreadRow(props: {
       }}
     >
       <ThreadMark className="size-3.5" />
-      <Lock className="size-3 shrink-0" aria-hidden />
+      {locked ? <Lock className="size-3 shrink-0" aria-hidden /> : null}
       {inDrawer ? (
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate">{title}</span>

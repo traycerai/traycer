@@ -198,38 +198,32 @@ describe("useHostNegotiatedMethodVersion on a build with a server pool", () => {
     return spine.createRequester(mockLocalHostEntry);
   }
 
-  it("reads a pool-only method from the pool's manifest, not the client host's", () => {
+  it("reads an account-wide method from the pool's manifest, not the client host's", () => {
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "environment.configuration.guide.get": { major: 1, minor: 1 },
+      "environment.host.list": { major: 1, minor: 1 },
     });
     recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
-      "environment.configuration.guide.get": { major: 1, minor: 0 },
+      "environment.host.list": { major: 1, minor: 0 },
     });
 
     const client = clientOnLocalHost();
     const { result } = renderHook(() =>
-      useHostNegotiatedMethodVersion(
-        client,
-        "environment.configuration.guide.get",
-      ),
+      useHostNegotiatedMethodVersion(client, "environment.host.list"),
     );
     expect(result.current).toEqual({ major: 1, minor: 1 });
   });
 
-  it("reads false when the pool lacks a pool-only method the client host has", () => {
+  it("reads false when the pool lacks an account-wide method the client host has", () => {
     recordNegotiatedHostManifest(POOL_HOST_ID, {
       "epic.listChats": { major: 1, minor: 0 },
     });
     recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
-      "environment.configuration.guide.get": { major: 1, minor: 0 },
+      "environment.host.list": { major: 1, minor: 0 },
     });
 
     const client = clientOnLocalHost();
     const { result } = renderHook(() =>
-      useHostNegotiatedMethodVersion(
-        client,
-        "environment.configuration.guide.get",
-      ),
+      useHostNegotiatedMethodVersion(client, "environment.host.list"),
     );
     expect(result.current).toBe(false);
   });

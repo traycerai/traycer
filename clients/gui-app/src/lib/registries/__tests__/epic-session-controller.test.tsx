@@ -254,6 +254,7 @@ import {
   __resetEpicParkingForTests,
   isEpicParked,
 } from "@/lib/epics/epic-parking";
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
 import { TITLE_GENERATION_PENDING_TIMEOUT_MS } from "@/stores/epics/canvas/canvas-title-timers";
@@ -4465,6 +4466,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const EPIC_ID = "epic-swap-no-activate";
     const controller = getEpicSessionController();
 
+    useEpicCanvasStore.getState().markEpicTitlePending(EPIC_ID, "");
     useEpicCanvasStore.getState().openEpicTabInBackground(EPIC_ID, "");
     __syncEpicParkingOpenTabsForTests();
 
@@ -4964,7 +4966,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         artifactParagraphTexts(
           result.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
         ),
-      ).toEqual(["New Peer Alpha", "Alpha X"]);
+      ).toEqual(["New Peer Alpha X"]);
       deliverArtifactDocAck(
         destinationLane,
         targetEpoch,
@@ -9250,7 +9252,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceEditedParagraphs: ["left myword1 center right"],
       successorSeedParagraphs: ["left center right otherword1"],
       expectedFinalParagraphs: [
-        "left center right otherword1",
+        // The person's text was deleted and typed anew.
+        " otherword1",
         "left myword1 center right",
       ],
       sourceDocGuid: "changed-source-guid-3",
@@ -17787,26 +17790,55 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(__getOpenEpicRegistryForTests().size()).toBe(0);
   });
 
-  it("placeholder-named tabs count as unnamed and each acquires", () => {
+  it.each(["", "Untitled task", "Untitled", "   "])(
+    "a hidden tab named %j of an existing task waits for a pane",
+    (name) => {
+      const EPIC_ID = "epic-existing-unnamed";
+      const TAB_ID = "tab-existing-unnamed";
+      const controller = getEpicSessionController();
+      useEpicCanvasStore.setState((state) => ({
+        tabsById: {
+          ...state.tabsById,
+          [TAB_ID]: { tabId: TAB_ID, epicId: EPIC_ID, name },
+        },
+        openTabOrder: [...state.openTabOrder, TAB_ID],
+      }));
+      __syncEpicParkingOpenTabsForTests();
+
+      expect(fakeDurableStreamTransports().records).toHaveLength(0);
+      expect(controller.readEntryStatusForTests(EPIC_ID)?.suspended).toBe(true);
+
+      const detach = controller.attachSurface(EPIC_ID, TAB_ID);
+      expect(controller.readEntryStatusForTests(EPIC_ID)?.hasSession).toBe(
+        true,
+      );
+      detach();
+    },
+  );
+
+  it("the front task of a window that starts hidden opens when the window is shown", () => {
+    const EPIC_ID = "epic-front-of-hidden-window";
+    const TAB_ID = "tab-front-of-hidden-window";
     const controller = getEpicSessionController();
-    const placeholders: ReadonlyArray<readonly [string, string]> = [
-      ["epic-placeholder-untitled-task", "Untitled task"],
-      ["epic-placeholder-host-untitled", "Untitled"],
-      ["epic-placeholder-whitespace", "   "],
-    ];
+    __setBrowserDocumentHiddenForTests(true);
+    try {
+      openTestEpicTab(TAB_ID, EPIC_ID, "Front task");
+      const detach = controller.attachSurface(EPIC_ID, TAB_ID);
+      // An input that moves meanwhile must not open the task either.
+      act(() => resetAuth("signed-in", "user-late"));
+      expect(fakeDurableStreamTransports().records).toHaveLength(0);
+      expect(controller.readEntryStatusForTests(EPIC_ID)?.hasSession).toBe(
+        false,
+      );
 
-    for (const [epicId, name] of placeholders) {
-      openTestEpicTab(`tab-${epicId}`, epicId, name);
-      const status = controller.readEntryStatusForTests(epicId);
-      expect(status).not.toBeNull();
-      expect(status?.hasSession).toBe(true);
-      expect(status?.demandHeld).toBe(true);
-      expect(status?.metadataHold).toBe(true);
+      act(() => __setBrowserDocumentHiddenForTests(false));
+      expect(controller.readEntryStatusForTests(EPIC_ID)?.hasSession).toBe(
+        true,
+      );
+      detach();
+    } finally {
+      __setBrowserDocumentHiddenForTests(false);
     }
-
-    expect(fakeDurableStreamTransports().records).toHaveLength(
-      placeholders.length,
-    );
   });
 
   it("the hold ends when a real title is observed, the session stays warm, and the tab record is renamed", async () => {
