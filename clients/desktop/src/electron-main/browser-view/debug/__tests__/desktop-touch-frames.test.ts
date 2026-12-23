@@ -56,6 +56,8 @@ class TouchSceneHarness {
   readonly sessionByFrameId = new Map<string, string>();
   readonly frameIdBySessionId = new Map<string, string>();
   private nextSessionSeq = 0;
+  /** How far the view of the tab's page has moved, as under a pinch zoom. */
+  viewOffset = { x: 0, y: 0 };
 
   constructor(scenes: readonly DocumentScene[]) {
     for (const scene of scenes) {
@@ -122,6 +124,11 @@ class TouchSceneHarness {
     return this.webContents.debugger.commands.filter(
       (cmd) => cmd.method === "DOM.getNodeForLocation",
     );
+  }
+
+  /** An embedded page's own view does not move. */
+  private viewOffsetFor(sessionId: string | undefined) {
+    return sessionId === undefined ? this.viewOffset : { x: 0, y: 0 };
   }
 
   private documentForSession(sessionId: string | undefined): DocumentScene {
@@ -214,12 +221,13 @@ class TouchSceneHarness {
 
     if (method === "Page.getLayoutMetrics") {
       const doc = this.documentForSession(sessionId);
+      const offset = this.viewOffsetFor(sessionId);
       return Promise.resolve({
         cssVisualViewport: {
-          pageX: doc.scrollX,
-          pageY: doc.scrollY,
-          offsetX: 0,
-          offsetY: 0,
+          pageX: doc.scrollX + offset.x,
+          pageY: doc.scrollY + offset.y,
+          offsetX: offset.x,
+          offsetY: offset.y,
           scale: doc.scale,
           clientWidth: 390,
           clientHeight: 844,
@@ -278,8 +286,10 @@ class TouchSceneHarness {
       if (node === undefined || node.kind !== "iframe") {
         return Promise.reject(new Error(`No box model for ${backendNodeId}`));
       }
-      const bLeft = node.borderBox.left - doc.scrollX;
-      const bTop = node.borderBox.top - doc.scrollY;
+      // Chromium reports a box where the view shows it.
+      const offset = this.viewOffsetFor(sessionId);
+      const bLeft = node.borderBox.left - doc.scrollX - offset.x;
+      const bTop = node.borderBox.top - doc.scrollY - offset.y;
       const bRight = bLeft + node.borderBox.width;
       const bBottom = bTop + node.borderBox.height;
       const cLeft = bLeft + node.inset;
@@ -1542,14 +1552,155 @@ describe("DesktopTouchFrames", () => {
   });
 });
 
+describe("a finger on a zoomed page whose view has moved", () => {
+  // Points of the view, the zoom taken out. The embed starts in it at (53, 160).
+  /** (50, 30) in the embed. */
+  const MIDDLE = { x: 103, y: 190 };
+  /** (290, 190) in the embed. */
+  const FAR_EDGE = { x: 343, y: 350 };
+  /** (20, 10) in the embed inside it. */
+  const NESTED = { x: 273, y: 270 };
+
+  /**
+   * A page zoomed to 2, scrolled and with its view moved both ways, that
+   * embeds another process's page, which embeds one more.
+   */
+  async function zoomedTab() {
+    const harness = new TouchSceneHarness([
+      {
+        frameId: "root",
+        parentFrameId: null,
+        outOfProcess: false,
+        scrollX: 30,
+        scrollY: 100,
+        scale: 2,
+        nodes: [
+          {
+            kind: "iframe",
+            backendNodeId: 20,
+            frameId: "embed",
+            borderBox: { left: 200, top: 300, width: 300, height: 200 },
+            inset: 0,
+          },
+        ],
+      },
+      {
+        frameId: "embed",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "iframe",
+            backendNodeId: 102,
+            frameId: "inner",
+            borderBox: { left: 200, top: 100, width: 80, height: 60 },
+            inset: 0,
+          },
+        ],
+      },
+      {
+        frameId: "inner",
+        parentFrameId: "embed",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+    ]);
+    harness.viewOffset = { x: 117, y: 40 };
+    await harness.ready();
+    const step = (
+      type: "touchStart" | "touchMove",
+      points: ReadonlyArray<{ id: number; x: number; y: number }>,
+    ) => harness.session.dispatch(ROOT_TARGET, touchCommand(type, points));
+    /** Without the lifts that only set Chromium's finger count right. */
+    const placed = () =>
+      harness
+        .touchCommands()
+        .filter((command) => command.params["type"] !== "touchEnd")
+        .map((command) => ({
+          sessionId: command.sessionId,
+          type: command.params["type"],
+          touchPoints: command.params["touchPoints"],
+        }));
+    return { harness, step, placed };
+  }
+
+  it("sends a finger, its move and a second finger to the embed at their places in it, divided by the zoom", async () => {
+    const tab = await zoomedTab();
+    const moved = { id: 1, x: 113, y: 200 };
+
+    await tab.step("touchStart", [{ id: 1, ...MIDDLE }]);
+    await tab.step("touchMove", [moved]);
+    await tab.step("touchStart", [moved, { id: 2, ...FAR_EDGE }]);
+
+    const sessionId = tab.harness.sessionByFrameId.get("embed");
+    expect(tab.placed()).toEqual([
+      {
+        sessionId,
+        type: "touchStart",
+        touchPoints: [{ id: 1, x: 25, y: 15 }],
+      },
+      { sessionId, type: "touchMove", touchPoints: [{ id: 1, x: 30, y: 20 }] },
+      {
+        sessionId,
+        type: "touchStart",
+        touchPoints: [
+          { id: 1, x: 30, y: 20 },
+          { id: 2, x: 145, y: 95 },
+        ],
+      },
+    ]);
+  });
+
+  it.each([
+    {
+      where: "near the embed's far edge",
+      at: FAR_EDGE,
+      frameId: "embed",
+      point: { x: 145, y: 95 },
+    },
+    {
+      where: "on an embed inside the embed",
+      at: NESTED,
+      frameId: "inner",
+      point: { x: 10, y: 5 },
+    },
+  ])(
+    "takes a first finger $where there, divided once by the zoom",
+    async ({ at, frameId, point }) => {
+      const tab = await zoomedTab();
+
+      await tab.step("touchStart", [{ id: 1, ...at }]);
+
+      expect(tab.placed()).toEqual([
+        {
+          sessionId: tab.harness.sessionByFrameId.get(frameId),
+          type: "touchStart",
+          touchPoints: [
+            { id: 1, x: expect.closeTo(point.x), y: expect.closeTo(point.y) },
+          ],
+        },
+      ]);
+    },
+  );
+});
+
 describe("the finger count after the debugger puts fingers down", () => {
   const first = { id: 1, x: 40, y: 50 };
   const second = { id: 2, x: 60, y: 50 };
   const third = { id: 3, x: 80, y: 50 };
-  /** The lift of a finger that never was down, its id one no phone uses. */
+  /**
+   * The lift of a finger that never was down: 31 is the highest id Chromium
+   * takes, and no finger has it here.
+   */
   const evening = (sessionId: string | undefined) => ({
     type: "touchEnd",
-    ids: [1_000_000],
+    ids: [31],
     sessionId,
   });
   const sent = (
@@ -1622,6 +1773,43 @@ describe("the finger count after the debugger puts fingers down", () => {
       evening(undefined),
       sent("touchStart", [1, 2, 3], undefined),
       evening(undefined),
+    ]);
+  });
+
+  it.each([
+    { down: { ...first, id: 31 }, joining: { ...second, id: 30 }, lifted: 29 },
+    { down: first, joining: { ...second, id: 31 }, lifted: 30 },
+  ])(
+    "lifts finger $lifted, the highest no finger has, when finger $joining.id joins finger $down.id",
+    async ({ down, joining, lifted }) => {
+      const { dispatch, touches } = await readyTouches();
+
+      await dispatch(touchCommand("touchStart", [down]));
+      await dispatch(touchCommand("touchStart", [down, joining]));
+
+      expect(touches()).toEqual([
+        sent("touchStart", [down.id], undefined),
+        sent("touchStart", [down.id, joining.id], undefined),
+        sent("touchEnd", [lifted], undefined),
+      ]);
+    },
+  );
+
+  it("gives both extra lifts of three fingers put down together the highest id none of them has", async () => {
+    const { dispatch, touches } = await readyTouches();
+
+    await dispatch(
+      touchCommand("touchStart", [
+        { ...first, id: 31 },
+        { ...second, id: 30 },
+        { ...third, id: 1 },
+      ]),
+    );
+
+    expect(touches()).toEqual([
+      sent("touchStart", [31, 30, 1], undefined),
+      sent("touchEnd", [29], undefined),
+      sent("touchEnd", [29], undefined),
     ]);
   });
 

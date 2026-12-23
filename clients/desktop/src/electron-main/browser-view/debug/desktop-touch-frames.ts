@@ -65,7 +65,7 @@ interface TouchCoord {
   readonly y: number;
 }
 
-type TouchBoxTransform = (layoutPoint: TouchCoord) => TouchCoord;
+type TouchBoxTransform = (viewPoint: TouchCoord) => TouchCoord;
 
 interface TouchFrameHop {
   readonly parentSessionId: string | undefined;
@@ -74,6 +74,10 @@ interface TouchFrameHop {
 }
 
 const MAX_FRAME_DEPTH = 16;
+
+/** Chromium's own limit: newer ones refuse a finger with a higher id. */
+const MAX_TOUCH_ID = 31;
+
 /**
  * How long after the page answered a lift its tap can still follow: Chromium
  * waits 300 ms for a second tap where one would zoom.
@@ -273,6 +277,13 @@ export class DesktopTouchFrames {
     }
   }
 
+  /** An id Chromium takes and no finger that is down has. */
+  unusedTouchId(): number {
+    let id = MAX_TOUCH_ID;
+    while (this.activeIds.has(id)) id -= 1;
+    return id;
+  }
+
   async plan(input: DesktopTouchInput): Promise<DesktopTouchPlan> {
     const contactGeneration = this.contactGeneration;
     const rootMetrics = await this.readViewportMetrics(undefined);
@@ -466,11 +477,8 @@ export class DesktopTouchFrames {
       if (frameId === null) break;
       const box = await this.readBoxTransform(sessionId, ownerNodeId);
       if (box === null) break;
-      const layoutPoint = {
-        x: vp.offsetX + unscaledX,
-        y: vp.offsetY + unscaledY,
-      };
-      const local = box.project(layoutPoint, true);
+      // The box is where the view shows it, moved by the view's own offset.
+      const local = box.project({ x: unscaledX, y: unscaledY }, true);
       if (local === null) break;
       const childSession = await this.port.frameSession(
         frameId,
@@ -484,13 +492,11 @@ export class DesktopTouchFrames {
         session: childSession,
       });
       const stepScale = vp.scale || 1;
-      const stepOffsetX = vp.offsetX;
-      const stepOffsetY = vp.offsetY;
       const unboundProject = box.transform;
       stepMappers.push((incoming) =>
         unboundProject({
-          x: stepOffsetX + (isRootDepth ? incoming.x : incoming.x / stepScale),
-          y: stepOffsetY + (isRootDepth ? incoming.y : incoming.y / stepScale),
+          x: isRootDepth ? incoming.x : incoming.x / stepScale,
+          y: isRootDepth ? incoming.y : incoming.y / stepScale,
         }),
       );
       deepest = childSession;
@@ -528,13 +534,11 @@ export class DesktopTouchFrames {
       );
       if (box === null) return null;
       const stepScale = vp.scale || 1;
-      const stepOffsetX = vp.offsetX;
-      const stepOffsetY = vp.offsetY;
       const unboundProject = box.transform;
       stepMappers.push((incoming) =>
         unboundProject({
-          x: stepOffsetX + (isRootDepth ? incoming.x : incoming.x / stepScale),
-          y: stepOffsetY + (isRootDepth ? incoming.y : incoming.y / stepScale),
+          x: isRootDepth ? incoming.x : incoming.x / stepScale,
+          y: isRootDepth ? incoming.y : incoming.y / stepScale,
         }),
       );
     }
@@ -593,7 +597,7 @@ export class DesktopTouchFrames {
   ): Promise<{
     readonly transform: TouchBoxTransform;
     readonly project: (
-      layoutPoint: TouchCoord,
+      viewPoint: TouchCoord,
       inside: boolean,
     ) => TouchCoord | null;
   } | null> {
@@ -637,12 +641,12 @@ export class DesktopTouchFrames {
     const acrossLen = Math.hypot(across.x, across.y);
     const downLen = Math.hypot(down.x, down.y);
     const project = (
-      layoutPoint: TouchCoord,
+      viewPoint: TouchCoord,
       inside: boolean,
     ): TouchCoord | null => {
       const offset = {
-        x: layoutPoint.x - content[0],
-        y: layoutPoint.y - content[1],
+        x: viewPoint.x - content[0],
+        y: viewPoint.y - content[1],
       };
       const u = (offset.x * down.y - offset.y * down.x) / determinant;
       const v = (across.x * offset.y - across.y * offset.x) / determinant;
@@ -653,10 +657,10 @@ export class DesktopTouchFrames {
       };
     };
     return {
-      transform: (layoutPoint) => {
+      transform: (viewPoint) => {
         const offset = {
-          x: layoutPoint.x - content[0],
-          y: layoutPoint.y - content[1],
+          x: viewPoint.x - content[0],
+          y: viewPoint.y - content[1],
         };
         const u = (offset.x * down.y - offset.y * down.x) / determinant;
         const v = (across.x * offset.y - across.y * offset.x) / determinant;

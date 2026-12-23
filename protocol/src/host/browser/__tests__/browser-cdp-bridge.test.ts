@@ -298,7 +298,8 @@ describe("browser.sessions CDP bridge", () => {
         kind !== "cdpTouchSelectionHandle" &&
         kind !== "cdpDropTouchSelectionHandle" &&
         kind !== "cdpRefreshTouchSelection" &&
-        kind !== "cdpTouchMenuAction",
+        kind !== "cdpTouchMenuAction" &&
+        kind !== "cdpResolveClosedRoot",
     );
     expect(Object.keys(CURATED_CDP_METHOD_BY_KIND).sort()).toEqual(
       directlyDispatchedKinds.sort(),
