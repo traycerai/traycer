@@ -63,6 +63,7 @@ import {
 import {
   replaceMovedChatTabsInEpic,
   resolveMovedChatOwnerHostId,
+  unseenTransferDeltaRefetchKey,
 } from "@/lib/chats/chat-tab-ownership";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEnvironmentArmChatState } from "@/hooks/environment/use-environment-arms";
@@ -1289,27 +1290,31 @@ function reconcileMovedChatTabsInCanvas(input: {
         armChats,
         witnessOwnerHostId: undefined,
       });
-      if (movedHostId === null) continue;
-      replaceMovedChatTabsInEpic({
-        epicId,
-        chatId: tile.id,
-        ownerHostId: movedHostId,
-        sourceHostId: tile.hostId,
-        ownerUserId: tile.ownerUserId,
-        name: projectedChat?.title,
-      });
-      const cloudDisagrees =
-        !cloudChatsFetching &&
-        (cloudChats?.some(
-          (row) =>
-            row.identity.chatId === tile.id && row.ownerHostId !== movedHostId,
-        ) ??
-          false);
-      // Once per move, so a list that stays behind is not read in a loop.
-      const moveKey = `${epicId}:${tile.id}:${movedHostId}`;
-      if (cloudDisagrees && refetchedMoveRef.current !== moveKey) {
-        refetchedMoveRef.current = moveKey;
-        void refetchCloudChats();
+      if (movedHostId !== null) {
+        replaceMovedChatTabsInEpic({
+          epicId,
+          chatId: tile.id,
+          ownerHostId: movedHostId,
+          sourceHostId: tile.hostId,
+          ownerUserId: tile.ownerUserId,
+          name: projectedChat?.title,
+        });
+      }
+      if (!cloudChatsFetching) {
+        const refetchKey = unseenTransferDeltaRefetchKey({
+          epicId,
+          chatId: tile.id,
+          tileOwnerUserId: tile.ownerUserId,
+          viewerUserId,
+          chatRecordRefs: epicState.chatRecordRefs.byKey,
+          cloudChats,
+        });
+        // Once per unseen transfer delta, so a lagging cloud list catches up
+        // from the server without looping.
+        if (refetchKey !== null && refetchedMoveRef.current !== refetchKey) {
+          refetchedMoveRef.current = refetchKey;
+          void refetchCloudChats();
+        }
       }
     }
   }

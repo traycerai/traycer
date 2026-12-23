@@ -19,7 +19,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Lock } from "lucide-react";
+import { Lock, X } from "lucide-react";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { useChatMigrationRetry } from "@/components/epic-canvas/use-chat-migration-retry";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -2504,6 +2504,16 @@ function ChatLiveMoveComposerNotice(props: {
           data-testid="chat-live-move-change-host"
         >
           Change host
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Dismiss"
+          onClick={() => clearChatLiveMove(epicId, chatId)}
+          data-testid="chat-live-move-dismiss"
+        >
+          <X />
         </Button>
       </div>
       {choosingHost ? (

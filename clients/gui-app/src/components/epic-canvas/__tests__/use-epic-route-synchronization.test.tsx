@@ -4753,35 +4753,38 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
   });
   afterEach(resetStores);
 
-  function holdMovedChatRef(deltaSeq: number | null): void {
+  function holdChatRefs(
+    rows: ReadonlyArray<{
+      readonly hostId: string;
+      readonly ownerEpoch: number;
+      readonly deltaSeq: number | null;
+    }>,
+  ): void {
     testState.openEpicState = {
       ...testState.openEpicState,
       chatRecordRefs: {
-        byKey: {
-          moved: {
-            chatId: MOVED_CHAT_ID,
-            ownerUserId: "user-1",
-            hostId: NEW_HOST,
-            ownerEpoch: 1,
-            title: "Moved bot",
-            publicId: null,
-            pendingMove: false,
-            listedHarnessId: null,
-            runSettingsSummary: null,
-            deltaSeq,
-          },
-        },
+        byKey: Object.fromEntries(
+          rows.map((row) => [
+            row.hostId,
+            {
+              chatId: MOVED_CHAT_ID,
+              ownerUserId: "user-1",
+              title: "Moved bot",
+              publicId: null,
+              pendingMove: false,
+              listedHarnessId: null,
+              runSettingsSummary: null,
+              ...row,
+            },
+          ]),
+        ),
       },
     };
   }
 
-  function holdMovedProjection(): void {
+  function holdProjectionOn(hostId: string): void {
     holdTaskChats([
-      {
-        ...settledBotChat(MOVED_CHAT_ID),
-        title: "Moved bot",
-        hostId: NEW_HOST,
-      },
+      { ...settledBotChat(MOVED_CHAT_ID), title: "Moved bot", hostId },
     ]);
   }
 
@@ -4796,13 +4799,15 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
     readonly tiles: Readonly<Record<string, EpicCanvasTileRef | undefined>>;
   }
 
-  /**
-   * Mounts over a pane showing the moved bot's tab first and a spec after it,
-   * applies `announce` to the task's sources, and waits for `assertPane`.
-   */
-  async function reconcileAfter(
-    announce: () => void,
-    assertPane: (pane: PaneRead) => void,
+  interface MountedPane {
+    /** Applies `change` to the task's sources and tells the mounted hook. */
+    readonly announce: (change: () => void) => void;
+    readonly read: () => PaneRead;
+  }
+
+  /** Mounts over a pane showing the moved bot's tab first and a spec after it. */
+  async function withMovedBotPane(
+    run: (pane: MountedPane) => Promise<void>,
   ): Promise<void> {
     await withRealCanvas("Moved bot", async ({ store, tabId, mount }) => {
       store.getState().openTileInTab(tabId, OLD_TAB);
@@ -4823,75 +4828,105 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
       };
       const hook = mount(intent);
 
-      const previous = testState.openEpicState;
-      act(() => {
-        announce();
-        publishEpicState(previous);
-        hook.rerender(intent);
-      });
-
-      await waitFor(() => {
-        const canvas = store.getState().canvasByTabId[tabId];
-        const pane = findPaneById(canvas?.root ?? null, paneId);
-        if (canvas === undefined || pane === null) {
-          throw new Error("expected the pane");
-        }
-        assertPane({
-          tabInstanceIds: pane.tabInstanceIds,
-          activeTabId: pane.activeTabId,
-          tiles: canvas.tilesByInstanceId,
-        });
+      await run({
+        announce: (change) => {
+          const previous = testState.openEpicState;
+          act(() => {
+            change();
+            publishEpicState(previous);
+            hook.rerender(intent);
+          });
+        },
+        read: () => {
+          const canvas = store.getState().canvasByTabId[tabId];
+          const pane = findPaneById(canvas?.root ?? null, paneId);
+          if (canvas === undefined || pane === null) {
+            throw new Error("expected the pane");
+          }
+          return {
+            tabInstanceIds: pane.tabInstanceIds,
+            activeTabId: pane.activeTabId,
+            tiles: canvas.tilesByInstanceId,
+          };
+        },
       });
     });
   }
 
   it.each([
-    { source: "the task's projection", announce: holdMovedProjection },
-    { source: "a chat record ref", announce: () => holdMovedChatRef(null) },
+    {
+      source: "the task's projection",
+      change: () => holdProjectionOn(NEW_HOST),
+    },
+    {
+      source: "a chat record ref",
+      change: () =>
+        holdChatRefs([{ hostId: NEW_HOST, ownerEpoch: 1, deltaSeq: null }]),
+    },
     {
       source: "the cloud chat list",
-      announce: () => holdCloudRowOwnedBy(NEW_HOST),
+      change: () => holdCloudRowOwnedBy(NEW_HOST),
     },
     {
       source: "the environment's rows",
-      announce: () => {
+      change: () => {
         testState.cloudOwnerHostId = NEW_HOST;
         testState.cloudArmRows = [cloudRow(MOVED_CHAT_ID, true)];
       },
     },
   ])(
     "swaps the open tab for a fresh one on the new host, in place, when $source says the bot moved",
-    async ({ announce }) => {
-      await reconcileAfter(announce, (pane) => {
-        const [movedId, specId] = pane.tabInstanceIds;
-        // A tile's host is fixed for its instance, so the move is a new one.
-        expect(movedId).not.toBe(OLD_TAB.instanceId);
-        expect(pane.tiles[OLD_TAB.instanceId]).toBeUndefined();
-        expect(pane.tiles[movedId]).toEqual({
-          ...OLD_TAB,
-          instanceId: movedId,
-          hostId: NEW_HOST,
+    async ({ change }) => {
+      await withMovedBotPane(async (pane) => {
+        pane.announce(change);
+
+        await waitFor(() => {
+          const { tabInstanceIds, activeTabId, tiles } = pane.read();
+          const [movedId, specId] = tabInstanceIds;
+          // A tile's host is fixed for its instance, so the move is a new one.
+          expect(movedId).not.toBe(OLD_TAB.instanceId);
+          expect(tiles[OLD_TAB.instanceId]).toBeUndefined();
+          expect(tiles[movedId]).toEqual({
+            ...OLD_TAB,
+            instanceId: movedId,
+            hostId: NEW_HOST,
+          });
+          expect(activeTabId).toBe(movedId);
+          expect(specId).toBe("inst-spec");
         });
-        expect(pane.activeTabId).toBe(movedId);
-        expect(specId).toBe("inst-spec");
       });
     },
   );
 
-  it("reads the cloud list again once when a live record moves the tab past a row still naming the old host", async () => {
+  it("reads the list again for a live transfer, moves only once the list names the new host, and stays there", async () => {
     holdCloudRowOwnedBy(OLD_TAB.hostId);
+    const movedHost = (pane: MountedPane): string | undefined => {
+      const { tabInstanceIds, tiles } = pane.read();
+      return tiles[tabInstanceIds[0]]?.hostId;
+    };
 
-    await reconcileAfter(
-      () => {
-        holdMovedProjection();
-        holdMovedChatRef(1);
-      },
-      (pane) => {
-        expect(pane.tiles[pane.tabInstanceIds[0]]).toMatchObject({
-          hostId: NEW_HOST,
-        });
+    await withMovedBotPane(async (pane) => {
+      // The host being left still records the chat as its own.
+      pane.announce(() => {
+        holdProjectionOn(OLD_TAB.hostId);
+        holdChatRefs([
+          { hostId: OLD_TAB.hostId, ownerEpoch: 0, deltaSeq: 4 },
+          { hostId: NEW_HOST, ownerEpoch: 1, deltaSeq: 1 },
+        ]);
+      });
+      await waitFor(() => {
         expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
-      },
-    );
+      });
+      expect(pane.read().tabInstanceIds[0]).toBe(OLD_TAB.instanceId);
+
+      pane.announce(() => holdCloudRowOwnedBy(NEW_HOST));
+      await waitFor(() => {
+        expect(movedHost(pane)).toBe(NEW_HOST);
+      });
+
+      pane.announce(() => holdProjectionOn(OLD_TAB.hostId));
+      expect(movedHost(pane)).toBe(NEW_HOST);
+      expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
+    });
   });
 });

@@ -13,16 +13,28 @@ import {
 import {
   patchCachedCloudChatOwnerHost,
   replaceMovedChatTabsInEpic,
+  resolveCurrentChatOwnerHostId,
   resolveMovedChatOwnerHostId,
+  unseenTransferDeltaRefetchKey,
   type ResolveMovedChatOwnerInput,
 } from "@/lib/chats/chat-tab-ownership";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import {
+  cacheChatSession,
+  holdsCachedChatSession,
+} from "@/lib/registries/__tests__/cached-chat-session-fixture";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { ChatRecordRef } from "@/stores/epics/open-epic/chat-record-refs";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import {
+  __resetAppLocalNotificationsStoreForTests,
+  emitChatStreamErrorNotification,
+  useAppLocalNotificationsStore,
+} from "@/stores/notifications/app-local-notifications-store";
 import { cloudRowOwnedBy } from "./cloud-row-fixtures";
 
 const EPIC_ID = "epic-moved-owner";
@@ -104,6 +116,8 @@ function ownerFor(
 
 afterEach(() => {
   resetChatLiveMovesForTests();
+  __getChatSessionRegistryForTests().disposeAll();
+  __resetAppLocalNotificationsStoreForTests();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
@@ -152,12 +166,27 @@ describe("resolveMovedChatOwnerHostId", () => {
     expect(ownerFor(OLD_HOST, value)).toBeNull();
   });
 
-  it("follows the cloud list, but not while it is being read again", () => {
+  it("follows the cloud list, and moves nothing while it is being read again", () => {
     const cloudChats = [cloudSays(NEW_HOST)];
+    const staleRecords = {
+      projectedChat: projectionOn("host-third", false),
+      chatRecordRefs: recordRefs([
+        {
+          hostId: "host-third",
+          ownerEpoch: 3,
+          pendingMove: false,
+          deltaSeq: 9,
+        },
+      ]),
+    };
 
-    expect(ownerFor(OLD_HOST, { cloudChats })).toBe(NEW_HOST);
+    expect(ownerFor(OLD_HOST, { ...staleRecords, cloudChats })).toBe(NEW_HOST);
     expect(
-      ownerFor(OLD_HOST, { cloudChats, cloudChatsFetching: true }),
+      ownerFor(OLD_HOST, {
+        ...staleRecords,
+        cloudChats,
+        cloudChatsFetching: true,
+      }),
     ).toBeNull();
   });
 
@@ -199,31 +228,46 @@ describe("resolveMovedChatOwnerHostId", () => {
     },
   );
 
+  // A host keeps its records of a chat after the chat leaves it, so the cloud
+  // list decides, and a dead host's tab is never bounced back to it.
   it.each([
-    {
-      name: "a stale projection against a newer cloud row",
-      sources: {
-        projectedChat: projectionOn(OLD_HOST, false),
-        cloudChats: [cloudSays(NEW_HOST)],
-      },
-    },
-    {
-      name: "a live record delta against a stale cloud row",
-      sources: {
-        projectedChat: projectionOn(NEW_HOST, false),
-        chatRecordRefs: recordRefs([
-          { hostId: NEW_HOST, ownerEpoch: 1, pendingMove: false, deltaSeq: 4 },
-        ]),
-        cloudChats: [cloudSays(OLD_HOST)],
-      },
-    },
+    { move: "A to B", owner: NEW_HOST, left: OLD_HOST, epoch: 0, seq: 4 },
+    { move: "back to A", owner: OLD_HOST, left: NEW_HOST, epoch: 1, seq: 5 },
+    { move: "to B again", owner: NEW_HOST, left: OLD_HOST, epoch: 2, seq: 7 },
   ])(
-    "settles in one step and never bounces back, with $name",
-    ({ sources }) => {
-      expect(ownerFor(OLD_HOST, sources)).toBe(NEW_HOST);
-      expect(ownerFor(NEW_HOST, sources)).toBeNull();
+    "follows the cloud owner after a move $move, whatever the host it left still records",
+    ({ owner, left, epoch, seq }) => {
+      const sources = {
+        projectedChat: projectionOn(left, false),
+        chatRecordRefs: recordRefs([
+          {
+            hostId: left,
+            ownerEpoch: epoch,
+            pendingMove: false,
+            deltaSeq: seq,
+          },
+        ]),
+        cloudChats: [cloudSays(owner)],
+      };
+
+      expect(ownerFor(left, sources)).toBe(owner);
+      expect(ownerFor(owner, sources)).toBeNull();
     },
   );
+
+  it("does not send a tab, with no cloud row, to a host that already refused the chat", () => {
+    const chatRecordRefs = recordRefs([
+      { hostId: NEW_HOST, ownerEpoch: 1, pendingMove: false, deltaSeq: null },
+    ]);
+    expect(ownerFor(OLD_HOST, { chatRecordRefs })).toBe(NEW_HOST);
+
+    cacheChatSession(
+      { epicId: EPIC_ID, chatId: CHAT_ID, hostId: NEW_HOST },
+      "CHAT_NOT_VISIBLE",
+    );
+
+    expect(ownerFor(OLD_HOST, { chatRecordRefs })).toBeNull();
+  });
 
   it("puts an in-flight move, then the serving witness, ahead of the lists", () => {
     const sources = {
@@ -246,6 +290,106 @@ describe("resolveMovedChatOwnerHostId", () => {
     expect(ownerFor(OLD_HOST, sources)).toBe("host-target");
     expect(ownerFor("host-target", sources)).toBeNull();
   });
+});
+
+describe("resolveCurrentChatOwnerHostId", () => {
+  it("believes the most recently read of the cached cloud lists", () => {
+    const queryClient = new QueryClient();
+    const cacheList = (
+      readThrough: string,
+      ownerHostId: string,
+      updatedAt: number,
+    ) =>
+      queryClient.setQueryData(
+        cloudChatListQueryKey({
+          hostId: readThrough,
+          viewerUserId: VIEWER_ID,
+          taskId: EPIC_ID,
+        }),
+        { chats: [cloudSays(ownerHostId)] },
+        { updatedAt },
+      );
+    cacheList(NEW_HOST, NEW_HOST, 2_000);
+    cacheList(OLD_HOST, OLD_HOST, 1_000);
+
+    expect(
+      resolveCurrentChatOwnerHostId({
+        queryClient,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        staleHostId: OLD_HOST,
+        ownerUserId: undefined,
+      }),
+    ).toBe(NEW_HOST);
+  });
+});
+
+describe("unseenTransferDeltaRefetchKey", () => {
+  it.each([
+    {
+      record: "a live transfer the cached list has not caught up with",
+      hostId: NEW_HOST,
+      ownerEpoch: 1,
+      deltaSeq: 4,
+      refused: false,
+      reads: true,
+    },
+    {
+      record: "a chat's creating host, never a transfer",
+      hostId: NEW_HOST,
+      ownerEpoch: 0,
+      deltaSeq: 4,
+      refused: false,
+      reads: false,
+    },
+    {
+      record: "a snapshot row",
+      hostId: NEW_HOST,
+      ownerEpoch: 1,
+      deltaSeq: null,
+      refused: false,
+      reads: false,
+    },
+    {
+      record: "a host that has refused the chat",
+      hostId: NEW_HOST,
+      ownerEpoch: 1,
+      deltaSeq: 4,
+      refused: true,
+      reads: false,
+    },
+    {
+      record: "the host the list already names",
+      hostId: OLD_HOST,
+      ownerEpoch: 1,
+      deltaSeq: 4,
+      refused: false,
+      reads: false,
+    },
+  ])(
+    "asks for a fresh list: $reads, for $record",
+    ({ hostId, ownerEpoch, deltaSeq, refused, reads }) => {
+      if (refused) {
+        cacheChatSession(
+          { epicId: EPIC_ID, chatId: CHAT_ID, hostId },
+          "CHAT_NOT_VISIBLE",
+        );
+      }
+
+      const key = unseenTransferDeltaRefetchKey({
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        tileOwnerUserId: undefined,
+        viewerUserId: VIEWER_ID,
+        chatRecordRefs: recordRefs([
+          { hostId, ownerEpoch, pendingMove: false, deltaSeq },
+        ]),
+        cloudChats: [cloudSays(OLD_HOST)],
+      });
+
+      expect(key !== null).toBe(reads);
+    },
+  );
 });
 
 function chatTab(instanceId: string, hostId: string): EpicCanvasTileRef {
@@ -321,6 +465,77 @@ describe("replaceMovedChatTabsInEpic", () => {
       });
     },
   );
+
+  function moveTabsBackTo(ownerHostId: string): void {
+    replaceMovedChatTabsInEpic({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      ownerHostId,
+      sourceHostId: null,
+      ownerUserId: undefined,
+      name: undefined,
+    });
+  }
+
+  it("ends the destination's stale refusal as tabs move back there, and no other session", () => {
+    const destination = {
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: NEW_HOST,
+    };
+    const otherChat = { ...destination, chatId: "chat-other" };
+    const otherHost = { ...destination, hostId: "host-third" };
+    cacheChatSession(destination, "CHAT_NOT_VISIBLE");
+    cacheChatSession(otherChat, "CHAT_NOT_VISIBLE");
+    cacheChatSession(otherHost, "CHAT_NOT_VISIBLE");
+
+    moveTabsBackTo(NEW_HOST);
+
+    expect(holdsCachedChatSession(destination)).toBe(false);
+    expect(holdsCachedChatSession(otherChat)).toBe(true);
+    expect(holdsCachedChatSession(otherHost)).toBe(true);
+  });
+
+  it.each([null, "CHAT_STORE_UNUSABLE"])(
+    "keeps a destination session that closed as %s",
+    (fatalCode) => {
+      const destination = {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        hostId: NEW_HOST,
+      };
+      cacheChatSession(destination, fatalCode);
+
+      moveTabsBackTo(NEW_HOST);
+
+      expect(holdsCachedChatSession(destination)).toBe(true);
+    },
+  );
+
+  it("withdraws the old host's stream failure for the chat as its tabs move", () => {
+    useAppLocalNotificationsStore.getState().activateIdentity(VIEWER_ID);
+    for (const hostId of [OLD_HOST, NEW_HOST]) {
+      emitChatStreamErrorNotification({
+        hostId,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        details: {
+          code: "CONNECTION_LOST",
+          reason: "Connection lost",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      });
+    }
+
+    moveTabsBackTo(NEW_HOST);
+
+    expect(
+      Object.values(useAppLocalNotificationsStore.getState().byId).map(
+        (failure) => failure.originHostId,
+      ),
+    ).toEqual([NEW_HOST]);
+  });
 
   it("swaps only the tabs bound to the source host when one is named", () => {
     const tab = openTaskTab(

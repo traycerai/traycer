@@ -34,6 +34,11 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { commitPlainTerminalDeletion } from "@/lib/terminals/plain-terminal-presentation-invalidation";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  cacheChatSession,
+  holdsCachedChatSession,
+} from "@/lib/registries/__tests__/cached-chat-session-fixture";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 
 const VIEWER_USER_ID = "viewer-a";
 
@@ -1530,6 +1535,10 @@ describe("goBack / goForward — preview-reopen closed sub-tabs", () => {
 });
 
 describe("goBack — a closed chat tile whose bot moved computers", () => {
+  afterEach(() => {
+    __getChatSessionRegistryForTests().disposeAll();
+  });
+
   /** Opens then closes the viewer's chat, and steps back onto its entry. */
   function goBackOntoMovedChat(meanwhile: (tabId: string) => void): {
     readonly tabId: string;
@@ -1567,6 +1576,16 @@ describe("goBack — a closed chat tile whose bot moved computers", () => {
         closed.instanceId
       ],
     ).toBeUndefined();
+  });
+
+  it("ends the new computer's stale refusal from an earlier move", () => {
+    const destination = { epicId: "e1", chatId: "chat-a", hostId: "host-new" };
+
+    goBackOntoMovedChat(() => {
+      cacheChatSession(destination, "CHAT_NOT_VISIBLE");
+    });
+
+    expect(holdsCachedChatSession(destination)).toBe(false);
   });
 
   it("goes to the tab already open on the new computer rather than adding one", () => {

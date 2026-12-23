@@ -48,6 +48,11 @@ import {
 } from "@/lib/chats/chat-live-move-state";
 import { isChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
+import {
+  cacheChatSession,
+  holdsCachedChatSession,
+} from "@/lib/registries/__tests__/cached-chat-session-fixture";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 
 /**
  * The continue press, end to end through the real mutation. The target is a
@@ -243,6 +248,7 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   resetNegotiatedManifests();
   resetChatLiveMovesForTests();
+  __getChatSessionRegistryForTests().disposeAll();
 });
 
 describe("continuing a live chat", () => {
@@ -486,9 +492,47 @@ describe("continuing a live chat", () => {
     });
   });
 
+  it("ends a stale refusal on the destination as pressed, and on the owner the answer names", async () => {
+    const onDestination = {
+      epicId: args.epicId,
+      chatId: args.chatId,
+      hostId: PERSONAL_HOST_ID,
+    };
+    const onNamedOwner = { ...onDestination, hostId: MOVED_TO_HOST_ID };
+    cacheChatSession(onDestination, "CHAT_NOT_VISIBLE");
+    cacheChatSession(onNamedOwner, "CHAT_NOT_VISIBLE");
+    const reply = Promise.withResolvers<ChatContinueHereResponse>();
+    harness.client.mockReturnValue(
+      Object.assign({} as HostClient<HostRpcRegistry>, {
+        request: () => reply.promise,
+      }),
+    );
+    const { result } = renderHook(() => useLiveChatContinueHere(args), {
+      wrapper,
+    });
+
+    act(() => result.current.continueHere());
+
+    expect(holdsCachedChatSession(onDestination)).toBe(false);
+    expect(holdsCachedChatSession(onNamedOwner)).toBe(true);
+    reply.resolve({
+      kind: "ready",
+      operationId: OPERATION_ID,
+      ownerHostId: MOVED_TO_HOST_ID,
+    });
+    await waitFor(() => {
+      expect(holdsCachedChatSession(onNamedOwner)).toBe(false);
+    });
+  });
+
+  // The banner adds its own headline, so a generic failure carries no detail.
   it.each([
-    { code: "RPC_ERROR", shown: "Couldn't continue this agent here." },
+    { code: "RPC_ERROR", shown: null },
     { code: "TASK_UPDATING", shown: TASK_UPDATING_MESSAGE },
+    {
+      code: "CHAT_STORE_FEATURE_UNAVAILABLE",
+      shown: "This computer can't take this agent yet.",
+    },
   ] as const)(
     "releases the destination on $code, keeping a failure whose retry presses again",
     async ({ code, shown }) => {

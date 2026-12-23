@@ -30,8 +30,11 @@ import {
 } from "@/lib/chats/cloud-chat-list-cache";
 import {
   buildRelocatedChatNode,
+  evictMovedChatNotVisibleSessions,
   resolveCurrentChatOwnerHostId,
 } from "@/lib/chats/chat-tab-ownership";
+import { recordChatMovedOwner } from "@/lib/chats/chat-live-move-state";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
 /**
@@ -321,6 +324,14 @@ function resolveRestoredTileNode(
     ownerUserId: preserved.node.ownerUserId,
   });
   if (movedHostId === null) return preserved.node;
+  recordChatMovedOwner(epicId, preserved.node.id, movedHostId);
+  evictMovedChatNotVisibleSessions(epicId, preserved.node.id, movedHostId);
+  useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+    epicId,
+    chatId: preserved.node.id,
+    originHostId: preserved.node.hostId,
+    excludeHostId: movedHostId,
+  });
   // Never resurrect a closed tab bound to a stale host or mutate hostId on
   // its old instanceId: discard the stale payload and restore (or focus) a
   // fresh instance bound to the bot's current owning host.

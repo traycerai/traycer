@@ -37,7 +37,10 @@ import {
 } from "@/lib/chats/chat-tab-ownership";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import { chatContinueMutationKeys, hostQueryKeys } from "@/lib/query-keys";
-import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import {
+  evictStaleNotVisibleChatSessions,
+  getChatSessionRegistry,
+} from "@/lib/registries/chat-session-registry";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -468,6 +471,7 @@ function useContinueMutation(
           clearChatLiveMove(epicId, chatId);
           return;
         }
+        evictStaleNotVisibleChatSessions(epicId, chatId, ownerHostId);
         completeChatLiveMoveRequest({
           epicId,
           chatId,
@@ -522,7 +526,8 @@ function useContinueMutation(
           (fallback ?? liveMoveUnavailable)();
           return;
         }
-        let inlineMessage = `Couldn't continue this ${noun} here.`;
+        const toastFallbackMessage = `Couldn't continue this ${noun} here.`;
+        let inlineErrorMessage: string | null = null;
         // The target refuses before the chat moves when its store cannot keep
         // the chat's kind or thread, or when the chat states no kind for a
         // copy to carry: the chat stays where it was. The latter rides
@@ -532,13 +537,13 @@ function useContinueMutation(
           (error.code === "RPC_ERROR" &&
             error.message.startsWith("KIND_UNSTATED:"))
         ) {
-          inlineMessage = `This ${noun} can't continue here yet.`;
-          toast(inlineMessage);
+          inlineErrorMessage = `This computer can't take this ${noun} yet.`;
+          toast(`This ${noun} can't continue here yet.`);
         } else if (error.code === "TASK_UPDATING") {
-          inlineMessage = TASK_UPDATING_MESSAGE;
+          inlineErrorMessage = TASK_UPDATING_MESSAGE;
           toast(TASK_UPDATING_MESSAGE);
         } else {
-          toastFromHostError(error, inlineMessage);
+          toastFromHostError(error, toastFallbackMessage);
         }
         if (fallback !== null) {
           clearChatLiveMove(epicId, chatId);
@@ -550,7 +555,7 @@ function useContinueMutation(
           sourceHostId,
           targetHostId: targetHostId ?? sourceHostId,
           targetLabel,
-          errorMessage: inlineMessage,
+          errorMessage: inlineErrorMessage,
           retry: retryRef.current,
         });
       },
@@ -559,6 +564,7 @@ function useContinueMutation(
   const { mutate, isPending } = mutation;
   const continueHere = useCallback(() => {
     if (targetHostId === null) return;
+    evictStaleNotVisibleChatSessions(epicId, chatId, targetHostId);
     if (fallback === null) {
       const sourceHandle = getChatSessionRegistry().peek(
         epicId,

@@ -1435,6 +1435,7 @@ import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harnes
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   __resetAppLocalNotificationsStoreForTests,
+  emitChatStreamErrorNotification,
   useAppLocalNotificationsStore,
 } from "@/stores/notifications/app-local-notifications-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
@@ -21328,6 +21329,7 @@ describe("<ChatTile />", () => {
 
     afterEach(() => {
       resetChatLiveMovesForTests();
+      __resetAppLocalNotificationsStoreForTests();
     });
 
     function move(sourceHostId: string, targetHostId: string) {
@@ -21380,6 +21382,34 @@ describe("<ChatTile />", () => {
       });
       expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)).toBeNull();
       expect(sendRefused()).toBe(false);
+    });
+
+    it("withdraws the old host's stream failure raised mid-move once the destination is live", async () => {
+      renderDestinationMidMove();
+      await screen.findByTestId("chat-live-move-status");
+      useAppLocalNotificationsStore.getState().activateIdentity("owner-1");
+      act(() => {
+        emitChatStreamErrorNotification({
+          hostId: "host-source",
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          details: {
+            code: "CHAT_NOT_VISIBLE",
+            reason: "The chat is not on this computer.",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        });
+      });
+
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        emitChatSnapshot(chatHarness.callbacks(), "owner", [], null);
+      });
+
+      await waitFor(() => {
+        expect(useAppLocalNotificationsStore.getState().byId).toEqual({});
+      });
     });
 
     it("releases the move when the destination's lease goes dead, rather than staying on Moving", async () => {
@@ -21445,14 +21475,12 @@ describe("<ChatTile />", () => {
       act(() => {
         failChatLiveMove({
           ...move(HOST_ID, "host-target"),
-          errorMessage: "Couldn't continue this chat here.",
+          errorMessage: null,
           retry,
         });
       });
 
-      expect(screen.getByTestId("chat-live-move-failed").textContent).toContain(
-        "Couldn't move to Studio. Couldn't continue this chat here.",
-      );
+      expect(screen.getByText("Couldn't move to Studio.")).toBeTruthy();
       expect(sendRefused()).toBe(false);
       fireEvent.click(screen.getByTestId("chat-live-move-retry"));
       expect(retry).toHaveBeenCalledTimes(1);
@@ -21461,6 +21489,23 @@ describe("<ChatTile />", () => {
       expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(screen.queryByTestId("chat-live-move-failed")).toBeNull();
+    });
+
+    it("drops a failed move's banner on Dismiss", async () => {
+      renderChatTile();
+      await waitForChatTileLoaded();
+      act(() => {
+        failChatLiveMove({
+          ...move(HOST_ID, "host-target"),
+          errorMessage: null,
+          retry: null,
+        });
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+
+      expect(screen.queryByTestId("chat-live-move-failed")).toBeNull();
+      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)).toBeNull();
     });
   });
 });

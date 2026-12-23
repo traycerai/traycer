@@ -2,12 +2,15 @@ import type { QueryClient } from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import type { ListCloudChatsResponseV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { getChatLiveMove } from "@/lib/chats/chat-live-move-state";
+import type {
+  CloudChatSummaryV16,
+  ListCloudChatsResponseV16,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
-  cloudChatListQueryKey,
-  cloudChatViewerIdSnapshot,
-} from "@/lib/chats/cloud-chat-list-cache";
+  getChatLiveMove,
+  recordChatMovedOwner,
+} from "@/lib/chats/chat-live-move-state";
+import { cloudChatViewerIdSnapshot } from "@/lib/chats/cloud-chat-list-cache";
 import {
   filterDeletedCloudChats,
   useCloudChatDeletions,
@@ -31,6 +34,44 @@ import {
 import { chatRecordWatermarkRank } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatRecordRef } from "@/stores/epics/open-epic/chat-record-refs";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+
+/**
+ * Session-registry hooks wired by `chat-session-registry.ts` at module load so
+ * ownership resolution and tab relocation can inspect/evict stale
+ * `CHAT_NOT_VISIBLE` sessions without introducing a module cycle into
+ * `chat-session-store.ts`.
+ */
+export interface MovedChatSessionHooks {
+  readonly evictStaleNotVisible: (
+    epicId: string,
+    chatId: string,
+    hostId: string,
+  ) => void;
+  readonly hasNotVisibleSession: (
+    epicId: string,
+    chatId: string,
+    hostId: string,
+  ) => boolean;
+}
+
+let movedChatSessionHooks: MovedChatSessionHooks = {
+  evictStaleNotVisible: () => undefined,
+  hasNotVisibleSession: () => false,
+};
+
+export function setMovedChatSessionHooks(hooks: MovedChatSessionHooks): void {
+  movedChatSessionHooks = hooks;
+}
+
+export function evictMovedChatNotVisibleSessions(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): void {
+  if (!isConcreteChatHostId(hostId)) return;
+  movedChatSessionHooks.evictStaleNotVisible(epicId, chatId, hostId);
+}
 
 /**
  * Whether `hostId` names a real owning computer or sandbox (never empty,
@@ -140,30 +181,6 @@ function uniqueConcreteHostOf(
   return host;
 }
 
-function hasLiveDeltaForHost(
-  refs: Readonly<Record<string, ChatRecordRef>> | undefined,
-  input: {
-    readonly chatId: string;
-    readonly hostId: string;
-    readonly tileOwnerUserId: string | undefined;
-    readonly viewerUserId: string | null;
-  },
-): boolean {
-  if (refs === undefined) return false;
-  for (const ref of Object.values(refs)) {
-    if (
-      ref.chatId === input.chatId &&
-      ref.hostId === input.hostId &&
-      !ref.pendingMove &&
-      ref.deltaSeq !== null &&
-      ownerMatchesRecordRef(ref, input.tileOwnerUserId, input.viewerUserId)
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function highestWatermarkRefHost(
   refs: Readonly<Record<string, ChatRecordRef>> | undefined,
   input: {
@@ -233,25 +250,16 @@ function resolveAuthoritativeOwnerHost(
   input: ResolveMovedChatOwnerInput,
   matchingCloudRows: readonly CloudChatSummary[],
 ): string | null {
-  const { chatId, tileHostId, tileOwnerUserId, viewerUserId } = input;
-  const cloudOwnerHostId = uniqueConcreteHostOf(matchingCloudRows);
-  const projectedHostId = projectedOwnerHostIdOf(input);
-
-  if (cloudOwnerHostId !== null && projectedHostId !== null) {
-    if (cloudOwnerHostId === projectedHostId) return cloudOwnerHostId;
-    const liveDelta = hasLiveDeltaForHost(input.chatRecordRefs, {
-      chatId,
-      hostId: projectedHostId,
-      tileOwnerUserId,
-      viewerUserId,
-    });
-    return liveDelta ? projectedHostId : cloudOwnerHostId;
-  }
-  if (cloudOwnerHostId !== null) {
-    const staysOnTileHost = matchingCloudRows.some(
-      (row) => row.ownerHostId === tileHostId,
-    );
-    return staysOnTileHost ? null : cloudOwnerHostId;
+  const { epicId, chatId, tileHostId, tileOwnerUserId, viewerUserId } = input;
+  // When the cloud row exists, it is the single global authority on which host
+  // currently owns `(taskId, ownerUserId, chatId)`. The old host's open epic
+  // projection can keep a pre-move `chats.byId` / `chatRecordRefs` entry (even
+  // with `deltaSeq !== null` and a prior `ownerEpoch`) after the chat moved
+  // away, so a local projection must never override the cloud owner.
+  if (matchingCloudRows.length > 0) {
+    const cloudOwnerHostId = uniqueConcreteHostOf(matchingCloudRows);
+    if (cloudOwnerHostId === null) return null;
+    return cloudOwnerHostId;
   }
   const refHost = highestWatermarkRefHost(input.chatRecordRefs, {
     chatId,
@@ -259,7 +267,12 @@ function resolveAuthoritativeOwnerHost(
     tileOwnerUserId,
     viewerUserId,
   });
-  return refHost ?? projectedHostId;
+  const candidate = refHost ?? projectedOwnerHostIdOf(input);
+  if (candidate === null || candidate === tileHostId) return null;
+  if (movedChatSessionHooks.hasNotVisibleSession(epicId, chatId, candidate)) {
+    return null;
+  }
+  return candidate;
 }
 
 /**
@@ -291,12 +304,15 @@ export function resolveMovedChatOwnerHostId(
       ? null
       : input.witnessOwnerHostId;
   }
+  // Never yank a tab based on a stale local projection or pre-refetch cloud
+  // list while `epic.listCloudChats` is mid-flight.
+  if (input.cloudChatsFetching) return null;
 
   const matchingCloudRows = collectMatchingCloudRows({
     chatId,
     tileOwnerUserId,
     viewerUserId,
-    cloudChats: input.cloudChatsFetching ? undefined : input.cloudChats,
+    cloudChats: input.cloudChats,
     armChats: input.armChats,
   });
   const authoritativeHostId = resolveAuthoritativeOwnerHost(
@@ -307,6 +323,66 @@ export function resolveMovedChatOwnerHostId(
     return null;
   }
   return authoritativeHostId;
+}
+
+/**
+ * Detects a live transfer delta (`ownerEpoch > 0`, `deltaSeq !== null`) in
+ * `chatRecordRefs` whose host disagrees with the cached cloud list, returning
+ * a dedupe key for a one-shot `epic.listCloudChats` refresh so another window
+ * observing a transfer catches up from the cloud authority.
+ */
+export function unseenTransferDeltaRefetchKey(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly tileOwnerUserId: string | undefined;
+  readonly viewerUserId: string | null;
+  readonly chatRecordRefs: Readonly<Record<string, ChatRecordRef>> | undefined;
+  readonly cloudChats: readonly CloudChatSummary[] | undefined;
+}): string | null {
+  const {
+    epicId,
+    chatId,
+    tileOwnerUserId,
+    viewerUserId,
+    chatRecordRefs,
+    cloudChats,
+  } = input;
+  if (chatRecordRefs === undefined || cloudChats === undefined) return null;
+  const matchingCloudRows = collectMatchingCloudRows({
+    chatId,
+    tileOwnerUserId,
+    viewerUserId,
+    cloudChats,
+    armChats: undefined,
+  });
+  const cloudOwnerHostId = uniqueConcreteHostOf(matchingCloudRows);
+  if (cloudOwnerHostId === null) return null;
+
+  let bestRef: ChatRecordRef | null = null;
+  let bestRank = 0;
+  for (const ref of Object.values(chatRecordRefs)) {
+    if (
+      ref.chatId !== chatId ||
+      ref.pendingMove ||
+      ref.deltaSeq === null ||
+      !isConcreteChatHostId(ref.hostId) ||
+      ref.hostId === cloudOwnerHostId ||
+      !ownerMatchesRecordRef(ref, tileOwnerUserId, viewerUserId)
+    ) {
+      continue;
+    }
+    const rank = chatRecordWatermarkRank(ref.ownerEpoch);
+    if (rank <= bestRank) continue;
+    if (
+      movedChatSessionHooks.hasNotVisibleSession(epicId, chatId, ref.hostId)
+    ) {
+      continue;
+    }
+    bestRank = rank;
+    bestRef = ref;
+  }
+  if (bestRef === null) return null;
+  return `${epicId}:${chatId}:${bestRef.hostId}:${String(bestRef.deltaSeq)}`;
 }
 
 function isCloudChatListData(
@@ -320,7 +396,7 @@ function isCloudChatListData(
   );
 }
 
-function matchesCloudChatTaskQueryKey(
+export function matchesCloudChatTaskQueryKey(
   key: readonly unknown[],
   epicId: string,
   viewerUserId: string,
@@ -353,48 +429,92 @@ function hasQueryClientCache(
   );
 }
 
-function readCachedCloudChatsForTask(
+export function readCachedCloudChatsForTask(
   queryClient: QueryClient,
   epicId: string,
   preferredHostId: string | null,
-): readonly CloudChatSummary[] | undefined {
+): readonly CloudChatSummaryV16[] | undefined {
   if (!hasQueryClientCache(queryClient)) return undefined;
   const viewerUserId = cloudChatViewerIdSnapshot();
-  const deletions = useCloudChatDeletions.getState();
-  const tryHost = (
-    hostId: string | null,
-  ): readonly CloudChatSummary[] | undefined => {
-    if (hostId === null || viewerUserId.length === 0) return undefined;
-    const data = queryClient.getQueryData<ListCloudChatsResponseV16>(
-      cloudChatListQueryKey({ hostId, viewerUserId, taskId: epicId }),
+  const lists = queryClient
+    .getQueryCache()
+    .getAll()
+    .flatMap((query) =>
+      matchesCloudChatTaskQueryKey(query.queryKey, epicId, viewerUserId) &&
+      isCloudChatListData(query.state.data)
+        ? [
+            {
+              key: query.queryKey,
+              updatedAt: query.state.dataUpdatedAt,
+              chats: query.state.data.chats,
+            },
+          ]
+        : [],
     );
-    return data === undefined
-      ? undefined
-      : filterDeletedCloudChats(data.chats, deletions);
-  };
-
-  const preferred = tryHost(preferredHostId);
-  if (preferred !== undefined) return preferred;
-
+  if (lists.length === 0) return undefined;
+  // The freshest list wins; on a tie, the preferred host's, then the app's.
   const appHostId = getAppHostClientSnapshot()?.getActiveHostId() ?? null;
-  const fromAppHost =
-    appHostId === preferredHostId ? undefined : tryHost(appHostId);
-  if (fromAppHost !== undefined) return fromAppHost;
+  const hostPriority = (key: readonly unknown[]): number => {
+    const queryHostId = key[1] === "epic.listCloudChats" ? null : key[1];
+    if (preferredHostId !== null && queryHostId === preferredHostId) return 2;
+    if (appHostId !== null && queryHostId === appHostId) return 1;
+    return 0;
+  };
+  const newest = lists.reduce((best, list) =>
+    list.updatedAt > best.updatedAt ||
+    (list.updatedAt === best.updatedAt &&
+      hostPriority(list.key) > hostPriority(best.key))
+      ? list
+      : best,
+  );
+  return filterDeletedCloudChats(
+    newest.chats,
+    useCloudChatDeletions.getState(),
+  );
+}
 
-  let newestChats: readonly CloudChatSummary[] | undefined = undefined;
-  let newestUpdatedAt = -1;
-  for (const query of queryClient.getQueryCache().getAll()) {
-    if (
-      !matchesCloudChatTaskQueryKey(query.queryKey, epicId, viewerUserId) ||
-      !isCloudChatListData(query.state.data) ||
-      query.state.dataUpdatedAt < newestUpdatedAt
-    ) {
-      continue;
-    }
-    newestUpdatedAt = query.state.dataUpdatedAt;
-    newestChats = filterDeletedCloudChats(query.state.data.chats, deletions);
+/**
+ * Finds the cached `epic.listCloudChats` row confirming that `hostId` owns
+ * `(epicId, chatId)` for the given owner/viewer, or `null` when none confirms
+ * it. Used by moved-tab marks and stale-session eviction.
+ */
+export function findCachedCloudChatRowForHost(input: {
+  readonly queryClient: QueryClient;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly ownerUserId: string | null;
+  readonly viewerUserId: string | null;
+}): CloudChatSummaryV16 | null {
+  const { queryClient, epicId, chatId, hostId, ownerUserId, viewerUserId } =
+    input;
+  if (!isConcreteChatHostId(hostId)) return null;
+  const epicHandle = getOpenEpicRegistry().peek(epicId);
+  const preferredHostId =
+    epicHandle === null ? null : getEpicSessionHandleHostId(epicHandle);
+  const cached = readCachedCloudChatsForTask(
+    queryClient,
+    epicId,
+    preferredHostId,
+  );
+  if (cached === undefined) return null;
+  const onHost = cached.filter(
+    (row) => row.identity.chatId === chatId && row.ownerHostId === hostId,
+  );
+  if (onHost.length === 0) return null;
+  const tileOwnerUserId = ownerUserId ?? undefined;
+  const direct = onHost.filter((row) =>
+    ownerMatchesCloudRow(row, tileOwnerUserId, viewerUserId),
+  );
+  if (direct.length > 0) return direct[0];
+  if (ownerUserId === null) {
+    const envRow = onHost.find((row) =>
+      row.identity.ownerUserId.startsWith("env_"),
+    );
+    if (envRow !== undefined) return envRow;
+    if (onHost.length === 1) return onHost[0];
   }
-  return newestChats;
+  return null;
 }
 
 /**
@@ -506,9 +626,17 @@ export function replaceMovedChatTabsInEpic(args: {
   readonly ownerUserId: string | undefined;
   readonly name: string | undefined;
 }): boolean {
-  const { epicId, ownerHostId, sourceHostId, name } = args;
+  const { epicId, chatId, ownerHostId, sourceHostId, name } = args;
   if (!isConcreteChatHostId(ownerHostId)) return false;
   if (sourceHostId !== null && sourceHostId === ownerHostId) return false;
+  recordChatMovedOwner(epicId, chatId, ownerHostId);
+  movedChatSessionHooks.evictStaleNotVisible(epicId, chatId, ownerHostId);
+  useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+    epicId,
+    chatId,
+    originHostId: sourceHostId,
+    excludeHostId: ownerHostId,
+  });
   const state = useEpicCanvasStore.getState();
   let replaced = false;
   for (const tab of Object.values(state.tabsById)) {
@@ -551,6 +679,25 @@ export function dedupeStaleMovedChatBeforeOpen(input: {
   if (node.type !== "chat" || !isConcreteChatHostId(node.hostId)) return false;
   const store = useEpicCanvasStore.getState();
   const canvas = store.canvasByTabId[tabId];
+  const viewer = cloudChatViewerIdSnapshot();
+  const cloudConfirmsDestination =
+    findCachedCloudChatRowForHost({
+      queryClient,
+      epicId,
+      chatId: node.id,
+      hostId: node.hostId,
+      ownerUserId: node.ownerUserId ?? null,
+      viewerUserId: viewer.length > 0 ? viewer : null,
+    }) !== null;
+  if (cloudConfirmsDestination) {
+    movedChatSessionHooks.evictStaleNotVisible(epicId, node.id, node.hostId);
+    useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+      epicId,
+      chatId: node.id,
+      originHostId: null,
+      excludeHostId: node.hostId,
+    });
+  }
   if (canvas === undefined) return false;
 
   let replaced = false;
@@ -574,6 +721,14 @@ export function dedupeStaleMovedChatBeforeOpen(input: {
       ) {
         continue;
       }
+      recordChatMovedOwner(epicId, tile.id, node.hostId);
+      movedChatSessionHooks.evictStaleNotVisible(epicId, tile.id, node.hostId);
+      useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+        epicId,
+        chatId: tile.id,
+        originHostId: tile.hostId,
+        excludeHostId: node.hostId,
+      });
       store.replacePublishedChatTileInTab(
         tabId,
         pane.id,
@@ -654,6 +809,14 @@ export function relocateMovedChatsInCanvas(
       ownerUserId: tile.ownerUserId,
     });
     if (ownerHostId === null) continue;
+    recordChatMovedOwner(epicId, tile.id, ownerHostId);
+    movedChatSessionHooks.evictStaleNotVisible(epicId, tile.id, ownerHostId);
+    useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+      epicId,
+      chatId: tile.id,
+      originHostId: tile.hostId,
+      excludeHostId: ownerHostId,
+    });
     replacements.set(
       instanceId,
       buildRelocatedChatNode(tile, ownerHostId, undefined),

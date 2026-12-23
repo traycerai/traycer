@@ -3,6 +3,7 @@ import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rp
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 
 /**
  * In-flight state of a live bot move between hosts (`chat.continueHere`).
@@ -40,6 +41,12 @@ interface StoredLiveMoveEntry {
 }
 
 const entries = new Map<string, StoredLiveMoveEntry>();
+/**
+ * Most recent confirmed destination host for `(epicId, chatId)` in this
+ * window, kept after `clearChatLiveMove` so a late `CHAT_NOT_VISIBLE` close
+ * from the fenced source host stays silent even if the cloud list is mid-fetch.
+ */
+const settledOwners = new Map<string, string>();
 const listeners = new Set<() => void>();
 
 function keyOf(epicId: string, chatId: string): string {
@@ -78,6 +85,12 @@ export function beginChatLiveMove(input: {
   const key = keyOf(input.epicId, input.chatId);
   const prior = entries.get(key);
   prior?.releaseHostHold?.();
+  useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+    epicId: input.epicId,
+    chatId: input.chatId,
+    originHostId: input.sourceHostId,
+    excludeHostId: input.targetHostId,
+  });
   const releaseHostHold = holdChatOnItsHost({
     hostId: input.targetHostId,
     epicId: input.epicId,
@@ -130,6 +143,13 @@ export function completeChatLiveMoveRequest(input: {
 }): void {
   const key = keyOf(input.epicId, input.chatId);
   const existing = entries.get(key);
+  settledOwners.set(key, input.ownerHostId);
+  useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+    epicId: input.epicId,
+    chatId: input.chatId,
+    originHostId: input.sourceHostId,
+    excludeHostId: input.ownerHostId,
+  });
   if (input.ownerHostId === input.sourceHostId) {
     clearChatLiveMove(input.epicId, input.chatId);
     return;
@@ -168,7 +188,7 @@ export function failChatLiveMove(input: {
   readonly sourceHostId: string;
   readonly targetHostId: string;
   readonly targetLabel: string | null;
-  readonly errorMessage: string;
+  readonly errorMessage: string | null;
   readonly retry: (() => void) | null;
 }): void {
   const key = keyOf(input.epicId, input.chatId);
@@ -233,10 +253,40 @@ export function useChatLiveMoveActiveForHost(chat: ChatServingKey): boolean {
   return useSyncExternalStore(subscribe, read, read);
 }
 
+/** Records a confirmed owner host after a move or redirect settles. */
+export function recordChatMovedOwner(
+  epicId: string,
+  chatId: string,
+  ownerHostId: string,
+): void {
+  if (ownerHostId.length === 0) return;
+  settledOwners.set(keyOf(epicId, chatId), ownerHostId);
+}
+
+/**
+ * Whether `(epicId, chatId)` is currently moving away from `hostId` or has
+ * already settled on a different host in this window. Used to keep old-host
+ * `CHAT_NOT_VISIBLE` closes silent.
+ */
+export function isChatMovingOrMovedAwayFromHost(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): boolean {
+  const key = keyOf(epicId, chatId);
+  const liveMove = entries.get(key)?.state;
+  if (liveMove?.phase === "moving") {
+    return liveMove.sourceHostId === hostId || liveMove.targetHostId !== hostId;
+  }
+  const settledOwner = settledOwners.get(key);
+  return settledOwner !== undefined && settledOwner !== hostId;
+}
+
 export function resetChatLiveMovesForTests(): void {
   for (const entry of entries.values()) {
     entry.releaseHostHold?.();
   }
   entries.clear();
+  settledOwners.clear();
   notify();
 }

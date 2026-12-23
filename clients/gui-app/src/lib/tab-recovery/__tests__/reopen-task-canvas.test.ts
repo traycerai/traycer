@@ -9,6 +9,11 @@ import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import { queryClient } from "@/lib/query-client";
+import {
+  cacheChatSession,
+  holdsCachedChatSession,
+} from "@/lib/registries/__tests__/cached-chat-session-fixture";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import { reopenClosedTab } from "@/lib/tab-recovery/reopen";
@@ -195,6 +200,7 @@ describe("reopening a closed task whose bot moved computers", () => {
   });
 
   afterEach(() => {
+    __getChatSessionRegistryForTests().disposeAll();
     useAuthStore.setState(useAuthStore.getInitialState(), true);
     queryClient.clear();
   });
@@ -216,6 +222,20 @@ describe("reopening a closed task whose bot moved computers", () => {
       [movedId]: { ...CHAT_A, instanceId: movedId, hostId: "host-new" },
       [SPEC_A.instanceId]: SPEC_A,
     });
+  });
+
+  it("ends the new computer's stale refusal from an earlier move", async () => {
+    const destination = {
+      epicId: EPIC_ID,
+      chatId: CHAT_A.id,
+      hostId: "host-new",
+    };
+    cacheChatSession(destination, "CHAT_NOT_VISIBLE");
+    closeTaskHolding([CHAT_A]);
+
+    await reopenClosedTab(router);
+
+    expect(holdsCachedChatSession(destination)).toBe(false);
   });
 
   it("keeps one tab for the bot when another pane already holds it on the new computer", async () => {

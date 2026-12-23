@@ -29,6 +29,7 @@ import {
   useChatLiveMove,
   type ChatLiveMoveState,
 } from "@/lib/chats/chat-live-move-state";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { useChatLiveTransferCatchingUp } from "@/lib/chats/chat-serving-witness";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
@@ -1585,6 +1586,12 @@ function useSettleLiveChatMove(input: {
       })
     ) {
       clearChatLiveMove(epicId, chatId);
+      useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+        epicId,
+        chatId,
+        originHostId: null,
+        excludeHostId: tabHostId,
+      });
       return;
     }
     if (!liveMoveTargetsHere) return;

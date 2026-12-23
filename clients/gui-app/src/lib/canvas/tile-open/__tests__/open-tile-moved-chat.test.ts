@@ -7,6 +7,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { queryClient } from "@/lib/query-client";
+import {
+  cacheChatSession,
+  holdsCachedChatSession,
+} from "@/lib/registries/__tests__/cached-chat-session-fixture";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
@@ -36,17 +41,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  __getChatSessionRegistryForTests().disposeAll();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   queryClient.clear();
 });
 
-/** Hosts of the bot's tabs after opening it on `host-new` beside an old tab. */
-function openOnNewHost(): ReadonlyArray<string> {
-  const store = useEpicCanvasStore.getState();
-  const tabId = store.openEpicTab(EPIC_ID, "Task");
-  store.openTileInTab(tabId, chatOn("host-old", "instance-old"));
-
+function openBotOnNewHost(): void {
   openTileWithNavigation(
     tileIntent(
       chatOn("host-new", "instance-new"),
@@ -57,6 +58,15 @@ function openOnNewHost(): ReadonlyArray<string> {
     (_epicId, _tabId, prepare) => prepare(),
     { ...MANUAL_TILE_OPEN, provenance: "user" },
   );
+}
+
+/** Hosts of the bot's tabs after opening it on `host-new` beside an old tab. */
+function openOnNewHost(): ReadonlyArray<string> {
+  const store = useEpicCanvasStore.getState();
+  const tabId = store.openEpicTab(EPIC_ID, "Task");
+  store.openTileInTab(tabId, chatOn("host-old", "instance-old"));
+
+  openBotOnNewHost();
 
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   return Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((tile) =>
@@ -64,28 +74,47 @@ function openOnNewHost(): ReadonlyArray<string> {
   );
 }
 
+function listNamesNewHost(): void {
+  queryClient.setQueryData(
+    cloudChatListQueryKey({
+      hostId: "host-old",
+      viewerUserId: VIEWER_ID,
+      taskId: EPIC_ID,
+    }),
+    {
+      chats: [
+        cloudRowOwnedBy({
+          taskId: EPIC_ID,
+          chatId: CHAT_ID,
+          ownerUserId: VIEWER_ID,
+          isOwnedByViewer: true,
+          ownerHostId: "host-new",
+        }),
+      ],
+    },
+  );
+}
+
 describe("openTileWithNavigation onto a moved bot", () => {
   it("leaves one tab, on the new host, when the cloud list says the bot moved there", () => {
-    queryClient.setQueryData(
-      cloudChatListQueryKey({
-        hostId: "host-old",
-        viewerUserId: VIEWER_ID,
-        taskId: EPIC_ID,
-      }),
-      {
-        chats: [
-          cloudRowOwnedBy({
-            taskId: EPIC_ID,
-            chatId: CHAT_ID,
-            ownerUserId: VIEWER_ID,
-            isOwnedByViewer: true,
-            ownerHostId: "host-new",
-          }),
-        ],
-      },
-    );
+    listNamesNewHost();
 
     expect(openOnNewHost()).toEqual(["host-new"]);
+  });
+
+  it("ends the new host's stale refusal from an earlier move, with no old tab left to replace", () => {
+    listNamesNewHost();
+    const destination = {
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: "host-new",
+    };
+    cacheChatSession(destination, "CHAT_NOT_VISIBLE");
+    useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+
+    openBotOnNewHost();
+
+    expect(holdsCachedChatSession(destination)).toBe(false);
   });
 
   it("keeps the other host's tab when nothing says the bot moved", () => {
