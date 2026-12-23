@@ -16,6 +16,7 @@ import { BrowserViewEntryFactory } from "../browser-view-entry-factory";
 import { BrowserViewEntryRegistry } from "../browser-view-entry-registry";
 import { BrowserViewUserActivation } from "../browser-view-user-activation";
 import { BrowserViewFind } from "../browser-view-find";
+import type { MouseSender } from "../browser-view-mouse-aim";
 import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
 import { BrowserViewPopups } from "../browser-view-popups";
 import { RunnerHostEvent } from "../../../../ipc-contracts/ipc-channels";
@@ -101,8 +102,8 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
   const lostPresses = new WeakSet<MouseInputEvent>();
   // The events the page's density sends again itself.
   const taken = new WeakSet<MouseInputEvent>();
-  /** Whether each event was said to be the person's press, in order. */
-  const saidPersonPress: boolean[] = [];
+  /** Who each event was said to be a press of, in order. */
+  const saidPressSender: Array<MouseSender | null> = [];
   const navigations: string[] = [];
   const userActivation = new BrowserViewUserActivation(
     () => clock.now,
@@ -149,8 +150,8 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     noteCrashedGuest: () => undefined,
     observeDesktopInput: (_entry, trigger) => observed.push(trigger),
     observeGuestScroll: () => observed.push("scroll"),
-    takeGuestMouse: (_entry, mouse, isPersonPress) => {
-      saidPersonPress.push(isPersonPress);
+    takeGuestMouse: (_entry, mouse, pressSender) => {
+      saidPressSender.push(pressSender);
       return taken.has(mouse) ? "taken" : "other";
     },
     observeGuestMouse: (entry, mouse) => {
@@ -181,7 +182,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     mice,
     lostPresses,
     taken,
-    saidPersonPress,
+    saidPressSender,
     navigations,
     reports,
     reportedRefusals,
@@ -353,16 +354,16 @@ describe("BrowserViewEntryFactory", () => {
     expect(observed).toEqual([]);
   });
 
-  it.each([true, false])(
-    "tells the page's density whether a press is the person's (%s), and says it of no release",
-    (person) => {
-      const { agentFocus, contents, saidPersonPress } = createHarness(
+  it.each(["person", "other", null] as const)(
+    "tells the page's density who sent a press (%s), and says it of no release",
+    (sender) => {
+      const { agentFocus, contents, saidPressSender } = createHarness(
         { now: 0 },
         false,
       );
       vi.spyOn(agentFocus, "takePress").mockReturnValue({
         injected: false,
-        person,
+        sender,
       });
       const pass = { preventDefault: vi.fn() };
       const at = { button: "left" as const, x: 1, y: 2 };
@@ -370,7 +371,7 @@ describe("BrowserViewEntryFactory", () => {
       contents.emit("before-mouse-event", pass, { ...at, type: "mouseDown" });
       contents.emit("before-mouse-event", pass, { ...at, type: "mouseUp" });
 
-      expect(saidPersonPress).toEqual([person, false]);
+      expect(saidPressSender).toEqual([sender, null]);
     },
   );
 
@@ -679,7 +680,7 @@ describe("BrowserViewEntryFactory userActivated", () => {
       clock,
       reports,
       /** A press read, one event at a time, as `takePress` reads it. */
-      press(reading: { injected: boolean; person: boolean }): void {
+      press(reading: { injected: boolean; sender: MouseSender | null }): void {
         vi.spyOn(agentFocus, "takePress").mockReturnValueOnce(reading);
         deliver(contents, mouseDown("left"));
       },
@@ -697,8 +698,8 @@ describe("BrowserViewEntryFactory userActivated", () => {
     };
   }
 
-  const LOCAL = { injected: false, person: true };
-  const DISPATCHED = { injected: true, person: false };
+  const LOCAL = { injected: false, sender: "person" } as const;
+  const DISPATCHED = { injected: true, sender: "other" } as const;
 
   it("marks the commit of a navigation that follows the person's local press", () => {
     const h = activationHarness(false);
@@ -740,7 +741,7 @@ describe("BrowserViewEntryFactory userActivated", () => {
   it("never marks a navigation after a press with no exact reading", () => {
     const h = activationHarness(false);
     // An unguarded window, or an unmarked press still in flight to the guest.
-    h.press({ injected: false, person: false });
+    h.press({ injected: false, sender: null });
     h.navigate("https://example.test/next");
 
     expect(h.reports).toEqual([false]);

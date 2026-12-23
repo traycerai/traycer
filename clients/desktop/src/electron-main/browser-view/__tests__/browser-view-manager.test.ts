@@ -2222,6 +2222,8 @@ describe("BrowserViewManager native tab lifecycle", () => {
         navigate(view);
         answer();
         await resized;
+        // What is held goes to the page on promises, done by the next task.
+        await new Promise((resolve) => setImmediate(resolve));
 
         expect(sent.mock.calls.map(([mouse]) => mouse.type)).toEqual(
           isDropped ? [] : ["mouseDown"],
@@ -2389,7 +2391,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         cancel: "an injected press replaces it",
         run: (harness: Harness, view: FakeWebContents) => {
           vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce(
-            { injected: true, person: false },
+            { injected: true, sender: "other" },
           );
           emitMouse(view, "mouseDown", "left");
         },
@@ -2541,7 +2543,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         await nativeTabWithTakeovers();
       vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce({
         injected: true,
-        person: false,
+        sender: "other",
       });
 
       emitMouse(view, "mouseDown", "left");
@@ -3079,7 +3081,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
 
       vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce({
         injected: false,
-        person: true,
+        sender: "person",
       });
       view.emit(
         "before-mouse-event",
@@ -5305,7 +5307,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       // the agent focus guard's (`takePress`), tested with it.
       vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce({
         injected: false,
-        person: true,
+        sender: "person",
       });
       view.emit(
         "before-mouse-event",
@@ -8054,7 +8056,7 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
   ): void {
     vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce({
       injected,
-      person: !injected,
+      sender: injected ? "other" : "person",
     });
     view.emit(
       "before-mouse-event",

@@ -30,6 +30,7 @@ import type { BrowserViewDebugSessions } from "./debug-session-for";
 import {
   BrowserViewMouseAim,
   buttonOf,
+  type AimedMouse,
   type MouseButton,
   type MouseSender,
 } from "./browser-view-mouse-aim";
@@ -104,6 +105,8 @@ interface ViewportEntry {
   density: LandedDensity | null;
   densityLease: BrowserDebugLease | null;
   touchLease: BrowserDebugLease | null;
+  /** Held while an embedded page has a press that was sent from here. */
+  mouseLease: BrowserDebugLease | null;
   guestZoomLimitsUnlocked: boolean;
   /** Set while the person uses the mouse on the tab. */
   personMouse: PersonMouse | null;
@@ -347,28 +350,33 @@ export class BrowserViewViewport {
    * A mouse event about to reach `entry`'s page. Returns who sent it, or
    * "taken" for one that must not reach the page: a press or release placed by
    * another scale than the page has, which is sent again at the right point.
-   * `isPersonPress` for a press known to be the person's: made on the move, it
-   * is away from the pointer.
+   * `pressSender` for a press whose sender is certain: the person's, made on the
+   * move, is away from the pointer, and an agent's can be right under it.
    */
   takeGuestMouse(
     entry: BrowserViewEntry,
     mouse: MouseInputEvent,
-    isPersonPress: boolean,
+    pressSender: MouseSender | null,
   ): MouseSender | "taken" {
     const aim = this.states.get(entry)?.mouseAim;
     if (aim === undefined || this.phoneDensity === null) return "other";
     // The press that guards the agent's focus is nobody's, wherever it lands.
     if (isButtonEvent(mouse) && isButtonless(mouse)) return "other";
+    if (aim.takeOwn(mouse)) return "person";
     const pointer = this.phoneDensity.pointerScreenPoint();
     const sender = aim.senderOf(
       mouse,
-      isPersonPress ||
-        isPersonMouse(mouse, pointer, this.hasPointerMoved(pointer)),
+      pressSender,
+      isPersonMouse(mouse, pointer, this.hasPointerMoved(pointer)),
     );
     if (sender === "other") return sender;
     if (mouse.type === "mouseMove" || aim.placement() === null)
       aim.locate(mouse);
-    return isButtonEvent(mouse) && aim.takeButton(mouse) ? "taken" : sender;
+    const isEnlarged =
+      (this.states.get(entry)?.density?.scale ?? 1) > 1 + DENSITY_EPSILON;
+    return isButtonEvent(mouse) && aim.takeButton(mouse, isEnlarged)
+      ? "taken"
+      : sender;
   }
 
   /**
@@ -475,7 +483,7 @@ export class BrowserViewViewport {
       isEntryViewed(entry) &&
       this.phoneDensity?.isWindowFocused(entry.identity.lifecycleWindowId) ===
         true &&
-      (await this.isFrameAt(entry, state, pointer).catch(() => false));
+      (await this.isFrameUnder(entry, state, pointer).catch(() => false));
     use.isAsking = false;
     const now = this.phoneDensity?.pointerScreenPoint() ?? pointer;
     if (
@@ -490,8 +498,106 @@ export class BrowserViewViewport {
     else this.endPersonMouse(entry, state);
   }
 
+  /**
+   * Sends the person's press or release the page has yet to get. Electron
+   * takes one only to the tab's own page, so one for a page embedded in it
+   * goes through the debugger.
+   */
+  private async sendPersonMouse(
+    entry: BrowserViewEntry,
+    aimed: AimedMouse,
+  ): Promise<boolean> {
+    const { mouse, press, isDue, onSend } = aimed;
+    const isInFrame =
+      press !== null &&
+      (press.isInFrame ||
+        (press.outcome !== "sent" &&
+          press.point !== null &&
+          (await this.isFrameAt(entry, press.point).catch(() => false))));
+    if (isInFrame) {
+      let hasGone = false;
+      const onGone = (): void => {
+        hasGone = true;
+        onSend(true);
+      };
+      try {
+        const outcome = await withinViewportDeadline(
+          (signal) => this.sendToFrame(entry, aimed, signal, onGone),
+          frameMouseTimeout,
+        );
+        if (outcome !== "outer") return outcome === "sent";
+      } catch (error) {
+        // A page around it can hang while the one that has the press works on:
+        // without its release, a drag there would never end.
+        if (mouse.type !== "mouseUp" || hasGone) throw error;
+        if (await this.endFramePress(entry, mouse, onGone)) return true;
+      }
+    }
+    if (!isDue()) return false;
+    if (!this.entries.isCurrent(entry))
+      throw new Error("The browser tab is no longer available.");
+    onSend(false);
+    entry.webContents.sendInputEvent(mouse);
+    return true;
+  }
+
+  /** False when no embedded page is known to have the press. */
+  private async endFramePress(
+    entry: BrowserViewEntry,
+    mouse: MouseInputEvent,
+    onSend: () => void,
+  ): Promise<boolean> {
+    const state = this.states.get(entry);
+    const debug = this.phoneDensity?.ensureDebugSession(entry);
+    if (state === undefined || debug === undefined) return false;
+    const hasEnded = await withinViewportDeadline(
+      () => debug.endPersonPress(mouse, onSend),
+      frameMouseTimeout,
+    );
+    if (!debug.isPersonPressing()) {
+      state.mouseLease?.release();
+      state.mouseLease = null;
+    }
+    return hasEnded;
+  }
+
+  private async sendToFrame(
+    entry: BrowserViewEntry,
+    { mouse, point, press, isDue }: AimedMouse,
+    signal: AbortSignal,
+    onSend: () => void,
+  ): Promise<"sent" | "late" | "outer"> {
+    const state = this.states.get(entry);
+    if (
+      state === undefined ||
+      this.phoneDensity === null ||
+      press === null ||
+      press.point === null
+    )
+      return "outer";
+    const debug = this.phoneDensity.ensureDebugSession(entry);
+    const lease = debug.acquire();
+    try {
+      await lease.ready();
+      return await debug.sendPersonMouse(
+        mouse,
+        point ?? press.point,
+        { point: press.point, isInFrame: press.isInFrame },
+        () => !signal.aborted && isDue(),
+        onSend,
+      );
+    } finally {
+      // The embedded page's session lives only as long as the attachment.
+      state.mouseLease?.release();
+      state.mouseLease = null;
+      if (debug.isPersonPressing() && this.states.get(entry) === state)
+        state.mouseLease = lease;
+      else lease.release();
+    }
+  }
+
   /** Whether the page has another page embedded at `pointer`, on the screen. */
-  private async isFrameAt(
+  private async isFrameUnder(
     entry: BrowserViewEntry,
     state: ViewportEntry,
     pointer: Point,
@@ -499,10 +605,18 @@ export class BrowserViewViewport {
     const placement = state.mouseAim.placement();
     if (placement === null) return false;
     const { corner, squeeze } = placement;
-    const code = frameAtScript({
+    return this.isFrameAt(entry, {
       x: (pointer.x - corner.x) / squeeze,
       y: (pointer.y - corner.y) / squeeze,
     });
+  }
+
+  /** Whether the page has another page embedded at `point`, in its own pixels. */
+  private async isFrameAt(
+    entry: BrowserViewEntry,
+    point: Point,
+  ): Promise<boolean> {
+    const code = frameAtScript(point);
     return withinViewportDeadline(
       async () =>
         (await entry.webContents.executeJavaScriptInIsolatedWorld(
@@ -673,11 +787,9 @@ export class BrowserViewViewport {
       touchLease: null,
       guestZoomLimitsUnlocked: false,
       personMouse: null,
+      mouseLease: null,
       mouseAim: new BrowserViewMouseAim(
-        (mouse) => {
-          if (this.entries.isCurrent(entry))
-            entry.webContents.sendInputEvent(mouse);
-        },
+        (aimed) => this.sendPersonMouse(entry, aimed),
         () => {
           if (this.entries.isCurrent(entry))
             this.phoneDensity?.onPressDropped(entry);
@@ -824,7 +936,7 @@ export class BrowserViewViewport {
 
   /** The tab shows another document now. */
   noteDocumentReplaced(entry: BrowserViewEntry): void {
-    this.states.get(entry)?.mouseAim.forgetHeld();
+    this.states.get(entry)?.mouseAim.dropHeld();
   }
 
   /** Whether recovery changed page zoom after navigation published status. */
@@ -955,6 +1067,8 @@ export class BrowserViewViewport {
       }
       state.touchLease?.release();
       state.touchLease = null;
+      state.mouseLease?.release();
+      state.mouseLease = null;
     }
     for (const [requestId, pending] of this.pending) {
       if (pending.entry !== entry) continue;
@@ -1499,6 +1613,10 @@ function withinNativePixel(
     Math.abs(geometry.width - target.width) <= tolerance &&
     Math.abs(geometry.height - target.height) <= tolerance
   );
+}
+
+function frameMouseTimeout(): Error {
+  return new Error("The embedded page did not take the mouse in time.");
 }
 
 function withinViewportDeadline<T>(

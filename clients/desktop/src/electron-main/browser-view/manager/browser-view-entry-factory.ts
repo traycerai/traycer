@@ -115,7 +115,7 @@ interface BrowserViewEntryFactoryOptions {
   readonly takeGuestMouse: (
     entry: BrowserViewEntry,
     mouse: MouseInputEvent,
-    isPersonPress: boolean,
+    pressSender: MouseSender | null,
   ) => MouseSender | "taken";
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
@@ -174,7 +174,7 @@ export class BrowserViewEntryFactory {
   private readonly takeGuestMouse: (
     entry: BrowserViewEntry,
     mouse: MouseInputEvent,
-    isPersonPress: boolean,
+    pressSender: MouseSender | null,
   ) => MouseSender | "taken";
   private readonly isRemoteDebuggingOn: () => boolean;
   private readonly observeNavigation: (
@@ -264,7 +264,7 @@ export class BrowserViewEntryFactory {
           const sender = this.takeGuestMouse(
             entry,
             mouse,
-            press?.person === true,
+            press?.sender ?? null,
           );
           if (sender === "taken") {
             event.preventDefault();
@@ -279,7 +279,7 @@ export class BrowserViewEntryFactory {
           if (lostPress && pressed === undefined) beginPress(mouse.button);
           if (mouse.type === "mouseUp") return releasePress(mouse.button);
           if (press === null) return;
-          if (press.person) {
+          if (press.sender === "person") {
             this.userActivation.activated(entry);
             this.userActivation.tileInput(entry, "press");
           } else this.userActivation.driven(entry);

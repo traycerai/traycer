@@ -14,6 +14,34 @@ export type MouseSender = "person" | "other";
  */
 type PressOutcome = "passed" | "held" | "sent" | "dropped";
 
+/** One press of the person's, until its release. */
+interface Press {
+  outcome: PressOutcome;
+  /** Where it is on the page, in the page's own pixels; null when not known. */
+  point: Point | null;
+  /** A page embedded in the tab's has it, in a process of its own. */
+  isInFrame: boolean;
+}
+
+/** The person's press or release, on its way to the page from here. */
+interface HeldMouse {
+  readonly mouse: MouseInputEvent;
+  /** The press itself, or the one a release ends; null when none was seen. */
+  readonly press: Press | null;
+}
+
+export interface AimedMouse {
+  /** The event at the point under the pointer. */
+  readonly mouse: MouseInputEvent;
+  /** That point in the page's own pixels; null when not known. */
+  readonly point: Point | null;
+  readonly press: Readonly<Press> | null;
+  /** False once the page changes again or a press is dropped. */
+  readonly isDue: () => boolean;
+  /** Called right before the event goes out. */
+  readonly onSend: (isInFrame: boolean) => void;
+}
+
 const HELD_BUTTON = {
   left: "leftbuttondown",
   middle: "middlebuttondown",
@@ -41,7 +69,8 @@ interface PagePlacement {
  * scale or size. The box and the page change one after the other, and Chromium
  * places the mouse by the last frame the window drew, so for a moment a press
  * or a release carries the old placement's point. Such an event is stopped and
- * sent once at the point under the pointer.
+ * sent once at the point under the pointer. What the person presses or releases
+ * while one is on its way waits behind it.
  */
 export class BrowserViewMouseAim {
   private layout: PageLayout | null = null;
@@ -49,15 +78,23 @@ export class BrowserViewMouseAim {
   /** The placement before the last change, until an event arrives at the new one. */
   private previous: PagePlacement | null = null;
   private isChanging = false;
-  private held: MouseInputEvent[] = [];
-  /** What became of the person's presses, until their release. */
-  private readonly presses = new Map<MouseButton, PressOutcome>();
-  /** The buttons someone else has down. */
-  private readonly othersButtons = new Set<MouseButton>();
-  private isSending = false;
+  /** Changes so far: a point worked out before the latest is an old one. */
+  private changes = 0;
+  private readonly held: HeldMouse[] = [];
+  private isDelivering = false;
+  private readonly presses = new Map<MouseButton, Press>();
+  /** The buttons someone else has down, and whether that is known or guessed. */
+  private readonly othersButtons = new Map<MouseButton, "known" | "guessed">();
+  /** The event sent from here that has yet to come by again. */
+  private expected: {
+    readonly mouse: MouseInputEvent;
+    readonly isInFrame: boolean;
+    readonly onHeard: () => void;
+  } | null = null;
 
   constructor(
-    private readonly send: (mouse: MouseInputEvent) => void,
+    /** False when the event was not due any more. Rejects when it cannot go. */
+    private readonly send: (aimed: AimedMouse) => Promise<boolean>,
     /** The person pressed, and the page will not hear of it. */
     private readonly onPressDropped: () => void,
   ) {}
@@ -91,6 +128,7 @@ export class BrowserViewMouseAim {
     if (holdsPresses && isChange) {
       this.previous = this.placed;
       this.isChanging = true;
+      this.changes += 1;
     }
     this.placed = { ...this.placed, scale: layout.scale };
   }
@@ -103,25 +141,31 @@ export class BrowserViewMouseAim {
    */
   endChange(hasLanded: boolean): void {
     this.isChanging = false;
-    this.settleHeld(hasLanded && this.placed.corner !== null);
+    if (!hasLanded || this.placed.corner === null) this.dropHeld();
+    void this.deliver();
   }
 
   /** The page a held click was made on is gone, and the click goes with it. */
-  forgetHeld(): void {
-    this.settleHeld(false);
-  }
-
-  /** The release of a button the page has the press of goes in any case. */
-  private settleHeld(sendsPresses: boolean): void {
+  dropHeld(): void {
     let hasDropped = false;
-    for (const mouse of this.held.splice(0)) {
-      if (this.takeDroppedRelease(mouse)) continue;
-      if (mouse.type === "mouseDown" && !sendsPresses) {
-        this.presses.set(buttonOf(mouse), "dropped");
-        hasDropped = true;
-      } else this.sendAimed(mouse);
+    for (const { press } of this.held) {
+      if (press?.outcome !== "held") continue;
+      press.outcome = "dropped";
+      hasDropped = true;
     }
     if (hasDropped) this.onPressDropped();
+  }
+
+  /** Sends what is held, one after the other, until the page changes again. */
+  private async deliver(): Promise<void> {
+    if (this.isDelivering) return;
+    this.isDelivering = true;
+    while (!this.isChanging && this.held.length > 0) {
+      const next = this.held[0];
+      if (next.press?.outcome === "dropped" || (await this.sendAimed(next)))
+        this.held.shift();
+    }
+    this.isDelivering = false;
   }
 
   /** The page's corner and squeeze, for telling where on the screen it is. */
@@ -144,54 +188,93 @@ export class BrowserViewMouseAim {
     this.placed = { ...this.placed, corner };
   }
 
+  /** Whether `mouse` is the event sent from here, which comes by once more. */
+  takeOwn(mouse: MouseInputEvent): boolean {
+    if (this.expected === null) return false;
+    const { mouse: sent, isInFrame, onHeard } = this.expected;
+    if (
+      sent.type !== mouse.type ||
+      buttonOf(sent) !== buttonOf(mouse) ||
+      // Chromium scales a point in an embedded page by zooms not known here.
+      (!isInFrame && distance(sent, mouse) >= 1)
+    )
+      return false;
+    this.expected = null;
+    onHeard();
+    return true;
+  }
+
   /**
-   * Who sent `mouse`. `isPersons` when the event itself tells. The person's
-   * release does not when the pointer has moved on: it is theirs while nobody
-   * else has the button down.
+   * Who sent `mouse`: `known` for a press whose sender is certain, or else
+   * whoever `isAtPointer` points to. The person's release is not at the pointer
+   * when that has moved on: it is theirs while nobody else has the button down.
    */
-  senderOf(mouse: MouseInputEvent, isPersons: boolean): MouseSender {
-    // An event sent from here comes by again, maybe with the pointer moved on.
-    if (this.isSending) return "person";
+  senderOf(
+    mouse: MouseInputEvent,
+    known: MouseSender | null,
+    isAtPointer: boolean,
+  ): MouseSender {
     const button = buttonOf(mouse);
-    if (isPersons) {
+    if (known === "other") {
+      this.othersButtons.set(button, "known");
+      return "other";
+    }
+    if (
+      mouse.type === "mouseUp" &&
+      !this.presses.has(button) &&
+      this.othersButtons.get(button) === "known"
+    ) {
+      this.othersButtons.delete(button);
+      return "other";
+    }
+    if (known === "person" || isAtPointer) {
       // With no press of theirs known, the one still open was theirs after all.
       if (mouse.type === "mouseUp" && !this.presses.has(button))
         this.othersButtons.delete(button);
       return "person";
     }
-    if (mouse.type === "mouseDown") this.othersButtons.add(button);
+    if (mouse.type === "mouseDown") this.othersButtons.set(button, "guessed");
     if (mouse.type !== "mouseUp" || this.othersButtons.delete(button))
       return "other";
     return this.presses.has(button) ? "person" : "other";
   }
 
-  /** Whether the person's press or release goes on from here, not as it is. */
-  takeButton(mouse: MouseInputEvent): boolean {
-    if (this.isSending) return false;
-    if (this.takeDroppedRelease(mouse)) return true;
+  /**
+   * Whether the person's press or release goes on from here, not as it is.
+   * `isEnlarged` while Chromium would miss an embedded page under the pointer.
+   */
+  takeButton(mouse: MouseInputEvent, isEnlarged: boolean): boolean {
+    const waits = this.isChanging || this.isDelivering || this.isStale(mouse);
+    if (mouse.type === "mouseUp") return this.takeRelease(mouse, waits);
+    const isHeld = waits || isEnlarged;
+    const at = pointIn(this.placed, mouse);
+    const press: Press = {
+      outcome: isHeld ? "held" : "passed",
+      point: this.pagePoint(mouse),
+      // An event over an embedded page counts from that page's corner.
+      isInFrame: !isHeld && at !== null && !isNear(at, mouse),
+    };
+    this.presses.set(buttonOf(mouse), press);
+    if (isHeld) this.hold({ mouse, press });
+    return isHeld;
+  }
+
+  private takeRelease(mouse: MouseInputEvent, waits: boolean): boolean {
     const button = buttonOf(mouse);
-    const isPress = mouse.type === "mouseDown";
-    const isSentRelease = !isPress && this.presses.get(button) === "sent";
-    if (isPress) this.presses.set(button, this.isChanging ? "held" : "passed");
-    else this.presses.delete(button);
-    if (this.isChanging) {
-      this.held.push(mouse);
-      return true;
+    const press = this.presses.get(button) ?? null;
+    this.presses.delete(button);
+    if (press?.outcome === "dropped") return true;
+    if (press === null || press.outcome === "passed") {
+      // Chromium takes the release to the embedded page that has the press.
+      if (!waits || press?.isInFrame === true) return false;
     }
-    if (!isSentRelease && !this.isStale(mouse)) return false;
-    this.sendAimed(mouse);
+    this.hold({ mouse, press });
     return true;
   }
 
-  /**
-   * Whether `mouse` is the release of a dropped press. Any event of a button
-   * ends what is remembered of its dropped press.
-   */
-  private takeDroppedRelease(mouse: MouseInputEvent): boolean {
-    const button = buttonOf(mouse);
-    if (this.presses.get(button) !== "dropped") return false;
-    this.presses.delete(button);
-    return mouse.type === "mouseUp";
+  private hold(held: HeldMouse): void {
+    this.held.push(held);
+    void this.deliver();
   }
 
   private isStale(mouse: MouseInputEvent): boolean {
@@ -210,25 +293,60 @@ export class BrowserViewMouseAim {
     );
   }
 
-  private sendAimed(mouse: MouseInputEvent): void {
-    const at = pointIn(this.placed, mouse);
-    const button = buttonOf(mouse);
+  /** `mouse`'s place in the page's own pixels. */
+  private pagePoint(mouse: MouseInputEvent): Point | null {
+    return pointIn({ ...this.placed, scale: 1 }, mouse);
+  }
+
+  /** Whether the event is done with: false when it has to be aimed again. */
+  private async sendAimed({ mouse, press }: HeldMouse): Promise<boolean> {
+    const at = pointIn(this.placed, mouse) ?? mouse;
     const isPress = mouse.type === "mouseDown";
-    if (isPress) this.presses.set(button, "sent");
-    else this.presses.delete(button);
-    this.isSending = true;
+    const point = this.pagePoint(mouse);
+    if (isPress && press !== null) press.point = point;
+    const aimed: MouseInputEvent = {
+      ...mouse,
+      x: Math.round(at.x),
+      y: Math.round(at.y),
+      modifiers: [
+        ...(mouse.modifiers ?? []),
+        ...(isPress ? [HELD_BUTTON[buttonOf(mouse)]] : []),
+      ],
+    };
+    const heard = Promise.withResolvers<true>();
+    const change = this.changes;
+    const sent = this.send({
+      mouse: aimed,
+      point,
+      press,
+      isDue: () =>
+        !this.isChanging &&
+        this.changes === change &&
+        press?.outcome !== "dropped",
+      onSend: (isInFrame) => {
+        this.expected = {
+          mouse: aimed,
+          isInFrame,
+          onHeard: () => heard.resolve(true),
+        };
+        if (!isPress || press === null) return;
+        press.outcome = "sent";
+        press.isInFrame = isInFrame;
+      },
+    });
     try {
-      this.send({
-        ...mouse,
-        x: Math.round((at ?? mouse).x),
-        y: Math.round((at ?? mouse).y),
-        modifiers: [
-          ...(mouse.modifiers ?? []),
-          ...(isPress ? [HELD_BUTTON[button]] : []),
-        ],
-      });
+      // A page that is busy answers late: the next event waits only until
+      // Chromium has taken this one.
+      return await Promise.race([sent, heard.promise]);
+    } catch {
+      if (isPress && press !== null && press.outcome !== "dropped") {
+        // One that did go out may have arrived: its release still follows it.
+        if (press.outcome === "held") press.outcome = "dropped";
+        this.onPressDropped();
+      }
+      return true;
     } finally {
-      this.isSending = false;
+      this.expected = null;
     }
   }
 }
@@ -251,7 +369,7 @@ function pointIn(
   };
 }
 
-function isNear(a: Point, b: Point): boolean {
+export function isNear(a: Point, b: Point): boolean {
   return distance(a, b) <= AIM_SLACK;
 }
 

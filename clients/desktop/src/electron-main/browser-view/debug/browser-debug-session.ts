@@ -1,4 +1,5 @@
 import { guestCdpResult } from "@traycer/protocol/host/browser/connector-guest-policy";
+import type { MouseInputEvent, Point } from "electron";
 import { config } from "../../../config";
 import type {
   BrowserCdpCommand,
@@ -26,6 +27,7 @@ import {
 import {
   BrowserPointerFrames,
   type PointerFrameInput,
+  type PointerFrameSend,
   type PointerFrameSession,
 } from "./browser-pointer-frames";
 import {
@@ -46,6 +48,7 @@ import {
 } from "./desktop-touch-gestures";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
+import { isNear } from "../manager/browser-view-mouse-aim";
 import {
   type BrowserInputDispatch,
   inheritInputDeadline,
@@ -127,6 +130,8 @@ export class BrowserDebugSession {
   private readonly fileChooser: FileChooserInterception;
   private readonly frameRoutes: BrowserFrameRoutes;
   private readonly pointerFrames: BrowserPointerFrames;
+  /** The person's own, apart from the pages an agent presses in. */
+  private readonly personFrames: BrowserPointerFrames;
   private readonly touchFrames: DesktopTouchFrames;
   private readonly touchZoom: DesktopTouchZoom;
   private readonly touchGestures: DesktopTouchGestures;
@@ -231,6 +236,7 @@ export class BrowserDebugSession {
         this.outOfProcessFrameSession(frameId, parentFrameId, withinSessionId),
     };
     this.pointerFrames = new BrowserPointerFrames(framePort);
+    this.personFrames = new BrowserPointerFrames(framePort);
     this.touchFrames = new DesktopTouchFrames(framePort);
     this.touchZoom = new DesktopTouchZoom({
       isReady: () => this.isReady(),
@@ -1144,6 +1150,96 @@ export class BrowserDebugSession {
     }
   }
 
+  isPersonPressing(): boolean {
+    return this.personFrames.isPressed();
+  }
+
+  /**
+   * Sends the person's press or release, `point` in the page's own pixels, to
+   * the embedded page that has the press. "outer" when none in a process of its
+   * own has it, and "late" when it is not due any more.
+   */
+  async sendPersonMouse(
+    mouse: MouseInputEvent,
+    point: Point,
+    pressed: { readonly point: Point; readonly isInFrame: boolean },
+    isDue: () => boolean,
+    onSend: () => void,
+  ): Promise<"sent" | "late" | "outer"> {
+    const button = mouse.button ?? "left";
+    const isRelease = mouse.type === "mouseUp";
+    if (isRelease && !this.personFrames.isPressed()) {
+      // The page got the press another way, or on an earlier attachment.
+      const press = await this.personFrames.plan({
+        type: "mousePressed",
+        ...pressed.point,
+        button,
+      });
+      // Not known to be in one, it can only be in one that starts where the tab
+      // does. Any other has moved to the point since.
+      if (
+        press.inputSession === null ||
+        (!pressed.isInFrame && !isNear(press.input, pressed.point))
+      )
+        return "outer";
+      if (!isDue()) return "late";
+      press.commit();
+    }
+    const type = isRelease ? "mouseReleased" : "mousePressed";
+    const plan = await this.personFrames.plan({ type, ...point, button });
+    if (!isDue()) return "late";
+    if (isRelease || plan.inputSession !== null) plan.commit();
+    if (plan.inputSession === null) return "outer";
+    onSend();
+    try {
+      await this.dispatchPersonMouse(mouse, plan.input);
+    } catch (error) {
+      if (!isRelease) this.personFrames.rollbackPress(button);
+      throw error;
+    }
+    return "sent";
+  }
+
+  /**
+   * Ends the person's press in the embedded page that has it, off that page and
+   * without asking any page for a point. False when none is known to have it.
+   */
+  async endPersonPress(
+    mouse: MouseInputEvent,
+    onSend: () => void,
+  ): Promise<boolean> {
+    if (!this.personFrames.isPressed()) return false;
+    const plan = await this.personFrames.plan({
+      type: "mouseReleased",
+      x: -1,
+      y: -1,
+      button: mouse.button ?? "left",
+    });
+    plan.commit();
+    if (plan.inputSession === null) return false;
+    onSend();
+    await this.dispatchPersonMouse(mouse, plan.input);
+    return true;
+  }
+
+  private async dispatchPersonMouse(
+    mouse: MouseInputEvent,
+    { x, y, sessionId }: PointerFrameSend,
+  ): Promise<void> {
+    await this.sendCommand(
+      "Input.dispatchMouseEvent",
+      {
+        type: mouse.type === "mouseUp" ? "mouseReleased" : "mousePressed",
+        x,
+        y,
+        button: mouse.button ?? "left",
+        clickCount: mouse.clickCount ?? 1,
+        ...heldInput(mouse),
+      },
+      sessionId,
+    );
+  }
+
   /**
    * The session of an out-of-process frame a pointer input is aimed into, a
    * child of `parentFrameId` that `withinSessionId`'s document holds. A frame
@@ -2000,6 +2096,7 @@ export class BrowserDebugSession {
     this.touchPending = null;
     this.frameRoutes.resetForNewAttachment();
     this.pointerFrames.reset();
+    this.personFrames.reset();
     this.touchFrames.reset();
     this.touchZoom.resetAttachment();
     this.touchGestures.resetAttachment();
@@ -2233,6 +2330,33 @@ function scaleRootMouseCoords(
 ): { readonly x: number; readonly y: number } {
   if (densityScale === 1 || (x < 0 && y < 0)) return { x, y };
   return { x: x * densityScale, y: y * densityScale };
+}
+
+const MOUSE_BUTTON_BITS = { left: 1, right: 2, middle: 4 } as const;
+
+/** The buttons down after `mouse` and the keys with it, as the debugger has them. */
+function heldInput(mouse: MouseInputEvent): {
+  readonly buttons: number;
+  readonly modifiers: number;
+} {
+  const held = new Set(mouse.modifiers);
+  const own = mouse.button ?? "left";
+  const bit = (isOn: boolean, value: number): number => (isOn ? value : 0);
+  const isDown = (button: keyof typeof MOUSE_BUTTON_BITS): boolean =>
+    button === own
+      ? mouse.type === "mouseDown"
+      : held.has(`${button}buttondown`);
+  return {
+    buttons:
+      bit(isDown("left"), MOUSE_BUTTON_BITS.left) |
+      bit(isDown("right"), MOUSE_BUTTON_BITS.right) |
+      bit(isDown("middle"), MOUSE_BUTTON_BITS.middle),
+    modifiers:
+      bit(held.has("alt"), 1) |
+      bit(held.has("control") || held.has("ctrl"), 2) |
+      bit(held.has("meta") || held.has("command") || held.has("cmd"), 4) |
+      bit(held.has("shift"), 8),
+  };
 }
 
 function scaleRootMouseParams(

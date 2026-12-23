@@ -28,6 +28,7 @@ import type {
 import type { BrowserViewEntry, BrowserViewSend } from "./browser-view-entry";
 import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
+import type { MouseSender } from "./browser-view-mouse-aim";
 import { heldKeyEvents } from "./held-key-events";
 import { cdpCommandDrivesGuest } from "./browser-view-user-activation";
 import { noteAppKeyHolder } from "../../app/held-guest-focus";
@@ -842,19 +843,20 @@ export class BrowserViewAgentFocus {
   }
 
   /**
-   * {@link takeInjectedPress}, and whether the press is the person's by an
-   * exact reading of this one event. That holds only while the window runs
-   * the guard, where every press sent from here is marked; anywhere else
-   * the press is not the person's for certain, whatever takeover makes of it.
+   * {@link takeInjectedPress}, and who sent the press by an exact reading of
+   * this one event, or null. A marked press is an agent's. Any other is the
+   * person's only while the window runs the guard, where every press sent from
+   * here is marked, and no DevTools port is open.
    */
   takePress(entry: BrowserViewEntry): {
     readonly injected: boolean;
-    readonly person: boolean;
+    readonly sender: MouseSender | null;
   } {
     const guarded =
       this.guards.get(entry.identity.lifecycleWindowId) === "running";
     const injected = this.takeInjectedPress(entry);
-    return { injected, person: guarded && !injected };
+    if (this.isAgentPress(entry)) return { injected, sender: "other" };
+    return { injected, sender: guarded && !injected ? "person" : null };
   }
 
   /**
@@ -865,7 +867,11 @@ export class BrowserViewAgentFocus {
    * no press is the person's.
    */
   takeInjectedPress(entry: BrowserViewEntry): boolean {
-    if (this.isRemoteDebuggingOn()) return true;
+    return this.isRemoteDebuggingOn() || this.isAgentPress(entry);
+  }
+
+  /** Whether the press now arriving in `entry` is one main sent for an agent. */
+  private isAgentPress(entry: BrowserViewEntry): boolean {
     return (
       this.windows.get(entry.identity.lifecycleWindowId)?.agentPressIn === entry
     );

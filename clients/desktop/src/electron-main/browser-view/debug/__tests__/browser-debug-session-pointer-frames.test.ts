@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { MouseInputEvent } from "electron";
 import type {
   BrowserCdpCommand,
   BrowserCdpTarget,
@@ -2934,6 +2935,75 @@ describe("BrowserDebugSession phone viewport density override", () => {
       expect(
         harness.dispatchedMouseCommands().map((cmd) => cmd.params),
       ).toEqual([expect.objectContaining({ ...point, deltaY: travel })]);
+
+      releaseLease();
+    },
+  );
+});
+
+describe("BrowserDebugSession the person's mouse in an embedded page", () => {
+  /** A point of the tab's page inside `oopif-a`, which counts it as 170,50. */
+  const IN_FRAME = { x: 210, y: 250 };
+
+  it.each([
+    { button: "left", bit: 1, other: "right", otherBit: 2 },
+    { button: "middle", bit: 4, other: "left", otherBit: 1 },
+    { button: "right", bit: 2, other: "middle", otherBit: 4 },
+  ] as const)(
+    "sends the $button button with the buttons down, the click count and Shift and Cmd",
+    async ({ button, bit, other, otherBit }) => {
+      const harness = simpleCrossOriginHarness();
+      const releaseLease = await harness.ready();
+      const onSend = vi.fn();
+      // With another button down, and each event naming its own as held.
+      const press: MouseInputEvent = {
+        type: "mouseDown",
+        x: 0,
+        y: 0,
+        button,
+        clickCount: 2,
+        modifiers: [
+          "shift",
+          "cmd",
+          `${other}buttondown`,
+          `${button}buttondown`,
+        ],
+      };
+
+      const pressed = await harness.session.sendPersonMouse(
+        press,
+        IN_FRAME,
+        { point: IN_FRAME, isInFrame: false },
+        () => true,
+        onSend,
+      );
+      const released = await harness.session.sendPersonMouse(
+        { ...press, type: "mouseUp" },
+        IN_FRAME,
+        { point: IN_FRAME, isInFrame: true },
+        () => true,
+        onSend,
+      );
+
+      expect([pressed, released]).toEqual(["sent", "sent"]);
+      expect(onSend).toHaveBeenCalledTimes(2);
+      const sessionId = harness.sessionByFrameId.get("oopif-a");
+      const sent = {
+        x: 170,
+        y: 50,
+        button,
+        clickCount: 2,
+        // CDP's Meta and Shift.
+        modifiers: 4 + 8,
+      };
+      expect(
+        harness
+          .dispatchedMouseCommands()
+          .map((command) => [command.sessionId, command.params]),
+      ).toEqual([
+        [sessionId, { ...sent, type: "mousePressed", buttons: bit + otherBit }],
+        [sessionId, { ...sent, type: "mouseReleased", buttons: otherBit }],
+      ]);
 
       releaseLease();
     },

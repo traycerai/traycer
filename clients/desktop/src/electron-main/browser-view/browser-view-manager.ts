@@ -637,8 +637,8 @@ export class BrowserViewManager {
       find: this.find,
       observeGuestMouse: (entry, mouse, sender) =>
         this.viewport.noteGuestMouse(entry, mouse, sender),
-      takeGuestMouse: (entry, mouse, isPersonPress) =>
-        this.viewport.takeGuestMouse(entry, mouse, isPersonPress),
+      takeGuestMouse: (entry, mouse, pressSender) =>
+        this.viewport.takeGuestMouse(entry, mouse, pressSender),
       popups: this.popups,
       chords: this.chords,
       observePrimaryProfileOrigin: options.observePrimaryProfileOrigin,
