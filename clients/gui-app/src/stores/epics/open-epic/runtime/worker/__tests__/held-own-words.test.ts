@@ -595,6 +595,117 @@ describe.each(paths)("held own words on the %s path", (path) => {
     },
   );
 
+  // The server took " local", typed key by key, and its answer never came.
+  // Another person's later save left nothing that names the writer's words.
+  describe("words the server took without the writer knowing", () => {
+    interface Landed {
+      readonly name: string;
+      readonly base: readonly string[];
+      readonly head: readonly string[];
+    }
+    const lines = (client: number, [first, ...rest]: readonly string[]) => {
+      const doc = replica(client, [P(first)]);
+      for (const line of rest) {
+        hardBreakAt(doc, [0]);
+        withParagraph(doc, [0], (paragraph) =>
+          paragraph.insert(paragraph.length, [new Y.XmlText(line)]),
+        );
+      }
+      return doc;
+    };
+    const typeLocal = (before: readonly string[]): Writer => {
+      const writer = new Writer(lines(101, before), 1);
+      for (const [offset, key] of Array.from(" local").entries())
+        writer.edit(() =>
+          withParagraph(writer.doc, [0], (paragraph) => {
+            const leaf = paragraph.get(0);
+            if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+            leaf.insert("alpha".length + offset, key);
+          }),
+        );
+      return writer;
+    };
+    const stagedOn = (writer: Writer, head: readonly string[]): string[] =>
+      shape(
+        stage(path, lines(201, head), writer.held, new OwedBodyWork()).after,
+      );
+    const placed = ({ base: before, head }: Landed): string[] =>
+      stagedOn(typeLocal(before), head);
+    const expectOnce = (landed: Landed): void => {
+      expect(placed(landed)).toEqual([
+        `<paragraph>${landed.head.join("<hardbreak></hardbreak>")}</paragraph>`,
+      ]);
+    };
+
+    it.each<Landed>([
+      {
+        name: "nobody else typed beside a hard break",
+        base: ["alpha", "bravo"],
+        head: ["alpha local", "bravo"],
+      },
+      {
+        name: "another person typed after them",
+        base: ["alpha"],
+        head: ["alpha local peer"],
+      },
+      {
+        name: "another person typed across a hard break",
+        base: ["alpha", "bravo"],
+        head: ["alpha local", "bravo peer"],
+      },
+      {
+        name: "another person typed after them, before a hard break",
+        base: ["alpha", "bravo"],
+        head: ["alpha local peer", "bravo"],
+      },
+      {
+        name: "another person typed at the paragraph's start",
+        base: ["alpha"],
+        head: ["peer alpha local"],
+      },
+    ])("stay once when $name", expectOnce);
+
+    it.each<Landed & { readonly expected: string }>([
+      {
+        name: "another person's word only ends like them",
+        base: ["alpha", "bravo"],
+        head: ["alpha vocal", "bravo"],
+        expected: "alpha vocal local<hardbreak></hardbreak>bravo",
+      },
+      {
+        name: "another person typed the same word on the other line",
+        base: ["alpha", "bravo"],
+        head: ["alpha", "bravo local"],
+        expected: "alpha local<hardbreak></hardbreak>bravo local",
+      },
+    ])("are written when $name", ({ expected, ...landed }) => {
+      expect(placed(landed)).toEqual([`<paragraph>${expected}</paragraph>`]);
+    });
+
+    it("are written in one piece when another person typed inside them", () => {
+      const [text] = placed({
+        name: "",
+        base: ["alpha"],
+        head: ["peer alpha loXcal"],
+      });
+      expect(text).toContain(" local");
+    });
+
+    it("stay once, with the bold the writer then gave the other line", () => {
+      const writer = typeLocal(["alpha", "bravo"]);
+      writer.edit(() =>
+        withParagraph(writer.doc, [0], (paragraph) => {
+          const leaf = paragraph.get(2);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.format(0, leaf.length, { bold: {} });
+        }),
+      );
+      expect(stagedOn(writer, ["alpha local peer", "bravo"])).toEqual([
+        "<paragraph>alpha local peer<hardbreak></hardbreak><bold>bravo</bold></paragraph>",
+      ]);
+    });
+  });
+
   it("completes the writer's word where someone else typed after its landed start", () => {
     const writer = writerOf([P(base)]);
     writer.type([0], typed);
@@ -631,7 +742,6 @@ describe.each(paths)("held own words on the %s path", (path) => {
       theirs: (head: Y.Doc) => hardBreakAt(head, [0]),
       expected: [
         "<paragraph>alpha one!<hardbreak></hardbreak></paragraph>",
-        html(P("alpha one!")),
         html(P("beta two")),
       ],
     },
@@ -646,7 +756,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
       ],
     },
   ])(
-    "keeps their paragraphs and then the writer's when they $change",
+    "shows what they left and loses nothing of the writer's when they $change",
     ({ theirs, expected }) => {
       const { writer, head } = alternating();
       theirs(head);

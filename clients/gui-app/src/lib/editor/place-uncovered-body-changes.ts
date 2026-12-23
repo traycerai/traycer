@@ -589,7 +589,7 @@ function theirsThenOurs(
   if (served !== undefined) {
     const landed = typedTextLanded(base, authored, seed, {
       last: last?.(authored.id) ?? null,
-      earlier: previous?.get(authored.id)?.kind === "peer-match",
+      previous: previous?.get(authored.id)?.kind,
     });
     if (landed ?? holdsAuthoredText(base, authored, seed))
       return keepLandedText(base, authored, seed, landed);
@@ -630,12 +630,15 @@ function typedTextLanded(
   seed: Block,
   {
     last,
-    earlier,
-  }: { readonly last: string | null; readonly earlier: boolean },
+    previous,
+  }: {
+    readonly last: string | null;
+    readonly previous: BodyBlockTarget["kind"] | undefined;
+  },
 ): Range | false | null {
-  const before = base && plainParagraphCharacters(base);
-  const ours = plainParagraphCharacters(authored);
-  const theirs = plainParagraphCharacters(seed);
+  const before = base && textAndBreaks(base);
+  const ours = textAndBreaks(authored);
+  const theirs = textAndBreaks(seed);
   if (!before || !ours || !theirs || last === null) return null;
   const changes = textChanges(before, ours);
   const typed = changes[0];
@@ -646,24 +649,44 @@ function typedTextLanded(
         baseFrom === typed.baseFrom && baseTo === typed.baseTo,
     );
   const rest = Array.from(textOfKey(last));
-  const theirAddition = addedAt(theirs);
   const ourAddition = addedAt(rest);
-  if (!theirAddition || !ourAddition) return false;
-  const landed = landedRun(
-    theirs.slice(theirAddition.from, theirAddition.to),
-    rest.slice(ourAddition.from, ourAddition.to),
-    earlier,
-  );
-  const start = theirAddition.from + landed.from;
+  if (!ourAddition) return false;
+  const left = rest.slice(ourAddition.from, ourAddition.to);
+  const earlier = previous === "peer-match";
+  // Once a part of the text had to be written, the rest goes with it.
+  const whole =
+    earlier || (previous === undefined && letterCount(left) >= LANDED_LETTERS)
+      ? placeOfAll(theirs, rest, ourAddition)
+      : null;
+  const landed =
+    whole === null
+      ? landedRun(theirs, addedAt(theirs), left, earlier)
+      : { from: whole, length: left.length };
   const kept = characterMarks(seed);
   const holds =
     landed.length >= typed.to - typed.from &&
     characterMarks(authored)
       .slice(typed.from, typed.to)
       .every((marks, index) =>
-        marks.every((mark) => mark.isInSet(kept[start + index] ?? [])),
+        marks.every((mark) => mark.isInSet(kept[landed.from + index] ?? [])),
       );
   return holds ? typed : false;
+}
+
+/** Where `seed` holds the `typed` part of the writer's text in one piece, if it
+ * holds all of that text, whatever others added around it. */
+function placeOfAll(
+  seed: readonly string[],
+  text: readonly string[],
+  typed: Range,
+): number | null {
+  let start = typed.from;
+  for (const { baseFrom, baseTo, from, to } of textChanges(text, seed)) {
+    if (baseFrom !== baseTo) return null;
+    if (baseFrom > typed.from && baseFrom < typed.to) return null;
+    if (baseFrom <= typed.from) start += to - from;
+  }
+  return start;
 }
 
 /** Whether the writer changed a mark outside the text they `typed`, and the
@@ -678,8 +701,8 @@ function lacksMarkChange(
   const own = characterMarks(authored);
   const kept = characterMarks(seed);
   const changes = textChanges(
-    paragraphCharacters(base) ?? [],
-    paragraphCharacters(seed) ?? [],
+    textAndBreaks(base) ?? [],
+    textAndBreaks(seed) ?? [],
   );
   for (const part of walk(was.length, changes)) {
     if (!("side" in part)) continue;
@@ -711,20 +734,23 @@ function letterCount(characters: readonly string[]): number {
 }
 
 /**
- * The start of `left`, what the writer has still to place, as `added` already
- * holds it, and where. All of it may stand behind another person's text, where
- * an earlier return put it. Two words can begin alike: short of all of it,
- * only what ends with a word in `added` counts. Too few letters count for
- * nothing, unless an `earlier` edit was found there.
+ * The start of `left`, what the writer has still to place, as the text `at` one
+ * place of the seed already holds it, and where. All of it may stand behind
+ * another person's text, where an earlier return put it. Two words can begin
+ * alike: short of all of it, only what ends with a word there counts. Too few
+ * letters count for nothing, unless an `earlier` edit was found there.
  */
 function landedRun(
-  added: readonly string[],
+  seed: readonly string[],
+  at: Range | undefined,
   left: readonly string[],
   earlier: boolean,
 ): { readonly from: number; readonly length: number } {
+  if (at === undefined) return { from: 0, length: 0 };
+  const added = seed.slice(at.from, at.to);
   const enough = earlier || letterCount(left) >= LANDED_LETTERS;
   if (enough && endsWithAll(added, left))
-    return { from: added.length - left.length, length: left.length };
+    return { from: at.to - left.length, length: left.length };
   let length = sharedPrefix(added, left);
   if (length < left.length || !enough)
     while (length > 0 && /\S/u.test(added[length] ?? " ")) length--;
@@ -732,16 +758,18 @@ function landedRun(
     earlier ||
     length === left.length ||
     letterCount(left.slice(0, length)) >= LANDED_LETTERS;
-  return { from: 0, length: certain ? length : 0 };
+  return { from: at.from, length: certain ? length : 0 };
 }
 
 function textOfKey(key: string): string {
   const value: unknown = JSON.parse(key);
   if (!isRecord(value) || !Array.isArray(value.content)) return "";
   return value.content
-    .map((child: unknown) =>
-      isRecord(child) && typeof child.text === "string" ? child.text : "",
-    )
+    .map((child: unknown) => {
+      if (!isRecord(child)) return "";
+      if (child.type === "hardBreak") return HARD_BREAK;
+      return typeof child.text === "string" ? child.text : "";
+    })
     .join("");
 }
 
@@ -796,7 +824,11 @@ function joinTextblock(
     inline(seed, theirs.elements) !== elements
   )
     return null;
+  let runFrom = 0;
   const parts = theirs.runs.flatMap((leaves, index): ChildPlacement[] => {
+    const from = runFrom;
+    const to = from + runCharacters(ours.runs[index]).length;
+    runFrom = to + 1;
     const element = theirs.elements.at(index);
     const after: ChildPlacement[] =
       element === undefined ? [] : [{ kind: "keep", seed: element }];
@@ -816,7 +848,10 @@ function joinTextblock(
         leaves,
         base: before.runs[index],
         local: ours.runs[index],
-        landed,
+        landed:
+          landed !== null && landed.from >= from && landed.to <= to
+            ? { from: landed.from - from, to: landed.to - from }
+            : null,
       },
       ...leaves
         .slice(1)
@@ -877,7 +912,7 @@ function characterMarks(block: Block): (readonly Mark[])[] {
   const marks: (readonly Mark[])[] = [];
   if (!value || !("type" in value)) return marks;
   value.forEach((child) => {
-    marks.push(...Array.from(child.text ?? "", () => child.marks));
+    marks.push(...Array.from(textOrBreak(child) ?? "", () => child.marks));
   });
   return marks;
 }
@@ -930,6 +965,24 @@ function addsInOnePlace(
     longer.length >= shorter.length &&
     sharedEdges(longer, shorter) === shorter.length
   );
+}
+
+const HARD_BREAK = "\n";
+
+function textOrBreak(inline: ProseMirrorNode): string | undefined {
+  return inline.type.name === "hardBreak" ? HARD_BREAK : inline.text;
+}
+
+/** A paragraph's characters, a hard break as one of them. `undefined` where it
+ * holds another inline element. */
+function textAndBreaks(block: Block): string[] | undefined {
+  const value = block.body.values.get(block.child);
+  if (!value || !("type" in value) || value.type.name !== "paragraph")
+    return undefined;
+  const parts = value.children.map(textOrBreak);
+  return parts.some((part) => part === undefined)
+    ? undefined
+    : Array.from(parts.join(""));
 }
 
 function plainParagraphCharacters(block: Block): string[] | undefined {
