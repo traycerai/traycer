@@ -701,6 +701,26 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     expect(secondBots()).toBe(cleared);
   });
 
+  it("keeps every other bot's summary when one chat is renamed", () => {
+    const renamed = bot(CHAT_ID, HOST_A);
+    const task = renderTask([renamed, bot(OTHER_BOT_ID, HOST_A)]);
+    const [first, second] = task.bots();
+
+    act(() => {
+      task.handle.store.setState(({ chats }) => ({
+        chats: {
+          ...chats,
+          byId: { ...chats.byId, [CHAT_ID]: { ...renamed, title: "Renamed" } },
+        },
+      }));
+    });
+
+    const after = task.bots();
+    expect(after[0]).not.toBe(first);
+    expect(after[0].chat.title).toBe("Renamed");
+    expect(after[1]).toBe(second);
+  });
+
   it("ignores doing and awaiting reply changes but responds to working changes", () => {
     const writeActivity = (
       working: string[],

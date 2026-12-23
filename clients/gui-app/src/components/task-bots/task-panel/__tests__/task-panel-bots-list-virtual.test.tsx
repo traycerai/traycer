@@ -25,16 +25,19 @@ import {
   PaneFocusProbeContext,
   PaneSurfaceActivityContext,
 } from "@/components/epic-tabs/pane-visibility-context";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { closeBotSettings } from "../../bot-settings-dialog-store";
 import { drawnByTestId } from "./bot-marks-queries";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
+import * as notificationIndicators from "@/components/notifications/notification-indicator-context";
 import * as relativeTime from "@/lib/relative-time";
 import * as taskThreadState from "../task-thread-state";
 import type { VirtualRowPinStore } from "../task-panel-virtual-row-pins";
 import {
   archived,
+  EPIC_ID,
   bot,
   botRow,
   botRowIds,
@@ -611,6 +614,44 @@ describe("virtual Bots rows", () => {
     ).toContain(", unread");
     expect(readThread.className).not.toContain("font-bold");
     expect(readThread.className).not.toContain("font-semibold");
+  });
+
+  it("draws only the rows of the bot whose chat was renamed", () => {
+    // Read once each time a bot's or a thread's row is drawn.
+    const drawn = vi.spyOn(notificationIndicators, "useUnreadReply");
+    try {
+      const renamed = thread("renamed-thread", "one", 90);
+      mountBotsList([
+        bot("one", 100),
+        renamed,
+        bot("two", 80),
+        thread("other-thread", "two", 70),
+        bot("three", 60),
+      ]);
+      expect(botRowIds()).toHaveLength(3);
+      drawn.mockClear();
+
+      act(() => {
+        __getOpenEpicRegistryForTests()
+          .peek(EPIC_ID)
+          ?.store.setState(({ chats }) => ({
+            chats: {
+              ...chats,
+              byId: {
+                ...chats.byId,
+                [renamed.id]: { ...renamed, title: "New name" },
+              },
+            },
+          }));
+      });
+
+      expect(screen.getByText("New name")).toBeTruthy();
+      expect(
+        new Set(drawn.mock.calls.map(([entity]) => entity.chatId)),
+      ).toEqual(new Set(["one", "renamed-thread"]));
+    } finally {
+      drawn.mockRestore();
+    }
   });
 
   it("subscribes the bot activity, but not its mounted thread rows, to the clock", () => {

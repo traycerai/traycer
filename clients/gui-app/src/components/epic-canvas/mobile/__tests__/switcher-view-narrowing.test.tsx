@@ -93,17 +93,10 @@ const holder = vi.hoisted((): TestHolder => ({
   },
 }));
 
-vi.mock("@/lib/epic-selectors", () => ({
-  useEpicArtifactRecords: () => holder.records,
-  useEpicPermissionRole: () => holder.role,
-  useEpicNodeHostId: () => null,
-  useEpicActiveAgentIds: () => new Set<string>(),
-  useEpicAgentActivityTiers: () => new Map<string, string>(),
-  // Read by the archive rule the Show facet brings with it.
-  useEpicArchivedNodeIds: (): ReadonlyArray<string> => [],
-  // `type` matters here and not in the sibling list suite: the fuzzy title
-  // search reads it to decide which nodes are searchable at all.
-  useEpicTreeIndex: () => ({
+// `type` matters here and not in the sibling list suite: the fuzzy title
+// search reads it to decide which nodes are searchable at all.
+function treeIndex() {
+  return {
     rootIds: [],
     childrenByParent: {},
     nodeById: Object.fromEntries(
@@ -118,7 +111,18 @@ vi.mock("@/lib/epic-selectors", () => ({
         },
       ]),
     ),
-  }),
+  };
+}
+
+vi.mock("@/lib/epic-selectors", () => ({
+  useEpicArtifactRecords: () => holder.records,
+  useEpicPermissionRole: () => holder.role,
+  useEpicNodeHostId: () => null,
+  useEpicActiveAgentIds: () => new Set<string>(),
+  useEpicAgentActivityTiers: () => new Map<string, string>(),
+  // Read by the archive rule the Show facet brings with it.
+  useEpicArchivedNodeIds: (): ReadonlyArray<string> => [],
+  useEpicTreeIndex: () => treeIndex(),
 }));
 // The artifact filter reads the epic's authoritative artifact map, the same
 // source the sidebar filters; outside an epic session the real hook throws.
@@ -134,7 +138,7 @@ vi.mock(
 );
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (selector: (state: unknown) => unknown) =>
-    selector({ artifacts: holder.artifacts }),
+    selector({ artifacts: holder.artifacts, tree: treeIndex() }),
 }));
 // The archive rule asks which tiles are open, so an archived-but-open row is
 // never hidden. Partial mock: everything else in the canvas store stays real.
