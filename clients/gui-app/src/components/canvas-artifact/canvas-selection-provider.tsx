@@ -594,15 +594,15 @@ export function CanvasSelectionProvider(
           state.pendingPick?.owner === selectionOwner
             ? state.pendingPick
             : null;
-        // The click that picks an element also selects its board. The pick
-        // replaces an older selection itself, once the page has answered.
-        const pickedHere = picking !== null && picking.boardPath === path;
-        if (
-          !pickedHere &&
-          (path === null ||
-            picking !== null ||
-            (selection?.artifactId === artifactId &&
-              selection.boardPath !== path))
+        if (picking !== null && picking.boardPath === path) {
+          // The click that picks an element also selects its board, so the
+          // pick goes on; only another board's element is let go.
+          if (selection !== null && selection.boardPath !== path)
+            state.retire(selectionOwner, selection.boardPath);
+        } else if (
+          path === null ||
+          picking !== null ||
+          (selection?.artifactId === artifactId && selection.boardPath !== path)
         ) {
           requestSequence.current += 1;
           state.retire(selectionOwner, null);

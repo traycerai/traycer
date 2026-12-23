@@ -512,6 +512,7 @@ describe("CanvasSelectionProvider board selection", () => {
 
     const request = provider.pickOn(OTHER_BOARD);
     act(() => provider.events().onBoardSelect?.(OTHER_BOARD));
+    expect(selectedSelector()).toBeNull();
     await answer(request, element("div.b"));
 
     expect(useCanvasSelectionStore.getState().selection).toMatchObject({
