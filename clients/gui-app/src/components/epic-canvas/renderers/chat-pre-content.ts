@@ -833,12 +833,30 @@ function describeFatalCopy(
   }
   return {
     paneTitle: `This ${chatNoun(chatKind)} could not be opened.`,
-    // An index state is not an actionable reason for the reader.
-    detail: details.code === "CHAT_INDEX_UNAVAILABLE" ? null : reason,
+    detail: fatalDetail(details.code, reason, hostLabel),
     reportTitle: "This agent could not be opened",
     offersHostUpdate: false,
     offersTryAgain: true,
   };
+}
+
+/** The second line of a plain verdict: the host's reason, where it helps. */
+function fatalDetail(
+  code: string,
+  reason: string,
+  hostLabel: string | null,
+): string | null {
+  switch (code) {
+    // An index state is not an actionable reason for the reader.
+    case "CHAT_INDEX_UNAVAILABLE":
+      return null;
+    // The host's reason names ids. It answers a missing chat and one the
+    // reader may not see alike, so the words must cover both.
+    case "CHAT_NOT_VISIBLE":
+      return `It isn't on ${tileHostName(hostLabel)}, or you don't have access to it.`;
+    default:
+      return reason;
+  }
 }
 
 // A collaborator can copy shared history but cannot move someone else's chat.
