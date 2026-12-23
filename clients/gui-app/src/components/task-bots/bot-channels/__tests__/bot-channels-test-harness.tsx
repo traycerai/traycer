@@ -64,6 +64,7 @@ function Harness(props: HarnessOptions): ReactNode {
   return (
     <>
       <BotChannelsSection
+        hostId={props.hostId}
         form={form}
         mentions={mentions}
         profile={props.botName}

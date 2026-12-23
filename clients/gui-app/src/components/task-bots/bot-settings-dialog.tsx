@@ -575,6 +575,7 @@ function useEditorVisit(props: BotSettingsFormProps) {
 }
 
 function ConnectorSections(props: {
+  readonly hostId: string;
   readonly onAsk: (() => void) | null | undefined;
   readonly tab: string;
   readonly renamed: boolean;
@@ -598,6 +599,7 @@ function ConnectorSections(props: {
     <>
       <TabsContent value="channels" className="min-w-0">
         <BotChannelsSection
+          hostId={props.hostId}
           mentions={props.connectors.mentions}
           profile={props.name}
           renamed={props.renamed}
@@ -1086,6 +1088,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           </TabsContent>
           {connectors !== null ? (
             <ConnectorSections
+              hostId={hostId}
               onAsk={onAsk}
               tab={tab}
               name={shownName}
