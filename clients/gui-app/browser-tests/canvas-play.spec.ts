@@ -2777,3 +2777,57 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     );
   });
 });
+
+/** The cursor the browser shows at a point: that of the element on top there. */
+async function cursorAt(
+  page: Page,
+  point: { readonly x: number; readonly y: number },
+): Promise<string | null> {
+  await page.mouse.move(point.x, point.y);
+  return page.evaluate(({ x, y }) => {
+    const top = document.elementFromPoint(x, y);
+    return top === null ? null : getComputedStyle(top).cursor;
+  }, point);
+}
+
+test.describe("the pointer over a canvas board", () => {
+  // Only the title drags a board, so only there does the pointer offer to.
+  test("is normal on the board, grab on its title, crosshair to comment, and grab on the canvas with the hand tool", async ({
+    page,
+  }) => {
+    await open(page);
+    const frameBox = await boxOf(page.locator('iframe[title="A"]'));
+    // Low and to the left, clear of the board's comment pin.
+    const body = {
+      x: frameBox.x + frameBox.width * 0.2,
+      y: frameBox.y + frameBox.height * 0.7,
+    };
+    const titleBox = await boxOf(
+      page
+        .locator("[data-canvas-board-handle]")
+        .getByText("A", { exact: true }),
+    );
+    const title = {
+      x: titleBox.x + titleBox.width / 2,
+      y: titleBox.y + titleBox.height / 2,
+    };
+    const paneBox = await boxOf(
+      page.getByRole("application", { name: "Canvas workspace" }),
+    );
+    const emptyCanvas = {
+      x: paneBox.x + 80,
+      y: paneBox.y + paneBox.height - 40,
+    };
+
+    await expect.poll(() => cursorAt(page, body)).toBe("default");
+    expect(await cursorAt(page, title)).toBe("grab");
+
+    await commentsToggle(page).click();
+    await expect.poll(() => cursorAt(page, body)).toBe("crosshair");
+    await commentsToggle(page).click();
+
+    await page.getByRole("button", { name: "Hand (H)" }).click();
+    await expect.poll(() => cursorAt(page, emptyCanvas)).toBe("grab");
+    expect(await cursorAt(page, title)).toBe("grab");
+  });
+});
