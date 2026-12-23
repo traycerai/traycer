@@ -632,7 +632,11 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
       reason: null,
     };
 
-    act(() => runner.resume({ backgroundedForMs: null, screenLocked: true }));
+    // Async act: a status read starts a few turns after the resume.
+    await act(async () => {
+      runner.resume({ backgroundedForMs: null, screenLocked: true });
+      await Promise.resolve();
+    });
     expect(requestsTo("/status")).toHaveLength(1);
     expect(screen.getByText("Waiting for Slack")).toBeTruthy();
 
@@ -646,8 +650,27 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
     expect(requestsTo("/status")).toHaveLength(2);
 
     mounted.unmount();
-    act(() => runner.resume({ backgroundedForMs: 500, screenLocked: false }));
-    expect(requestsTo("/status")).toHaveLength(2);
+    client.clear();
+  });
+
+  it("stops re-checking a still-open connection on system resume once unmounted", async () => {
+    const store = new ScopedReturnStore(eventTrace);
+    store.seed(verifiedScope(), seededRecord());
+    const runner = connectorRunner(store, eventTrace);
+    const client = newClient();
+
+    const mounted = renderMount(runner, client, false);
+    await waitFor(() =>
+      expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]),
+    );
+    expect(requestsTo("/status")).toHaveLength(1);
+
+    mounted.unmount();
+    await act(async () => {
+      runner.resume({ backgroundedForMs: 500, screenLocked: false });
+      await Promise.resolve();
+    });
+    expect(requestsTo("/status")).toHaveLength(1);
     client.clear();
   });
 });
