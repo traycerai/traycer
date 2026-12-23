@@ -344,6 +344,52 @@ describe("the Repositories block", () => {
   });
 
   it.each([
+    { beside: "it followed", followed: {}, says: "12 skills" },
+    {
+      beside: "it followed, spelled another way",
+      followed: { owner: "Acme", repo: "Library" },
+      says: "12 skills",
+    },
+    {
+      beside: "another folder of it followed",
+      followed: { subpath: "tools" },
+      says: "12 of 40 skills",
+    },
+    {
+      beside: "another branch of it followed",
+      followed: { ref: "next" },
+      says: "12 of 40 skills",
+    },
+  ])(
+    "says $says of an import with $beside, and leads to the rest only while following would not bring them",
+    async ({ followed, says }) => {
+      const shell = shellWith([
+        importedRepository(),
+        {
+          ...writableRepository(),
+          sourceId: "repo-followed",
+          repo: "library",
+          ...followed,
+        },
+      ]);
+
+      await openSettings(shell, "admin");
+
+      // Both rows may carry one name, so the import's is told by its own word.
+      const imported = within(
+        screen.getByTestId("skills-settings-repositories"),
+      )
+        .getAllByText(/^acme\/library/i, { selector: "div" })
+        .map((name) => name.nextElementSibling?.textContent)
+        .filter((line) => line?.includes("Imported"));
+      expect(imported).toEqual([`main·Imported·${says}·Checked 12m ago`]);
+      expect(
+        screen.queryByRole("button", { name: "12 of 40 skills" }) !== null,
+      ).toBe(says === "12 of 40 skills");
+    },
+  );
+
+  it.each([
     {
       of: "a repository",
       subpath: "",

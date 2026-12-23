@@ -285,6 +285,23 @@ describe("the Skills switch", () => {
     });
   });
 
+  it("leaves the keyboard on the open tab as Turn on and its line go", async () => {
+    const shell = new SkillStoreShell();
+    shell.skillsOn = false;
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await screen.findByText(SKILLS_ARE_OFF);
+    const deleted = screen.getByRole("tab", { name: /^Deleted/ });
+    await user.click(deleted);
+
+    await user.click(button("Turn on"));
+
+    await waitFor(() => {
+      expect(screen.queryByText(SKILLS_ARE_OFF)).toBeNull();
+    });
+    expect(document.activeElement).toBe(deleted);
+  });
+
   it.each([
     { state: "on", on: true },
     { state: "off", on: false },
@@ -596,12 +613,13 @@ describe("how new skills start", () => {
     }
   });
 
-  it("holds the two selects while the list cannot be read again, as each change sends along what was read", async () => {
+  it("holds what sends the list's mode along while the list cannot be read again", async () => {
     const shell = shellRaisingIn(null);
     await openSettings(shell, "admin");
     const user = userEvent.setup();
-    const selects = (): HTMLElement[] => [
+    const sendingTheMode = (): HTMLElement[] => [
       select("Made here"),
+      button("Change the folder"),
       select("From a followed repository"),
     ];
 
@@ -610,7 +628,9 @@ describe("how new skills start", () => {
     fireEvent(window, new Event("focus"));
     await screen.findByText("Couldn't read Acme's skills.");
 
-    expect(selects().filter((control) => !isDisabled(control))).toEqual([]);
+    expect(sendingTheMode().filter((control) => !isDisabled(control))).toEqual(
+      [],
+    );
     // Each of these sends only what it sets.
     expect([skillsSwitch(), button("Leave it off")].filter(isDisabled)).toEqual(
       [],
@@ -619,7 +639,7 @@ describe("how new skills start", () => {
     shell.failing.delete("list");
     await user.click(button("Retry"));
     await waitFor(() => {
-      expect(selects().filter(isDisabled)).toEqual([]);
+      expect(sendingTheMode().filter(isDisabled)).toEqual([]);
     });
   });
 
