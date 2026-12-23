@@ -10,6 +10,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { READ_TAP_TEXT_FOCUS } from "@traycer/protocol/host/browser/document-observer";
 import type { Mock } from "vitest";
 import { isHeldGuestFocused } from "../../app/held-guest-focus";
 import { log } from "../../app/logger";
@@ -2649,8 +2650,59 @@ describe("BrowserViewManager native tab lifecycle", () => {
     ).toBe(false);
   });
 
+  it.each([
+    { state: "loads another page", isLoading: true },
+    { state: "is at rest", isLoading: false },
+  ])(
+    "answers the host's read of the focused field as due while the tab $state",
+    async ({ isLoading }) => {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://example.com/",
+      );
+      const evaluate = (expression: string) =>
+        harness.manager.dispatchElectronTabCdp({
+          ...capability,
+          target: { kind: "root" },
+          command: {
+            kind: "cdpEvaluate",
+            expression,
+            awaitPromise: true,
+            returnByValue: true,
+            contextId: null,
+          },
+          refusal: () => null,
+        });
+      const evaluated = () =>
+        view.debugger.commands
+          .filter((command) => command.method === "Runtime.evaluate")
+          .map((command) => command.params["expression"]);
+      // The tab's debug session starts with its first command.
+      await evaluate("1");
+      if (isLoading)
+        view.emit(
+          "did-start-navigation",
+          {},
+          "https://example.com/next",
+          false,
+          true,
+        );
+
+      const focus = await evaluate(READ_TAP_TEXT_FOCUS);
+      await expect(evaluate("2")).resolves.toMatchObject({ ok: true });
+
+      expect(focus.ok).toBe(!isLoading);
+      expect(evaluated()).toEqual(
+        isLoading ? ["1", "2"] : ["1", READ_TAP_TEXT_FOCUS, "2"],
+      );
+    },
+  );
+
   it("dispatches touchMove when the input guard permits it", async () => {
-    const harness = createHarness();
+    const harness = createHarnessWithOptions({ focusGuardWindow: true });
     const { capability, view } = await attachNativeTab(
       harness,
       "window-1",
@@ -2671,6 +2723,14 @@ describe("BrowserViewManager native tab lifecycle", () => {
       },
     } as const satisfies BrowserViewElectronTabCdpDispatch["command"];
 
+    // A move means nothing without a finger down.
+    await harness.manager.dispatchElectronTabCdp({
+      ...capability,
+      target: { kind: "root" },
+      command: { ...command, type: "touchStart", frameDocument: null },
+      refusal: () => null,
+    });
+
     await expect(
       harness.manager.dispatchElectronTabCdp({
         ...capability,
@@ -2684,7 +2744,10 @@ describe("BrowserViewManager native tab lifecycle", () => {
     ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
     expect(refusalChecks).toBeGreaterThan(0);
     expect(view.debugger.commands).toContainEqual(
-      expect.objectContaining({ method: "Input.dispatchTouchEvent" }),
+      expect.objectContaining({
+        method: "Input.dispatchTouchEvent",
+        params: expect.objectContaining({ type: "touchMove" }),
+      }),
     );
   });
 
@@ -2940,10 +3003,11 @@ describe("BrowserViewManager native tab lifecycle", () => {
 
     it("sends no context click for a press the old page allowed once the new one commits", async () => {
       const tab = await phoneTab();
-      tab.startNavigation();
       await tab.touch("touchStart", [FINGER], 10);
       tab.blockPage();
       await vi.advanceTimersByTimeAsync(500);
+      // The page was asked before the next one started to load.
+      tab.startNavigation();
 
       tab.commitNavigation();
       tab.freePage();
@@ -2956,7 +3020,6 @@ describe("BrowserViewManager native tab lifecycle", () => {
     it("leaves the new page's scale alone for a pinch begun on the old one", async () => {
       const tab = await phoneTab();
       const second = { id: 2, x: 140, y: 55 };
-      tab.startNavigation();
       await tab.touch("touchStart", [FINGER], 10);
       await tab.touch("touchStart", [FINGER, second], 10.02);
       await tab.touch("touchMove", [FINGER, { ...second, x: 240 }], 10.04);
@@ -2964,6 +3027,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       const onOldPage = tab.scalesSet();
       expect(onOldPage).not.toEqual([]);
 
+      tab.startNavigation();
       tab.commitNavigation();
       await tab.touch("touchMove", [FINGER, { ...second, x: 340 }], 10.2);
       await vi.advanceTimersByTimeAsync(100);

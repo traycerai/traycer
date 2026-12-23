@@ -448,12 +448,18 @@ export class DesktopTouchZoom {
     this.documentGeneration += 1;
     this.contextId = null;
     this.installing = null;
-    // Chromium has no fingers since a pinch took them, on the next page too:
-    // it would refuse the rest of the gesture.
+    this.forgetGesture();
+    this.settleAllPendingTaps();
+  }
+
+  /**
+   * Ends what the gesture began, but not that a pinch took it: Chromium has no
+   * fingers since, on the next page too, and would refuse the rest of it.
+   */
+  private forgetGesture(): void {
     const { pinchConsumedGesture } = this;
     this.clearGestureState();
     this.pinchConsumedGesture = pinchConsumedGesture;
-    this.settleAllPendingTaps();
   }
 
   navigationSettled(): void {
@@ -541,6 +547,10 @@ export class DesktopTouchZoom {
   ): Promise<DesktopTouchDispatchOutcome> {
     if (!this.port.isTouchApplied() || plan.recipient.kind !== "top") {
       this.clearGestureState();
+      return {};
+    }
+    if (plan.isPlain) {
+      this.forgetGesture();
       return {};
     }
 

@@ -44,6 +44,13 @@ export interface DesktopTouchViewportMetrics {
   readonly contentHeight: number;
 }
 
+export interface DesktopTouchFramesPort extends PointerFramesPort {
+  /** While true Chromium answers no question to the tab's own page. */
+  isPageChanging(): boolean;
+  /** Whether a page of another process is at `point`, asked past the debugger. */
+  isEmbedAt(point: TouchCoord): Promise<boolean>;
+}
+
 export interface DesktopTouchPlan {
   readonly recipient: DesktopTouchRecipient;
   readonly sessionId: string | undefined;
@@ -56,6 +63,11 @@ export interface DesktopTouchPlan {
   readonly localPoints: readonly DesktopTouchPoint[] | null;
   readonly previousContactCount: number;
   readonly nextContactCount: number;
+  /**
+   * The gesture met a page change: the page gets its raw touches, and nothing
+   * else is made of them until the last finger is up.
+   */
+  readonly isPlain: boolean;
   readonly commit: () => void;
   readonly rollback: () => void;
 }
@@ -72,6 +84,18 @@ interface TouchFrameHop {
   readonly ownerNodeId: number;
   readonly session: PointerFrameSession;
 }
+
+interface ResolvedRecipient {
+  readonly recipient: DesktopTouchRecipient;
+  readonly hops: readonly TouchFrameHop[];
+  readonly localMapper: ((pt: TouchCoord) => TouchCoord) | null;
+}
+
+const TOP_RECIPIENT: ResolvedRecipient = {
+  recipient: { kind: "top" },
+  hops: [],
+  localMapper: null,
+};
 
 const MAX_FRAME_DEPTH = 16;
 
@@ -101,7 +125,7 @@ const TAP_SETTLE_MS = 350;
  *   scales only the root widget, not out-of-process child frames).
  */
 export class DesktopTouchFrames {
-  private readonly port: PointerFramesPort;
+  private readonly port: DesktopTouchFramesPort;
   private pinned: DesktopTouchRecipient | null = null;
   private starting = false;
   /** Touch steps the page has not answered, by the session they went to. */
@@ -112,12 +136,15 @@ export class DesktopTouchFrames {
   private released: PromiseWithResolvers<void> | null = null;
   private pinnedHops: readonly TouchFrameHop[] = [];
   private pinnedLocalMapper: ((pt: TouchCoord) => TouchCoord) | null = null;
+  /** The page's scale at the last step, for one that cannot ask for it. */
+  private pinnedPageScale = 1;
+  private isPlain = false;
   private activeIds = new Set<number>();
   private readonly touchEnabledSessions = new Set<string>();
   /** Raised when the contacts are dropped: a plan made before is void. */
   private contactGeneration = 0;
 
-  constructor(port: PointerFramesPort) {
+  constructor(port: DesktopTouchFramesPort) {
     this.port = port;
   }
 
@@ -215,6 +242,8 @@ export class DesktopTouchFrames {
     this.forgetUnanswered(() => true);
     this.pinnedHops = [];
     this.pinnedLocalMapper = null;
+    this.pinnedPageScale = 1;
+    this.isPlain = false;
     this.activeIds.clear();
     this.touchEnabledSessions.clear();
   }
@@ -232,6 +261,8 @@ export class DesktopTouchFrames {
     this.forgetUnanswered(() => true);
     this.pinnedHops = [];
     this.pinnedLocalMapper = null;
+    this.pinnedPageScale = 1;
+    this.isPlain = false;
     this.activeIds.clear();
     if (!hadContacts || recipient === null) return;
     if (recipient.kind === "oopif") {
@@ -285,9 +316,14 @@ export class DesktopTouchFrames {
   }
 
   async plan(input: DesktopTouchInput): Promise<DesktopTouchPlan> {
+    // Its start was refused, or its page is gone.
+    if (input.type === "touchMove" && this.activeIds.size === 0)
+      throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
     const contactGeneration = this.contactGeneration;
     const rootMetrics = await this.readViewportMetrics(undefined);
-    const pageScale = rootMetrics?.scale ?? 1;
+    const previousPageScale = this.pinnedPageScale;
+    const pageScale = rootMetrics?.scale ?? previousPageScale;
+    const wasPlain = this.isPlain;
     const previousPinned = this.pinned;
     const previousHops = this.pinnedHops;
     const previousMapper = this.pinnedLocalMapper;
@@ -304,10 +340,10 @@ export class DesktopTouchFrames {
 
     if (isFreshFirstFinger) {
       const first = input.touchPoints[0];
-      if (first === undefined || rootMetrics === null) {
+      if (first === undefined) {
         recipient = { kind: "top" };
       } else {
-        const resolved = await this.resolveRecipient(first, rootMetrics);
+        const resolved = await this.recipientAt(first, rootMetrics);
         recipient = resolved.recipient;
         hops = resolved.hops;
         localMapper = resolved.localMapper;
@@ -318,10 +354,10 @@ export class DesktopTouchFrames {
       localMapper = this.pinnedLocalMapper;
     } else if (input.type === "touchStart" && input.touchPoints.length > 0) {
       const first = input.touchPoints[0];
-      if (first === undefined || rootMetrics === null) {
+      if (first === undefined) {
         recipient = { kind: "top" };
       } else {
-        const resolved = await this.resolveRecipient(first, rootMetrics);
+        const resolved = await this.recipientAt(first, rootMetrics);
         recipient = resolved.recipient;
         hops = resolved.hops;
         localMapper = resolved.localMapper;
@@ -368,6 +404,8 @@ export class DesktopTouchFrames {
     }
 
     const nextIds = computeNextIds(previousIds, input);
+    const isPlain =
+      (previousIds.size > 0 && wasPlain) || this.port.isPageChanging();
     const nextPinned = nextIds.size === 0 ? null : recipient;
     const nextHops = nextIds.size === 0 ? [] : hops;
     const nextMapper = nextIds.size === 0 ? null : localMapper;
@@ -382,6 +420,7 @@ export class DesktopTouchFrames {
       localPoints,
       previousContactCount: previousIds.size,
       nextContactCount: nextIds.size,
+      isPlain,
       commit: () => {
         if (this.contactGeneration !== contactGeneration)
           throw new Error("Touch contacts were reset before dispatch.");
@@ -389,6 +428,8 @@ export class DesktopTouchFrames {
         this.pin(nextPinned);
         this.pinnedHops = nextHops;
         this.pinnedLocalMapper = nextMapper;
+        this.pinnedPageScale = nextIds.size === 0 ? 1 : pageScale;
+        this.isPlain = nextIds.size > 0 && isPlain;
       },
       rollback: () => {
         if (this.contactGeneration !== contactGeneration) return;
@@ -396,6 +437,8 @@ export class DesktopTouchFrames {
         this.pin(previousPinned);
         this.pinnedHops = previousHops;
         this.pinnedLocalMapper = previousMapper;
+        this.pinnedPageScale = previousPageScale;
+        this.isPlain = wasPlain;
       },
     };
   }
@@ -418,14 +461,32 @@ export class DesktopTouchFrames {
     }
   }
 
+  /**
+   * Whom a first finger at `point` is for. While the page changes that cannot be
+   * looked up, and a finger on an embedded page of another process is dropped
+   * whole: it would reach the page around it. One whose process is the page's
+   * own counts as such a page too when the tab has another that is and it
+   * cannot be read, or any page of the tab's process holds that other one.
+   */
+  private async recipientAt(
+    point: TouchCoord,
+    rootMetrics: DesktopTouchViewportMetrics | null,
+  ): Promise<ResolvedRecipient> {
+    const resolved =
+      rootMetrics === null
+        ? TOP_RECIPIENT
+        : await this.resolveRecipient(point, rootMetrics);
+    // Asked last: a change that began meanwhile left the look unfinished.
+    if (!this.port.isPageChanging()) return resolved;
+    if (await this.port.isEmbedAt(point))
+      throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    return TOP_RECIPIENT;
+  }
+
   private async resolveRecipient(
     point: TouchCoord,
     rootViewport: DesktopTouchViewportMetrics,
-  ): Promise<{
-    readonly recipient: DesktopTouchRecipient;
-    readonly hops: readonly TouchFrameHop[];
-    readonly localMapper: ((pt: TouchCoord) => TouchCoord) | null;
-  }> {
+  ): Promise<ResolvedRecipient> {
     let sessionId: string | undefined;
     let deepest: PointerFrameSession | null = null;
     const hops: TouchFrameHop[] = [];
@@ -506,7 +567,7 @@ export class DesktopTouchFrames {
     }
 
     if (deepest === null) {
-      return { recipient: { kind: "top" }, hops: [], localMapper: null };
+      return TOP_RECIPIENT;
     }
     return {
       recipient: { kind: "oopif", session: deepest },

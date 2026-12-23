@@ -384,13 +384,13 @@ export class BrowserViewEntryFactory {
           _event: Event,
           _url: string,
           isSameDocument: boolean,
-          _isMainFrame: boolean,
+          isMainFrame: boolean,
           processId: number,
           routingId: number,
         ): void => {
-          if (!isSameDocument) {
-            this.agentFocus.frameReadyToCommit(entry, { processId, routingId });
-          }
+          if (isSameDocument) return;
+          this.agentFocus.frameReadyToCommit(entry, { processId, routingId });
+          if (isMainFrame) this.observeNavigation(entry, "ready");
         },
         // The page-initiated half of the guest scheme gate (browser security
         // review, root cause C). `navigate` in the manager covers what this
