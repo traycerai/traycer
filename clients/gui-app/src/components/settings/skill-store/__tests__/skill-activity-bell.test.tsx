@@ -592,9 +592,10 @@ describe("the bell's Changed without approval line", () => {
           name: "Integration head updated migrations",
         }),
       ).toBeNull();
-      expect(activityList().textContent).toContain(
-        "Edited · Integration head · 2m",
-      );
+      const [, row] = within(activityList()).getAllByRole("row");
+      expect(within(row).getByRole("cell", { name: "Edited" })).toBeTruthy();
+      expect(within(row).getByText("Integration head")).toBeTruthy();
+      expect(within(row).getByText("2m")).toBeTruthy();
     });
     expect(
       shell.callsTo("seen").some((call) => {
