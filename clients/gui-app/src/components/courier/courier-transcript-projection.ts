@@ -632,6 +632,21 @@ function agentReceiverOf(segment: ToolSegment): string | null {
 }
 
 /**
+ * The chats a row was exchanged with: the sender of a message another agent
+ * sent, the receivers of the row's own sends. The row's lines are drawn for
+ * the ones in {@link CourierExchangePeers}.
+ */
+export function exchangeChatIdsOf(row: ChatMessage): readonly string[] {
+  if (row.role === "user") {
+    return row.agentSenderInfo === null ? [] : [row.agentSenderInfo.agentId];
+  }
+  return row.segments.flatMap((segment) => {
+    const receiver = segment.kind === "tool" ? agentReceiverOf(segment) : null;
+    return receiver === null ? [] : [receiver];
+  });
+}
+
+/**
  * What a send to another agent is known to have done: `"reached"` when it
  * completed and its delivery to another computer did not fail or expire,
  * `"failed"` only on evidence that it did not arrive (the call errored or was

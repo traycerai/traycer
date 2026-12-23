@@ -147,6 +147,7 @@ import {
 } from "@/stores/chats/chat-tab-state-cache";
 import { registerChatTabViewportCapture } from "@/stores/chats/chat-tab-viewport-handoff";
 import { ChatTurnMinimap } from "@/components/chat/chat-turn-minimap";
+import { PlaceholderPaintLogContext } from "@/components/chat/chat-placeholder-paint-log";
 import {
   CHAT_TRANSCRIPT_RAIL_ROOM_CLASS,
   CHAT_TRANSCRIPT_RAIL_ROOM_REM,
@@ -8678,6 +8679,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [blockReveal, scheduleChatFindMountedHighlightSync],
   );
 
+  const placeholderPaintLog = useMemo(
+    () => ({
+      epicId,
+      chatId: taskId,
+      botView: courierSkin,
+      visible,
+      atEndRef: isAtEndRef,
+      transcriptRef: visibleTailTranscriptRef,
+      getScroller,
+    }),
+    [courierSkin, epicId, getScroller, taskId, visible],
+  );
+
   // The controller does not diff message arrays to decide scrolling - append,
   // prepend, reorder/weave, in-place update, and suffix replacement all flow
   // directly into LegendList's own static `maintainScrollAtEnd`/
@@ -8904,48 +8918,50 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     });
 
   const timeline = (
-    <ChatTimeline
-      oldHistory={timelineOldHistory}
-      rows={listRows}
-      rowIndex={listIndex}
-      readerAnchor={readerAnchor}
-      readerAnchorSourceForProp={readerAnchorSource}
-      onReaderAnchorSource={setReaderAnchorSource}
-      onVisibleRowRangeChange={onChatTimelineVisibleRowsChange}
-      taskTitle={taskTitle}
-      backgroundToolBlockIds={backgroundToolBlockIds}
-      getMessageActions={getMessageActions}
-      nextStepActions={nextStepActions}
-      listRef={chatTimelineRef}
-      onScroll={handleScroll}
-      initialScrollAtEnd={initialScrollAtEnd}
-      initialParkAtEnd={initialParkAtEnd}
-      initialScrollIndex={initialScrollIndexAnchor}
-      contentInsetEndAdjustment={endInset}
-      onFollowIntentChange={onFollowIntentChange}
-      onReaderGesture={handleTimelineReaderGesture}
-      onReaderContact={blockReveal.clearReveal}
-      followLatchRef={followLatchRef}
-      isFollowCorrectionSuppressed={isFollowCorrectionSuppressed}
-      resolveSuppressedEndLanding={resolveSuppressedEndLanding}
-      isReattachSuppressed={isReattachSuppressed}
-      isTailOutsideList={isTailOutsideList}
-      isFollowTailRowCurrent={isFollowTailRowCurrent}
-      onFollowProofComplete={completeFollowProof}
-      followIndexedRowCount={transcriptWindow?.rowCount}
-      followOmittedOrdinals={followOmittedOrdinals}
-      isFollowIndexedGapOmitted={isFollowIndexedGapOmitted}
-      isTranscriptWindowInvalidated={transcriptWindow?.invalidated === true}
-      navigationHighlightedMessageId={navigationHighlight?.messageId ?? null}
-      navigationHighlightedBlockId={navigationHighlight?.blockId ?? null}
-      navigationHighlightedGeneration={navigationHighlight?.generation}
-      rowHeightMemory={rowHeightMemory}
-      onItemSizeChanged={onChatTimelineItemSizeChanged}
-      onRowMount={onChatTimelineRowMount}
-      onListMetricsChange={onListMetricsChange}
-      data-testid="chat-messages-scroll"
-      data-scroll-mode={scrollMode}
-    />
+    <PlaceholderPaintLogContext value={placeholderPaintLog}>
+      <ChatTimeline
+        oldHistory={timelineOldHistory}
+        rows={listRows}
+        rowIndex={listIndex}
+        readerAnchor={readerAnchor}
+        readerAnchorSourceForProp={readerAnchorSource}
+        onReaderAnchorSource={setReaderAnchorSource}
+        onVisibleRowRangeChange={onChatTimelineVisibleRowsChange}
+        taskTitle={taskTitle}
+        backgroundToolBlockIds={backgroundToolBlockIds}
+        getMessageActions={getMessageActions}
+        nextStepActions={nextStepActions}
+        listRef={chatTimelineRef}
+        onScroll={handleScroll}
+        initialScrollAtEnd={initialScrollAtEnd}
+        initialParkAtEnd={initialParkAtEnd}
+        initialScrollIndex={initialScrollIndexAnchor}
+        contentInsetEndAdjustment={endInset}
+        onFollowIntentChange={onFollowIntentChange}
+        onReaderGesture={handleTimelineReaderGesture}
+        onReaderContact={blockReveal.clearReveal}
+        followLatchRef={followLatchRef}
+        isFollowCorrectionSuppressed={isFollowCorrectionSuppressed}
+        resolveSuppressedEndLanding={resolveSuppressedEndLanding}
+        isReattachSuppressed={isReattachSuppressed}
+        isTailOutsideList={isTailOutsideList}
+        isFollowTailRowCurrent={isFollowTailRowCurrent}
+        onFollowProofComplete={completeFollowProof}
+        followIndexedRowCount={transcriptWindow?.rowCount}
+        followOmittedOrdinals={followOmittedOrdinals}
+        isFollowIndexedGapOmitted={isFollowIndexedGapOmitted}
+        isTranscriptWindowInvalidated={transcriptWindow?.invalidated === true}
+        navigationHighlightedMessageId={navigationHighlight?.messageId ?? null}
+        navigationHighlightedBlockId={navigationHighlight?.blockId ?? null}
+        navigationHighlightedGeneration={navigationHighlight?.generation}
+        rowHeightMemory={rowHeightMemory}
+        onItemSizeChanged={onChatTimelineItemSizeChanged}
+        onRowMount={onChatTimelineRowMount}
+        onListMetricsChange={onListMetricsChange}
+        data-testid="chat-messages-scroll"
+        data-scroll-mode={scrollMode}
+      />
+    </PlaceholderPaintLogContext>
   );
 
   return (
