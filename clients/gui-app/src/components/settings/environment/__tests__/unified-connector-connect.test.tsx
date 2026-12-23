@@ -138,7 +138,7 @@ interface HarnessOptions {
   /** What a status answers for one attempt id, ahead of `statusResult`. */
   readonly statusResults: ReadonlyMap<string, unknown>;
   readonly statusPhaseId: string;
-  /** How the first status reads fail, in order, ahead of any result. */
+  /** How the next status reads fail, in order, ahead of any result. */
   readonly statusFailures: Array<"lost" | "unavailable">;
   /** The deadline every answer names, when it must not move with the clock. */
   readonly expiresAtMs: number;
@@ -2145,6 +2145,31 @@ describe("unified connector return broker", () => {
       expect(screen.queryByText(hint)).toBeNull();
     });
 
+    it("claims the second approval once an automatic read names its phase, and never again by itself", async () => {
+      const test = trip(
+        {
+          readbackRow: toolsOnly,
+          second: Promise.resolve({ kind: "pending" }),
+        },
+        { statusFailures: ["lost"] },
+      );
+      const firstId = await claimUndecided(
+        test,
+        { ...test.press, name: "Jira" },
+        "atlassian",
+      );
+      expect(redemptions(test).map(({ id }) => id)).toEqual([firstId]);
+
+      await advance(60_000);
+
+      // The read at 6 s finds the second approval waiting again after its claim.
+      expect(statusSeconds(test)).toEqual([0, 3, 6]);
+      expect(redemptions(test).map(({ id }) => id)).toEqual([firstId, NEXT_ID]);
+      expect(redemptions(test)[1].body).toMatchObject({
+        proof: { kind: "receipt", receipt: RECEIPT_PROOF },
+      });
+    });
+
     describe("when the second claim never reaches the server", () => {
       async function loseSecondClaim() {
         const lost = Promise.withResolvers<unknown>();
@@ -2518,6 +2543,12 @@ describe("unified connector return broker", () => {
 
 describe("a claim the server has yet to decide", () => {
   const PENDING = { kind: "pending" };
+  const COMMITTED = installRow("77777777-7777-4777-8777-777777777777", 3);
+  const CONNECTED = {
+    kind: "connected",
+    actionSnapshot: COMMITTED.actionSnapshot,
+    githubLink: null,
+  };
 
   it("goes back to waiting by itself once a status read says so", async () => {
     const test = harness({ statusResult: { kind: "waiting" } });
@@ -2529,16 +2560,7 @@ describe("a claim the server has yet to decide", () => {
   });
 
   it("finishes by itself once a status read answers connected, and claims only once", async () => {
-    const installKey = "77777777-7777-4777-8777-777777777777";
-    const committed = installRow(installKey, 3);
-    const test = harness({
-      readbackRow: committed,
-      statusResult: {
-        kind: "connected",
-        actionSnapshot: committed.actionSnapshot,
-        githubLink: null,
-      },
-    });
+    const test = harness({ readbackRow: COMMITTED, statusResult: CONNECTED });
     await claimUndecided(test, test.press, "slack");
 
     await advance(3_000);
@@ -2565,6 +2587,19 @@ describe("a claim the server has yet to decide", () => {
     expect(statusSeconds(test)).toEqual([]);
   });
 
+  it("ends as connected when that is what the server answers a cancel", async () => {
+    const test = harness({ readbackRow: COMMITTED, cancelResult: CONNECTED });
+    await claimUndecided(test, test.press, "slack");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await advance(0);
+
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(test.writes).toContain("refresh:true");
+    // A cancelled attempt would stay listed, to absorb its late return link.
+    expect(ownedAttempts()).toEqual([]);
+  });
+
   it("offers no second Cancel while the first is undecided, and ends once a status read says cancelled", async () => {
     const statusResults = new Map<string, unknown>();
     const test = harness({
@@ -2589,42 +2624,61 @@ describe("a claim the server has yet to decide", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("reads every 3 s for 30 s, then every 15 s, and one last time after the attempt expires", async () => {
+  it("reads every 3 s for 30 s, then every 15 s, and for two minutes after the attempt expires", async () => {
     const test = harness({ statusResult: PENDING, expiresAtMs: 70_000 });
     await claimUndecided(test, test.press, "slack");
 
     await advance(300_000);
 
     expect(statusSeconds(test)).toEqual([
-      3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 45, 60, 71,
+      3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 45, 60, 71, 86, 101, 116, 131, 146,
+      161, 176,
     ]);
   });
 
-  it("shows the refusal the last read brings back for an expired attempt", async () => {
+  it("shows the refusal of an expired attempt though the first read after its deadline is lost", async () => {
     const statusResults = new Map<string, unknown>();
+    const statusFailures: Array<"lost" | "unavailable"> = [];
     const test = harness({
       statusResult: PENDING,
       statusResults,
+      statusFailures,
       expiresAtMs: 70_000,
     });
     const attemptId = await claimUndecided(test, test.press, "slack");
     await advance(70_000);
 
+    statusFailures.push("lost");
     statusResults.set(attemptId, {
       kind: "refused",
       code: "connector_state_expired",
       reason: null,
     });
     await advance(1_000);
+    expect(screen.getByRole("status").textContent).toBe(
+      "We're checking whether Slack connected.",
+    );
 
+    await advance(15_000);
     expect(screen.getByRole("alert").textContent).toBe(
       "This connection attempt expired or was already used. Start again from Connectors.",
     );
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("reads a restored attempt that already expired only once", async () => {
-    vi.useFakeTimers({ now: 60_000 });
+  it.each([
+    {
+      title: "for what is left of the two minutes after its deadline",
+      restoredAt: 60,
+      reads: [60, 75, 90, 105, 120],
+    },
+    {
+      title: "only once when those two minutes are over",
+      restoredAt: 131,
+      reads: [131],
+    },
+  ])("reads a restored attempt $title", async ({ restoredAt, reads }) => {
+    vi.useFakeTimers({ now: restoredAt * 1_000 });
     const expiresAtMs = 10_000;
     const test = harness({ statusResult: PENDING, expiresAtMs });
     test.store.records.set(ATTEMPT_ID, slackRecord(ATTEMPT_ID, expiresAtMs));
@@ -2633,7 +2687,7 @@ describe("a claim the server has yet to decide", () => {
     render(<ReturnPanel catalogueId="slack" />);
     await advance(300_000);
 
-    expect(statusSeconds(test)).toEqual([60]);
+    expect(statusSeconds(test)).toEqual(reads);
     expect(screen.getByRole("button", { name: "Refresh" })).toHaveProperty(
       "disabled",
       false,
