@@ -283,15 +283,20 @@ export function evictStaleNotVisibleChatSessions(
 
 /**
  * Whether `hostId` currently holds a cached session for `(epicId, chatId)`
- * that terminated fatally with `CHAT_NOT_VISIBLE`.
+ * (shared or instance-keyed) that terminated fatally with `CHAT_NOT_VISIBLE`.
  */
 export function hasNotVisibleChatSession(
   epicId: string,
   chatId: string,
   hostId: string,
 ): boolean {
-  const handle = registry.peek(epicId, chatId, hostId);
-  return handle?.store.getState().fatalClose?.code === "CHAT_NOT_VISIBLE";
+  return registry.hasSessionWhere(
+    epicId,
+    (entryChatId, entryHostId, handle) =>
+      entryChatId === chatId &&
+      entryHostId === hostId &&
+      handle.store.getState().fatalClose?.code === "CHAT_NOT_VISIBLE",
+  );
 }
 
 setMovedChatSessionHooks({

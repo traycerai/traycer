@@ -2072,6 +2072,13 @@ function useMovedChatRedirectOnNotVisible(input: {
   const scopeKey = `${activeTab.instanceId}:${activeTab.hostId}`;
   const [checkedKey, setCheckedKey] = useState<string | null>(null);
   const requestedKeyRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const { movedHostId, projectedTitle } = resolveNotVisibleMovedHost({
     activeTab,
     epicId,
@@ -2110,13 +2117,9 @@ function useMovedChatRedirectOnNotVisible(input: {
       return;
     }
     requestedKeyRef.current = scopeKey;
-    let mounted = true;
     void refetch({ cancelRefetch: false }).finally(() => {
-      if (mounted) setCheckedKey(scopeKey);
+      if (mountedRef.current) setCheckedKey(scopeKey);
     });
-    return () => {
-      mounted = false;
-    };
   }, [
     active,
     activeTab,

@@ -275,6 +275,18 @@ function resolveAuthoritativeOwnerHost(
   return candidate;
 }
 
+function tileOwnedByViewerForLiveMove(
+  tileOwnerUserId: string | undefined,
+  viewerUserId: string | null,
+): boolean {
+  if (tileOwnerUserId === undefined) return true;
+  return (
+    viewerUserId !== null &&
+    viewerUserId.length > 0 &&
+    tileOwnerUserId === viewerUserId
+  );
+}
+
 /**
  * Resolves the authoritative owning `hostId` for an open or restored `chat`
  * tile when the bot has moved to a different host; returns `null` when the
@@ -292,12 +304,16 @@ export function resolveMovedChatOwnerHostId(
   const { epicId, chatId, tileHostId, tileOwnerUserId, viewerUserId } = input;
   if (!isConcreteChatHostId(tileHostId)) return null;
 
-  const liveMove = getChatLiveMove(epicId, chatId);
-  if (
-    liveMove?.phase === "moving" &&
-    isConcreteChatHostId(liveMove.targetHostId)
-  ) {
-    return liveMove.targetHostId === tileHostId ? null : liveMove.targetHostId;
+  if (tileOwnedByViewerForLiveMove(tileOwnerUserId, viewerUserId)) {
+    const liveMove = getChatLiveMove(epicId, chatId);
+    if (
+      liveMove?.phase === "moving" &&
+      isConcreteChatHostId(liveMove.targetHostId)
+    ) {
+      return liveMove.targetHostId === tileHostId
+        ? null
+        : liveMove.targetHostId;
+    }
   }
   if (isConcreteChatHostId(input.witnessOwnerHostId)) {
     return input.witnessOwnerHostId === tileHostId
@@ -787,6 +803,175 @@ export function patchCachedCloudChatOwnerHost(input: {
   );
 }
 
+interface RelocatedCanvasPlan {
+  readonly tilesByInstanceId: Record<string, EpicCanvasTileRef>;
+  readonly oldToNewId: ReadonlyMap<string, string>;
+  readonly droppedDuplicateIds: ReadonlySet<string>;
+  readonly duplicateSurvivorByDroppedId: ReadonlyMap<string, string>;
+}
+
+function buildRelocatedCanvasPlan(
+  canvas: EpicCanvasState,
+  replacements: ReadonlyMap<string, EpicCanvasTileRef>,
+): RelocatedCanvasPlan {
+  const tilesByInstanceId: Record<string, EpicCanvasTileRef> = {};
+  const keptByBotKey = new Map<string, string>();
+  const oldToNewId = new Map<string, string>();
+  const droppedDuplicateIds = new Set<string>();
+  const duplicateSurvivorByDroppedId = new Map<string, string>();
+
+  // First keep tiles that did not move so a relocated stale duplicate yields
+  // to an already-current tab in the same closed canvas.
+  for (const [instanceId, tile] of Object.entries(canvas.tilesByInstanceId)) {
+    if (tile === undefined || replacements.has(instanceId)) continue;
+    tilesByInstanceId[instanceId] = tile;
+    if (tile.type === "chat") {
+      keptByBotKey.set(
+        JSON.stringify([tile.id, tile.hostId, tile.ownerUserId ?? null]),
+        instanceId,
+      );
+    }
+  }
+
+  for (const [oldInstanceId, replacement] of replacements) {
+    if (replacement.type !== "chat") continue;
+    const key = JSON.stringify([
+      replacement.id,
+      replacement.hostId,
+      replacement.ownerUserId ?? null,
+    ]);
+    const survivorId = keptByBotKey.get(key);
+    if (survivorId !== undefined) {
+      // Another pane or slot already holds the live tab for this bot; drop the
+      // stale duplicate so no instanceId ever appears in two panes.
+      droppedDuplicateIds.add(oldInstanceId);
+      duplicateSurvivorByDroppedId.set(oldInstanceId, survivorId);
+      continue;
+    }
+    keptByBotKey.set(key, replacement.instanceId);
+    tilesByInstanceId[replacement.instanceId] = replacement;
+    oldToNewId.set(oldInstanceId, replacement.instanceId);
+  }
+
+  return {
+    tilesByInstanceId,
+    oldToNewId,
+    droppedDuplicateIds,
+    duplicateSurvivorByDroppedId,
+  };
+}
+
+function resolveCrossPaneActiveSurvivor(
+  canvas: EpicCanvasState,
+  plan: RelocatedCanvasPlan,
+): {
+  readonly nextActivePaneId: string | null;
+  readonly forcedActiveTabByPaneId: ReadonlyMap<string, string>;
+} {
+  const forcedActiveTabByPaneId = new Map<string, string>();
+  if (canvas.activePaneId === null) {
+    return { nextActivePaneId: null, forcedActiveTabByPaneId };
+  }
+  const panes = collectPanes(canvas.root);
+  const activePane = panes.find((pane) => pane.id === canvas.activePaneId);
+  const activeTabId = activePane?.activeTabId ?? null;
+  const survivorId =
+    activeTabId === null
+      ? undefined
+      : plan.duplicateSurvivorByDroppedId.get(activeTabId);
+  if (survivorId === undefined) {
+    return { nextActivePaneId: canvas.activePaneId, forcedActiveTabByPaneId };
+  }
+  for (const pane of panes) {
+    for (const id of pane.tabInstanceIds) {
+      if (plan.droppedDuplicateIds.has(id)) continue;
+      if ((plan.oldToNewId.get(id) ?? id) !== survivorId) continue;
+      if (pane.id !== canvas.activePaneId) {
+        forcedActiveTabByPaneId.set(pane.id, survivorId);
+        return { nextActivePaneId: pane.id, forcedActiveTabByPaneId };
+      }
+      return { nextActivePaneId: canvas.activePaneId, forcedActiveTabByPaneId };
+    }
+  }
+  return { nextActivePaneId: canvas.activePaneId, forcedActiveTabByPaneId };
+}
+
+function remapRelocatedIds(
+  ids: readonly string[],
+  plan: RelocatedCanvasPlan,
+): string[] {
+  const next: string[] = [];
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (plan.droppedDuplicateIds.has(id)) continue;
+    const mapped = plan.oldToNewId.get(id) ?? id;
+    if (seen.has(mapped)) continue;
+    seen.add(mapped);
+    next.push(mapped);
+  }
+  return next;
+}
+
+function resolvePaneActiveTab(input: {
+  readonly paneId: string;
+  readonly activeTabId: string | null;
+  readonly nextTabs: readonly string[];
+  readonly plan: RelocatedCanvasPlan;
+  readonly forcedActiveTabByPaneId: ReadonlyMap<string, string>;
+}): string | null {
+  const { paneId, activeTabId, nextTabs, plan, forcedActiveTabByPaneId } =
+    input;
+  const nextTabSet = new Set(nextTabs);
+  const forcedActive = forcedActiveTabByPaneId.get(paneId);
+  if (forcedActive !== undefined && nextTabSet.has(forcedActive)) {
+    return forcedActive;
+  }
+  if (activeTabId !== null) {
+    const survivor = plan.duplicateSurvivorByDroppedId.get(activeTabId);
+    if (survivor !== undefined && nextTabSet.has(survivor)) {
+      return survivor;
+    }
+    if (!plan.droppedDuplicateIds.has(activeTabId)) {
+      return plan.oldToNewId.get(activeTabId) ?? activeTabId;
+    }
+  }
+  return nextTabs.length > 0 ? nextTabs[0] : null;
+}
+
+function remapRelocatedLayoutNode(
+  node: TileLayoutNode,
+  plan: RelocatedCanvasPlan,
+  forcedActiveTabByPaneId: ReadonlyMap<string, string>,
+): TileLayoutNode {
+  if (node.kind === "group") {
+    return {
+      ...node,
+      children: node.children.map((child) =>
+        remapRelocatedLayoutNode(child, plan, forcedActiveTabByPaneId),
+      ),
+    };
+  }
+  const nextTabs = remapRelocatedIds(node.tabInstanceIds, plan);
+  const previewTabId =
+    node.previewTabId === null ||
+    plan.droppedDuplicateIds.has(node.previewTabId)
+      ? null
+      : (plan.oldToNewId.get(node.previewTabId) ?? node.previewTabId);
+  return {
+    ...node,
+    tabInstanceIds: nextTabs,
+    activeTabId: resolvePaneActiveTab({
+      paneId: node.id,
+      activeTabId: node.activeTabId,
+      nextTabs,
+      plan,
+      forcedActiveTabByPaneId,
+    }),
+    previewTabId,
+    activationHistory: remapRelocatedIds(node.activationHistory, plan),
+  };
+}
+
 /**
  * Rewrites moved `chat` tiles inside a recovered canvas snapshot (`reopen.ts`)
  * to fresh `instanceId`s bound to each bot's current owner host, preserving
@@ -824,78 +1009,16 @@ export function relocateMovedChatsInCanvas(
   }
   if (replacements.size === 0) return canvas;
 
-  const tilesByInstanceId: Record<string, EpicCanvasTileRef> = {};
-  const keptByBotKey = new Map<string, string>();
-  const oldToNewId = new Map<string, string>();
-  const droppedDuplicateIds = new Set<string>();
-
-  // First keep tiles that did not move so a relocated stale duplicate yields
-  // to an already-current tab in the same closed canvas.
-  for (const [instanceId, tile] of Object.entries(canvas.tilesByInstanceId)) {
-    if (tile === undefined || replacements.has(instanceId)) continue;
-    tilesByInstanceId[instanceId] = tile;
-    if (tile.type === "chat") {
-      keptByBotKey.set(
-        JSON.stringify([tile.id, tile.hostId, tile.ownerUserId ?? null]),
-        instanceId,
-      );
-    }
-  }
-
-  for (const [oldInstanceId, replacement] of replacements) {
-    if (replacement.type !== "chat") continue;
-    const key = JSON.stringify([
-      replacement.id,
-      replacement.hostId,
-      replacement.ownerUserId ?? null,
-    ]);
-    if (keptByBotKey.has(key)) {
-      // Another pane or slot already holds the live tab for this bot; drop the
-      // stale duplicate so no instanceId ever appears in two panes.
-      droppedDuplicateIds.add(oldInstanceId);
-      continue;
-    }
-    keptByBotKey.set(key, replacement.instanceId);
-    tilesByInstanceId[replacement.instanceId] = replacement;
-    oldToNewId.set(oldInstanceId, replacement.instanceId);
-  }
-
-  const remapIds = (ids: readonly string[]): string[] => {
-    const next: string[] = [];
-    const seen = new Set<string>();
-    for (const id of ids) {
-      if (droppedDuplicateIds.has(id)) continue;
-      const mapped = oldToNewId.get(id) ?? id;
-      if (seen.has(mapped)) continue;
-      seen.add(mapped);
-      next.push(mapped);
-    }
-    return next;
-  };
-
-  const remapLayoutNode = (node: TileLayoutNode): TileLayoutNode => {
-    if (node.kind === "group") {
-      return { ...node, children: node.children.map(remapLayoutNode) };
-    }
-    const nextTabs = remapIds(node.tabInstanceIds);
-    const remapSingle = (id: string | null): string | null => {
-      if (id === null || droppedDuplicateIds.has(id)) return null;
-      return oldToNewId.get(id) ?? id;
-    };
-    const nextActive = remapSingle(node.activeTabId);
-    const fallbackActive = nextTabs.length > 0 ? nextTabs[0] : null;
-    return {
-      ...node,
-      tabInstanceIds: nextTabs,
-      activeTabId: nextActive ?? fallbackActive,
-      previewTabId: remapSingle(node.previewTabId),
-      activationHistory: remapIds(node.activationHistory),
-    };
-  };
-
+  const plan = buildRelocatedCanvasPlan(canvas, replacements);
+  const { nextActivePaneId, forcedActiveTabByPaneId } =
+    resolveCrossPaneActiveSurvivor(canvas, plan);
   return {
     ...canvas,
-    root: canvas.root === null ? null : remapLayoutNode(canvas.root),
-    tilesByInstanceId,
+    root:
+      canvas.root === null
+        ? null
+        : remapRelocatedLayoutNode(canvas.root, plan, forcedActiveTabByPaneId),
+    activePaneId: nextActivePaneId,
+    tilesByInstanceId: plan.tilesByInstanceId,
   };
 }

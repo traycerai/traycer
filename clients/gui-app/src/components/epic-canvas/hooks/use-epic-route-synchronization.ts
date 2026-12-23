@@ -1208,7 +1208,10 @@ function useReconcileMovedChatTabs(input: {
   } = input;
   const viewerUserId = useAuthStore((state) => state.profile?.userId ?? null);
   const canvas = useEpicCanvas(tabId);
-  const refetchedMoveRef = useRef<string | null>(null);
+  const refetchedMoveRef = useRef<{
+    epicId: string;
+    keys: Set<string>;
+  }>({ epicId, keys: new Set() });
 
   useEffect(() => {
     const reconcile = (epicState: OpenEpicState): void => {
@@ -1248,6 +1251,19 @@ function useReconcileMovedChatTabs(input: {
   ]);
 }
 
+function recordUnseenTransferRefetchKey(
+  ref: { current: { epicId: string; keys: Set<string> } },
+  epicId: string,
+  refetchKey: string | null,
+): boolean {
+  if (ref.current.epicId !== epicId) {
+    ref.current = { epicId, keys: new Set() };
+  }
+  if (refetchKey === null || ref.current.keys.has(refetchKey)) return false;
+  ref.current.keys.add(refetchKey);
+  return true;
+}
+
 function reconcileMovedChatTabsInCanvas(input: {
   readonly epicId: string;
   readonly canvas: EpicCanvasState;
@@ -1257,7 +1273,7 @@ function reconcileMovedChatTabsInCanvas(input: {
   readonly cloudChatsFetching: boolean;
   readonly refetchCloudChats: () => Promise<unknown>;
   readonly armChats: readonly CloudChatSummary[];
-  readonly refetchedMoveRef: { current: string | null };
+  readonly refetchedMoveRef: { current: { epicId: string; keys: Set<string> } };
 }): void {
   const {
     epicId,
@@ -1270,6 +1286,7 @@ function reconcileMovedChatTabsInCanvas(input: {
     armChats,
     refetchedMoveRef,
   } = input;
+  let shouldRefetchCloudChats = false;
   for (const pane of collectPanes(canvas.root)) {
     for (const instanceId of pane.tabInstanceIds) {
       const tile = canvas.tilesByInstanceId[instanceId];
@@ -1311,12 +1328,16 @@ function reconcileMovedChatTabsInCanvas(input: {
         });
         // Once per unseen transfer delta, so a lagging cloud list catches up
         // from the server without looping.
-        if (refetchKey !== null && refetchedMoveRef.current !== refetchKey) {
-          refetchedMoveRef.current = refetchKey;
-          void refetchCloudChats();
+        if (
+          recordUnseenTransferRefetchKey(refetchedMoveRef, epicId, refetchKey)
+        ) {
+          shouldRefetchCloudChats = true;
         }
       }
     }
+  }
+  if (shouldRefetchCloudChats) {
+    void refetchCloudChats();
   }
 }
 

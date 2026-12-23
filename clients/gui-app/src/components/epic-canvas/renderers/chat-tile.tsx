@@ -1606,6 +1606,7 @@ function useSettleLiveChatMove(input: {
       failChatLiveMove({
         epicId,
         chatId,
+        operationId: liveMove.operationId,
         sourceHostId: liveMove.sourceHostId,
         targetHostId: tabHostId,
         targetLabel: liveMove.targetLabel,

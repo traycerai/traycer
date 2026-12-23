@@ -20,6 +20,7 @@ import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-
 export interface ChatLiveMoveState {
   readonly epicId: string;
   readonly chatId: string;
+  readonly operationId: string | null;
   readonly sourceHostId: string;
   readonly targetHostId: string;
   readonly targetLabel: string | null;
@@ -75,6 +76,7 @@ export function subscribeChatLiveMoves(listener: () => void): () => void {
 export function beginChatLiveMove(input: {
   readonly epicId: string;
   readonly chatId: string;
+  readonly operationId?: string | null;
   readonly sourceHostId: string;
   readonly targetHostId: string;
   readonly targetLabel: string | null;
@@ -100,6 +102,7 @@ export function beginChatLiveMove(input: {
     state: {
       epicId: input.epicId,
       chatId: input.chatId,
+      operationId: input.operationId ?? null,
       sourceHostId: input.sourceHostId,
       targetHostId: input.targetHostId,
       targetLabel: input.targetLabel,
@@ -129,20 +132,33 @@ function acquireOrReuseHostHold(
   return holdChatOnItsHost(chat);
 }
 
+function matchesOperation(
+  existing: StoredLiveMoveEntry | undefined,
+  operationId: string | null | undefined,
+): boolean {
+  if (operationId === undefined || operationId === null) return true;
+  return existing !== undefined && existing.state.operationId === operationId;
+}
+
 /**
  * Updates an in-flight live move once `chat.continueHere` names the
  * authoritative destination `ownerHostId`. Holds `ownerHostId` on its own
  * route if the server resolved a different host (e.g. `already-moved`).
+ *
+ * When `operationId` is supplied, ignores stale completions from an earlier
+ * press or a move the user already dismissed.
  */
 export function completeChatLiveMoveRequest(input: {
   readonly epicId: string;
   readonly chatId: string;
+  readonly operationId?: string | null;
   readonly sourceHostId: string;
   readonly ownerHostId: string;
   readonly targetLabel: string | null;
 }): void {
   const key = keyOf(input.epicId, input.chatId);
   const existing = entries.get(key);
+  if (!matchesOperation(existing, input.operationId)) return;
   settledOwners.set(key, input.ownerHostId);
   useAppLocalNotificationsStore.getState().removeChatStreamFailures({
     epicId: input.epicId,
@@ -164,6 +180,7 @@ export function completeChatLiveMoveRequest(input: {
     state: {
       epicId: input.epicId,
       chatId: input.chatId,
+      operationId: prior?.operationId ?? input.operationId ?? null,
       sourceHostId: input.sourceHostId,
       targetHostId: input.ownerHostId,
       targetLabel: input.targetLabel ?? prior?.targetLabel ?? null,
@@ -181,10 +198,14 @@ export function completeChatLiveMoveRequest(input: {
 /**
  * Releases the destination host hold and records a clean inline failure state
  * with retry/change-host actions when a live move fails.
+ *
+ * When `operationId` is supplied, ignores stale errors from an earlier press
+ * or a move the user already dismissed.
  */
 export function failChatLiveMove(input: {
   readonly epicId: string;
   readonly chatId: string;
+  readonly operationId?: string | null;
   readonly sourceHostId: string;
   readonly targetHostId: string;
   readonly targetLabel: string | null;
@@ -193,11 +214,13 @@ export function failChatLiveMove(input: {
 }): void {
   const key = keyOf(input.epicId, input.chatId);
   const existing = entries.get(key);
+  if (!matchesOperation(existing, input.operationId)) return;
   existing?.releaseHostHold?.();
   entries.set(key, {
     state: {
       epicId: input.epicId,
       chatId: input.chatId,
+      operationId: existing?.state.operationId ?? input.operationId ?? null,
       sourceHostId: existing?.state.sourceHostId ?? input.sourceHostId,
       targetHostId: existing?.state.targetHostId ?? input.targetHostId,
       targetLabel: existing?.state.targetLabel ?? input.targetLabel,
@@ -220,6 +243,39 @@ export function clearChatLiveMove(epicId: string, chatId: string): void {
   existing.releaseHostHold?.();
   entries.delete(key);
   notify();
+}
+
+/** Clears the live-move entry only when it still belongs to `operationId`. */
+export function clearChatLiveMoveForOperation(
+  epicId: string,
+  chatId: string,
+  operationId: string,
+): void {
+  const key = keyOf(epicId, chatId);
+  const existing = entries.get(key);
+  if (existing === undefined || existing.state.operationId !== operationId) {
+    return;
+  }
+  existing.releaseHostHold?.();
+  entries.delete(key);
+  notify();
+}
+
+/**
+ * Whether a newer live move with a different `operationId` has superseded
+ * `operationId` for `(epicId, chatId)`.
+ */
+export function isChatLiveMoveSuperseded(
+  epicId: string,
+  chatId: string,
+  operationId: string,
+): boolean {
+  const existing = entries.get(keyOf(epicId, chatId));
+  return (
+    existing !== undefined &&
+    existing.state.operationId !== null &&
+    existing.state.operationId !== operationId
+  );
 }
 
 export function getChatLiveMove(

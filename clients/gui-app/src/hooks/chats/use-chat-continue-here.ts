@@ -27,9 +27,10 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   beginChatLiveMove,
-  clearChatLiveMove,
+  clearChatLiveMoveForOperation,
   completeChatLiveMoveRequest,
   failChatLiveMove,
+  isChatLiveMoveSuperseded,
 } from "@/lib/chats/chat-live-move-state";
 import {
   patchCachedCloudChatOwnerHost,
@@ -446,9 +447,12 @@ function useContinueMutation(
       mutationKey: chatContinueMutationKeys.continueHere(epicId, chatId),
       // A Give can close the source session before the reply arrives.
       // Mutation-level callbacks survive the source tile unmounting.
-      onSuccess: (answer) => {
+      onSuccess: (answer, variables) => {
+        if (isChatLiveMoveSuperseded(epicId, chatId, variables.operationId)) {
+          return;
+        }
         if (answer.kind === "refused") {
-          clearChatLiveMove(epicId, chatId);
+          clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
           if (answer.reason === "other-environment") {
             (fallback ?? liveMoveUnavailable)();
             return;
@@ -468,13 +472,14 @@ function useContinueMutation(
         // chat where it now belongs.
         const ownerHostId = answer.ownerHostId;
         if (ownerHostId === null) {
-          clearChatLiveMove(epicId, chatId);
+          clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
           return;
         }
         evictStaleNotVisibleChatSessions(epicId, chatId, ownerHostId);
         completeChatLiveMoveRequest({
           epicId,
           chatId,
+          operationId: fallback === null ? variables.operationId : null,
           sourceHostId,
           ownerHostId,
           targetLabel: ownerHostId === targetHostId ? targetLabel : null,
@@ -520,9 +525,12 @@ function useContinueMutation(
           "user",
         );
       },
-      onError: (error) => {
+      onError: (error, variables) => {
+        if (isChatLiveMoveSuperseded(epicId, chatId, variables.operationId)) {
+          return;
+        }
         if (isUnservedMethodCode(error.code)) {
-          clearChatLiveMove(epicId, chatId);
+          clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
           (fallback ?? liveMoveUnavailable)();
           return;
         }
@@ -546,12 +554,13 @@ function useContinueMutation(
           toastFromHostError(error, toastFallbackMessage);
         }
         if (fallback !== null) {
-          clearChatLiveMove(epicId, chatId);
+          clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
           return;
         }
         failChatLiveMove({
           epicId,
           chatId,
+          operationId: variables.operationId,
           sourceHostId,
           targetHostId: targetHostId ?? sourceHostId,
           targetLabel,
@@ -565,6 +574,9 @@ function useContinueMutation(
   const continueHere = useCallback(() => {
     if (targetHostId === null) return;
     evictStaleNotVisibleChatSessions(epicId, chatId, targetHostId);
+    // One id per press: the mutation's own retry (and a lost answer) reuses
+    // it, so the server moves the chat at most once for this press.
+    const operationId = crypto.randomUUID();
     if (fallback === null) {
       const sourceHandle = getChatSessionRegistry().peek(
         epicId,
@@ -575,6 +587,7 @@ function useContinueMutation(
       beginChatLiveMove({
         epicId,
         chatId,
+        operationId,
         sourceHostId,
         targetHostId,
         targetLabel,
@@ -588,10 +601,8 @@ function useContinueMutation(
         retry: () => retryRef.current?.(),
       });
     }
-    // One id per press: the mutation's own retry (and a lost answer) reuses
-    // it, so the server moves the chat at most once for this press.
     mutate(
-      { operationId: crypto.randomUUID() },
+      { operationId },
       onClose === null ? undefined : { onSettled: onClose },
     );
   }, [
