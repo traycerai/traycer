@@ -14,9 +14,14 @@ import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import { useOpenLink } from "@/lib/links/open-link";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { useConfigurationIsPersonal } from "./configuration-source";
 import { ConnectorCountButton } from "./connector-count-button";
 import { ConnectorReturnControls } from "./connector-return-controls";
 import { ConnectorMark } from "./connector-mark";
+import { dropSecondPress } from "./drop-second-press";
+import { useConfigurationName } from "./mcp-servers-model";
+import { disconnectReach, disconnectTitle } from "./mcp-skills-copy";
 
 export function GithubFeedback({
   connection,
@@ -147,6 +152,71 @@ function AccountSummary({
         <span className="sr-only">{COPY.connected}</span>
       ) : null}
     </span>
+  );
+}
+
+/** An account as its Disconnect question names it: others may stay connected. */
+function accountEntry(account: GithubConnectorAccount): string {
+  return account.accountLogin === null
+    ? "this GitHub account"
+    : `${account.accountLogin} on GitHub`;
+}
+
+/** The account as it stood at the press is the one a Disconnect sends. */
+interface DisconnectQuestion {
+  readonly account: GithubConnectorAccount;
+  readonly button: HTMLButtonElement;
+}
+
+function useDisconnectQuestion(canEdit: boolean) {
+  const [asking, setAsking] = useState<DisconnectQuestion | null>(null);
+  // Only a press asks: a question that closed under the person stays closed.
+  if (asking !== null && !canEdit) setAsking(null);
+  return {
+    asking,
+    // The second press of a double press must neither answer the question
+    // the first opened nor reach the page behind one the first closed.
+    setAsking: (next: DisconnectQuestion | null): void => {
+      dropSecondPress();
+      setAsking(next);
+    },
+  };
+}
+
+function DisconnectAccountQuestion(props: {
+  readonly asking: DisconnectQuestion | null;
+  readonly onClose: () => void;
+  readonly onConfirm: (
+    account: GithubConnectorAccount,
+    button: HTMLButtonElement,
+  ) => void;
+}) {
+  const { asking } = props;
+  const personal = useConfigurationIsPersonal();
+  const name = useConfigurationName();
+  if (asking === null) return null;
+  const entry = accountEntry(asking.account);
+  return (
+    <ConfirmDestructiveDialog
+      open
+      onOpenChange={props.onClose}
+      title={disconnectTitle(entry)}
+      description={
+        // Bots already don't work with an account that is off.
+        asking.account.status === "connected"
+          ? disconnectReach(personal, name, entry)
+          : null
+      }
+      cascadeSummary={null}
+      actionLabel={COPY.disconnect}
+      isPending={false}
+      blockedReason={null}
+      returnFocusTo={asking.button}
+      onConfirm={() => {
+        props.onClose();
+        props.onConfirm(asking.account, asking.button);
+      }}
+    />
   );
 }
 
@@ -289,6 +359,7 @@ export function GithubConnectorRow({
       removing.current = null;
     }
   });
+  const { asking, setAsking } = useDisconnectQuestion(canEdit);
   function disconnect(
     account: GithubConnectorAccount,
     button: HTMLButtonElement,
@@ -297,6 +368,15 @@ export function GithubConnectorRow({
     setPressed({ kind: "disconnect", linkId: account.linkId });
     removing.current = button;
     connection.disconnect(account);
+  }
+  /** A request is cancelled at once. A connected account is asked about first. */
+  function pressDisconnect(
+    account: GithubConnectorAccount,
+    button: HTMLButtonElement,
+  ) {
+    if (githubAccountActions(account.status, account.statusReason).cancel)
+      disconnect(account, button);
+    else if (!connection.busy) setAsking({ account, button });
   }
   const github = connection.row?.github;
   const accounts = github?.accounts ?? [];
@@ -356,7 +436,7 @@ export function GithubConnectorRow({
                   setPressed({ kind: "connect", linkId: account.linkId });
                   connection.connect();
                 }}
-                onDisconnect={disconnect}
+                onDisconnect={pressDisconnect}
                 canEdit={canEdit ? !focused : false}
               />
             ))}
@@ -368,6 +448,11 @@ export function GithubConnectorRow({
         />
         {children}
       </div>
+      <DisconnectAccountQuestion
+        asking={asking}
+        onClose={() => setAsking(null)}
+        onConfirm={disconnect}
+      />
     </div>
   );
 }

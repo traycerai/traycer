@@ -374,8 +374,8 @@ function mountOverStore(opened: Opened): () => Promise<void> {
           pendingUserMessages: [],
           withdrawnMessageId: null,
           liveAssistantMessage: state.liveAssistantMessage,
-          activeTurn: null,
-          runStatus: "idle",
+          activeTurn: state.activeTurn,
+          runStatus: state.runStatus,
           setupCardWindows: [],
         },
         DISPLAY_CONTEXT,
@@ -451,6 +451,45 @@ function asksFor(opened: Opened, since: number, ordinal: number): boolean {
   );
 }
 
+/** A turn starts after `p-1` and writes only to itself. */
+function startSilentTurn(callbacks: ChatStreamCallbacks, turnId: string): void {
+  callbacks.onTurnStateChanged({
+    kind: "turnStateChanged",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    runStatus: "running",
+    activeTurn: {
+      agentMode: "regular",
+      sameTurnSteeringSupported: false,
+      turnId,
+      status: "running",
+      harnessId: "claude",
+      model: "m",
+      profileId: null,
+      userMessageId: "p-1",
+      startedAt: 5,
+      updatedAt: 5,
+      reasoningEffort: null,
+      serviceTier: null,
+    },
+    turnInProgress: true,
+    sendWouldQueue: false,
+  });
+  callbacks.onBlockDelta({
+    kind: "blockDelta",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    event: {
+      type: "text.delta",
+      blockId: "live-text",
+      timestamp: 6,
+      delta: "Thinking.",
+    },
+  });
+}
+
 describe("the bots view over the session store", () => {
   it("asks for a send to the person that a turn's transient live copy missed, and draws it once loaded", async () => {
     const opened = openStore();
@@ -465,41 +504,7 @@ describe("the bots view over the session store", () => {
     );
     // A turn runs, writes a text and starts a send whose completion never
     // arrives, then ends: the store keeps its live copy, which is silent.
-    callbacks.onTurnStateChanged({
-      kind: "turnStateChanged",
-      hasBinaryPayload: false,
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
-      runStatus: "running",
-      activeTurn: {
-        agentMode: "regular",
-        sameTurnSteeringSupported: false,
-        turnId: "first-send",
-        status: "running",
-        harnessId: "claude",
-        model: "m",
-        profileId: null,
-        userMessageId: "p-1",
-        startedAt: 5,
-        updatedAt: 5,
-        reasoningEffort: null,
-        serviceTier: null,
-      },
-      turnInProgress: true,
-      sendWouldQueue: false,
-    });
-    callbacks.onBlockDelta({
-      kind: "blockDelta",
-      hasBinaryPayload: false,
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
-      event: {
-        type: "text.delta",
-        blockId: "live-text",
-        timestamp: 6,
-        delta: "Thinking.",
-      },
-    });
+    startSilentTurn(callbacks, "first-send");
     callbacks.onTurnStateChanged({
       kind: "turnStateChanged",
       hasBinaryPayload: false,
@@ -580,6 +585,97 @@ describe("the bots view over the session store", () => {
     await refresh();
 
     expect(screen.queryByText("All done.")).not.toBeNull();
+    opened.handle.dispose();
+  });
+
+  it("keeps a running silent turn undrawn when its body comes back incomplete and the index is then rebuilt", async () => {
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    callbacks.onConnectionStatus("open", null, null, null);
+    callbacks.onWindowedSnapshot(
+      snapshot({
+        rowCount: 2,
+        tailFromOrdinal: 0,
+        tail: [sendTurn("sent", 1), person("p-1", 2)],
+      }),
+    );
+    callbacks.onSkeletonChunk(
+      skeletonChunk([
+        turnEntry("sent", 1, "d-sent"),
+        personEntry("p-1", 2, {}),
+      ]),
+    );
+    startSilentTurn(callbacks, "running");
+    const refresh = mountOverStore(opened);
+    const greyOrdinalsAfter = async (change: () => void) => {
+      act(change);
+      await refresh();
+      return Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '[data-testid="chat-transcript-placeholder-row"]',
+        ),
+        (node) => node.dataset.ordinal,
+      );
+    };
+    const indexChanged = (
+      indexRevision: number,
+      changes: Parameters<ChatStreamCallbacks["onIndexChanged"]>[0]["changes"],
+    ): void =>
+      callbacks.onIndexChanged({
+        kind: "indexChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        epoch: 1,
+        rowCount: 3,
+        indexRevision,
+        changes,
+      });
+
+    expect(
+      await greyOrdinalsAfter(() =>
+        indexChanged(1, [
+          {
+            type: "appended",
+            entries: [turnEntry("running", 5, "d-running-1")],
+          },
+        ]),
+      ),
+    ).toEqual([]);
+    const request = opened.requests.at(-1);
+    if (request === undefined)
+      throw new Error("the last row was not asked for");
+    expect(request.fromOrdinal).toBe(2);
+
+    const running = ["assistant:running"];
+    expect(
+      await greyOrdinalsAfter(() =>
+        callbacks.onRange({
+          kind: "range",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          range: {
+            requestId: request.requestId,
+            epoch: 1,
+            fromOrdinal: 2,
+            rowIds: running,
+            incompleteRowIds: running,
+            messages: [silentTurn("running", 5)],
+            events: [],
+            rowContext: {},
+            reachedStart: false,
+            reachedEnd: true,
+          },
+        }),
+      ),
+    ).toEqual([]);
+    expect(
+      await greyOrdinalsAfter(() => indexChanged(2, [{ type: "reindexed" }])),
+    ).toEqual([]);
+    expect(opened.handle.store.getState().transcriptWindow.invalidated).toBe(
+      true,
+    );
     opened.handle.dispose();
   });
 

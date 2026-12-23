@@ -551,6 +551,7 @@ function courierRenderedMessages(input: {
 function useBotTailStart(
   transcript: TranscriptWindow | null,
   populated: boolean,
+  drawnEnd: number | null,
 ): number {
   const rowCount = transcript?.rowCount ?? 0;
   const gap = useMemo(
@@ -566,13 +567,14 @@ function useBotTailStart(
   // epochs. Reserve their space up to the length of the new transcript.
   // A void announces a new length before any range can be planned. If
   // mounted mid-void, only the carried index describes the previous list.
+  // The rows after the last one drawn took no space, so they reserve none.
   const waitingForIndex = populated && transcript?.invalidated;
   const [held, setHeld] = useState(
     waitingForIndex ? transcript.carriedSkeleton.length : start,
   );
   const boundary = Math.min(
     rowCount,
-    waitingForIndex ? held : Math.max(start, held),
+    waitingForIndex ? Math.min(held, drawnEnd ?? held) : Math.max(start, held),
   );
   if (held !== boundary) setHeld(boundary);
   return boundary;
@@ -666,6 +668,7 @@ function courierRowView({
 }): TranscriptRowView {
   const drawnIds = new Set(drawn.map((message) => message.id));
   const withheldRowIds = new Set<string>();
+  const silentLiveRowIds = new Set<string>();
   for (const message of messages) {
     if (drawnIds.has(message.id)) continue;
     // A turn's transient live copy is not its body: the stored turn can hold
@@ -674,6 +677,7 @@ function courierRowView({
       message.persistentMessageId !== null &&
       isTransientLiveAssistantMessageId(message.persistentMessageId)
     ) {
+      silentLiveRowIds.add(message.id);
       continue;
     }
     withheldRowIds.add(message.id);
@@ -699,6 +703,17 @@ function courierRowView({
       (cut?.kind !== "fold" || entry.createdAt >= cut.before));
   const rememberedOmitted = (entry: RowSkeletonEntry): boolean =>
     omittedRowMemory.isOmitted({ entry, transcript, exchangePeers });
+  // The store fetches the last row without the viewport, and a void index
+  // fetches nothing until it is replaced, so in both a placeholder for a turn
+  // whose live copy draws nothing loads no sooner and only flashes.
+  const hidesSilentLiveRow = (
+    entry: RowSkeletonEntry,
+    ordinal: number,
+  ): boolean =>
+    drawn.length > 0 &&
+    silentLiveRowIds.has(entry.rowId) &&
+    transcript !== null &&
+    (transcript.invalidated || ordinal === transcript.rowCount - 1);
   const hidesIndexedRow = (entry: RowSkeletonEntry): boolean =>
     canHide(entry) &&
     (courierHidesUnloadedRow(entry) || rememberedOmitted(entry));
@@ -717,7 +732,10 @@ function courierRowView({
       }
       if (entry === null) return false;
       if (courierHidesUnloadedRow(entry)) return true;
-      return !holdsSavedPlace(entry) && rememberedOmitted(entry);
+      return (
+        !holdsSavedPlace(entry) &&
+        (rememberedOmitted(entry) || hidesSilentLiveRow(entry, ordinal))
+      );
     },
   };
 }
@@ -3409,9 +3427,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
     return omitted.size === 0 ? EMPTY_DEPENDENT_OMITTED_ROW_IDS : omitted;
   }, [projectBotRows, renderedMessages, viewMessages]);
+  // Where the list's rows ended before the index was voided.
+  const [drawnEnd, setDrawnEnd] = useState<number | null>(null);
   const tailStart = useBotTailStart(
     projectBotRows ? transcriptWindow : null,
     renderedMessages.length > 0,
+    drawnEnd,
   );
   const rowView = useMemo(
     () =>
@@ -3469,6 +3490,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       transcriptWindow,
     ],
   );
+  if (projectBotRows && transcriptWindow?.invalidated === false) {
+    const last = chatRows.findLast((row) => row.ordinal !== null)?.ordinal;
+    const end = last === undefined || last === null ? null : last + 1;
+    if (drawnEnd !== end) setDrawnEnd(end);
+  }
 
   const firstRowMount = useRef<((row: HTMLElement) => void) | null>(null);
   const foldRow = useRef<HTMLDivElement | null>(null);

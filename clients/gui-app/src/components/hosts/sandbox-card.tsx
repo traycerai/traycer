@@ -41,6 +41,7 @@ import {
   sandboxCreatorName,
   sandboxGuestConfigFailure,
   sandboxGuestConfigFailureReason,
+  sandboxLowDiskLine,
   sandboxHostVouches,
   sandboxCardRestingRetentionLine,
   sandboxIdleLine,
@@ -399,6 +400,7 @@ export function SandboxHeaderNotices(props: {
             testId="sandbox-card-session-notice"
           />
           <SandboxWithdrawalNotice summary={summary} />
+          <SandboxLowDiskNotice summary={summary} />
           <SandboxGuestConfigFailure summary={summary} />
         </>
       )}
@@ -700,6 +702,21 @@ function SandboxWithdrawalNotice(props: {
   return (
     <p
       data-testid="sandbox-card-withdrawal"
+      className="rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 mb-3 text-ui-xs leading-snug wrap-anywhere text-warning-foreground"
+    >
+      {line}
+    </p>
+  );
+}
+
+function SandboxLowDiskNotice(props: {
+  readonly summary: SandboxSummary;
+}): ReactNode {
+  const line = sandboxLowDiskLine(props.summary);
+  if (line === null) return null;
+  return (
+    <p
+      data-testid="sandbox-card-low-disk"
       className="rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 mb-3 text-ui-xs leading-snug wrap-anywhere text-warning-foreground"
     >
       {line}
