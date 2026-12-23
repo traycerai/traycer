@@ -487,6 +487,36 @@ function ProfileApiKeyForm(props: {
   );
 }
 
+/**
+ * Why this account cannot be switched here, or null when it can. The host
+ * names a sign-in method on the computer's own Antigravity account only while
+ * the Antigravity CLI is signed in, and refuses another sign-in there.
+ */
+function switchAccountHeldReason(props: {
+  readonly providerId: ProviderId;
+  readonly profile: ProviderProfile;
+  readonly offersSignIns: boolean;
+  readonly canOauth: boolean;
+  readonly oauthUnavailableHint: string | null;
+}): string | null {
+  if (!props.canOauth) {
+    return (
+      props.oauthUnavailableHint ??
+      (props.offersSignIns
+        ? "Switch account requires a local computer with browser sign-in available."
+        : "Switch account requires a local host with browser sign-in available.")
+    );
+  }
+  if (
+    props.providerId === "antigravity" &&
+    props.profile.kind === "ambient" &&
+    (props.profile.antigravityAuthMethod ?? null) !== null
+  ) {
+    return "To use another account, sign out in the Antigravity CLI or add a profile.";
+  }
+  return null;
+}
+
 function ProfileEditAccountSection(props: {
   readonly providerId: ProviderId;
   readonly state: ProviderCliState;
@@ -528,6 +558,7 @@ function ProfileEditAccountSection(props: {
     );
   }
 
+  const heldReason = switchAccountHeldReason(props);
   return (
     <>
       <ProfileLaunchCommandBlock
@@ -535,14 +566,7 @@ function ProfileEditAccountSection(props: {
         launchCommand={props.profile.launchCommand}
       />
       <TooltipWrapper
-        label={
-          props.canOauth
-            ? null
-            : (props.oauthUnavailableHint ??
-              (props.offersSignIns
-                ? "Switch account requires a local computer with browser sign-in available."
-                : "Switch account requires a local host with browser sign-in available."))
-        }
+        label={heldReason}
         side="top"
         sideOffset={6}
         align={undefined}
@@ -553,7 +577,7 @@ function ProfileEditAccountSection(props: {
             aria-label="Switch account"
             className="group flex w-full items-center gap-3 rounded-lg border border-border/60 bg-foreground/3 p-3 text-left transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-50"
             disabled={
-              !props.canOauth ||
+              heldReason !== null ||
               props.savePending ||
               (!props.offersSignIns && props.invalid)
             }
