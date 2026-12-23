@@ -98,12 +98,11 @@ export function useArtboardEdit(artifactId: string) {
         throw new Error("The selection changed. Select the elements again.");
       // A previous queued edit may have inserted its tid. Reuse that identity,
       // but never borrow a new selection's offset or its served revision.
-      const element = canReuseSelection(current, selection)
-        ? current.element
-        : selection.element;
+      const tid =
+        selection.element.tid ??
+        (canReuseSelection(current, selection) ? current.element.tid : null);
       let locator: ArtboardElementLocator | null = null;
-      if (element.tid !== null && !structural)
-        locator = { kind: "tid", tid: element.tid };
+      if (tid !== null && !structural) locator = { kind: "tid", tid };
       else if (selection.element.marker !== null)
         locator = {
           kind: "position",
@@ -120,7 +119,7 @@ export function useArtboardEdit(artifactId: string) {
         boardPath: selection.boardPath,
         servedSha256: selection.servedSha256,
         locator,
-        fallbackTid: element.tid,
+        fallbackTid: tid,
         edit,
       };
     },

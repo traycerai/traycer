@@ -47,6 +47,8 @@ export interface AnchoredCommentDraft extends AnchoredDraftOwner {
   readonly generatedText?: boolean;
   readonly submitting?: boolean;
   readonly submission?: CreateCommentThreadVariables;
+  /** The id written into the page for this comment, not yet its anchor. */
+  readonly insertedId?: string;
   readonly content?: JsonContent;
 }
 

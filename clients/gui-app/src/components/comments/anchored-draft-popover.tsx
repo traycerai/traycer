@@ -98,13 +98,10 @@ const SAVE_COMMENT_FAILED = "The comment could not be saved. Try again.";
 function preparedCommentIsCurrent(
   epicId: string,
   draft: AnchoredCommentDraft,
-  isFrameDocumentCurrent: (() => boolean) | undefined,
 ): boolean {
   const current = useAnchoredDraftStore.getState().byEpicId[epicId];
   return (
-    current?.draftId === draft.draftId &&
-    current.selection === draft.selection &&
-    (isFrameDocumentCurrent?.() ?? true)
+    current?.draftId === draft.draftId && current.selection === draft.selection
   );
 }
 
@@ -322,7 +319,7 @@ export function AnchoredDraftPopover(
   }, [draft, paneContainer, insets, props.anchorElement]);
   const prepareAnchor = async (
     target: AnchoredCommentDraft,
-    isCurrent: () => boolean,
+    isPageCurrent: () => boolean,
   ): Promise<CommentAnchor | null> => {
     const anchor = target.anchor;
     if (anchor.kind === "artifact" || anchor.kind === "canvas-point")
@@ -342,11 +339,23 @@ export function AnchoredDraftPopover(
       setFailure({ draftId: target.draftId, computerNeeded: true });
       return null;
     }
+    const { selection } = target;
+    const insertion = { kind: "insert-tid-only" } as const;
+    /** Writes nothing: the server only looks for the element with this id. */
+    const findInserted = async (tid: string): Promise<CommentAnchor | null> => {
+      const found = await edit.mutateAsync({
+        selection: { ...selection, element: { ...selection.element, tid } },
+        edit: insertion,
+      });
+      if (found.ok) return { ...anchor, elementId: tid };
+      setFailure({ draftId: target.draftId, text: found.detail });
+      return null;
+    };
+    if (target.insertedId !== undefined) return findInserted(target.insertedId);
     const result = await edit.mutateAsync({
-      selection: target.selection,
-      edit: { kind: "insert-tid-only" },
+      selection,
+      edit: insertion,
     });
-    if (!isCurrent()) return null;
     if (!result.ok) {
       setFailure({ draftId: target.draftId, text: result.detail });
       return null;
@@ -358,6 +367,11 @@ export function AnchoredDraftPopover(
       });
       return null;
     }
+    // A later press uses this id: the page now differs from the one picked in,
+    // so the server would refuse to write another.
+    useAnchoredDraftStore
+      .getState()
+      .updateDraft(epicId, target.draftId, { insertedId: result.tid });
     if (
       props.onTidInserted !== undefined &&
       target.selection.element.marker !== null
@@ -371,7 +385,12 @@ export function AnchoredDraftPopover(
         sha256After: result.sha256After,
         splices: result.splices,
       });
-    return { ...anchor, elementId: result.tid };
+    // Traycer cloud can show the page with the new id before it answers, which
+    // loads the page again. The id is on the element that was picked, but
+    // someone else may have changed the page since.
+    return isPageCurrent()
+      ? { ...anchor, elementId: result.tid }
+      : findInserted(result.tid);
   };
   const submit = async (content: JsonContent): Promise<void> => {
     if (draft === null) return;
@@ -409,17 +428,14 @@ export function AnchoredDraftPopover(
       draft,
       props.captureFrameDocument,
     );
-    const isCurrent = () =>
-      currentHostClient.current?.getActiveHostId() === hostId &&
-      preparedCommentIsCurrent(epicId, draft, isFrameDocumentCurrent);
     let outcomeUnknown = false;
-    await prepareAnchor(draft, isCurrent)
+    await prepareAnchor(current, () => isFrameDocumentCurrent?.() ?? true)
       .then(async (anchor) => {
-        if (!isCurrent()) {
+        if (anchor === null || !preparedCommentIsCurrent(epicId, draft)) return;
+        if (currentHostClient.current?.getActiveHostId() !== hostId) {
           setFailure({ draftId: draft.draftId, text: SAVE_COMMENT_FAILED });
           return;
         }
-        if (anchor === null) return;
         useAnchoredDraftStore
           .getState()
           .updateDraft(epicId, draft.draftId, { anchor });

@@ -91,8 +91,15 @@ async function serveArtifactFromPage(page: Page): Promise<void> {
 }
 
 async function open(page: Page): Promise<void> {
+  await openFrom(page, "computer");
+}
+
+async function openFrom(
+  page: Page,
+  server: "computer" | "cloud",
+): Promise<void> {
   await serveArtifactFromPage(page);
-  await page.goto(fixture("html-artifact-comment-mode"));
+  await page.goto(`${fixture("html-artifact-comment-mode")}?server=${server}`);
   await expect(pageFrame(page).locator("#counter")).toHaveText("count 0");
   await expect(commentsButton(page)).toHaveAttribute("aria-pressed", "false");
   await expect(zoomReadout(page)).toHaveValue("100%");
@@ -680,6 +687,13 @@ async function postedThreadId(page: Page): Promise<string> {
 /** Hover, pick, and post. The pin is the comment's, and the document is the one already loaded. */
 async function commentOn(page: Page, selector: string): Promise<string> {
   const loaded = (await memory(page)).loadId;
+  const threadId = await postCommentOn(page, selector);
+  expect((await memory(page)).loadId).toBe(loaded);
+  return threadId;
+}
+
+/** Hover, pick, and post with one press. */
+async function postCommentOn(page: Page, selector: string): Promise<string> {
   await hoverElement(page, selector);
   await clickInPage(page, selector);
   const dialog = page.getByRole("dialog", { name: "New comment" });
@@ -691,7 +705,6 @@ async function commentOn(page: Page, selector: string): Promise<string> {
   await expect(dialog).toHaveCount(0);
   const threadId = await postedThreadId(page);
   await expect(pin(page, threadId)).toBeVisible();
-  expect((await memory(page)).loadId).toBe(loaded);
   return threadId;
 }
 
@@ -715,6 +728,24 @@ test("a comment on the entry page is adopted without reloading it", async ({
   // without scrolling down to the deep section.
   await expect(pin(page, "thread-top")).toBeVisible();
 });
+
+// Which comes first differs between servers and, on Traycer cloud, from one
+// time to the next: the answer with the new id, or the page that has it.
+for (const server of ["computer", "cloud"] as const)
+  test(`comments on elements with no id are saved at the first press when a ${server} serves the page`, async ({
+    page,
+  }) => {
+    await openFrom(page, server);
+    await setComments(page, true);
+    const loaded = (await memory(page)).loadId;
+
+    const first = await postCommentOn(page, "#fresh");
+    const second = await postCommentOn(page, "#fold-summary");
+
+    await expect(pin(page, first)).toBeVisible();
+    expect(second).not.toBe(first);
+    expect((await memory(page)).loadId === loaded).toBe(server === "computer");
+  });
 
 test("each page shows only its own pins, and Back and Home keep that", async ({
   page,
