@@ -128,8 +128,29 @@ vi.mock(
     }),
   }),
 );
+const teamList = vi.hoisted(() => ({
+  role: "admin" as "admin" | "editor" | "viewer" | null,
+  success: true,
+}));
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
-  useEnvironmentListQuery: () => ({ data: undefined }),
+  useEnvironmentListQuery: () => ({
+    isEnabled: true,
+    isSuccess: teamList.success,
+    data: {
+      environments: [
+        {
+          environmentId: "env-team",
+          ownerKind: "organization",
+          effectiveRole: teamList.role,
+        },
+        {
+          environmentId: "env-other",
+          ownerKind: "organization",
+          effectiveRole: "admin",
+        },
+      ],
+    },
+  }),
 }));
 vi.mock("@/components/settings/move-sheet", () => ({
   MoveSheet: () => null,
@@ -998,6 +1019,8 @@ describe("<SettingsSidebar /> Environment pick", () => {
   });
 
   afterEach(() => {
+    teamList.role = "admin";
+    teamList.success = true;
     cleanup();
     useSettingsEnvironmentPickStore.setState({
       pick: null,
@@ -1070,7 +1093,32 @@ describe("<SettingsSidebar /> Environment pick", () => {
     expect(environmentRows()).toEqual(LOCAL_ROWS);
   });
 
-  it("shows Message review and Members when a team is picked", async () => {
+  it.each([
+    ["editor", true],
+    ["viewer", true],
+    [null, true],
+    ["admin", false],
+  ] as const)(
+    "hides Message review with role %s and list success %s while keeping Members",
+    async (role, success) => {
+      teamList.role = role;
+      teamList.success = success;
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "team", environmentId: "env-team" },
+      });
+      await renderRail();
+      expect(present("members")).toBe(true);
+      expect(present("message-review")).toBe(false);
+      fireEvent.change(screen.getByRole("combobox"), {
+        target: { value: "Message review" },
+      });
+      expect(
+        screen.queryByRole("option", { name: /Message review/ }),
+      ).toBeNull();
+    },
+  );
+
+  it("shows Message review and Members to the selected team's admin", async () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "team", environmentId: "env-team" },
     });
@@ -1083,5 +1131,9 @@ describe("<SettingsSidebar /> Environment pick", () => {
       ...PERSONAL_ROWS.slice(5),
       "Members",
     ]);
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "Message review" },
+    });
+    expect(screen.getByRole("option", { name: /Message review/ })).toBeTruthy();
   });
 });

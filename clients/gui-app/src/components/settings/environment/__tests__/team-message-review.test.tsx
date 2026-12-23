@@ -1966,9 +1966,7 @@ describe("TeamMessageReview", () => {
         { wrapper: harness.Wrapper },
       );
       await screen.findByText("mounted");
-      expect(
-        screen.queryByRole("button", { name: "Open review queue" }),
-      ).toBeNull();
+      expect(screen.queryByTestId("inline-review-queue")).toBeNull();
       expect(authn.gets).toBe(0);
     }
 
@@ -1990,19 +1988,33 @@ describe("TeamMessageReview", () => {
       await expectNothingShown(personalPoolSource());
     });
 
-    it("opens the team's queue in a release build without loading the policy editor", async () => {
+    it("leaves a notification opening in control until it closes", async () => {
+      const { view } = mountReview(teamSource("admin"), SAVED);
+      await screen.findByLabelText("Judge instructions");
+      const store = useA2aReviewQueueStore.getState;
+      const first = store().signal;
+      act(() => store().open({ hostId: null, environmentId: ENV_B }));
+      expect(first?.aborted).toBe(true);
+      expect(store().target?.environmentId).toBe(ENV_B);
+      act(() => store().close());
+      expect(store().target?.environmentId).toBe(ENV_A);
+      expect(store().signal?.aborted).toBe(false);
+      act(() => store().open({ hostId: null, environmentId: ENV_B }));
+      view.unmount();
+      expect(store().target?.environmentId).toBe(ENV_B);
+    });
+
+    it("shows the queue alongside judge instructions in a release build and retires it on exit", async () => {
       vi.stubEnv("DEV", false);
-      const { authn } = mountReview(teamSource("admin"), SAVED);
-
-      await userEvent.click(
-        await screen.findByRole("button", { name: "Open review queue" }),
-      );
-
-      expect(useA2aReviewQueueStore.getState().target).toEqual({
-        hostId: null,
-        environmentId: ENV_A,
-      });
-      expect(authn.gets).toBe(0);
+      const { view } = mountReview(teamSource("admin"), SAVED);
+      expect(await screen.findByLabelText("Judge instructions")).toBeTruthy();
+      expect(screen.getByTestId("inline-review-queue")).toBeTruthy();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      const { target, signal } = useA2aReviewQueueStore.getState();
+      expect(target?.environmentId).toBe(ENV_A);
+      expect(signal?.aborted).toBe(false);
+      view.unmount();
+      expect(signal?.aborted).toBe(true);
     });
   });
 });

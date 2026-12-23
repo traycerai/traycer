@@ -4580,9 +4580,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       harness is the fan-out `useRefreshHarnessCatalog` keeps behind an explicit
       user action.
 - `Message review` (section id `message-review`, route
-  `/settings/message-review`) is offered for a selected team. Verified team
-  admins can open its review queue, and development builds also offer the
-  screening policy editor.
+  `/settings/message-review`) appears in the sidebar only for admins of
+  the selected team. Verified team admins can review messages inline, edit **Judge instructions** and choose
+  the review mode in all builds. Turning on Auto requires a positive
+  availability check. Notifications can still open the queue in a dialog.
 - `Permissions` (section id `permissions`, route `/settings/permissions`,
   `panels/permissions-settings-panel.tsx`) How much an agent may do on its own,
   and who reviews the rest; on Personal its subtitle reads "What your agents
