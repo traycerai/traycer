@@ -74,6 +74,7 @@ import {
 import type {
   DeletedSkill,
   NewSkillsMode,
+  SkillList,
   SkillDerivation,
   SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
@@ -259,6 +260,7 @@ export function SkillsPage(props: {
 /** The list as last read. */
 interface ReadList {
   readonly newSkillsMode: NewSkillsMode;
+  readonly newSkillsIn: SkillList["newSkillsIn"];
   readonly rows: readonly ListRow[];
   /** What Needs approval lists. */
   readonly waiting: readonly WaitingRow[];
@@ -290,6 +292,7 @@ function useSkillLists(environment: SkillsPickEnvironment) {
       ? null
       : {
           newSkillsMode: answer.newSkillsMode,
+          newSkillsIn: answer.newSkillsIn,
           rows: listRows(environment, answer),
           waiting: waitingRows(environment, answer.skills),
         };
