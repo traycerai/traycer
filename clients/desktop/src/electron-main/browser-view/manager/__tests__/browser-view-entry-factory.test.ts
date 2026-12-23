@@ -189,6 +189,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
   return {
     agentFocus,
     contents,
+    debugSessions,
     entry,
     setWindowOpenHandler,
     send,
@@ -502,6 +503,28 @@ describe("BrowserViewEntryFactory", () => {
     contents.emit("input-event", {}, guestInput("touchEnd", 0));
     contents.emit("input-event", {}, guestInput("touchEnd", 0));
     expect(observed).toEqual(["scroll", "press", "release"]);
+  });
+
+  it("tells the tab's debug session that a scroll began, which a pinch's touch signal can leave out", () => {
+    const { contents, debugSessions, entry } = createHarness({ now: 0 }, false);
+    const scrolled = vi.spyOn(
+      debugSessions.ensure(entry),
+      "notifyTouchScrollStarted",
+    );
+
+    contents.emit(
+      "input-event",
+      {},
+      guestInput("touchScrollStarted", FROM_DEBUGGER),
+    );
+    expect(scrolled).not.toHaveBeenCalled();
+    contents.emit(
+      "input-event",
+      {},
+      guestInput("gestureScrollBegin", FROM_DEBUGGER),
+    );
+
+    expect(scrolled).toHaveBeenCalledTimes(1);
   });
 
   it("does not observe a buttonless press as desktop input", () => {

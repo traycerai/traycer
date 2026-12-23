@@ -240,7 +240,7 @@ describe("words kept on the device and restored where they were typed", () => {
       },
     );
     const held = (suite.timeouts ??= captureTimeouts(
-      [RESTORE_HOLD_MS],
+      [RESTORE_HOLD_MS, 30_000],
       "open-epic/session-registry.ts",
     ));
     const opening = startWorld({
@@ -266,6 +266,8 @@ describe("words kept on the device and restored where they were typed", () => {
       expect(second.rig.snapshot().shown).toEqual(line(MORE));
       refusePlacement = false;
       second.closeTab();
+      expect(held.fire(30_000)).toBe(1);
+      expect(second.peekHandle()).toBeNull();
       const reopened = await second.open();
       await waitFor(() =>
         expect(second.occurrences(reopened.snapshot().shown ?? [], WORDS)).toBe(

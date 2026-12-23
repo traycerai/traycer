@@ -190,7 +190,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
         method: "Input.dispatchTouchEvent",
         params: {
           type: "touchStart",
-          touchPoints: [{ x: 12, y: 24, id: 7 }],
+          touchPoints: [{ x: 12, y: 24, id: 0 }],
         },
       }),
     );

@@ -41,6 +41,8 @@ export interface DesktopTouchZoomPort {
   readonly onBindingCalled: (
     listener: (params: Record<string, unknown>) => void,
   ) => () => void;
+  /** Cancels the touch for the tab's page. */
+  readonly cancelTouch: () => Promise<void>;
   readonly onRenewed: (listener: (attached: boolean) => void) => () => void;
   readonly now: () => number;
 }
@@ -615,6 +617,13 @@ export class DesktopTouchZoom {
       }
     }
 
+    // The step names the fingers that lifted. Those left are measured afresh
+    // at their next move.
+    if (input.type === "touchEnd" && plan.nextContactCount > 0) {
+      this.pinch = null;
+      return {};
+    }
+
     // Once a pinch took the gesture the page gets no raw touches, so a finger
     // left alone moves the page from here too, at the scale the pinch left.
     const contacts = plan.nextContactCount;
@@ -726,13 +735,7 @@ export class DesktopTouchZoom {
             this.awaitingZoomEndLift = true;
             if (!this.pinchConsumedGesture) {
               this.pinchConsumedGesture = true;
-              await this.port
-                .sendCommand(
-                  "Input.dispatchTouchEvent",
-                  { type: "touchCancel", touchPoints: [] },
-                  undefined,
-                )
-                .catch(() => undefined);
+              await this.port.cancelTouch();
             }
             const freshVp = await this.port.readViewportMetrics();
             if (freshVp !== null && stepCurrent()) {
