@@ -1122,6 +1122,41 @@ describe.each(paths)(
   },
 );
 
+describe.each(paths)(
+  "words typed on after the server took in this computer's saved copy, on the %s path",
+  (path) => {
+    const words = (from: number, to: number): string[] =>
+      Array.from({ length: to - from + 1 }, (_, at) => ` word${from + at}`);
+    const line = (count: number): Node =>
+      P("Start." + words(1, count).join(""));
+
+    // The server holds as many words as the window had last saved, or more.
+    it.each([
+      { server: 35, saved: 35, typedTo: 160 },
+      { server: 73, saved: 73, typedTo: 160 },
+      { server: 73, saved: 35, typedTo: 160 },
+      { server: 73, saved: 72, typedTo: 160 },
+      { server: 160, saved: 73, typedTo: 160 },
+      { server: 73, saved: 73, typedTo: 241 },
+    ])(
+      "keeps every word once when the server has $server, the window started from $saved and typed to $typedTo",
+      ({ server, saved, typedTo }) => {
+        const typedOn = words(saved + 1, typedTo);
+        for (const edits of [typedOn, [typedOn.join("")]]) {
+          const writer = writerOf([P("First."), line(saved), P("Last.")]);
+          for (const edit of edits)
+            writer.edit(() => appendAt(writer.doc, [1], edit));
+          const head = replica(201, [P("First."), line(server), P("Last.")]);
+          const { after } = stage(path, head, writer.held, new OwedBodyWork());
+          expect(shape(after)).toEqual(
+            [P("First."), line(typedTo), P("Last.")].map(html),
+          );
+        }
+      },
+    );
+  },
+);
+
 describe("a carry from an empty document", () => {
   /** The writer's carry onto `head`, with the server's copy known or not. */
   function carryOnto(
