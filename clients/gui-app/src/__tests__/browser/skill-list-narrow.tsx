@@ -11,7 +11,6 @@ import {
   skillListSchema,
   type SkillList,
 } from "@/lib/skill-store/skill-store-answers";
-import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { TestRouterProvider } from "../with-test-router";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -44,7 +43,6 @@ const ENVIRONMENT = {
   name: "Acme",
   personal: false,
 } as const;
-const PICK = environmentPick(ENVIRONMENT);
 
 const WIDTH_PX = Number(
   new URLSearchParams(window.location.search).get("width"),
@@ -247,12 +245,12 @@ export function SkillListPage(): ReactNode {
         />
       )}
       <SkillListTab
-        pick={PICK}
+        environment={ENVIRONMENT}
         rows={rows}
         failed={false}
         onRetry={noop}
         view={OPENING_VIEW}
-        onSearch={noop}
+        onView={noop}
         onOpen={noop}
       />
     </div>

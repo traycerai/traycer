@@ -246,7 +246,6 @@
   "browser-tests/side-strip-unread-name-style.spec.ts": 12.4,
   "browser-tests/sign-in-theme-contrast.spec.ts": 93.7,
   "browser-tests/skill-list-narrow.spec.ts": 24.1,
-  "browser-tests/skills-picker-fit.spec.ts": 20.5,
   "browser-tests/soundtrack-output.spec.ts": 5.8,
   "browser-tests/soundtrack-playback-controls.spec.ts": 18.6,
   "browser-tests/soundtrack-recording.spec.ts": 50.2,

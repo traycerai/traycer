@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import type { SettingsSectionId } from "@/lib/settings-sections";
+import type { BotPick } from "@/lib/skill-store/skills-pick";
 import type {
   OpenSettingsModalOpts,
   SettingsRuleDraft,
@@ -49,13 +50,17 @@ export interface SettingsOpenIntent {
 }
 
 /**
- * A bell row about an environment as a whole: its changed-without-approval
- * line opens the environment's Skills page on Activity, and several skills
- * waiting there open it on the Needs approval list.
+ * A place in an environment's Skills page: Activity, for the bell's
+ * changed-without-approval line; the Needs approval list, for the bell's row
+ * of several skills waiting there; and the list of what reaches a bot, for
+ * Browse in the bot's settings.
  */
 export interface SkillPageAsked {
   readonly environmentId: string;
-  readonly opens: "activity" | "needs approval";
+  readonly opens:
+    | "activity"
+    | "needs approval"
+    | { readonly skillsOf: BotPick };
 }
 
 /**

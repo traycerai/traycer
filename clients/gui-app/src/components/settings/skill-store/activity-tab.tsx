@@ -47,6 +47,7 @@ import { AuthorPicture } from "./author-picture";
 import { InfoTip } from "./info-tip";
 import type { ListRow } from "./skill-list-model";
 import type { OpenOverList } from "./skill-open-selection";
+import { TableBox, TableHeads, type TableColumns } from "./skill-table-parts";
 
 /** A person who never looked has seen nothing: every change of someone else's is new. */
 const NEVER_SEEN = Number.NEGATIVE_INFINITY;
@@ -271,14 +272,10 @@ function ActivityToolbar(props: {
   );
 }
 
-/**
- * Every row is a subgrid of the one table, so the columns line up under
- * their heads whatever each row holds. "What happened" takes what its words
- * need and leaves the rest to the names. Narrow, the table keeps two columns
- * and a row stacks: the name beside View, what happened, then who and when.
- */
-const ROW =
-  "col-span-full grid grid-cols-subgrid gap-x-4 border-b border-border/60 px-4 last:border-b-0";
+const COLUMNS: TableColumns = {
+  grid: "@xl/skills:grid-cols-[minmax(0,1.2fr)_minmax(0,1.2fr)_minmax(0,1fr)_minmax(3.5rem,0.3fr)_minmax(4.5rem,0.4fr)]",
+  count: 5,
+};
 
 /** The table, or why there is none: a failed read, one still on its way, or nothing changed in the period. */
 function ActivityBody(props: {
@@ -309,30 +306,22 @@ function ActivityBody(props: {
       </p>
     );
   return (
-    <div className="@container/activity overflow-clip rounded-lg border border-border/60 bg-card/40">
-      <div
-        role="table"
-        aria-label="Activity"
-        className="grid grid-cols-[minmax(0,1fr)_auto] @min-[36rem]/activity:grid-cols-[minmax(0,1.2fr)_minmax(0,max-content)_minmax(0,1fr)_auto_auto]"
-      >
-        <div
-          role="row"
-          className={cn(
-            ROW,
-            "py-2 text-ui-xs text-muted-foreground @max-[36rem]/activity:hidden",
-          )}
-        >
-          <span role="columnheader">Skill</span>
+    <TableBox label="Activity">
+      <div className="@max-xl/skills:hidden">
+        <TableHeads columns={COLUMNS}>
+          <span role="columnheader" className="ps-3">
+            Skill
+          </span>
           <span role="columnheader">What happened</span>
           <span role="columnheader">Who</span>
           <span role="columnheader">When</span>
           <span role="columnheader">
             <span className="sr-only">Actions</span>
           </span>
-        </div>
-        {props.children}
+        </TableHeads>
       </div>
-    </div>
+      {props.children}
+    </TableBox>
   );
 }
 
@@ -408,7 +397,8 @@ function PullRequestRow(props: {
 /**
  * One row of the table: the dot when it is new, the skill's name, which opens
  * the skill while the Skills tab lists it, what happened, who did it and when,
- * and its View.
+ * and its View. Narrow, it stacks: the name beside View, what happened, then
+ * who and when.
  */
 function ActivityRow(props: {
   readonly isNew: boolean;
@@ -427,15 +417,17 @@ function ActivityRow(props: {
   return (
     <div
       role="row"
-      className={cn(ROW, "items-center gap-y-0.5 py-2 text-ui-sm")}
+      className={cn(
+        // Narrow, the heads are hidden, so the first row draws no line under the box's own.
+        "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-ui-sm @max-xl/skills:nth-2:border-t-0",
+        COLUMNS.grid,
+      )}
     >
-      <div role="cell" className="relative flex min-w-0 items-center">
-        {/* In the row's own padding, so names line up with their head. */}
-        {props.isNew ? (
-          <span className="absolute -left-2.5">
-            <NewDot words="New since you last looked" />
-          </span>
-        ) : null}
+      <div role="cell" className="flex min-w-0 items-center gap-1.5">
+        {/* Every row keeps the dot's slot, so names line up new or not. */}
+        <span className="flex w-1.5 shrink-0">
+          {props.isNew ? <NewDot words="New since you last looked" /> : null}
+        </span>
         {opens === null ? (
           <span className="min-w-0 truncate font-medium">{props.name}</span>
         ) : (
@@ -443,7 +435,7 @@ function ActivityRow(props: {
             type="button"
             variant="plain-link"
             size="inline"
-            className="max-w-full min-w-0"
+            className="max-w-full min-w-0 shrink"
             onClick={() => props.onOpen(opens)}
           >
             <span className="truncate">{props.name}</span>
@@ -452,13 +444,13 @@ function ActivityRow(props: {
       </div>
       <div
         role="cell"
-        className="min-w-0 wrap-anywhere @max-[36rem]/activity:col-span-full @max-[36rem]/activity:row-start-2"
+        className="min-w-0 wrap-anywhere @max-xl/skills:col-span-full @max-xl/skills:row-start-2 @max-xl/skills:ps-3"
       >
         {props.happened}
       </div>
       <div
         role="cell"
-        className="flex min-w-0 text-muted-foreground @max-[36rem]/activity:row-start-3"
+        className="flex min-w-0 text-muted-foreground @max-xl/skills:row-start-3 @max-xl/skills:ps-3"
       >
         <TooltipWrapper
           label={where === null ? props.who : `${props.who}. ${where}`}
@@ -474,13 +466,13 @@ function ActivityRow(props: {
       </div>
       <div
         role="cell"
-        className="whitespace-nowrap text-muted-foreground tabular-nums @max-[36rem]/activity:row-start-3 @max-[36rem]/activity:justify-self-end"
+        className="whitespace-nowrap text-muted-foreground tabular-nums @max-xl/skills:row-start-3 @max-xl/skills:justify-self-end"
       >
         {age}
       </div>
       <div
         role="cell"
-        className="flex justify-end @max-[36rem]/activity:col-start-2 @max-[36rem]/activity:row-start-1"
+        className="flex justify-end @max-xl/skills:col-start-2 @max-xl/skills:row-start-1"
       >
         {props.children}
       </div>
