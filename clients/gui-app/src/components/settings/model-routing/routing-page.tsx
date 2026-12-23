@@ -1,4 +1,11 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
 import type { TierCandidate } from "@traycer/protocol/host/fallback-policy";
 import type { GuiHarnessId } from "@traycer/protocol/host/agent/shared";
@@ -113,6 +120,8 @@ function ReadyRoutingPage(
   const readOnly = !store.canEdit;
   const [tab, setTab] = useState<RoutingTab>("tiers");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [revealingTier, setRevealingTier] = useState(false);
+  const endReveal = useCallback(() => setRevealingTier(false), []);
   const [testing, setTesting] = useState(false);
   const [testPick, setTestPick] = useState<TierCandidate | null>(null);
   const testId = useId();
@@ -247,6 +256,8 @@ function ReadyRoutingPage(
                 onShowTier={(key) => {
                   setSelectedKey(key);
                   setTab("tiers");
+                  uncoverTab();
+                  setRevealingTier(true);
                 }}
                 onClose={() => {
                   setTesting(false);
@@ -269,6 +280,8 @@ function ReadyRoutingPage(
                   readOnly={readOnly}
                   providerNotice={providerNotice}
                   selectedKey={selectedKey}
+                  revealing={revealingTier}
+                  onRevealed={endReveal}
                   onSelect={setSelectedKey}
                   onEdit={edit}
                   onUndoable={offerUndo}

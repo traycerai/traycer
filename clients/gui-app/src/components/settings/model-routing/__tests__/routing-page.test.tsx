@@ -1333,6 +1333,45 @@ describe("Test a model", () => {
   });
 });
 
+describe("Test a model's Show tier button", () => {
+  const TESTABLE: RoutingComputer = { ...ONLINE, canSimulate: true };
+  const tiers = {
+    tierGroups: [tier("light", ["haiku"]), tier("flagship", ["opus"])],
+    defaultTierGroupId: "flagship",
+  };
+
+  async function openTest(policy: FallbackPolicy): Promise<void> {
+    lists.models = { claude: CLAUDE_MODELS };
+    mount(editable(policy).store, TESTABLE);
+    await userEvent.click(screen.getByRole("button", { name: "Test a model" }));
+  }
+
+  it("puts the focus in the shown tier's name", async () => {
+    await openTest(policyWith(tiers));
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Show Flagship below" }),
+    );
+
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("textbox", { name: "Tier name" }),
+      ),
+    );
+  });
+
+  it.each([
+    ["the tier step", { ladder: ["notify" as const] }],
+    ["routing", { enabled: false }],
+  ])("is not offered with %s off", async (_what, off) => {
+    await openTest(policyWith({ ...tiers, ...off }));
+
+    expect(
+      screen.queryByRole("button", { name: /^Show .* below$/ }),
+    ).toBeNull();
+  });
+});
+
 describe("with nobody to answer, or nothing to change", () => {
   it("claims no matches, effort or sign-out with no computer online, and can't test", () => {
     lists.models = { claude: CLAUDE_MODELS };

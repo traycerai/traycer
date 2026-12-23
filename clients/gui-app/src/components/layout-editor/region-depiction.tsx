@@ -293,7 +293,7 @@ export function regionStyleDepiction(
     // status bar draws them, and the desktop's one button has no style.
     return (
       <span className="flex min-w-0 items-center gap-3 overflow-hidden">
-        {depictedUsageProviders(arrangement)
+        {readingSampleProviders(arrangement)
           .slice(0, readingStyleCardProfiles(values.usageLimits.readingStyle))
           .map((providerId) => (
             <span
@@ -482,6 +482,16 @@ function specimenSegment(
     shown: drawn,
     tightest: tightestRateLimitWindow(drawn),
   };
+}
+
+/** A Reading style card always has a sample, with every provider hidden too. */
+function readingSampleProviders(
+  arrangement: LayoutArrangement,
+): ReadonlyArray<RateLimitProviderId> {
+  const shown = depictedUsageProviders(arrangement);
+  return shown.length > 0
+    ? shown
+    : arrangement.usageProviders.filter(isWindowedRateLimitProvider);
 }
 
 /** The providers a usage picture draws: shown, and reporting windows at all. */

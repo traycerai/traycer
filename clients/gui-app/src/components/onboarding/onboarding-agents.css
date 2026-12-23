@@ -166,10 +166,13 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .onboarding-provider-card:has(.onboarding-provider-toggle:enabled:hover) {
+  .onboarding-provider-card:has(.onboarding-provider-toggle:enabled:hover),
+  .onboarding-provider-card[data-enabled="true"]:not(
+      :has([data-account-ready])
+    ):has(.onboarding-provider-toggle:enabled:hover) {
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 22%, transparent);
   }
-  .onboarding-provider-card[data-enabled="true"]:has(
+  .onboarding-provider-card[data-enabled="true"]:has([data-account-ready]):has(
       .onboarding-provider-toggle:enabled:hover
     ) {
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 75%, transparent);

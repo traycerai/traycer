@@ -114,7 +114,7 @@ function TestRowLine(props: { readonly row: TestRow }): ReactNode {
   return (
     <li
       className={cn(
-        "flex min-h-8 items-center gap-2.5 py-1 text-ui-sm",
+        "flex min-h-8 shrink-0 items-center gap-2.5 py-1 text-ui-sm",
         row.number === null && "text-muted-foreground",
       )}
     >
@@ -284,7 +284,9 @@ function useTestAnswer(args: {
   if (subject === null || tiers === null)
     return { lead: "", rows: [], tierId: null };
   return {
-    tierId: tiers.used?.id ?? null,
+    // Only a tier the walk reaches is offered.
+    tierId:
+      draft.enabled && steps.includes("tier") ? (tiers.used?.id ?? null) : null,
     lead: testLead({
       enabled: draft.enabled,
       tierStep: steps.includes("tier"),

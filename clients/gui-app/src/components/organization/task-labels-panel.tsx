@@ -1058,7 +1058,7 @@ function LabelColorSwatches(props: {
           aria-label={name}
           tabIndex={value === tabStop ? 0 : -1}
           onClick={() => props.onChange(value)}
-          className="flex size-6 items-center justify-center rounded-full bg-[var(--swatch)] text-black ring-offset-2 ring-offset-popover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-checked:ring-2 aria-checked:ring-foreground/60 pointer-coarse:size-10"
+          className="flex size-6 items-center justify-center rounded-full bg-[var(--swatch)] text-black forced-color-adjust-none ring-offset-2 ring-offset-popover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-checked:ring-2 aria-checked:ring-foreground/60 pointer-coarse:size-10"
           style={{ "--swatch": value } as CSSProperties}
         >
           {selected === value ? (

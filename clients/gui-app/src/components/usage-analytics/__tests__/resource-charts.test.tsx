@@ -1469,6 +1469,7 @@ describe("resource charts", () => {
         windowDays={7}
         timezone="UTC"
         pageRetries={false}
+        retryRef={null}
       />,
     );
     expect(calls.requests[0]).toMatchObject({

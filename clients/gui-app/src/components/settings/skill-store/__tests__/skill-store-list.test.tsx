@@ -396,7 +396,9 @@ describe("the search", () => {
     mountSkillsPageForPick(shellWith([]), TEAM_PICK, "admin", {
       "environment.host.list": () => computers.promise,
     });
+    expect(await screen.findByText("Loading skills…")).toBeTruthy();
     await screen.findByRole("searchbox", { name: "Search skills" });
+    expect(screen.getByText("Loading built-in skills…")).toBeTruthy();
 
     expect(screen.queryByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeNull();
     expect(

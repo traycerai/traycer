@@ -1056,6 +1056,31 @@ describe("Secrets page where the environment takes keys by name", () => {
       },
     );
 
+    it("claims no empty list while the capabilities are held, and says No secrets. once a viewer's form is chosen", async () => {
+      const gate = openGate();
+      const { harness } = mountSecretsPage({
+        source: viewerSource(),
+        capabilities: { environmentSecretsWrite: false },
+        secrets: [],
+        renderMode: "page",
+        setup: (held) => {
+          held.capabilitiesGate = gate.promise;
+        },
+      });
+      // The list has answered; the held capabilities are all that is out.
+      await waitFor(() => {
+        expect(plainListReads(harness)).toBe(1);
+        expect(harness.queryClient.isFetching()).toBe(1);
+      });
+      expect(screen.queryByTestId("secrets-none")).toBeNull();
+
+      gate.resolve();
+
+      expect((await screen.findByTestId("secrets-none")).textContent).toBe(
+        "No secrets.",
+      );
+    });
+
     it("keeps a removed harness key's removed state while the capabilities are held", async () => {
       const gate = openGate();
       mountSecretsPage({

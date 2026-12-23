@@ -63,7 +63,10 @@ import {
   captureAccountWriteLifetime,
   accountWriteLifetimeCurrent,
 } from "@/lib/persist/preference-storage";
-import { shortMachineName } from "@/lib/host/short-machine-name";
+import {
+  hostsNeedingFullName,
+  shortMachineName,
+} from "@/lib/host/short-machine-name";
 import { buildShortHostIds } from "@/components/settings/environments/environments-page-model";
 
 /**
@@ -809,27 +812,6 @@ function HostSwitcherMenu(
   );
 }
 
-/**
- * Hosts whose short name another one also has while their full names differ.
- * Read off every permitted row, so typing never renames one. Hosts with the
- * same full name are told apart by the list's own cues.
- */
-function hostsNeedingFullName(
-  choices: readonly HostChoice[],
-): ReadonlySet<string> {
-  const byShortName = Map.groupBy(choices, (choice) =>
-    shortMachineName(choice.name).toLowerCase(),
-  );
-  return new Set(
-    [...byShortName.values()]
-      .filter(
-        (group) =>
-          new Set(group.map((choice) => choice.name.toLowerCase())).size > 1,
-      )
-      .flatMap((group) => group.map((choice) => choice.hostId)),
-  );
-}
-
 /** A host's short id, where another host has its full name; else `null`. */
 function twinShortId(
   shortIds: ReadonlyMap<
@@ -842,6 +824,11 @@ function twinShortId(
   return id?.isDuplicateName === true ? id.shortId : null;
 }
 
+function triggerName(name: string | null, needsFullName: boolean): string {
+  if (name === null) return "Select a host";
+  return needsFullName ? name : shortMachineName(name);
+}
+
 /**
  * What the trigger reads. A staged pick names what the first action will
  * create or wake, in place of the host the composer resolves to until then.
@@ -850,6 +837,11 @@ function hostSwitcherTriggerText(
   intent: HostPickIntent,
   selected: HostScopeOption | null,
   composer: HostSwitcherComposerMode | null,
+  /** What tells the selected host from the others in the list. */
+  identity: {
+    readonly needsFullName: boolean;
+    readonly shortId: string | null;
+  },
 ): {
   readonly label: string;
   /** What the trigger draws of `label`: a computer's short name. */
@@ -877,8 +869,14 @@ function hostSwitcherTriggerText(
       : status;
   return {
     label: name ?? "Select a host",
-    shown: name === null ? "Select a host" : shortMachineName(name),
-    ariaLabel: hostSwitcherLabel(intent, name, spokenStatus),
+    shown: triggerName(name, identity.needsFullName),
+    ariaLabel: hostSwitcherLabel(
+      intent,
+      name === null || identity.shortId === null
+        ? name
+        : `${name} ${identity.shortId}`,
+      spokenStatus,
+    ),
     status,
   };
 }
@@ -948,7 +946,12 @@ function HostSwitcherTrigger(props: {
     (props.composer !== null && props.composer.stagedLabel !== null)
       ? null
       : twinShortId(buildShortHostIds(props.hosts), selected.hostId);
-  const text = hostSwitcherTriggerText(props.intent, selected, props.composer);
+  const text = hostSwitcherTriggerText(props.intent, selected, props.composer, {
+    needsFullName:
+      selected !== null &&
+      hostsNeedingFullName(props.hosts).has(selected.hostId),
+    shortId: selectedShortId,
+  });
   const triggerStatus = text.status;
   const nameRef = useRef<HTMLSpanElement>(null);
   const tooltip = useHostSwitcherTriggerTooltip(

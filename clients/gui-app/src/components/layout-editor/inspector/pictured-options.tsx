@@ -63,6 +63,7 @@ export function PicturedOptions(props: {
           >
             <span
               aria-hidden
+              data-picked-dot={checked || undefined}
               className={cn(
                 "relative size-3.5 shrink-0 rounded-full border border-control-border",
                 checked &&

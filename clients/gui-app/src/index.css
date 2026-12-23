@@ -1026,15 +1026,60 @@
     display: none;
   }
   /* Its fill is all it is, and every fill but a system one is taken here. */
-  [data-needs-you-dot] {
+  [data-needs-you-dot],
+  [data-picked-dot]::after {
     background-color: CanvasText;
   }
+  /* A ring is a shadow, and a forced palette drops every shadow. */
+  :focus-visible:not([tabindex="-1"]) {
+    outline: 2px solid Highlight;
+  }
   /* A forced palette draws every segment's border alike, so the picked one
-     takes the system's own fill, without the plate put behind text. */
-  .segment-picked {
+     takes the system's own fill, without the plate put behind text. The same
+     goes for a picked tab, page, step, filter and row. */
+  .segment-picked,
+  [data-slot="tabs-trigger"][data-state="active"],
+  [data-size="segment"][aria-pressed="true"],
+  [aria-current="page"],
+  [aria-current="step"],
+  [data-settings-panel-pane] [aria-current="true"],
+  [data-settings-master-detail] nav [aria-pressed="true"],
+  .onboarding-import-view-toggle label:has(input:checked) {
     forced-color-adjust: none;
     background-color: Highlight;
     color: HighlightText;
+  }
+  [data-slot="tabs-trigger"][data-state="active"] *,
+  [aria-current="page"] *,
+  [aria-current="step"] *,
+  [data-settings-panel-pane] [aria-current="true"] *,
+  [data-settings-master-detail] nav [aria-pressed="true"] * {
+    background-color: transparent;
+    color: inherit;
+  }
+  /* The row the arrow keys are on, in a menu, a select or a searched list. */
+  [data-highlighted],
+  [cmdk-item][data-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  /* On is the filled track, and the thumb is all that shows which side. */
+  [data-slot="switch-thumb"] {
+    forced-color-adjust: none;
+    background-color: ButtonText;
+  }
+  [data-slot="switch"][data-state="checked"] {
+    forced-color-adjust: none;
+    background-color: Highlight;
+  }
+  [data-slot="switch"][data-state="checked"] > [data-slot="switch-thumb"] {
+    background-color: HighlightText;
+  }
+  /* These draw their edge as a shadow or a fill. */
+  .onboarding-button,
+  .onboarding-provider-card,
+  .onboarding-panel {
+    border: 1px solid ButtonBorder;
   }
   .segment-picked:focus-visible {
     outline-color: CanvasText;

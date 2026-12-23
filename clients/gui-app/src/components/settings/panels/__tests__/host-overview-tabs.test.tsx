@@ -1161,7 +1161,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     expect(
       screen
         .getByTestId("host-identity-name-row")
-        .classList.contains("sm:flex-wrap"),
+        .classList.contains("flex-wrap"),
     ).toBe(true);
   });
 

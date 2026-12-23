@@ -1058,6 +1058,49 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { names: ["studio.lan", "studio.internal"], drawn: null },
+    { names: ["studio.lan"], drawn: "studio" },
+  ])(
+    "draws full names only where short ones would clash ($names)",
+    async ({ names, drawn }) => {
+      const localRows = names.map((name) =>
+        makeLocalRow({
+          hostId: name,
+          name,
+          verb: "move_to_personal",
+          defaultsToLocal: true,
+        }),
+      );
+      harnessState.pickerModel = {
+        ...harnessState.pickerModel,
+        picker: { defaultPick: PERSONAL_PICK, localRows },
+      };
+      renderWithProviders(
+        <EnvironmentSidebarGroupTop
+          label="Environment"
+          globalScope={harnessState.hostScope}
+          mode={{
+            kind: "modal",
+            activeSection: "providers",
+            onSelect: vi.fn(),
+          }}
+          variant="rail"
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Switch environment" }),
+      );
+
+      for (const name of names) {
+        const option = await screen.findByRole("option", {
+          name: new RegExp(name.replace(".", "\\.")),
+        });
+        expect(within(option).getByText(drawn ?? name)).toBeTruthy();
+      }
+    },
+  );
+
   it("lists the computers it cannot reach last, in one counted group with no line under each", async () => {
     const [away, near] = ["Attic", "Studio"].map((name) =>
       makeLocalRow({

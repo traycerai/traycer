@@ -282,8 +282,12 @@ function ActivityBody(props: {
     );
   if (props.reading)
     return (
-      <p role="status" className="flex items-center">
+      <p
+        role="status"
+        className="flex items-center gap-2 text-ui-sm text-muted-foreground"
+      >
         <MutedAgentSpinner />
+        Loading activity…
       </p>
     );
   if (props.children.length === 0)

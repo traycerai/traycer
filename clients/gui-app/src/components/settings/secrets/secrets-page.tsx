@@ -229,6 +229,8 @@ function ReleasedSecretsList(props: {
   readonly hostName: (hostId: string) => string;
   readonly emptyText: string;
   readonly canEdit: boolean;
+  /** The page has chosen this form. Until then it claims no empty list. */
+  readonly settled: boolean;
   /** The viewer and the configuration the page is open for. */
   readonly visit: string;
   readonly secrets: SecretsList["secrets"] | null;
@@ -237,6 +239,8 @@ function ReleasedSecretsList(props: {
 }): ReactNode {
   const [adding, setAdding] = useState(false);
   const { canEdit, secrets, removing } = props;
+  const showNames =
+    !canEdit && (props.settled || (secrets ?? []).length + removing.length > 0);
   return (
     <>
       {canEdit &&
@@ -252,7 +256,7 @@ function ReleasedSecretsList(props: {
       ) : null}
       {/* A reader who cannot edit still sees every name and state, the
           removals that have not finished included, or that there are none. */}
-      {secrets !== null && !canEdit ? (
+      {secrets !== null && showNames ? (
         <TeamSecretNames
           secrets={[
             ...secrets.map((secret) => ({
@@ -409,6 +413,7 @@ export function SecretsPage(props: SecretsPageProps): ReactNode {
           hostName={props.hostName}
           emptyText={props.emptyText}
           canEdit={form !== null && writer.enabled}
+          settled={form !== null}
           visit={visit}
           secrets={secrets}
           removing={removing}

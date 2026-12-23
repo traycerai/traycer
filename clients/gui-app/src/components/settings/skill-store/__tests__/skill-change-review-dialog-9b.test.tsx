@@ -487,7 +487,7 @@ describe("Traycer's update review", () => {
       expect(
         screen.queryByRole("region", { name: "Needs approval" }),
       ).toBeNull();
-      expect(screen.getByText("Nothing here yet.")).toBeTruthy();
+      expect(screen.getByText("No skills yet")).toBeTruthy();
     });
     releaseList();
   });

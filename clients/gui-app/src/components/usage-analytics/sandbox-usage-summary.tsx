@@ -1,4 +1,11 @@
-import { useId, useMemo, useState, type ReactNode } from "react";
+import {
+  useId,
+  useImperativeHandle,
+  useMemo,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -446,8 +453,10 @@ export function SandboxResourcesSummary(props: {
   readonly owner: UsageOwnerScope;
   readonly windowDays: number;
   readonly timezone: string;
-  /** Another Retry on the page reads this again too. */
+  /** Another Retry on the page reads this again too, through `retryRef`. */
   readonly pageRetries: boolean;
+  /** Reads the charts again if they failed. */
+  readonly retryRef: Ref<() => void>;
 }): ReactNode {
   const labelId = useId();
   const [selected, setSelected] = useState("all");
@@ -474,6 +483,11 @@ export function SandboxResourcesSummary(props: {
   });
   const active = validSelection ? selected : "all";
   const query = validSelection ? one : all;
+  const unavailable = query.isError || query.data?.coverage === "unavailable";
+  const { retryRef } = props;
+  useImperativeHandle(retryRef, () => () => {
+    if (unavailable) void query.refetch();
+  });
   if (resourceNotOffered(all.data, query.data)) return null;
   const historical = historicalSelection(active, roster);
   return (
@@ -516,7 +530,7 @@ export function SandboxResourcesSummary(props: {
       <ResourceCharts
         data={query.data ?? null}
         loading={query.isPending}
-        unavailable={query.isError || query.data?.coverage === "unavailable"}
+        unavailable={unavailable}
         retry={
           props.pageRetries
             ? null

@@ -23,7 +23,7 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import {
@@ -36,12 +36,6 @@ import {
   opsOf,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
-
-vi.mock("@/lib/settings-navigation", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/settings-navigation")>()),
-  navigateToSettingsSection: vi.fn(),
-}));
 
 setupDialogChannelsHooks();
 
@@ -93,23 +87,20 @@ async function openTab(dialog: HTMLElement, user: UserEvent, name: string) {
 }
 
 describe("bot settings dialog stored trigger edits and removals", () => {
-  it("sends a bot with no trigger service to Connectors", async () => {
+  it("says no service is offered, with no shortcut that could not help", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],
       bindings: [],
       descriptors: [],
       options: [],
     });
-    const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "triggers");
 
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("No services yet")).not.toBeNull();
-    await user.click(
-      within(dialog).getByRole("button", { name: "Open Connectors" }),
-    );
-
-    expect(navigateToSettingsSection).toHaveBeenCalledWith("mcp-servers");
+    expect(
+      within(dialog).queryByRole("button", { name: "Open Connectors" }),
+    ).toBeNull();
   });
 
   it("requires explicit removal when the last stored event is unchecked", async () => {

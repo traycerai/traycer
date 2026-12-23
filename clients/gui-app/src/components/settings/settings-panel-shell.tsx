@@ -92,7 +92,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
           {props.scopeControl}
         </div>
         {headerAction === undefined ? null : (
-          <div className="shrink-0">{headerAction}</div>
+          <div className="max-w-full shrink-0">{headerAction}</div>
         )}
       </header>
       <div

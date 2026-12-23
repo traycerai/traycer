@@ -19,12 +19,9 @@ import { useTabsStore } from "@/stores/tabs/store";
  * modes without reaching for router hooks, which the modal — or a unit test —
  * may not have.
  *
- * Three callers now: the keybinding router adapter, and the two halves of the
- * Providers <-> Fallback cross-link - the Fallback panel's profile-step hint
- * pointing at Providers, and Providers ▸ Profiles & Limits pointing back. The
- * panel pair is why the indirection exists: a router `Link` is wrong in a
- * panel, because under the modal overlay it navigates the router BEHIND the
- * overlay rather than moving the section the user is looking at.
+ * A router `Link` is wrong in a panel, because under the modal overlay it
+ * navigates the router BEHIND the overlay rather than moving the section the
+ * user is looking at.
  *
  * Returns whether a Settings surface was actually reached. It is `false` only
  * when the bridge has not published an API yet - a cold launch behind

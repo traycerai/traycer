@@ -1473,6 +1473,31 @@ describe("<HostSwitcher /> row names", () => {
     for (const cue of cues) expect(cue?.classList).not.toContain("truncate");
   });
 
+  it("names the selected host on the trigger as its row does", () => {
+    const trigger = () =>
+      screen.getByRole("button", { name: /Settings host/, hidden: true });
+    renderNamed(
+      [
+        ["aaaa1111", "studio.lan"],
+        ["bbbb2222", "studio.lan"],
+      ],
+      () => undefined,
+    );
+    expect(trigger().getAttribute("aria-label")).toMatch(
+      /^Settings host: studio\.lan \S+/,
+    );
+    cleanup();
+
+    renderNamed(
+      [
+        ["aaaa1111", "studio.lan"],
+        ["bbbb2222", "studio.internal"],
+      ],
+      () => undefined,
+    );
+    expect(trigger().textContent).toContain("studio.lan");
+  });
+
   it.each(["click", "Enter"] as const)(
     "picks the host of the named row by %s",
     async (gesture) => {

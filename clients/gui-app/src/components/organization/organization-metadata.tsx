@@ -22,7 +22,7 @@ export function OrganizationDot({ color }: { readonly color: string | null }) {
   return (
     <span
       aria-hidden
-      className="size-2.5 shrink-0 rounded-full bg-[var(--organization-color)]"
+      className="size-2.5 shrink-0 rounded-full bg-[var(--organization-color)] forced-color-adjust-none"
       style={
         {
           "--organization-color": color ?? "var(--muted-foreground)",

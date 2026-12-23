@@ -8,7 +8,11 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryObserver,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -956,6 +960,65 @@ describe("account sandbox usage scope", () => {
     await user.click(retry);
 
     await waitFor(() => expect(sandboxRequests.length).toBeGreaterThan(asked));
+  });
+
+  it("draws one Retry when both sandbox reads fail, and it asks for both again", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const user = userEvent.setup();
+    const failure = (method: string): HostRpcError =>
+      new HostRpcError({
+        code: "RPC_ERROR",
+        // The one message the cost report offers a Retry for.
+        message: "Sandbox usage is unavailable",
+        requestId: "both",
+        method,
+        fatalDetails: null,
+      });
+    fixtureInitialSandboxFailure = failure("host.usage.sandboxSummary");
+    resourceReply = () => {
+      throw failure("host.usage.sandboxResources");
+    };
+    const { sandboxRequests } = renderPanel(null);
+    await screen.findByText("Sandbox usage unavailable.");
+    await screen.findByText("Couldn't load resource usage.");
+    const retries = screen.getAllByRole("button", { name: /^Retry/ });
+    expect(retries).toHaveLength(1);
+    const asked = [sandboxRequests.length, resourceRequests.length];
+
+    process.stdout.write(
+      `BTN ${String(retries[0].getAttribute("aria-label"))} ${String(retries[0].hasAttribute("disabled"))} ${retries[0].textContent} ${asked.join()}\n`,
+    );
+    await user.click(retries[0]);
+
+    await waitFor(() => {
+      expect(sandboxRequests.length).toBeGreaterThan(asked[0]);
+      expect(resourceRequests.length).toBeGreaterThan(asked[1]);
+    });
+  });
+
+  it("leaves a sandbox report outside the panel alone on the page's Retry", async () => {
+    const user = userEvent.setup();
+    const { queryClient, setModelReply } = renderPanel(null);
+    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
+    const outside = vi.fn(() => Promise.resolve(null));
+    const unsubscribe = new QueryObserver(queryClient, {
+      queryKey: ["elsewhere", "host.usage.sandboxSummary"],
+      queryFn: outside,
+    }).subscribe(() => undefined);
+    setModelReply(() => Promise.reject(new Error("usage is down")));
+    await act(() =>
+      queryClient.resetQueries({
+        predicate: ({ queryKey }) => queryKey[0] !== "elsewhere",
+      }),
+    );
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    const asked = outside.mock.calls.length;
+
+    await user.click(retry);
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    expect(outside).toHaveBeenCalledTimes(asked);
+    unsubscribe();
   });
 
   it("keeps cold-failure Retry busy and mounted until the held retry succeeds", async () => {

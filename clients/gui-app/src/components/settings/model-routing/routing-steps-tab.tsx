@@ -175,7 +175,7 @@ export function RoutingStepsTab(props: {
             open={confirmingReset}
             onOpenChange={setConfirmingReset}
             title="Reset model routing?"
-            description="This turns off model routing and replaces your tiers and steps with the defaults."
+            description="This turns off model routing and puts the defaults back for your tiers, steps, longest wait and what happens when the first model returns."
             cascadeSummary={null}
             actionLabel="Turn off and reset"
             isPending={false}

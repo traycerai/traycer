@@ -64,6 +64,9 @@ export function RoutingTiersTab(props: {
   readonly readOnly: boolean;
   readonly providerNotice: ProviderNotice;
   readonly selectedKey: string | null;
+  /** The selected tier is to be brought into view and take the focus. */
+  readonly revealing: boolean;
+  readonly onRevealed: () => void;
   readonly onSelect: (key: string) => void;
   readonly onEdit: (change: (draft: RoutingDraft) => RoutingDraft) => void;
   readonly onUndoable: (undo: RoutingUndo) => void;
@@ -74,6 +77,8 @@ export function RoutingTiersTab(props: {
   const mobile = useIsMobileViewport();
   // On a phone the list and one tier take turns.
   const [open, setOpen] = useState(false);
+  const { revealing, onRevealed } = props;
+  if (revealing && !open) setOpen(true);
   // Held here because the list is gone while a phone shows a tier.
   const [query, setQuery] = useState("");
   const root = useRef<HTMLDivElement>(null);
@@ -85,6 +90,18 @@ export function RoutingTiersTab(props: {
     afterRender.current = null;
     move(root.current);
   });
+  useLayoutEffect(() => {
+    if (!revealing || root.current === null) return;
+    // Not the field on a phone, where it would raise the keyboard.
+    if (mobile) focusFirst(root.current, "[data-tier-back]");
+    else
+      focusFirst(
+        root.current,
+        '[aria-label="Tier name"]:enabled',
+        SELECTED_ROW,
+      );
+    onRevealed();
+  }, [revealing, mobile, onRevealed]);
   const selected =
     draft.tiers.find((tier) => tier.key === props.selectedKey) ??
     draft.tiers.at(0) ??

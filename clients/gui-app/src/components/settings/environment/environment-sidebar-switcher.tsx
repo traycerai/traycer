@@ -50,9 +50,13 @@ import type {
 } from "@/components/settings/settings-sidebar";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import { shortMachineName } from "@/lib/host/short-machine-name";
+import {
+  hostsNeedingFullName,
+  shortMachineName,
+} from "@/lib/host/short-machine-name";
 import {
   environmentPickValue,
   type EnvironmentPick,
@@ -260,11 +264,7 @@ function EnvironmentGroup(
 function useSwitcherDisplay(input: {
   readonly pick: EnvironmentPick;
   readonly environments: ReadonlyArray<SettingsEnvironment>;
-  readonly localRows: ReadonlyArray<{
-    readonly hostId: string;
-    readonly kind: "local" | "setup";
-    readonly subtitle: string;
-  }>;
+  readonly localRows: readonly LocalPickerRow[];
 }): {
   readonly tileKind: SwitcherTileKind;
   readonly titleNode: ReactNode;
@@ -290,13 +290,19 @@ function useSwitcherDisplay(input: {
   }
   if (pick.kind === "local") {
     const localRow = input.localRows.find((row) => row.hostId === pick.hostId);
+    const id = buildShortHostIds(input.localRows).get(pick.hostId);
     return {
       tileKind: "local",
       titleNode: (
-        <TruncatedTextWithTooltip
-          text={pick.hostName}
-          className="min-w-0 truncate"
-        />
+        <span className="flex min-w-0 items-center gap-1.5">
+          <TruncatedTextWithTooltip
+            text={pick.hostName}
+            className="min-w-0 truncate"
+          />
+          <HostShortId
+            shortId={id?.isDuplicateName === true ? id.shortId : null}
+          />
+        </span>
       ),
       subtitle: localRow?.kind === "setup" ? localRow.subtitle : "Local",
     };
@@ -448,6 +454,27 @@ function SwitchMenu(props: SwitchProps): ReactNode {
   );
 }
 
+/** A shortened name is seen; its full one is heard, and is in the tooltip. */
+function ChoiceName(props: {
+  readonly name: string;
+  readonly fullName: string;
+}): ReactNode {
+  if (props.name === props.fullName) return props.name;
+  return (
+    <>
+      <TooltipWrapper
+        label={props.fullName}
+        side="right"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <span aria-hidden>{props.name}</span>
+      </TooltipWrapper>
+      <span className="sr-only">{props.fullName}</span>
+    </>
+  );
+}
+
 interface ChoiceDetail {
   readonly subtitle: string | null;
   /** Tells apart computers that share a name; `null` for a unique one. */
@@ -466,6 +493,7 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
     (env) => env.ownerKind === "organization",
   );
   const ids = buildShortHostIds(props.localRows);
+  const fullyNamed = hostsNeedingFullName(props.localRows);
   const reachable = props.localRows.filter((row) => row.away !== true);
   const away = props.localRows.filter((row) => row.away === true);
   const selected = environmentPickValue(props.pick);
@@ -492,7 +520,10 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
         <SwitcherTileIcon tileKind={target.kind} />
         <span className="flex min-w-0 flex-col">
           <span className="wrap-anywhere">
-            {name}
+            <ChoiceName
+              name={name}
+              fullName={target.kind === "local" ? target.hostName : name}
+            />
             {shortId === null ? null : (
               <>
                 {" "}
@@ -511,7 +542,7 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
     const info = ids.get(row.hostId);
     return item(
       { kind: "local", hostId: row.hostId, hostName: row.name },
-      shortMachineName(row.name),
+      fullyNamed.has(row.hostId) ? row.name : shortMachineName(row.name),
       {
         subtitle,
         shortId: info?.isDuplicateName === true ? info.shortId : null,

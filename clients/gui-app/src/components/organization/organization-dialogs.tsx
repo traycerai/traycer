@@ -187,6 +187,7 @@ function NameColorFields(props: {
           id={id}
           ref={nameRef}
           maxLength={80}
+          placeholder="For example, urgent"
           value={props.name}
           onChange={(e) => props.onName(e.target.value)}
         />

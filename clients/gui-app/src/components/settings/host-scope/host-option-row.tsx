@@ -51,7 +51,8 @@ export function HostShortId(props: {
   return (
     <span
       data-slot="host-short-id"
-      className="shrink-0 font-mono text-ui-xs text-muted-foreground"
+      // The tint of a highlighted or picked row is too close to the muted text.
+      className="shrink-0 font-mono text-ui-xs text-muted-foreground in-aria-selected:text-foreground in-data-highlighted:text-foreground"
     >
       {props.shortId}
     </span>

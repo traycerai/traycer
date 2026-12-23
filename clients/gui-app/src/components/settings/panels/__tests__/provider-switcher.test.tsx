@@ -66,12 +66,15 @@ describe("<ProviderSwitcher />", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it("filters the list by enabled state", () => {
+  it("filters the list by enabled state, and says off only where that tells rows apart", () => {
     renderSwitcher(true);
     openProviderSwitcher();
 
     fireEvent.click(screen.getByRole("button", { name: "Disabled" }));
-    expect(listedProviderNames()).toEqual(["Cursor off"]);
+    expect(listedProviderNames()).toEqual(["Cursor"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(listedProviderNames()).toContain("Cursor off");
 
     fireEvent.click(screen.getByRole("button", { name: "Enabled" }));
     expect(listedProviderNames()).toEqual(["Codex", "Claude Code key"]);
@@ -118,7 +121,7 @@ describe("<ProviderSwitcher />", () => {
     await user.keyboard("{Enter}");
 
     expect(disabled.getAttribute("aria-pressed")).toBe("true");
-    expect(listedProviderNames()).toEqual(["Cursor off"]);
+    expect(listedProviderNames()).toEqual(["Cursor"]);
 
     await user.tab({ shift: true });
     await user.keyboard(" ");

@@ -36,6 +36,7 @@ export function ModesTab(): ReactNode {
   const setDefaultPermission = useSettingsStore((s) => s.setDefaultPermission);
   // A mode this build no longer offers shows as the one it runs as.
   const selectedId = findPermissionOption(defaultPermission).id;
+  const oneOfId = useId();
   const dismissRemovedModesNotice = useRemovedPermissionModesNotice({
     enabled: true,
     currentMode: null,
@@ -70,8 +71,12 @@ export function ModesTab(): ReactNode {
             <div
               role="group"
               aria-label={PERMISSIONS.definitions.defaultPermission.label}
+              aria-describedby={oneOfId}
               className="grid grid-cols-1 gap-3 sm:grid-cols-2"
             >
+              <span id={oneOfId} className="sr-only">
+                Choose one. Pressing a mode replaces the other.
+              </span>
               {PERMISSION_OPTIONS.map((option) => (
                 <PermissionModeCard
                   key={option.id}

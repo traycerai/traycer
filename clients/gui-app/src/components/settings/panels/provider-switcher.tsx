@@ -154,10 +154,12 @@ export function ProviderSwitcher(props: {
                   <HarnessIcon
                     harnessId={providerIdToGuiHarnessId(row.providerId)}
                   />
-                  <span className="min-w-0 truncate">
+                  <span className="min-w-0 flex-1 truncate">
                     {PROVIDER_DISPLAY_NAMES[row.providerId]}
                   </span>
-                  {row.subtitle === null ? null : (
+                  {/* Under Disabled, each of them would say "off". */}
+                  {row.subtitle === null ||
+                  view.status === PROVIDER_RAIL_STATUS.Disabled ? null : (
                     <span className="shrink-0 text-ui-xs text-muted-foreground">
                       {row.subtitle}
                     </span>

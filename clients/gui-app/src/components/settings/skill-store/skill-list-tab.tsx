@@ -163,8 +163,12 @@ export function SkillListTab(props: {
     );
   if (props.failed) return readFailure;
   return (
-    <p role="status" className="flex items-center">
+    <p
+      role="status"
+      className="flex items-center gap-2 text-ui-sm text-muted-foreground"
+    >
       <MutedAgentSpinner />
+      Loading skills…
     </p>
   );
 }
@@ -354,7 +358,15 @@ function ShippedState(props: {
   if (shipped.kind === "listed") return null;
   return (
     <div className="border-t border-border/60 px-3 py-2.5">
-      {shipped.kind === "reading" ? <MutedAgentSpinner /> : null}
+      {shipped.kind === "reading" ? (
+        <p
+          role="status"
+          className="flex items-center gap-2 text-ui-sm text-muted-foreground"
+        >
+          <MutedAgentSpinner />
+          Loading built-in skills…
+        </p>
+      ) : null}
       {/* The rest of the page is read from the cloud and needs no computer;
           only Traycer's built-ins come from one. So this says when they
           show, and sends nobody off to start a computer for them. */}

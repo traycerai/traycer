@@ -422,21 +422,30 @@ function WorktreesUpdatedAgoText(props: {
   readonly updatedAt: number;
 }): ReactNode {
   const ago = useRelativeTimestamp(props.updatedAt);
+  const text = `Updated ${ago === "Just now" ? "just now" : ago}`;
   return (
-    // As wide as its longest wording, so the controls beside it hold still and
-    // never move to another line as the list ages.
+    // Always as wide as the sample, so the controls beside it hold still and
+    // never move to another line as the list ages. A longer date truncates,
+    // with all of it in the tooltip.
     <span className="grid justify-items-end text-ui-xs whitespace-nowrap text-muted-foreground">
       <span
         aria-hidden
-        data-label="Updated just now"
+        data-label="Updated 30 Sep 2025"
         className="invisible col-start-1 row-start-1 after:content-[attr(data-label)]"
       />
-      <span
-        className="col-start-1 row-start-1"
-        data-testid="worktrees-updated-ago"
+      <TooltipWrapper
+        label={text}
+        side="top"
+        sideOffset={undefined}
+        align="end"
       >
-        Updated {ago === "Just now" ? "just now" : ago}
-      </span>
+        <span
+          className="col-start-1 row-start-1 w-0 min-w-full truncate text-end"
+          data-testid="worktrees-updated-ago"
+        >
+          {text}
+        </span>
+      </TooltipWrapper>
     </span>
   );
 }

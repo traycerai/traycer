@@ -1,6 +1,13 @@
 import { isMobileApp } from "@/lib/mobile-app";
-import { useMemo, useRef, useState, type ReactNode } from "react";
-import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import {
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   isTransientHostRpcFailure,
@@ -231,6 +238,7 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
       }),
     [hostId, plane, owner],
   );
+  const sandboxRetryRef = useRef<(() => void) | null>(null);
   const activityFallbackQuery = useUsageSummaryForClient(
     props.client,
     activityFallbackRequest,
@@ -400,12 +408,14 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
         plane={plane}
         model={query.isError ? null : (query.data ?? null)}
         pageRetries={query.error !== null}
+        retryRef={sandboxRetryRef}
       />
       <UsageSummaryPanelBody
         ownerReady={ownerReady}
         query={query}
         activityQuery={activityQuery}
         activityFallbackQuery={activityFallbackQuery}
+        onRetrySandboxes={() => sandboxRetryRef.current?.()}
         metric={metric}
         days={days}
         breakdownGroupBy={breakdownGroupBy}
@@ -431,6 +441,8 @@ interface AccountSandboxUsageProps {
   readonly model: UsageSummaryResponse | null;
   /** The page's own failure is up, and its Retry reads these again too. */
   readonly pageRetries: boolean;
+  /** Reads again what failed in this report, and nothing outside it. */
+  readonly retryRef: Ref<() => void>;
 }
 
 function useAccountSandboxReport(props: AccountSandboxUsageProps) {
@@ -486,6 +498,22 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
   const error = query.error;
   const transportError = error !== null && isTransientHostRpcFailure(error);
   const retryable = sandboxUsageRetryable(error, transportError);
+  const resourcesRetryRef = useRef<(() => void) | null>(null);
+  const retry = (): void => {
+    if (query.isError) {
+      if (transportError && targetHostId !== null)
+        redialHostForRetry(targetHostId);
+      setPending(scope);
+      void query.refetch({ cancelRefetch: false }).finally(() => {
+        setPending((current) => (current === scope ? null : current));
+      });
+    }
+    resourcesRetryRef.current?.();
+  };
+  const { retryRef } = props;
+  useImperativeHandle(retryRef, () => retry);
+  const offersRetry =
+    query.isEnabled && !props.pageRetries && (retryable || retrying);
   return (
     <>
       <SandboxUsageSummary
@@ -495,7 +523,7 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
         model={props.model}
         onSelect={null}
       />
-      {query.isEnabled && !props.pageRetries && (retryable || retrying) ? (
+      {offersRetry ? (
         <Button
           type="button"
           variant="outline"
@@ -504,14 +532,7 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
           aria-label="Retry sandbox usage"
           disabled={query.isFetching}
           aria-busy={query.isFetching}
-          onClick={() => {
-            if (transportError && targetHostId !== null)
-              redialHostForRetry(targetHostId);
-            setPending(scope);
-            void query.refetch({ cancelRefetch: false }).finally(() => {
-              setPending((current) => (current === scope ? null : current));
-            });
-          }}
+          onClick={retry}
         >
           {query.isFetching ? (
             <AgentSpinningDots
@@ -530,7 +551,8 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
           owner={resourceOwner}
           windowDays={props.windowDays}
           timezone={query.timezone}
-          pageRetries={props.pageRetries}
+          pageRetries={props.pageRetries || offersRetry}
+          retryRef={resourcesRetryRef}
         />
       ) : null}
     </>
@@ -625,6 +647,8 @@ function UsageSummaryPanelBody(props: {
   readonly activityQuery: UsageSummaryQueryResult;
   /** The narrower read that runs only once {@link activityQuery} has failed. */
   readonly activityFallbackQuery: UsageSummaryQueryResult;
+  /** Reads again the sandbox figures above that failed too. */
+  readonly onRetrySandboxes: () => void;
   readonly metric: UsageMetric;
   readonly days: readonly string[];
   readonly breakdownGroupBy: UsageBreakdownGroupBy;
@@ -637,12 +661,12 @@ function UsageSummaryPanelBody(props: {
   /** The picked host's display name, or `null` for the All-hosts default. */
   readonly hostScopeName: string | null;
 }): ReactNode {
-  const queryClient = useQueryClient();
   const {
     ownerReady,
     query,
     activityQuery,
     activityFallbackQuery,
+    onRetrySandboxes,
     metric,
     days,
     breakdownGroupBy,
@@ -673,15 +697,7 @@ function UsageSummaryPanelBody(props: {
         onRetry={() => {
           if (currentHostId !== null) redialHostForRetry(currentHostId);
           void query.refetch();
-          void queryClient.refetchQueries({
-            type: "active",
-            predicate: ({ queryKey }) =>
-              queryKey.some(
-                (part) =>
-                  part === "host.usage.sandboxSummary" ||
-                  part === "host.usage.sandboxResources",
-              ),
-          });
+          onRetrySandboxes();
         }}
       />
     );

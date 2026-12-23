@@ -45,12 +45,6 @@ const TILE_PLACEMENT_DEFAULT_LABELS: Record<
   ...TILE_PLACEMENT_LABELS,
   "per-category": "Per tile type",
 };
-/**
- * A single-tile viewport has nowhere to put a split or a floating tile, so
- * every placement choice on this page collapses to "here". Said as the row's
- * status, in its description's place, rather than the amber hint: nothing is
- * wrong, and nothing was overridden - the window is simply narrow.
- */
 /** The mouse keys that overrule the choices above, once each. */
 const MODIFIER_TIPS: ReadonlyArray<{
   readonly keys: string;

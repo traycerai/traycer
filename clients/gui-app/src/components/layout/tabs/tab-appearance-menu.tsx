@@ -35,14 +35,14 @@ export function TabColorPicker(props: {
     <input
       id={customColorId}
       type="color"
-      aria-label="Custom tab color"
+      aria-label="Custom color"
       value={props.color ?? LABEL_COLORS[1].value}
       onChange={(event) => props.onChange(event.currentTarget.value)}
       className="absolute inset-0 size-full min-w-0 cursor-pointer appearance-none rounded-full border-0 p-0 opacity-0"
     />
   );
   return (
-    <div role="group" aria-label="Color" className="flex flex-wrap gap-1 p-1">
+    <div role="group" aria-label="Color" className="flex flex-wrap gap-2 p-1">
       {LABEL_COLORS.map(({ name, value }) => {
         const button = (
           <button
@@ -54,7 +54,7 @@ export function TabColorPicker(props: {
             aria-pressed={props.menu ? undefined : selectedColor === value}
             onClick={() => props.onChange(value)}
             className={cn(
-              "flex size-6 items-center justify-center rounded-full bg-[var(--swatch)] text-black ring-offset-2 ring-offset-popover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+              "flex size-6 items-center justify-center rounded-full bg-[var(--swatch)] text-black forced-color-adjust-none ring-offset-2 ring-offset-popover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
               selectedColor === value && "ring-2",
             )}
             style={{ "--swatch": value } as CSSProperties}
@@ -85,7 +85,7 @@ export function TabColorPicker(props: {
         <label
           htmlFor={customColorId}
           className={cn(
-            "relative flex size-6 shrink-0 items-center justify-center rounded-full focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-popover has-disabled:cursor-not-allowed has-disabled:opacity-50",
+            "relative flex size-6 shrink-0 items-center justify-center rounded-full forced-color-adjust-none focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-popover has-disabled:cursor-not-allowed has-disabled:opacity-50",
             customColor
               ? "bg-[var(--swatch)]"
               : "bg-[conic-gradient(#e5484d,#f5b000,#46a758,#0090ff,#7c6cf0,#e5484d)]",

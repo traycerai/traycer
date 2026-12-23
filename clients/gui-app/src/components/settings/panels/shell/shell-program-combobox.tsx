@@ -537,7 +537,7 @@ function ShellOptionRow(props: {
               event.stopPropagation();
             }
           }}
-          className="shrink-0 rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-[var(--term-ansi-red)] focus-visible:opacity-100 group-hover:opacity-100"
+          className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-[var(--term-ansi-red)]"
         >
           <X className="size-3.5" />
         </button>

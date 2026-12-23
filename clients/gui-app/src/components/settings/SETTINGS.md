@@ -1501,9 +1501,11 @@ shows the selected host's name alone when it is the sole known choice.
 Where Settings is available, **Manage hosts…** in the account menu opens
 Host Overview on Updates. Opening the menu requests no host lists.
 
-Environment picker rows use the short machine name, wrapped in full, with the
-muted short id only beside a name two computers share. The full name and the id
-both find a row. Computers that cannot be reached come last, in one group headed
+Environment picker rows use the short machine name, wrapped in full. Where two
+different names shorten alike, both show their full name
+(`hostsNeedingFullName`); where two full names are the same, each carries its
+short id, on the sidebar card too. A screen reader hears the full name and the
+id. The full name and the id both find a row. Computers that cannot be reached come last, in one group headed
 “Can't reach (n)” with no line under each name (`LocalPickerRow.away`). An
 outdated computer's row reads “Update to view these settings.” Its disabled
 state and Move sheet are unchanged.
@@ -5411,7 +5413,9 @@ min`): "Auto mode ran out of time on this, so it's asking you instead."
     wait steps here, from the answering computer's `providers.list`; the tier
     step is that computer's walk, with full access. The outcome leads: "Goes
     to …", "Waits for the reset, up to …" or "Stops and notifies you". **Show
-    {tier} below** puts the tier it used in the editor.
+    {tier} below** selects the tier it used, closes the test where the pane is
+    too short for both, and focuses the tier. It is offered only when the walk
+    reaches a tier.
   - **Read-only:** a team Viewer, and a team-owned computer
     (`source === "team"`). An unreadable saved policy
     (`storedPolicyUnreadable`) keeps its repair notice.
@@ -7423,8 +7427,8 @@ level`, `Host log level` and the host's log tails described the selected host.
   the words "provenance"/"modeled"/"unpriced" never appear in UI - the wire
   still carries the full split for the tooltip). `servedBy: "local"` states
   the this-machine-only scope; a cloud-unavailable read renders a retryable
-  error card, the page's only Retry, which also asks for the sandbox usage
-  again, rather than silently falling back to local-looking data (the
+  error card, the page's only Retry, which also reads again the sandbox
+  figures of this page that failed, and no other surface's, rather than silently falling back to local-looking data (the
   host resolver's cloud-unavailable path is a plain `RPC_ERROR` on this
   transport, so `isTransientHostRpcFailure` cannot classify it - the card
   offers Retry unconditionally instead).

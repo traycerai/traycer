@@ -311,7 +311,7 @@ describe("what Remove tells a member, and what the store's answer says afterward
     await findNotice("Removed. Sent for approval.");
     expect(noticeIsShown("Removed")).toBe(false);
     expect(noticeIsShown("Sent for approval")).toBe(false);
-    expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
+    expect(await screen.findByText("No skills yet")).toBeTruthy();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     expect(needsApprovalRowButton(strip, "notes", false)).toBeTruthy();
     expect(
