@@ -249,6 +249,12 @@ export interface SandboxSummary {
   /** Why it failed, as the guest reported it, when `guestConfigured` is false. */
   readonly guestConfigFailureReason: string | null;
   /**
+   * The free disk space in MiB while under 10% of the disk is free, as its
+   * host last reported it; `null` while there is room, absent from a server
+   * before the field.
+   */
+  readonly lowDiskFreeMb?: number | null;
+  /**
    * The wake phase its host last reported in the heartbeat (see
    * {@link SANDBOX_HEARTBEAT_PHASES}); `null` before any report and from a
    * server that predates the secrets broker.
@@ -595,6 +601,7 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     frozenAt: z.number().nullable().default(null),
     guestConfigured: z.boolean().nullable().default(null),
     guestConfigFailureReason: z.string().nullable().default(null),
+    lowDiskFreeMb: z.number().nonnegative().nullable().optional(),
     // The same tolerance for the two secrets-broker fields. `routes` also
     // reads as `null` when it does not parse (a route state newer than this
     // build): one unreadable route must not fail the row, and with it the
