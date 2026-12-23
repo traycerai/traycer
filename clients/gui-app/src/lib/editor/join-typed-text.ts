@@ -70,7 +70,7 @@ function wordsOf(text: string): string[] {
 }
 
 /** Each character of `[0, length)` the side left, or a change of it, in order. */
-export function* walk(
+function* walk(
   length: number,
   hunks: readonly Hunk[],
 ): Generator<{ readonly base: number; readonly side: number } | Hunk> {
@@ -89,7 +89,7 @@ export function* walk(
 const isSpace = (character: string | undefined): boolean =>
   character === undefined || /\s/u.test(character);
 
-export interface Range {
+interface Range {
   readonly from: number;
   readonly to: number;
 }
@@ -236,13 +236,8 @@ class Join {
   ): void {
     const theirs = this.saved.slice(saved.from, saved.to);
     const ours = this.local.slice(local.from, local.to);
-    // The saved text already has the start of what the writer added here.
-    const landed = theirs.every((character, index) => character === ours[index])
-      ? theirs.length
-      : 0;
-    this.keep(saved.from, landed, local.from);
-    if (landed > 0 || theirs.length === 0) {
-      this.add(local.from + landed, local.to);
+    if (theirs.length === 0) {
+      this.add(local.from, local.to);
       return;
     }
     const newWords = place.previous !== null && isSpace(place.previous);
@@ -252,7 +247,7 @@ class Join {
     };
     const theirLetters = lettersOf(theirs);
     const ourLetters = lettersOf(ours);
-    this.keep(saved.from, theirLetters, null);
+    this.keep(saved.from, theirLetters);
     if (
       newWords &&
       isSpace(place.next) &&
@@ -261,18 +256,18 @@ class Join {
     )
       this.steps.push({ kind: "space" });
     this.add(local.from, local.from + ourLetters);
-    this.keep(saved.from + theirLetters, theirs.length - theirLetters, null);
+    this.keep(saved.from + theirLetters, theirs.length - theirLetters);
     this.add(local.from + ourLetters, local.to);
   }
 
-  /** `local` is where the writer has the same characters, if they do. */
-  private keep(from: number, count: number, local: number | null): void {
+  /** Saved characters the writer does not have. */
+  private keep(from: number, count: number): void {
     for (let index = 0; index < count; index++)
       this.steps.push({
         kind: "keep",
         saved: from + index,
         base: null,
-        local: local === null ? null : local + index,
+        local: null,
       });
   }
 
@@ -293,7 +288,7 @@ class Join {
           base: base.from + part.base,
           local: local.from + part.base,
         });
-      else this.keep(saved.from + part.from, part.to - part.from, null);
+      else this.keep(saved.from + part.from, part.to - part.from);
     }
   }
 
@@ -318,12 +313,8 @@ class Join {
   }
 
   /** Both versions of words letters cannot settle: as saved, then ours. */
-  bothVersions(local: Range, saved: Range, ours: readonly Range[]): void {
-    const theirs = this.saved.slice(saved.from, saved.to);
-    const same =
-      theirs.join("") === this.local.slice(local.from, local.to).join("");
-    this.keep(saved.from, theirs.length, same ? local.from : null);
-    if (same) return;
+  bothVersions(saved: Range, ours: readonly Range[]): void {
+    this.keep(saved.from, saved.to - saved.from);
     let last = this.saved[saved.to - 1];
     for (const { from, to } of ours) {
       if (from === to) continue;
@@ -477,7 +468,6 @@ export function joinTypedText(
         : joinAddedLetters(base, local, saved);
       if (whole !== null) return whole;
       join.bothVersions(
-        localRange,
         savedRange,
         ours.slice(first, i).map((hunk) => current.range(hunk.from, hunk.to)),
       );

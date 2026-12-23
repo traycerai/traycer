@@ -54,6 +54,10 @@ import {
   useBrowserPeekFrameOwner,
   useLastBrowserPeekFrame,
 } from "@/lib/browser-view/sessions/peek-frame-cache";
+import {
+  takePersonTileOpening,
+  usePersonOpenedTile,
+} from "@/lib/browser-view/tiles/person-tile-opening";
 import { useDesktopWindowId } from "@/lib/windows/desktop-window-id";
 import {
   hostLabelAtSentenceStart,
@@ -416,6 +420,44 @@ function streamsTab(
       props.remoteDesktopAcceptance,
     )
   );
+}
+
+/**
+ * What a person's opening of this tile still has to do. `"move"`: its browser
+ * is live headless on the host, which moves it here for a `moveTab`, whether
+ * this tab is awake in it or not. `"wait"`: the tab is not known, or its
+ * browser is not placed, yet. `"done"`: it is native, crashed, or this client
+ * cannot take it.
+ */
+function personOpeningStep(args: {
+  readonly sessions: BrowserSessionsState;
+  readonly session: BrowserSessionInfo | undefined;
+  readonly tab: BrowserSessionInfo["tabs"][number] | undefined;
+}): "move" | "wait" | "done" {
+  const { sessions, session, tab } = args;
+  if (!sessions.inventoryReady) return "wait";
+  if (
+    !sessions.canMaterializeElectron ||
+    sessions.remoteDesktopAcceptance !== null
+  ) {
+    return "done";
+  }
+  if (session === undefined || tab === undefined) return "wait";
+  if (session.runtime.kind === "electron" || tab.status === "crashed") {
+    return "done";
+  }
+  return session.runtime.kind === "headless" ? "move" : "wait";
+}
+
+/**
+ * A person's opening the host has not answered yet. It stands in for the tab's
+ * own attach only until then: the host may answer without moving the browser,
+ * and the tab must still ask for this window when it next goes to sleep.
+ */
+interface TabMoveUnderWay {
+  readonly tabId: string;
+  /** An attach became due meanwhile. A refused move sends it. */
+  attachDue: boolean;
 }
 
 interface StreamedTabPresentation {
@@ -1405,6 +1447,7 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
       wakeExpired,
     });
   const attachRequestedTabIdRef = useRef<string | null>(null);
+  const moveUnderWayRef = useRef<TabMoveUnderWay | null>(null);
   const shouldRequestAttach = shouldRequestTabAttach({
     canMaterializeElectron: sessions.canMaterializeElectron,
     inventoryReady: sessions.inventoryReady,
@@ -1417,6 +1460,43 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     hostReachable: reachability.status !== "unreachable",
     suppressRemoteTabAttach,
   });
+  const openedByPerson = usePersonOpenedTile(props.node.instanceId);
+  const openingStep = personOpeningStep({ sessions, session, tab });
+  // Before the attach below, which only wakes a dormant tab where its browser
+  // is: the page would load there first and again on this desktop.
+  useLayoutEffect(() => {
+    if (!openedByPerson || !props.visible || openingStep === "wait") return;
+    const current = takePersonTileOpening(props.node.instanceId);
+    if (!current || openingStep !== "move") return;
+    const move: TabMoveUnderWay = { tabId: props.node.tabId, attachDue: false };
+    moveUnderWayRef.current = move;
+    void sendMoveTab().then(
+      () => {
+        if (moveUnderWayRef.current === move) moveUnderWayRef.current = null;
+      },
+      () => {
+        if (moveUnderWayRef.current !== move) return;
+        moveUnderWayRef.current = null;
+        if (!move.attachDue) return;
+        attachRequestedTabIdRef.current = move.tabId;
+        sendAttachTab();
+      },
+    );
+  }, [
+    openedByPerson,
+    openingStep,
+    props.node.instanceId,
+    props.node.tabId,
+    props.visible,
+    sendAttachTab,
+    sendMoveTab,
+  ]);
+  useLayoutEffect(
+    () => () => {
+      moveUnderWayRef.current = null;
+    },
+    [],
+  );
   // A LAYOUT effect, and that one word is the whole ordering guarantee.
   //
   // On the activation this effect exists for - a dormant tab, in the window
@@ -1437,15 +1517,20 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
   // streams (`browser.sessions` and `browser.screencast`), so this buys ISSUE
   // order, not host-side arrival order; the host is what closes the remainder.
   useLayoutEffect(() => {
+    const move = moveUnderWayRef.current;
     if (!shouldRequestAttach) {
       attachRequestedTabIdRef.current = null;
+      if (move !== null) move.attachDue = false;
       return;
     }
     if (attachRequestedTabIdRef.current === props.node.tabId) return;
+    if (move?.tabId === props.node.tabId) {
+      move.attachDue = true;
+      return;
+    }
     attachRequestedTabIdRef.current = props.node.tabId;
     sendAttachTab();
   }, [props.node.tabId, sendAttachTab, shouldRequestAttach]);
-
   const onRequestClose = props.onRequestClose;
   useEffect(() => {
     if (session !== undefined && tab !== undefined) return;

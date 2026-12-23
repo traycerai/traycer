@@ -248,6 +248,12 @@ export default defineConfig({
     // after another file in the worker got a cached module and no `indexedDB`.
     // The worker reset cancels pending animation frames. Motion's frame batcher
     // must reset with them, since it keeps a latch for an already scheduled frame.
+    // It cancels pending timers too, and both editors keep one for the whole
+    // module: Tiptap's carets wait for one shared timeout, and the code editor
+    // counts the pause after typing on one shared interval. A file that ended
+    // with one pending left the next files without carets or outside changes.
+    // The collaboration extensions go with `y-tiptap`, whose plugin keys they
+    // share with the app.
     server: {
       deps: {
         inline: [
@@ -255,6 +261,8 @@ export default defineConfig({
           /[\\/]node_modules[\\/]sonner[\\/]/,
           /[\\/]node_modules[\\/]fake-indexeddb[\\/]/,
           /[\\/]node_modules[\\/](?:motion|framer-motion|motion-dom|motion-utils)[\\/]/,
+          /[\\/]node_modules[\\/]@tiptap[\\/](?:y-tiptap|extension-collaboration|extension-collaboration-caret)[\\/]/,
+          /[\\/]node_modules[\\/]@uiw[\\/]react-codemirror[\\/]/,
         ],
       },
     },

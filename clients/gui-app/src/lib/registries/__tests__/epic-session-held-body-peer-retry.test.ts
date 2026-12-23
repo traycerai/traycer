@@ -52,6 +52,7 @@ it("delivers an independent bravo Yjs edit before an admitted carry reply with n
   });
   await rig.send();
   await rig.poolAnswers(72, 0);
+  rig.serversRecordWhatArrived("answered");
 
   const gates: { release?: () => void; attempt?: string } = {};
   const writes: Uint8Array[] = [];

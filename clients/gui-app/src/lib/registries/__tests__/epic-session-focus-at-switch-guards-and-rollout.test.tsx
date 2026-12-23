@@ -54,6 +54,7 @@ describe("the document stays typeable while the window moves from the pool to th
     await rig.servers.computerSeeds({ paragraphs: [BASE], position: 72 });
     await rig.clickInto(0, BASE.length);
     await rig.press(" vda");
+    rig.servers.serversRecordWhatArrived("answered");
     await rig.servers.secondPoolSeeds([`${BASE} vda`], 74);
 
     expectInTheEditor(rig);

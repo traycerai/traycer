@@ -1,3 +1,4 @@
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   ArtifactBodyCarryManifest,
@@ -415,6 +416,9 @@ export interface EpicReplicaRuntime {
   readArtifactBodyTakeoverSeed(
     input: RuntimeWorkerCallRequest<"body/takeover-seed">,
   ): Promise<ArtifactBodyTakeoverSeed | null>;
+  readArtifactBodySessionRecords(
+    input: RuntimeWorkerCallRequest<"body/session-records">,
+  ): Promise<readonly ArtifactSeedCoverage[]>;
   readArtifactBodyCarryManifest(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
@@ -2254,6 +2258,27 @@ export function createEpicReplicaRuntime(
       disposed || transportDetached
         ? Promise.resolve(null)
         : rooms.readTakeoverSeed(artifactId, cursor),
+    readArtifactBodySessionRecords: async ({
+      artifactId,
+      docGuid,
+      sessions,
+    }) => {
+      const readReceipts = () =>
+        disposed || transportDetached || installedArm !== "lanes"
+          ? null
+          : rooms.seedReceipts(artifactId, docGuid);
+      const asked = readReceipts();
+      if (asked === null) return [];
+      const answer = await laneArm.bodies.readSessionRecords(
+        artifactId,
+        docGuid,
+        sessions,
+      );
+      // An answer says what one opening of the document holds. Another opening
+      // reads again.
+      if (readReceipts() !== asked) return [];
+      return [...asked, ...answer];
+    },
     readArtifactBodyCarryManifest: (input) => {
       const manifest = tier.readCarryManifest(input);
       const root = recordsSink.read();

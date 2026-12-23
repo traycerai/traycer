@@ -354,7 +354,11 @@ async function openHandover(from: string, to: string) {
     seed
       .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
       .push([new Y.XmlElement("paragraph")]);
-    const server = await scenario.moveToNext({ seed, seedPosition: 3 });
+    const server = await scenario.moveToNext({
+      seed,
+      seedPosition: 3,
+      receiptFrom: scenario.first,
+    });
     if (tile === "mounted") {
       await waitFor(() => {
         const registry = getOpenEpicRegistry();

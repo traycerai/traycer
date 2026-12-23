@@ -31,12 +31,14 @@ import {
   browserWindowHasFocus,
   endBrowserLinkOpening,
   isWindowBackWithoutInput,
+  isWindowUnusedSinceLoad,
 } from "@/lib/browser-view/tiles/window-focus-restore";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pane-activation";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { isMobileApp } from "@/lib/mobile-app";
+import { useDesktopWindowId } from "@/lib/windows/desktop-window-id";
 import {
   getNativeKeyboardState,
   readNativeKeyboardHeight,
@@ -202,6 +204,7 @@ export function useBrowserViewport(
   const lifecycle = sessions?.lifecycle;
   const canChange = !input.disabled && lifecycle === "live";
   const coarsePointer = useCoarsePointer();
+  const inDesktopApp = useDesktopWindowId() !== null;
   const { takingFit, noteReport } = useNativeFitClaim({
     paneFocused,
     input,
@@ -254,6 +257,7 @@ export function useBrowserViewport(
       input.visible &&
       paneFocused &&
       browserWindowHasFocus(input.instanceId) &&
+      !(inDesktopApp && !input.native && isWindowUnusedSinceLoad()) &&
       !(
         geometryRef.current !== null &&
         area !== null &&
@@ -267,6 +271,8 @@ export function useBrowserViewport(
     input.hostId,
     input.sessionId,
     input.tabId,
+    input.native,
+    inDesktopApp,
   ]);
 
   const sendGeometry = useCallback(

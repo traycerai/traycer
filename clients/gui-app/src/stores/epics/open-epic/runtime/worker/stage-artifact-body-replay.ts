@@ -1,18 +1,23 @@
 import {
-  bodyBlockKeys,
   bodyChildIdentity,
   placeAuthoredBodyChanges,
   type ReplayBody,
 } from "@/lib/editor/place-uncovered-body-changes";
 import {
+  authoredUpdate,
   BodyCarryStaging,
   completeUpdatesEqual,
   PassOutput,
   type BodyReplayBlocks,
-  type HeldPlacement,
   type OwedBodyWork,
 } from "./owed-body-work";
-import { HeldBodyStates, type ReadBlockKeys } from "./held-body-states";
+import { intersectRanges, readBodyBatchProof } from "../body-update-coverage";
+import {
+  ArrivedEdits,
+  NO_SESSION_RECORDS,
+  type SessionRecords,
+} from "../session-records";
+import { ServedBody } from "./served-body";
 import { BodyCarrySourceReader } from "./body-carry-source-reader";
 import {
   AcknowledgedBodyCutReader,
@@ -50,6 +55,36 @@ type ArtifactBodyReplayPlacement =
   | { readonly kind: "placed"; readonly update: Uint8Array | null }
   | { readonly kind: "unplaced" };
 
+/** Reads `update` into `doc`, with what is in `takenBack` deleted. */
+function readWithout(
+  doc: Y.Doc,
+  update: Uint8Array,
+  takenBack: Y.Snapshot["ds"] | undefined,
+): void {
+  if (!takenBack?.clients.size) {
+    Y.applyUpdate(doc, update);
+    return;
+  }
+  const whole = new Y.Doc({ gc: false });
+  try {
+    Y.applyUpdate(whole, update);
+    const { sv, ds } = Y.snapshot(whole);
+    const gone = Y.createDeleteSet();
+    for (const [client, ranges] of takenBack.clients) {
+      const there = [{ clock: 0, len: sv.get(client) ?? 0 }];
+      const deleted = intersectRanges(ranges, there);
+      if (deleted.length > 0) gone.clients.set(client, deleted);
+    }
+    Y.createDocFromSnapshot(
+      whole,
+      Y.createSnapshot(Y.mergeDeleteSets([ds, gone]), sv),
+      doc,
+    );
+  } finally {
+    whole.destroy();
+  }
+}
+
 /** Stage a new-lineage edit without rebroadcasting old-lineage update bytes. */
 export function stageArtifactBodyReplay(
   artifactId: string,
@@ -57,12 +92,13 @@ export function stageArtifactBodyReplay(
   source: ArtifactBodyReplaySource,
   replay: readonly Uint8Array[] | BodyReplayBlocks,
 ): ArtifactBodyReplayPlacement {
+  const takenBack = "translated" in replay ? replay.takenBack : undefined;
   const base = new Y.Doc();
   const local = new Y.Doc();
   try {
     try {
-      Y.applyUpdate(base, source.baseUpdate);
-      Y.applyUpdate(local, source.localUpdate);
+      readWithout(base, source.baseUpdate, takenBack);
+      readWithout(local, source.localUpdate, takenBack);
       if (!("translated" in replay))
         for (const update of replay) Y.applyUpdate(local, update);
     } catch {
@@ -212,7 +248,8 @@ function stageSingleCut(
   owner: {
     raw: Uint8Array | undefined;
     binding: string | undefined;
-    held: HeldPlacement;
+    served: ServedBody;
+    takenBack: Y.Snapshot["ds"] | undefined;
   },
 ) {
   if (input.work === null) {
@@ -237,13 +274,40 @@ function stageSingleCut(
   return placed;
 }
 
+interface BodyObligation extends BodyPlacementInput {
+  readonly authority?: Y.Snapshot | null;
+  readonly records?: SessionRecords | undefined;
+  readonly sources: readonly OwedSource[];
+  readonly edits: readonly OwedRendererEdit[];
+}
+
+/** What the records and the document itself say of the edits owed to it. */
+function readArrivedEdits(
+  { records, target, sources, edits, work }: BodyObligation,
+  head: Y.Snapshot,
+  updateOf: (source: OwedSource) => Uint8Array,
+): ArrivedEdits {
+  const arrived = new ArrivedEdits(records ?? NO_SESSION_RECORDS, {
+    docGuid: target.docGuid,
+    holds: head,
+  });
+  for (const source of sources)
+    arrived.hold(source, () => readBodyBatchProof(updateOf(source)));
+  for (const { source, update, cut } of edits)
+    arrived.hold(
+      {
+        sourceDocGuid: source.docGuid,
+        restored: cut?.readHeld?.()?.basis.restored,
+      },
+      () => readBodyBatchProof(update),
+    );
+  work?.holdPlaced(arrived);
+  return arrived;
+}
+
 /** Place the immutable lineage cuts in authorship order in one detached seed. */
 export function stageBodyObligation(
-  input: BodyPlacementInput & {
-    readonly authority?: Y.Snapshot | null;
-    readonly sources: readonly OwedSource[];
-    readonly edits: readonly OwedRendererEdit[];
-  },
+  input: BodyObligation,
 ): StagedBodySettlement | null {
   const { fresh, target, sources, edits, previous } = input;
   assertCompleteReplayHistory(fresh);
@@ -286,26 +350,24 @@ export function stageBodyObligation(
     };
   };
   const head = Y.snapshot(fresh);
-  const states = new HeldBodyStates(readHeldBlockKeys(input.key), {
-    authority: head,
-    start: head,
-  });
-  states.extend(
-    ordered.map((item) =>
-      "source" in item
-        ? () => replaySource(item.source).replay
-        : () =>
-            item.edit.cut === undefined ? null : cuts.captureCut(item.edit.cut),
-    ),
+  const served = new ServedBody({ authority: head, start: head });
+  const arrived = readArrivedEdits(input, head, (source) =>
+    authoredUpdate(replaySource(source).replay, undefined),
   );
-  function placeSource(source: OwedSource, index: number): boolean {
+  function placeSource(source: OwedSource): boolean {
     const { tail, prior, frames, replay } = replaySource(source);
-    const staged = stageSingleCut(input, replay, sourcePass, {
-      raw:
-        frames.length === 0 && prior === null ? source.workerUpdate : undefined,
-      binding: input.binding,
-      held: { states, index },
-    });
+    const raw =
+      frames.length === 0 && prior === null ? source.workerUpdate : undefined;
+    const hasArrived =
+      input.work?.hasArrived(input.binding, replay, raw, arrived) === true;
+    const wrote =
+      !hasArrived &&
+      stageSingleCut(input, replay, sourcePass, {
+        raw,
+        binding: input.binding,
+        served,
+        takenBack: arrived.takenBack(source.sourceDocGuid),
+      }).wrote;
     for (const [index, edit] of tail.entries()) {
       rendererUpdates.push({
         cutId: source.cutId,
@@ -314,9 +376,9 @@ export function stageBodyObligation(
         ...(index === 0 && prior !== null ? { basisUpdate: prior } : {}),
       });
     }
-    return staged.wrote;
+    return wrote;
   }
-  function placeEdit(edit: OwedRendererEdit, index: number): void {
+  function placeEdit(edit: OwedRendererEdit): void {
     if (edit.cut === undefined) {
       staging.discardCandidate();
       Y.applyUpdate(fresh, edit.update);
@@ -326,19 +388,22 @@ export function stageBodyObligation(
     const capture = cuts.captureCut(edit.cut);
     if (capture === null || input.work === null)
       throw new Error("The renderer's body edit is no longer owed");
+    const { binding } = edit.cut;
+    if (input.work.hasArrived(binding, capture, edit.update, arrived)) return;
     if (capture instanceof SequentialRendererCut) read.inspect([capture]);
     const staged = stageSingleCut(input, capture, editPass, {
       raw: edit.update,
-      binding: edit.cut.binding,
-      held: { states, index },
+      binding,
+      served,
+      takenBack: arrived.takenBack(edit.source.docGuid),
     });
     editsPlaced.wrote ||= staged.wrote;
   }
   try {
-    for (const [index, item] of ordered.entries()) {
+    for (const item of ordered) {
       if ("source" in item)
-        wroteSource = placeSource(item.source, index) || wroteSource;
-      else placeEdit(item.edit, index);
+        wroteSource = placeSource(item.source) || wroteSource;
+      else placeEdit(item.edit);
     }
   } finally {
     staging.discardCandidate();
@@ -483,16 +548,6 @@ function readReplayBody(
   }
 }
 
-/** The writer's body blocks as placement compares them, for a staging pass. */
-export function readHeldBlockKeys(artifactId: string): ReadBlockKeys {
-  const bodyName = artifactBodyFragmentName(artifactId);
-  return (doc) => {
-    if (!hasCompleteHistory(doc) || !doc.share.has(bodyName)) return null;
-    const body = readReplayBody(doc, bodyName, artifactReplaySchema);
-    return body === null ? null : bodyBlockKeys(body);
-  };
-}
-
 // This proof is deliberately limited to pure Markdown. Any other root may
 // carry work outside the body fragment and uses ordinary staging.
 // A proof's body is read with `artifactProofSchema`: it holds what the host
@@ -581,17 +636,11 @@ function prepareMarkdownPlacement({
       removeReplayedBlank(shadow.getXmlFragment(bodyName), priorBlank.id);
     const seed = readReplayBody(shadow, bodyName, artifactReplaySchema);
     if (seed === null) return null;
-    const placement = placeAuthoredBodyChanges(
-      original,
-      edited,
-      seed,
-      blocks ?? {
-        previous: undefined,
-        later: undefined,
-        last: undefined,
-        served: undefined,
-      },
-    );
+    const placement = placeAuthoredBodyChanges(original, edited, seed, {
+      previous: blocks?.previous,
+      served: blocks?.served,
+      answered: blocks?.takenBack === undefined,
+    });
     shadow.transact(() => {
       writeBodyChildren(
         artifactReplaySchema,
@@ -607,7 +656,6 @@ function prepareMarkdownPlacement({
         blocks?.translated.set(emptyBodySlot, {
           id: bodyChildIdentity(blank),
           kind: "write",
-          text: "write",
         });
       }
     });

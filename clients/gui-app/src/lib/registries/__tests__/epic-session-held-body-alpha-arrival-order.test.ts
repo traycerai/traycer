@@ -33,6 +33,7 @@ it.each(["after ACK", "during parked prepare"] as const)(
     await rig.poolAnswers(72, undefined);
     rig.typeWithoutSending(edits.append(0, "local"));
     await rig.poolLeaves();
+    rig.serversRecordWhatArrived("answered");
 
     const gate: { release: (() => void) | null; observed: boolean } = {
       release: null,

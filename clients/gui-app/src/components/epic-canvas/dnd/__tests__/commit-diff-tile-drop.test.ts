@@ -4,12 +4,14 @@ import {
   DIFF_TILE_DND_TYPE,
   readEpicCanvasDragSourceData,
   WORKSPACE_FILE_DND_TYPE,
+  type EpicCanvasDragSourceData,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
   commitHeaderStripDrop,
   commitResolvedCanvasDrop,
 } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import { workspaceFileRefFromTreePath } from "@/components/epic-canvas/workspace-file/workspace-file-ref";
+import { takePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { makeSnapshotCumulativeDiffTile } from "@/lib/chat/snapshot-diff-tile";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -112,14 +114,18 @@ function browserDrag(viewTabId: string) {
   });
 }
 
-/** Drops the dragged diff in the middle of `paneId`, which holds one tab. */
-function dropOnPane(tabId: string, paneId: string, tile: SnapshotDiffTileRef) {
+/** Drops `source` in the middle of `paneId`, which holds one tab. */
+function dropOnPane(
+  tabId: string,
+  paneId: string,
+  source: EpicCanvasDragSourceData,
+) {
   const navigateNested = vi.fn<NavigateNestedFocus>(
     (_epicId, _tabId, prepare) => prepare(),
   );
   const committed = commitResolvedCanvasDrop(
     {
-      source: diffDrag(tabId, tile),
+      source,
       target: {
         kind: "artifact-tab-group-body",
         viewTabId: tabId,
@@ -147,7 +153,7 @@ describe("dropping a changed file's diff", () => {
     const { tabId, leftPaneId } = openSideBySide(CHAT_TILE, SPEC_TILE);
     const dragged = changedFileDiff();
 
-    dropOnPane(tabId, leftPaneId, dragged);
+    dropOnPane(tabId, leftPaneId, diffDrag(tabId, dragged));
 
     const canvas = canvasFor(tabId);
     expect(
@@ -163,7 +169,11 @@ describe("dropping a changed file's diff", () => {
     const open = changedFileDiff();
     const { tabId, rightPaneId } = openSideBySide(open, CHAT_TILE);
 
-    const navigateNested = dropOnPane(tabId, rightPaneId, changedFileDiff());
+    const navigateNested = dropOnPane(
+      tabId,
+      rightPaneId,
+      diffDrag(tabId, changedFileDiff()),
+    );
 
     // This target writes the route. With none, the route stays on the chat,
     // which comes back in front of the moved tab.
@@ -174,6 +184,36 @@ describe("dropping a changed file's diff", () => {
     expect(
       collectPanes(canvasFor(tabId).root).map((pane) => pane.tabInstanceIds),
     ).toEqual([[CHAT_TILE.instanceId, open.instanceId]]);
+  });
+});
+
+describe("dropping a browser tab's row", () => {
+  it("is the person opening that tab, when it is open already too", () => {
+    const { tabId, leftPaneId, rightPaneId } = openSideBySide(
+      CHAT_TILE,
+      SPEC_TILE,
+    );
+    const openings = [leftPaneId, rightPaneId].map((paneId) => {
+      dropOnPane(tabId, paneId, browserDrag(tabId));
+      const instanceId = collectPanes(canvasFor(tabId).root)
+        .find((pane) => pane.id === paneId)
+        ?.tabInstanceIds.at(-1);
+      if (instanceId === undefined) throw new Error("the drop placed no tile");
+      return { instanceId, opened: takePersonTileOpening(instanceId) };
+    });
+
+    expect(openings.map(({ opened }) => opened)).toEqual([true, true]);
+    expect(openings[1].instanceId).toBe(openings[0].instanceId);
+  });
+
+  it("is the person opening that tab when it lands on the header tab strip", () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+
+    const opened = commitHeaderStripDrop(browserDrag(tabId), 1);
+
+    if (opened === null) throw new Error("the header strip refused the drop");
+    const [instanceId] = Object.keys(canvasFor(opened.tabId).tilesByInstanceId);
+    expect(takePersonTileOpening(instanceId)).toBe(true);
   });
 });
 

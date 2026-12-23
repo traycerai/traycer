@@ -1,0 +1,151 @@
+import { describe, expect, it, vi } from "vitest";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
+import { artifactSubscribeClientFrameSchemaV17 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  ArtifactStreamClient,
+  type ArtifactSessionRecordsFrame,
+} from "../artifact-stream-client";
+import type {
+  IStreamSession,
+  ServerFrameHandler,
+  StatusChangeHandler,
+} from "../i-stream-session";
+import { WsStreamClient } from "../ws-stream-client";
+
+const ARTIFACT_ID = "artifact-1";
+
+/** A connection that agreed on `minor`, with what the client sent on it. */
+function connect(minor: number) {
+  const handlers: {
+    frame: ServerFrameHandler;
+    status: StatusChangeHandler;
+  } = { frame: () => undefined, status: () => undefined };
+  const sent: unknown[] = [];
+  const session: IStreamSession = {
+    close: () => undefined,
+    sendClientFrame: (frame) => {
+      sent.push(frame);
+    },
+    onServerFrame: (handler) => {
+      handlers.frame = handler;
+    },
+    onStatusChange: (handler) => {
+      handlers.status = handler;
+    },
+    getNegotiatedSchemaVersion: () => ({ major: 1, minor }),
+    hasSentOpenRequest: () => true,
+    requestReconnect: () => undefined,
+  };
+  const wsStreamClient = new WsStreamClient({
+    clientIdentity: TEST_CLIENT_IDENTITY,
+    registry: hostStreamRpcRegistry,
+    evidence: NO_TRANSPORT_EVIDENCE,
+    endpoint: () => null,
+    hostId: null,
+    bearer: () => null,
+    userId: AUTHENTICATED_USER_FIXTURE_ID,
+    auth: null,
+    clock: null,
+    hostCredentialMint: null,
+    onHostCredentialState: null,
+    webSocketFactory: {
+      create: () => {
+        throw new Error("unexpected WebSocket creation");
+      },
+    },
+    dialTimeoutMs: 1_000,
+    openAckTimeoutMs: 1_000,
+    pingIntervalMs: 25_000,
+    pongTimeoutMs: 50_000,
+    initialBackoffMs: 10,
+    maxBackoffMs: 1_000,
+  });
+  vi.spyOn(wsStreamClient, "subscribeWithParamsProvider").mockReturnValue(
+    session,
+  );
+  const answers: ArtifactSessionRecordsFrame[] = [];
+  const client = new ArtifactStreamClient({
+    wsStreamClient,
+    epicId: "epic-1",
+    artifactId: ARTIFACT_ID,
+    authorityEpoch: "epoch-1",
+    seedOfferProvider: () => null,
+    callbacks: {
+      onDoc: () => {},
+      onDocUpdate: () => {},
+      onDocAck: () => {},
+      onAwareness: () => {},
+      onUnavailable: () => {},
+      onBodySync: () => {},
+      onSessionRecords: (frame) => {
+        answers.push(frame);
+      },
+      onConnectionStatus: () => {},
+    },
+  });
+  return { client, handlers, sent, answers };
+}
+
+describe("ArtifactStreamClient - session records", () => {
+  it("asks an open connection that knows the question", () => {
+    const { client, handlers, sent } = connect(7);
+    handlers.status("open", null, null, null);
+
+    expect(client.needSessionRecords("served", "question-1", ["typed"])).toBe(
+      true,
+    );
+    expect(sent).toHaveLength(1);
+    expect(artifactSubscribeClientFrameSchemaV17.parse(sent[0])).toEqual({
+      kind: "needSessionRecords",
+      artifactId: ARTIFACT_ID,
+      docGuid: "served",
+      requestId: "question-1",
+      sessions: ["typed"],
+      hasBinaryPayload: false,
+    });
+  });
+
+  it("sends nothing to a host that does not know the question, or before the connection is open", () => {
+    const older = connect(6);
+    older.handlers.status("open", null, null, null);
+    const opening = connect(7);
+
+    for (const { client, sent } of [older, opening]) {
+      expect(client.needSessionRecords("served", "question-1", ["typed"])).toBe(
+        false,
+      );
+      expect(sent).toEqual([]);
+    }
+  });
+
+  it("hands on the answer for its own artifact, an unreadable entry as null", () => {
+    const { handlers, answers } = connect(7);
+    handlers.status("open", null, null, null);
+    const answer = {
+      kind: "sessionRecords",
+      authorityEpoch: "epoch-1",
+      artifactId: ARTIFACT_ID,
+      docGuid: "served",
+      requestId: "question-1",
+      records: [
+        { result: "record", docGuid: "typed", snapshotBase64: "AAA=" },
+        { result: "something newer", docGuid: "typed-2" },
+        { result: "none", docGuid: "typed-3" },
+      ],
+      hasBinaryPayload: false,
+    };
+    for (const artifactId of ["another artifact", ARTIFACT_ID])
+      handlers.frame({ ...answer, artifactId }, null);
+
+    expect(answers.map(({ records }) => records)).toEqual([
+      [
+        { result: "record", docGuid: "typed", snapshotBase64: "AAA=" },
+        null,
+        { result: "none", docGuid: "typed-3" },
+      ],
+    ]);
+  });
+});
