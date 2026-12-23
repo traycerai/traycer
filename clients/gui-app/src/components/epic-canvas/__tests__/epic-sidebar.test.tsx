@@ -374,7 +374,7 @@ describe("<EpicLeftPanelRail />", () => {
       <AttentionContext.Provider
         value={{
           counts: { "needs-you": 0, failed: 0, unread: 0 },
-          filter: null,
+          filter: [],
           setFilter: () => {},
           items: orderAttention(items),
           chats: new Map(),
