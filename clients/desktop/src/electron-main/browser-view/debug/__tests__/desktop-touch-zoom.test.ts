@@ -1738,6 +1738,41 @@ describe("DesktopTouchZoom", () => {
     release();
   });
 
+  it("says when a slow tap has settled, and does not count it towards a double tap", async () => {
+    const card = makeElement({
+      localName: "div",
+      display: "block",
+      rect: { left: 20, top: 100, width: 460, height: 200 },
+    });
+    const harness = new TouchZoomVmHarness({
+      guestWidth: 980,
+      guestHeight: 1600,
+      contentWidth: 980,
+      contentHeight: 2400,
+      viewportMeta: null,
+      elementAt: () => card,
+    });
+    const release = await harness.ready();
+    harness.webContents.debugger.commands.length = 0;
+    const point = { id: 1, x: 100, y: 150 };
+
+    await dispatchTouch(harness.session, "touchStart", [point], 10.0, 1);
+    await expect(
+      dispatchTouch(harness.session, "touchEnd", [], 10.33, 1),
+    ).resolves.toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: true,
+      tapDelayed: true,
+    });
+    await vi.waitFor(() => expect(harness.tapSettledCount).toBe(1));
+
+    await dispatchTouch(harness.session, "touchStart", [point], 10.4, 1);
+    await dispatchTouch(harness.session, "touchEnd", [], 10.45, 1);
+    expect(harness.scaleCommandsSent()).toEqual([]);
+
+    release();
+  });
+
   it.each([
     {
       name: "a 980px page with no viewport tag, fitted at phone density",

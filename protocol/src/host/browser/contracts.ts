@@ -16,16 +16,20 @@ import { defineRpcContract } from "@traycer/protocol/framework/index";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   BROWSER_CDP_V211_COMMAND_KINDS,
+  BROWSER_CDP_V212_COMMAND_KINDS,
   BROWSER_CLIPBOARD_TEXT_MAX_LENGTH,
   browserCdpCommandSchema,
+  browserCdpCommandV211Schema,
   browserCdpCommandV29Schema,
   browserCdpResultV29Schema,
   browserTouchMenuActionSchema,
   type BrowserCdpCommand,
   type BrowserCdpV211CommandKind,
+  type BrowserCdpV212CommandKind,
   browserCdpCommandV23Schema,
   browserCdpCommandV20Schema,
   browserCdpResultSchema,
+  browserCdpResultV211Schema,
   browserCdpResultV23Schema,
   browserCdpResultV20Schema,
   browserCdpTargetSchema,
@@ -2589,15 +2593,30 @@ export const browserSessionsServerFrameV29Schema =
   browserSessionsServerFrameV210Schema;
 export type BrowserSessionsServerFrameV29 = BrowserSessionsServerFrameV210;
 
-export const browserSessionsServerFrameSchema = lazySchema(() =>
+const browserCdpRequestV211FrameSchema = lazySchema(() =>
+  browserCdpRequestFrameSchema.extend({ command: browserCdpCommandV211Schema }),
+);
+export const browserSessionsServerFrameV211Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    browserCdpRequestFrameSchema.extend({ command: browserCdpCommandSchema }),
+    browserCdpRequestV211FrameSchema,
     browserSessionsElectronViewportRequestV210Schema.extend({
       phoneDensity: z.boolean(),
     }),
     ...withoutArms(browserSessionsServerFrameV210Schema.options, [
       browserCdpRequestV29FrameSchema,
       browserSessionsElectronViewportRequestV210Schema,
+    ]),
+  ]),
+);
+export type BrowserSessionsServerFrameV211 = z.infer<
+  typeof browserSessionsServerFrameV211Schema
+>;
+
+export const browserSessionsServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserCdpRequestFrameSchema.extend({ command: browserCdpCommandSchema }),
+    ...withoutArms(browserSessionsServerFrameV211Schema.options, [
+      browserCdpRequestV211FrameSchema,
     ]),
   ]),
 );
@@ -2656,9 +2675,12 @@ export type BrowserSessionsClientFrameV29 = z.infer<
 
 // 2.11: `electronViewportResult` confirms whether real touch was applied on the
 // guest, and `cdpResult` carries desktop touch-gesture outcomes and pinch scale.
-export const browserSessionsClientFrameSchema = lazySchema(() =>
+const browserCdpResultV211FrameSchema = lazySchema(() =>
+  browserCdpResultFrameSchema.extend({ result: browserCdpResultV211Schema }),
+);
+export const browserSessionsClientFrameV211Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    browserCdpResultFrameSchema.extend({ result: browserCdpResultSchema }),
+    browserCdpResultV211FrameSchema,
     z
       .object({
         kind: z.literal("electronViewportResult"),
@@ -2684,6 +2706,15 @@ export const browserSessionsClientFrameSchema = lazySchema(() =>
     ...withoutArms(browserSessionsClientFrameV29Schema.options, [
       browserCdpResultV29FrameSchema,
       browserSessionsElectronViewportResultV21Schema,
+    ]),
+  ]),
+);
+
+export const browserSessionsClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserCdpResultFrameSchema.extend({ result: browserCdpResultSchema }),
+    ...withoutArms(browserSessionsClientFrameV211Schema.options, [
+      browserCdpResultV211FrameSchema,
     ]),
   ]),
 );
@@ -2785,21 +2816,34 @@ export type BrowserSessionsClientFrameV28 = z.infer<
   typeof browserSessionsClientFrameV28Schema
 >;
 
-const V211_CDP_COMMAND_SET: ReadonlySet<string> = new Set(
-  BROWSER_CDP_V211_COMMAND_KINDS,
-);
+const V211_AND_LATER_CDP_COMMAND_SET: ReadonlySet<string> = new Set([
+  ...BROWSER_CDP_V211_COMMAND_KINDS,
+  ...BROWSER_CDP_V212_COMMAND_KINDS,
+]);
 
-function isV211OnlyCdpCommand(
+function isV211OrLaterCdpCommand(
   command: BrowserCdpCommand,
-): command is Extract<BrowserCdpCommand, { kind: BrowserCdpV211CommandKind }> {
-  return V211_CDP_COMMAND_SET.has(command.kind);
+): command is Extract<
+  BrowserCdpCommand,
+  { kind: BrowserCdpV211CommandKind | BrowserCdpV212CommandKind }
+> {
+  return V211_AND_LATER_CDP_COMMAND_SET.has(command.kind);
+}
+
+export function projectBrowserSessionsServerFrameToV211(
+  frame: BrowserSessionsServerFrame,
+): BrowserSessionsServerFrameV211 | null {
+  if (frame.kind !== "cdpRequest") return frame;
+  return frame.command.kind === "cdpResolveClosedRoot"
+    ? null
+    : { ...frame, command: frame.command };
 }
 
 export function projectBrowserSessionsServerFrameToV210(
   frame: BrowserSessionsServerFrame,
 ): BrowserSessionsServerFrameV210 | null {
   if (frame.kind === "cdpRequest") {
-    return isV211OnlyCdpCommand(frame.command)
+    return isV211OrLaterCdpCommand(frame.command)
       ? null
       : { ...frame, command: frame.command };
   }
@@ -2816,7 +2860,7 @@ export const projectBrowserSessionsServerFrameToV29 =
 export function projectBrowserSessionsServerFrameToV28(
   live: BrowserSessionsServerFrame | BrowserSessionsServerFrameV210,
 ): BrowserSessionsServerFrameV28 | null {
-  if (live.kind === "cdpRequest" && isV211OnlyCdpCommand(live.command)) {
+  if (live.kind === "cdpRequest" && isV211OrLaterCdpCommand(live.command)) {
     return null;
   }
   const frame: BrowserSessionsServerFrameV210 =
@@ -2886,7 +2930,7 @@ export function projectBrowserSessionsClientFrameToV29(
       : frame;
   }
   if (frame.kind === "cdpResult") {
-    if (V211_CDP_COMMAND_SET.has(frame.result.kind)) return null;
+    if (V211_AND_LATER_CDP_COMMAND_SET.has(frame.result.kind)) return null;
     if (frame.result.kind === "cdpDispatchTouchEvent" && frame.result.ok) {
       return {
         ...frame,
@@ -3517,6 +3561,19 @@ export const browserSessionsV211 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SESSIONS_PHONE_DENSITY_MINOR,
+  } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameV211Schema,
+  clientFrameSchema: browserSessionsClientFrameV211Schema,
+});
+
+/** 2.12: the desktop resolves an element's closed shadow root (`cdpResolveClosedRoot`). */
+export const BROWSER_SESSIONS_CLOSED_ROOT_MINOR = 12;
+export const browserSessionsV212 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SESSIONS_CLOSED_ROOT_MINOR,
   } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,
