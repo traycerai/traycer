@@ -1360,7 +1360,7 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
             if (!open) actions.onDeleteCancel();
           }}
           title="Delete this message?"
-          description="Every message after it is deleted too."
+          description="This deletes every message from here onward. You can't undo it."
           cascadeSummary={null}
           actionLabel="Delete messages"
           isPending={false}

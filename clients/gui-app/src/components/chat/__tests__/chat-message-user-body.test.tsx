@@ -717,7 +717,7 @@ describe("<UserMessageBody /> agent messages", () => {
 
     const dialog = screen.getByRole("dialog", { name: "Delete this message?" });
     expect(dialog.textContent).toContain(
-      "Every message after it is deleted too.",
+      "This deletes every message from here onward. You can't undo it.",
     );
     // The way out has the focus, so a stray Enter deletes nothing.
     const cancel = within(dialog).getByRole("button", { name: "Cancel" });

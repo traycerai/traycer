@@ -23,7 +23,6 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { isMac } from "@/lib/keybindings/platform";
 import { Kbd } from "@/components/ui/kbd";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -566,7 +565,7 @@ function RemoteFolderPickerFooter(props: {
               void props.chooseNatively();
             }}
           >
-            {isMac() ? "Browse in Finder…" : "Browse files…"}
+            Browse for folders…
           </Button>
         ) : null}
         <label

@@ -24,6 +24,13 @@ export const FIND_MIRROR_ATTR = "data-find-mirror";
 export const FIND_VISIBLE_ATTR = "data-find-visible";
 
 /**
+ * On an element that draws only the end of the text it was counted on, holding
+ * that whole text. A match is painted on the drawn part of it, or on all that
+ * is drawn when the match lies in the part left out.
+ */
+export const FIND_TEXT_ATTR = "data-find-text";
+
+/**
  * Set by the chat find highlighter: `match` for source hits in the block,
  * `active` when the current source occurrence is in this block. Label tints
  * are independent of this active-source indication.

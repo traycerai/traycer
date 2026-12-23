@@ -32,9 +32,10 @@ import {
   negotiatedOrganizationHistorySupportsV14,
 } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { negotiatedOrganizationHistorySupportsTaskKinds } from "@/lib/cloud-epic-tasks-query/task-kinds-filter-admission";
-import type {
-  HistorySearchPatch,
-  HistorySearchState,
+import {
+  NO_HISTORY_FILTERS,
+  type HistorySearchPatch,
+  type HistorySearchState,
 } from "@/lib/history-search";
 
 interface EpicsFilterPopoverProps {
@@ -43,7 +44,6 @@ interface EpicsFilterPopoverProps {
   readonly search: HistorySearchState;
   readonly onSearchChange: (patch: HistorySearchPatch) => void;
   readonly facets: HistoryFacets | undefined;
-  readonly onClearFilters: () => void;
 }
 
 interface ChatHostOption {
@@ -266,7 +266,7 @@ export function EpicsFilterPopover(props: EpicsFilterPopoverProps): ReactNode {
             variant="ghost"
             size="sm"
             className="w-full"
-            onClick={props.onClearFilters}
+            onClick={() => props.onSearchChange(NO_HISTORY_FILTERS)}
           >
             Clear filters
           </Button>

@@ -301,6 +301,6 @@ describe("<RevertOnEditDialog /> uncountable artifact scope", () => {
     expect(label).toMatch(/also undo artifacts changed since this message/i);
     // A digit here would be a measurement the client is not in a position to
     // make - the failure this whole three-state exists to prevent.
-    expect(label).not.toMatch(/also revert \d+ artifact/i);
+    expect(label).not.toMatch(/also undo \d+ artifact/i);
   });
 });

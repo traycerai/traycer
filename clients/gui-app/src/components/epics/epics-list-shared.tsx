@@ -354,22 +354,30 @@ export function EpicsListReducedCoverage(): ReactNode {
   );
 }
 
-export function EpicsListEmpty(): ReactNode {
+/**
+ * `offersNewTask` is off where the list picks an existing task for a surface
+ * with a new-task action of its own.
+ */
+export function EpicsListEmpty(props: {
+  readonly offersNewTask: boolean;
+}): ReactNode {
   return (
     <div
       className="flex flex-col items-center justify-center gap-2 py-16 text-center text-ui-sm text-muted-foreground"
       data-testid="epics-list-empty"
     >
       <p className="font-medium text-foreground">No tasks yet</p>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        data-testid="epics-list-empty-new-task"
-        onClick={() => startNewTask({ replace: false })}
-      >
-        New task
-      </Button>
+      {props.offersNewTask ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="epics-list-empty-new-task"
+          onClick={() => startNewTask({ replace: false })}
+        >
+          New task
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -440,6 +448,7 @@ export function EpicsListUnavailable(props: {
  * Renders `null` for nothing: a caller reaches this only with zero rows.
  */
 export function EpicsListNoRows(props: {
+  readonly offersNewTask: boolean;
   readonly cloudPagePending: boolean;
   readonly cloudPageUnavailable: boolean;
   readonly hasActiveFilters: boolean;
@@ -455,7 +464,7 @@ export function EpicsListNoRows(props: {
     return props.cloudPageUnavailable ? (
       <EpicsListUnavailable onRetry={props.onRetry} />
     ) : (
-      <EpicsListEmpty />
+      <EpicsListEmpty offersNewTask={props.offersNewTask} />
     );
   }
   if (props.isFetching) return <EpicsListFilteringLoading />;

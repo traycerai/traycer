@@ -1048,15 +1048,13 @@ describe("<CurrentTasksSection />", () => {
       ).toBeNull();
     });
 
-    it("offers a phase only Open when nothing else works on it", () => {
+    it("gives a phase no menu when only its row's own press works on it", () => {
       setGroups({ open: [task("p", { taskType: "phase" })] });
       renderSection();
 
       fireEvent.contextMenu(rowCard("p"));
 
-      expect(
-        screen.getAllByRole("menuitem").map((item) => item.textContent),
-      ).toEqual(["Open"]);
+      expect(screen.queryByRole("menu")).toBeNull();
     });
   });
 

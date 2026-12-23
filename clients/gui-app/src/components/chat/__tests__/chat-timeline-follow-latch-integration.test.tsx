@@ -853,7 +853,10 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
     });
     await settleLegendList();
 
-    expect(screen.queryByLabelText("Confirm delete")).toBeNull();
+    expect(
+      screen.queryByRole("alertdialog", { name: "Delete this message?" }),
+    ).toBeNull();
+    expect(screen.queryByText("Delete this message?")).toBeNull();
     expect(screen.queryByLabelText("Edit")).toBeNull();
   });
 

@@ -149,13 +149,6 @@ const TIER_PILL_CLASS: Record<WorktreeTier, string> = {
   "in-use": "border-border bg-foreground/8 text-muted-foreground",
 };
 
-const NOTE_COPY: Record<NonNullable<EpicSweepWorktreeRow["note"]>, string> = {
-  shared: "Also used by a task outside this sweep",
-  "in-use": "In use",
-  checking: "Still checking",
-  "not-landed": "May hold work that is not merged",
-};
-
 /**
  * The Sweep confirmation. EVERY worktree owned by the selected Task(s) is
  * listed once with Settings-grade detail (branch, tier pill, PR chips, path);
@@ -1242,8 +1235,9 @@ function SweepChooseHeader(props: {
           {sweepDialogTitle(props.taskCount, props.taskTitle)}
         </DialogTitle>
         <DialogDescription className="wrap-anywhere">
-          Choose the worktrees to remove from this host. The ones with nothing
-          to lose are selected.
+          Choose the worktrees to remove from this host. Check the selected
+          ones: removing a worktree also deletes its local files, including ones
+          Git ignores.
         </DialogDescription>
         {host?.chip}
       </div>
@@ -1743,19 +1737,21 @@ function SweepRowHint(props: {
   const outcomeHint = sessionOutcomeHint(props.sessionOutcome);
   if (outcomeHint !== null) return outcomeHint;
   if (row.note === null) return null;
-  let detail: string = NOTE_COPY[row.note];
+  let detail: string;
   if (row.note === "not-landed") {
     detail = unprovenRowHint(row);
   } else if (row.note === "shared") {
     detail = sharedRowHint(row, props.selectedEpicIds);
-  } else if (row.note === "in-use" && !props.checked) {
-    if (row.holdersStatus === "unknown") {
-      detail = formatUncheckedInUseUnknown();
-    } else if (row.holdersStatus === "ready") {
-      detail = formatUncheckedInUseKnown(row.holders.length);
-    }
-  } else if (row.note === "in-use" && props.checked) {
+  } else if (row.note === "checking") {
+    detail = "Still checking";
+  } else if (props.checked) {
     detail = "In use · selected for this review";
+  } else if (row.holdersStatus === "unknown") {
+    detail = formatUncheckedInUseUnknown();
+  } else if (row.holdersStatus === "ready") {
+    detail = formatUncheckedInUseKnown(row.holders.length);
+  } else {
+    detail = "In use";
   }
   const cautious = row.note === "not-landed" || row.note === "shared";
   return (

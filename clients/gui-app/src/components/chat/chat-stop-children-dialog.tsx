@@ -41,8 +41,8 @@ export function StopChildrenDialog(props: {
             Stop {count} worker{plural} too?
           </DialogTitle>
           <DialogDescription>
-            This {noun} started {count} worker{plural} that{" "}
-            {count === 1 ? "is" : "are"} still running.
+            Choose whether to stop this {noun} alone or stop its running workers
+            too.
           </DialogDescription>
         </DialogHeader>
 

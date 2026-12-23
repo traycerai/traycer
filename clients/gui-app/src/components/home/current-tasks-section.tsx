@@ -24,11 +24,7 @@ import {
   useHistoryOpenInNewWindowFlow,
   type HistoryNewWindowFlow,
 } from "@/components/epics/use-history-open-in-new-window";
-import {
-  HistoryOpenInBackgroundMenuItem,
-  HistoryOpenInNewWindowMenuItem,
-  HistoryOpenMenuItem,
-} from "@/components/epics/history-row-open-menu-items";
+import { HistoryOpenMenuItems } from "@/components/epics/history-row-open-menu-items";
 import { openHistoryItemInBackground } from "@/components/epics/open-history-item-in-background";
 import { UnsyncedEpicMoveDialog } from "@/components/layout/dialogs/unsynced-epic-move-dialog";
 import { PARTIAL_ACTIVITY_NOTICE } from "@/components/notifications/notification-indicator-icon";
@@ -480,15 +476,19 @@ function CurrentTaskRow(props: {
       sweepControl={null}
       hasSweepControl={false}
       openMenuItems={
-        <>
-          <HistoryOpenMenuItem onSelect={() => openItem(item)} />
-          <HistoryOpenInBackgroundMenuItem item={item} isOpen={isOpen} />
-          {props.newWindowFlow.isAvailable ? (
-            <HistoryOpenInNewWindowMenuItem
-              onSelect={() => props.newWindowFlow.requestOpen(item)}
-            />
-          ) : null}
-        </>
+        // A phase the app cannot open in a new window has only its row's press.
+        isPhase && !props.newWindowFlow.isAvailable ? null : (
+          <HistoryOpenMenuItems
+            item={item}
+            isOpen={isOpen}
+            onOpen={() => openItem(item)}
+            onOpenInNewWindow={
+              props.newWindowFlow.isAvailable
+                ? () => props.newWindowFlow.requestOpen(item)
+                : null
+            }
+          />
+        )
       }
       organizeMenuItems={
         isPhase ? null : (

@@ -10,6 +10,7 @@ import {
 import type { ReactNode } from "react";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { CommandPaletteRoot } from "@/providers/command-palette-provider";
+import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import { useCommandPaletteStore } from "@/stores/command-palette/command-palette-store";
@@ -118,6 +119,23 @@ describe("CommandPalette dispatch", () => {
     });
     expect(useSettingsStore.getState().theme).toBe("dark");
     expect(useCommandPaletteStore.getState().open).toBe(false);
+  });
+
+  it("reports opening Settings when a section is chosen from the palette", async () => {
+    const track = vi.spyOn(Analytics.getInstance(), "track");
+    render(
+      wrap(buildRouter({ settingsSection: [], epicList: 0 }), <div>app</div>),
+    );
+    act(() => {
+      useCommandPaletteStore.getState().setOpen(true);
+    });
+    fireEvent.click(await screen.findByText("Open settings…"));
+    fireEvent.click(await screen.findByText("Permissions"));
+    expect(track).toHaveBeenCalledExactlyOnceWith(
+      AnalyticsEvent.CommandExecuted,
+      { command: "open_settings", source: "command_palette" },
+    );
+    track.mockRestore();
   });
 
   it("selecting the keybindings help item deep-links to the settings section", async () => {

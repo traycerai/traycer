@@ -85,8 +85,8 @@ matchSource(
 );
 matchSource(
   "components/chat/chat-user-message-content.tsx",
-  /data-courier-highlight-surface="person"/,
-  'UserMessageBubble marked as data-courier-highlight-surface="person"',
+  /data-courier-highlight-surface=\{courierSkin \? "person" : undefined\}/,
+  'UserMessageBubble marked as data-courier-highlight-surface="person" in a bot conversation',
 );
 const DIVIDER = matchSource(
   "components/chat/chat-timeline.tsx",

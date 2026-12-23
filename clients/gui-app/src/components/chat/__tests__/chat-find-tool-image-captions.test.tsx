@@ -15,6 +15,7 @@ import { deriveActivityGroupRenderId } from "@/components/chat/chat-collapsible-
 import type { ActivityGroupModel } from "@/components/chat/chat-activity-groups";
 import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
 import { ActivityGroupSegment } from "@/components/chat/segments/activity-group-segment";
+import { ChatWorkspaceRootsContext } from "@/components/chat/chat-workspace-roots-context";
 import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
 import { findTextMatches } from "@/lib/find-engine/find-text";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
@@ -145,6 +146,24 @@ function Providers(props: { readonly children: ReactNode }) {
         {props.children}
       </ChatExpansionTestProviders>
     </QueryClientProvider>
+  );
+}
+
+function ToolCard(props: { readonly segment: ToolSegment }) {
+  return (
+    <AssistantSegment
+      id={props.segment.id}
+      segment={props.segment}
+      backgroundToolBlockIds={new Set()}
+      nextStepActions={null}
+      forkAction={null}
+      interviewDeliveryRetry={null}
+      harnessId={null}
+      turnId={null}
+      settledNotice={null}
+      settledNoticeFindUnitId={null}
+      backgroundCard={null}
+    />
   );
 }
 
@@ -395,23 +414,52 @@ describe("Chat Find highlighter over the generic tool gallery", () => {
       segment,
       view: render(
         <Providers>
-          <AssistantSegment
-            id={segment.id}
-            segment={segment}
-            backgroundToolBlockIds={new Set()}
-            nextStepActions={null}
-            forkAction={null}
-            interviewDeliveryRetry={null}
-            harnessId={null}
-            turnId={null}
-            settledNotice={null}
-            settledNoticeFindUnitId={null}
-            backgroundCard={null}
-          />
+          <ToolCard segment={segment} />
         </Providers>,
       ),
     };
   }
+
+  it("highlights every counted hit of a path drawn without the chat's folder", () => {
+    const path = "/work/app/src/app.ts";
+    const segment: ToolSegment = {
+      ...toolSegment("read-1", "Read", []),
+      inputSummary: path,
+      inputDetail: {
+        kind: "fields",
+        entries: [{ key: "file_path", label: "File path", value: path }],
+      },
+    };
+    const { container } = render(
+      <Providers>
+        <ChatWorkspaceRootsContext value={["/work/app"]}>
+          <ToolCard segment={segment} />
+        </ChatWorkspaceRootsContext>
+      </Providers>,
+    );
+    const highlighter = new ChatFindHighlighter();
+    const painted = (query: string): ReadonlyArray<string> => {
+      const header = unitsFor(segment).find((unit) => unit.text.includes(path));
+      const hits = findTextMatches(header?.text ?? "", query, false);
+      return hits.map((_hit, activeMatchIndex) => {
+        expect(
+          highlighter.paint({
+            root: container,
+            query,
+            matchCase: false,
+            activeMatchIndex,
+            scrollActiveIntoView: false,
+          }),
+        ).toBe(true);
+        return rangesNamed("traycer-find-active-").join("");
+      });
+    };
+
+    expect(painted(path)).toEqual(["src/app.ts"]);
+    expect(painted("app/src")).toEqual(["src"]);
+    // Once in the folder left out, once in the file's own name.
+    expect(painted("app")).toEqual(["src/app.ts", "app"]);
+  });
 
   it("counts only caption text in a collapsed card, including repeated captions and hashes", () => {
     const { segment, view } = renderCard();

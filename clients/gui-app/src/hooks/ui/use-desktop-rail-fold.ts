@@ -8,6 +8,7 @@ import {
   fitDesktopPanes,
   type PaneFitTask,
 } from "@/lib/layout/desktop-pane-fit";
+import { useArrangementValue } from "@/lib/layout-overrides";
 import { sideTabStripEdge } from "@/lib/layout/layout-arrangement";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -16,7 +17,6 @@ import {
   useSidebarWidthPx,
 } from "@/stores/epics/left-panel-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
-import { useLayoutStore } from "@/stores/layout/layout-store";
 import {
   useRailFoldStore,
   type PanelFold,
@@ -65,9 +65,7 @@ export function useDesktopRailFold(
     ),
   );
   const saved = useLeftPanelStore((state) => state.mainCollapsedByTabId);
-  const startCollapsed = useLayoutStore(
-    (state) => state.arrangement.sidebarStartCollapsed,
-  );
+  const startCollapsed = useArrangementValue("sidebarStartCollapsed");
   const panelWidthPx = useSidebarWidthPx();
   const panelLeastPx = useMinSidebarWidthPx();
   const stripWidthPx = useSideTabStripStore((state) => state.widthPx);

@@ -7,6 +7,8 @@ import type {
   CommandItem,
   CommandScope,
 } from "@/lib/commands/types";
+import { COMPOSER_ROW_LABELS } from "@/lib/commands/composer-row-labels";
+import { ACTION_IDS, ACTION_META } from "@/lib/keybindings/actions";
 
 export interface CommandGroupBucket {
   readonly id: CommandGroupId;
@@ -72,9 +74,9 @@ export function bucketItems(
 
 /**
  * Build the recents group from a list of item ids + the current
- * item pool. Unknown ids (e.g. a source that no longer emits the
- * item) are silently pruned so stale ids never surface an empty
- * row.
+ * item pool. An id whose row was merged into another shows as that row, once.
+ * Unknown ids (e.g. a source that no longer emits the item) are silently
+ * pruned so stale ids never surface an empty row.
  */
 export function buildRecentsBucket(
   recentIds: ReadonlyArray<string>,
@@ -83,7 +85,7 @@ export function buildRecentsBucket(
   if (recentIds.length === 0) return null;
   const byId = new Map(pool.map((item) => [item.id, item]));
   const resolved: Array<CommandItem> = [];
-  for (const id of recentIds) {
+  for (const id of resolveSavedRows(recentIds, pool).savedIdsByRowId.keys()) {
     const item = byId.get(id);
     if (item !== undefined) resolved.push(item);
   }
@@ -92,9 +94,9 @@ export function buildRecentsBucket(
 }
 
 /**
- * Rows that were merged into another, by the id a saved pin may still hold.
- * Such a pin shows and runs the row that took over. A row still listed under
- * its old id (the model list, where the composer has no picker) keeps its pin.
+ * Rows that do another's job, by the id a saved pin or recent may hold. Where
+ * its own row is not listed, it shows and runs the other one. The two model
+ * rows stand for each other: a composer lists the one it can open.
  */
 const MERGED_ROW_IDS: ReadonlyMap<string, string> = new Map([
   ["nav:epics", "action:app.history.open"],
@@ -102,24 +104,25 @@ const MERGED_ROW_IDS: ReadonlyMap<string, string> = new Map([
   ["history:back", "action:nav.back"],
   ["history:forward", "action:nav.forward"],
   ["composer:switch-model", "composer:open-model-picker"],
+  ["composer:open-model-picker", "composer:switch-model"],
 ]);
 
-export interface ResolvedPins {
-  /** Each pinned row's id, in pin order, to every saved id that shows as it. */
+interface ResolvedSavedRows {
+  /** Each shown row's id, in saved order, to every saved id that shows as it. */
   readonly savedIdsByRowId: ReadonlyMap<string, ReadonlyArray<string>>;
   /** Saved ids that show as no row in the pool. */
   readonly missingIds: ReadonlyArray<string>;
 }
 
-/** Match saved pins to the rows they show as. */
-export function resolvePins(
-  pinnedIds: ReadonlyArray<string>,
+/** Match saved pins or recents to the rows they show as. */
+export function resolveSavedRows(
+  savedRowIds: ReadonlyArray<string>,
   pool: ReadonlyArray<CommandItem>,
-): ResolvedPins {
+): ResolvedSavedRows {
   const rowIds = new Set(pool.map((item) => item.id));
   const savedIdsByRowId = new Map<string, ReadonlyArray<string>>();
   const missingIds: Array<string> = [];
-  for (const savedId of pinnedIds) {
+  for (const savedId of new Set(savedRowIds)) {
     const rowId = rowIds.has(savedId) ? savedId : MERGED_ROW_IDS.get(savedId);
     if (rowId === undefined || !rowIds.has(rowId)) {
       missingIds.push(savedId);
@@ -133,6 +136,19 @@ export function resolvePins(
   return { savedIdsByRowId, missingIds };
 }
 
+const COMPOSER_LABEL_BY_ID: ReadonlyMap<string, string> = new Map(
+  Object.entries(COMPOSER_ROW_LABELS),
+);
+
+/** What a saved id with no row here is called, as far as the id says. */
+function missingRowName(id: string): string {
+  if (id.startsWith("epic:")) return "a task";
+  if (id.startsWith("bot:")) return "a bot";
+  const actionId = ACTION_IDS.find((action) => `action:${action}` === id);
+  if (actionId !== undefined) return ACTION_META[actionId].label;
+  return COMPOSER_LABEL_BY_ID.get(id) ?? "a command";
+}
+
 /** One row per saved pin that has none of its own, so it can be unpinned. */
 export function buildMissingPinsBucket(
   missingIds: ReadonlyArray<string>,
@@ -143,7 +159,7 @@ export function buildMissingPinsBucket(
     label: GROUP_LABELS.missingPins,
     items: missingIds.map((id) => ({
       id,
-      label: "Unpin command",
+      label: `Unpin ${missingRowName(id)}`,
       description: null,
       keywords: [],
       group: "missingPins",

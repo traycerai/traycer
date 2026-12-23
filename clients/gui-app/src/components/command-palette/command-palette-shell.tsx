@@ -63,7 +63,7 @@ import {
   buildPinnedBucket,
   buildRecentsBucket,
   filterByScope,
-  resolvePins,
+  resolveSavedRows,
   type CommandGroupBucket,
 } from "@/lib/commands/grouping";
 import { parseScopePrefix } from "@/lib/commands/scopes";
@@ -98,6 +98,8 @@ export interface PaletteRootListProps {
   readonly effectiveScope: CommandScope | null;
   readonly pinnedIds: ReadonlyArray<string>;
   readonly recentIds: ReadonlyArray<string>;
+  /** A pin was refused for lack of room since the palette opened. */
+  readonly pinBlocked: boolean;
   readonly onSelect: (item: CommandItemShape) => void;
   readonly onTogglePin: (itemId: string) => void;
 }
@@ -126,13 +128,21 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
   const setQuery = useCommandPaletteStore((state) => state.setQuery);
   const recordUse = useCommandPaletteStore((state) => state.recordUse);
   const togglePinInStore = useCommandPaletteStore((state) => state.togglePin);
+  const [pinBlocked, setPinBlocked] = useState(false);
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
+    setPinBlocked(false);
+  }
+  const refusePin = useCallback(() => {
+    toast(PIN_LIMIT_MESSAGE);
+    setPinBlocked(true);
+  }, []);
   const togglePin = useCallback(
-    (id: string): boolean => {
-      const toggled = togglePinInStore(id);
-      if (!toggled) toast(PIN_LIMIT_MESSAGE);
-      return toggled;
+    (id: string): void => {
+      if (!togglePinInStore(id)) refusePin();
     },
-    [togglePinInStore],
+    [refusePin, togglePinInStore],
   );
   // Another window took the last pin slot first: main refused this one.
   useEffect(
@@ -145,10 +155,10 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
             operation.kind === "list-add" &&
             operation.list === "palette-pins"
           )
-            toast(PIN_LIMIT_MESSAGE);
+            refusePin();
         },
       ),
-    [],
+    [refusePin],
   );
 
   const parsedPrefix = parseScopePrefix(query);
@@ -251,6 +261,7 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
                   effectiveScope={effectiveScope}
                   pinnedIds={pinnedIds}
                   recentIds={recentIds}
+                  pinBlocked={pinBlocked}
                   onSelect={runItem}
                   onTogglePin={togglePin}
                 />
@@ -280,6 +291,7 @@ export function RootView(props: RootViewProps) {
     effectiveScope,
     pinnedIds,
     recentIds,
+    pinBlocked,
     onSelect,
     onTogglePin,
   } = props;
@@ -298,7 +310,7 @@ export function RootView(props: RootViewProps) {
   // Against every row, not the scoped ones: a prefix hides a pin's row
   // without making the pin missing.
   const { savedIdsByRowId, missingIds } = useMemo(
-    () => resolvePins(pinnedIds, items),
+    () => resolveSavedRows(pinnedIds, items),
     [pinnedIds, items],
   );
   const pinned = useMemo(
@@ -308,7 +320,6 @@ export function RootView(props: RootViewProps) {
   // A missing pin still holds a slot, and the main process counts it too. Its
   // row shows from the first pin it blocks, so a pin that only belongs to
   // another task or composer is not listed everywhere else.
-  const [pinBlocked, setPinBlocked] = useState(false);
   const missingPins = useMemo(
     () => (pinBlocked ? buildMissingPinsBucket(missingIds) : null),
     [pinBlocked, missingIds],
@@ -324,11 +335,9 @@ export function RootView(props: RootViewProps) {
       pinnedIds.length >= COMMAND_PALETTE_LIMITS.pinned
     ) {
       // A row pinned under both its ids needs only one of them.
-      const spareIds = [...savedIdsByRowId.values()].flatMap((ids) =>
-        ids.slice(1),
-      );
-      spareIds.forEach((id) => onTogglePin(id));
-      if (spareIds.length === 0) setPinBlocked(true);
+      [...savedIdsByRowId.values()]
+        .flatMap((ids) => ids.slice(1))
+        .forEach((id) => onTogglePin(id));
     }
     onTogglePin(rowId);
   };
@@ -341,7 +350,10 @@ export function RootView(props: RootViewProps) {
     () => new Set([...savedIdsByRowId.keys(), ...missingIds]),
     [savedIdsByRowId, missingIds],
   );
-  const recentIdSet = useMemo(() => new Set(recentIds), [recentIds]);
+  const recentIdSet = useMemo(
+    () => new Set(recents?.items.map((item) => item.id)),
+    [recents],
+  );
   const showRecents = effectiveQuery.trim().length === 0;
 
   const orderedBuckets = useMemo<ReadonlyArray<CommandGroupBucket>>(() => {
@@ -429,7 +441,11 @@ function GroupBlock(props: GroupBlockProps) {
   return (
     <>
       {withLeadingSeparator ? <CommandSeparator /> : null}
-      <CommandGroup heading={bucket.label}>
+      <CommandGroup
+        heading={bucket.label}
+        // A search for the command to pin would filter out the way to make room.
+        forceMount={bucket.id === "missingPins"}
+      >
         {bucket.items.map((item) => (
           <PaletteItemRow
             key={item.id}
