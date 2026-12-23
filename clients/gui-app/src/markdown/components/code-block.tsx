@@ -143,19 +143,10 @@ function FencedCodeBlock({
         </button>
       </div>
 
-      <div className="overflow-x-auto px-3.5 py-3 font-mono text-code">
-        {highlightedNodes !== null || (inReply && cold && !isStreaming) ? (
-          <div className="traycer-md-shiki">
-            {highlightedNodes ?? (
-              // Keep the highlighted pre's line height and margins during loading.
-              <pre ref={fallback}>
-                <code>{code}</code>
-              </pre>
-            )}
-          </div>
-        ) : (
-          <pre className="m-0 bg-transparent p-0">
-            <code className="font-mono text-code text-foreground">{code}</code>
+      <div className="traycer-md-shiki overflow-x-auto px-3.5 py-3 font-mono text-code">
+        {highlightedNodes ?? (
+          <pre ref={inReply && cold && !isStreaming ? fallback : null}>
+            <code>{code}</code>
           </pre>
         )}
       </div>
