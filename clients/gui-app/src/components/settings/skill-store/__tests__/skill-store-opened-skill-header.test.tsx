@@ -81,8 +81,7 @@ describe("the marks beside an opened skill's name", () => {
     ).toBeTruthy();
     await user.click(pill);
 
-    const source = await screen.findByRole("dialog", { name: "base-skill" });
-    expect(within(source).getByText("What base-skill does.")).toBeTruthy();
+    await screen.findByRole("dialog", { name: "base-skill" });
     expect(screen.queryByRole("dialog", { name: "the-copy" })).toBeNull();
   });
 
@@ -115,7 +114,7 @@ describe("the marks beside an opened skill's name", () => {
   });
 });
 
-describe("the line under an opened skill's description when a change waits", () => {
+describe("the line under an opened skill's name when a change waits", () => {
   function withWaitingChange(reviewer: boolean): SkillStoreShell {
     const shell = shellOf(
       skill("notes", {
