@@ -1197,6 +1197,20 @@ describe("DesktopTouchZoom", () => {
       },
     );
 
+    it("does not jump to the finger that lifted when the other moves on", async () => {
+      const page = await pinchedPage(2);
+      const before = page.corner();
+      await page.send("touchEnd", [1]);
+
+      await page.moveBy([2], -40, -80);
+      expect(page.corner()).toEqual(before);
+      await page.moveBy([2], -40, -80);
+
+      expect(page.corner().x).toBeCloseTo(before.x + 20, 0);
+      expect(page.corner().y).toBeCloseTo(before.y + 40, 0);
+      page.release();
+    });
+
     it.each([
       {
         change: "the first finger lifts",

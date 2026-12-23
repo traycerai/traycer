@@ -1737,6 +1737,211 @@ describe("the finger count after the debugger puts fingers down", () => {
   });
 });
 
+describe("the number Chromium is told a finger by", () => {
+  type Finger = TouchCommand["touchPoints"][number];
+  const onPage = (id: number, x: number): Finger => ({ id, x, y: 50 });
+  const onEmbed = (id: number): Finger => ({ id, x: 100 + id, y: 260 });
+  /** A finger on the tab's page as it is sent, under Chromium's number. */
+  const at = (number: number, x: number): Finger => ({ id: number, x, y: 50 });
+
+  async function readyFingers() {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    await harness.ready();
+    const step = async (
+      type: TouchCommand["type"],
+      points: readonly Finger[],
+    ): Promise<void> => {
+      await expect(
+        harness.session.dispatch(ROOT_TARGET, touchCommand(type, points)),
+      ).resolves.toMatchObject({ ok: true });
+    };
+    /** Without the lifts that only set Chromium's finger count right. */
+    const sent = () =>
+      harness.touchCommands().flatMap((command) => {
+        const points = command.params["touchPoints"];
+        const fingers = Array.isArray(points)
+          ? points.map(({ id, x, y }: Finger) => ({ id, x, y }))
+          : [];
+        return fingers.some(({ id }) => id === 31)
+          ? []
+          : [{ type: command.params["type"], fingers }];
+      });
+    /** A gesture that scrolls: `fingers` land in turn and lift as `lifts`. */
+    const scroll = async (
+      fingers: readonly Finger[],
+      lifts: readonly Finger[],
+    ): Promise<void> => {
+      for (let count = 1; count <= fingers.length; count += 1)
+        await step("touchStart", fingers.slice(0, count));
+      harness.session.notifyTouchScrollStarted();
+      for (const finger of lifts.slice(0, -1)) await step("touchEnd", [finger]);
+      await step("touchEnd", []);
+    };
+    /** The number of the finger of a gesture that does not scroll. */
+    const numberOf = async (finger: Finger): Promise<number | undefined> => {
+      const before = sent().length;
+      await step("touchStart", [finger]);
+      const number = sent()[before]?.fingers[0]?.id;
+      await step("touchEnd", []);
+      return number;
+    };
+    return { harness, step, sent, scroll, numberOf };
+  }
+
+  const left = onPage(1, 40);
+  const right = onPage(2, 60);
+
+  it.each([
+    { liftedFirst: "the left", lifts: [left, right], number: 1 },
+    { liftedFirst: "the right", lifts: [right, left], number: 0 },
+  ])(
+    "gives the finger after a scroll the number of the one that lifted last, $liftedFirst of two having lifted first",
+    async ({ lifts, number }) => {
+      const { scroll, numberOf } = await readyFingers();
+      await scroll([onPage(5, 40)], [onPage(5, 40)]);
+
+      await scroll([left, right], lifts);
+
+      expect(await numberOf(onPage(6, 40))).toBe(number);
+    },
+  );
+
+  it("keeps the number through a two-finger tap, which does not scroll", async () => {
+    const { step, scroll, numberOf } = await readyFingers();
+    await scroll([left, right], [left, right]);
+
+    await step("touchStart", [onPage(3, 40)]);
+    await step("touchStart", [onPage(3, 40), onPage(4, 60)]);
+    await step("touchEnd", [onPage(3, 40)]);
+    await step("touchEnd", []);
+
+    expect(await numberOf(onPage(5, 40))).toBe(1);
+  });
+
+  it("keeps a number for the tab's page and another for an embedded one", async () => {
+    const { scroll, numberOf } = await readyFingers();
+    const embedded = [onEmbed(3), onEmbed(4), onEmbed(5)];
+    await scroll([left, right], [left, right]);
+    await scroll(embedded, embedded);
+
+    expect(await numberOf(onPage(6, 40))).toBe(1);
+    expect(await numberOf(onEmbed(7))).toBe(2);
+  });
+
+  it("moves a staying finger a little before each lift that leaves fingers down, and then sends its true place", async () => {
+    const { step, sent } = await readyFingers();
+    const third = onPage(3, 80);
+    await step("touchStart", [left]);
+    await step("touchStart", [left, right]);
+    await step("touchStart", [left, right, third]);
+    const down = sent().length;
+
+    await step("touchEnd", [left]);
+    await step("touchEnd", [right]);
+    await step("touchMove", [third]);
+    await step("touchEnd", []);
+
+    expect(sent().slice(down)).toEqual([
+      { type: "touchMove", fingers: [at(0, 40), at(1, 60.5), at(2, 80)] },
+      { type: "touchEnd", fingers: [at(0, 40)] },
+      { type: "touchMove", fingers: [at(1, 60), at(2, 80.5)] },
+      { type: "touchEnd", fingers: [at(1, 60)] },
+      { type: "touchMove", fingers: [at(2, 80)] },
+      { type: "touchEnd", fingers: [] },
+    ]);
+  });
+
+  it("moves the first of two fingers before their cancel, and keeps its number after a scroll", async () => {
+    const { harness, step, sent, numberOf } = await readyFingers();
+    // The left lifts and another lands, so the first down is not number 0.
+    await step("touchStart", [left]);
+    await step("touchStart", [left, right]);
+    await step("touchEnd", [left]);
+    await step("touchStart", [right, onPage(3, 80)]);
+    harness.session.notifyTouchScrollStarted();
+    const down = sent().length;
+
+    await step("touchCancel", []);
+
+    expect(sent().slice(down)).toEqual([
+      { type: "touchMove", fingers: [at(1, 60.5), at(0, 80)] },
+      { type: "touchCancel", fingers: [] },
+    ]);
+    expect(await numberOf(onPage(4, 40))).toBe(1);
+  });
+
+  it("sends the move and the lift again, under the same numbers, for a partial lift Chromium refused", async () => {
+    const { harness, step, sent } = await readyFingers();
+    await step("touchStart", [left]);
+    await step("touchStart", [left, right]);
+    const down = sent().length;
+    const fake = harness.webContents.debugger;
+    const answer = fake.sendCommand;
+    let isRefusing = true;
+    fake.sendCommand = async (method, params, sessionId) => {
+      const answered = await answer(method, params, sessionId);
+      if (isRefusing && params["type"] === "touchEnd") {
+        isRefusing = false;
+        throw new Error("Refused.");
+      }
+      return answered;
+    };
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", [left])),
+    ).resolves.toMatchObject({ ok: false, error: { message: "Refused." } });
+    await step("touchEnd", [left]);
+
+    const lift = [
+      { type: "touchMove", fingers: [at(0, 40), at(1, 60.5)] },
+      { type: "touchEnd", fingers: [at(0, 40)] },
+    ];
+    expect(sent().slice(down)).toEqual([...lift, ...lift]);
+  });
+
+  it("sends no move of its own for one finger that moves, lifts or is cancelled", async () => {
+    const { step, sent } = await readyFingers();
+
+    await step("touchStart", [left]);
+    await step("touchMove", [left]);
+    await step("touchEnd", []);
+    await step("touchStart", [left]);
+    await step("touchCancel", []);
+
+    expect(sent().map(({ type }) => type)).toEqual([
+      "touchStart",
+      "touchMove",
+      "touchEnd",
+      "touchStart",
+      "touchCancel",
+    ]);
+  });
+
+  it.each([
+    {
+      change: "a hand-back to the next viewer",
+      happen: (harness: TouchSceneHarness): Promise<void> =>
+        harness.session.resetTouchViewport(),
+    },
+    {
+      change: "the debugger attaching again",
+      happen: async (harness: TouchSceneHarness): Promise<void> => {
+        harness.webContents.debugger.emitDetach("target closed");
+        await harness.ready();
+      },
+    },
+  ])("keeps the number through $change", async ({ happen }) => {
+    const { harness, scroll, numberOf } = await readyFingers();
+    await scroll([left, right], [left, right]);
+
+    // Right after the scroll, and again once a gesture has gone by the number.
+    await happen(harness);
+    expect(await numberOf(onPage(3, 40))).toBe(1);
+    await happen(harness);
+    expect(await numberOf(onPage(4, 40))).toBe(1);
+  });
+});
+
 describe("a touch step whose document goes before Chromium answers", () => {
   /** A point of the tab's own page, and one of the first embedded page. */
   const OWN = { id: 1, x: 100, y: 600 };
