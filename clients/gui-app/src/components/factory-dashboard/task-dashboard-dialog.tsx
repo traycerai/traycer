@@ -219,6 +219,7 @@ function DashboardSurface({
           data-testid="task-dashboard-tile"
           role="region"
           aria-label="Dashboard"
+          tabIndex={-1}
           ref={tile}
         >
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

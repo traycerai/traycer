@@ -598,7 +598,9 @@ describe("the task panel's More menu, its groups", () => {
       name: "Comment on the dashboard or a widget",
     });
     await user.click(tool);
+    await user.click(within(tile).getByRole("heading", { name: "Dashboard" }));
     await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(tool);
     expect(tool.getAttribute("aria-pressed")).toBe("false");
     await user.click(tool);
     await user.click(
