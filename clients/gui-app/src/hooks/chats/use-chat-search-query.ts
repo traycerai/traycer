@@ -66,7 +66,7 @@ export interface ChatSearchLoadMoreError {
   readonly retry: () => void;
 }
 
-/** Shared by every `chat.search` read, the chat tile's find included. */
+/** Shared by every `chat.search` read and the chat tile's `chat.find`. */
 export const CHAT_SEARCH_QUERY_OPTIONS = {
   // Sent again for as long as someone is waiting for it, ever further apart
   // (the query layer's backoff, up to 30 s): a search recovers by itself

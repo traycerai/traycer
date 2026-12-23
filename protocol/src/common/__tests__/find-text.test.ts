@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findTextMatches } from "../find-text";
+import { findTextMatches } from "@traycer/protocol/common/find-text";
 
 describe("findTextMatches", () => {
   it("returns original-text offsets after a lowercase expansion", () => {

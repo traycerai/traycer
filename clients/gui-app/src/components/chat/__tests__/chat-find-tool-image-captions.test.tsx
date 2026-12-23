@@ -16,7 +16,7 @@ import type { ActivityGroupModel } from "@/components/chat/chat-activity-groups"
 import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
 import { ActivityGroupSegment } from "@/components/chat/segments/activity-group-segment";
 import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
-import { findTextMatches } from "@/lib/find-engine/find-text";
+import { findTextMatches } from "@traycer/protocol/common/find-text";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import type {
   ChatMessage as ChatMessageModel,
