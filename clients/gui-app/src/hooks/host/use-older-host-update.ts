@@ -18,6 +18,7 @@ import type {
 
 const AGENTS_WORKING =
   "Your agents are still working. This computer updates as soon as they finish.";
+const STOPPING_AGENTS = "Stopping your agents to update this computer…";
 const UPDATE_STATE_COPY = {
   "host-busy": AGENTS_WORKING,
   "check-failed": "Couldn't check for updates. The app tries again on its own.",
@@ -112,6 +113,8 @@ function useLocalHostUpdate(local: boolean) {
   const status = useRunnerHostControllerStatusQuery();
   const state = local ? (status.data?.olderHostUpdate ?? null) : null;
   const run = (force: boolean) => apply.mutate({ trigger: "manual", force });
+  // The host stays busy until its agents have stopped.
+  const stopping = apply.isPending && apply.variables.force;
   return {
     run,
     pending: apply.isPending,
@@ -120,7 +123,9 @@ function useLocalHostUpdate(local: boolean) {
       state?.kind === "host-busy"
         ? { message: state.message, update: () => run(true) }
         : null,
-    ...describeLocalUpdate(local ? apply.data : undefined, state),
+    ...(stopping
+      ? { localStatus: STOPPING_AGENTS, failure: null }
+      : describeLocalUpdate(local ? apply.data : undefined, state)),
   };
 }
 

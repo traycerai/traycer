@@ -625,6 +625,9 @@ describe("useOlderHostUpdate remote write", () => {
       expect(applyCalls).toEqual([["manual", true]]);
     });
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe(
+      "Stopping your agents to update this computer…",
+    );
   });
 
   it.each([
