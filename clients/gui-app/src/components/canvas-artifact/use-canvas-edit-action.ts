@@ -24,7 +24,19 @@ export function canvasSelectionIsCurrent(target: CanvasSelection): boolean {
   );
 }
 
+const MAY_BE_IN_FILE: ReadonlySet<string> = new Set([
+  "outcome-unknown",
+  "accepted-pending",
+]);
+
 type SavedCanvasEdit = Extract<EpicEditArtboardResponse, { ok: true }>;
+
+/**
+ * The host's answer once it saved the edit, `null` when it did not, and
+ * `"unknown"` when the edit was sent and may be in the file, or is in it and
+ * only its page is late.
+ */
+export type CanvasEditResult = SavedCanvasEdit | "unknown" | null;
 
 /** What to say when an edit was sent and nobody knows whether it was saved. */
 const EDIT_MAY_BE_SAVED =
@@ -42,14 +54,10 @@ export function useCanvasEditAction(artifactId: string) {
   // unmount; only its message is then moot.
   const mutation = useArtboardEdit(artifactId);
   const [message, setMessage] = useState<string | null>(null);
-  /**
-   * The host's answer once it saved the edit, `null` when it did not, and
-   * `"unknown"` when the edit was sent and may be in the file.
-   */
   const attempt = async (
     selection: CanvasSelection,
     edit: ArtboardEdit,
-  ): Promise<SavedCanvasEdit | "unknown" | null> => {
+  ): Promise<CanvasEditResult> => {
     // The surfaces draw disabled while a computer is needed; a path that
     // still reaches here sends nothing and claims no failure.
     if (mutation.computerNeeded) return null;
@@ -71,7 +79,7 @@ export function useCanvasEditAction(artifactId: string) {
       });
       if (result.ok) return result;
       setMessage(result.detail);
-      return result.reason === "outcome-unknown" ? "unknown" : null;
+      return MAY_BE_IN_FILE.has(result.reason) ? "unknown" : null;
     } catch (error) {
       const mayBeSaved = mutation.mayBeSaved(error);
       setMessage(canvasEditFailureMessage(mayBeSaved));
