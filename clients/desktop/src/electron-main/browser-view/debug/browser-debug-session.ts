@@ -29,6 +29,7 @@ import {
 } from "./browser-frame-routes";
 import {
   BrowserPointerFrames,
+  sessionPoint,
   type PointerFrameInput,
   type PointerFrameSend,
   type PointerFrameSession,
@@ -265,8 +266,7 @@ export class BrowserDebugSession {
       isTouchApplied: () => this.isTouchApplied(),
       sendCommand: (method, params, sessionId) =>
         this.sendCommand(method, params, sessionId),
-      readPageScale: async () =>
-        (await this.touchFrames.readViewportMetrics(undefined))?.scale ?? 1,
+      readPageScale: () => this.readPageScale(),
       readDensityScale: () => this.currentViewportDensityScale(),
       triggerContextMenuClick: async (clientX, clientY, issuedAt, refusal) => {
         if (this.contextMenuDispatcher !== null) {
@@ -1132,7 +1132,7 @@ export class BrowserDebugSession {
                   move.y,
                   this.currentViewportDensityScale(),
                 )
-              : { x: move.x, y: move.y };
+              : sessionPoint(move);
           // Hover only: a frame that went away in between has no hover to end.
           await this.webContents.debugger
             .sendCommand(
@@ -1185,7 +1185,7 @@ export class BrowserDebugSession {
                   )
                 : this.webContents.debugger.sendCommand(
                     method,
-                    { ...dispatchParams, x: targetPoint.x, y: targetPoint.y },
+                    { ...dispatchParams, ...sessionPoint(targetPoint) },
                     targetPoint.sessionId,
                   );
             return sent.catch((error: unknown) => {
@@ -1214,14 +1214,19 @@ export class BrowserDebugSession {
     }
   }
 
+  private async readPageScale(): Promise<number> {
+    return (await this.touchFrames.readViewportMetrics(undefined))?.scale ?? 1;
+  }
+
   isPersonPressing(): boolean {
     return this.personFrames.isPressed();
   }
 
   /**
-   * Sends the person's press or release, `point` in the page's own pixels, to
-   * the embedded page that has the press. "outer" when none in a process of its
-   * own has it, and "late" when it is not due any more.
+   * Sends the person's press or release to the embedded page that has the
+   * press. `point` is in the page's own pixels, a pinch zoom still in them.
+   * "outer" when none in a process of its own has the press, and "late" when it
+   * is not due any more.
    */
   async sendPersonMouse(
     mouse: MouseInputEvent,
@@ -1232,25 +1237,35 @@ export class BrowserDebugSession {
   ): Promise<"sent" | "late" | "outer"> {
     const button = mouse.button ?? "left";
     const isRelease = mouse.type === "mouseUp";
+    const pageScale = await this.readPageScale();
+    const inView = (at: Point): Point => ({
+      x: at.x / pageScale,
+      y: at.y / pageScale,
+    });
+    const pressedAt = inView(pressed.point);
     if (isRelease && !this.personFrames.isPressed()) {
       // The page got the press another way, or on an earlier attachment.
       const press = await this.personFrames.plan({
         type: "mousePressed",
-        ...pressed.point,
+        ...pressedAt,
         button,
       });
       // Not known to be in one, it can only be in one that starts where the tab
       // does. Any other has moved to the point since.
       if (
         press.inputSession === null ||
-        (!pressed.isInFrame && !isNear(press.input, pressed.point))
+        (!pressed.isInFrame && !isNear(press.input, pressedAt))
       )
         return "outer";
       if (!isDue()) return "late";
       press.commit();
     }
     const type = isRelease ? "mouseReleased" : "mousePressed";
-    const plan = await this.personFrames.plan({ type, ...point, button });
+    const plan = await this.personFrames.plan({
+      type,
+      ...inView(point),
+      button,
+    });
     if (!isDue()) return "late";
     if (isRelease || plan.inputSession !== null) plan.commit();
     if (plan.inputSession === null) return "outer";
@@ -1288,19 +1303,18 @@ export class BrowserDebugSession {
 
   private async dispatchPersonMouse(
     mouse: MouseInputEvent,
-    { x, y, sessionId }: PointerFrameSend,
+    target: PointerFrameSend,
   ): Promise<void> {
     await this.sendCommand(
       "Input.dispatchMouseEvent",
       {
         type: mouse.type === "mouseUp" ? "mouseReleased" : "mousePressed",
-        x,
-        y,
+        ...sessionPoint(target),
         button: mouse.button ?? "left",
         clickCount: mouse.clickCount ?? 1,
         ...heldInput(mouse),
       },
-      sessionId,
+      target.sessionId,
     );
   }
 
