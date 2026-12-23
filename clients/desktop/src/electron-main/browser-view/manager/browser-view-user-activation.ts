@@ -189,6 +189,7 @@ export function cdpCommandDrivesGuest(command: BrowserCdpCommand): boolean {
     case "cdpGetFrameTree":
     case "cdpGetNavigationHistory":
     case "cdpDescribeNode":
+    case "cdpResolveClosedRoot":
     case "cdpReleaseObject":
       return false;
     default:

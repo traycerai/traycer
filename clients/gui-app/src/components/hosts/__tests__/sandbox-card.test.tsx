@@ -893,6 +893,10 @@ describe("per state", () => {
     ["canary", "The sandbox couldn't connect to Traycer."],
     ["guest-runtime-unavailable", "Sandbox setup isn't available right now."],
     [
+      "disk-full",
+      "This sandbox's disk is full. Agents can't start here until you free up space.",
+    ],
+    [
       "<b>broker</b> unreachable",
       "Settings did not apply. Agents can't start here until they do.",
     ],
@@ -921,7 +925,8 @@ describe("per state", () => {
 
   it.each([
     [{ lowDiskFreeMb: 3072 }, "3 GB"],
-    [{ lowDiskFreeMb: 450 }, "450 MB"],
+    [{ lowDiskFreeMb: 400 }, "400 MB"],
+    [{ lowDiskFreeMb: 0 }, "less than 100 MB"],
   ])("warns of an almost full disk: %o", (overrides, left) => {
     renderCard(sandboxOf("suspended", false, overrides));
     expect(screen.getByTestId("sandbox-card-low-disk").textContent).toBe(
@@ -2487,6 +2492,10 @@ describe("secrets section", () => {
       ["guest-config", "Sandbox settings couldn't be applied."],
       ["canary", "The sandbox couldn't connect to Traycer."],
       ["guest-runtime-unavailable", "Sandbox setup isn't available right now."],
+      [
+        "disk-full",
+        "This sandbox's disk is full. Agents can't start here until you free up space.",
+      ],
       [null, "Settings did not apply. Agents can't start here until they do."],
       [
         "unknown-step",

@@ -272,9 +272,14 @@ export interface BrowserGuestViewportPresentation extends BrowserViewGuestViewpo
   readonly confirmed: boolean;
 }
 
-interface UndrawnGeometry {
+interface UndrawnChange {
   readonly size: boolean;
+  /** The guest came into view, from parked or held drawn. */
+  readonly shown: boolean;
   readonly scale: boolean;
+}
+
+interface UndrawnGeometry extends UndrawnChange {
   readonly cancelWait: () => void;
 }
 
@@ -326,12 +331,12 @@ interface RunningHost {
 }
 
 /**
- * Works round stale input routing in Chromium: when a guest's new size and new
- * scale reach the screen in the same frame of the window, clicks stop reaching
- * the page's cross-origin frames until the guest's geometry changes again. So
- * the size is drawn first, with the scale this factor short of exact (under a
- * device pixel at the far edge of any tile), and the exact scale only follows
- * once that frame has been drawn.
+ * Works round stale input routing in Chromium: when a guest's new scale reaches
+ * the screen in the same frame of the window as its new size, or as the guest
+ * itself coming into view, clicks can stop reaching the page's cross-origin
+ * frames until the guest's geometry changes again. So that frame is drawn with
+ * the scale this factor short of exact (under a device pixel at the far edge of
+ * any tile), and the exact scale only follows once it has been drawn.
  */
 const NEAR_SCALE_FACTOR = 0.9999;
 
@@ -1000,7 +1005,7 @@ function applyViewportRequest(
     if (placement === null || !placement.presented) {
       applyGuestPresentation(guest, placement);
     } else {
-      applyGuestViewport(guest, placement);
+      applyGuestViewport(guest, placement, false);
     }
     const matches =
       guest.webview.offsetWidth === request.width &&
@@ -1157,13 +1162,14 @@ function applyGuestPresentation(
     : "display: none";
   if (isPresented(guest.wrapper) && !nextPresented) relinquishGuestFocus(guest);
   if (placement !== null && placement.presented) {
+    const comesIntoView = !isPresented(guest.wrapper);
     applyGuestPosture(
       guest.wrapper,
       "presented",
       presentedCssText(guest.registrationId),
       placement,
     );
-    applyGuestViewport(guest, placement);
+    applyGuestViewport(guest, placement, comesIntoView);
     for (const handOff of handOffs) {
       if (handOff.registrationId === guest.registrationId) handOff.run();
     }
@@ -1181,7 +1187,7 @@ function applyGuestPresentation(
     guest.drawHoldId === null ? PARKED_CSS_TEXT : DRAW_HELD_CSS_TEXT,
     null,
   );
-  applyGuestViewport(guest, null);
+  applyGuestViewport(guest, null, false);
   if (guest.drawHoldId !== null) fitDrawHeldGuest(guest);
 }
 
@@ -1206,6 +1212,7 @@ function fitDrawHeldGuest(guest: GuestRecord): void {
 function applyGuestViewport(
   guest: GuestRecord,
   placement: BrowserGuestTilePlacement | null,
+  comesIntoView: boolean,
 ): void {
   const request = guest.viewportRequest;
   const dimensions =
@@ -1217,7 +1224,12 @@ function applyGuestViewport(
     ? (placement.viewport?.scale ?? 1)
     : 1;
   if (dimensions === null) {
-    styleGuestGeometry(guest, "100%", "100%", 1);
+    styleGuestGeometry(
+      guest,
+      { width: "100%", height: "100%" },
+      1,
+      comesIntoView,
+    );
     guest.retainedSize = {
       width: guest.wrapper.clientWidth,
       height: guest.wrapper.clientHeight,
@@ -1232,39 +1244,39 @@ function applyGuestViewport(
   guest.webview.style.transformOrigin = "top left";
   styleGuestGeometry(
     guest,
-    `${dimensions.width}px`,
-    `${dimensions.height}px`,
+    { width: `${dimensions.width}px`, height: `${dimensions.height}px` },
     guest.displayScale / densityScale,
+    comesIntoView,
   );
 }
 
 function styleGuestGeometry(
   guest: GuestRecord,
-  width: string,
-  height: string,
+  size: { readonly width: string; readonly height: string },
   scale: number,
+  comesIntoView: boolean,
 ): void {
   const sizeChanged =
-    guest.styledWidth !== width || guest.styledHeight !== height;
+    guest.styledWidth !== size.width || guest.styledHeight !== size.height;
   const scaleChanged = guest.styledScale !== scale;
-  if (!sizeChanged && !scaleChanged) return;
-  guest.webview.style.width = width;
-  guest.webview.style.height = height;
-  guest.styledWidth = width;
-  guest.styledHeight = height;
-  guest.styledScale = scale;
   const undrawn = guest.undrawnGeometry;
+  const wasShown = undrawn?.shown === true;
+  const shown = comesIntoView || (wasShown && isPresented(guest.wrapper));
+  if (!sizeChanged && !scaleChanged && shown === wasShown) return;
+  guest.webview.style.width = size.width;
+  guest.webview.style.height = size.height;
+  guest.styledWidth = size.width;
+  guest.styledHeight = size.height;
+  guest.styledScale = scale;
   styleGuestScale(guest, {
     size: sizeChanged || undrawn?.size === true,
+    shown,
     scale: scaleChanged || undrawn?.scale === true,
   });
 }
 
-function styleGuestScale(
-  guest: GuestRecord,
-  undrawn: { readonly size: boolean; readonly scale: boolean },
-): void {
-  const near = undrawn.size && undrawn.scale;
+function styleGuestScale(guest: GuestRecord, undrawn: UndrawnChange): void {
+  const near = undrawn.scale && (undrawn.size || undrawn.shown);
   const scale = guest.styledScale * (near ? NEAR_SCALE_FACTOR : 1);
   const style = guest.webview.style;
   style.transform =
@@ -1275,8 +1287,9 @@ function styleGuestScale(
     cancelWait: onNextFrameDrawn(() => {
       guest.undrawnGeometry = null;
       // The last step is a scale change of its own, undrawn in its turn.
-      if (near) styleGuestScale(guest, { size: false, scale: true });
-      else for (const settle of guest.drawnWaiters) settle();
+      if (near) {
+        styleGuestScale(guest, { size: false, shown: false, scale: true });
+      } else for (const settle of guest.drawnWaiters) settle();
     }),
   };
 }

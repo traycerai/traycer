@@ -140,6 +140,19 @@ describe("sandboxRefusalCopyFor", () => {
       ).toBe("guest setup stopped at step 3");
     });
 
+    it("names a full disk in place of the setup when the host does", () => {
+      const message =
+        "SANDBOX_GUEST_NOT_CONFIGURED: the sandbox's network and credentials are not configured yet (disk-full); retry shortly, or run Repair on the sandbox card";
+      for (const code of ["SANDBOX_GUEST_NOT_CONFIGURED", null]) {
+        expect(sandboxRefusalCopyFor(code, message)).toEqual({
+          code: "SANDBOX_GUEST_NOT_CONFIGURED",
+          headline: "This sandbox's disk is full",
+          description: "Free up some space, then send again in a minute.",
+          hostDetail: null,
+        });
+      }
+    });
+
     it("has no detail when the host sent nothing past the code", () => {
       for (const message of [
         "SANDBOX_GUEST_NOT_CONFIGURED:",
@@ -157,6 +170,35 @@ describe("sandboxRefusalCopyFor", () => {
 });
 
 describe("sandboxRefusalCopyFor brokered-egress codes", () => {
+  it("renders the encoded-header refusal by its exact typed code", () => {
+    const copy = sandboxRefusalCopyFor(
+      "placeholder_not_replaced_in_header",
+      "gateway detail",
+    );
+    expect(copy).toEqual({
+      code: "placeholder_not_replaced_in_header",
+      headline: "Request not sent",
+      description:
+        "This request had the placeholder for the secret in a request header, but encoded or added to another value, where it is never replaced, so it was not sent. Put the placeholder in the header as it is.",
+      hostDetail: "gateway detail",
+    });
+  });
+
+  it("matches the encoded-header refusal prefix only when no typed code is present", () => {
+    expect(
+      sandboxRefusalCopyFor(
+        null,
+        "placeholder_not_replaced_in_header: header was encoded",
+      ),
+    ).toEqual({
+      code: "placeholder_not_replaced_in_header",
+      headline: "Request not sent",
+      description:
+        "This request had the placeholder for the secret in a request header, but encoded or added to another value, where it is never replaced, so it was not sent. Put the placeholder in the header as it is.",
+      hostDetail: "header was encoded",
+    });
+  });
+
   it("renders connector_offline with the approved transcript sentence by code", () => {
     const copy = sandboxRefusalCopyFor(
       "connector_offline",

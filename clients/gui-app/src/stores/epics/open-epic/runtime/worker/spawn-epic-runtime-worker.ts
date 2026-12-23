@@ -47,6 +47,7 @@ import {
   type AttachmentId,
   type BodyCutCoverage,
   type BodyOffered,
+  type BodyPlacedRefused,
   type LaneUnaryOutcome,
   type LaneUnaryRequest,
   type WriteCommandOutcome,
@@ -134,6 +135,7 @@ export interface EpicRuntimeBodyReturnTarget {
   readonly onWorkerLost?: () => void;
   readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
   readonly onBodyOffered?: (offered: BodyOffered) => void;
+  readonly onPlacedRefused?: (refused: BodyPlacedRefused) => void;
   applyDocUpdate(
     docKey: string,
     update: Uint8Array,
@@ -315,6 +317,32 @@ export interface EpicRuntimeWorkerHandle {
    * worker to stop and terminates it. Paths 1, 3, 4 and 5.
    */
   dispose(): void;
+}
+
+/** What became of the edits this window sent for one body. */
+function reportSentBody(
+  body: EpicRuntimeBodyReturnTarget,
+  event: Extract<
+    WorkerToMainEvent,
+    {
+      readonly kind:
+        | "body/cuts-covered"
+        | "body/offered"
+        | "body/placed-refused";
+    }
+  >,
+): void {
+  switch (event.kind) {
+    case "body/cuts-covered":
+      body.onBodyCutCoverage?.(event);
+      return;
+    case "body/offered":
+      body.onBodyOffered?.(event);
+      return;
+    case "body/placed-refused":
+      body.onPlacedRefused?.(event);
+      return;
+  }
 }
 
 export function spawnEpicRuntimeWorker<TProjection>(
@@ -547,10 +575,9 @@ export function spawnEpicRuntimeWorker<TProjection>(
         );
         return;
       case "body/cuts-covered":
-        options.body.onBodyCutCoverage?.(event);
-        return;
       case "body/offered":
-        options.body.onBodyOffered?.(event);
+      case "body/placed-refused":
+        reportSentBody(options.body, event);
         return;
       case "body/awareness-in":
         options.body.applyAwareness(

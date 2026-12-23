@@ -14,6 +14,8 @@ interface BrowserViewDebugSessionsOptions {
   ) => void;
   /** Whether a person is in front of the entry's tab right now. */
   readonly isOnScreen: (entry: BrowserViewEntry) => boolean;
+  /** Whether the entry's tab is on its way to another document. */
+  readonly isPageChanging: (entry: BrowserViewEntry) => boolean;
 }
 
 /**
@@ -30,10 +32,12 @@ export class BrowserViewDebugSessions {
   ) => void;
 
   private readonly isOnScreen: (entry: BrowserViewEntry) => boolean;
+  private readonly isPageChanging: (entry: BrowserViewEntry) => boolean;
 
   constructor(options: BrowserViewDebugSessionsOptions) {
     this.onDetached = options.onDetached;
     this.isOnScreen = options.isOnScreen;
+    this.isPageChanging = options.isPageChanging;
   }
 
   ensure(entry: BrowserViewEntry): BrowserDebugSession {
@@ -45,6 +49,7 @@ export class BrowserViewDebugSessions {
         this.onDetached(entry, webContents.id, reason);
       },
       interceptFileChooser: () => !this.isOnScreen(entry),
+      isPageChanging: () => this.isPageChanging(entry),
     });
     entry.debugSession = session;
     return session;

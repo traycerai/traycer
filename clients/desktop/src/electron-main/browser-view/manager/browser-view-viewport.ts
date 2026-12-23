@@ -9,6 +9,10 @@ import type {
   BrowserViewGuestViewportResult,
   BrowserViewGuestViewportRequested,
 } from "@traycer-clients/shared/platform/browser-view";
+import {
+  GUEST_FRAMES_KEY,
+  PRELOAD_WORLD_ID,
+} from "../../../ipc-contracts/guest-frames";
 import type { GuestFramePress } from "../../../ipc-contracts/guest-frame-press-channel";
 import type { BrowserGuestPressReport } from "../../../ipc-contracts/browser-guest-press-types";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
@@ -58,8 +62,6 @@ const MOUSE_MOVE_LAG = 64;
 const MOUSE_PRESS_LAG = 4;
 /** Refusals in a row after which a density change waits for the next event. */
 const MAX_REFUSED_CHANGES = 3;
-
-const POINTED_FRAME_WORLD_ID = 1_013;
 
 interface PersonMouse {
   readonly buttonsDown: Set<MouseButton>;
@@ -132,6 +134,9 @@ interface ViewportEntry {
   queuedRefresh: BrowserViewElectronViewport | null;
   /** The box and the page's metrics are changing in turn: no frame shows either. */
   rescaling: boolean;
+  /** The looks for embedded pages in closed roots, one after the other. */
+  frameLook: Promise<void>;
+  isFrameLookQueued: boolean;
   work: Promise<void>;
 }
 
@@ -146,6 +151,16 @@ interface PendingPresentation {
   readonly resolve: () => void;
   readonly reject: (error: Error) => void;
   readonly timer: NodeJS.Timeout;
+}
+
+/** Whether a phone or another desktop has the tab, or has not yet given it back. */
+function isHeldElsewhere(state: ViewportEntry): boolean {
+  return (
+    state.touchLease !== null ||
+    state.densityLease !== null ||
+    state.latest.remoteHolder ||
+    state.confirmed?.remoteHolder === true
+  );
 }
 
 /** The buttons the window's page answers for: not back, forward or none. */
@@ -298,6 +313,7 @@ export class BrowserViewViewport {
       state.touchLease ??= debug.acquireBare();
       await state.touchLease.ready();
       if (checkCurrent) this.requireCurrent(entry, state, input);
+      this.findClosedFrames(entry);
       await debug.setTouchEmulation(true);
       if (checkCurrent) this.requireCurrent(entry, state, input);
       await this.syncGuestTouchZoomLimits(entry, state, true);
@@ -717,16 +733,67 @@ export class BrowserViewViewport {
     entry: BrowserViewEntry,
     point: Point,
   ): Promise<boolean> {
-    const code = frameAtScript(point);
-    return withinViewportDeadline(
-      async () =>
-        (await entry.webContents.executeJavaScriptInIsolatedWorld(
-          POINTED_FRAME_WORLD_ID,
-          [{ code }],
-          false,
-        )) === true,
-      () => new Error("The page did not say what the mouse is on."),
+    return (
+      (await this.askPreload(
+        entry,
+        `isFrameAt(${String(point.x)}, ${String(point.y)})`,
+      )) === true
     );
+  }
+
+  /** Reads `member` of what the page's preload offers main. */
+  private askPreload(
+    entry: BrowserViewEntry,
+    member: string,
+  ): Promise<unknown> {
+    return withinViewportDeadline(
+      () =>
+        entry.webContents.executeJavaScriptInIsolatedWorld(
+          PRELOAD_WORLD_ID,
+          [{ code: `${GUEST_FRAMES_KEY}.${member}` }],
+          false,
+        ),
+      () => new Error("The page did not answer about its embedded pages."),
+    );
+  }
+
+  /**
+   * Looks for embedded pages in closed shadow roots, which the preload cannot
+   * see by itself when a press on one reaches the page around it. That happens
+   * after a size change, so it looks while another device has the tab, a phone
+   * or another desktop. What it found stays known to the document after the
+   * debugger is gone. Nothing waits for it.
+   */
+  findClosedFrames(entry: BrowserViewEntry): void {
+    const state = this.states.get(entry);
+    if (state === undefined || state.isFrameLookQueued) return;
+    if (!isHeldElsewhere(state)) return;
+    state.isFrameLookQueued = true;
+    state.frameLook = state.frameLook.then(async () => {
+      state.isFrameLookQueued = false;
+      try {
+        const question = await this.askPreload(entry, "question");
+        if (typeof question !== "string" || !isHeldElsewhere(state)) return;
+        const debug = this.resolveDebugSession(entry, true);
+        if (debug === null) return;
+        const lease = debug.acquireBare();
+        try {
+          await withinViewportDeadline(
+            async () => {
+              await lease.ready();
+              await debug.registerClosedFrames(question);
+            },
+            () => new Error("The debugger did not answer in time."),
+          );
+        } finally {
+          lease.release();
+        }
+      } catch (error) {
+        log.debug("[browser-view] could not look for closed frames", {
+          error: describeLogError(error),
+        });
+      }
+    });
   }
 
   /** Whether `pointer`, on the screen, is over the page as the window draws it. */
@@ -899,6 +966,8 @@ export class BrowserViewViewport {
       touchSettled: null,
       queuedRefresh: null,
       rescaling: false,
+      frameLook: Promise.resolve(),
+      isFrameLookQueued: false,
       work: Promise.resolve(),
     };
     if (
@@ -1339,6 +1408,7 @@ export class BrowserViewViewport {
       signal.throwIfAborted();
       if (!this.entries.isCurrent(entry))
         throw new Error("The browser tab closed during resize.");
+      this.findClosedFrames(entry);
       state.density = density;
       state.mouseAim.beginChange(
         { scale: densityScale, width: target.width, height: target.height },
@@ -1395,6 +1465,9 @@ export class BrowserViewViewport {
       },
       isRemoteChange,
     );
+    // For a touch holder, turning touch on looks.
+    if (input.remoteHolder && input.touch !== true)
+      this.findClosedFrames(entry);
     const debug = entry.debugSession;
     if (!hadDensity && debug !== null) {
       if (await debug.clearDeviceMetricsOverride()) signal.throwIfAborted();
@@ -1656,22 +1729,6 @@ function isPhoneHeld(
   confirmed: BrowserViewElectronViewport | null,
 ): confirmed is BrowserViewElectronViewport {
   return confirmed?.phoneDensity === true && confirmed.remoteHolder;
-}
-
-/** `point` is in the page's pixels as drawn, a pinch included. */
-function frameAtScript(point: Point): string {
-  return `(() => {
-  const { scale, offsetLeft, offsetTop } = visualViewport;
-  const x = ${String(point.x)} / scale + offsetLeft;
-  const y = ${String(point.y)} / scale + offsetTop;
-  let found = document.elementFromPoint(x, y);
-  while (found?.shadowRoot) {
-    const inner = found.shadowRoot.elementFromPoint(x, y);
-    if (inner === null || inner === found) break;
-    found = inner;
-  }
-  return found?.localName === "iframe" || found?.localName === "frame";
-})()`;
 }
 
 function hasButtonDown(use: PersonMouse): boolean {

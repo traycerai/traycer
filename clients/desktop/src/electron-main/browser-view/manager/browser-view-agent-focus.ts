@@ -20,6 +20,7 @@ import type {
   BrowserDebugLease,
   BrowserDebugSession,
 } from "../debug/browser-debug-session";
+import { isViewerWheel } from "../debug/viewer-wheel";
 import type {
   BrowserViewDebugger,
   BrowserViewFocusedFrame,
@@ -569,6 +570,12 @@ export class BrowserViewAgentFocus {
         session,
         refusal,
         beforeMove,
+        // The page would answer only once it is gone, and the finger or the
+        // wheel waits.
+        () =>
+          (command.kind === "cdpDispatchTouchEvent" ||
+            isViewerWheel(command)) &&
+          session.isPageChanging(),
       );
       const refusedAfterPrepare = beforeMove();
       if (refusedAfterPrepare !== null)
@@ -1108,6 +1115,7 @@ export class BrowserViewAgentFocus {
     session: BrowserDebugSession,
     budget: object,
     beforeMove: () => string | null,
+    skipsPage: () => boolean,
   ): Promise<boolean> {
     const tab = this.tabFor(entry);
     if (session.isReady()) {
@@ -1119,6 +1127,7 @@ export class BrowserViewAgentFocus {
           budget,
           window.pageEnded.signal,
           beforeMove,
+          skipsPage,
         ),
       ]);
       for (const result of results) {
@@ -2948,7 +2957,9 @@ async function ensureFocusedFrame(
   budget: object,
   signal: AbortSignal,
   beforeMove: () => string | null,
+  skipsPage: () => boolean,
 ): Promise<boolean> {
+  if (skipsPage()) return beforeMove() === null;
   const attachment = session.attachment();
   const known =
     tab.focusWorld?.attachment === attachment ? tab.focusWorld.contextId : null;
@@ -2957,6 +2968,7 @@ async function ensureFocusedFrame(
     return beforeMove() === null;
   if (beforeMove() !== null || session.attachment() !== attachment)
     return false;
+  if (skipsPage()) return true;
   const tree = await waitForInputBudget(budget, signal, () =>
     session.sendCommand("Page.getFrameTree", {}, undefined),
   );
@@ -2967,7 +2979,7 @@ async function ensureFocusedFrame(
   )
     return false;
   const frameId = readMainFrameId(tree.value);
-  if (frameId === null) return true;
+  if (frameId === null || skipsPage()) return true;
   const world = await waitForInputBudget(budget, signal, () =>
     session.sendCommand(
       "Page.createIsolatedWorld",
@@ -2984,6 +2996,7 @@ async function ensureFocusedFrame(
   const contextId = readNumberField(world.value, "executionContextId");
   if (contextId === null) return true;
   tab.focusWorld = { attachment, contextId };
+  if (skipsPage()) return true;
   await evaluateIn(session, contextId);
   return beforeMove() === null;
 }

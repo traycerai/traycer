@@ -1,7 +1,13 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
 import { Bell, History, Plus } from "lucide-react";
 import { useRouterState } from "@tanstack/react-router";
-import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { createPortal } from "react-dom";
+import { HeaderNotificationsBell } from "@/components/layout/header/header-actions";
+import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
+import {
+  ColumnEdgeContext,
+  useColumnOverlayPlacement,
+} from "@/components/layout/column-edge-context";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { NotificationsPopover } from "@/components/notifications/notifications-popover";
 import { Badge } from "@/components/ui/badge";
@@ -49,15 +55,31 @@ import {
 export function SideStripNavRows(props: {
   readonly variant: SideTabRowVariant;
 }): ReactNode {
-  const admitted = useAuthStore((state) => admitsLocalPlane(state.status));
   return (
     <>
-      {/* The notification centre is a local-plane surface; see
-          `HeaderNotificationsBell` for why the gate is not "signed in". */}
-      {admitted ? <InboxNavRow variant={props.variant} /> : null}
+      <StripNotifications inbox={props.variant} />
       <AllTasksNavRow variant={props.variant} />
     </>
   );
+}
+
+/** The rail uses the compact bell even when the strip normally draws a
+ * full inbox row. Both count the strip's tasks and open the same feed. */
+export function StripNotifications(props: {
+  readonly inbox: SideTabRowVariant | null;
+}): ReactNode {
+  const slot = useMobileHeaderStore((state) => state.notificationSlot);
+  const admitted = useAuthStore((state) => admitsLocalPlane(state.status));
+  if (slot !== null) {
+    return createPortal(
+      <ColumnEdgeContext value="right">
+        <HeaderNotificationsBell />
+      </ColumnEdgeContext>,
+      slot,
+    );
+  }
+  if (props.inbox === null) return <HeaderNotificationsBell />;
+  return admitted ? <InboxNavRow variant={props.inbox} /> : null;
 }
 
 /**
@@ -75,6 +97,21 @@ export function SideStripNewTask(props: {
   const placement = useColumnOverlayPlacement("top");
   const chord = useShownChord("epic.new");
   const shortcut = chord === null ? null : formatChordForDisplay(chord);
+  const railSlot = useMobileHeaderStore((state) => state.newTaskSlot);
+  if (railSlot !== null) {
+    return createPortal(
+      <Button
+        type="button"
+        size="icon-round"
+        data-testid="side-strip-new-task"
+        aria-label={NEW_TASK_LABEL}
+        onClick={props.onNewTab}
+      >
+        <Plus aria-hidden />
+      </Button>,
+      railSlot,
+    );
+  }
   const tooltip =
     shortcut === null ? NEW_TASK_LABEL : `${NEW_TASK_LABEL} (${shortcut})`;
   const content = (
@@ -120,6 +157,7 @@ export function SideStripNewTask(props: {
         size={collapsed ? "nav-tile" : "nav-row"}
         // Non-editable chrome, dimmed while a layout session is live (4.2).
         data-layout-passive
+        data-sidebar-pick=""
         data-testid="side-strip-new-task"
         aria-label={collapsed ? NEW_TASK_LABEL : undefined}
         onClick={props.onNewTab}
@@ -521,6 +559,7 @@ function AllTasksNavRow(props: {
         aria-label="All tasks"
         aria-haspopup="dialog"
         aria-expanded={active}
+        data-sidebar-pick=""
         data-testid="side-strip-all-tasks"
         onClick={openHistory}
       >

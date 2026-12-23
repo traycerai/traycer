@@ -973,6 +973,51 @@ describe("arm 4: taking too long", () => {
     expect(view.detail).toBe(detail);
   });
 
+  it.each<[string, StreamConnectionStatus, number]>([
+    ["between two attempts", "reconnecting", 1],
+    ["during the next attempt", "open", 1],
+    ["after three refusals", "reconnecting", 3],
+    ["after Try again", "connecting", 0],
+  ])(
+    "blames the cloud, not the host, when the host can't reach the chat's text: %s",
+    (_label, connectionStatus, attemptsThisWait) => {
+      const unreachable = {
+        ...stream(connectionStatus, attemptsThisWait),
+        retries: {
+          count: 3,
+          firstAt: 1_000,
+          firstElapsedAt: 1_000,
+          code: "CHAT_EVICTED_UNREACHABLE",
+          reason: null,
+        },
+      };
+      for (const elapsed of ["slow", "overdue"] as const) {
+        const waiting = input({ session: unreachable, elapsed });
+        expect(describeChatPreContent(waiting).detail).toBe(
+          `This device can't reach the cloud right now. ${KEEPS_RETRYING}`,
+        );
+        expect(
+          describeChatPreContent({ ...waiting, hostKind: "remote" }).detail,
+        ).toBe(`"${LABEL}" can't reach the cloud right now. ${KEEPS_RETRYING}`);
+        expect(
+          describeChatPreContent({
+            ...waiting,
+            reachabilityStatus: "host-starting",
+          }).detail,
+        ).not.toContain("the cloud");
+      }
+      expect(
+        describeChatPreContent(
+          input({
+            session: unreachable,
+            lease: lease("restarting-expected"),
+            elapsed: "overdue",
+          }),
+        ).detail,
+      ).toBe(`"${LABEL}" is still restarting. ${KEEPS_RETRYING}`);
+    },
+  );
+
   it("counts the whole streak in its words, not only this wait's share of it", () => {
     const view = describeChatPreContent(
       input({

@@ -9,6 +9,7 @@
  */
 import { waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
 import {
   installFaultyIndexedDb,
   type FaultyIndexedDb,
@@ -141,6 +142,10 @@ describe("the app closes after a kept edit was placed in another document", () =
 
     await staysAt(second, changed);
     expect(writesToServers(second.rig)).toBe(0);
+    expect(second.rig.snapshot()).toMatchObject({
+      held: null,
+      unsynced: false,
+    });
   }, 20_000);
 
   it("A word that was deleted again stays deleted", async () => {
@@ -354,5 +359,89 @@ describe("the app closes after a kept edit was placed in another document", () =
     const second = await startNext(name, first, changed, sessionRecords);
     await staysAt(second, changed);
     expect(writesToServers(second.rig)).toBe(0);
+    expect(second.rig.snapshot()).toMatchObject({
+      held: null,
+      unsynced: false,
+    });
   }, 30_000);
+});
+
+/** What the window states with the edits it places: letters by document. */
+function statedBy({ rig }: World): Map<string, number> {
+  const stated = rig.transportSpy.sessions
+    .flatMap(({ bodyLanes }) => bodyLanes)
+    .flatMap(({ updates }) => updates)
+    .flatMap(({ placed }) => placed?.sessions ?? []);
+  return new Map(
+    stated.map(({ docGuid, snapshotBase64 }) => {
+      const { sv } = Y.decodeSnapshot(
+        Uint8Array.from(atob(snapshotBase64), (c) => c.charCodeAt(0)),
+      );
+      return [docGuid, [...sv.values()].reduce((sum, end) => sum + end, 0)];
+    }),
+  );
+}
+
+/** What a document at `base` holds once it took in `update`. */
+function holding(base: Uint8Array, update: Uint8Array): Y.Snapshot {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, base);
+    Y.applyUpdate(doc, update);
+    return Y.snapshot(doc);
+  } finally {
+    doc.destroy();
+  }
+}
+
+describe("the app closes after a placing and before the server has its statement", () => {
+  it.each([
+    { arrived: [], letters: ` ${WORD_1} ${WORD_2}`.length },
+    // Nothing the window did shows that the first word is here, so the
+    // letters after it are not named either.
+    { arrived: [WORD_1], letters: undefined },
+  ])(
+    "names only what stands in the next document, with $arrived arrived",
+    async ({ arrived, letters }) => {
+      const name = nextName();
+      const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+      await typeOnThePool(first, [
+        first.edits.append(0, WORD_1),
+        first.edits.append(0, WORD_2),
+      ]);
+      let sessionRecords: Records = new Map();
+      let base = new Uint8Array();
+      await seedSilentComputer(first, line(), () => {
+        first.rig.serversRecordWhatArrived("answered");
+        sessionRecords = new Map(first.rig.transportSpy.sessionRecords);
+        base = Uint8Array.from(first.rig.computerSavedUpdate());
+      });
+      await waitFor(async () => expect(await knowsAPlace()).toBe(true));
+      const [[{ docGuid, as }]] = await journalPlaces();
+      if (!ArrayBuffer.isView(as)) throw new Error("expected its bytes");
+      if (arrived.length > 0)
+        sessionRecords.set(
+          docGuid,
+          holding(
+            base,
+            new Uint8Array(as.buffer, as.byteOffset, as.byteLength),
+          ),
+        );
+      endProcess();
+
+      const second = await startNext(
+        name,
+        first,
+        line(...arrived),
+        sessionRecords,
+      );
+
+      await staysAt(second, line(WORD_1, WORD_2));
+      const stated = statedBy(second);
+      expect(stated.get(`${name}-pool-guid`)).toBe(letters);
+      // Placed there before the app closed, which shows nothing of now.
+      expect(stated.has(docGuid)).toBe(false);
+    },
+    20_000,
+  );
 });

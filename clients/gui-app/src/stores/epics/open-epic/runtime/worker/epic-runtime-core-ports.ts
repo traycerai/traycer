@@ -82,6 +82,7 @@ export interface EpicRuntimeCorePortSource {
   acquireBodyLease(artifactId: string): () => void;
   bodyDocKey(artifactId: string): string | null;
   encodeColdState(docKey: string): ArtifactBodyColdState | null;
+  bodyPublishedSeq?(docKey: string): number | undefined;
   bodyAttachment?(docKey: string): AttachmentId | null;
   noteOfferedAttachment?(docKey: string, attachment: AttachmentId): void;
   cancelBodyCarryAvailability?(docKey: string): void;
@@ -788,9 +789,11 @@ export function buildEpicRuntimeCorePorts(
     attachBodyObserver(docKey, cold.docGuid, attachment ?? undefined);
     holdResidentLease(docKey, release);
     const { workerOwesBodyWork, ...seed } = cold;
+    const publishedSeq = source.bodyPublishedSeq?.(docKey);
     return {
       docKey,
       ...seed,
+      ...(publishedSeq === undefined ? {} : { publishedSeq }),
       ...(attachment !== null && workerOwesBodyWork === true
         ? { workerOwesBodyWork }
         : {}),

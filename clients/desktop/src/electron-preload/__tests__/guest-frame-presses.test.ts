@@ -8,12 +8,28 @@ import {
   vi,
 } from "vitest";
 
-const ipc = vi.hoisted(() => ({ send: vi.fn() }));
+const ipc = vi.hoisted(() => ({ send: vi.fn(), on: vi.fn() }));
 
 vi.mock("electron", () => ({ ipcRenderer: ipc }));
 
 import { GUEST_FRAME_PRESS_CHANNEL } from "../../ipc-contracts/guest-frame-press-channel";
-import { claimFramePresses } from "../guest-frame-presses";
+import {
+  GUEST_EMBED_ANSWER_CHANNEL,
+  GUEST_EMBED_QUESTION_CHANNEL,
+} from "../../ipc-contracts/guest-embed-channel";
+import {
+  GUEST_FRAMES_KEY,
+  type GuestFrames,
+} from "../../ipc-contracts/guest-frames";
+import {
+  findAt,
+  layOutFrame,
+} from "../../ipc-contracts/__tests__/guest-frame-layout";
+import {
+  answerEmbedQuestions,
+  claimFramePresses,
+  offerGuestFrames,
+} from "../guest-frame-presses";
 
 type Pointer = "mouse" | "touch" | "pen";
 
@@ -28,11 +44,7 @@ const NOW = 1_000_000;
 const PAGE_NOW = 5_000;
 const AGE = 30;
 
-/**
- * The frame element as the page draws it: 300 by 200 at this corner, with 5 of
- * border and 10 of padding, so its content runs from 115,65 to 385,235.
- */
-const FRAME = { left: 100, top: 50, width: 300, height: 200 };
+/** On the content of a frame laid out by `layOutFrame`. */
 const INSIDE = { clientX: 200, clientY: 150 };
 
 const PRESS_EVENTS = [
@@ -156,35 +168,31 @@ function follow(
   );
 }
 
-/**
- * An iframe in `parent`, laid out as `FRAME` and drawn at `scale` by a
- * transform. jsdom lays nothing out.
- */
+/** An iframe in `parent`, drawn at `scale`. */
 function frameIn(parent: Element | ShadowRoot, scale: number): Element {
   const frame = document.createElement("iframe");
-  frame.style.paddingTop = "10px";
-  frame.style.paddingRight = "10px";
-  frame.style.paddingBottom = "10px";
-  frame.style.paddingLeft = "10px";
   parent.append(frame);
-  for (const [name, value] of [
-    ["offsetWidth", FRAME.width],
-    ["offsetHeight", FRAME.height],
-    ["clientLeft", 5],
-    ["clientTop", 5],
-    ["clientWidth", FRAME.width - 10],
-    ["clientHeight", FRAME.height - 10],
-  ] as const)
-    Object.defineProperty(frame, name, { configurable: true, value });
-  vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(
-      FRAME.left,
-      FRAME.top,
-      FRAME.width * scale,
-      FRAME.height * scale,
-    ),
-  );
+  layOutFrame(frame, scale);
   return frame;
+}
+
+function isGuestFrames(value: unknown): value is GuestFrames {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "question" in value &&
+    typeof value.question === "string" &&
+    "isFrameAt" in value &&
+    typeof value.isFrameAt === "function"
+  );
+}
+
+/** What the preload offers main, as main's scripts find it. */
+function guestFrames(): GuestFrames {
+  const offered: unknown = Reflect.get(globalThis, GUEST_FRAMES_KEY);
+  if (!isGuestFrames(offered))
+    throw new Error("The preload offered main nothing.");
+  return offered;
 }
 
 describe("a press the tab's page gets on an embedded page", () => {
@@ -208,6 +216,7 @@ describe("a press the tab's page gets on an embedded page", () => {
   beforeAll(() => {
     // Once, as the preload does: its listeners stay for the page's life.
     installPreload();
+    offerGuestFrames();
   });
 
   beforeEach(() => {
@@ -235,6 +244,7 @@ describe("a press the tab's page gets on an embedded page", () => {
 
   afterEach(() => {
     listeners.abort();
+    Reflect.deleteProperty(document, "elementFromPoint");
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -496,4 +506,161 @@ describe("a press the tab's page gets on an embedded page", () => {
 
     expect(reports()).toEqual([report("left", 340, 260)]);
   });
+
+  /**
+   * Cancels the preload's question, as a listener in a closed root does, and
+   * returns the points it asked about.
+   */
+  function cancelTheQuestion(): unknown[] {
+    const asked: unknown[] = [];
+    window.addEventListener(
+      guestFrames().question,
+      (event) => {
+        if (event instanceof CustomEvent) asked.push(event.detail);
+        event.preventDefault();
+      },
+      { signal: listeners.signal },
+    );
+    return asked;
+  }
+
+  it("claims a press on another element when the question about its point is cancelled", () => {
+    vi.stubGlobal("visualViewport", {
+      scale: 2,
+      offsetLeft: 30,
+      offsetTop: 20,
+    });
+    const asked = cancelTheQuestion();
+
+    const { mouse } = down(plain, LEFT, "mouse", HELD[LEFT], INSIDE);
+
+    expect(heard).toEqual([]);
+    expect(mouse.defaultPrevented).toBe(true);
+    // Asked in the page's own pixels, and reported as the window draws it.
+    expect(asked).toEqual([{ x: 200, y: 150 }]);
+    expect(reports()).toEqual([report("left", 340, 260)]);
+  });
+
+  it("asks nothing about a press on a frame element's border", () => {
+    const asked = cancelTheQuestion();
+
+    down(frame, LEFT, "mouse", HELD[LEFT], { clientX: 102, clientY: 150 });
+
+    expect(asked).toEqual([]);
+  });
+
+  it.each(["iframe", "frame"])(
+    "tells main that an %s in an open shadow root holds an embedded page",
+    (name) => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const shadow = host.attachShadow({ mode: "open" });
+      const inShadow = document.createElement(name);
+      shadow.append(inShadow);
+      layOutFrame(inShadow, 1);
+      findAt(document, host, 200, 150);
+      findAt(shadow, inShadow, 200, 150);
+
+      expect(guestFrames().isFrameAt(200, 150)).toBe(true);
+    },
+  );
+
+  it("tells main what the question says about an element that is no frame", () => {
+    findAt(document, plain, 200, 150);
+    expect(guestFrames().isFrameAt(200, 150)).toBe(false);
+
+    cancelTheQuestion();
+
+    expect(guestFrames().isFrameAt(200, 150)).toBe(true);
+  });
+
+  it("looks where main's point is on a pinch-zoomed page", () => {
+    vi.stubGlobal("visualViewport", {
+      scale: 2,
+      offsetLeft: 30,
+      offsetTop: 20,
+    });
+    findAt(document, frame, 200, 150);
+
+    expect(guestFrames().isFrameAt(340, 260)).toBe(true);
+  });
+});
+
+describe("what the preload tells main a finger would land on", () => {
+  /** The page as the person's zoom has it, moved inside its layout. */
+  const VIEW = { offsetLeft: 100, offsetTop: 40, scale: 2 };
+  /** In the visual viewport; on the frame only with its offset counted. */
+  const AT = { x: 50, y: 50 };
+
+  let ask: (event: unknown, question: unknown) => void;
+
+  beforeAll(() => {
+    answerEmbedQuestions();
+    const listened = ipc.on.mock.calls.find(
+      ([channel]) => channel === GUEST_EMBED_QUESTION_CHANNEL,
+    );
+    ask = listened?.[1];
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, "elementFromPoint");
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    {
+      what: "an iframe it can read",
+      isReadable: true,
+      hasNestedEmbed: false,
+      isEmbed: false,
+    },
+    {
+      what: "an iframe it cannot read",
+      isReadable: false,
+      hasNestedEmbed: false,
+      isEmbed: true,
+    },
+    // Nothing in the iframe's document tells the preload of that page: a frame
+    // in a closed shadow root is listed for main alone.
+    {
+      what: "an iframe it can read that holds another site's page",
+      isReadable: true,
+      hasNestedEmbed: true,
+      isEmbed: true,
+    },
+  ])("says that $what is an embed: $isEmbed", (row) => {
+    const { isReadable, hasNestedEmbed, isEmbed } = row;
+    document.body.replaceChildren();
+    const frame = frameIn(document.body, 1);
+    if (!isReadable)
+      Object.defineProperty(frame, "contentDocument", { value: null });
+    findAt(document, frame, AT.x + VIEW.offsetLeft, AT.y + VIEW.offsetTop);
+    vi.stubGlobal("visualViewport", VIEW);
+    ipc.send.mockClear();
+
+    ask({}, { id: "question-1", hasNestedEmbed, ...AT });
+
+    expect(ipc.send.mock.calls).toEqual([
+      [GUEST_EMBED_ANSWER_CHANNEL, { id: "question-1", isEmbed }],
+    ]);
+  });
+
+  it.each([true, false])(
+    "says that a point beside every iframe is no embed, with a nested page: %s",
+    (hasNestedEmbed) => {
+      const plain = document.createElement("div");
+      document.body.replaceChildren(plain);
+      frameIn(document.body, 1);
+      findAt(document, plain, AT.x + VIEW.offsetLeft, AT.y + VIEW.offsetTop);
+      vi.stubGlobal("visualViewport", VIEW);
+      ipc.send.mockClear();
+
+      ask({}, { id: "question-1", hasNestedEmbed, ...AT });
+
+      expect(ipc.send.mock.calls).toEqual([
+        [GUEST_EMBED_ANSWER_CHANNEL, { id: "question-1", isEmbed: false }],
+      ]);
+    },
+  );
 });

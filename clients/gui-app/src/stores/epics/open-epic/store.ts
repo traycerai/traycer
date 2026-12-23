@@ -1,9 +1,13 @@
+import { statePlacing } from "./runtime/worker/own-body-edits";
 import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
 import {
   NO_SESSION_RECORDS,
   askedDocuments,
+  heldLast,
+  outdatedRecords,
   readSessionRecords,
+  SESSION_RECORDS_WAIT_MS,
   type SessionRecords,
 } from "./runtime/session-records";
 import {
@@ -157,6 +161,7 @@ import {
   createArtifactBodyLeaseBridge,
   type ArtifactBodyRetention,
 } from "./runtime/worker/artifact-body-lease-bridge";
+import type { RuntimeTimer } from "@traycer-clients/shared/replica-runtime";
 import { createRendererRuntimeEnvironment } from "./runtime/runtime-environment";
 import { ARTIFACT_BODY_LEASE_POLICY } from "./runtime/artifact-body-tier";
 import { createHotBodyBudgetAdapter } from "./runtime/worker/hot-body-budget-adapter";
@@ -1487,11 +1492,13 @@ type ResolveBodyWork = (
 
 /**
  * Notes on the device that the body's kept edits are about to be placed in
- * `docGuid`. Null when there is nothing to wait for.
+ * `docGuid`, for no longer than `waitMs`. Null when there is nothing to wait
+ * for.
  */
 type NotePlacing = (
   artifactId: string,
   docGuid: string,
+  waitMs: number,
 ) => Promise<void> | null;
 
 export interface OpenEpicStoreHandle {
@@ -1557,6 +1564,15 @@ export interface OpenEpicStoreHandle {
     artifactId: string,
     edits: readonly RestoredRendererEdit[],
   ) => RestoredBodyEdits;
+  /**
+   * Goes on asking which of `edits` arrived after their body was opened without
+   * the answer, while the person types in it. True once they can be restored
+   * into it at once, and false when it was not the answer that was missing.
+   */
+  readonly readLateBodyRecords?: (
+    artifactId: string,
+    edits: readonly RestoredRendererEdit[],
+  ) => Promise<boolean>;
   /** If this document is composing, run the install at its next input pause. */
   readonly waitForBodyInput?: (
     artifactId: string,
@@ -2933,6 +2949,8 @@ export function createOpenEpicStore(
       placed: boolean;
       onAuthorityUpdate: () => void;
       onCaptureReady: () => void;
+      onPlacedRefused: (docGuid: string) => void;
+      placedDocuments: () => ReadonlySet<string>;
     }
   >();
   const takeoverWatchOwners = new Map<string, object>();
@@ -3811,10 +3829,15 @@ export function createOpenEpicStore(
           try {
             const didAdopt = adopt(
               () => {
+                const placed =
+                  carried.update === null
+                    ? undefined
+                    : statePlacing(at.publishedSeq, carried.readPlaced);
                 const commit = {
                   ...request,
                   update: carried.update,
                   admission: "commit",
+                  ...(placed === undefined ? {} : { placed }),
                 } as const;
                 const fallback = (
                   editor: PreparedBodyEditorInstall,
@@ -4034,13 +4057,16 @@ export function createOpenEpicStore(
   }
 
   let resolveBodyWork: ResolveBodyWork | undefined;
+  /** The document of each body whose last placing the server refused. */
+  const refusedPlacings = new Map<string, string>();
   let notePlacing: NotePlacing | undefined;
   async function notePlacingWhile(
     isFresh: () => boolean,
     artifactId: string,
     docGuid: string,
   ): Promise<void> {
-    if (isFresh()) await notePlacing?.(artifactId, docGuid);
+    if (isFresh())
+      await notePlacing?.(artifactId, docGuid, HELD_BODY_RESTORE_HOLD_MS);
   }
 
   function bodyProgressDestination(
@@ -4352,6 +4378,13 @@ export function createOpenEpicStore(
       return { seed: readBodyProgressSeed(artifactId, watch, null) };
     }
     let seedRead: BodySeedReading | null = null;
+    /** The wait for the server's answer, on one opening of the document. */
+    let recordsWait: (RecordsWait & { readonly generation: number }) | null =
+      null;
+    function endRecordsWait(): void {
+      recordsWait?.cancel();
+      recordsWait = null;
+    }
     let poolProofTimer: { cancel(): void } | null = null;
     let poolProofExpired = false;
     let poolProofTarget: BodyTarget | null = null;
@@ -4663,28 +4696,46 @@ export function createOpenEpicStore(
             !positionCoversAcknowledgement(cut.publishedSeq, seed.publishedSeq),
         );
       if (cuts.length === 0 && acknowledged.length === 0) return new Set();
-      const sessions = heldContext.work.placedDocuments();
+      const held = new Set<string>();
       const add = (docGuid: string | undefined) => {
-        if (docGuid !== undefined) sessions.add(docGuid);
+        if (docGuid !== undefined) held.add(docGuid);
       };
       for (const { source } of acknowledged) add(source.sourceDocGuid);
       for (const cut of cuts) add(cutDocument(cut));
       for (const origin of sources)
         add(origin.getDisplayedBodyTarget?.(artifactId)?.docGuid);
-      return sessions;
+      return heldLast(heldContext.work.placedDocuments(), held);
+    }
+
+    /**
+     * The wait ends once edits are placed with an answer, when only their
+     * coverage is waited for. It goes on where nothing was placed, as they are
+     * placed again after another question. Once over, it stays over.
+     */
+    function settleRecordsWait(
+      result: BodyProgressResult,
+      { outdated }: SessionRecords,
+    ): void {
+      const isPlaced = result.kind === "wait" && result.for === "coverage";
+      if (isPlaced && outdated !== true) endRecordsWait();
     }
 
     /** One question for each seed, and another when more edits are held. */
     function recordsFor(
       reading: BodySeedReading,
-      { docGuid }: ArtifactBodyTakeoverSeed,
+      { docGuid, generation }: ArtifactBodyTakeoverSeed,
       sessions: ReadonlySet<string>,
     ): Promise<SessionRecords> {
       const asked = askedDocuments(docGuid, sessions);
       const earlier = reading.records;
       if (earlier && asked.every((session) => earlier.asked.has(session)))
         return earlier.answer;
-      const answer = askSessionRecords(artifactId, docGuid, asked);
+      if (recordsWait?.generation !== generation) {
+        endRecordsWait();
+        const wait = beginRecordsWait(artifactId, SESSION_RECORDS_WAIT_MS);
+        recordsWait = { ...wait, generation };
+      }
+      const answer = recordsWait.ask(docGuid, asked);
       reading.records = { asked: new Set(asked), answer };
       return answer;
     }
@@ -4850,6 +4901,12 @@ export function createOpenEpicStore(
           placed: false,
           onAuthorityUpdate,
           onCaptureReady: () => wake("capture"),
+          placedDocuments: () => heldContext.work.placedDocuments(),
+          onPlacedRefused: (docGuid: string) => {
+            heldContext.work.refusePlaced(docGuid, null);
+            releaseHeldStaging();
+            onAuthorityUpdate();
+          },
         };
         bodyProgressDestinations.set(artifactId, subscription);
         let requestedRefusal: string | null = null;
@@ -4932,6 +4989,7 @@ export function createOpenEpicStore(
           // No destination is left here; the next read rebuilds the document.
           if (bodyProgressDestinations.size === 0) carryCutReader.destroy();
           seedRead = null;
+          endRecordsWait();
         };
       },
       acquire() {
@@ -5025,7 +5083,9 @@ export function createOpenEpicStore(
         if (capture.kind !== "captured") return capture;
         if (!capture.isCurrent()) return { kind: "wait", for: "capture" };
         const { settlement } = await placeCaptured(capture);
-        return settlement;
+        const result = await settlement;
+        settleRecordsWait(result, records);
+        return result;
 
         /**
          * Follow a held display when every carry source's current work is an
@@ -5426,6 +5486,10 @@ export function createOpenEpicStore(
             writableCarryGeneration(artifactId, target.docGuid) !== generation
           )
             return { settlement: { kind: "wait", for: "proof" } };
+          const placing =
+            staged.update === null
+              ? undefined
+              : statePlacing(seed?.publishedSeq, staged.readPlaced);
           const request = {
             artifactId,
             binding,
@@ -5434,6 +5498,7 @@ export function createOpenEpicStore(
             generation,
             update: staged.update,
             seedSnapshot: staged.seedSnapshot,
+            ...(placing === undefined ? {} : { placed: placing }),
           };
           return {
             settlement:
@@ -5534,14 +5599,12 @@ export function createOpenEpicStore(
   async function askSessionRecords(
     artifactId: string,
     docGuid: string,
-    sessions: Iterable<string>,
+    sessions: readonly string[],
   ): Promise<SessionRecords> {
-    const asked = askedDocuments(docGuid, sessions);
-    if (asked.length === 0) return NO_SESSION_RECORDS;
     const answer = await callOrNullOnTeardown(() =>
       runtime.port.call(
         "body/session-records",
-        { artifactId, docGuid, sessions: asked },
+        { artifactId, docGuid, sessions },
         NO_TRANSFER,
       ),
     ).catch((cause: unknown) => {
@@ -5555,18 +5618,166 @@ export function createOpenEpicStore(
     return readSessionRecords(answer?.records ?? []);
   }
 
-  function withinBodyOpening(
-    answer: Promise<SessionRecords>,
+  /**
+   * One wait for the server's word on held edits. When someone changes the
+   * document before the answer, the server is asked again: `outdatedRecords`
+   * says why the answer is not enough then. The wait runs on over all of these
+   * questions, so that others who keep typing cannot put off the held edits for
+   * good.
+   */
+  interface RecordsWait {
+    /** The answer, or what earlier ones named once the wait is over. */
+    readonly ask: (
+      docGuid: string,
+      sessions: Iterable<string>,
+    ) => Promise<SessionRecords>;
+    readonly cancel: () => void;
+  }
+
+  function beginRecordsWait(artifactId: string, waitMs: number): RecordsWait {
+    let latest = NO_SESSION_RECORDS;
+    const { promise: end, resolve } = Promise.withResolvers<SessionRecords>();
+    let timer: RuntimeTimer | null = null;
+    return {
+      ask: (docGuid, sessions) => {
+        const asked = askedDocuments(docGuid, sessions);
+        // With nothing held there is nothing to ask, and nothing waits.
+        if (asked.length === 0) return Promise.resolve(NO_SESSION_RECORDS);
+        timer ??= bodyScheduler.schedule(waitMs, () =>
+          resolve(outdatedRecords(latest)),
+        );
+        return Promise.race([
+          end,
+          askSessionRecords(artifactId, docGuid, asked).then((records) => {
+            if (records.size > 0) latest = records;
+            return records;
+          }),
+        ]);
+      },
+      cancel: () => timer?.cancel(),
+    };
+  }
+
+  interface RecordsQuestion {
+    readonly artifactId: string;
+    readonly docGuid: string;
+    readonly sessions: Iterable<string>;
+  }
+
+  /**
+   * What arrived of the held edits of `sessions`, asked until nobody changed the
+   * document before the answer, or `waitMs` are over. `note` runs before each
+   * answer is used.
+   */
+  async function readSettledRecords(
+    { artifactId, docGuid, sessions }: RecordsQuestion,
+    waitMs: number,
+    note: () => Promise<void> | null,
   ): Promise<SessionRecords> {
-    const { promise, resolve } = Promise.withResolvers<SessionRecords>();
-    const timer = bodyScheduler.schedule(HELD_BODY_RESTORE_HOLD_MS, () =>
-      resolve(NO_SESSION_RECORDS),
+    const wait = beginRecordsWait(artifactId, waitMs);
+    try {
+      for (;;) {
+        const counted = namedBodies.changes(artifactId);
+        const records = await wait.ask(docGuid, sessions);
+        const noted = note();
+        if (noted !== null) await noted;
+        if (
+          records.outdated === true ||
+          namedBodies.changes(artifactId) === counted
+        )
+          return records;
+      }
+    } finally {
+      wait.cancel();
+    }
+  }
+
+  /** The last question asked for each document, and whether it has its answer. */
+  const openings = new Map<string, { answered: boolean }>();
+  /**
+   * Answers about a document that came after their question's edits were
+   * withdrawn again.
+   */
+  const lateRecords = new Map<
+    string,
+    { records: SessionRecords; changes: number }
+  >();
+
+  /** What arrived of the held edits a document is about to be installed with. */
+  async function readOpeningRecords(
+    question: RecordsQuestion,
+  ): Promise<SessionRecords> {
+    const { artifactId, docGuid } = question;
+    const opening = { answered: false };
+    openings.set(artifactId, opening);
+    const note = (waitMs: number) =>
+      notePlacing?.(artifactId, docGuid, Math.max(0, waitMs)) ?? null;
+    const late = lateRecords.get(docGuid);
+    if (late !== undefined) {
+      lateRecords.delete(docGuid);
+      opening.answered = true;
+      await note(HELD_BODY_RESTORE_HOLD_MS);
+      // The body takes no typing now, so it does not wait for another answer.
+      return namedBodies.changes(artifactId) === late.changes
+        ? late.records
+        : outdatedRecords(late.records);
+    }
+    // The person types on in a document they see. Where there is none yet, one
+    // limit covers the answer and the note.
+    const isShown = namedBodies.displayed(artifactId) !== null;
+    const end = bodyClock.monotonicNow() + HELD_BODY_RESTORE_HOLD_MS;
+    const records = await readSettledRecords(
+      question,
+      isShown ? SESSION_RECORDS_WAIT_MS : HELD_BODY_RESTORE_HOLD_MS,
+      () =>
+        note(
+          isShown ? HELD_BODY_RESTORE_HOLD_MS : end - bodyClock.monotonicNow(),
+        ),
     );
-    void answer.then((records) => {
-      timer.cancel();
-      resolve(records);
-    });
-    return promise;
+    opening.answered = records.outdated !== true;
+    return records;
+  }
+
+  /** The document the person can type in, once there is one. */
+  async function shownBody(artifactId: string): Promise<BodyTarget> {
+    for (;;) {
+      const target = namedBodies.target(artifactId);
+      if (target !== null) return target;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const stop = namedBodies.observeProgress(artifactId, resolve);
+      await promise;
+      stop();
+    }
+  }
+
+  async function readLateBodyRecords(
+    artifactId: string,
+    edits: readonly RestoredRendererEdit[],
+  ): Promise<boolean> {
+    if (openings.get(artifactId)?.answered !== false) return false;
+    const end =
+      bodyClock.monotonicNow() +
+      SESSION_RECORDS_WAIT_MS -
+      HELD_BODY_RESTORE_HOLD_MS;
+    const sessions = edits.flatMap(({ source, placedIn }) => [
+      source.docGuid,
+      ...(placedIn ?? []),
+    ]);
+    for (;;) {
+      const target = await shownBody(artifactId);
+      const { docGuid } = target;
+      const records = await readSettledRecords(
+        { artifactId, docGuid, sessions },
+        Math.max(0, end - bodyClock.monotonicNow()),
+        () => null,
+      );
+      // A lost connection cuts the answer off, so the document that is shown
+      // after it is asked about again.
+      if (namedBodies.target(artifactId) !== target) continue;
+      const changes = namedBodies.changes(artifactId);
+      lateRecords.set(docGuid, { records, changes });
+      return true;
+    }
   }
 
   async function dispatchBodyProgressCarry(
@@ -5778,7 +5989,8 @@ export function createOpenEpicStore(
   });
 
   const bodyBudget = createHotBodyBudgetAdapter(options.accounting);
-  const bodyScheduler = createRendererRuntimeEnvironment().scheduler;
+  const { scheduler: bodyScheduler, clock: bodyClock } =
+    createRendererRuntimeEnvironment();
   /** Set while edits kept on the device are being restored; see `holdBodyInstallsUntil`. */
   let bodyRestoreGate: Promise<void> | null = null;
   let reopenHeldBody: ((artifactId: string) => void) | null = null;
@@ -5857,18 +6069,16 @@ export function createOpenEpicStore(
         NO_TRANSFER,
       );
       if (body.docGuid === null || body.update === null) return body;
-      const answer = askSessionRecords(
+      const sessions = heldSessions(body.sources ?? []);
+      const placed =
+        sessions.length === 0
+          ? undefined
+          : bodyProgressDestinations.get(artifactId)?.placedDocuments();
+      const records = await readOpeningRecords({
         artifactId,
-        body.docGuid,
-        heldSessions(body.sources ?? []),
-      );
-      // The person types on in the document they see. Where there is none yet,
-      // the page does not stay closed for the answer.
-      const records =
-        namedBodies.displayed(artifactId) === null
-          ? await withinBodyOpening(answer)
-          : await answer;
-      await notePlacing?.(artifactId, body.docGuid);
+        docGuid: body.docGuid,
+        sessions: heldLast(placed ?? [], sessions),
+      });
       return { ...body, records };
     },
     endGrant: async (docKey, binding, hold, displayed) => {
@@ -5948,6 +6158,7 @@ export function createOpenEpicStore(
         current: null,
       };
       const sources = seed.sources ?? [];
+      const refused = refusedPlacings.get(key) === target.docGuid;
       bodyDocs.install({
         docKey: key,
         docGuid: target.docGuid,
@@ -5959,21 +6170,23 @@ export function createOpenEpicStore(
           ? {
               stage: (fresh: Y.Doc) => {
                 const binding = getBodyWriteBinding();
+                const work =
+                  sources.length > 0 || edits.length > 0
+                    ? (resolveBodyWork?.(key, sources, target, binding) ?? null)
+                    : null;
                 staged.current = stageBodyObligation({
                   key,
                   target,
                   fresh,
-                  work:
-                    sources.length > 0 || edits.length > 0
-                      ? (resolveBodyWork?.(key, sources, target, binding) ??
-                        null)
-                      : null,
+                  work,
                   binding,
                   authority:
                     seed.authoritySnapshot === undefined
                       ? null
                       : Y.decodeSnapshot(seed.authoritySnapshot),
                   records: seed.records,
+                  publishedSeq: seed.publishedSeq,
+                  refused,
                   sources,
                   edits,
                   previous,
@@ -5982,6 +6195,7 @@ export function createOpenEpicStore(
             }
           : {}),
       });
+      refusedPlacings.delete(key);
       return staged.current;
     },
     nextSequence: () => nextBodyLocalSequence++,
@@ -7296,6 +7510,7 @@ export function createOpenEpicStore(
       void restored.placed.then(release);
       return restored;
     },
+    readLateBodyRecords,
     waitForBodyInput: (artifactId, idle) => {
       let stops: (() => void)[] = [];
       const stop = () => {
@@ -7472,6 +7687,11 @@ export function createOpenEpicStore(
       onBodyCutCoverage: (coverage) =>
         namedBodies.noteBodyCutCoverage(coverage),
       onBodyOffered: (offered) => namedBodies.noteBodyOffered(offered),
+      onPlacedRefused: ({ docKey, docGuid }) => {
+        if (bodyDocs.docGuid(docKey) === docGuid) bodyDocs.abandon(docKey);
+        refusedPlacings.set(docKey, docGuid);
+        bodyProgressDestinations.get(docKey)?.onPlacedRefused(docGuid);
+      },
       onWorkerLost: () => {
         bodyWorkerLost = true;
         for (const drain of bodyWriterDrains) drain();
