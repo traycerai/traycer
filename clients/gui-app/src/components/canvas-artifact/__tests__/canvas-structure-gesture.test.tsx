@@ -605,6 +605,35 @@ describe("the preview after letting go", () => {
     );
   });
 
+  it("stays dashed at a new place, too, without an answer", async () => {
+    const { container } = await mountOverlay(rowLayout(), FRAME_ACTUAL);
+    const edge = handle("Reorder element (1)");
+    startDrag(edge, { x: 20, y: 5 });
+    release(edge, BEFORE_C);
+    await startedSaves(1);
+    expect(shown(container)?.className).not.toContain("border-dashed");
+    await loseAnswer(0);
+    expect(shown(container)?.className).toContain("border-dashed");
+  });
+
+  it("stays without an answer as long as its message, also over a minute", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { container } = await resizes();
+      await startedSaves(1);
+      await loseAnswer(0);
+      act(() => {
+        vi.advanceTimersByTime(120_000);
+      });
+      expect(shown(container)?.style).toMatchObject(RESIZED);
+      expect(screen.getByRole("status").textContent).toContain(
+        "may have been saved",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stays when the change was saved and only the page is late", async () => {
     const { container } = await resizes();
     await startedSaves(1);

@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import {
   act,
   cleanup,
@@ -1158,6 +1159,46 @@ describe("the editing stack over a real canvas document", () => {
       select(null);
       expect(preview()).not.toBeNull();
       await loseAnswer(0);
+      expect(preview()).toBeNull();
+    });
+
+    const holdsSpace = (): void => {
+      fireEvent.keyDown(screen.getByLabelText("Canvas"), { code: "Space" });
+    };
+    const takesHand = (): void => {
+      fireEvent.click(screen.getByRole("button", { name: "Hand (H)" }));
+    };
+    it.each([
+      ["Space is held", holdsSpace],
+      ["the hand tool is taken", takesHand],
+    ])("stays while %s, until the board shows it", async (_name, pans) => {
+      const { reportBoard } = await resized();
+      pans();
+      expect(preview()).not.toBeNull();
+      await saved();
+      expect(preview()).not.toBeNull();
+      reportBoard(AFTER);
+      act(() => homeFrame().onBridge?.(pageBridge().bridge));
+      act(() => homeFrame().onStatus("ready"));
+      expect(preview()).toBeNull();
+    });
+
+    it("goes when the save is refused while Space is held", async () => {
+      await resized();
+      holdsSpace();
+      await settleSave(0, { ok: false, reason: "stale", detail: "Refused." });
+      expect(preview()).toBeNull();
+    });
+
+    it("goes when the board is played, and does not come back", async () => {
+      await resized();
+      await saved();
+      const user = userEvent.setup();
+      await user.click(
+        screen.getByRole("button", { name: "Play Home on canvas" }),
+      );
+      expect(preview()).toBeNull();
+      await user.click(screen.getByRole("button", { name: /^Stop Home/ }));
       expect(preview()).toBeNull();
     });
 

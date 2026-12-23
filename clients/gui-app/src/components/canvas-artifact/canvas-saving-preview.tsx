@@ -4,13 +4,14 @@ import { cn } from "@/lib/utils";
 import type { CanvasFrameRegistry } from "./canvas-frame-registry";
 import { useCanvasSelectionStore } from "./canvas-selection-store";
 
-/** Longer than any save takes. A preview still there by then is wrong. */
-const LONGEST_PREVIEW_MS = 60_000;
+/** Longer than any save takes. A change still being saved by then is wrong. */
+const LONGEST_SAVE_MS = 60_000;
 
 /**
  * The size or place a person just gave an element, from letting go until the
- * board shows it. It belongs to the board, not to the selection, so it stays
- * when the person clicks elsewhere meanwhile.
+ * board shows it. It belongs to the board, not to the selection or the tool, so
+ * it stays when the person clicks elsewhere or pans meanwhile. It goes with the
+ * board.
  */
 export function CanvasSavingPreview({
   boardPath,
@@ -27,13 +28,18 @@ export function CanvasSavingPreview({
   const id = saving?.id ?? null;
   useEffect(() => {
     if (id === null) return;
-    const clear = (): void => registry.clearSaving(boardPath, id);
-    const timer = window.setTimeout(clear, LONGEST_PREVIEW_MS);
-    return () => {
-      window.clearTimeout(timer);
-      clear();
-    };
+    return () => registry.clearSaving(boardPath, id);
   }, [boardPath, id, registry]);
+  // One without an answer stays as long as the message that says so.
+  const expiringId = saving?.unanswered === false ? saving.id : null;
+  useEffect(() => {
+    if (expiringId === null) return;
+    const timer = window.setTimeout(
+      () => registry.clearSaving(boardPath, expiringId),
+      LONGEST_SAVE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [boardPath, expiringId, registry]);
   if (saving === null) return null;
   const { shape, box, unanswered } = saving;
   return (
@@ -47,8 +53,9 @@ export function CanvasSavingPreview({
         data-canvas-saving-preview=""
         className={cn(
           "absolute",
-          shape === "line" ? "bg-primary" : "border border-primary",
-          shape === "box" && (unanswered ? "border-dashed" : "bg-primary/20"),
+          (shape === "box" || unanswered) && "border border-primary",
+          unanswered && "border-dashed",
+          !unanswered && (shape === "line" ? "bg-primary" : "bg-primary/20"),
         )}
         style={{
           left: box.x,

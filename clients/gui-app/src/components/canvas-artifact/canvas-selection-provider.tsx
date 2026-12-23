@@ -44,6 +44,7 @@ import { CanvasFrameEventsContext } from "./canvas-surface-context";
 import type { CanvasFrameEvents } from "./canvas-frame";
 import { adoptedFrameText, CanvasFrameRegistry } from "./canvas-frame-registry";
 import { CanvasEditingOverlay } from "./canvas-editing-overlay";
+import { CanvasSavingPreview } from "./canvas-saving-preview";
 import {
   CanvasEditingPanel,
   CanvasElementEditingPanel,
@@ -687,6 +688,9 @@ export function CanvasSelectionProvider(
             registry={registry}
           />
         </>
+      ),
+      renderSavingPreview: (path) => (
+        <CanvasSavingPreview boardPath={path} registry={registry} />
       ),
       renderPanel: (store, { onClose }) => (
         <CanvasSelectionPanel
