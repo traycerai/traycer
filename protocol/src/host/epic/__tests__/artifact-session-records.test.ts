@@ -13,14 +13,13 @@ const question = {
   artifactId: "artifact-1",
   docGuid: "current-doc",
   requestId: "question-1",
-  sessions: [{ docGuid: "earlier-doc", sinceSeq: 4 }, { docGuid: "older-doc" }],
+  sessions: ["earlier-doc", "older-doc"],
   hasBinaryPayload: false,
 };
 
 const record = {
   result: "record",
   docGuid: "earlier-doc",
-  publishedSeq: 7,
   snapshotBase64: "AQ==",
 };
 
@@ -92,9 +91,7 @@ describe("artifact.subscribe@1.7 session records", () => {
     const naming = (count: number) =>
       artifactSubscribeV17.clientFrameSchema.safeParse({
         ...question,
-        sessions: Array.from({ length: count }, (_, index) => ({
-          docGuid: `doc-${index}`,
-        })),
+        sessions: Array.from({ length: count }, (_, index) => `doc-${index}`),
       }).success;
 
     expect(naming(0)).toBe(false);
@@ -104,7 +101,7 @@ describe("artifact.subscribe@1.7 session records", () => {
 
   it.each([
     ["an unknown result", { ...record, result: "partial" }],
-    ["no position", { ...record, publishedSeq: undefined }],
+    ["no snapshot", { ...record, snapshotBase64: undefined }],
     [
       "a record over the limit",
       {

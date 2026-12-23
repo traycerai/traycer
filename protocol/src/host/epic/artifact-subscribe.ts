@@ -718,6 +718,12 @@ export const artifactSubscribeV16 = defineStreamRpcContract({
 // or unreadable, and no answer at all prove nothing, and the client then keeps
 // the edits: text that stands twice can be deleted, lost text cannot be
 // restored. The negotiated minor alone does not promise an answer.
+//
+// The server alone decides whether a record fits: it names only edits that the
+// document it serves on this subscription already took in. No position crosses
+// the wire, since a client and the revision chain number revisions differently.
+// An answer counts only for the document it names, on the subscription that
+// asked; a client that gets another document asks again.
 
 export const ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR = 7;
 
@@ -727,19 +733,6 @@ export const MAX_ARTIFACT_SESSION_RECORDS = 16;
 const sessionRecordsRequestIdSchema = lazySchema(() =>
   z.string().min(1).max(128),
 );
-
-const artifactHeldSessionSchema = lazySchema(() =>
-  z.object({
-    /** The document the held edits were made in, as its `doc` frame named it. */
-    docGuid: artifactSeedCoverageSchema.shape.docGuid,
-    /**
-     * The chain position the search may stop at, itself included. Absent when
-     * the client does not know one.
-     */
-    sinceSeq: publishedSeqSchema,
-  }),
-);
-export type ArtifactHeldSession = z.infer<typeof artifactHeldSessionSchema>;
 
 export const artifactSubscribeClientFrameSchemaV17 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -752,8 +745,9 @@ export const artifactSubscribeClientFrameSchemaV17 = lazySchema(() =>
       docGuid: z.string().min(1),
       /** The client's own name for this question, repeated in its answer. */
       requestId: sessionRecordsRequestIdSchema,
+      /** The documents the held edits were made in, as `doc` frames named them. */
       sessions: z
-        .array(artifactHeldSessionSchema)
+        .array(artifactSeedCoverageSchema.shape.docGuid)
         .min(1)
         .max(MAX_ARTIFACT_SESSION_RECORDS),
       ...epicLaneTextFrameFields,
@@ -769,15 +763,10 @@ const artifactSessionRecordSchema = lazySchema(() =>
     z.object({
       result: z.literal("record"),
       docGuid: artifactSeedCoverageSchema.shape.docGuid,
-      /**
-       * The chain position of the revision whose body holds exactly the edits
-       * in `snapshotBase64`. It counts only for a served copy that derives from
-       * this position or a later one.
-       */
-      publishedSeq: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      /** The edits of `docGuid` that the served document took in. */
       snapshotBase64: artifactSeedCoverageSchema.shape.snapshotBase64,
     }),
-    /** Searched, and no usable record found. */
+    /** Searched to the first revision, and no usable record found. */
     z.object({
       result: z.literal("none"),
       docGuid: artifactSeedCoverageSchema.shape.docGuid,
