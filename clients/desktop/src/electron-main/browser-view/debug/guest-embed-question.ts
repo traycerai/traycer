@@ -16,6 +16,20 @@ export function hasForeignFrame(page: WebFrameMain): boolean {
 }
 
 /**
+ * Whether a page embedded in `page` that runs in its process holds, at any
+ * depth, one of another. The guest's preload can read the first, but cannot
+ * always tell that a point in it is on the second.
+ */
+export function hasNestedForeignFrame(page: WebFrameMain): boolean {
+  return page.frames.some(
+    (frame) =>
+      frame.processId === page.processId &&
+      (frame.frames.some(({ processId }) => processId !== page.processId) ||
+        hasNestedForeignFrame(frame)),
+  );
+}
+
+/**
  * Asks the guest's preload whether `point`, in CSS pixels of the visual
  * viewport, is on an embedded page of another process. The answer never comes
  * once the page is gone, and counts for this question alone.
@@ -40,7 +54,12 @@ export function askGuestForEmbed(
       resolve(payload.isEmbed !== false);
   };
   webContents.on("ipc-message", onMessage);
-  const question: GuestEmbedQuestion = { id, x: point.x, y: point.y };
+  const question: GuestEmbedQuestion = {
+    id,
+    x: point.x,
+    y: point.y,
+    hasNestedEmbed: hasNestedForeignFrame(page),
+  };
   page.send(GUEST_EMBED_QUESTION_CHANNEL, question);
   return {
     answer: promise,

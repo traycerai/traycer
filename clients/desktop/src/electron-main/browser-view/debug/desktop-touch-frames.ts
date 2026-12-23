@@ -454,8 +454,8 @@ export class DesktopTouchFrames {
    * Whom a first finger at `point` is for. While the page changes that cannot be
    * looked up, and a finger on an embedded page of another process is dropped
    * whole: it would reach the page around it. One whose process is the page's
-   * own counts as such a page too when it cannot be read and the tab has
-   * another that is.
+   * own counts as such a page too when the tab has another that is and it
+   * cannot be read, or any page of the tab's process holds that other one.
    */
   private async recipientAt(
     point: TouchCoord,

@@ -400,7 +400,7 @@ export class BrowserDebugSession {
     );
   }
 
-  /** An unanswered question ends with the page it is about. */
+  /** An unanswered question ends with the page it is about, or the session. */
   private async isEmbedAt(point: Point): Promise<boolean> {
     const { mainFrame } = this.webContents;
     if (mainFrame === undefined || mainFrame === null) return true;
@@ -410,7 +410,10 @@ export class BrowserDebugSession {
       mainFrame,
       point,
     );
-    return this.untilDocumentEnds(answer, undefined).finally(stop);
+    return this.raceWithDebugSessionEnd(
+      this.untilDocumentEnds(answer, undefined),
+      "Browser debugger detached during command",
+    ).finally(stop);
   }
 
   private sendToDocument(

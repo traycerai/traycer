@@ -70,14 +70,16 @@ export function offerGuestFrames(): void {
 export function answerEmbedQuestions(): void {
   ipcRenderer.on(
     GUEST_EMBED_QUESTION_CHANNEL,
-    (_event, { id, ...point }: GuestEmbedQuestion) => {
+    (_event, { id, hasNestedEmbed, ...point }: GuestEmbedQuestion) => {
       const view = window.visualViewport;
       const x = point.x + (view?.offsetLeft ?? 0);
       const y = point.y + (view?.offsetTop ?? 0);
       const target = elementAt(x, y);
       const answer: GuestEmbedAnswer = {
         id,
-        isEmbed: !isInThisProcess(target) && isFrameUnder(target, x, y),
+        isEmbed:
+          (hasNestedEmbed || !isInThisProcess(target)) &&
+          isFrameUnder(target, x, y),
       };
       ipcRenderer.send(GUEST_EMBED_ANSWER_CHANNEL, answer);
     },

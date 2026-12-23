@@ -54,6 +54,20 @@ interface DocumentScene {
   nodes: SceneNode[];
 }
 
+/** A frame of the tab as main sees it, with the frames embedded in it. */
+interface FrameFake {
+  readonly processId: number;
+  readonly frames: readonly FrameFake[];
+}
+
+function frameOf(processId: number, frames: readonly FrameFake[]): FrameFake {
+  return { processId, frames };
+}
+
+function subtreeOf(frame: FrameFake): FrameFake[] {
+  return [frame, ...frame.frames.flatMap(subtreeOf)];
+}
+
 class TouchSceneHarness {
   readonly webContents = new FakeWebContents();
   readonly session: BrowserDebugSession;
@@ -63,8 +77,8 @@ class TouchSceneHarness {
   private nextSessionSeq = 0;
   /** Whether the tab is on its way to another document. */
   pageChanging = false;
-  /** The tab's frames as main sees them; its main frame's process is 1. */
-  readonly frames: Array<{ readonly processId: number }> = [{ processId: 1 }];
+  /** The frames embedded in the tab's page, whose own process is 1. */
+  readonly frames: FrameFake[] = [];
   /** What the guest's preload was asked. */
   readonly asked: GuestEmbedQuestion[] = [];
   private onQuestion: ((question: GuestEmbedQuestion) => void) | null = null;
@@ -79,10 +93,14 @@ class TouchSceneHarness {
       interceptFileChooser: () => false,
       isPageChanging: () => this.pageChanging,
     });
+    const embedded = this.frames;
     Object.defineProperty(this.webContents, "mainFrame", {
       value: {
         processId: 1,
-        framesInSubtree: this.frames,
+        frames: embedded,
+        get framesInSubtree(): FrameFake[] {
+          return subtreeOf(frameOf(1, embedded));
+        },
         send: (channel: string, question: GuestEmbedQuestion): void => {
           if (channel !== GUEST_EMBED_QUESTION_CHANNEL)
             throw new Error(`unexpected message ${channel}`);
@@ -2156,7 +2174,7 @@ describe("a finger on a tab whose next page is loading", () => {
   /** A tab with a page of another process in it. */
   async function loadingEmbedScene() {
     const tab = await scene();
-    tab.harness.frames.push({ processId: 2 });
+    tab.harness.frames.push(frameOf(2, []));
     tab.harness.startNavigation();
     return tab;
   }
@@ -2214,7 +2232,7 @@ describe("a finger on a tab whose next page is loading", () => {
 
   it("asks nothing and sends a first finger to the tab's page when every frame is in one process", async () => {
     const tab = await scene();
-    tab.harness.frames.push({ processId: 1 });
+    tab.harness.frames.push(frameOf(1, []));
     tab.harness.startNavigation();
 
     await expect(tab.step("touchStart", [OWN])).resolves.toEqual(OK);
@@ -2267,6 +2285,83 @@ describe("a finger on a tab whose next page is loading", () => {
     expect(tab.touches()).toHaveLength(1);
   });
 
+  it.each([
+    {
+      when: "the debugger detaches",
+      end: (harness: TouchSceneHarness) =>
+        harness.webContents.debugger.emitDetach("target closed"),
+    },
+    {
+      when: "the tab closes",
+      end: (harness: TouchSceneHarness) => harness.session.dispose(),
+    },
+  ])(
+    "ends a first finger whose question is unanswered when $when, and listens no more",
+    async ({ end }) => {
+      const tab = await loadingEmbedScene();
+      const asked = tab.harness.nextQuestion();
+      const start = tab.step("touchStart", [OWN]);
+      await asked;
+      expect(tab.harness.webContents.listenerCount("ipc-message")).toBe(1);
+
+      end(tab.harness);
+
+      await expect(isPending(start)).resolves.toBe(false);
+      await expect(start).resolves.toMatchObject({
+        ok: false,
+        error: { message: "Browser debugger detached during command" },
+      });
+      expect(tab.harness.webContents.listenerCount("ipc-message")).toBe(0);
+      expect(tab.touches()).toEqual([]);
+    },
+  );
+
+  // The finger is over an iframe the preload can read, which answers with what
+  // main tells it of the pages inside.
+  it.each([
+    {
+      where: "in an iframe of the tab's own process",
+      frames: [frameOf(1, []), frameOf(1, [frameOf(2, [])])],
+      hasNestedEmbed: true,
+    },
+    {
+      where: "two iframes of the tab's own process deep",
+      frames: [frameOf(1, [frameOf(1, [frameOf(2, [])])])],
+      hasNestedEmbed: true,
+    },
+    {
+      where: "directly in the tab's page",
+      frames: [frameOf(2, [])],
+      hasNestedEmbed: false,
+    },
+    {
+      where: "directly in the tab's page, with a frame of its own",
+      frames: [frameOf(2, [frameOf(3, [])])],
+      hasNestedEmbed: false,
+    },
+    {
+      where: "directly in the tab's page, beside a readable iframe",
+      frames: [frameOf(1, [frameOf(1, [])]), frameOf(2, [])],
+      hasNestedEmbed: false,
+    },
+  ])(
+    "drops a finger over a readable iframe only if it holds another site's page: one $where",
+    async ({ frames, hasNestedEmbed }) => {
+      const tab = await scene();
+      tab.harness.frames.push(...frames);
+      tab.harness.startNavigation();
+      const asked = tab.harness.nextQuestion();
+      const start = tab.step("touchStart", [OWN]);
+      const question = await asked;
+
+      expect(question.hasNestedEmbed).toBe(hasNestedEmbed);
+      tab.harness.answer(question.id, question.hasNestedEmbed);
+
+      await expect(start).resolves.toEqual(hasNestedEmbed ? REFUSED : OK);
+      expect(tab.touches()).toHaveLength(hasNestedEmbed ? 0 : 1);
+    },
+  );
+
   it("drops a first finger whose question is not answered before the commit, and listens no more", async () => {
     const tab = await loadingEmbedScene();
     const asked = tab.harness.nextQuestion();
@@ -2284,7 +2379,7 @@ describe("a finger on a tab whose next page is loading", () => {
 
   it("does not send a finger over an embedded page to the tab's page when the load begins during the look for its page", async () => {
     const tab = await scene();
-    tab.harness.frames.push({ processId: 2 });
+    tab.harness.frames.push(frameOf(2, []));
     const { reached, release } = tab.harness.holdAnswer(
       ({ method }) => method === "DOM.getNodeForLocation",
     );

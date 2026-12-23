@@ -609,9 +609,28 @@ describe("what the preload tells main a finger would land on", () => {
   });
 
   it.each([
-    { what: "an iframe it can read", isReadable: true, isEmbed: false },
-    { what: "an iframe it cannot read", isReadable: false, isEmbed: true },
-  ])("says that $what is an embed: $isEmbed", ({ isReadable, isEmbed }) => {
+    {
+      what: "an iframe it can read",
+      isReadable: true,
+      hasNestedEmbed: false,
+      isEmbed: false,
+    },
+    {
+      what: "an iframe it cannot read",
+      isReadable: false,
+      hasNestedEmbed: false,
+      isEmbed: true,
+    },
+    // Nothing in the iframe's document tells the preload of that page: a frame
+    // in a closed shadow root is listed for main alone.
+    {
+      what: "an iframe it can read that holds another site's page",
+      isReadable: true,
+      hasNestedEmbed: true,
+      isEmbed: true,
+    },
+  ])("says that $what is an embed: $isEmbed", (row) => {
+    const { isReadable, hasNestedEmbed, isEmbed } = row;
     document.body.replaceChildren();
     const frame = frameIn(document.body, 1);
     if (!isReadable)
@@ -620,10 +639,28 @@ describe("what the preload tells main a finger would land on", () => {
     vi.stubGlobal("visualViewport", VIEW);
     ipc.send.mockClear();
 
-    ask({}, { id: "question-1", ...AT });
+    ask({}, { id: "question-1", hasNestedEmbed, ...AT });
 
     expect(ipc.send.mock.calls).toEqual([
       [GUEST_EMBED_ANSWER_CHANNEL, { id: "question-1", isEmbed }],
     ]);
   });
+
+  it.each([true, false])(
+    "says that a point beside every iframe is no embed, with a nested page: %s",
+    (hasNestedEmbed) => {
+      const plain = document.createElement("div");
+      document.body.replaceChildren(plain);
+      frameIn(document.body, 1);
+      findAt(document, plain, AT.x + VIEW.offsetLeft, AT.y + VIEW.offsetTop);
+      vi.stubGlobal("visualViewport", VIEW);
+      ipc.send.mockClear();
+
+      ask({}, { id: "question-1", hasNestedEmbed, ...AT });
+
+      expect(ipc.send.mock.calls).toEqual([
+        [GUEST_EMBED_ANSWER_CHANNEL, { id: "question-1", isEmbed: false }],
+      ]);
+    },
+  );
 });

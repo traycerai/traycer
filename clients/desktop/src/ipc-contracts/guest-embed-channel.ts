@@ -11,6 +11,8 @@ export interface GuestEmbedQuestion {
   /** In CSS pixels of the visual viewport. */
   readonly x: number;
   readonly y: number;
+  /** A page embedded in the tab, of its process, holds one of another. */
+  readonly hasNestedEmbed: boolean;
 }
 
 export interface GuestEmbedAnswer {
