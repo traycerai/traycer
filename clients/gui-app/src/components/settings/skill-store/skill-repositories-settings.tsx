@@ -202,12 +202,14 @@ function RepositoryActions(props: {
   const check = useSkillRepositoryCheck(environmentId, { sourceId, name });
   const busy = useSkillRepositoryBusy(sourceId);
   const [stopping, setStopping] = useState(false);
+  const [menuButton, setMenuButton] = useState<HTMLButtonElement | null>(null);
   return (
     <span className="inline-flex items-center gap-2">
       {busy ? <MutedAgentSpinner /> : null}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
+            ref={setMenuButton}
             type="button"
             variant="ghost"
             size="icon-sm"
@@ -233,6 +235,7 @@ function RepositoryActions(props: {
           environmentId={environmentId}
           repository={repository}
           takesNewSkills={props.takesNewSkills}
+          returnFocusTo={menuButton}
           onClose={() => setStopping(false)}
         />
       ) : null}

@@ -24,6 +24,7 @@ import {
   useNewSkillsChange,
   useSkillSettingsChanging,
 } from "@/hooks/skill-store/use-skill-settings-mutations";
+import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import type {
   NewSkillsIn,
   NewSkillsMode,
@@ -191,13 +192,16 @@ function NewSkillsSelect(props: {
 }): ReactNode {
   const change = useNewSkillsChange(props.environmentId);
   const changing = useSkillSettingsChanging(props.environmentId);
+  // Each change sends along the mode of the list, which another admin may have
+  // changed since it could last be read.
+  const outdated = useSkillListQuery(props.environmentId).isError;
   return (
     <span className="inline-flex max-w-full items-center gap-2 max-md:flex">
       {change.isPending ? <MutedAgentSpinner /> : null}
       <AdminOnly reviewer={props.reviewer}>
         <Select
           value={props.value}
-          disabled={!props.reviewer || changing}
+          disabled={!props.reviewer || changing || outdated}
           onValueChange={(value) => {
             const picked = props.options.find(
               (option) => option.value === value,
@@ -389,7 +393,11 @@ function FolderField(props: {
       onChange={(event) => props.onType(event.target.value)}
       onBlur={() => props.onSave(false)}
       onKeyDown={(event) => {
-        if (event.key === "Enter") props.onSave(true);
+        if (event.key === "Enter") {
+          // Closing hands the focus to "Change", which this same key would press.
+          event.preventDefault();
+          props.onSave(true);
+        }
         if (event.key === "Escape" && !event.defaultPrevented) {
           event.preventDefault();
           event.stopPropagation();

@@ -59,12 +59,15 @@ function focusDialogItself(event: Event): void {
 /** Banded move dialog box: fluid up to 40rem (600px at 15px root). */
 export function TaskMoveDialogContent(props: {
   readonly closeDisabled: boolean;
+  /** The control focus goes back to on close; null for what had it before. */
+  readonly returnFocusTo: HTMLElement | null;
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <DialogContent
       layout="banded"
       closeDisabled={props.closeDisabled}
+      returnFocusTo={props.returnFocusTo}
       className="flex max-h-[min(85dvh,48rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,40rem)] flex-col overflow-hidden sm:max-w-none"
       onOpenAutoFocus={focusDialogItself}
     >

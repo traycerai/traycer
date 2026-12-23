@@ -24,6 +24,8 @@ export function StopFollowingDialog(props: {
   readonly repository: SkillRepository;
   /** New skills are raised there as pull requests, which ends with it. */
   readonly takesNewSkills: boolean;
+  /** The row's menu button, which has the keyboard again once this closes. */
+  readonly returnFocusTo: HTMLElement | null;
   readonly onClose: () => void;
 }): ReactNode {
   const { repository, onClose } = props;
@@ -40,7 +42,10 @@ export function StopFollowingDialog(props: {
         if (!open && !stop.isPending) onClose();
       }}
     >
-      <TaskMoveDialogContent closeDisabled={stop.isPending}>
+      <TaskMoveDialogContent
+        closeDisabled={stop.isPending}
+        returnFocusTo={props.returnFocusTo}
+      >
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">
             Stop following {name}?
