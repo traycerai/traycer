@@ -18,6 +18,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
+  ChatSearchChatMatch,
   ChatSearchMessageHit,
   ChatSearchMessageMatch,
 } from "@traycer/protocol/host/chat-search/schemas";
@@ -187,11 +188,30 @@ function readyStatus(
 ): Extract<ChatSearchMessageHitsStatus, { readonly kind: "ready" }> {
   return {
     kind: "ready",
-    messages,
+    results: {
+      chatMatches: [],
+      messageMatches: messages,
+      chatNextCursor: null,
+      messageNextCursor: null,
+    },
     expansionBase: EXPANSION_BASE,
-    showMore: null,
+    requestKey: "request-1",
+    showMoreChats: () => {},
+    showMoreMessages: () => {},
     loadingMore: false,
     loadMoreError: null,
+    recheck: null,
+  };
+}
+
+/** A ready answer whose message section has another page. */
+function readyWithMore(
+  messages: ReadonlyArray<ChatSearchMessageMatch>,
+): Extract<ChatSearchMessageHitsStatus, { readonly kind: "ready" }> {
+  const ready = readyStatus(messages);
+  return {
+    ...ready,
+    results: { ...ready.results, messageNextCursor: "more" },
   };
 }
 
@@ -311,8 +331,8 @@ const TANVEER_HOST: HostDirectoryEntry = {
   transportDialability: "dialable",
 };
 
-const TANVEER_NAME = "Message matches Tanveer's MacBook";
-const THIS_MACHINE_NAME = "Message matches this computer";
+const TANVEER_NAME = "Agent matches Tanveer's MacBook";
+const THIS_MACHINE_NAME = "Agent matches this computer";
 
 /** The header band: the heading's parent, a direct sibling of its region. */
 function headerBand(): HTMLElement {
@@ -418,7 +438,7 @@ describe("HistoryMessageHits: the header", () => {
 
     const { onRowKeyDown } = renderSection({});
     const label = screen.getByRole("button", {
-      name: /^Message matches/,
+      name: /^Agent matches/,
     });
     fireEvent.keyDown(label, { key: "ArrowDown" });
 
@@ -480,7 +500,7 @@ describe("HistoryMessageHits: the header label scrolls its region", () => {
     testState.status = readyStatus([messageMatch("chat-1", 1)]);
 
     renderSection({});
-    fireEvent.click(screen.getByRole("button", { name: /^Message matches/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Agent matches/ }));
 
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
     expect(scrollIntoView).toHaveBeenCalledWith({
@@ -495,7 +515,7 @@ describe("HistoryMessageHits: the header label scrolls its region", () => {
     testState.status = readyStatus([messageMatch("chat-1", 1)]);
 
     renderSection({});
-    fireEvent.click(screen.getByRole("button", { name: /^Message matches/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Agent matches/ }));
 
     expect(scrollIntoView).toHaveBeenCalledWith({
       block: "start",
@@ -531,7 +551,7 @@ describe("HistoryMessageHits: when it draws no header", () => {
   });
 
   it("draws none under All while the task list is unsettled and messages load", () => {
-    testState.status = { kind: "loading" };
+    testState.status = { kind: "loading", failing: false };
 
     const { container } = renderSection({ taskListSettled: false });
 
@@ -539,7 +559,7 @@ describe("HistoryMessageHits: when it draws no header", () => {
   });
 
   it("does draw it standalone while loading, settled tasks or not", () => {
-    testState.status = { kind: "loading" };
+    testState.status = { kind: "loading", failing: false };
 
     renderSection({ standalone: true, taskListSettled: false });
 
@@ -590,7 +610,7 @@ describe("HistoryMessageHits: the filters line", () => {
 
 describe("HistoryMessageHits: the count line", () => {
   it("is an always-mounted, sr-only status that says the search is running while it loads", () => {
-    testState.status = { kind: "loading" };
+    testState.status = { kind: "loading", failing: false };
 
     renderSection({});
 
@@ -600,7 +620,7 @@ describe("HistoryMessageHits: the count line", () => {
   });
 
   it("keeps the same status node as the count arrives", () => {
-    testState.status = { kind: "loading" };
+    testState.status = { kind: "loading", failing: false };
     const { rerender } = renderSection({});
     const before = screen.getByRole("status");
 
@@ -612,10 +632,10 @@ describe("HistoryMessageHits: the count line", () => {
   });
 
   it("adds a plus when more pages of chats remain", () => {
-    testState.status = {
-      ...readyStatus([messageMatch("chat-1", 1), messageMatch("chat-2", 1)]),
-      showMore: () => {},
-    };
+    testState.status = readyWithMore([
+      messageMatch("chat-1", 1),
+      messageMatch("chat-2", 1),
+    ]);
 
     renderSection({});
 
@@ -636,10 +656,7 @@ describe("HistoryMessageHits: the count it reports upward", () => {
   });
 
   it("reports N+ while a next cursor exists", () => {
-    testState.status = {
-      ...readyStatus([messageMatch("chat-1", 1)]),
-      showMore: () => {},
-    };
+    testState.status = readyWithMore([messageMatch("chat-1", 1)]);
 
     const { onCountChange } = renderSection({});
 
@@ -647,7 +664,7 @@ describe("HistoryMessageHits: the count it reports upward", () => {
   });
 
   it("reports 'pending' while the search is in flight", () => {
-    testState.status = { kind: "loading" };
+    testState.status = { kind: "loading", failing: false };
 
     const { onCountChange } = renderSection({});
 
@@ -788,7 +805,7 @@ describe("HistoryMessageHits: the standalone Messages pane", () => {
   });
 
   it("shows the loading section even before the task list has settled", () => {
-    testState.status = { kind: "loading" };
+    testState.status = { kind: "loading", failing: false };
 
     renderSection({ standalone: true, taskListSettled: false });
 
@@ -812,7 +829,7 @@ describe("HistoryMessageHits: the standalone Messages pane", () => {
 
 describe("HistoryMessageHits: loading and failure", () => {
   it("withholds the loading row until the task list has settled", () => {
-    testState.status = { kind: "loading" };
+    testState.status = { kind: "loading", failing: false };
 
     const { container } = renderSection({ taskListSettled: false });
 
@@ -820,7 +837,7 @@ describe("HistoryMessageHits: loading and failure", () => {
   });
 
   it("shows the loading row once the task list has settled", () => {
-    testState.status = { kind: "loading" };
+    testState.status = { kind: "loading", failing: false };
 
     renderSection({ taskListSettled: true });
 
@@ -843,7 +860,7 @@ describe("HistoryMessageHits: loading and failure", () => {
 
     renderSection({});
 
-    expect(screen.getByText("No messages match.")).toBeTruthy();
+    expect(screen.getByText("No agents match.")).toBeTruthy();
   });
 });
 
@@ -969,27 +986,24 @@ describe("HistoryMessageHits: keyboard", () => {
   });
 });
 
-describe("HistoryMessageHits: a host switch is a different index", () => {
-  it("drops the expansion when the effective host changes under one query", () => {
-    // The list keys itself by the REQUEST, and the request carries no host, so
-    // an unchanged query across a host switch is byte-identical. Without the
-    // host in the key the expanded group and the page cursors under it would
-    // survive onto rows from another machine's index, where those cursors and
-    // that chat id mean nothing.
+describe("HistoryMessageHits: a new request", () => {
+  it("drops the expansion when the rows answer another request", () => {
+    // The same agent still matches, so its row would survive reconciliation
+    // with the expansion, and the pages collected under it, still open.
     testState.status = readyStatus([messageMatch("chat-1", 2)]);
 
     const { rerender } = renderSection({});
-    const toggle = screen.getByRole("button", { name: "2 matches" });
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-
-    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: "2 matches" }));
     expect(
       screen
         .getByRole("button", { name: "2 matches" })
         .getAttribute("aria-expanded"),
     ).toBe("true");
 
-    testState.hostId = "host-other";
+    testState.status = {
+      ...readyStatus([messageMatch("chat-1", 2)]),
+      requestKey: "request-2",
+    };
     rerender();
 
     expect(
@@ -999,13 +1013,15 @@ describe("HistoryMessageHits: a host switch is a different index", () => {
     ).toBe("false");
   });
 
-  it("keeps the expansion when nothing about the request moved", () => {
-    // The other side of the key, so it cannot regress into remounting on every
-    // render and silently collapsing a group the reader just opened.
+  it("keeps the expansion while a later page of the same request arrives", () => {
     testState.status = readyStatus([messageMatch("chat-1", 2)]);
 
     const { rerender } = renderSection({});
     fireEvent.click(screen.getByRole("button", { name: "2 matches" }));
+    testState.status = readyStatus([
+      messageMatch("chat-1", 2),
+      messageMatch("chat-2", 1),
+    ]);
     rerender();
 
     expect(
@@ -1013,5 +1029,49 @@ describe("HistoryMessageHits: a host switch is a different index", () => {
         .getByRole("button", { name: "2 matches" })
         .getAttribute("aria-expanded"),
     ).toBe("true");
+  });
+});
+
+describe("HistoryMessageHits: an agent matched by its title", () => {
+  function titleMatch(chatId: string): ChatSearchChatMatch {
+    return {
+      epicId: "epic-1",
+      ownerUserId: "user-1",
+      chatId,
+      title: `Chat ${chatId}`,
+      lifecycleState: "active",
+      updatedAt: 1_700_000_000_000,
+      titleHighlights: [],
+      messageMatchCount: 0,
+    };
+  }
+
+  it("lists it under Agents, counts it, opens it at no message and offers more", () => {
+    const showMoreChats = vi.fn<(cursor: string) => void>();
+    const ready = readyStatus([messageMatch("chat-2", 1)]);
+    testState.status = {
+      ...ready,
+      results: {
+        ...ready.results,
+        chatMatches: [titleMatch("titled")],
+        chatNextCursor: "chats-2",
+      },
+      showMoreChats,
+    };
+
+    const { onCountChange } = renderSection({});
+
+    expect(screen.getByRole("heading", { name: "Agents" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("2+ agents");
+    expect(onCountChange).toHaveBeenLastCalledWith("2+");
+    fireEvent.click(screen.getByRole("button", { name: /Chat titled/ }));
+    expect(testState.openResult.mock.calls[0][1]).toEqual({
+      hostId: "host-test",
+      epicId: "epic-1",
+      chatId: "titled",
+      messageId: null,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Show more agents" }));
+    expect(showMoreChats).toHaveBeenCalledWith("chats-2");
   });
 });

@@ -180,6 +180,15 @@ export function openTestEpicTab(
         [tabId]: state.tabsById[tabId] ?? { tabId, epicId, name },
       },
       openTabOrder: [...state.openTabOrder, tabId],
+      // An empty name stands for a task this window just created.
+      ...(name === ""
+        ? {
+            pendingEpicTitles: {
+              ...state.pendingEpicTitles,
+              [epicId]: { expectedTitle: "", startedAt: Date.now() },
+            },
+          }
+        : {}),
     });
   }
   // Unconditional: a suite that opened the tab itself, before this module's

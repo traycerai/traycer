@@ -356,7 +356,7 @@ export function taskMoveRefusalSentence(
     case "TASK_MOVING":
       return "This task already has a move or a request in progress. Cancel it first, or wait for it to end.";
     case "TASK_LOCAL_ONLY":
-      return "This task is still saving to Traycer cloud. Try again in a moment.";
+      return "Open this task once, then move it.";
     case "TARGET_HOST_INVALID":
       return "That computer can't take this task. Pick another one.";
     case "CANCEL_NOT_ALLOWED":

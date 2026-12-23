@@ -1,8 +1,12 @@
+import { z } from "zod";
+import { commonRecordRegistry } from "@traycer/protocol/common/registry";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   defineRecordContract,
   defineRecordDowngradePath,
   defineRecordUpgradePath,
   defineVersionedRecordRegistry,
+  getRecordSchema,
   type RecordValue,
   type VersionedRecordRegistry,
 } from "@traycer/protocol/framework/index";
@@ -22,7 +26,6 @@ import {
   epicSchemaPreHtml,
   epicSchemaPreReasonix,
 } from "@traycer/protocol/persistence/_internal/epic-schemas";
-import { roomMetadataSchema } from "@traycer/protocol/persistence/_internal/room-metadata-schemas";
 
 /**
  * Traycer 3.0 persistence record protocol.
@@ -232,10 +235,29 @@ const epicDowngradeV500ToV200 = defineRecordDowngradePath<
   },
 });
 
+const permissionRoleSchema = getRecordSchema(
+  commonRecordRegistry,
+  "permission-role",
+  "latest",
+);
+
 export const roomMetadataRecordV100 = defineRecordContract({
   name: "room-metadata",
   schemaVersion: { major: 1, minor: 0 } as const,
-  schema: roomMetadataSchema,
+  schema: lazySchema(() =>
+    z.object({
+      schemaVersion: z.string(),
+      sealed: z.boolean(),
+      deleted: z.boolean(),
+      deletedByTraycerUserId: z.string().nullable(),
+      deletedByDisplayName: z.string().nullable(),
+      collaboratorRoles: z.record(z.string(), permissionRoleSchema),
+      teamRoles: z.record(z.string(), permissionRoleSchema),
+      createdBy: z.string(),
+      // Earlier records predate the list of artifact rooms.
+      artifactRoomIds: z.array(z.string()).default([]),
+    }),
+  ),
 });
 
 // The chat-sync contracts are owned by `chat-sync-registry.ts`, which registers

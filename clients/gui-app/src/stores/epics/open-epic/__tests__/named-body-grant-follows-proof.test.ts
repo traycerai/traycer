@@ -51,7 +51,7 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
-import { ARTIFACT_ROOM_LEASE_POLICY } from "../runtime/artifact-room-tier";
+import { ARTIFACT_BODY_LEASE_POLICY } from "../runtime/artifact-body-tier";
 import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
 import type { OpenEpicState } from "../store";
 import { hasUnprovenArtifactBody } from "../types";
@@ -159,7 +159,7 @@ const S = "art-s";
 const E1 = "epoch-1";
 const E2 = "epoch-2";
 const GUID = "guid-s";
-const LINGER_MS = ARTIFACT_ROOM_LEASE_POLICY.cooldownMs;
+const LINGER_MS = ARTIFACT_BODY_LEASE_POLICY.cooldownMs;
 
 function statusSnapshot(authorityEpoch: string): EpicStatusSnapshotFrame {
   const parsed = epicStatusSubscribeServerFrameSchemaV12.parse({
@@ -902,7 +902,7 @@ describe("a named body no window shows", () => {
       const paragraph = rig.handle.store
         .getState()
         .getArtifactFragment(S)
-        ?.get(1);
+        ?.get(0);
       const leaf = paragraph instanceof Y.XmlElement ? paragraph.get(0) : null;
       if (!(leaf instanceof Y.XmlText))
         throw new Error("expected the carried paragraph");
@@ -914,7 +914,7 @@ describe("a named body no window shows", () => {
         expect(submissions).toBe(2);
         const saved = rig.hostCopyAfterWrites(S, guid, host);
         expect(JSON.parse(saved)).toBe(
-          `<paragraph>replaced body of ${S}</paragraph><paragraph>body of ${S} first-key final-key</paragraph>`,
+          `<paragraph>replaced body of ${S} first-key final-key</paragraph>`,
         );
       });
     } finally {

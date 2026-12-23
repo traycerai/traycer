@@ -341,12 +341,6 @@ function withHostId(
   return {
     ...handle,
     hostId,
-    get doc() {
-      return handle.doc;
-    },
-    get awareness() {
-      return handle.awareness;
-    },
   };
 }
 
@@ -1350,11 +1344,13 @@ describe("remote archive and unarchive", () => {
             ...streamRow
           } = equalArchive;
           act(() =>
-            fixture.handle.store.getState().applyChatRecordDelta({
-              kind: "upsert",
-              epicId: EPIC_ID,
-              record: streamRow,
-            }),
+            fixture.handle.store.getState().applyChatRecordDeltas([
+              {
+                kind: "upsert",
+                epicId: EPIC_ID,
+                record: streamRow,
+              },
+            ]),
           );
         } else {
           apply(equalArchive);
@@ -1371,11 +1367,13 @@ describe("remote archive and unarchive", () => {
       if (order === "owner-first") {
         const { docResident: _home, evicted: _evicted, ...streamRow } = written;
         act(() =>
-          fixture.handle.store.getState().applyChatRecordDelta({
-            kind: "upsert",
-            epicId: EPIC_ID,
-            record: streamRow,
-          }),
+          fixture.handle.store.getState().applyChatRecordDeltas([
+            {
+              kind: "upsert",
+              epicId: EPIC_ID,
+              record: streamRow,
+            },
+          ]),
         );
       } else {
         apply(written);
@@ -1954,16 +1952,18 @@ describe("replaceMounted during a delayed ACK", () => {
         expect(
           incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.docResident,
         ).toBeNull();
-        incoming.store.getState().applyChatRecordDelta({
-          kind: "upsert",
-          epicId: EPIC_ID,
-          record: {
-            ...streamRow,
-            archived: true,
-            archivedAt: 6,
-            firstMessageAt: 0,
+        incoming.store.getState().applyChatRecordDeltas([
+          {
+            kind: "upsert",
+            epicId: EPIC_ID,
+            record: {
+              ...streamRow,
+              archived: true,
+              archivedAt: 6,
+              firstMessageAt: 0,
+            },
           },
-        });
+        ]);
         expect(
           incoming.store.getState().chats.byId[REMOTE_CHAT_ID],
         ).toMatchObject({
@@ -2066,16 +2066,18 @@ describe("replaceMounted during a delayed ACK", () => {
     });
 
     const incoming = fixture.replaceMountedOnto(OTHER.hostId);
-    incoming.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: record({
-        chatId: REMOTE_CHAT_ID,
-        originHostId: OTHER.hostId,
-        title: "Other-host same id",
-        origin: "own",
-      }),
-    });
+    incoming.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: record({
+          chatId: REMOTE_CHAT_ID,
+          originHostId: OTHER.hostId,
+          title: "Other-host same id",
+          origin: "own",
+        }),
+      },
+    ]);
     await waitFor(() => {
       expect(incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.hostId).toBe(
         OTHER.hostId,
@@ -2140,16 +2142,18 @@ describe("replaceMounted during a delayed ACK", () => {
     ).toBe(false);
     expect(incoming.store.getState().chatRetractions).toEqual({});
 
-    incoming.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: record({
-        chatId: REMOTE_CHAT_ID,
-        originHostId: OTHER.hostId,
-        title: "Same-id other host",
-        origin: "own",
-      }),
-    });
+    incoming.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: record({
+          chatId: REMOTE_CHAT_ID,
+          originHostId: OTHER.hostId,
+          title: "Same-id other host",
+          origin: "own",
+        }),
+      },
+    ]);
     await waitFor(() => {
       expect(incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.hostId).toBe(
         OTHER.hostId,
@@ -2185,16 +2189,18 @@ describe("replaceMounted during a delayed ACK", () => {
     const incoming = fixture.replaceMountedOnto(OTHER.hostId);
     // The target host's list was issued before the other host's row arrived.
     const issuedAtSeq = incoming.store.getState().peekChatIngestSeq();
-    incoming.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: record({
-        chatId: REMOTE_CHAT_ID,
-        originHostId: OTHER.hostId,
-        title: "Other-host same id",
-        origin: "own",
-      }),
-    });
+    incoming.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: record({
+          chatId: REMOTE_CHAT_ID,
+          originHostId: OTHER.hostId,
+          title: "Other-host same id",
+          origin: "own",
+        }),
+      },
+    ]);
     await waitFor(() => {
       expect(incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.hostId).toBe(
         OTHER.hostId,

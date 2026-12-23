@@ -52,6 +52,7 @@ import type {
   EpicDurabilityStatusV15,
   EpicLocalProtection,
 } from "@traycer/protocol/host/epic/subscribe";
+import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { EpicWriteCommandRow } from "@/lib/epic-write-command-copy";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -640,6 +641,7 @@ function selectEpicSyncPillState(
     cloudFreshness: s.cloudFreshness ?? undefined,
     artifactSync: s.artifactSync ?? undefined,
     outboundSyncBlocked: s.outboundSyncBlocked,
+    hasRefusedChanges: s.refusedChanges.length > 0,
   });
 }
 
@@ -661,6 +663,11 @@ export function useEpicLiveUpdatesDelayed(): boolean {
 /** Whether outbound sync for the open epic is blocked by a refusal. */
 export function useEpicOutboundSyncBlocked(): boolean {
   return useEpicStore((s) => s.outboundSyncBlocked);
+}
+
+/** The reader's changes to the open epic that were refused after the fact. */
+export function useEpicRefusedChanges(): readonly RefusedChange[] {
+  return useEpicStore((s) => s.refusedChanges);
 }
 
 /**
@@ -966,6 +973,44 @@ export function useEpicRequestFreshSnapshot(): () => void {
   return useEpicStore((s) => s.requestFreshSnapshot);
 }
 
+const WAITING_FOR_MIGRATION_CONNECTION: EpicMigrationSlice = {
+  status: "running",
+  phase: "prepare",
+  chunksDone: 0,
+  chunksTotal: 1,
+  waitingForConnection: true,
+};
+
+export type EpicMigrationSelectionState = Pick<
+  OpenEpicState,
+  | "migration"
+  | "controlTransportStatus"
+  | "cloudSyncStatus"
+  | "snapshotLoaded"
+  | "accessLost"
+  | "epicDeleted"
+  | "snapshotFetchError"
+>;
+
+export function selectEpicMigrationState(
+  s: EpicMigrationSelectionState,
+): EpicMigrationSlice {
+  const { migration, controlTransportStatus, cloudSyncStatus } = s;
+  if (
+    !s.snapshotLoaded &&
+    !s.accessLost &&
+    s.epicDeleted === null &&
+    s.snapshotFetchError === null &&
+    migration.status === "running" &&
+    (controlTransportStatus === "reconnecting" ||
+      (migration.phase === "prepare" && cloudSyncStatus === "reconnecting"))
+  )
+    return migration.phase !== null
+      ? { ...migration, waitingForConnection: true }
+      : WAITING_FOR_MIGRATION_CONNECTION;
+  return migration;
+}
+
 /**
  * Reactive view of the per-epic major-migration slice. The modal subscribes
  * here to decide between idle (don't render), running (show step list), and
@@ -973,7 +1018,7 @@ export function useEpicRequestFreshSnapshot(): () => void {
  * leave the slice unchanged.
  */
 export function useEpicMigrationState(): EpicMigrationSlice {
-  return useEpicStore((s) => s.migration);
+  return useEpicStore(useShallow(selectEpicMigrationState));
 }
 
 /**

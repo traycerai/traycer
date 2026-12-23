@@ -18,6 +18,7 @@ import { taskChatMarkKind } from "@/components/task-bots/task-chat-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-expanded-rows";
+import { ChatSearchWaitNote } from "@/components/chat-search/chat-search-wait-note";
 import {
   ChatSearchCenteredSnippet,
   ChatSearchResultTime,
@@ -238,7 +239,10 @@ export function TaskBotsSearchList(props: {
     { label: "Results", results: inBots },
     { label: "Other bots and threads in this task", results: other },
   ].filter((group) => group.results.length > 0);
-  const waiting = messages.kind === "loading";
+  const waiting =
+    messages.kind === "loading" ||
+    (messages.kind === "ready" && messages.loadingMore);
+  const failing = messages.kind === "loading" && messages.failing;
   const rows: PanelVirtualRow[] = [];
   const places = new Map<string, SearchRowPlace>();
   const focusable = new Set<string>();
@@ -316,7 +320,7 @@ export function TaskBotsSearchList(props: {
       estimate: 32,
       content: (
         <div
-          className="flex px-2 py-1.5"
+          className="flex items-center gap-2 px-2 py-1.5"
           data-testid="task-panel-bots-search-loading"
         >
           <AgentSpinningDots
@@ -325,6 +329,7 @@ export function TaskBotsSearchList(props: {
             testId={undefined}
             variant={undefined}
           />
+          <ChatSearchWaitNote key={query} failing={failing} />
         </div>
       ),
     });
@@ -739,7 +744,12 @@ function TeammateResultRow(
   },
 ): ReactNode {
   const { subject } = props;
-  const line = useTeammateChatLine(props.epicId, subject.chat);
+  const teammate = useTeammateChatLine(props.epicId, subject.chat);
+  const threadLead = teammate.locked ? (
+    <Lock className="size-3.5" aria-hidden />
+  ) : (
+    <ThreadMark className="size-3.5" />
+  );
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const words = useNotUpdatedWords(
     props.epicId,
@@ -757,7 +767,7 @@ function TeammateResultRow(
             size="sm"
           />
         ) : (
-          <Lock className="size-3.5" aria-hidden />
+          threadLead
         )
       }
       title={titleOf(subject)}
@@ -766,7 +776,7 @@ function TeammateResultRow(
       }
       line={
         words === null ? (
-          <TeammateLine line={line} />
+          <TeammateLine {...teammate} />
         ) : (
           <NotUpdatedLine words={words} inDrawer={inDrawer} />
         )

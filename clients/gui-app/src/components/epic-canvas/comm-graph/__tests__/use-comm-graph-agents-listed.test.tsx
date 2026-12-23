@@ -313,15 +313,17 @@ async function upsert(
   },
 ) {
   await act(async () => {
-    session.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: {
-        ...streamedChatRecord(chatId, VIEWER, changes.title),
-        originHostId: hostId,
-        ...changes,
+    session.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: {
+          ...streamedChatRecord(chatId, VIEWER, changes.title),
+          originHostId: hostId,
+          ...changes,
+        },
       },
-    });
+    ]);
     await session.flush();
   });
 }
@@ -1117,15 +1119,17 @@ describe("useCommGraphAgents model read", () => {
 
     vi.useRealTimers();
     await act(async () => {
-      session.store.getState().applyChatRecordDelta({
-        kind: "remove",
-        epicId: EPIC_ID,
-        chatId: "chat-b",
-        ownerUserId: VIEWER,
-        originHostId: HOST_A,
-        ownerEpoch: 0,
-        reason: "deleted",
-      });
+      session.store.getState().applyChatRecordDeltas([
+        {
+          kind: "remove",
+          epicId: EPIC_ID,
+          chatId: "chat-b",
+          ownerUserId: VIEWER,
+          originHostId: HOST_A,
+          ownerEpoch: 0,
+          reason: "deleted",
+        },
+      ]);
       await session.flush();
     });
     const returned = await request(3);

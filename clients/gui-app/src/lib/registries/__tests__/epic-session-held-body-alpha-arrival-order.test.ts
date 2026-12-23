@@ -95,10 +95,7 @@ it.each(["after ACK", "during parked prepare"] as const)(
     );
     gate.release?.();
 
-    const expected =
-      timing === "after ACK"
-        ? ["Alpha peer local", "Bravo peer", "Closing confirmed"]
-        : ["Alpha peer", "Alpha local", "Bravo peer", "Closing confirmed"];
+    const expected = ["Alpha peer local", "Bravo peer", "Closing confirmed"];
     await rig.reaches({ text: expected, order: "exact" });
     expect(rig.snapshot().computerWrites).toBe(1);
   },

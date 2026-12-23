@@ -203,7 +203,6 @@ import { useComposerPickerItems } from "./picker/use-composer-picker-items";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { useTaskProfileRateLimitSwitch } from "./use-task-profile-rate-limit-switch";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import { useEpicAttachmentBytesPresence } from "@/lib/attachments/use-attachment-blob-src";
 import { recordFocusedChat } from "@/stores/chat/last-focused-chat-store";
 import { ComposerAttachmentDropZone } from "./composer-attachment-drop-zone";
 import { useComposerDropScopeTarget } from "./composer-drop-scope";
@@ -881,14 +880,12 @@ function ChatComposerImpl(props: ChatComposerProps) {
     () => restoredDraft !== undefined && pendingEdit.current !== null,
     [restoredDraft],
   );
-  const epicImagePresence = useEpicAttachmentBytesPresence();
+  const taskLoaded = useMaybeEpicStore((state) => state.snapshotLoaded, false);
   const hasPastedImageBytes = useCallback(
-    (hash: string) => {
-      if (hasLandingImageBytes(hash)) return true;
-      if (epicImagePresence === null) return !landingImageWithheld(hash);
-      return epicImagePresence(hash);
-    },
-    [epicImagePresence],
+    (hash: string) =>
+      hasLandingImageBytes(hash) ||
+      (!taskLoaded && !landingImageWithheld(hash)),
+    [taskLoaded],
   );
   // Counts editor-ready transitions (a counter, not a boolean, so a torn-down
   // and re-created editor re-fires). The draft-reset bridge keys its

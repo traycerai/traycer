@@ -162,7 +162,6 @@ function rigWithState(
     isDisposed: () => false,
     commandIdFactory: { next: () => "adoption-command" },
     onCommandReconciled: () => undefined,
-    onHeldAttachmentsChanged: () => undefined,
   });
   records.attachLaneHead();
   records.applyLaneState(

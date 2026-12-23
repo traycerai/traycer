@@ -1,3 +1,4 @@
+import { refreshCloudEpicTasksOnHistoryInvalidation } from "@/lib/cloud-epic-tasks-query/cache";
 import { createElement, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -267,6 +268,63 @@ describe("useEpicGetTaskContexts", () => {
   afterEach(() => {
     useAuthStore.getState().setSignedOut();
   });
+
+  it.each([
+    {
+      host: "a @1.7 host, as pending first sync with its owner answered",
+      siblings: {
+        ownerEnvironmentIdByTaskId: {},
+        syncPendingTaskIds: ["epic-context-only"],
+      },
+      syncPending: true,
+      ownerAnswered: true,
+    },
+    {
+      host: "a @1.6 host, with its owner answered and nothing about sync",
+      siblings: { ownerEnvironmentIdByTaskId: {} },
+      syncPending: undefined,
+      ownerAnswered: true,
+    },
+    {
+      host: "a @1.5 host, with neither",
+      siblings: {},
+      syncPending: undefined,
+      ownerAnswered: false,
+    },
+  ])(
+    "reads a context-only task from $host",
+    async ({ siblings, syncPending, ownerAnswered }) => {
+      const taskId = "epic-context-only";
+      request.mockImplementationOnce(() =>
+        Promise.resolve({
+          tasks: {
+            [taskId]: {
+              status: "found",
+              task: listTaskLight(taskId, "Context only"),
+            },
+          },
+          ...siblings,
+        }),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const { result } = renderHook(
+        () => useEpicGetTaskContexts([taskId], USER_ID, { enabled: true }),
+        { wrapper: makeWrapper(queryClient) },
+      );
+
+      await waitFor(() => {
+        expect(result.current.tasksById.has(taskId)).toBe(true);
+      });
+      expect(result.current.tasksById.get(taskId)?.syncPending).toBe(
+        syncPending,
+      );
+      expect(result.current.ownerEnvironmentAnsweredTaskIds.has(taskId)).toBe(
+        ownerAnswered,
+      );
+    },
+  );
 
   it("reuses a completed batch across a remount inside the stale window", async () => {
     // History remounts whenever the route is revisited. With the default zero
@@ -572,6 +630,95 @@ describe("a host's answer about where its tasks are kept", () => {
       [ELSEWHERE, LOCAL].toSorted(),
     );
     expect([...result.current.localHomedTaskIds]).toEqual([LOCAL]);
+  });
+
+  it("keeps another host's context row free of this host's pending marker", async () => {
+    const sharedCache = newQueryClient();
+    request.mockImplementationOnce(() =>
+      Promise.resolve({
+        tasks: found([LOCAL]),
+        syncPendingTaskIds: [LOCAL],
+      }),
+    );
+    const first = renderHook(
+      () => useEpicGetTaskContexts([LOCAL], USER_ID, { enabled: true }),
+      { wrapper: makeWrapper(sharedCache) },
+    );
+    await waitFor(() =>
+      expect(first.result.current.tasksById.get(LOCAL)?.syncPending).toBe(true),
+    );
+    requestA.mockImplementationOnce(() =>
+      Promise.resolve({ tasks: found([LOCAL]), syncPendingTaskIds: [] }),
+    );
+    const { result } = renderHostARead(sharedCache, [LOCAL], {
+      userId: USER_ID,
+      enabled: true,
+    });
+    await waitFor(() => {
+      expect(result.current.tasksById.has(LOCAL)).toBe(true);
+    });
+    expect(result.current.tasksById.get(LOCAL)).not.toHaveProperty(
+      "syncPending",
+    );
+    expect(first.result.current.tasksById.get(LOCAL)?.syncPending).toBe(true);
+    request.mockImplementationOnce(() =>
+      Promise.resolve({
+        tasks: found([LOCAL]),
+        syncPendingTaskIds: [],
+      }),
+    );
+    act(() =>
+      refreshCloudEpicTasksOnHistoryInvalidation(sharedCache, {
+        hostId: HOST_ID,
+        userId: USER_ID,
+      }),
+    );
+    await waitFor(() =>
+      expect(first.result.current.tasksById.get(LOCAL)).toMatchObject({
+        listedByPeerId: HOST_ID,
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        first.result.current.tasksById.get(LOCAL)?.syncPending,
+      ).toBeUndefined(),
+    );
+    expect(requestA).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads again when History changes during the first read, and drops the older answer", async () => {
+    const queryClient = newQueryClient();
+    let answerFirst: (response: GetTaskContextsResponse) => void = () =>
+      undefined;
+    request.mockImplementationOnce(
+      () =>
+        new Promise<GetTaskContextsResponse>((resolve) => {
+          answerFirst = resolve;
+        }),
+    );
+    request.mockImplementationOnce(() =>
+      Promise.resolve({ tasks: found([LOCAL]), syncPendingTaskIds: [] }),
+    );
+    const { result } = renderHook(
+      () => useEpicGetTaskContexts([LOCAL], USER_ID, { enabled: true }),
+      { wrapper: makeWrapper(queryClient) },
+    );
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+
+    act(() =>
+      refreshCloudEpicTasksOnHistoryInvalidation(queryClient, {
+        hostId: HOST_ID,
+        userId: USER_ID,
+      }),
+    );
+    await waitFor(() => expect(result.current.tasksById.has(LOCAL)).toBe(true));
+    await act(async () => {
+      answerFirst({ tasks: found([LOCAL]), syncPendingTaskIds: [LOCAL] });
+      await Promise.resolve();
+    });
+
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(result.current.tasksById.get(LOCAL)?.syncPending).toBeUndefined();
   });
 
   it("takes no answer from an older host's batch, which carries no home marker", async () => {

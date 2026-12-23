@@ -3,7 +3,15 @@
  * successful probe unlocks the records lane, and a refusal closes the
  * required lanes while keeping the replica and unacknowledged body work.
  */
-import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { encodeDocStateVectorBase64 } from "../runtime/dirty-watermark";
@@ -39,7 +47,10 @@ import type { EpicMethodSupportReader } from "../runtime/epic-adapter-selection"
 import type { EpicWriteCommandIntent } from "../runtime/epic-write-command";
 import { createRendererRuntimeEnvironment } from "../runtime/runtime-environment";
 import { createRecordingAccountingPort } from "../runtime/__tests__/accounting-port-fixture";
-import { createBatchingDelivery } from "../runtime/projection-delivery";
+import {
+  createBatchingDelivery,
+  type EpicRuntimeDelivery,
+} from "../runtime/projection-delivery";
 import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
 
 // ── A controllable support reader ───────────────────────────────────────────
@@ -355,8 +366,28 @@ function createCountingStateFactory(): CountingStateFactory {
   };
 }
 
+/** Counts how often the runtime tells the app that the task loads again. */
+function createReloadCountingDelivery(): {
+  readonly delivery: EpicRuntimeDelivery;
+  readonly reloadCount: () => number;
+} {
+  const inner = createBatchingDelivery(() => {});
+  let reloads = 0;
+  return {
+    delivery: {
+      ...inner,
+      publish: (patch) => {
+        if (patch.snapshotLoaded === false) reloads += 1;
+        inner.publish(patch);
+      },
+    },
+    reloadCount: () => reloads,
+  };
+}
+
 interface RuntimeRig {
   readonly runtime: EpicReplicaRuntime;
+  readonly reloadCount: () => number;
   readonly status: CountingStatusFactory;
   readonly state: CountingStateFactory;
   /** `null` on the forever-unknown rig - there is nothing to control. */
@@ -394,10 +425,11 @@ function buildRuntimeRig(mode: SupportMode, userId: string | null): RuntimeRig {
     artifactStreamClientFactory: artifacts.factory,
     unaries: absentLaneUnaries(),
   };
+  const { delivery, reloadCount } = createReloadCountingDelivery();
   const runtime = createEpicReplicaRuntime({
     epicId: `epic-lane-probe-${nextEpicSequence}`,
     environment: createRendererRuntimeEnvironment(),
-    delivery: createBatchingDelivery(() => {}),
+    delivery,
     accounting: createRecordingAccountingPort(),
     getCurrentUserId: () => userId,
     onAuthError: null,
@@ -411,7 +443,7 @@ function buildRuntimeRig(mode: SupportMode, userId: string | null): RuntimeRig {
     },
     laneSelection,
   });
-  return { runtime, status, state, support, artifacts };
+  return { runtime, reloadCount, status, state, support, artifacts };
 }
 
 /**
@@ -506,7 +538,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     rig.status.deliverSnapshot();
     rig.state.deliverSnapshot();
     const release = rig.runtime.acquireArtifactBodyLease("art-1");
-    const generation = rig.runtime.replicaGeneration();
+    const reloads = rig.reloadCount();
 
     const statusClosed = rig.status.nextClose();
     rig.state.deliverMethodUnsupported();
@@ -533,7 +565,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     rig.status.deliverSnapshot();
     rig.state.deliverSnapshot();
     expect(rig.artifacts.openCount()).toBe(2);
-    expect(rig.runtime.replicaGeneration()).toBe(generation);
+    expect(rig.reloadCount()).toBe(reloads);
 
     support.notify();
     expect(rig.status.openCount()).toBe(2);
@@ -566,7 +598,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     markAllLaneMethodsSupported(support);
     rig.runtime.start();
     rig.status.deliverSnapshot();
-    const generation = rig.runtime.replicaGeneration();
+    const reloads = rig.reloadCount();
 
     for (const method of EPIC_LANE_METHODS) support.set(method, "unknown");
     support.notify();
@@ -575,10 +607,10 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     expect(rig.state.openCount()).toBe(1);
     expect(rig.status.closeCount()).toBe(0);
     expect(rig.state.closeCount()).toBe(0);
-    expect(rig.runtime.replicaGeneration()).toBe(generation);
+    expect(rig.reloadCount()).toBe(reloads);
   });
 
-  it("(e) one epoch change reported TWICE rebuilds the replica exactly once", () => {
+  it("(e) a body stream that names a newer epoch puts the task back to loading", () => {
     const rig = buildRuntimeRig("forever-unknown", null);
     runtimes.push(rig.runtime);
 
@@ -586,11 +618,13 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     rig.status.deliverSnapshot();
     expect(rig.state.openCount()).toBe(1);
 
+    rig.state.deliverSnapshot();
+
     // Open one body, so a body lane exists to report a stale epoch.
     const release = rig.runtime.acquireArtifactBodyLease("art-1");
     expect(rig.artifacts.openCount()).toBe(1);
 
-    const before = rig.runtime.replicaGeneration();
+    const before = rig.reloadCount();
 
     // ONE frame, which the adapter reports through TWO paths: its translated
     // `doc-unavailable` (which `lane-body-translation` turns into
@@ -598,12 +632,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     // after. Both are true statements about the same event.
     rig.artifacts.deliverStaleAuthorityEpoch("art-1");
 
-    // Exactly one rebuild. `replaceForAuthority` used to claim this
-    // coalescing in its doc comment while `replicaGenerationCounter += 1` ran
-    // unconditionally, so one epoch change bumped the generation twice and
-    // asked every consumer to rebuild twice. `toBe(before + 1)` rather than
-    // `toBeGreaterThan(before)`: the whole defect is the SIZE of the step.
-    expect(rig.runtime.replicaGeneration()).toBe(before + 1);
+    expect(rig.reloadCount()).toBe(before + 1);
 
     release();
   });
@@ -673,7 +702,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     const releaseB = rig.runtime.acquireArtifactBodyLease("art-2");
     const releaseC = rig.runtime.acquireArtifactBodyLease("art-3");
     expect(rig.artifacts.openCount()).toBe(3);
-    const generation = rig.runtime.replicaGeneration();
+    const reloads = rig.reloadCount();
 
     const bodyClosed = rig.artifacts.nextClose();
     rig.artifacts.deliverMethodUnsupported("art-1");
@@ -682,7 +711,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     expect(rig.artifacts.closeCount()).toBe(3);
     expect(rig.state.closeCount()).toBe(1);
     expect(rig.status.closeCount()).toBe(1);
-    expect(rig.runtime.replicaGeneration()).toBe(generation);
+    expect(rig.reloadCount()).toBe(reloads);
 
     releaseA();
     releaseB();
@@ -833,6 +862,14 @@ function createControllableStateFactory(): ControllableStateFactory {
   };
 }
 
+interface CoalescingRig {
+  readonly runtime: EpicReplicaRuntime;
+  readonly reloadCount: () => number;
+  readonly status: ControllableStatusFactory;
+  readonly state: ControllableStateFactory;
+  readonly sentCommandCount: () => number;
+}
+
 /**
  * A lane-capable runtime with CONTROLLABLE status/state factories and a
  * recording write-command sender, for driving replacement coalescing
@@ -840,12 +877,7 @@ function createControllableStateFactory(): ControllableStateFactory {
  * fully supported before `start()`, so both lanes attach immediately -
  * unlike `buildRuntimeRig`, this rig is not about arm SELECTION.
  */
-function buildCoalescingRig(): {
-  readonly runtime: EpicReplicaRuntime;
-  readonly status: ControllableStatusFactory;
-  readonly state: ControllableStateFactory;
-  readonly sentCommandCount: () => number;
-} {
+function buildCoalescingRig(): CoalescingRig {
   nextEpicSequence += 1;
   const status = createControllableStatusFactory();
   const state = createControllableStateFactory();
@@ -862,10 +894,11 @@ function buildCoalescingRig(): {
   };
   let sentCommands = 0;
   let nextCommandId = 0;
+  const { delivery, reloadCount } = createReloadCountingDelivery();
   const runtime = createEpicReplicaRuntime({
     epicId: `epic-replacement-coalescing-${nextEpicSequence}`,
     environment: createRendererRuntimeEnvironment(),
-    delivery: createBatchingDelivery(() => {}),
+    delivery,
     accounting: createRecordingAccountingPort(),
     getCurrentUserId: () => null,
     onAuthError: null,
@@ -881,31 +914,56 @@ function buildCoalescingRig(): {
     },
     laneSelection,
   });
-  return { runtime, status, state, sentCommandCount: () => sentCommands };
+  return {
+    runtime,
+    reloadCount,
+    status,
+    state,
+    sentCommandCount: () => sentCommands,
+  };
 }
 
-/** Drains the command queue's async send chain - native Promises only, so one macrotask flushes it regardless of chain depth. */
+/** Drains the command queue's async send chain - native Promises only, so one step of the fake clock flushes it regardless of chain depth. */
 async function flushMicrotasks(): Promise<void> {
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+/** A rebuild too many forgets that this person may write, and nothing leaves. */
+async function expectWritesStillSent(rig: CoalescingRig): Promise<void> {
+  const before = rig.sentCommandCount();
+  rig.runtime.enqueueWriteCommand({
+    kind: "update-epic-title",
+    title: "after the replacement",
+    updatedAt: 1000,
+  });
+  await flushMicrotasks();
+  expect(rig.sentCommandCount()).toBe(before + 1);
 }
 
 describe("replacement coalescing across the state and status lanes (FIX B)", () => {
   const runtimes: EpicReplicaRuntime[] = [];
 
-  afterEach(() => {
-    for (const runtime of runtimes.splice(0)) runtime.dispose();
+  beforeEach(() => {
+    vi.useFakeTimers();
   });
 
-  it("the state lane and the status lane both reporting the SAME authority epoch produce exactly ONE replica-generation bump", () => {
+  afterEach(() => {
+    for (const runtime of runtimes.splice(0)) runtime.dispose();
+    vi.useRealTimers();
+  });
+
+  it("the state lane and the status lane both reporting the SAME authority epoch rebuild the replica exactly ONCE", async () => {
     const rig = buildCoalescingRig();
     runtimes.push(rig.runtime);
     rig.runtime.start();
+    rig.status.open();
+    rig.state.open();
 
     // Establish epoch-1 on both lanes; the first snapshot on each lane never
     // requests a replacement.
     rig.status.deliverSnapshot(statusSnapshotFrameAt("epoch-1", null));
     rig.state.deliverSnapshot(stateSnapshotFrameAt("epoch-1", "cold", 1));
-    const before = rig.runtime.replicaGeneration();
+    const before = rig.reloadCount();
 
     // ONE authority transition, reported by BOTH lanes. The status lane's
     // own epoch fold fires first and requests the replacement; its own
@@ -925,13 +983,16 @@ describe("replacement coalescing across the state and status lanes (FIX B)", () 
     // cleared its reason-keyed latch microseconds after requesting, so the
     // state lane's report of the SAME epoch change fired a second,
     // guard-erasing `resetAllPlanes`.
-    expect(rig.runtime.replicaGeneration()).toBe(before + 1);
+    expect(rig.reloadCount()).toBe(before + 1);
+    await expectWritesStillSent(rig);
   });
 
-  it("two reports naming DIFFERENT reasons for the same epoch still collapse to ONE rebuild", () => {
+  it("two reports naming DIFFERENT reasons for the same epoch still collapse to ONE rebuild", async () => {
     const rig = buildCoalescingRig();
     runtimes.push(rig.runtime);
     rig.runtime.start();
+    rig.status.open();
+    rig.state.open();
 
     // epoch-1, with a migration RUNNING - the fact that makes the status
     // lane call the upcoming epoch change "migration-completed" rather than
@@ -940,7 +1001,7 @@ describe("replacement coalescing across the state and status lanes (FIX B)", () 
       statusSnapshotFrameAt("epoch-1", { state: "running", progress: null }),
     );
     rig.state.deliverSnapshot(stateSnapshotFrameAt("epoch-1", "cold", 1));
-    const before = rig.runtime.replicaGeneration();
+    const before = rig.reloadCount();
 
     // The status lane names this transition "migration-completed" (a
     // migration was in flight under the previous epoch); the state lane,
@@ -954,46 +1015,55 @@ describe("replacement coalescing across the state and status lanes (FIX B)", () 
       stateSnapshotFrameAt("epoch-2", "authorityEpochChanged", 2),
     );
 
-    expect(rig.runtime.replicaGeneration()).toBe(before + 1);
+    expect(rig.reloadCount()).toBe(before + 1);
+    await expectWritesStillSent(rig);
   });
 
-  it("a LATER, genuinely different epoch still rebuilds - the anti-latch control", () => {
+  it("a LATER, genuinely different epoch still rebuilds - the anti-latch control", async () => {
     const rig = buildCoalescingRig();
     runtimes.push(rig.runtime);
     rig.runtime.start();
+    rig.status.open();
+    rig.state.open();
 
     rig.status.deliverSnapshot(statusSnapshotFrameAt("epoch-1", null));
     rig.state.deliverSnapshot(stateSnapshotFrameAt("epoch-1", "cold", 1));
-    const before = rig.runtime.replicaGeneration();
+    const before = rig.reloadCount();
 
-    // epoch-1 -> epoch-2, reported by both lanes and coalesced to one bump.
+    // epoch-1 -> epoch-2, reported by both lanes and coalesced to one rebuild.
     rig.status.deliverSnapshot(statusSnapshotFrameAt("epoch-2", null));
     rig.state.deliverSnapshot(
       stateSnapshotFrameAt("epoch-2", "authorityEpochChanged", 2),
     );
-    expect(rig.runtime.replicaGeneration()).toBe(before + 1);
+    expect(rig.reloadCount()).toBe(before + 1);
 
     // epoch-2 -> epoch-3: a SECOND, genuinely different transition. Without
     // this control a guard that simply never released (a latch, rather than
-    // a coalescer) would also read as "exactly one bump" on the tests
-    // above - it would just never bump again for the rest of the session.
+    // a coalescer) would also read as "exactly one rebuild" on the tests
+    // above - it would just never rebuild again for the rest of the session.
     rig.status.deliverSnapshot(statusSnapshotFrameAt("epoch-3", null));
     rig.state.deliverSnapshot(
       stateSnapshotFrameAt("epoch-3", "authorityEpochChanged", 3),
     );
 
-    expect(rig.runtime.replicaGeneration()).toBe(before + 2);
+    expect(rig.reloadCount()).toBe(before + 2);
+    await expectWritesStillSent(rig);
   });
 });
 
 describe("resume-too-old replacement scope (FIX C)", () => {
   const runtimes: EpicReplicaRuntime[] = [];
 
-  afterEach(() => {
-    for (const runtime of runtimes.splice(0)) runtime.dispose();
+  beforeEach(() => {
+    vi.useFakeTimers();
   });
 
-  it("does not clear the write gate and does not bump the generation, unlike an authority-epoch-changed replacement", async () => {
+  afterEach(() => {
+    for (const runtime of runtimes.splice(0)) runtime.dispose();
+    vi.useRealTimers();
+  });
+
+  it("does not clear the write gate, unlike an authority-epoch-changed replacement", async () => {
     const rig = buildCoalescingRig();
     runtimes.push(rig.runtime);
     rig.runtime.start();
@@ -1020,8 +1090,6 @@ describe("resume-too-old replacement scope (FIX C)", () => {
     await flushMicrotasks();
     expect(rig.sentCommandCount()).toBe(1);
 
-    const before = rig.runtime.replicaGeneration();
-
     // A resume-too-old reply on the STATE lane, under the SAME authority
     // epoch: the offered cursor could no longer be served, which
     // `resetStateRecordsOnly` treats as a records-plane-only fact and never
@@ -1033,8 +1101,6 @@ describe("resume-too-old replacement scope (FIX C)", () => {
       stateSnapshotFrameAt("epoch-1", "resumeTooOld", 2),
     );
 
-    // Neither half of a full replacement happened.
-    expect(rig.runtime.replicaGeneration()).toBe(before);
     expect(
       rig.runtime.enqueueWriteCommand({
         kind: "update-epic-title",
@@ -1048,13 +1114,12 @@ describe("resume-too-old replacement scope (FIX C)", () => {
     expect(rig.sentCommandCount()).toBe(2);
 
     // Contrast, driven the SAME way (through the state lane alone): a
-    // genuine authority-epoch-changed replacement DOES both. This is the
+    // genuine authority-epoch-changed replacement DOES. This is the
     // point of pairing the two cases in one test.
     rig.state.deliverSnapshot(
       stateSnapshotFrameAt("epoch-2", "authorityEpochChanged", 3),
     );
 
-    expect(rig.runtime.replicaGeneration()).toBe(before + 1);
     rig.runtime.enqueueWriteCommand({
       kind: "update-epic-title",
       title: "after an authority-epoch-changed replacement",

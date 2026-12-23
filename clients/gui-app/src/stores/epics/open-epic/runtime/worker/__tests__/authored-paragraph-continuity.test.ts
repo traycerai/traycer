@@ -1,10 +1,8 @@
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import {
-  createArtifactRoomTier,
-  type ArtifactBodyReplaySource,
-} from "../../artifact-room-tier";
+import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { createArtifactBodyTier } from "../../artifact-body-tier";
 import { encodeDocStateVectorBase64 } from "../../dirty-watermark";
 import { createRendererRuntimeEnvironment } from "../../runtime-environment";
 import { isUncoveredBodyCarry } from "../body-carry-coverage";
@@ -1356,7 +1354,7 @@ describe("authored paragraph continuity across body writes", () => {
   it("retires each captured cut only after the covering write's current ACK", async () => {
     const authority = makeAuthority(namedTriple.peer);
     const writes: Uint8Array[] = [];
-    const tier = createArtifactRoomTier({
+    const tier = createArtifactBodyTier({
       environment: createRendererRuntimeEnvironment(),
       session: {
         transportStatus: () => "open",

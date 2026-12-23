@@ -647,7 +647,10 @@ afterEach(() => {
   hostClientRef.current = null;
   includeOtherOriginInDirectory.value = false;
   feedMode.value = "cloud";
-  useCloudNotificationsStore.getState().reset();
+  const cloudStore = useCloudNotificationsStore.getState();
+  // `reset` keeps the reads still owed, which outlive a stream session.
+  cloudStore.dropOccurrenceReads(Object.keys(cloudStore.occurrenceReads));
+  cloudStore.reset();
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
@@ -893,7 +896,7 @@ describe("mixed-plane notification indicators", () => {
     expectNoIndicatorRequest(harness);
   });
 
-  it("keeps an unavailable mark-read's icon agreeing with its retained row without degrading the read stream, then reconverges on the next snapshot", async () => {
+  it("keeps the icon and the row read through the next snapshot when the cloud cannot take a mark-read, without degrading the read stream", async () => {
     const harness = createHarness(EMPTY_HOST_RESPONSE);
     harness.cloudMarkRead.mode = "unavailable";
     applyCloudSnapshot(
@@ -927,36 +930,34 @@ describe("mixed-plane notification indicators", () => {
     await waitFor(() => {
       expect(harness.cloudMarkRead.calls).toEqual(["entry-b"]);
       expect(
-        useCloudNotificationsStore.getState().mutationOverlay.entryReads[
-          "entry-b"
-        ],
-      ).toBeUndefined();
+        useCloudNotificationsStore.getState().occurrenceReads["entry-b"],
+      ).toMatchObject({ accountId: "user-a", delivery: "pending" });
     });
-    // Write failure drops the pending overlay without degrading the read
-    // stream, while the painted row and icon stay coherent until the next
-    // authoritative snapshot lands.
+    // The read is kept to be sent again, and the refused write does not
+    // degrade the read stream.
     expect(useCloudNotificationsStore.getState().connectionState).toBe(
       "connected",
     );
     expect(indicatorText("row-read")).toBe("read");
     expect(indicatorText("chat")).toBe("none");
 
-    // The server never took the marker, so the authoritative snapshot still
-    // says unread - and the icon follows it back rather than staying wrong.
-    applyCloudSnapshot(
-      [
-        cloudRow({
-          entryId: "entry-b",
-          originHostId: OTHER_HOST_ID,
-          readAt: null,
-        }),
-      ],
-      2,
-    );
-    await waitFor(() => {
-      expect(indicatorText("chat")).toBe("unreadDone");
+    // The server never took the mark, so its next snapshot still says unread.
+    // The person did read the row, so neither the row nor the icon goes back.
+    act(() => {
+      applyCloudSnapshot(
+        [
+          cloudRow({
+            entryId: "entry-b",
+            originHostId: OTHER_HOST_ID,
+            readAt: null,
+          }),
+        ],
+        2,
+      );
     });
-    expect(indicatorText("row-read")).toBe("unread");
+    expect(useCloudNotificationsStore.getState().version).toBe(2);
+    expect(indicatorText("row-read")).toBe("read");
+    expect(indicatorText("chat")).toBe("none");
   });
 
   it("keeps the cloud's count for a row on the host's origin while the host answers the empty partition", async () => {

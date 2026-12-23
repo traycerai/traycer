@@ -614,6 +614,7 @@ function createDirtyEpicHandle(
     artifactSync: null,
     liveUpdatesDelayed: false,
     outboundSyncBlocked: false,
+    refusedChanges: [],
     durabilityLegsNegotiated: false,
     durabilityStatusNegotiated: false,
     retainedDurabilityStatus: null,
@@ -704,8 +705,8 @@ function createDirtyEpicHandle(
       });
       chatRecordListAnswerSequence.setState(answerSequence);
     },
-    applyChatRecordDelta: () => undefined,
-    applyChatRecordRefDelta: () => undefined,
+    applyChatRecordDeltas: () => undefined,
+    applyChatRecordRefDeltas: () => undefined,
     applyConfirmedChatMutation: () => undefined,
     republishChatRecordsForCurrentUser: () => undefined,
     beginPendingChatCreation: () => undefined,
@@ -725,12 +726,6 @@ function createDirtyEpicHandle(
     ingestFenceIdentity: 0,
     deleteArtifact: () => Promise.resolve(false),
     reparentArtifact: () => Promise.resolve(false),
-    readAttachmentBytes: () => Promise.resolve(null),
-    hasAttachmentBytes: () => false,
-    // The WAITING leg, distinct from the prompt read above - see
-    // `epic-replica-reads.ts`, whose headers say the two must not be merged.
-    awaitAttachmentBytes: () => Promise.resolve(null),
-    heldAttachmentHashes: [],
     bodyResidencyVersion: 0,
     getArtifactFragment: () => null,
     getArtifactBodyAwareness: () => null,

@@ -695,7 +695,7 @@ async function pushResolvedChat(
   await act(async () => {
     handle.store
       .getState()
-      .applyChatRecordDelta({ kind: "upsert", epicId: EPIC_ID, record });
+      .applyChatRecordDeltas([{ kind: "upsert", epicId: EPIC_ID, record }]);
     await Promise.resolve();
   });
 }

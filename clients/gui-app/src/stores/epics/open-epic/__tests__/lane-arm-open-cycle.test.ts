@@ -113,7 +113,7 @@ interface LaneRigOptions {
 type StatusSnapshotOverrides = Partial<
   Pick<
     EpicStatusSnapshotFrame,
-    "authorityEpoch" | "permissionRole" | "deletion"
+    "authorityEpoch" | "permissionRole" | "deletion" | "refusedChanges"
   >
 >;
 
@@ -1524,5 +1524,30 @@ describe("the role the person acts on is the last one confirmed, across a lane r
     expect(role.current).toBeNull();
     expect(rig.handle.store.getState().accessLost).toBe(true);
     rig.handle.dispose();
+  });
+});
+
+describe("changes refused after they had been accepted", () => {
+  const REFUSED = [{ id: "change-1", name: "Auth Spec", commentText: null }];
+
+  it("stay while the line is down and follow the host's next list", async () => {
+    const rig = openLaneRig({ unaries: absentLaneUnaries(), migration: null });
+    const shown = () => rig.handle.store.getState().refusedChanges;
+    rig.openLanes();
+    await settle(rig.handle);
+    // A host that does not report them.
+    expect(shown()).toEqual([]);
+
+    rig.openStatusLane({ refusedChanges: REFUSED });
+    await settle(rig.handle);
+    expect(shown()).toEqual(REFUSED);
+
+    rig.reconnectControlLane();
+    await settle(rig.handle);
+    expect(shown()).toEqual(REFUSED);
+
+    rig.openStatusLane({ refusedChanges: [] });
+    await settle(rig.handle);
+    expect(shown()).toEqual([]);
   });
 });

@@ -18,7 +18,6 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { NotificationsPopover } from "@/components/notifications/notifications-popover";
 import {
   __resetAppLocalNotificationsStoreForTests,
@@ -28,10 +27,6 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
-import {
-  __resetNotificationsStoreForTests,
-  openNotificationsStream,
-} from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import {
   computeInitialNotificationCenterGeometryLock,
@@ -42,19 +37,6 @@ import {
   NOTIFICATION_CENTER_WIDTH_CAP_REM,
   useNotificationCenterGeometry,
 } from "@/hooks/notifications/use-notification-center-geometry";
-import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
-import {
-  type NotificationEntry,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
-import {
-  createNotificationRoomEntryMap,
-  NOTIFICATIONS_ARRAY_KEY,
-  type NotificationRoomEntryMap,
-} from "@traycer/protocol/notifications/notification-room";
-import * as Y from "yjs";
-
-const reconnectEngine = createHostReconnectEngine();
 
 const activeHostIdRef = vi.hoisted(() => ({
   value: null as string | null,
@@ -117,40 +99,6 @@ function createTestQueryClient(): QueryClient {
       mutations: { retry: false },
     },
   });
-}
-
-function buildSnapshot(entries: ReadonlyArray<NotificationEntry>): Uint8Array {
-  const donor = new Y.Doc();
-  const arr = donor.getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY);
-  donor.transact(() => {
-    for (const entry of entries) {
-      arr.push([createNotificationRoomEntryMap(entry)]);
-    }
-  });
-  return Y.encodeStateAsUpdate(donor);
-}
-
-function openGlobalStream(): {
-  readonly seed: (entries: ReadonlyArray<NotificationEntry>) => void;
-} {
-  let current: NotificationsStreamCallbacks | null = null;
-  openNotificationsStream(
-    reconnectEngine,
-    (callbacks) => {
-      current = callbacks;
-      return {
-        applyUpdate: () => {},
-        close: () => {},
-      };
-    },
-    null,
-  );
-  return {
-    seed: (entries) => {
-      if (current === null) throw new Error("stream factory not invoked");
-      current.onSnapshot({ schemaVersion: "2" }, buildSnapshot(entries));
-    },
-  };
 }
 
 function makeDomRect(width: number, height: number): DOMRect {
@@ -370,7 +318,6 @@ describe("useNotificationCenterGeometry integration", () => {
   } | null = null;
 
   beforeEach(() => {
-    __resetNotificationsStoreForTests();
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
     useNotificationsPopoverStore.getState().setOpen(false);
@@ -431,7 +378,6 @@ describe("useNotificationCenterGeometry integration", () => {
   }
 
   it("freezes the shell rect across content and filter transitions", async () => {
-    const stream = openGlobalStream();
     const shell = await openAndLock({ isColdOpen: false });
     const locked = {
       width: shell.style.width,
@@ -439,18 +385,6 @@ describe("useNotificationCenterGeometry integration", () => {
     };
 
     act(() => {
-      stream.seed([
-        {
-          id: "g1",
-          createdAt: Date.now() - 150_000,
-          readAt: null,
-          event: {
-            kind: NOTIFICATION_EVENT_TYPES.INVITED,
-            epicId: "epic-1",
-            actorName: "Alice",
-          },
-        },
-      ]);
       useHostNotificationsStore.getState().applySnapshot({
         attention: {
           entries: [

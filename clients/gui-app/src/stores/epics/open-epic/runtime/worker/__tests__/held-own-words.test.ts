@@ -340,28 +340,268 @@ describe.each(paths)("held own words on the %s path", (path) => {
     expect(insertedText(update)).toBe(typed.slice(3));
   });
 
-  it("keeps their paragraph and then the writer's when none of the keys landed", () => {
+  it("puts the writer's words into the paragraph someone else typed on in", () => {
     const writer = writerOf([P(base)]);
     writer.type([0], typed);
     const head = replica(201, [P(base)]);
     appendAt(head, [0], " theirs");
+    const { after, update } = stage(
+      path,
+      head,
+      writer.held,
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([html(P(base + typed + " theirs"))]);
+    // Their characters stay the same Yjs items.
+    expect(insertedText(update)).toBe(typed);
+  });
+
+  it("puts new words after the ones someone else typed at the same place while the writer was cut off", () => {
+    const writer = writerOf([P("0123 <end>")]);
+    writer.type([0], " abcd efghi jk");
+    const head = replica(201, [P("0123 <end> ABCD EFGHI")]);
     const { after } = stage(path, head, writer.held, new OwedBodyWork());
     expect(shape(after)).toEqual([
-      html(P(base + " theirs")),
-      html(P(base + typed)),
+      html(P("0123 <end> ABCD EFGHI abcd efghi jk")),
     ]);
   });
 
-  it("keeps their paragraph and then the writer's when they changed it after an own prefix landed", () => {
+  it("keeps a word that begins like the other person's", () => {
+    const writer = writerOf([P("the cat")]);
+    writer.type([0], " sat");
+    const head = replica(201, [P("the cat sits")]);
+    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    expect(shape(after)).toEqual([html(P("the cat sits sat"))]);
+  });
+
+  it.each([
+    ["at the end of the line", "0123 <end>", " abcd efghi", " ABCD EFGH", ""],
+    ["inside a word", "a word", "xyz", "ab", " here"],
+  ])(
+    "adds nothing when an earlier return already put the words there %s",
+    (...[, before, keys, theirs, rest]) => {
+      const writer = writerOf([P(before + rest)]);
+      for (const [index, key] of Array.from(keys).entries())
+        writer.edit(() =>
+          withParagraph(writer.doc, [0], (paragraph) => {
+            const leaf = paragraph.get(0);
+            if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+            leaf.insert(before.length + index, key);
+          }),
+        );
+      const first = stage(
+        path,
+        replica(201, [P(before + theirs + rest)]),
+        writer.held,
+        new OwedBodyWork(),
+      );
+      const once = [html(P(before + theirs + keys + rest))];
+      expect(shape(first.after)).toEqual(once);
+      const again = replica(202, [P(before + theirs + keys + rest)]);
+      const second = stage(path, again, writer.held, new OwedBodyWork());
+      expect(shape(second.after)).toEqual(once);
+      expect(second.update).toBeNull();
+    },
+  );
+
+  it("keeps two words of which the first three letters are the same", () => {
+    const writer = writerOf([P("published")]);
+    writer.type([0], " preview today");
+    const head = replica(201, [P("published press")]);
+    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    expect(shape(after)).toEqual([html(P("published press preview today"))]);
+  });
+
+  it("makes a word bold that someone else also put in place of the same one", () => {
+    const writer = writerOf([P("start fox end")]);
+    writer.edit(() =>
+      withParagraph(writer.doc, [0], (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.delete(6, 3);
+        leaf.insert(6, "wolf", { bold: {} });
+      }),
+    );
+    const head = replica(201, [P("start wolf end")]);
+    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    expect(shape(after)).toEqual([html(P("start <bold>wolf</bold> end"))]);
+  });
+
+  it.each(["one edit", "two edits"])(
+    "removes bold from a line whose typed words the head already has, in %s",
+    (count) => {
+      const bold = (client: number, rest: string): Y.Doc => {
+        const doc = replica(client, [P("Draft" + rest)]);
+        withParagraph(doc, [0], (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.format(0, 5, { bold: {} });
+        });
+        return doc;
+      };
+      const writer = new Writer(bold(101, " x"), 1);
+      const type = (): void => appendAt(writer.doc, [0], " abc");
+      const plain = (): void =>
+        withParagraph(writer.doc, [0], (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.format(0, 5, { bold: null });
+        });
+      if (count === "one edit")
+        writer.edit(() => {
+          type();
+          plain();
+        });
+      else {
+        writer.edit(type);
+        writer.edit(plain);
+      }
+      const head = bold(201, " x abc peer");
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after)).toEqual([html(P("Draft x abc peer"))]);
+    },
+  );
+
+  it("deletes a word from the paragraph someone else typed on in", () => {
+    const writer = writerOf([P("published words")]);
+    writer.edit(() =>
+      withParagraph(writer.doc, [0], (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.delete(10, 5);
+      }),
+    );
+    const head = replica(201, [P("published words vz")]);
+    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    expect(shape(after)).toEqual([html(P("published  vz"))]);
+  });
+
+  it("takes back a letter typed into a word someone else typed on in", () => {
+    const writer = writerOf([P("a word here")]);
+    writer.edit(() =>
+      withParagraph(writer.doc, [0], (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.insert(6, "xy");
+      }),
+    );
+    writer.edit(() =>
+      withParagraph(writer.doc, [0], (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.delete(7, 1);
+      }),
+    );
+    const head = replica(201, [P("a wordab here")]);
+    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    expect(shape(after)).toEqual([html(P("a wordabx here"))]);
+  });
+
+  it("keeps every letter once when two people type into one line and one of them was cut off", () => {
+    const failures: string[] = [];
+    const start = "Base line of text";
+    for (let seed = 1; seed <= 40; seed++) {
+      let state = seed * 7919;
+      const random = (below: number): number => {
+        state = (state * 1103515245 + 12345) % 2147483648;
+        return Math.floor((state / 2147483648) * below);
+      };
+      const place = random(start.length + 1);
+      const writer = writerOf([P(start)]);
+      let typed = "";
+      const change = (mutate: (leaf: Y.XmlText) => void): void =>
+        writer.edit(() =>
+          withParagraph(writer.doc, [0], (paragraph) => {
+            const leaf = paragraph.get(0);
+            if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+            mutate(leaf);
+          }),
+        );
+      for (const key of " uno dos s tres".slice(random(2))) {
+        const at = place + typed.length;
+        if (typed !== "" && random(6) === 0) {
+          change((leaf) => leaf.delete(at - 1, 1));
+          typed = typed.slice(0, -1);
+          continue;
+        }
+        change((leaf) => leaf.insert(at, key));
+        typed += key;
+      }
+      const other = " olive s one two".slice(random(2));
+      const otherPlace = random(2) === 0 ? place : random(start.length + 1);
+      const saved =
+        start.slice(0, otherPlace) + other + start.slice(otherPlace);
+      const { after } = stage(
+        path,
+        replica(201, [P(saved)]),
+        writer.held,
+        new OwedBodyWork(),
+      );
+      const letters = (text: string): string =>
+        text.replaceAll(" ", "").split("").sort().join("");
+      const shown = shape(after).join(" | ");
+      if (
+        letters(shown.replace(/<\/?paragraph>/gu, "")) !==
+        letters(saved + typed)
+      )
+        failures.push(
+          `${String(seed)}: ${start} + ${typed} + ${other} = ${shown}`,
+        );
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it("types on beside a hard break both have", () => {
+    const start = replica(101, [P(base)]);
+    hardBreakAt(start, [0]);
+    const writer = new Writer(start, 1);
+    writer.type([0], typed);
+    const head = replica(201, [P(base + " theirs")]);
+    hardBreakAt(head, [0]);
+    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    expect(shape(after)).toEqual([
+      `<paragraph>${base}${typed} theirs<hardbreak></hardbreak></paragraph>`,
+    ]);
+  });
+
+  it.each<readonly [string, (word: Y.XmlText) => void, string]>([
+    ["adds a word", (word) => word.insert(5, " local"), " local"],
+    ["types on in the word", (word) => word.insert(5, "bet"), "alphabet"],
+    ["makes the word bold", (word) => word.format(0, 5, { bold: {} }), ""],
+  ])(
+    "keeps a word deleted beside a hard break when the writer %s",
+    (_name, change, kept) => {
+      const lines = (client: number, first: string, last: string): Y.Doc => {
+        const doc = replica(client, [P(first)]);
+        hardBreakAt(doc, [0]);
+        withParagraph(doc, [0], (paragraph) =>
+          paragraph.insert(paragraph.length, [new Y.XmlText(last)]),
+        );
+        return doc;
+      };
+      const writer = new Writer(lines(101, "alpha", "bravo"), 1);
+      writer.edit(() =>
+        withParagraph(writer.doc, [0], (paragraph) => {
+          const word = paragraph.get(0);
+          if (!(word instanceof Y.XmlText)) throw new Error("expected text");
+          change(word);
+        }),
+      );
+      const head = lines(201, "", "bravo peer");
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after)).toEqual([
+        `<paragraph>${kept}<hardbreak></hardbreak>bravo peer</paragraph>`,
+      ]);
+    },
+  );
+
+  it("completes the writer's word where someone else typed after its landed start", () => {
     const writer = writerOf([P(base)]);
     writer.type([0], typed);
     const head = replica(201, [P(base + typed.slice(0, 3))]);
     appendAt(head, [0], " theirs");
     const { after } = stage(path, head, writer.held, new OwedBodyWork());
-    expect(shape(after)).toEqual([
-      html(P(base + typed.slice(0, 3) + " theirs")),
-      html(P(base + typed)),
-    ]);
+    expect(shape(after)).toEqual([html(P(base + typed + " theirs"))]);
   });
 
   /** Keys alternate paragraphs; every key landed before the server change. */
@@ -568,7 +808,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
     expect(shape(after)).toEqual([html(P(base + "abcdef"))]);
   });
 
-  it("keeps both paragraphs for an aggregate whose first part landed", () => {
+  it("completes the paragraph for an aggregate whose first part landed", () => {
     const writer = writerOf([P(base)]);
     const start = Y.encodeStateAsUpdate(writer.doc);
     writer.type([0], typed);
@@ -616,10 +856,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
     }
     const after = copy(head, 902);
     if (update !== null) Y.applyUpdate(after, update);
-    expect(shape(after)).toEqual([
-      html(P(base + typed.slice(0, 3))),
-      html(P(base + typed)),
-    ]);
+    expect(shape(after)).toEqual([html(P(base + typed))]);
   });
 
   it("adds one Yjs client and reads at most 2N states for a held run with an own prefix", () => {
@@ -672,15 +909,6 @@ it("keeps both paragraphs when only the window's display holds the writer's word
     html(P(base + typed)),
   ]);
 });
-
-/** Today's results (the base's), which the rule leaves alone. */
-const TODAYS = {
-  removed: [html(P(base + "abgh")), html(P(base + typed))],
-  changed: [html(P(base + "abXYefgh")), html(P(base + typed))],
-  extend: [html(P(base + "abcd")), html(P(base + typed))],
-  before: [html(P("zz " + base + typed)), html(P(base + typed))],
-  otherFirst: [html(P("Draft zz notes" + typed)), html(P(base + typed))],
-};
 
 describe.each(paths)(
   "a server paragraph that already holds the writer's words, on the %s path",
@@ -746,51 +974,48 @@ describe.each(paths)(
       expect(update).toBeNull();
     });
 
-    it("keeps both paragraphs when the server's has text removed from the middle of the writer's", () => {
+    it("keeps both texts when the server's has text removed from the middle of the writer's", () => {
       const writer = oneCut();
       const head = replica(201, [P(base + "abgh")]);
       const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual(TODAYS.removed);
+      expect(shape(after)).toEqual([html(P(base + "abgh" + typed))]);
     });
 
-    it("keeps both paragraphs when the server's has the writer's changed in the middle", () => {
+    it("keeps both texts when the server's has the writer's changed in the middle", () => {
       const writer = oneCut();
       const head = replica(201, [P(base + "abXYefgh")]);
       const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual(TODAYS.changed);
+      expect(shape(after)).toEqual([html(P(base + "abXYefgh" + typed))]);
     });
 
-    it("keeps today's result when the writer's words extend the server's", () => {
+    it("completes the server's paragraph when the writer's words extend it", () => {
       const writer = oneCut();
       const head = replica(201, [P(base + "abcd")]);
       const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual(TODAYS.extend);
+      expect(shape(after)).toEqual([html(P(base + typed))]);
     });
 
-    it("keeps both paragraphs when text was added before the writer's first character", () => {
+    it("keeps the writer's words once when text was added before them", () => {
       const writer = oneCut();
       const head = replica(201, [P("zz " + base + typed)]);
       const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual(TODAYS.before);
+      expect(shape(after)).toEqual([html(P("zz " + base + typed))]);
     });
 
-    it("keeps the writer's paragraph when another person's words follow the writer's start but split the writer's typed run", () => {
+    it("keeps the writer's letter when another person's word begins with the same one", () => {
       const writer = writerOf([P("the cat")]);
       writer.type([0], "s");
       const head = replica(201, [P("the cat sits")]);
       const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual([
-        html(P("the cat sits")),
-        html(P("the cats")),
-      ]);
+      expect(shape(after)).toEqual([html(P("the cats sits"))]);
     });
 
-    it("keeps both paragraphs when another person's word comes before the writer's per-key words (today's result, not covered by the rule)", () => {
+    it("keeps the writer's per-key words once when another person's word comes before them", () => {
       const writer = writerOf([P(base)]);
       writer.type([0], typed);
       const head = replica(201, [P("Draft zz notes" + typed)]);
       const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual(TODAYS.otherFirst);
+      expect(shape(after)).toEqual([html(P("Draft zz notes" + typed))]);
     });
   },
 );
@@ -802,7 +1027,7 @@ describe.each(paths)(
       ["bold", { bold: {} }],
       ["comment anchor", { threadAnchor: { threadId: "thread-1" } }],
     ] as const)(
-      "keeps the writer's paragraph when the writer removed a %s the server's still has",
+      "takes off a %s the writer removed and the server's still has",
       (_name, mark) => {
         const writer = writerOf([P("Intro")]);
         withParagraph(writer.doc, [0], (paragraph) => {
@@ -828,11 +1053,11 @@ describe.each(paths)(
           leaf.format(0, 5, mark);
         });
         const { after } = stage(path, head, writer.held, new OwedBodyWork());
-        expect(shape(after)).toEqual([...shape(head), html(P("Intro"))]);
+        expect(shape(after)).toEqual([html(P("Intro more"))]);
       },
     );
 
-    it("keeps the writer's paragraph when the server's holds its words without its bold", () => {
+    it("makes the writer's words bold where the server holds them without it", () => {
       const writer = writerOf([P(base)]);
       writer.edit(() =>
         withParagraph(writer.doc, [0], (paragraph) => {
@@ -844,7 +1069,6 @@ describe.each(paths)(
       const head = replica(201, [P(base + typed)]);
       const { after } = stage(path, head, writer.held, new OwedBodyWork());
       expect(shape(after)).toEqual([
-        html(P(base + typed)),
         `<paragraph>${base}<bold>${typed}</bold></paragraph>`,
       ]);
     });

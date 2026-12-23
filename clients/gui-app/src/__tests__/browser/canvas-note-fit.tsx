@@ -58,7 +58,7 @@ export function NoteFitFixture(): ReactNode {
             editing={editing}
             onEdit={() => setEditing(true)}
             onCommit={(next) => {
-              setText(next);
+              if (next !== null) setText(next);
               setEditing(false);
             }}
             onGrow={(measuredHeight) => {

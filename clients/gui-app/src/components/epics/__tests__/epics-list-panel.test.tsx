@@ -783,7 +783,12 @@ function seedMessageHits(
   testState.chatSearchClient = stubChatSearchHostClient;
   testState.chatSearchHits = {
     kind: "ready",
-    messages,
+    results: {
+      chatMatches: [],
+      messageMatches: messages,
+      chatNextCursor: null,
+      messageNextCursor: null,
+    },
     expansionBase: {
       query: "matching",
       scope: { kind: "all-accessible-tasks" },
@@ -793,9 +798,12 @@ function seedMessageHits(
       harness: null,
       mode: "ranked",
     },
-    showMore: null,
+    requestKey: "matching",
+    showMoreChats: () => {},
+    showMoreMessages: () => {},
     loadingMore: false,
     loadMoreError: null,
+    recheck: null,
   };
   useHistorySearchStore.setState({
     search: { ...DEFAULT_HISTORY_SEARCH, query: "matching" },
@@ -5987,7 +5995,7 @@ describe("<EpicsListPanel />", () => {
     fireEvent.click(await screen.findByRole("tab", { name: /^Messages/ }));
 
     const messageRegion = await screen.findByRole("region", {
-      name: /Message matches/,
+      name: /Agent matches/,
     });
     expect(
       within(messageRegion).getByText("Filters apply to tasks only."),
@@ -6012,7 +6020,7 @@ describe("<EpicsListPanel />", () => {
 
     fireEvent.click(await screen.findByRole("tab", { name: /^Messages/ }));
     const messageRegion = await screen.findByRole("region", {
-      name: /Message matches/,
+      name: /Agent matches/,
     });
     expect(
       within(messageRegion).getByText("Filters apply to tasks only."),
@@ -6045,7 +6053,7 @@ describe("<EpicsListPanel />", () => {
     fireEvent.click(await screen.findByRole("tab", { name: /^Messages/ }));
 
     const messageRegion = await screen.findByRole("region", {
-      name: /Message matches/,
+      name: /Agent matches/,
     });
     expect(
       within(messageRegion).queryByText("Filters apply to tasks only."),
@@ -6067,9 +6075,7 @@ describe("<EpicsListPanel />", () => {
     );
 
     expect(screen.queryByRole("button", { name: /Chat chat-hit/ })).toBeNull();
-    expect(
-      screen.queryByRole("region", { name: /^Message matches/ }),
-    ).toBeNull();
+    expect(screen.queryByRole("region", { name: /^Agent matches/ })).toBeNull();
   });
 
   describe("factory badge leading icon", () => {

@@ -74,7 +74,6 @@ import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-descri
 import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
-import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import {
   useHostSupportsMethod,
@@ -468,7 +467,7 @@ interface BotConnectorForms {
   readonly mentions: BotMentionsForm;
   readonly channels: BotChannelsForm;
   readonly triggers: BotTriggersController;
-  /** The server no longer finds the bot, and its sandbox was destroyed. */
+  /** The bot's sandbox was destroyed: only removing a connection still works. */
   readonly sandboxRemoved: boolean;
 }
 
@@ -649,7 +648,13 @@ function BotSettingsFormWithConnectors(
   const appearance = supportsLook
     ? props.mascot
     : (props.chat.appearance ?? null);
-  const mentions = useBotMentions(bot, canEdit);
+  // Only the task's own record proves a destroyed sandbox: a host list that is
+  // still loading, or that lost another kind of computer, reads the same.
+  // Edits left from before can no longer be saved or corrected, and one of
+  // them could hold back a removal, so the sections drop all but removals.
+  const host = useTaskSandboxHost(props.epicId, props.chat.hostId);
+  const sandboxRemoved = props.chat.ownedByViewer && host.kind === "ended";
+  const mentions = useBotMentions(bot, canEdit, sandboxRemoved);
   const teamBot = useHostOwnerTeamId(props.chat.hostId) !== null;
   const channels = useBotChannelsForm({
     mentionRows: mentions.installed.length > 0,
@@ -662,6 +667,7 @@ function BotSettingsFormWithConnectors(
       look: chatMascot(props.chat.id, appearance),
     },
     canEdit,
+    removalsOnly: sandboxRemoved,
   });
   const triggers = useBotTriggers({
     bot,
@@ -669,15 +675,8 @@ function BotSettingsFormWithConnectors(
     now: () => new Date().toISOString(),
     newId: () => crypto.randomUUID(),
     canEdit,
+    removalsOnly: sandboxRemoved,
   });
-  // Only the task's own record proves a destroyed sandbox: a host list that is
-  // still loading, or that lost another kind of computer, reads the same.
-  const host = useTaskSandboxHost(props.epicId, props.chat.hostId);
-  const sandboxRemoved =
-    props.chat.ownedByViewer &&
-    host.kind === "ended" &&
-    mentions.notFound &&
-    isBotConnectorNotFound(channels.channels.error);
   return (
     <BotSettingsForm
       {...formProps}
@@ -822,6 +821,25 @@ function canAskInChat(
   );
 }
 
+/**
+ * A bot with no saved look has its generated one saved along the way. That
+ * waits on the bot's computer, so a removed sandbox must not let it hold back
+ * the removal of a connection; a look the person changed is still sent.
+ */
+function lookNeedsSaving({
+  chat,
+  mascot,
+  connectors,
+}: BotSettingsFormProps): boolean {
+  const stored = chat.appearance ?? null;
+  if (stored === null && connectors?.sandboxRemoved !== true) return true;
+  return !drawsSameMascot(
+    chat.id,
+    savedChatAppearance(chat.id, stored),
+    mascot,
+  );
+}
+
 function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const { epicId, viewTabId, chat, hostId, connectors } = props;
   const appearance = chat.appearance ?? null;
@@ -924,9 +942,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       });
     }
     const writesLook =
-      canWriteOwn &&
-      appearanceSupported &&
-      (appearance === null || !drawsSameMascot(chat.id, appearance, mascot));
+      canWriteOwn && appearanceSupported && lookNeedsSaving(props);
     if (writesLook) {
       writes.push({
         field: MASCOT_FIELD,

@@ -1,3 +1,4 @@
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
@@ -200,6 +201,15 @@ export interface EpicRouteFocusIntent {
   readonly poolChats?: readonly CloudChatSummary[] | null;
 }
 
+// A saved URL and the per-account task preference predate typed targets.
+// Only this task's synthetic phase chat can be identified from the ID alone.
+function restoredFocus<T extends string | null | undefined>(
+  epicId: string,
+  id: T,
+): string | T {
+  return id === `${epicId}-phase-conversation` ? cloudChatIdOf(id) : id;
+}
+
 /**
  * Keeps the route's focus intent, the live per-epic session store, and the
  * GUI-owned canvas/tab store synchronized after mount. These writes target
@@ -213,7 +223,7 @@ export function useEpicRouteSynchronization(
     epicId,
     tabId,
     focusedAt,
-    focusArtifactId,
+    focusArtifactId: routeFocus,
     focusAgentPublicId,
     focusThreadId,
     focusPaneId,
@@ -223,7 +233,8 @@ export function useEpicRouteSynchronization(
   const navigate = useNavigate();
   const handle = useOpenEpicHandle();
   const snapshotLoaded = useEpicSnapshotLoaded();
-  const persistedFocus = useEpicLastFocusedArtifactId();
+  const focusArtifactId = restoredFocus(epicId, routeFocus);
+  const persistedFocus = restoredFocus(epicId, useEpicLastFocusedArtifactId());
   const records = useEpicArtifactRecords();
   // A status answer can settle a bot without changing its record.
   const census = useStore(handle.store, taskChatCensus);

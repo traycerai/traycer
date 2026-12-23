@@ -5,12 +5,9 @@
 // produce `null` instead of throwing, so a bad payload cannot break the
 // mounted runtime.
 
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { v4 as uuidv4 } from "uuid";
 import type { UseNavigateResult } from "@tanstack/react-router";
-import {
-  NOTIFICATION_EVENT_TYPES,
-  type NotificationEvent,
-} from "@traycer/protocol/notifications/notification-entry";
 import { parseKnownHostNotificationPayloadForKind } from "@traycer/protocol/host/notifications/contracts";
 import { botIdSchema } from "@traycer/protocol/host/bot/schemas";
 import {
@@ -276,6 +273,11 @@ function parseEpicPayload(
   return { kind: "epic", epicId };
 }
 
+function readChatId(value: unknown): string | null {
+  const id = readString(value);
+  return id === null ? null : cloudChatIdOf(id);
+}
+
 function parseChatPayload(
   value: Record<string, unknown>,
 ): ChatNotificationPayload | null {
@@ -283,7 +285,10 @@ function parseChatPayload(
   if (epicId === null) {
     return null;
   }
-  const chatId = readString(value.chatId);
+  const chatId =
+    value.surface === "terminal"
+      ? readString(value.chatId)
+      : readChatId(value.chatId);
   const hostId = readString(value.hostId);
   return {
     kind: "chat",
@@ -395,7 +400,7 @@ function parseBrowserSessionPayload(
     epicId: parsed.epicId,
     sessionId: parsed.sessionId,
     tabId: parsed.tabId,
-    requestingChatId: parsed.chatId,
+    requestingChatId: readChatId(parsed.chatId) ?? undefined,
   };
 }
 
@@ -419,7 +424,7 @@ function parseNormalizedBrowserSessionPayload(
     epicId,
     sessionId,
     tabId,
-    requestingChatId: readString(value.requestingChatId) ?? undefined,
+    requestingChatId: readChatId(value.requestingChatId) ?? undefined,
   };
 }
 
@@ -427,7 +432,7 @@ function parseApprovalPayload(
   value: Record<string, unknown>,
 ): ApprovalNotificationPayload | null {
   const epicId = readString(value.epicId);
-  const chatId = readString(value.chatId);
+  const chatId = readChatId(value.chatId);
   const sessionId = readString(value.sessionId);
   if (epicId === null && sessionId === null) {
     return null;
@@ -448,7 +453,7 @@ function parseInterviewPayload(
   value: Record<string, unknown>,
 ): InterviewNotificationPayload | null {
   const epicId = readString(value.epicId);
-  const chatId = readString(value.chatId);
+  const chatId = readChatId(value.chatId);
   if (epicId === null || chatId === null) {
     return null;
   }
@@ -465,7 +470,7 @@ function parseFeedbackDraftPayload(
   value: Record<string, unknown>,
 ): FeedbackDraftNotificationPayload | null {
   const epicId = readString(value.epicId);
-  const chatId = readString(value.chatId);
+  const chatId = readChatId(value.chatId);
   const blockId = readString(value.blockId);
   if (epicId === null || chatId === null || blockId === null) {
     return null;
@@ -552,32 +557,6 @@ export function parseNotificationPayload(
       return parseTaskMoveRequestPayload(value);
     default:
       return null;
-  }
-}
-
-/**
- * Derives a typed `NotificationPayload` from a `NotificationEvent` stored in
- * the shared notification-room schema. Comment-thread events carry epic +
- * artifact + thread context; permission events carry only the epic.
- */
-export function buildPayloadFromEvent(
-  event: NotificationEvent,
-): NotificationPayload {
-  switch (event.kind) {
-    case NOTIFICATION_EVENT_TYPES.INVITED:
-    case NOTIFICATION_EVENT_TYPES.ROLE_CHANGED:
-    case NOTIFICATION_EVENT_TYPES.REVOKED:
-      return { kind: "epic", epicId: event.epicId };
-    case NOTIFICATION_EVENT_TYPES.THREAD_CREATED:
-    case NOTIFICATION_EVENT_TYPES.COMMENT_ADDED:
-    case NOTIFICATION_EVENT_TYPES.THREAD_RESOLVED:
-    case NOTIFICATION_EVENT_TYPES.THREAD_DELETED:
-      return {
-        kind: "artifact",
-        epicId: event.epicId,
-        artifactId: event.artifactId,
-        threadId: event.threadId,
-      };
   }
 }
 

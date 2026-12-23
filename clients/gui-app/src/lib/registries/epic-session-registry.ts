@@ -915,6 +915,7 @@ export function drainEpicUnsyncedEdits(epicId: string): void {
  * go with them. Any other way a tab leaves keeps them for the next open.
  */
 export function discardEpicDeviceCopy(epicId: string): void {
+  registry.discardCanvasEdits(epicId);
   registry.discardHeldBodies(epicId);
 }
 

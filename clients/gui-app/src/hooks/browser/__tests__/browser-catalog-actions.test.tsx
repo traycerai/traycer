@@ -28,6 +28,9 @@ const mocks = vi.hoisted(() => ({
   userId: vi.fn<() => string | null>(),
 }));
 
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: () => null,
+}));
 vi.mock(
   "@traycer-clients/shared/host-client/remote-fetcher",
   async (importOriginal) => {

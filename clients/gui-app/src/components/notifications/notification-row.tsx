@@ -63,10 +63,6 @@ import {
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { HOST_NOTIFICATION_PENDING_PROMPT_KINDS } from "@traycer/protocol/host/notifications/host-notifications";
 import { a2aReviewPendingTitle } from "@traycer/protocol/host/notifications/presentation";
-import {
-  type NotificationEvent,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
 
 interface NotificationRowVirtualPlacement {
   readonly index: number;
@@ -759,9 +755,6 @@ const INVITE_COLOR = "text-primary";
  * (no background tint, no icon-tile), matching the approved flat visual
  * contract. */
 function notificationRowGlyph(row: MergedNotificationRow): RowGlyph {
-  if (row.globalEntry !== null) {
-    return globalEventGlyph(row.globalEntry.event);
-  }
   if (row.appLocalKind !== null) {
     const tone =
       row.appLocalKind === "terminal.closed" ||
@@ -900,28 +893,4 @@ function hostNotificationSemanticIcon(
 ): LucideIcon | null {
   if (row.hostKind === "workspace.operation.failed") return FolderX;
   return null;
-}
-
-function globalEventGlyph(event: NotificationEvent): RowGlyph {
-  switch (event.kind) {
-    case NOTIFICATION_EVENT_TYPES.INVITED:
-      return { icon: UserPlus, colorClassName: INVITE_COLOR };
-    case NOTIFICATION_EVENT_TYPES.ROLE_CHANGED:
-      return { icon: Shield, colorClassName: INVITE_COLOR };
-    case NOTIFICATION_EVENT_TYPES.REVOKED:
-      return { icon: UserMinus, colorClassName: FAILURE_COLOR };
-    case NOTIFICATION_EVENT_TYPES.THREAD_CREATED:
-      return { icon: MessageSquarePlus, colorClassName: NEUTRAL_COLOR };
-    case NOTIFICATION_EVENT_TYPES.COMMENT_ADDED:
-      return { icon: MessageCircle, colorClassName: NEUTRAL_COLOR };
-    case NOTIFICATION_EVENT_TYPES.THREAD_RESOLVED:
-      return { icon: CheckCircle2, colorClassName: SUCCESS_COLOR };
-    case NOTIFICATION_EVENT_TYPES.THREAD_DELETED:
-      return { icon: MessageSquareX, colorClassName: FAILURE_COLOR };
-    default:
-      // Fall through to a safe neutral fallback rather than an exhaustive
-      // `never` assertion - a server-added event kind must degrade, not
-      // crash the renderer on a client that hasn't upgraded yet.
-      return { icon: Bell, colorClassName: NEUTRAL_COLOR };
-  }
 }

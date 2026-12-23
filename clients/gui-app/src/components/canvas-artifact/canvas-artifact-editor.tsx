@@ -33,14 +33,10 @@ import type {
   CanvasNote,
   CanvasLayoutSnapshot,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
-import type { Awareness } from "y-protocols/awareness";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
-import type {
-  CanvasLayoutStorePort,
-  CanvasPresenceSnapshot,
-} from "./canvas-layout-store";
+import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 import { useCanvasLayoutState } from "./use-canvas-layout";
 import {
   boardFrame,
@@ -83,10 +79,16 @@ import { useCanvasPointer } from "./use-canvas-pointer";
 import { resizedNote } from "./canvas-geometry";
 import { CanvasDrawingLayer } from "./canvas-drawing-layer";
 import { CanvasMovingLayer } from "./canvas-moving-layer";
-import { focusForPress, wheelOrigin } from "@/lib/canvas-page";
+import {
+  focusCanvasAround,
+  focusForPress,
+  isElement,
+  wheelOrigin,
+} from "@/lib/canvas-page";
 import { isRelayedGuestFramePress } from "@/lib/guest-frame-press-relay";
 import { CanvasNoteProperties } from "./canvas-note-toolbar";
 import type { CanvasFrameEvents } from "./canvas-frame";
+import { finishCanvasTyping } from "./finish-canvas-typing";
 import "@xyflow/react/dist/style.css";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -154,7 +156,6 @@ export interface CanvasArtifactEditorProps {
   readonly onAddError?: (path: string, error: CanvasPageError) => void;
   readonly artifactId: string;
   readonly store: CanvasLayoutStorePort;
-  readonly awareness: Awareness | null;
   readonly user: CollabUser;
   readonly sourceForBoard: (path: string) => SandboxSource | null;
   /** The committed manifest's paths; see {@link canvasPageItems}. */
@@ -204,6 +205,17 @@ function handleCanvasUndo(
   event.stopPropagation();
   if (event.shiftKey) store.redo();
   else store.undo();
+  // That can take away the note that has the keyboard.
+  const noteId = isElement(event.target)
+    ? event.target
+        .closest<HTMLElement>('[data-id^="note:"]')
+        ?.dataset.id?.slice("note:".length)
+    : undefined;
+  if (
+    noteId !== undefined &&
+    !Object.hasOwn(store.getLatestLayout().notes, noteId)
+  )
+    focusCanvasAround(event.target);
   return true;
 }
 function notePosition(note: CanvasNote): CanvasPoint {
@@ -212,13 +224,6 @@ function notePosition(note: CanvasNote): CanvasPoint {
     y: Math.min(note.y ?? 0, note.y2 ?? note.y ?? 0),
   };
 }
-const EMPTY_REMOTE_PRESENCE: CanvasPresenceSnapshot = {
-  cursors: [],
-  drags: [],
-};
-const getEmptyRemotePresence = (): CanvasPresenceSnapshot =>
-  EMPTY_REMOTE_PRESENCE;
-const noopSubscribe = (): (() => void) => () => undefined;
 
 function buildLiveDragItems(
   draggedNodes: readonly CanvasFlowNode[],
@@ -659,13 +664,10 @@ function useRemoteCanvasPresence(
   readonly remoteBoardDrags: ReadonlyMap<string, CanvasDragItemWire>;
   readonly remoteNoteDrags: ReadonlyMap<string, CanvasDragItemWire>;
 } {
-  const subscribe = presence === null ? noopSubscribe : presence.subscribe;
-  const getSnapshot =
-    presence === null ? getEmptyRemotePresence : presence.getSnapshot;
   const remotePresence = useSyncExternalStore(
-    subscribe,
-    getSnapshot,
-    getSnapshot,
+    presence.subscribe,
+    presence.getSnapshot,
+    presence.getSnapshot,
   );
   return useMemo(() => {
     const boards = new Map<string, CanvasDragItemWire>();
@@ -867,7 +869,6 @@ function CanvasWriteStatusBanner({
 function CanvasEditorSurface({
   artifactId,
   store,
-  awareness,
   user,
   sourceForBoard,
   boardFiles,
@@ -935,6 +936,15 @@ function CanvasEditorSurface({
     Readonly<Record<string, NodeInteraction | undefined>>
   >({});
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  // Finish the focused inline edit before the read-only render removes it.
+  useLayoutEffect(
+    () =>
+      store.subscribe(() => {
+        if (!store.getSnapshot().readOnly) return;
+        if (surfaceRef.current !== null) finishCanvasTyping(surfaceRef.current);
+      }),
+    [store],
+  );
   const stageRef = useRef<HTMLDivElement>(null);
   const overlayLayerRef = useRef<HTMLDivElement>(null);
   const boardFramesRef = useRef(new Map<string, HTMLIFrameElement>());
@@ -964,9 +974,7 @@ function CanvasEditorSurface({
     getResolvedTheme,
   );
   const pointer = useCanvasPointer({
-    awareness,
     presence: store.presence,
-    artifactId,
     page,
     user,
   });
@@ -977,13 +985,13 @@ function CanvasEditorSurface({
   const dragPublisher = useMemo(
     () =>
       createCursorThrottle<readonly CanvasDragItemWire[]>((dragItems) => {
-        store.presence?.publishDrag(page, user, dragItems);
+        store.presence.publishDrag(page, user, dragItems);
       }),
     [store.presence, page, user],
   );
   const endLiveDrag = useCallback((): void => {
     dragPublisher.cancel();
-    store.presence?.endDrag(page);
+    store.presence.endDrag(page);
   }, [dragPublisher, store.presence, page]);
   useEffect(() => endLiveDrag, [endLiveDrag]);
   useEffect(() => {
@@ -1602,8 +1610,12 @@ function CanvasEditorSurface({
       stopPlay,
       playingBoard,
       navigation,
-      renameBoard: (path, title) => store.renameBoard(path, title),
+      renameBoard: (path, title) => {
+        if (!viewOnly && activeStore.current === store)
+          store.renameBoard(path, title);
+      },
       setNoteText: (id, text) => {
+        if (viewOnly || activeStore.current !== store) return;
         if (Object.hasOwn(snapshot.notes, id)) store.setNoteText(id, text);
       },
       updateNote: (id, patch) => {
@@ -1676,6 +1688,7 @@ function CanvasEditorSurface({
       onAddError,
       store,
       snapshot,
+      viewOnly,
       editingNote,
       commenting,
       openFullscreen,
@@ -1745,6 +1758,7 @@ function CanvasEditorSurface({
     if (selectedNotes.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
+    focusCanvasAround(event.target);
     store.removeNotes(selectedNotes.map((node) => node.data.path));
   };
   // Most-local first: an armed tool disarms, then the selection steps out
@@ -1816,6 +1830,7 @@ function CanvasEditorSurface({
         >
           <div
             ref={setSurfaceRef}
+            data-canvas-surface=""
             data-canvas-fullscreen={presentation.fullscreen || undefined}
             role="application"
             tabIndex={-1}
@@ -1993,7 +2008,7 @@ function CanvasEditorSurface({
                         setSettledViewport(value);
                     }}
                     onNodeDrag={(_event, node, dragged) => {
-                      if (readOnly || store.presence === null) return;
+                      if (readOnly) return;
                       const dragItems = buildLiveDragItems(
                         dragged.length === 0 ? [node] : dragged,
                         snapshot,
@@ -2072,9 +2087,7 @@ function CanvasEditorSurface({
                     {presentation.fullscreen ? null : (
                       <>
                         <CanvasCursors
-                          awareness={awareness}
                           presence={store.presence}
-                          artifactId={artifactId}
                           page={page}
                           viewport={viewport}
                         />

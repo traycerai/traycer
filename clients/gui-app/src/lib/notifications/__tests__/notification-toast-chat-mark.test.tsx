@@ -40,7 +40,6 @@ function buildRow(
     payload: { kind: "chat", epicId: EPIC_ID, chatId },
     hostKind: "agent.stopped",
     appLocalKind: null,
-    globalEntry: null,
     severity: "done",
     outcome: "completed",
     resolvedAt: null,

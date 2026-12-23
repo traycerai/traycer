@@ -140,13 +140,8 @@ export interface HostCopyReport {
    */
   readonly copyReport: number | null;
   /**
-   * The report said `serving: false` with a copy version. The host then
-   * serves that stream the copy delta and leaves it out of its per-user lane
-   * answer (`CloudLanePresence.servesUser`), so the `home: "local"` arms of
-   * this client's own unary calls to it no longer follow this client's lane:
-   * a bulk write that must reach the whole origin while the lane is down
-   * leaves `home` out instead. A `serving: null` report (the host's own
-   * relay is the lane) stays in that answer and keeps `home: "local"`.
+   * A reader of a copy delta can see rows backed by the cloud account.
+   * Marking those rows read still requires a current cloud verdict.
    */
   readonly deltaReader: boolean;
 }

@@ -581,13 +581,6 @@ async function serve(
       throw new TypeError(`Invalid request for ${call.kind}`);
     }
     switch (call.kind) {
-      case "attachment/read": {
-        const reply = await handlers["attachment/read"](call.request);
-        return {
-          result: { outcome: "ok", value: reply.value },
-          transfer: reply.transfer,
-        };
-      }
       case "body/materialize": {
         const reply = await handlers["body/materialize"](call.request);
         return {
@@ -639,20 +632,6 @@ async function serve(
       }
       case "body/update": {
         const reply = await handlers["body/update"](call.request);
-        return {
-          result: { outcome: "ok", value: reply.value },
-          transfer: reply.transfer,
-        };
-      }
-      case "attachment/await": {
-        const reply = await handlers["attachment/await"](call.request);
-        return {
-          result: { outcome: "ok", value: reply.value },
-          transfer: reply.transfer,
-        };
-      }
-      case "attachment/cancel": {
-        const reply = await handlers["attachment/cancel"](call.request);
         return {
           result: { outcome: "ok", value: reply.value },
           transfer: reply.transfer,

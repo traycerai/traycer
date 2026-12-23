@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, type CSSProperties } from "react";
 import { parse, wcagContrast } from "culori";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import { focusCanvasAround } from "@/lib/canvas-page";
 import { cn } from "@/lib/utils";
 import { CanvasImage } from "./canvas-image";
 import { penOutline } from "./canvas-geometry";
@@ -115,7 +116,7 @@ function CanvasTextNote({
   readonly viewOnly: boolean | undefined;
   readonly editing: boolean | undefined;
   readonly onEdit: (() => void) | undefined;
-  readonly onCommit: (text: string) => void;
+  readonly onCommit: (text: string | null) => void;
   readonly onGrow: ((height: number) => void) | undefined;
 }) {
   const title = note.type === "title";
@@ -268,13 +269,16 @@ function CanvasTextNoteEditor({
   onGrow,
 }: {
   readonly note: CanvasNote;
-  readonly onCommit: (text: string) => void;
+  readonly onCommit: (text: string | null) => void;
   readonly onGrow: ((height: number) => void) | undefined;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
+  const initialText = useRef("");
   useLayoutEffect(() => {
     const element = input.current;
     if (element === null) return;
+    // Compare with what the person saw, including an absent note shown as "".
+    initialText.current = element.value;
     element.focus({ preventScroll: true });
     element.setSelectionRange(element.value.length, element.value.length);
   }, []);
@@ -308,7 +312,10 @@ function CanvasTextNoteEditor({
           onGrow?.(event.currentTarget.scrollHeight);
         }
       }}
-      onBlur={(event) => onCommit(event.currentTarget.value)}
+      onBlur={(event) => {
+        const text = event.currentTarget.value;
+        onCommit(text === initialText.current ? null : text);
+      }}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (
@@ -317,7 +324,7 @@ function CanvasTextNoteEditor({
           !event.nativeEvent.isComposing
         ) {
           event.preventDefault();
-          event.currentTarget.blur();
+          focusCanvasAround(event.currentTarget);
         }
       }}
       onKeyUp={(event) => event.stopPropagation()}
@@ -339,7 +346,7 @@ export function CanvasNoteContent({
   readonly onEdit?: () => void;
   readonly onGrow?: (height: number) => void;
   readonly imageSource: SandboxSource | null;
-  readonly onCommit: (text: string) => void;
+  readonly onCommit: (text: string | null) => void;
 }) {
   if (note.type === "image")
     return (

@@ -29,6 +29,7 @@ type CustomScope = {
 export type CloseWindowOutcome = "proceed" | "native-close" | "cancelled";
 
 export interface QuitExitAttempt {
+  allowsCommit(): boolean;
   check(): Promise<boolean>;
   restorePresentation(): void;
 }
@@ -101,6 +102,9 @@ export class UnsyncedExitGate {
 
   private createQuitAttempt(scope: QuitScope): QuitExitAttempt {
     const restorePresentation = capturePresentation(this.bridge, null);
+    // The windows open when the person chose "Quit anyway". It covers their
+    // later edits too, but no window opened since.
+    let discarded: ReadonlySet<IpcManagedWindow> = new Set();
     return {
       check: () =>
         this.runSerialized(
@@ -198,6 +202,13 @@ export class UnsyncedExitGate {
                 target.record,
                 aggregatedRows,
                 true,
+                () => {
+                  discarded = new Set(
+                    this.bridge.windowRegistry
+                      .records()
+                      .map(({ window }) => window),
+                  );
+                },
               );
             } finally {
               unsubscribe();
@@ -205,6 +216,18 @@ export class UnsyncedExitGate {
           },
           false,
         ),
+      // The final drain has just refreshed every window's rows.
+      allowsCommit: () =>
+        this.bridge.windowRegistry
+          .records()
+          .every(
+            ({ windowId, window }) =>
+              window.isDestroyed() ||
+              discarded.has(window) ||
+              !this.bridge.unsyncedEditsSnapshots
+                .get(windowId)
+                ?.some((row) => row.isDirty && row.unsyncable),
+          ),
       restorePresentation,
     };
   }
@@ -277,6 +300,7 @@ export class UnsyncedExitGate {
     record: IpcWindowRecord,
     rows: UnsyncedEditsSnapshot,
     aggregated: boolean,
+    confirmDiscard: () => void,
   ): Promise<boolean> {
     try {
       const decision = await this.bridge.requestQuitDecision(
@@ -288,6 +312,7 @@ export class UnsyncedExitGate {
       if (decision === "proceed" && this.bridge.hasUnsyncedEdits()) {
         return false;
       }
+      if (decision === "userConfirmedDiscard") confirmDiscard();
       let proceed = false;
       applyQuitDecision(decision, {
         authorizeQuitAfterFlush: () => {
@@ -301,7 +326,9 @@ export class UnsyncedExitGate {
     } catch {
       if (this.bridge.isDisposed()) return false;
       if (!this.bridge.hasUnsyncedEdits()) return true;
-      return this.askQuitNatively();
+      const accepted = await this.askQuitNatively();
+      if (accepted) confirmDiscard();
+      return accepted;
     }
   }
 

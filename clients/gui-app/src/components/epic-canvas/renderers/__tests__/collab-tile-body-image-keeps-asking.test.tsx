@@ -847,17 +847,17 @@ describe("a ticket image on its own computer, through the real tile", () => {
     expect(imageState()).toBe("shown");
   });
 
-  it("guard: a security-epoch reset rebinds the body, and the image asks at once", async () => {
+  it("guard: a changed role keeps the body bound, and the image still arrives", async () => {
     const host = createHost(false);
     const { rig } = await openTile(host);
     await advance(3 * 60_000);
     expect(imageState()).toBe("unavailable");
-    host.land();
 
     await rig.statusReports(EPOCH, 2);
-    await rig.seedDoc(NODE.id, "guid-1");
-    await rig.bodyStreamOpened(NODE.id);
-    await advance(1_000);
+    expect(rig.adaptersOpened(NODE.id)).toBe(1);
+    expect(imageState()).toBe("unavailable");
+    host.land();
+    await advance(61_000);
 
     expect(imageState()).toBe("shown");
   });

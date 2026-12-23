@@ -1,4 +1,4 @@
-import type { Schema } from "@tiptap/pm/model";
+import type { Mark, Schema } from "@tiptap/pm/model";
 import { readArtifactMark } from "@/editor-core/read-artifact-document";
 import * as Y from "yjs";
 import { canonicalJsonStringify } from "@traycer/protocol/persistence/chat-sync/json";
@@ -7,6 +7,7 @@ import {
   type BodyBlockTarget,
   type ChildPlacement,
 } from "@/lib/editor/place-uncovered-body-changes";
+import { joinTypedText } from "@/lib/editor/join-typed-text";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 
 type TextOperation =
@@ -73,6 +74,7 @@ function textRuns(schema: Schema, text: Y.XmlText) {
     return {
       text,
       start,
+      content: op.insert,
       length: op.insert.length,
       marks: Object.entries(isRecord(op.attributes) ? op.attributes : {}).map(
         ([name, value]) => ({
@@ -146,6 +148,132 @@ function writeText(
   }
 }
 
+type CharacterMarks = ReadonlyMap<string, { value: unknown; mark: Mark }>;
+
+interface MarkedCharacter {
+  readonly text: Y.XmlText;
+  readonly offset: number;
+  readonly character: string;
+  readonly marks: CharacterMarks;
+}
+
+function markedCharacters(
+  schema: Schema,
+  leaves: readonly Y.XmlText[],
+): MarkedCharacter[] {
+  return leaves
+    .flatMap((leaf) => textRuns(schema, leaf))
+    .flatMap(({ text, start, content, marks }) => {
+      const values = new Map(
+        marks.map(({ name, value, mark }) => [name, { value, mark }]),
+      );
+      let offset = start;
+      return Array.from(content, (character) => {
+        const at = offset;
+        offset += character.length;
+        return { text, offset: at, character, marks: values };
+      });
+    });
+}
+
+/** What the writer changed in one character's marks and the seed lacks. */
+function markChanges(
+  base: CharacterMarks,
+  local: CharacterMarks,
+  seed: CharacterMarks,
+): Record<string, unknown> {
+  const changed: Record<string, unknown> = {};
+  for (const name of base.keys())
+    if (!local.has(name) && seed.has(name)) changed[name] = null;
+  for (const [name, { value, mark }] of local)
+    if (!base.get(name)?.mark.eq(mark) && !seed.get(name)?.mark.eq(mark))
+      changed[name] = value;
+  return changed;
+}
+
+/** Text both changed: the seed's characters stay, with their identities, and
+ * the writer's additions, deletions and marks are written among them. What of
+ * the writer's `landed` in the seed counts as text both started from. */
+function writeJoinedText(
+  schema: Schema,
+  {
+    base,
+    local,
+    leaves: seed,
+    landed,
+  }: Omit<Extract<ChildPlacement, { kind: "joined-run" }>, "kind" | "seed">,
+): void {
+  const noMarks: CharacterMarks = new Map();
+  const ours = markedCharacters(schema, local);
+  const start = markedCharacters(schema, base);
+  const before =
+    landed === null
+      ? start
+      : [
+          ...start.slice(0, landed.from),
+          ...ours
+            .slice(landed.from, landed.to)
+            .map((typed) => ({ ...typed, marks: noMarks })),
+          ...start.slice(landed.from),
+        ];
+  const theirs = markedCharacters(schema, seed);
+  const characters = (list: readonly MarkedCharacter[]): string[] =>
+    list.map(({ character }) => character);
+  const steps = joinTypedText(
+    characters(before),
+    characters(ours),
+    characters(theirs),
+  );
+  let place = { text: seed[0], offset: 0 };
+  const writes: (() => void)[] = [];
+  let added = { text: "", marks: noMarks };
+  const flush = (): void => {
+    if (added.text === "") return;
+    const { text, marks } = added;
+    const { text: leaf, offset } = place;
+    const values = Object.fromEntries(
+      [...marks].map(([name, { value }]) => [name, value]),
+    );
+    writes.push(() => leaf.insert(offset, text, values));
+    added = { text: "", marks: noMarks };
+  };
+  for (const step of steps) {
+    if (step.kind === "add" || step.kind === "space") {
+      const next =
+        step.kind === "add"
+          ? ours[step.local]
+          : { character: " ", marks: noMarks };
+      if (!sameMarks(added.marks, next.marks)) flush();
+      added = { text: added.text + next.character, marks: next.marks };
+      continue;
+    }
+    flush();
+    const { text, offset, character, marks } = theirs[step.saved];
+    place = { text, offset: offset + character.length };
+    if (step.kind === "remove") {
+      writes.push(() => text.delete(offset, character.length));
+    } else if (step.local !== null) {
+      const changed = markChanges(
+        step.base === null ? noMarks : before[step.base].marks,
+        ours[step.local].marks,
+        marks,
+      );
+      if (Object.keys(changed).length > 0)
+        writes.push(() => text.format(offset, character.length, changed));
+    }
+  }
+  flush();
+  // From the end, so that no write moves the place of one still to come.
+  for (const write of writes.toReversed()) write();
+}
+
+function sameMarks(left: CharacterMarks, right: CharacterMarks): boolean {
+  return (
+    left.size === right.size &&
+    [...left].every(([name, { mark }]) => right.get(name)?.mark.eq(mark))
+  );
+}
+
 function writeAttributes(
   base: Y.XmlElement,
   local: Y.XmlElement,
@@ -212,7 +340,7 @@ export function writeBodyChildren(
   translated: Map<string, BodyBlockTarget> | undefined,
 ): void {
   const retained = new Set(
-    plan.flatMap((part) => (part.kind === "insert" ? [] : [part.seed])),
+    plan.flatMap((part) => ("seed" in part ? [part.seed] : [])),
   );
   const old = parent.toArray();
   for (let index = old.length - 1; index >= 0; index--) {
@@ -245,6 +373,15 @@ export function writeBodyChildren(
       case "text-run":
         writeText(schema, part.base, part.local, part.leaves);
         break;
+      case "joined-run":
+        writeJoinedText(schema, part);
+        break;
+      case "typed-run": {
+        const leaf = new Y.XmlText();
+        parent.insert(index, [leaf]);
+        writeJoinedText(schema, { ...part, leaves: [leaf], landed: null });
+        break;
+      }
       case "keep":
         recordPeerMatch(part, translated);
         break;

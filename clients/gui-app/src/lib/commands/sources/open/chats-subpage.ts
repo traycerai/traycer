@@ -63,6 +63,7 @@ import {
 import { readChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { hostRefusesEpicStore } from "@/lib/chats/host-older-than-data-refusals";
+import { TEAM_COMPUTER_LABEL } from "@/lib/chats/locked-row-copy";
 import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
 import {
   cloudChatLastActiveAt,
@@ -204,7 +205,7 @@ function ownerLabelFor(
 ): string | null {
   if (ownedByViewer) return null;
   if (ownerUserId !== null && ownerUserId.startsWith("env_")) {
-    return "Team computer";
+    return TEAM_COMPUTER_LABEL;
   }
   return collaboratorDisplayName(collaboratorRows, ownerUserId) ?? "Teammate";
 }

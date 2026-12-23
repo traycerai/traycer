@@ -330,6 +330,9 @@ function nextSchema(reader: boolean) {
   );
 }
 
+const connectorReturnNextSchema = lazySchema(() => nextSchema(false));
+const connectorReturnNextReaderSchema = lazySchema(() => nextSchema(true));
+
 // Project at every depth. A future field in a picker entry must not
 // reach the app's stored view of the attempt.
 function resultSchema(reader: boolean) {
@@ -378,8 +381,8 @@ function resultSchema(reader: boolean) {
         : githubCommittedLinkSchema
       ).nullable(),
       next: reader
-        ? nextSchema(true).optional().catch(undefined)
-        : nextSchema(false).optional(),
+        ? connectorReturnNextReaderSchema.optional().catch(undefined)
+        : connectorReturnNextSchema.optional(),
     }).refine(
       ({ githubLink, actionSnapshot, next }) =>
         (githubLink === null ||

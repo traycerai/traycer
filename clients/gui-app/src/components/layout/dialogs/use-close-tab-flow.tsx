@@ -25,6 +25,7 @@ import type { HeaderTab, TabRef } from "@/stores/tabs/types";
 import { useTabCloseCommand } from "@/components/layout/tabs/use-tab-close-command";
 import { useNeighborTabPicker } from "@/components/layout/tabs/use-neighbor-tab-picker";
 import { useUnsyncedCloseDialog } from "@/components/layout/dialogs/use-unsynced-close-dialog";
+import { finishCanvasTyping } from "@/components/canvas-artifact/finish-canvas-typing";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import { discardEpicDeviceCopyOnClose } from "@/lib/registries/epic-session-registry";
@@ -70,6 +71,7 @@ export function useCloseTabFlow(): CloseTabFlow {
 
   const requestCloseTab = useCallback(
     (tab: HeaderTab) => {
+      finishCanvasTyping(document);
       // Read before the prompt, because the prompt is what turns a dirty tab
       // into a confirmed one.
       const confirmed = tabRequiresCloseConfirm(tab)

@@ -52,6 +52,10 @@ import {
   managedGithubServer,
   releasedGithubRow,
 } from "./environment-connectors-support";
+import {
+  headingOver,
+  rowActions,
+} from "./environment-connectors-plain-row-support";
 
 describe("GitHub accounts on the Connectors page", () => {
   it("shows every account's login and its own status, mixed", async () => {
@@ -457,29 +461,25 @@ describe("GitHub beside the tools read", () => {
     },
   });
 
-  it("keeps an existing custom GitHub row as an Enabled switch and Remove, and hides managed rows", async () => {
+  it("gives an existing custom GitHub row Disconnect alone, which asks first, and hides managed rows", async () => {
     const first = githubAccount(1, {});
     const world = newWorld([first]);
     world.servers = [
       oauthAuthnServer(custom, "CONNECTED", true),
       managedGithubServer(first),
     ];
-    renderPage(mountGithub(world, "editor", [custom], []));
+    const harness = mountGithub(world, "editor", [custom], []);
+    renderPage(harness);
 
     const github = await githubItem();
-    await within(github).findByRole("button", { name: "Remove Old GitHub" });
+    await within(github).findByRole("button", { name: "Disconnect" });
     const row = serverCard(github, "Old GitHub");
     expect(
       within(row).getByRole("button", { name: /^Old GitHub/u }),
     ).toHaveProperty("disabled", true);
-
-    expect(
-      within(row).getByRole("switch", { name: "Old GitHub" }),
-    ).toBeTruthy();
-    expect(within(row).queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(
-      within(row).queryByRole("button", { name: "Disconnect" }),
-    ).toBeNull();
+    // Its name button is disabled: a legacy GitHub card never opens.
+    expect(rowActions(row)).toEqual(["Old GitHub", "Disconnect"]);
+    expect(within(row).queryByRole("switch")).toBeNull();
     // The managed account's server is the GitHub row's: no whole-server
     // switch, edit or Remove of its own.
     const managed = managedGithubServer(first).name;
@@ -487,6 +487,16 @@ describe("GitHub beside the tools read", () => {
     expect(
       screen.queryByRole("button", { name: `Remove ${managed}` }),
     ).toBeNull();
+
+    fireEvent.click(within(row).getByRole("button", { name: "Disconnect" }));
+    expect(
+      within(await screen.findByRole("dialog")).getByText(
+        "Disconnect Old GitHub?",
+      ),
+    ).toBeTruthy();
+    expect(
+      harness.cloudRequests.filter((request) => request.method !== "GET"),
+    ).toEqual([]);
   });
 
   const legacy = declaredServer({
@@ -566,38 +576,55 @@ describe("GitHub beside the tools read", () => {
     return mounted;
   }
 
-  async function legacySwitch(): Promise<HTMLElement> {
-    const github = await githubItem();
-    return within(serverCard(github, "Legacy GitHub")).getByRole("switch", {
-      name: "Legacy GitHub",
-    });
+  async function legacyCard(): Promise<HTMLElement> {
+    return serverCard(await githubItem(), "Legacy GitHub");
   }
 
-  it("lists a legacy token server under GitHub beside a live account, switches it on with an item PUT and off with a toggles PATCH then an item DELETE", async () => {
+  async function turnLegacyOn(): Promise<void> {
+    await userEvent.click(
+      within(await legacyCard()).getByRole("button", {
+        name: "Turn on Legacy GitHub",
+      }),
+    );
+    await waitFor(async () =>
+      expect(rowActions(await legacyCard())).toEqual([
+        "Legacy GitHub",
+        "Disconnect",
+      ]),
+    );
+  }
+
+  /** Disconnect on the legacy server: it asks, sending nothing more, then removes. */
+  async function disconnectLegacy(
+    writes: () => readonly unknown[],
+  ): Promise<void> {
+    const sent = writes().length;
+    fireEvent.click(
+      within(await legacyCard()).getByRole("button", { name: "Disconnect" }),
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText("Disconnect Legacy GitHub?")).toBeTruthy();
+    expect(writes()).toHaveLength(sent);
+    const confirm = dialog.getByRole("button", { name: "Disconnect" });
+    await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
+    fireEvent.click(confirm);
+  }
+
+  it("lists a switched-off legacy token server under GitHub beside a live account, and Turn on restores it with an item PUT", async () => {
     const { writes } = await mountLegacy({
       accounts: [githubAccount(1, {})],
       item: false,
     });
-    const github = await githubItem();
-    const card = serverCard(github, "Legacy GitHub");
-    const toggle = await legacySwitch();
-    expect(toggle).toHaveProperty("disabled", false);
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(
-      within(card).getByRole("button", { name: "Remove Legacy GitHub" }),
-    ).toBeTruthy();
-    expect(within(card).queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(within(card).queryByRole("button", { name: /^Edit/u })).toBeNull();
+    const card = await legacyCard();
+    expect(rowActions(card)).toEqual([
+      "Legacy GitHub",
+      "Turn on Legacy GitHub",
+      "Disconnect",
+    ]);
+    expect(within(card).queryByRole("switch")).toBeNull();
     expect(within(card).queryByLabelText(/token/iu)).toBeNull();
 
-    await userEvent.click(toggle);
-    await waitFor(async () =>
-      expect((await legacySwitch()).getAttribute("aria-checked")).toBe("true"),
-    );
-    await userEvent.click(await legacySwitch());
-    await waitFor(async () =>
-      expect((await legacySwitch()).getAttribute("aria-checked")).toBe("false"),
-    );
+    await turnLegacyOn();
 
     expect(writes()).toEqual([
       {
@@ -611,41 +638,18 @@ describe("GitHub beside the tools read", () => {
           upload: null,
         },
       },
-      {
-        method: "PATCH",
-        path: `${MCP_SERVERS_PATH}/${legacy.serverId}`,
-        body: { toolToggles: {} },
-      },
-      {
-        method: "DELETE",
-        path: ITEMS_PATH,
-        body: { key: legacy.name, os: null, revision: 1, upload: null },
-      },
     ]);
   });
 
-  it("removes a legacy token server by deleting its item and then the server", async () => {
+  it("disconnects a legacy token server that is on by deleting its item and then the server", async () => {
     const { writes } = await mountLegacy({
       accounts: [githubAccount(1, {})],
       item: false,
     });
     const github = await githubItem();
-    await userEvent.click(await legacySwitch());
-    await waitFor(async () =>
-      expect((await legacySwitch()).getAttribute("aria-checked")).toBe("true"),
-    );
+    await turnLegacyOn();
 
-    fireEvent.click(
-      within(serverCard(github, "Legacy GitHub")).getByRole("button", {
-        name: "Remove Legacy GitHub",
-      }),
-    );
-    const confirm = within(await screen.findByRole("dialog")).getByRole(
-      "button",
-      { name: "Remove server" },
-    );
-    await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
-    fireEvent.click(confirm);
+    await disconnectLegacy(writes);
 
     await waitFor(() =>
       expect(within(github).queryByText("Legacy GitHub")).toBeNull(),
@@ -662,27 +666,76 @@ describe("GitHub beside the tools read", () => {
   });
 
   it.each([
-    { item: true, group: "Connected" },
-    { item: false, group: "Available" },
+    {
+      holding: "a pasted token that is on",
+      item: true,
+      signedIn: true,
+      group: "Connected",
+      turnOn: false,
+    },
+    {
+      holding: "a pasted token that is off",
+      item: false,
+      signedIn: true,
+      group: "Connected",
+      turnOn: true,
+    },
+    {
+      holding: "no sign-in",
+      item: false,
+      signedIn: false,
+      group: "Available",
+      turnOn: false,
+    },
   ])(
-    "lists GitHub under $group with no App account and a legacy token server whose item is $item",
-    async ({ item, group }) => {
-      await mountLegacy({ accounts: [], item });
+    "lists GitHub under $group with no App account and a legacy server holding $holding",
+    async ({ item, signedIn, group, turnOn }) => {
+      const { harness, world } = legacyHarness({ accounts: [], item });
+      if (!signedIn)
+        world.servers = [
+          oauthAuthnServer(
+            declaredServer({ ...legacy, item: null }),
+            "DISCONNECTED",
+            false,
+          ),
+        ];
+      await teamPageSignedIn();
+      admitCurrentUserToTeamWindow();
+      renderPage(harness);
 
       const github = await githubItem();
-      await within(github).findByRole("switch", { name: "Legacy GitHub" });
+      await within(github).findByText("Legacy GitHub");
 
       // Group headings draw once loading ends.
-      await waitFor(() => {
-        const siblings = [...(github.parentElement?.children ?? [])];
-        const heading = siblings
-          .slice(0, siblings.indexOf(github))
-          .filter((sibling) => sibling.getAttribute("role") === "presentation")
-          .at(-1);
-        expect(heading?.textContent.startsWith(group)).toBe(true);
-      });
+      await waitFor(() =>
+        expect(headingOver(github).startsWith(group)).toBe(true),
+      );
+      expect(
+        within(await legacyCard()).queryByRole("button", {
+          name: "Turn on Legacy GitHub",
+        }) !== null,
+      ).toBe(turnOn);
     },
   );
+
+  it("gives a viewer no Turn on or Disconnect on a switched-off legacy token server", async () => {
+    const off = declaredServer({ ...legacy, item: null });
+    const world = newWorld([]);
+    world.servers = [
+      { ...authnMcpServer(off), status: "CONNECTED", authType: "PAT" },
+    ];
+    renderPage(mountGithub(world, "viewer", [off], []));
+
+    const github = await githubItem();
+    await within(github).findByText("Legacy GitHub");
+    await waitFor(() =>
+      expect(headingOver(github).startsWith("Connected")).toBe(true),
+    );
+    const card = await legacyCard();
+    // Its name button carries the line that says it is off.
+    expect(rowActions(card)).toEqual(["Legacy GitHubDisabled"]);
+    expect(within(card).queryByRole("switch")).toBeNull();
+  });
 
   it("shows Differs on the overriding host on a legacy token server", async () => {
     const { harness, world } = legacyHarness({
@@ -727,24 +780,14 @@ describe("GitHub beside the tools read", () => {
     ).toContain("Differs on Mac mini");
   });
 
-  it("removes a legacy token server that was never switched on with only the server DELETE", async () => {
+  it("disconnects a legacy token server that was never switched on with only the server DELETE", async () => {
     const { writes } = await mountLegacy({
       accounts: [githubAccount(1, {})],
       item: false,
     });
     const github = await githubItem();
 
-    fireEvent.click(
-      within(serverCard(github, "Legacy GitHub")).getByRole("button", {
-        name: "Remove Legacy GitHub",
-      }),
-    );
-    const confirm = within(await screen.findByRole("dialog")).getByRole(
-      "button",
-      { name: "Remove server" },
-    );
-    await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
-    fireEvent.click(confirm);
+    await disconnectLegacy(writes);
 
     await waitFor(() =>
       expect(within(github).queryByText("Legacy GitHub")).toBeNull(),
