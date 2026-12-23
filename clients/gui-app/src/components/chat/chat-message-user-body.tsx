@@ -1087,7 +1087,10 @@ function UserMessageDisplayView({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
-  const [isOverflowing, setIsOverflowing] = useState(false);
+  // Null until measured, and capped until then: the transcript measures a row
+  // in the commit that mounts it, and one first drawn at its full height moves
+  // the reader by that height.
+  const [isOverflowing, setIsOverflowing] = useState<boolean | null>(null);
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
   const pointerBubbles = useCourierPointerBubbles();
@@ -1137,7 +1140,8 @@ function UserMessageDisplayView({
   // Only clamp while collapsed; expanding drops both the height cap and the
   // bottom fade so the full prompt is readable in place. The overflow probe
   // keeps measuring the (now uncapped) content, so the toggle stays visible.
-  const clamped = isOverflowing && !expanded;
+  const clamped = isOverflowing === true && !expanded;
+  const capped = isOverflowing !== false && !expanded;
   const findUnitId = chatFindMessageContentUnitId(message.id);
   // From the content as displayed, so each image is named by the label its
   // chip shows.
@@ -1218,7 +1222,7 @@ function UserMessageDisplayView({
               // Plain text is the person's own lines, which end the bubble's
               // last line of text where a time in its corner can share it.
               data-courier-stamp-text={displayContent === null ? "" : undefined}
-              style={clamped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
+              style={capped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
               // A key reaching a control under the fade shows all of it, so
               // the focus is never hidden, nor the text scrolled inside it.
               onFocus={
@@ -1242,7 +1246,7 @@ function UserMessageDisplayView({
                 {body}
               </SentImageBytesContext.Provider>
             </div>
-            {isOverflowing ? (
+            {isOverflowing === true ? (
               <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
             ) : null}
           </UserMessageStamp>
