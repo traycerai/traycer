@@ -30,7 +30,7 @@ export function HiddenTabsMenu(props: HiddenTabsMenuProps) {
   return (
     <div
       data-hidden-tabs-control={props.side}
-      className="flex min-w-9 shrink-0 items-center justify-center self-center"
+      className="flex w-9 shrink-0 items-center justify-center self-center"
     >
       {props.tabs.length > 0 ? <HiddenTabsPopover {...props} /> : null}
     </div>
@@ -47,7 +47,7 @@ function HiddenTabsPopover(props: HiddenTabsMenuProps) {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <TooltipWrapper
-          label={label}
+          label={`${label} · ${props.tabs.length} hidden ${props.tabs.length === 1 ? "tab" : "tabs"}`}
           side="bottom"
           sideOffset={4}
           align={align}
@@ -56,14 +56,16 @@ function HiddenTabsPopover(props: HiddenTabsMenuProps) {
             ref={triggerRef}
             type="button"
             variant="muted"
-            size="xs"
+            size="icon-sm"
             aria-label={label}
             aria-description={`${props.tabs.length} hidden ${props.tabs.length === 1 ? "tab" : "tabs"}`}
-            className="[-webkit-app-region:no-drag]"
+            className="w-9 [-webkit-app-region:no-drag]"
           >
-            <ChevronDown className="size-3.5" aria-hidden />
-            <span aria-hidden className="text-ui-xs tabular-nums">
-              {props.tabs.length}
+            <span className="flex items-center">
+              <ChevronDown className="size-3.5" aria-hidden />
+              <span aria-hidden className="text-ui-xs tabular-nums">
+                {props.tabs.length > 99 ? "99+" : props.tabs.length}
+              </span>
             </span>
           </Button>
         </TooltipWrapper>
@@ -92,7 +94,7 @@ function HiddenTabsPopover(props: HiddenTabsMenuProps) {
             placeholder="Search hidden tabs…"
             aria-label="Search hidden tabs"
           />
-          <CommandList>
+          <CommandList className="max-h-80">
             <CommandNoMatch things="tabs" empty={null} />
             <CommandGroup
               heading={`${props.tabs.length} hidden ${props.tabs.length === 1 ? "tab" : "tabs"}`}
@@ -124,6 +126,7 @@ function HiddenTabMenuItem(props: {
   const Icon = props.tab.icon;
   return (
     <CommandItem
+      className="h-8"
       value={tabRefKey(props.tab)}
       keywords={[displayName]}
       onSelect={props.onActivate}

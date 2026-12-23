@@ -1,0 +1,169 @@
+import { expect, test } from "@playwright/test";
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+test("bot actions clear either edge of the task panel and return focus", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 960, height: 900 });
+  for (const edge of ["left", "right"] as const) {
+    await page.goto(`${fixture("task-panel-bot-row")}?col=280&edge=${edge}`);
+    await page.waitForFunction("window.__botRowProbe?.ready === true");
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "20px";
+    });
+    const panel = page.getByTestId("panel-column");
+    const row = page.locator(
+      '[data-testid="task-panel-bot-row"][data-chat-id="bot-row-idle"]',
+    );
+    const trigger = row.getByTestId("epic-sidebar-more-bot-row-idle");
+    await row.hover();
+    await trigger.click();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await nextFrames(page, 2);
+    const [panelBox, menuBox] = await Promise.all([
+      panel.boundingBox(),
+      menu.boundingBox(),
+    ]);
+    if (panelBox === null || menuBox === null)
+      throw new Error("Panel or menu has no bounds");
+    if (edge === "left")
+      expect(menuBox.x).toBeGreaterThanOrEqual(panelBox.x + panelBox.width - 1);
+    else expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(panelBox.x + 1);
+    expect(menuBox.x).toBeGreaterThanOrEqual(0);
+    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(960);
+    await page.screenshot({
+      path: test.info().outputPath(`bot-menu-${edge}.png`),
+      animations: "disabled",
+    });
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+  }
+});
+
+test("new terminal stays in the window when neither side fits", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 960, height: 900 });
+  for (const edge of ["left", "right"] as const) {
+    await page.goto(
+      `${fixture("task-panel-bot-row")}?col=280&edge=${edge}&terminal=1&reserve=1`,
+    );
+    await page.waitForFunction("window.__botRowProbe?.ready === true");
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "20px";
+    });
+    const trigger = page.getByTestId("epic-terminals-panel-add");
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    const picker = page.getByTestId("new-terminal-picker-popover");
+    await expect(picker).toBeVisible();
+    await nextFrames(page, 2);
+    await expect(picker).toHaveAttribute("data-side", /^(top|bottom)$/);
+    const box = await picker.boundingBox();
+    if (box === null) throw new Error("Picker has no bounds");
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(960);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(900);
+    await expect(picker.locator(":focus")).toHaveCount(1);
+    await page.keyboard.press("Tab");
+    await expect(picker.locator(":focus")).toHaveCount(1);
+    await page.screenshot({
+      path: test.info().outputPath(`terminal-${edge}.png`),
+      animations: "disabled",
+    });
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+  }
+});
+
+test("artifact selection controls fit a narrow panel at large text", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 960, height: 900 });
+  await page.goto(fixture("task-column"));
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "20px";
+    window.__taskColumnProbe?.setSidebarWidthPx(280);
+    window.__taskColumnProbe?.setActivePanel("artifacts");
+  });
+  const panel = page.getByTestId("epic-sidebar-column");
+  await page.getByRole("button", { name: "More artifact actions" }).click();
+  await page.getByRole("menuitem", { name: "Select artifacts" }).click();
+  await page.getByRole("button", { name: "Select all", exact: true }).click();
+  const header = page.locator('[data-panel-header-mode="selection"]');
+  await expect(
+    header.getByTestId("epic-sidebar-artifact-selection-count"),
+  ).toBeVisible();
+  const box = await panel.boundingBox();
+  if (box === null) throw new Error("Missing panel bounds");
+  const controls = header.locator(
+    "button, [data-testid=epic-sidebar-artifact-selection-count]",
+  );
+  for (const control of await controls.all()) {
+    const bounds = await control.boundingBox();
+    if (bounds === null) throw new Error("Missing selection control bounds");
+    expect(bounds.x).toBeGreaterThanOrEqual(box.x - 1);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(box.x + box.width + 1);
+    expect(bounds.y).toBeGreaterThanOrEqual(
+      (await header.boundingBox())?.y ?? 0,
+    );
+  }
+  const exit = await header
+    .getByRole("button", { name: "Exit selection" })
+    .boundingBox();
+  const deselect = await header
+    .getByRole("button", { name: "Deselect all" })
+    .boundingBox();
+  if (exit === null || deselect === null)
+    throw new Error("Missing selection actions");
+  expect(
+    Math.abs(exit.y + exit.height / 2 - (deselect.y + deselect.height / 2)),
+  ).toBeLessThan(2);
+  await page.screenshot({
+    path: test.info().outputPath("artifact-selection-20px.png"),
+    animations: "disabled",
+  });
+});
+
+test("artifact actions open beyond either task panel edge", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const side of ["left", "right"] as const) {
+    await page.goto(`${fixture("task-column")}?side=${side}`);
+    await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setSidebarWidthPx(280);
+      window.__taskColumnProbe?.setActivePanel("artifacts");
+    });
+    const panel = page.getByTestId("epic-sidebar-column");
+    const trigger = page.getByRole("button", { name: "More artifact actions" });
+    await trigger.click();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitem")).toHaveText([
+      "Select artifacts",
+      "Collapse all",
+    ]);
+    await expect(menu.getByRole("separator")).toHaveCount(0);
+    await nextFrames(page, 2);
+    const [panelBox, menuBox] = await Promise.all([
+      panel.boundingBox(),
+      menu.boundingBox(),
+    ]);
+    if (panelBox === null || menuBox === null)
+      throw new Error("Missing artifact menu bounds");
+    if (side === "left")
+      expect(menuBox.x).toBeGreaterThanOrEqual(panelBox.x + panelBox.width - 1);
+    else expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(panelBox.x + 1);
+    await page.screenshot({
+      path: test.info().outputPath(`artifact-menu-${side}.png`),
+      animations: "disabled",
+    });
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+  }
+});

@@ -96,6 +96,42 @@ ${PIERRE_FILE_TREE_TRUNCATION_TOLERANCE_CSS}
 ${PIERRE_FILE_TREE_REVEAL_HIGHLIGHT_CSS}
 ${PIERRE_FILE_TREE_DESKTOP_TYPOGRAPHY_CSS}
 
+@media (min-width: 768px) {
+  :host {
+    --git-delta-added: var(--success);
+    --git-delta-deleted: var(--destructive);
+  }
+  [data-item-type="file"] > [data-item-section="git"] {
+    order: 1;
+    height: 1.25rem;
+    border-radius: 0.25rem;
+    font-size: var(--text-micro);
+    font-weight: 700;
+    line-height: 1;
+  }
+  [data-item-type="file"] > [data-item-section="icon"] { order: 2; }
+  [data-item-type="file"] > [data-item-section="content"] { order: 3; }
+  [data-item-type="file"] > [data-item-section="decoration"] { order: 4; }
+  [data-item-type="file"] > [data-item-section="action"] { order: 5; }
+  [data-item-git-status="modified"] > [data-item-section="git"] {
+    color: var(--warning-foreground);
+    background: color-mix(in srgb, var(--warning) 10%, transparent);
+  }
+  [data-item-git-status="added"] > [data-item-section="git"],
+  [data-item-git-status="untracked"] > [data-item-section="git"] {
+    color: var(--success);
+    background: color-mix(in srgb, var(--success) 10%, transparent);
+  }
+  [data-item-git-status="deleted"] > [data-item-section="git"] {
+    color: var(--destructive);
+    background: color-mix(in srgb, var(--destructive) 10%, transparent);
+  }
+  [data-item-git-status="renamed"] > [data-item-section="git"] {
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 10%, transparent);
+  }
+}
+
 [data-item-type="file"] [data-item-section="icon"] {
   opacity: 0.9;
 }

@@ -145,6 +145,39 @@ for (const width of [1400, 1100, 900, 800, 768]) {
   });
 }
 
+test("describes the hidden tab count while its tooltip is open", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  await open(page, "placement=top&account=1");
+  await page.evaluate(() => window.__appColumnTopProbe?.openTabs(12));
+  const trigger = page.getByRole("button", {
+    name: "Tabs hidden to the right",
+  });
+  await expect(trigger).toBeVisible();
+  await trigger.focus();
+  await expect(trigger).toHaveAccessibleDescription(/\d+ hidden tabs?/);
+  await trigger.click();
+  await expect(
+    page.getByRole("combobox", { name: "Search hidden tabs" }),
+  ).toBeVisible();
+  const list = page.locator("[cmdk-list]");
+  const eighth = list.locator("[cmdk-item]").nth(7);
+  await expect(eighth).toBeAttached();
+  const [listBox, rowBox] = await Promise.all([
+    list.boundingBox(),
+    eighth.boundingBox(),
+  ]);
+  if (listBox === null || rowBox === null)
+    throw new Error("Missing hidden-tab list geometry");
+  expect(rowBox.y + rowBox.height).toBeLessThanOrEqual(
+    listBox.y + listBox.height + 1,
+  );
+  await page.screenshot({
+    path: test.info().outputPath("header-hidden-tabs.png"),
+  });
+});
+
 // Windows and Linux keep the desktop header in a zoomed window narrower than
 // the phone header's breakpoint. The tab strip shares the row with the
 // controls after it, and what the strip cannot fit is clipped at its own box:

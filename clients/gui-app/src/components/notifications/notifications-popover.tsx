@@ -1035,6 +1035,7 @@ export function NotificationsPopover(
                 />
               }
               attentionLabel={chrome.attentionLabel}
+              hasNeedsYou={needsYouItems.length > 0}
               attentionItems={attentionItems}
               drawSkillRow={drawSkillRow}
               recentItems={recentItems}
@@ -1090,6 +1091,7 @@ interface NotificationsFeedSectionsProps {
   /** The Needs you group, above everything else. */
   readonly needsYou: ReactNode;
   readonly attentionLabel: string;
+  readonly hasNeedsYou: boolean;
   /** Attention's rows as drawn: its notifications, and any skill rows placed among them. */
   readonly attentionItems: readonly NotificationFeedItem[];
   readonly drawSkillRow: (feedId: string) => ReactNode;
@@ -1150,24 +1152,27 @@ function NotificationsFeedSections(
         ) : null}
       </AnimatePresence>
 
-      <m.section
-        layout={sectionLayout}
-        transition={{ layout: { duration: 0.24, ease: "easeOut" } }}
-        className="px-4 pt-3 pb-2"
-      >
-        {props.isRecentFilteredEmpty ? null : (
-          <SectionLabel>Recent activity</SectionLabel>
-        )}
-        <RecentSectionBody
-          items={props.recentItems}
-          drawRecentOther={props.drawRecentOther}
-          isFilteredEmpty={props.isRecentFilteredEmpty}
-          onActivate={props.onActivate}
-          onAcknowledge={props.onAcknowledge}
-          onResetFilters={props.onResetFilters}
-          feedWindow={props.feedWindow}
-        />
-      </m.section>
+      {props.isRecentFilteredEmpty &&
+      (props.hasNeedsYou || props.attentionItems.length > 0) ? null : (
+        <m.section
+          layout={sectionLayout}
+          transition={{ layout: { duration: 0.24, ease: "easeOut" } }}
+          className="px-4 pt-3 pb-2"
+        >
+          {props.isRecentFilteredEmpty ? null : (
+            <SectionLabel>Recent activity</SectionLabel>
+          )}
+          <RecentSectionBody
+            items={props.recentItems}
+            drawRecentOther={props.drawRecentOther}
+            isFilteredEmpty={props.isRecentFilteredEmpty}
+            onActivate={props.onActivate}
+            onAcknowledge={props.onAcknowledge}
+            onResetFilters={props.onResetFilters}
+            feedWindow={props.feedWindow}
+          />
+        </m.section>
+      )}
     </LayoutGroup>
   );
 }
@@ -1262,34 +1267,41 @@ function NotificationsPopoverHeader({
             </Button>
           </TooltipWrapper>
           {showClearAll ? (
-            <TooltipWrapper
-              label="Clear all…"
-              side="bottom"
-              sideOffset={6}
-              align="end"
-            >
-              <Button
-                type="button"
-                variant="muted"
-                size={mobile ? "icon-sm" : "sm"}
-                onClick={onClearAll}
-                disabled={isClearAllDisabled || isClearingAll}
-                aria-busy={isClearingAll}
-                data-testid="notifications-clear-all"
-                aria-label="Clear all…"
+            <>
+              <span
+                aria-hidden
+                data-testid="notifications-clear-separator"
+                className="mx-1 hidden h-4 w-px bg-border md:block"
+              />
+              <TooltipWrapper
+                label="Clear all…"
+                side="bottom"
+                sideOffset={6}
+                align="end"
               >
-                {isClearingAll ? (
-                  <AgentSpinningDots
-                    className="size-3.5"
-                    testId="notifications-clear-all-spinner"
-                    variant={undefined}
-                  />
-                ) : (
-                  <Trash2 className="size-3.5" aria-hidden />
-                )}
-                <span className="hidden md:inline">Clear all…</span>
-              </Button>
-            </TooltipWrapper>
+                <Button
+                  type="button"
+                  variant={mobile ? "muted" : "muted-destructive"}
+                  size={mobile ? "icon-sm" : "sm"}
+                  onClick={onClearAll}
+                  disabled={isClearAllDisabled || isClearingAll}
+                  aria-busy={isClearingAll}
+                  data-testid="notifications-clear-all"
+                  aria-label="Clear all…"
+                >
+                  {isClearingAll ? (
+                    <AgentSpinningDots
+                      className="size-3.5"
+                      testId="notifications-clear-all-spinner"
+                      variant={undefined}
+                    />
+                  ) : (
+                    <Trash2 className="size-3.5" aria-hidden />
+                  )}
+                  <span className="hidden md:inline">Clear all…</span>
+                </Button>
+              </TooltipWrapper>
+            </>
           ) : null}
           <TooltipWrapper
             label="Notification settings"

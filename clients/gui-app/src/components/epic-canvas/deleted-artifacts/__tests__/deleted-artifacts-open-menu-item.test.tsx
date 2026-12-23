@@ -24,11 +24,11 @@ afterEach(() => {
   resetNegotiatedManifests();
 });
 
-function menu() {
+function menu(separated: boolean) {
   render(
     <DropdownMenu open>
       <DropdownMenuContent>
-        <DeletedArtifactsOpenMenuItem epicId="epic-1" />
+        <DeletedArtifactsOpenMenuItem epicId="epic-1" separated={separated} />
       </DropdownMenuContent>
     </DropdownMenu>,
   );
@@ -43,7 +43,8 @@ describe("the Deleted artifacts menu item on a negotiated manifest", () => {
       "epic.deletedArtifacts.revive": V2,
     });
 
-    expect(menu()).not.toBeNull();
+    expect(menu(true)).not.toBeNull();
+    expect(screen.getByRole("separator")).toBeTruthy();
   });
 
   it("is hidden when the host cannot read a preview", () => {
@@ -52,6 +53,7 @@ describe("the Deleted artifacts menu item on a negotiated manifest", () => {
       "epic.deletedArtifacts.revive": V2,
     });
 
-    expect(menu()).toBeNull();
+    expect(menu(true)).toBeNull();
+    expect(screen.queryByRole("separator")).toBeNull();
   });
 });

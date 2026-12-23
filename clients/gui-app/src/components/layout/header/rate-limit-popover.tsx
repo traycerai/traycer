@@ -3341,16 +3341,34 @@ function RateLimitProviderBody({
       // Degraded (stale, latest poll failed): dim the reading in place rather
       // than replacing it with an error.
       return (
-        <div className={cn(state.degraded && "opacity-60")}>
-          <ProviderRateLimitDetail
-            data={state.data}
-            variant={variant}
-            codexResetAction={resolveCodexResetCreditAction(
-              state.data.provider,
-              profileId,
-              variant === "popover-detail",
-            )}
-          />
+        <div className="flex flex-col items-start gap-1.5">
+          <div className={cn(state.degraded && "opacity-60")}>
+            <ProviderRateLimitDetail
+              data={state.data}
+              variant={variant}
+              codexResetAction={resolveCodexResetCreditAction(
+                state.data.provider,
+                profileId,
+                variant === "popover-detail",
+              )}
+            />
+          </div>
+          {state.degraded ? (
+            <div className="flex flex-wrap items-center gap-2 text-ui-xs text-muted-foreground">
+              <span>Couldn’t refresh usage.</span>
+              {onRetry === null ? null : (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={onRetry}
+                  disabled={retrying}
+                >
+                  Retry
+                </Button>
+              )}
+            </div>
+          ) : null}
         </div>
       );
   }

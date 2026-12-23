@@ -88,7 +88,10 @@ import { type EpicNodeRef } from "@/stores/epics/canvas/types";
 import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { EMPTY_CANVAS } from "@/stores/epics/canvas/canvas-state";
 import { LeftPanelSectionHeader } from "@/components/epic-canvas/sidebar/epic-sidebar-header";
-import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import {
+  useColumnOverlayOffset,
+  useColumnOverlayPlacement,
+} from "@/components/layout/column-edge-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { BotsRailFilter } from "@/components/task-bots/task-panel/task-panel-bots-filter";
 import {
@@ -246,10 +249,12 @@ import {
   useEffect,
   useSyncExternalStore,
   useMemo,
+  useRef,
   useState,
   useCallback,
   type ComponentType,
   type ReactNode,
+  type Ref,
 } from "react";
 import { SplitResizeHandle } from "@/components/epic-canvas/canvas/resize-handle";
 import {
@@ -2355,25 +2360,31 @@ export function TreePanelActions(props: TreePanelActionsProps) {
   );
 }
 
-function PanelHeaderMoreMenuTrigger(props: {
+function PanelHeaderMoreMenuTrigger({
+  label,
+  testId,
+  ref,
+}: {
   readonly label: string;
   readonly testId: string;
+  readonly ref?: Ref<HTMLButtonElement>;
 }) {
   return (
     <TooltipWrapper
-      label={props.label}
+      label={label}
       side="top"
       sideOffset={undefined}
       align={undefined}
     >
       <DropdownMenuTrigger asChild>
         <Button
+          ref={ref}
           type="button"
           variant="muted"
           size="icon-sm"
-          aria-label={props.label}
+          aria-label={label}
           className="shrink-0"
-          data-testid={props.testId}
+          data-testid={testId}
         >
           <MoreHorizontal className="size-4" />
         </Button>
@@ -2419,23 +2430,26 @@ function ArtifactHeaderMoreMenu(props: {
   const placement = useColumnOverlayPlacement("top");
   const mobile = useIsMobileViewport();
   const menu = useHeaderMenu(props.tabId, "artifacts");
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const offset = useColumnOverlayOffset(
+    triggerRef,
+    mobile ? undefined : placement?.side,
+    menu.open,
+  );
 
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
       <PanelHeaderMoreMenuTrigger
+        ref={triggerRef}
         label="More artifact actions"
         testId="epic-sidebar-more-artifacts"
       />
       <DropdownMenuContent
+        sideOffset={offset}
         side={mobile ? "bottom" : (placement?.side ?? "right")}
         align={mobile ? "end" : (placement?.align ?? "start")}
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-52"
       >
-        <DeletedArtifactsOpenMenuItem epicId={props.epicId} />
-        <DropdownMenuItem onSelect={props.onCollapseAll}>
-          <CopyMinus className="size-4" />
-          Collapse all
-        </DropdownMenuItem>
         <DropdownMenuItem
           disabledReason={selection.canSelect ? null : "No artifacts to select"}
           onSelect={selection.enterSelectionMode}
@@ -2443,6 +2457,11 @@ function ArtifactHeaderMoreMenu(props: {
           <ListChecks className="size-4" />
           Select artifacts
         </DropdownMenuItem>
+        <DropdownMenuItem onSelect={props.onCollapseAll}>
+          <CopyMinus className="size-4" />
+          Collapse all
+        </DropdownMenuItem>
+        <DeletedArtifactsOpenMenuItem epicId={props.epicId} separated />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -2619,9 +2638,9 @@ function SidebarBulkSelectionActions() {
     });
   };
   return (
-    <div className="flex items-center gap-0.5">
+    <div className="flex min-w-0 max-w-full items-center gap-0.5 md:flex-wrap md:justify-end">
       <span
-        className="mr-1 whitespace-nowrap text-ui-xs font-medium text-foreground max-md:@max-[21rem]:hidden"
+        className="mr-1 whitespace-nowrap text-ui-xs font-medium text-foreground max-md:@max-[21rem]:hidden md:@max-[16rem]:basis-full"
         data-testid="epic-sidebar-artifact-selection-count"
         aria-live="polite"
       >

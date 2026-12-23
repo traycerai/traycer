@@ -207,7 +207,7 @@ describe("<SelectedRepoChanges /> module groups", () => {
       screen.getByRole("textbox", { name: "Search changed files" }),
     ).toBeDefined();
     expect(
-      screen.queryByRole("textbox", { name: "Filter submodules and files" }),
+      screen.queryByRole("textbox", { name: "Search submodules and files" }),
     ).toBeNull();
     expect(
       screen
@@ -218,6 +218,12 @@ describe("<SelectedRepoChanges /> module groups", () => {
     expect(screen.getByTestId("file-list-/repo")).toBeDefined();
     expect(screen.getByText("src/app.ts")).toBeDefined();
     expect(screen.queryByText("Submodule reference:")).toBeNull();
+    const search = screen.getByRole("textbox", {
+      name: "Search changed files",
+    });
+    fireEvent.change(search, { target: { value: "app" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(search).toHaveProperty("value", "");
   });
 
   it("surfaces initial nested snapshot errors through the git error state", () => {
@@ -464,7 +470,7 @@ describe("<SelectedRepoChanges /> module groups", () => {
     });
 
     fireEvent.change(
-      screen.getByRole("textbox", { name: "Filter submodules and files" }),
+      screen.getByRole("textbox", { name: "Search submodules and files" }),
       { target: { value: "traycer" } },
     );
     act(() => {
@@ -480,7 +486,7 @@ describe("<SelectedRepoChanges /> module groups", () => {
     });
 
     expect(
-      screen.getByRole("textbox", { name: "Filter submodules and files" }),
+      screen.getByRole("textbox", { name: "Search submodules and files" }),
     ).toBeDefined();
     expect(
       screen.getByTestId("git-module-group-submodule-traycer"),

@@ -539,7 +539,7 @@ async function openTightRow(
 async function expectPillsInsideFrame(
   row: Locator,
   toggle: Locator | null,
-  /** What shows beside the Needs you dot: nothing for one, "9+" past nine. */
+  /** The actual counted reading: "1", or "9+" past nine. */
   expectedNeedsText: string,
 ): Promise<void> {
   const marks = row.getByTestId("task-row-marks");
@@ -606,7 +606,7 @@ for (const factory of [false, true]) {
         ? row.getByTestId("task-row-panel-toggle")
         : null;
       if (panelToggle !== null) await expect(panelToggle).toBeVisible();
-      await expectPillsInsideFrame(row, panelToggle, "");
+      await expectPillsInsideFrame(row, panelToggle, "1");
       const name = await row.evaluate((rowElement) => {
         const box = rowElement.querySelector<HTMLElement>(
           '[data-testid="task-list-row-name"]',

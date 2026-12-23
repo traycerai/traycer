@@ -65,7 +65,7 @@ export function NotificationWatchDialog({
             you join. A mention alerts you once.
           </DialogDescription>
         </DialogHeader>
-        <WatchScope epicId={epicId} hostId={hostId} />
+        <WatchScope epicId={epicId} hostId={hostId} taskTitle={taskTitle} />
       </DialogContent>
     </Dialog>
   );
@@ -74,9 +74,11 @@ export function NotificationWatchDialog({
 function WatchScope({
   epicId,
   hostId,
+  taskTitle,
 }: {
   readonly epicId: string;
   readonly hostId: string;
+  readonly taskTitle: string;
 }) {
   const chats = useEpicStore((state) => state.chats);
   const [scope, setScope] = useState("task");
@@ -94,7 +96,7 @@ function WatchScope({
           <SelectValue />
         </SelectTrigger>
         <SelectContent side="top">
-          <SelectItem value="task">This task or factory</SelectItem>
+          <SelectItem value="task">All of {taskTitle}</SelectItem>
           {chats.allIds.map((id) => {
             const chat = chats.byId[id];
             if (chat.chatKind !== "thread" && chat.chatKind !== "bot")
@@ -230,11 +232,23 @@ function WatchMode({
           ))}
         </SelectContent>
       </Select>
-      {current.data.mode === "mute" ? (
-        <p className="text-sm text-muted-foreground">Mentions are muted too.</p>
-      ) : null}
+      <p className="text-sm text-muted-foreground">
+        Mute silences mentions too.
+      </p>
       {save.isError ? (
-        <p role="alert">Couldn’t save your notification settings. Retry.</p>
+        <div role="alert" className="flex items-center gap-2">
+          <span>Couldn’t save your notification settings.</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              save.mutate(save.variables);
+            }}
+          >
+            Retry
+          </Button>
+        </div>
       ) : null}
     </>
   );

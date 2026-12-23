@@ -24,7 +24,7 @@ export function SkillReviewItem(props: {
   readonly onMarkRead: (request: SkillReviewRequest) => void;
   /** A read of its environment's seen moment is on its way. */
   readonly isMarkingRead: boolean;
-  /** The person has read it: it is drawn in Recent activity, without a tick. */
+  /** The person has read it: it is drawn in Recent activity, without a mark-read control. */
   readonly read: boolean;
 }): ReactNode {
   const { request } = props;
@@ -54,7 +54,7 @@ export function SkillReviewEnvironmentItem(props: {
   readonly onMarkRead: (row: SkillReviewEnvironmentRow) => void;
   /** A read of its environment's seen moment is on its way. */
   readonly isMarkingRead: boolean;
-  /** The person has read it: it is drawn in Recent activity, without a tick. */
+  /** The person has read it: it is drawn in Recent activity, without a mark-read control. */
   readonly read: boolean;
 }): ReactNode {
   const { row } = props;
@@ -77,8 +77,8 @@ export function SkillReviewEnvironmentItem(props: {
  * Drawn as a notification's row is: the row is where Up and Down land, and
  * Enter there opens it; inside it the body is the button that opens it, named
  * by its title and described by its detail, and beside it the age and the
- * tick, which reads it. Read, by its tick, by opening it, by Mark all read or
- * by Clear, it is listed in Recent activity with the read look and no tick,
+ * tick, which reads it. Read, by its mark-read control, by opening it, by Mark all read or
+ * by Clear, it is listed in Recent activity with the read look and no mark-read control,
  * until a newer request in its environment makes it unread again; it goes
  * only when nothing waits, for every reviewer once one decides.
  *
@@ -106,7 +106,7 @@ function ReviewRow(props: {
   const leaving = !useIsPresent();
   const row = useRef<HTMLDivElement>(null);
   useHeadingFocusOnRemoval(row);
-  // Only the row's own keys: Enter on the body or the tick is theirs.
+  // Only the row's own keys: Enter on the body or the mark-read control is theirs.
   const onRowKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (leaving || event.target !== event.currentTarget) return;
     if (event.key !== "Enter" && event.key !== " ") return;

@@ -96,7 +96,7 @@ async function openList(page: Page, shot: Shot): Promise<void> {
   }
   await expect(page.locator("html")).toHaveClass(/\bdark\b/);
   await expect(page.getByTestId("task-list-count")).toHaveText(
-    String(shot.tabs),
+    String(shot.tabs + (shot.draft ? 1 : 0)),
   );
   await expect(page.getByTestId("task-list-row-people")).toHaveCount(
     shot.peopleIcons,

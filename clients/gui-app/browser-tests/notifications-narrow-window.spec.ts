@@ -104,6 +104,17 @@ test("opens notification filters away from the feed and keeps the active mark", 
   page,
 }) => {
   const shell = await openSurface(page, 1440, SURFACES[0]);
+  const separator = page.getByTestId("notifications-clear-separator");
+  await expect(separator).toBeVisible();
+  const [markBox, separatorBox, clearBox] = await Promise.all([
+    page.getByTestId("notifications-mark-all-read").boundingBox(),
+    separator.boundingBox(),
+    page.getByTestId("notifications-clear-all").boundingBox(),
+  ]);
+  if (markBox === null || separatorBox === null || clearBox === null)
+    throw new Error("Missing notification toolbar geometry");
+  expect(separatorBox.x).toBeGreaterThanOrEqual(markBox.x + markBox.width);
+  expect(separatorBox.x + separatorBox.width).toBeLessThanOrEqual(clearBox.x);
   const trigger = page.getByTestId("notifications-filter-trigger");
   await trigger.click();
   const menu = page.getByTestId("notifications-filter-menu");
@@ -125,4 +136,54 @@ test("opens notification filters away from the feed and keeps the active mark", 
   await page.screenshot({
     path: test.info().outputPath("notification-filter.png"),
   });
+  await page.emulateMedia({ forcedColors: "active" });
+  const dot = page.getByTestId("notifications-filter-active-dot");
+  await expect(dot).toBeVisible();
+  expect(
+    await dot.evaluate((element) => getComputedStyle(element).borderStyle),
+  ).not.toBe("none");
+  await page.screenshot({
+    path: test.info().outputPath("notification-filter-forced-colors.png"),
+  });
+});
+
+test("places filters outside the feed for top, left and right layouts", async ({
+  page,
+}) => {
+  for (const placement of ["top", "left", "right"] as const) {
+    const shell = await openSurface(page, 960, {
+      name: placement,
+      page: "app-column-top",
+      query: `?placement=${placement}&account=1`,
+      trigger: "notifications-bell",
+      windows: [960],
+    });
+    const trigger = page.getByTestId("notifications-filter-trigger");
+    await trigger.click();
+    const menu = page.getByTestId("notifications-filter-menu");
+    await expect(menu).toBeVisible();
+    await nextFrames(page, 2);
+    const [feedBox, menuBox] = await Promise.all([
+      shell.boundingBox(),
+      menu.boundingBox(),
+    ]);
+    if (feedBox === null || menuBox === null)
+      throw new Error("Missing feed or filter menu");
+    expect(menuBox.x).toBeGreaterThanOrEqual(0);
+    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(960);
+    expect(
+      menuBox.x + menuBox.width <= feedBox.x + 1 ||
+        menuBox.x >= feedBox.x + feedBox.width - 1,
+    ).toBe(true);
+    await page.screenshot({
+      path: test.info().outputPath(`notifications-filter-${placement}.png`),
+      animations: "disabled",
+    });
+    const unread = menu.getByTestId("notifications-filter-unread-only");
+    if ((await unread.getAttribute("aria-checked")) !== "true")
+      await unread.click();
+    await page.keyboard.press("Escape");
+    await trigger.focus();
+    await expect(trigger).toHaveAccessibleDescription("Filters active");
+  }
 });

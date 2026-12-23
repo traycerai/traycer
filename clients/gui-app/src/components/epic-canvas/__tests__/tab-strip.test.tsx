@@ -1450,6 +1450,18 @@ describe("<TabStrip />", () => {
     expect(onOpenBlankTab).toHaveBeenCalledWith("group-1");
   });
 
+  it("opens the pane's new-tab chooser from the strip", () => {
+    const onOpenBlankTab = vi.fn();
+    renderTabStrip({
+      onClose: () => undefined,
+      onPromotePreview: () => undefined,
+      onOpenBlankTab,
+      onSplit: undefined,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+    expect(onOpenBlankTab).toHaveBeenCalledExactlyOnceWith("group-1");
+  });
+
   it("maps vertical wheel movement to horizontal scroll when task tabs overflow", () => {
     renderTabStrip({
       onClose: () => undefined,

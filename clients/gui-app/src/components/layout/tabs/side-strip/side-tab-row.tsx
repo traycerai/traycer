@@ -94,6 +94,7 @@ export interface SideRowSection {
 export interface SideTabRowClose {
   /** "Close <title>". */
   readonly label: string;
+  readonly tooltip?: string;
   /** `tab-close-<kind>-<id>`. */
   readonly testId: string;
   readonly disabled: boolean;

@@ -672,10 +672,17 @@ function CloseTabsAfterMenuItem(props: { readonly tab: HeaderTab }): ReactNode {
   const { tab } = props;
   const closeTabsAfter = useCloseTabsAfter();
   const placement = useTabStripPlacement();
-  if (tabsDrawnAfter(tab, readTabStripLayout()).length === 0) return null;
+  const available = tabsDrawnAfter(tab, readTabStripLayout()).length > 0;
   return (
     <ContextMenuItem
-      onSelect={() => closeTabsAfter(tab)}
+      disabledReason={available ? null : "No tabs to close"}
+      onSelect={(event) => {
+        if (!available) {
+          event.preventDefault();
+          return;
+        }
+        closeTabsAfter(tab);
+      }}
       data-testid={`tab-close-after-${tab.kind}-${tab.id}`}
     >
       <X />
@@ -829,22 +836,18 @@ function TabSplitMenuItems(props: {
         </ContextMenuItem>
       ) : null}
       {showsGroupCommands ? (
-        <>
-          <ContextMenuSeparator />
-          <TabSplitArrangeItems
-            tab={tab}
-            availability={splitAvailability}
-            onSplitCommand={onSplitCommand}
-          />
-        </>
+        <TabSplitArrangeItems
+          tab={tab}
+          availability={splitAvailability}
+          onSplitCommand={onSplitCommand}
+        />
       ) : null}
     </>
   );
 }
 
 /**
- * The four group-scoped verbs, ordered to match the platform browser: separate,
- * then the per-side closes, then reverse. Shared verbatim by the arrange
+ * The four group-scoped verbs: arrange first, then the per-side closes. Shared by the arrange
  * submenu and by an empty half's own menu, so the two can never drift.
  */
 function TabSplitArrangeItems(props: {
@@ -863,7 +866,14 @@ function TabSplitArrangeItems(props: {
         <Maximize2 />
         {TAB_SPLIT_COMMANDS.separate.label}
       </ContextMenuItem>
-      <ContextMenuSeparator />
+      <ContextMenuItem
+        disabled={!availability.swap}
+        onSelect={() => onSplitCommand(TAB_SPLIT_COMMANDS.swap.id, tab)}
+        data-testid={`tab-swap-split-${tab.kind}-${tab.id}`}
+      >
+        <ArrowLeftRight />
+        {TAB_SPLIT_COMMANDS.swap.label}
+      </ContextMenuItem>
       <ContextMenuItem
         disabled={availability.closeLeft === null}
         onSelect={() => onSplitCommand(TAB_SPLIT_COMMANDS.closeLeft.id, tab)}
@@ -879,15 +889,6 @@ function TabSplitArrangeItems(props: {
       >
         <PanelRightClose />
         {TAB_SPLIT_COMMANDS.closeRight.label}
-      </ContextMenuItem>
-      <ContextMenuSeparator />
-      <ContextMenuItem
-        disabled={!availability.swap}
-        onSelect={() => onSplitCommand(TAB_SPLIT_COMMANDS.swap.id, tab)}
-        data-testid={`tab-swap-split-${tab.kind}-${tab.id}`}
-      >
-        <ArrowLeftRight />
-        {TAB_SPLIT_COMMANDS.swap.label}
       </ContextMenuItem>
     </>
   );
@@ -943,6 +944,16 @@ export function SplitQuickActionsMenuContent(props: {
         <Maximize2 />
         {TAB_SPLIT_COMMANDS.separate.label}
       </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={!availability.swap}
+        onSelect={() =>
+          props.onSplitCommand(TAB_SPLIT_COMMANDS.swap.id, props.tab)
+        }
+        data-testid={`split-quick-swap-${props.tab.kind}-${props.tab.id}`}
+      >
+        <ArrowLeftRight />
+        {TAB_SPLIT_COMMANDS.swap.label}
+      </DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuItem
         disabled={availability.closeLeft === null}
@@ -963,17 +974,6 @@ export function SplitQuickActionsMenuContent(props: {
       >
         <PanelRightClose />
         {TAB_SPLIT_COMMANDS.closeRight.label}
-      </DropdownMenuItem>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem
-        disabled={!availability.swap}
-        onSelect={() =>
-          props.onSplitCommand(TAB_SPLIT_COMMANDS.swap.id, props.tab)
-        }
-        data-testid={`split-quick-swap-${props.tab.kind}-${props.tab.id}`}
-      >
-        <ArrowLeftRight />
-        {TAB_SPLIT_COMMANDS.swap.label}
       </DropdownMenuItem>
     </DropdownMenuContent>
   );

@@ -10,7 +10,7 @@ import { flushSync } from "react-dom";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { MachineName } from "@/components/machine-name";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { shortMachineName } from "@/lib/host/short-machine-name";
 import {
   Popover,
@@ -445,20 +445,23 @@ export function BrowserCreatePicker(props: {
                   shortMachineName(other.name) === short,
               );
               return (
-                <span className="flex min-w-0 items-center gap-2">
-                  <Icon
-                    aria-hidden
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                  />
-                  {ambiguous ? (
-                    <span className="min-w-0 truncate">{choice.name}</span>
-                  ) : (
-                    <MachineName
-                      name={choice.name}
-                      className="min-w-0 truncate"
+                <TooltipWrapper
+                  label={choice.name}
+                  side="top"
+                  sideOffset={undefined}
+                  align={undefined}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <Icon
+                      aria-hidden
+                      className="size-3.5 shrink-0 text-muted-foreground"
                     />
-                  )}
-                </span>
+                    <span aria-hidden className="min-w-0 truncate">
+                      {ambiguous ? choice.name : short}
+                    </span>
+                    <span className="sr-only">{choice.name}</span>
+                  </span>
+                </TooltipWrapper>
               );
             }}
             footer={feedback}

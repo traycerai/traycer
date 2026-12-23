@@ -129,6 +129,44 @@ test.describe("ResourceMonitorPopover on a short viewport", () => {
   });
 });
 
+test("keeps each resource meter under its own label", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${fixture("popover-scroll-cap")}?surface=resources`);
+  await page.getByTestId("resource-monitor-header-button").click();
+  const popover = page.getByRole("dialog", { name: "Resources" });
+  await expect(popover).toBeVisible();
+  await openAnimationFinished(popover);
+  await nextFrames(page, 2);
+  const cpu = await requireBox(
+    popover.getByText("CPU", { exact: true }),
+    "CPU label",
+  );
+  const memory = await requireBox(
+    popover.getByText("Memory", { exact: true }),
+    "Memory label",
+  );
+  const ram = await requireBox(
+    popover.getByText("RAM share", { exact: true }),
+    "RAM label",
+  );
+  const cpuBar = await requireBox(
+    popover.getByTestId("resource-cpu-bar"),
+    "CPU bar",
+  );
+  const ramBar = await requireBox(
+    popover.getByRole("progressbar", { name: "Tracked RAM share" }),
+    "RAM bar",
+  );
+  expect(cpu.top).toBe(memory.top);
+  expect(cpu.top).toBe(ram.top);
+  expect(cpuBar.left).toBeLessThan(memory.left);
+  expect(ramBar.left).toBeGreaterThan(memory.left);
+  expect(cpuBar.top).toBe(ramBar.top);
+  await page.screenshot({
+    path: test.info().outputPath("resource-summary.png"),
+  });
+});
+
 test.describe("VersionMenuTrigger inside Settings modal", () => {
   test.use({ viewport: { width: 1024, height: 640 } });
 

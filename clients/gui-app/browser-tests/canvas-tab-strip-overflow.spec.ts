@@ -57,9 +57,57 @@ const EXPECTED_TITLE_CENTER_Y_FROM_STRIP_TOP_PX = 18;
 const EXPECTED_DROP_INDICATOR_TOP_FROM_TAB_TOP_PX = 4;
 const EXPECTED_DROP_INDICATOR_BOTTOM_FROM_TAB_TOP_PX = 32;
 
+declare global {
+  interface Window {
+    __tileStripActions: {
+      selected: string | null;
+      opened: number;
+      consumed: number;
+    };
+  }
+}
+
 test.use({
   viewport: { width: VIEWPORT_WIDTH_PX, height: VIEWPORT_HEIGHT_PX },
   deviceScaleFactor: 1,
+});
+
+test("reveals hidden tile tabs and opens a new tab on desktop", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${fixture("canvas-tab-strip-overflow")}?tabs=20&kind=chat`);
+  const hidden = page.getByTestId("hidden-tile-tabs");
+  await expect(hidden).toBeVisible();
+  const count = Number(await hidden.textContent());
+  expect(count).toBeGreaterThan(0);
+  await hidden.click();
+  const chooser = page.getByRole("dialog");
+  await expect(
+    chooser.getByRole("combobox", { name: "Search hidden tabs" }),
+  ).toBeVisible();
+  await expect(chooser.getByRole("option")).toHaveCount(count);
+  await page.screenshot({
+    path: test.info().outputPath("hidden-tile-tabs.png"),
+  });
+  await chooser.getByRole("option", { name: "Chat 19" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__tileStripActions.selected))
+    .toBe("fixture-chat-inst-19");
+  expect(await page.evaluate(() => window.__tileStripActions.consumed)).toBe(1);
+  await page.locator(SCROLLER).evaluate((element) => {
+    element.scrollLeft = element.scrollWidth;
+  });
+  await expect
+    .poll(() =>
+      page.locator(SCROLLER).evaluate((element) => element.scrollLeft),
+    )
+    .toBeGreaterThan(0);
+  await hidden.click();
+  await expect(chooser.getByRole("option", { name: "Chat 0" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "New tab", exact: true }).click();
+  expect(await page.evaluate(() => window.__tileStripActions.opened)).toBe(1);
 });
 
 interface StripState {
@@ -446,4 +494,24 @@ test("a real vertical wheel over an overflowing strip scrolls it horizontally, n
     `the same wheel must leave scrollTop at 0 - it is horizontal scroll, ` +
       `never vertical (read ${String(afterWheel.scroller.scrollTop)})`,
   ).toBe(0);
+});
+
+test("closing the hidden-tab list after a resize keeps focus and does not reopen it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await page.goto(`${fixture("canvas-tab-strip-overflow")}?tabs=8&kind=chat`);
+  const hidden = page.getByTestId("hidden-tile-tabs");
+  await expect(hidden).toBeVisible();
+  await hidden.click();
+  const chooser = page.getByRole("dialog");
+  await expect(chooser).toBeVisible();
+  await page.setViewportSize({ width: 2400, height: 900 });
+  await expect(chooser.getByText("0 hidden tabs")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(chooser).toBeHidden();
+  await expect(page.locator(SCROLLER)).toBeFocused();
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect(hidden).toBeVisible();
+  await expect(chooser).toBeHidden();
 });

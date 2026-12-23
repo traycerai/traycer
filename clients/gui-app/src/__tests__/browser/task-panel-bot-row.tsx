@@ -37,6 +37,8 @@ import {
   NotificationIndicatorsContext,
 } from "@/components/notifications/notification-indicator-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
+import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
+import { NewTerminalPicker } from "@/components/epic-canvas/sidebar/new-terminal-picker";
 import {
   EpicSessionContext,
   handleHostIds,
@@ -1348,16 +1350,40 @@ function SurfaceBody(): ReactNode {
       />
     );
   }
+  const edge = PARAMS.get("edge") === "right" ? "right" : "left";
+  const reserve = PARAMS.has("reserve");
+  let marginLeft: string | number | undefined;
+  if (edge === "right") marginLeft = "auto";
+  else if (reserve) marginLeft = 192;
   return (
-    <div data-testid="panel-column" style={{ width: COLUMN_WIDTH }}>
-      <TaskPanelBotsTab
-        epicId={EPIC_ID}
-        tabId={VIEW_TAB_ID}
-        sessionHostId={HOST_ID}
-        bots={BOTS}
-        frontBotId={null}
-      />
-    </div>
+    <ColumnEdgeContext value={edge}>
+      <div
+        data-epic-sidebar-panel
+        data-testid="panel-column"
+        style={{
+          width: COLUMN_WIDTH,
+          marginLeft,
+          marginRight: edge === "right" && reserve ? 192 : undefined,
+        }}
+      >
+        {PARAMS.has("terminal") ? (
+          <div className="flex justify-end">
+            <NewTerminalPicker
+              epicId={EPIC_ID}
+              tabId={VIEW_TAB_ID}
+              onLaunched={null}
+            />
+          </div>
+        ) : null}
+        <TaskPanelBotsTab
+          epicId={EPIC_ID}
+          tabId={VIEW_TAB_ID}
+          sessionHostId={HOST_ID}
+          bots={BOTS}
+          frontBotId={null}
+        />
+      </div>
+    </ColumnEdgeContext>
   );
 }
 

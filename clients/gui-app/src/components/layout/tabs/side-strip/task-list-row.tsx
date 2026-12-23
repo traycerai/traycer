@@ -500,30 +500,37 @@ function RowCloseButton(props: { readonly close: SideTabRowClose }): ReactNode {
         REVEAL_CLASS,
       )}
     >
-      <Button
-        type="button"
-        size="icon-sm"
-        variant="muted"
-        aria-label={close.label}
-        data-testid={close.testId}
-        disabled={close.disabled}
-        onPointerDown={(event) => {
-          event.stopPropagation();
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.stopPropagation();
-          }
-        }}
-        onClick={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          close.onClose();
-        }}
-        className="size-5"
+      <TooltipWrapper
+        label={close.tooltip ?? close.label}
+        side="right"
+        sideOffset={4}
+        align="center"
       >
-        <X className="size-3" />
-      </Button>
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="muted"
+          aria-label={close.label}
+          data-testid={close.testId}
+          disabled={close.disabled}
+          onPointerDown={(event) => {
+            event.stopPropagation();
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.stopPropagation();
+            }
+          }}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            close.onClose();
+          }}
+          className="size-5"
+        >
+          <X className="size-3" />
+        </Button>
+      </TooltipWrapper>
     </span>
   );
 }

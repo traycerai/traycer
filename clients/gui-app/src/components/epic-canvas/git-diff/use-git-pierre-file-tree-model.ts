@@ -56,6 +56,17 @@ export function useGitPierreFileTreeModel(
       return {
         text: metadata.countText,
         title: metadata.countTitle,
+        parts: [
+          {
+            text: `+${file.insertions}`,
+            color: "var(--git-delta-added, var(--muted-foreground))",
+          },
+          { text: "\u00a0" },
+          {
+            text: `-${file.deletions}`,
+            color: "var(--git-delta-deleted, var(--muted-foreground))",
+          },
+        ],
       };
     },
     [],

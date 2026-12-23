@@ -14,7 +14,7 @@ import { useNewTerminalPickerDisabled } from "./use-new-terminal-picker-disabled
  * (explicit row, launch latch) starts fresh every open without an imperative
  * reset. CMD-T uses the inline opener's own fuzzy workspace sub-page.
  */
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,7 +22,10 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import {
+  useColumnOverlayOffset,
+  useColumnOverlayPlacement,
+} from "@/components/layout/column-edge-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { NewTerminalPickerBody } from "@/components/epic-canvas/sidebar/new-terminal-picker-body";
 import { useTabSurfaceKey } from "@/hooks/host/use-surface-host-pin";
@@ -55,10 +58,13 @@ interface NewTerminalPickerProps {
 export function NewTerminalPicker(props: NewTerminalPickerProps) {
   const placement = useColumnOverlayPlacement("top");
   const mobile = useIsMobileViewport();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [horizontalFits, setHorizontalFits] = useState(true);
   const pickerPlacement = terminalPickerPlacement(
     props.inline === true,
     mobile,
     placement,
+    horizontalFits,
   );
   const opening = useTaskAwaitingFirstSession(props.epicId);
   const { epicId, onLaunched, tabId } = props;
@@ -68,6 +74,36 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
   const menuOpen = usePanelHeaderMenuOpen(tabId, "terminals", "create");
   const [inlineOpen, setInlineOpen] = useState(false);
   const isOpen = (props.inline ? inlineOpen : menuOpen) && !opening;
+  const offset = useColumnOverlayOffset(
+    triggerRef,
+    pickerPlacement.side === "bottom" ? undefined : pickerPlacement.side,
+    isOpen,
+  );
+  const measurePlacement = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (trigger === null) return;
+    const rect = trigger.getBoundingClientRect();
+    const panel = trigger
+      .closest<HTMLElement>("[data-epic-sidebar-panel]")
+      ?.getBoundingClientRect();
+    const rootSize =
+      Number.parseFloat(getComputedStyle(document.documentElement).fontSize) ||
+      16;
+    const width = Math.min(window.innerWidth * 0.9, 28 * rootSize);
+    // Leave room for the side offset and collision padding on either edge.
+    const available =
+      Math.max(
+        panel?.left ?? rect.left,
+        window.innerWidth - (panel?.right ?? rect.right),
+      ) - 20;
+    setHorizontalFits(available >= width);
+  }, []);
+  useEffect(() => {
+    if (!isOpen || props.inline || mobile) return;
+    measurePlacement();
+    window.addEventListener("resize", measurePlacement);
+    return () => window.removeEventListener("resize", measurePlacement);
+  }, [isOpen, props.inline, mobile, measurePlacement]);
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
   const setIsOpen = useCallback(
     (open: boolean) => {
@@ -94,10 +130,19 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
       // `PopoverContent` mounts `NewTerminalPickerBody` only while open, so
       // the explicit-row reset and double-launch latch that used to be reset
       // here now start fresh with the body itself.
+      if (open && !props.inline && !mobile) measurePlacement();
       if (!open) dismissNewTerminalSandboxStage(surfaceKey);
       setIsOpen(open && !opening && !readDisabled());
     },
-    [opening, readDisabled, setIsOpen, surfaceKey],
+    [
+      opening,
+      readDisabled,
+      setIsOpen,
+      surfaceKey,
+      props.inline,
+      mobile,
+      measurePlacement,
+    ],
   );
 
   const handleLaunch = useCallback(
@@ -121,6 +166,7 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
     <Popover open={isOpen} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
+          ref={triggerRef}
           type="button"
           variant="muted"
           size={props.inline ? "sm" : "icon-sm"}
@@ -138,6 +184,7 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
         </Button>
       </PopoverTrigger>
       <PopoverContent
+        sideOffset={offset}
         layout="bare"
         side={pickerPlacement.side}
         align={pickerPlacement.align}
@@ -152,10 +199,17 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
             event.preventDefault();
           }
         }}
-        // Keep Radix from focusing the first focusable element (a host row);
-        // the workspace search input auto-focuses itself instead so the user
-        // can immediately type/arrow through workspaces.
-        onOpenAutoFocus={(event) => event.preventDefault()}
+        // The workspace search focuses itself when present. While it is still
+        // loading, let Radix put keyboard focus on the first available control.
+        onOpenAutoFocus={(event) => {
+          const content = event.currentTarget;
+          if (
+            content instanceof HTMLElement &&
+            content.querySelector('[data-slot="command-input"]') !== null
+          ) {
+            event.preventDefault();
+          }
+        }}
       >
         {isOpen ? (
           <NewTerminalPickerBody
@@ -177,12 +231,14 @@ function terminalPickerPlacement(
     readonly side: "left" | "right";
     readonly align: "start" | "end";
   } | null,
+  horizontalFits: boolean,
 ): {
   readonly side: "bottom" | "left" | "right";
   readonly align: "start" | "end";
 } {
   if (inline) return { side: "bottom", align: "start" };
   if (mobile) return { side: "bottom", align: "end" };
+  if (!horizontalFits) return { side: "bottom", align: "end" };
   return {
     side: placement?.side ?? "right",
     align: placement?.align ?? "start",

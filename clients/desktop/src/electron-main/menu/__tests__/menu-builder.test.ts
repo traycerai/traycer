@@ -320,6 +320,9 @@ describe("buildApplicationMenu", () => {
       expect(
         viewMenu.filter((item) => item.role === "togglefullscreen"),
       ).toHaveLength(1);
+      expect(menuByRole(viewMenu, "togglefullscreen").label).toBe(
+        "Toggle full screen",
+      );
     }
   });
 
@@ -547,6 +550,7 @@ describe("buildApplicationMenu", () => {
       expect(findPrevious.registerAccelerator).toBeUndefined();
       expect(menuByRole(fileMenu, "quit").registerAccelerator).toBe(false);
       expect(menuByRole(editMenu, "selectAll").registerAccelerator).toBe(false);
+      expect(menuByRole(editMenu, "selectAll").label).toBe("Select all");
       expect(menuByRole(windowMenu, "close").registerAccelerator).toBe(false);
     });
   });

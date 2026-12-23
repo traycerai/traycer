@@ -423,7 +423,7 @@ describe("<SelectedRepoChanges /> module section state", () => {
 
     fireEvent.change(
       screen.getByRole("textbox", {
-        name: "Filter submodules and files",
+        name: "Search submodules and files",
       }),
       { target: { value: "needle" } },
     );
@@ -438,7 +438,7 @@ describe("<SelectedRepoChanges /> module section state", () => {
     ).toBe("true");
     expect(screen.getByText("src/needle.ts")).toBeDefined();
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
 
     expect(
       screen

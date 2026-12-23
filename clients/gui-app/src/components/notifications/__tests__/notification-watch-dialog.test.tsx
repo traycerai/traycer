@@ -32,12 +32,17 @@ it("saves task and thread overrides on their respective hosts", async () => {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const modes = new Map<string | null, NotificationWatchMode>();
+  let failNextMute = true;
   let requestId = 0;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => String(++requestId),
     handlers: {
       [method]: (request) => {
+        if (request.mode === "mute" && failNextMute) {
+          failNextMute = false;
+          throw new Error("Save failed");
+        }
         if (request.mode !== undefined) modes.set(request.chatId, request.mode);
         return { mode: modes.get(request.chatId) ?? "automatic" };
       },
@@ -104,7 +109,10 @@ it("saves task and thread overrides on their respective hosts", async () => {
   await user.click(
     await screen.findByRole("combobox", { name: "Notification level" }),
   );
+  expect(screen.getByText("Mute silences mentions too.")).not.toBeNull();
   await user.click(screen.getByRole("option", { name: "Mute" }));
+  await screen.findByText("Couldn’t save your notification settings.");
+  await user.click(screen.getByRole("button", { name: "Retry" }));
   await screen.findByText("Mute", { selector: '[data-slot="select-value"]' });
   expect(
     messenger.calls.filter(
@@ -119,6 +127,10 @@ it("saves task and thread overrides on their respective hosts", async () => {
     {
       authority: { endpoint: { hostId: taskHost.hostId } },
       params: { epicId: "task-id", chatId: null, mode: "watch" },
+    },
+    {
+      authority: { endpoint: { hostId: threadHost.hostId } },
+      params: { epicId: "task-id", chatId: "thread", mode: "mute" },
     },
     {
       authority: { endpoint: { hostId: threadHost.hostId } },

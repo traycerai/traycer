@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -208,6 +209,20 @@ describe("BrowserCreatePicker", () => {
     bound.binding = null;
     useAuthStore.getState().setSignedOut();
     vi.unstubAllGlobals();
+  });
+
+  it("speaks and reveals the full computer name when the row shows a short name", async () => {
+    state.hosts[0].name = "atlas.research.corp";
+    const user = await openPicker();
+    const option = screen.getByRole("option", {
+      name: /atlas\.research\.corp/,
+    });
+    const short = within(option).getByText("atlas");
+    expect(short.getAttribute("aria-hidden")).toBe("true");
+    await user.hover(short);
+    expect(
+      await screen.findByRole("tooltip", { name: "atlas.research.corp" }),
+    ).toBeTruthy();
   });
 
   it("keeps the opening list short and exposes unavailable rows through Browse", async () => {

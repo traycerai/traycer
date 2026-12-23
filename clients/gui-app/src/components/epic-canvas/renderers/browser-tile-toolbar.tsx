@@ -356,7 +356,7 @@ function BrowserTileToolbarAddress({
       className="flex min-w-0 flex-1 items-center @min-[29rem]/native-tools:basis-1/3"
       onSubmit={onNavigate}
     >
-      <InputGroup className="group/address h-7 border-transparent bg-transparent shadow-none transition-[background-color,border-color,box-shadow] hover:border-input hover:bg-input/20 focus-within:bg-input/20 motion-reduce:transition-none dark:bg-transparent">
+      <InputGroup className="group/address h-7 border-transparent bg-transparent shadow-none transition-[background-color,border-color,box-shadow] hover:border-input hover:bg-input/20 focus-within:bg-input/20 motion-reduce:transition-none dark:bg-transparent md:border-foreground/20 md:bg-input/15 md:dark:bg-input/15">
         <InputGroupInput
           ref={setAddressInput}
           // The rest of the toolbar already honours `disabled`; the address
@@ -440,7 +440,7 @@ function BrowserOpenExternalButton(props: {
         size="icon-xs"
         aria-label="Open in default browser"
         variant="muted"
-        className="pointer-events-none opacity-0 transition-[color,opacity] duration-150 group-hover/address:pointer-events-auto group-hover/address:opacity-100 group-focus-within/address:pointer-events-auto group-focus-within/address:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 motion-reduce:transition-none"
+        className="pointer-events-none opacity-0 transition-[color,opacity] duration-150 group-hover/address:pointer-events-auto group-hover/address:opacity-100 group-focus-within/address:pointer-events-auto group-focus-within/address:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 md:pointer-events-auto md:opacity-100 motion-reduce:transition-none"
         onClick={open}
       >
         <ExternalLink aria-hidden />

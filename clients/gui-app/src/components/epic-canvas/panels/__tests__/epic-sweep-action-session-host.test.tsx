@@ -207,6 +207,20 @@ describe("EpicSweepMenuItem and EpicSweepMenuFlow resolve through the Epic sessi
     expect(captured.flowProps).toEqual([]);
   });
 
+  it("explains an unavailable worktree listing without claiming it is empty", () => {
+    state.worktreeCount = 0;
+    state.listingSucceeded = false;
+    state.nodeHostIds = new Set([SESSION_HOST_ID]);
+    renderAction();
+    const item = screen.getByTestId("epic-sweep-menu-item");
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item.getAttribute("aria-describedby")).not.toBeNull();
+    expect(
+      document.getElementById(item.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toBe("Worktrees are not available yet");
+  });
+
   it("opens on the other agent host once the session host's listing has proved it empty", () => {
     state.worktreeCount = 0;
     state.nodeHostIds = new Set(["host-b"]);

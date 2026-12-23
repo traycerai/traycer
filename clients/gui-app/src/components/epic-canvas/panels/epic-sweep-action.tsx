@@ -153,7 +153,7 @@ interface EpicSweep {
   readonly entryCount: number;
   /** False when there is nothing to sweep, which makes it unavailable. */
   readonly canSweep: boolean;
-  /** Why it is unavailable; null while it is available or still being read. */
+  /** Why it is unavailable; null while it is available. */
   readonly unavailableReason: string | null;
   readonly sessionHostClient: HostClient<HostRpcRegistry> | null;
   readonly sessionHostId: string | null;
@@ -199,6 +199,9 @@ function useEpicSweep(epicId: string, tabId: string): EpicSweep {
   let unavailableReason: string | null = null;
   if (servedByCloud) unavailableReason = "Needs a connected computer";
   else if (!canSweep && listed) unavailableReason = "No worktrees to clean up";
+  else if (!canSweep && metadata.error !== null)
+    unavailableReason = "Couldn’t load worktrees";
+  else if (!canSweep) unavailableReason = "Worktrees are not available yet";
   return {
     epicIds,
     entryCount: entries.length,

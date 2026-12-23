@@ -52,6 +52,20 @@
   --command-surface-background: transparent;
   background-color: var(--popover);
 }
+/* Menus and popovers sit one level above dialogs and panels. Keep this
+   after the shared bridge so its attribute selectors do not erase the lift. */
+@media (min-width: 48rem) {
+  [data-slot="popover-content"]:not(
+    :where([data-appearance="tooltip"], [data-appearance="callout"])
+  ),
+  [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"]),
+  [data-slot="dropdown-menu-sub-content"],
+  [data-slot="context-menu-content"],
+  [data-slot="context-menu-sub-content"],
+  [data-slot="select-content"] {
+    background-color: var(--raised-surface);
+  }
+}
 [data-composer-shell] {
   background-color: var(--canvas);
 }
@@ -187,4 +201,23 @@ code,
 /* Keep navigation labels legible over the shared wallpaper treatment. */
 .sidebar-artwork {
   opacity: 0.35;
+}
+
+@media (forced-colors: active) {
+  [data-slot="input-group"][data-variant="search"],
+  [data-slot="input-group"][data-variant="filter"] {
+    border-color: FieldText;
+  }
+
+  [data-slot="input-group"]:has(
+    [data-slot="input-group-control"]:focus-visible
+  ),
+  [data-slot="input-group"]:has([data-slot="command-input"]:focus-visible) {
+    outline: 2px solid Highlight;
+  }
+
+  [data-active-filter-indicator] {
+    border-color: CanvasText;
+    background: CanvasText;
+  }
 }

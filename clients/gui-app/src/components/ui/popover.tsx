@@ -133,7 +133,7 @@ function PopoverContent({
           // `data-[state=closed]:overflow-hidden` keeps the exit animation
           // from flashing a scrollbar. A caller's own `max-h-*` is the same
           // unprefixed utility, so it displaces this cap.
-          "z-50 flex w-72 max-h-(--radix-popover-content-available-height) max-w-safe-dvw min-h-0 origin-(--radix-popover-content-transform-origin) flex-col overflow-x-hidden overflow-y-auto bg-raised-surface text-ui-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "z-50 flex w-72 max-h-(--radix-popover-content-available-height) max-w-safe-dvw min-h-0 origin-(--radix-popover-content-transform-origin) flex-col overflow-x-hidden overflow-y-auto bg-raised-surface text-ui-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 md:dark:ring-foreground/20 outline-hidden duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           POPOVER_CONTENT_LAYOUTS[layout],
           appearance === "tooltip" &&
             "rounded-md bg-foreground text-background shadow-sm ring-0",

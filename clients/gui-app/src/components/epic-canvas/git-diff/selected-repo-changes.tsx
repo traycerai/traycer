@@ -306,8 +306,8 @@ function gitModuleSearchCopy(
 ): GitModuleSearchCopy {
   if (singleRepo === null) {
     return {
-      placeholder: "Filter submodules and files…",
-      ariaLabel: "Filter submodules and files",
+      placeholder: "Search submodules and files…",
+      ariaLabel: "Search submodules and files",
     };
   }
   return {
@@ -873,7 +873,7 @@ function GitModuleSearch(props: {
         combobox={null}
         placeholder={props.placeholder}
         label={props.ariaLabel}
-        clearLabel="Clear filter"
+        clearLabel="Clear search"
         closeLabel=""
         testIdPrefix="git-selected-repo-filter"
         variant="filter"

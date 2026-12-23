@@ -9,9 +9,16 @@ import {
   type ReactNode,
 } from "react";
 import { PopoverTrigger } from "@/components/ui/popover";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { TriangleAlert } from "lucide-react";
+import {
+  profileCommitId,
+  resolveProfilePin,
+} from "@/components/providers/provider-profile-model";
 import { UsageGlyph } from "@/components/layout/header/rate-limit-icon";
 import {
   statusBarClusterSegments,
+  statusBarSegmentName,
   STATUS_BAR_USAGE_CONTENT_CLASS,
   statusBarUsageTriggerName,
   useStatusBarUsageDisplay,
@@ -39,10 +46,7 @@ import {
   useRateLimitPopoverStore,
   type RateLimitPopoverRevealTarget,
 } from "@/stores/rate-limits/rate-limit-popover-store";
-import {
-  guiHarnessIdToProviderId,
-  providerDisplayName,
-} from "@/lib/provider-ordering";
+import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import { useFocusedComposerEntry } from "@/hooks/command-palette/use-focused-composer-entry";
 import type { FocusedComposerEntry } from "@/lib/commands/composer-controls-registry";
 import { windowPercentText } from "@/lib/rate-limits/status-bar-window-text";
@@ -190,6 +194,7 @@ export function StatusBarRateLimitCluster(props: {
       >
         <StatusBarUsageTrigger
           hostId={props.hostId}
+          providers={props.providers}
           cluster={cluster}
           sampleLabel={sampleCold ? cluster.kind !== "hidden" : false}
           display={display}
@@ -263,6 +268,7 @@ export function StatusBarRateLimitCluster(props: {
  */
 export function StatusBarUsageTrigger(props: {
   readonly hostId: string | null;
+  readonly providers?: ReadonlyArray<ConfiguredRateLimitProvider>;
   readonly sampleLabel?: boolean;
   readonly cluster: StatusBarRateLimitClusterModel;
   readonly display: StatusBarUsageDisplay;
@@ -283,6 +289,7 @@ export function StatusBarUsageTrigger(props: {
     hostId: props.hostId,
     composer,
     segments: statusBarClusterSegments(cluster),
+    providers: props.providers ?? [],
     sample: props.sampleLabel === true,
     percentMode: display.percentMode,
   });
@@ -297,91 +304,109 @@ export function StatusBarUsageTrigger(props: {
   }
   return (
     <PopoverTrigger asChild>
-      <button
-        type="button"
-        // The button's own name, not the segments' - `aria-label` overrides
-        // everything inside it, so the readings have to be IN the name or
-        // they are not reachable at all. Kept to one reading per segment:
-        // the whole window list is what the panel this opens is for, and
-        // a segment scrolled out of view is still in the name.
-        aria-label={accessibleLabel}
-        data-testid="status-bar-rate-limit-trigger"
-        // The bar's own right-click menu stands down over a control that is
-        // itself a way into the surface the menu summarises.
-        {...{ [STATUS_BAR_MENU_EXEMPT_ATTRIBUTE]: "" }}
-        // A click ON a segment is a deep link to that account's card; the
-        // panel still opens through the trigger's own toggle, this only
-        // arms which card it opens on. A click beside the segments, or
-        // the keyboard, opens the panel where it was.
-        //
-        // A segment that is offering a retry also reads again on the way in.
-        // The deep link is kept rather than replaced: the panel's own card is
-        // where the reading lands, and a click that silently did something
-        // else on one state would be a second meaning for the same gesture.
-        // The desktop summary opens its warning's profile. On phone, a
-        // pointer can instead identify the reading under it.
-        onClick={(event) => {
-          if (event.currentTarget.getAttribute("data-state") === "open") return;
-          const desktopTarget = summary.target;
-          if (!mobile && desktopTarget !== undefined) {
-            props.onRevealProfile({
-              providerId: desktopTarget.providerId,
-              profileId: desktopTarget.profileId,
-            });
-            return;
-          }
-          const target = statusBarSegmentAtClick(event.target);
-          if (target === null) return;
-          props.onRevealProfile(target);
-          if (statusBarSegmentOffersRetry(cluster, target)) {
-            props.onRetry(target);
-          }
-        }}
-        // Natural width and no overflow rule of its own: the scroller
-        // around it is the box that clips, and a trigger that clipped or
-        // shrank would hide readings the scroller exists to reach. No
-        // padding either - the readings inside carry it, so the hover
-        // fill and focus ring end where the last reading does.
-        // On a phone it may shrink as far as the readings' own floor (see
-        // the scroller), which is where the account names truncate.
-        className="inline-flex h-6 shrink-0 items-center text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:shrink"
+      <TooltipWrapper
+        label={
+          summary.secondaryFailure && !mobile
+            ? "Another provider couldn’t load"
+            : null
+        }
+        side="top"
+        sideOffset={6}
+        align={undefined}
       >
-        <span
-          data-testid="status-bar-rate-limit-content"
-          className={cn(STATUS_BAR_USAGE_CONTENT_CLASS, "max-md:shrink")}
+        <button
+          type="button"
+          // The button's own name, not the segments' - `aria-label` overrides
+          // everything inside it, so the readings have to be IN the name or
+          // they are not reachable at all. Kept to one reading per segment:
+          // the whole window list is what the panel this opens is for, and
+          // a segment scrolled out of view is still in the name.
+          aria-label={accessibleLabel}
+          data-testid="status-bar-rate-limit-trigger"
+          // The bar's own right-click menu stands down over a control that is
+          // itself a way into the surface the menu summarises.
+          {...{ [STATUS_BAR_MENU_EXEMPT_ATTRIBUTE]: "" }}
+          // A click ON a segment is a deep link to that account's card; the
+          // panel still opens through the trigger's own toggle, this only
+          // arms which card it opens on. A click beside the segments, or
+          // the keyboard, opens the panel where it was.
+          //
+          // A segment that is offering a retry also reads again on the way in.
+          // The deep link is kept rather than replaced: the panel's own card is
+          // where the reading lands, and a click that silently did something
+          // else on one state would be a second meaning for the same gesture.
+          // The desktop summary opens its warning's profile. On phone, a
+          // pointer can instead identify the reading under it.
+          onClick={(event) => {
+            if (event.currentTarget.getAttribute("data-state") === "open")
+              return;
+            if (!mobile && summary.secondaryFailure && !summary.limitWarning) {
+              const popover = useRateLimitPopoverStore.getState();
+              popover.clearRevealProfile();
+              popover.setActiveTab("overview");
+              return;
+            }
+            const desktopTarget = summary.target;
+            if (!mobile && desktopTarget !== undefined) {
+              props.onRevealProfile({
+                providerId: desktopTarget.providerId,
+                profileId: desktopTarget.profileId,
+              });
+              return;
+            }
+            const target = statusBarSegmentAtClick(event.target);
+            if (target === null) return;
+            props.onRevealProfile(target);
+            if (statusBarSegmentOffersRetry(cluster, target)) {
+              props.onRetry(target);
+            }
+          }}
+          // Natural width and no overflow rule of its own: the scroller
+          // around it is the box that clips, and a trigger that clipped or
+          // shrank would hide readings the scroller exists to reach. No
+          // padding either - the readings inside carry it, so the hover
+          // fill and focus ring end where the last reading does.
+          // On a phone it may shrink as far as the readings' own floor (see
+          // the scroller), which is where the account names truncate.
+          className="inline-flex h-6 shrink-0 items-center text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:shrink"
         >
-          {mobile ? (
-            <>
-              {props.sampleLabel ? (
-                <span className="text-ui-xs">Sample</span>
-              ) : null}
-              <UsageTriggerReadings
-                cluster={cluster}
-                display={display}
-                sample={props.sampleLabel}
-                compact={props.compact}
-              />
-            </>
-          ) : (
-            <span
-              className={cn(
-                "text-ui-xs",
-                summary.limited
-                  ? "text-destructive"
-                  : summary.warning && "text-warning-foreground",
-              )}
-            >
-              {summary.label}
-              {summary.secondaryFailure ? (
-                <span
-                  aria-hidden
-                  className="ml-1 inline-block size-1.5 rounded-full bg-warning"
+          <span
+            data-testid="status-bar-rate-limit-content"
+            className={cn(STATUS_BAR_USAGE_CONTENT_CLASS, "max-md:shrink")}
+          >
+            {mobile ? (
+              <>
+                {props.sampleLabel ? (
+                  <span className="text-ui-xs">Sample</span>
+                ) : null}
+                <UsageTriggerReadings
+                  cluster={cluster}
+                  display={display}
+                  sample={props.sampleLabel}
+                  compact={props.compact}
                 />
-              ) : null}
-            </span>
-          )}
-        </span>
-      </button>
+              </>
+            ) : (
+              <span
+                className={cn(
+                  "text-ui-xs",
+                  summary.limited
+                    ? "text-destructive"
+                    : summary.warning && "text-warning-foreground",
+                )}
+              >
+                {summary.label}
+                {summary.secondaryFailure ? (
+                  <TriangleAlert
+                    aria-hidden
+                    className="ml-1 inline-block size-3 text-warning-foreground"
+                  />
+                ) : null}
+              </span>
+            )}
+          </span>
+        </button>
+      </TooltipWrapper>
     </PopoverTrigger>
   );
 }
@@ -391,6 +416,7 @@ function desktopUsageSummary(input: {
   readonly hostId: string | null;
   readonly composer: FocusedComposerEntry | null;
   readonly segments: readonly StatusBarProviderSegmentModel[];
+  readonly providers: ReadonlyArray<ConfiguredRateLimitProvider>;
   readonly sample: boolean;
   readonly percentMode: StatusBarUsageDisplay["percentMode"];
 }): {
@@ -399,11 +425,13 @@ function desktopUsageSummary(input: {
   readonly limited: boolean;
   readonly warning: boolean;
   readonly secondaryFailure: boolean;
+  readonly limitWarning: boolean;
 } {
   const active = activeUsageSegment(
     input.hostId,
     input.composer,
     input.segments,
+    input.providers,
   );
   const limited = input.segments.find(
     (segment) =>
@@ -418,21 +446,20 @@ function desktopUsageSummary(input: {
   const activeFailure =
     active !== undefined && usageSegmentFailed(active) ? active : undefined;
   const warning = limited ?? runningLow ?? activeFailure;
-  let status = activeFailure?.fetching ? "Retrying…" : "Couldn’t load";
-  if (limited !== undefined) status = "Limit reached";
-  else if (runningLow !== undefined) status = "Near limit";
+  const status = usageWarningStatus(limited, runningLow, activeFailure);
   const activeWindow = active?.state === "live" ? active.shown[0] : undefined;
   let label = input.sample ? "Sample usage" : "Usage";
   if (warning !== undefined) {
-    label += ` · ${providerDisplayName(warning.providerId)} · ${status}`;
+    label += ` · ${statusBarSegmentName(warning)} · ${status}`;
   } else if (active !== undefined && activeWindow !== undefined) {
-    label += ` · ${providerDisplayName(active.providerId)} · ${windowPercentText(activeWindow.usedPercent, input.percentMode)}`;
+    label += ` · ${statusBarSegmentName(active)} · ${windowPercentText(activeWindow.usedPercent, input.percentMode)}`;
   }
   return {
     label,
     target: warning ?? active,
     limited: limited !== undefined,
     warning: warning !== undefined,
+    limitWarning: limited !== undefined || runningLow !== undefined,
     secondaryFailure: input.segments.some(
       (segment) => segment !== warning && usageSegmentFailed(segment),
     ),
@@ -443,20 +470,43 @@ function usageSegmentFailed(segment: StatusBarProviderSegmentModel): boolean {
   return segment.state === "transient" || segment.state === "degraded";
 }
 
+function usageWarningStatus(
+  limited: StatusBarProviderSegmentModel | undefined,
+  runningLow: StatusBarProviderSegmentModel | undefined,
+  failed: StatusBarProviderSegmentModel | undefined,
+): string {
+  if (limited !== undefined) return "Limit reached";
+  if (runningLow !== undefined) return "Near limit";
+  return failed?.fetching ? "Retrying…" : "Couldn’t load";
+}
+
 function activeUsageSegment(
   hostId: string | null,
   composer: FocusedComposerEntry | null,
   segments: readonly StatusBarProviderSegmentModel[],
+  providers: ReadonlyArray<ConfiguredRateLimitProvider>,
 ): StatusBarProviderSegmentModel | undefined {
   if (hostId === null || composer?.hostClient?.getActiveHostId() !== hostId) {
     return undefined;
   }
   const selection = composer.catalogSelection;
   const providerId = guiHarnessIdToProviderId(selection.harnessId);
+  const provider = providers.find(
+    (candidate) => candidate.providerId === providerId,
+  );
+  const resolved =
+    provider === undefined
+      ? null
+      : resolveProfilePin(provider.profiles, [], selection.profileId);
+  if (resolved?.kind === "unknown" || resolved?.kind === "removed")
+    return undefined;
+  const profileId =
+    resolved?.kind === "row"
+      ? profileCommitId(resolved.profile)
+      : selection.profileId;
   return segments.find(
     (segment) =>
-      segment.providerId === providerId &&
-      segment.profileId === selection.profileId,
+      segment.providerId === providerId && segment.profileId === profileId,
   );
 }
 

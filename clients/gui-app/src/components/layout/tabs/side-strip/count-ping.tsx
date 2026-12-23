@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NeedsYouDot } from "@/components/needs-you-dot";
+import { useMobileStripForm } from "../mobile-strip-form-context";
+import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { cn } from "@/lib/utils";
 import { failedWords, needsYouReadingWords, needsYouWords } from "./ping-words";
 import type { TaskFailures } from "./task-failures";
@@ -30,8 +32,13 @@ function CountPing(props: {
   readonly count: number;
   readonly words: string;
   readonly dotOnly: boolean;
+  readonly counted: boolean;
   readonly testId: string;
 }): ReactNode {
+  const mobileForm = useMobileStripForm();
+  const inDrawer = useTaskListInDrawer();
+  const mobile = mobileForm !== null || inDrawer;
+  const showDot = props.dotOnly || !props.counted || mobile;
   return (
     <TooltipWrapper
       label={props.words}
@@ -48,13 +55,25 @@ function CountPing(props: {
           <span
             aria-hidden
             className={cn(
-              "flex h-4 min-w-4 shrink-0 items-center justify-center text-overline leading-4 font-semibold tabular-nums",
-              props.dotOnly
-                ? "text-warning-foreground"
-                : "rounded-full bg-warning px-1 text-black",
+              "flex h-4 min-w-4 shrink-0 items-center text-overline leading-4 font-semibold tabular-nums",
+              showDot
+                ? cn(
+                    "gap-0.5 text-warning-foreground",
+                    props.dotOnly ? "justify-center" : "justify-end",
+                  )
+                : "justify-center rounded-full bg-warning px-1 text-black",
             )}
           >
-            {props.dotOnly ? <NeedsYouDot /> : formatPingCount(props.count)}
+            {showDot ? (
+              <>
+                <NeedsYouDot />
+                {mobile && !props.dotOnly && props.counted && props.count > 1
+                  ? formatPingCount(props.count)
+                  : null}
+              </>
+            ) : (
+              formatPingCount(props.count)
+            )}
           </span>
         ) : (
           <span
@@ -125,6 +144,7 @@ export function TaskCountPings(props: {
           count={needsYou.count}
           words={needsYouReadingWords(needsYou)}
           dotOnly={props.dotOnly}
+          counted={needsYou.counted}
           testId={`${props.testIdPrefix}-needs-you-ping`}
         />
       )}
@@ -134,6 +154,7 @@ export function TaskCountPings(props: {
           count={failed.count}
           words={failedWords(failed)}
           dotOnly={false}
+          counted
           testId={`${props.testIdPrefix}-failed-ping`}
         />
       )}

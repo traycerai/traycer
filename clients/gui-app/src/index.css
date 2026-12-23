@@ -1633,7 +1633,12 @@ html[data-chips-as-twins]
   --destructive-text: oklch(from var(--destructive) max(l, 0.76) c h);
   --primary-text: oklch(from var(--primary) max(l, 0.72) c h);
   --row-highlight: color-mix(in srgb, var(--foreground) 12%, transparent);
-  --raised-surface: color-mix(in srgb, var(--popover) 92%, var(--foreground));
+  --raised-row-highlight: color-mix(in srgb, var(--foreground) 3%, transparent);
+  --raised-muted-foreground: color-mix(
+    in srgb,
+    var(--muted-foreground) 65%,
+    white
+  );
   --control-border: color-mix(
     in srgb,
     var(--muted-foreground) 82%,
@@ -1641,6 +1646,26 @@ html[data-chips-as-twins]
   );
   --search-match: color-mix(in srgb, var(--primary) 16%, transparent);
   --search-match-foreground: color-mix(in srgb, var(--foreground) 60%, white);
+}
+
+/* A lifted menu has less contrast left for another fill than its dialog or
+   panel. Keep focused rows legible on that higher surface in every preset. */
+@media (min-width: 48rem) {
+  :root.dark {
+    --raised-surface: color-mix(in srgb, var(--popover) 90%, var(--foreground));
+  }
+  :root.dark
+    :is(
+      [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"]),
+      [data-slot="dropdown-menu-sub-content"],
+      [data-slot="context-menu-content"],
+      [data-slot="context-menu-sub-content"],
+      [data-slot="select-content"],
+      [data-slot="popover-content"]
+    ) {
+    --row-highlight: var(--raised-row-highlight);
+    --muted-foreground: var(--raised-muted-foreground);
+  }
 }
 
 .theme-base-dark {

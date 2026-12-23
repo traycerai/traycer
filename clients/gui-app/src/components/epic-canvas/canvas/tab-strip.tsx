@@ -35,6 +35,7 @@ import {
   SplitSquareHorizontal,
   SplitSquareVertical,
   LayoutDashboard,
+  Plus,
   Trash2,
   ArrowLeftRight,
   X,
@@ -192,6 +193,9 @@ import {
   type BrowserTabPresentation,
 } from "@/components/epic-canvas/canvas/browser-tab-presentation";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
+import type { NotificationEntityConsumer } from "@/components/notifications/notification-consumption-context";
+import { HiddenTileTabs } from "./hidden-tile-tabs";
+import { useHiddenTileTabs } from "./use-hidden-tile-tabs";
 
 /**
  * Neighbour displacement while a tile is dragged past it. Same shape as the
@@ -313,6 +317,8 @@ export function TabStrip(props: TabStripProps) {
   );
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const hiddenIds = useHiddenTileTabs(tabs, scrollerRef, rowRef, getTabElement);
+  const consumeNotificationEntity = useContext(NotificationConsumptionContext);
   const scrollEdges = useHorizontalScrollEdges(scrollerRef, rowRef, true);
   const { setNodeRef: stripEndDropRef } = useDroppable({
     id: getArtifactTabStripEndDropId(groupId),
@@ -456,6 +462,7 @@ export function TabStrip(props: TabStripProps) {
           <div
             ref={scrollerNodeRef}
             data-testid="tab-strip-end"
+            tabIndex={-1}
             onWheel={handleWheel}
             onDoubleClick={handleStripEndDoubleClick}
             className={cn(
@@ -507,6 +514,35 @@ export function TabStrip(props: TabStripProps) {
             tabs.length === 0 && "border-l border-canvas-border/70",
           )}
         >
+          <HiddenTileTabs
+            tabs={tabs}
+            hiddenIds={hiddenIds}
+            getTabElement={getTabElement}
+            fallbackFocusRef={scrollerRef}
+            onSelect={(tab) =>
+              activateCanvasTile({
+                tab,
+                epicId,
+                groupId,
+                onSelect: onSelectTab,
+                consume: consumeNotificationEntity,
+              })
+            }
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="hidden md:inline-flex"
+            aria-label="New tab"
+            data-testid="tab-strip-new-tab"
+            disabledReason={readOnly ? "Task is not ready" : null}
+            onClick={() => {
+              if (!readOnly) onOpenBlankTab(groupId);
+            }}
+          >
+            <Plus aria-hidden className="size-4" />
+          </Button>
           <TabStripTools
             groupId={groupId}
             onSplit={onSplit}
@@ -516,6 +552,25 @@ export function TabStrip(props: TabStripProps) {
       </div>
     </ChatIndicatorHostScopes>
   );
+}
+
+function activateCanvasTile({
+  tab,
+  epicId,
+  groupId,
+  onSelect,
+  consume,
+}: {
+  readonly tab: EpicCanvasTileRef;
+  readonly epicId: string;
+  readonly groupId: string;
+  readonly onSelect: (groupId: string, tabId: string) => void;
+  readonly consume: NotificationEntityConsumer | null;
+}): void {
+  onSelect(groupId, tab.instanceId);
+  if (consume !== null && (tab.type === "chat" || tab.type === "terminal")) {
+    consume({ originHostId: tab.hostId, entity: { epicId, chatId: tab.id } });
+  }
 }
 
 function TabStripTools(props: {
@@ -1213,16 +1268,13 @@ function TabItemBody(
 
   const selectTab = useCallback(() => {
     if (rename.isEditing) return;
-    onSelect(groupId, tab.instanceId);
-    if (
-      consumeNotificationEntity !== null &&
-      (tab.type === "chat" || tab.type === "terminal")
-    ) {
-      consumeNotificationEntity({
-        originHostId: tab.hostId,
-        entity: { epicId, chatId: tab.id },
-      });
-    }
+    activateCanvasTile({
+      tab,
+      epicId,
+      groupId,
+      onSelect,
+      consume: consumeNotificationEntity,
+    });
   }, [
     consumeNotificationEntity,
     epicId,
@@ -1299,6 +1351,7 @@ function TabItemBody(
             tabIndex={isActive ? 0 : -1}
             data-testid={`tab-item-${tab.instanceId}`}
             data-tab-id={tab.instanceId}
+            data-tab-title={displayTitle}
             data-active={isActive ? "true" : "false"}
             data-preview={isPreview ? "true" : "false"}
             data-globally-active={isGloballyActive ? "true" : "false"}

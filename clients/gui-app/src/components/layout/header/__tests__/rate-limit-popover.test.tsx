@@ -1981,6 +1981,78 @@ describe("<RateLimitPopover /> rail", () => {
     expect(useRateLimitPopoverStore.getState().revealProfile).toBeNull();
   });
 
+  it("opens the failed profile in Overview from the secondary warning", async () => {
+    setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
+    configureTwoAccountProviders();
+    mocks.results[resultKey("codex", "work-profile")] = degradedRetainedResult(
+      codexReady(),
+      "usage_fetch_failed",
+    );
+    const failed: StatusBarProviderSegmentModel = {
+      providerId: "codex",
+      profileId: "work-profile",
+      account: null,
+      hidden: false,
+      state: "degraded",
+      reason: null,
+      chatCredential: null,
+      fetching: false,
+      retryOffered: false,
+      windows: [],
+      shown: [],
+      tightest: null,
+    };
+    const healthy: StatusBarProviderSegmentModel = {
+      ...failed,
+      providerId: "claude-code",
+      profileId: "personal-profile",
+      state: "live",
+    };
+    useRateLimitPopoverStore.setState({ activeTab: "claude-code" });
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TooltipProvider>
+          <Popover>
+            <StatusBarUsageTrigger
+              hostId={null}
+              cluster={{ kind: "segments", segments: [healthy, failed] }}
+              display={{
+                percentMode: "used",
+                showTimer: true,
+                readingStyle: "full",
+              }}
+              compact={false}
+              onRevealProfile={
+                useRateLimitPopoverStore.getState().requestRevealProfile
+              }
+              onRetry={() => undefined}
+            />
+            <RateLimitPopover
+              side="bottom"
+              align="end"
+              onClose={onClose}
+              profileSelection={mocks.profileSelection}
+              scope={SINGLE_HOST_SCOPE}
+              hasExplicitPick={false}
+            />
+          </Popover>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: "Usage · Another provider couldn’t load",
+      }),
+    );
+    const card = await screen.findByTestId(
+      "rate-limit-profile-card-codex-work-profile",
+    );
+    expect(useRateLimitPopoverStore.getState().activeTab).toBe("overview");
+    expect(within(card).getByText("Couldn’t refresh usage.")).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
   /** Every card's eye toggle, in document order. */
   function statusBarEyes(): HTMLElement[] {
     return screen.getAllByTestId("rate-limit-profile-status-bar-eye");
@@ -2653,6 +2725,7 @@ describe("<RateLimitPopover /> rail", () => {
 
     expect(screen.getByText("Terminal")).toBeTruthy();
     expect(screen.getByText("4% used")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByText("No logged-in profiles")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Refresh all providers" }),
@@ -3648,6 +3721,8 @@ describe("<RateLimitPopover /> per-provider states", () => {
     // The retained reading itself is still rendered (dimmed), not replaced by
     // an error message.
     expect(screen.getByText("4% used")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(mocks.fetchProviderRateLimits).toHaveBeenCalled();
     expect(document.querySelectorAll(".opacity-60").length).toBeGreaterThan(0);
   });
 

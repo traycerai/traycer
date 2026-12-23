@@ -50,6 +50,7 @@ import type { ConfiguredRateLimitProvider } from "@/hooks/rate-limits/use-config
 import type { RateLimitProfileSelection } from "@/hooks/rate-limits/use-rate-limit-profile-selection";
 import { windowPercentText } from "@/lib/rate-limits/status-bar-window-text";
 import { providerDisplayName } from "@/lib/provider-ordering";
+import { pinProfile } from "@/components/providers/__tests__/profile-pin-fixtures";
 import { useRateLimitPopoverStore } from "@/stores/rate-limits/rate-limit-popover-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -60,6 +61,7 @@ interface MockState {
   mobile: boolean;
   focusedProvider: "codex" | null;
   focusedHost: string;
+  focusedProfile: string | null;
   cluster: StatusBarRateLimitClusterModel;
   refresh: StatusBarRateLimitRefreshModel;
   retryTargets: ReadonlyArray<StatusBarScheduledTransientRead>;
@@ -86,6 +88,7 @@ const mocks = vi.hoisted<MockState>(() => ({
   mobile: true,
   focusedProvider: null,
   focusedHost: "host-a",
+  focusedProfile: null,
   cluster: { kind: "no-providers" },
   refresh: {
     ephemeralTargets: [],
@@ -111,7 +114,7 @@ vi.mock("@/hooks/command-palette/use-focused-composer-entry", () => ({
           hostClient: { getActiveHostId: () => mocks.focusedHost },
           catalogSelection: {
             harnessId: mocks.focusedProvider,
-            profileId: null,
+            profileId: mocks.focusedProfile,
           },
         },
 }));
@@ -270,6 +273,7 @@ beforeEach(() => {
   mocks.mobile = true;
   mocks.focusedProvider = null;
   mocks.focusedHost = "host-a";
+  mocks.focusedProfile = null;
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   // The retry bound's floor is the WINDOW's, and one vitest file is one
   // window, so a row that stamped a bound would otherwise hand it to the next
@@ -318,6 +322,78 @@ afterEach(() => {
 });
 
 describe("desktop usage", () => {
+  it.each(["another host", "no composer"])(
+    "does not claim an active profile with %s",
+    (situation) => {
+      mocks.mobile = false;
+      mocks.focusedProvider = situation === "no composer" ? null : "codex";
+      mocks.focusedHost = "host-b";
+      mocks.cluster = {
+        kind: "segments",
+        segments: [
+          segmentFixture("codex", {
+            ...windowFixture({ windowKey: "codex:primary", usedPercent: 23 }),
+            severity: "healthy",
+          }),
+        ],
+      };
+      renderCluster({});
+      fireEvent.click(screen.getByRole("button", { name: "Usage" }));
+      expect(useRateLimitPopoverStore.getState().revealProfile).toBeNull();
+    },
+  );
+
+  it.each([
+    ["work", "Work"],
+    ["old-work", "Work"],
+    ["personal", "Personal"],
+  ])("resolves the active profile %s on the watched host", (pin, label) => {
+    mocks.mobile = false;
+    mocks.focusedProvider = "codex";
+    mocks.focusedProfile = pin;
+    const profile = (id: string, aliases: readonly string[]) =>
+      pinProfile({
+        profileId: id,
+        label: id,
+        kind: "managed",
+        enabled: true,
+        authStatus: "authenticated",
+        aliases,
+        personNotice: null,
+        terminalOnThisComputer: false,
+        otherNames: [],
+      });
+    const segment = (id: string, name: string) => ({
+      ...segmentFixture("codex", {
+        ...windowFixture({ windowKey: "codex:primary", usedPercent: 23 }),
+        severity: "healthy" as const,
+      }),
+      profileId: id,
+      account: { profileId: id, label: name, accentColor: null },
+    });
+    mocks.cluster = {
+      kind: "segments",
+      segments: [segment("work", "Work"), segment("personal", "Personal")],
+    };
+    renderCluster({
+      providers: [
+        {
+          providerId: "codex",
+          lane: "ephemeralProcess",
+          profiles: [profile("work", ["old-work"]), profile("personal", [])],
+          fetchEligibility: { ambient: true, managedProfiles: true },
+        },
+      ],
+    });
+    const trigger = screen.getByRole("button", {
+      name: `Usage · Codex · ${label} · 23% used`,
+    });
+    fireEvent.click(trigger);
+    expect(useRateLimitPopoverStore.getState().revealProfile?.profileId).toBe(
+      label === "Work" ? "work" : "personal",
+    );
+  });
+
   it("keeps the active provider's reading when another provider fails", () => {
     mocks.mobile = false;
     mocks.focusedProvider = "codex";
@@ -337,11 +413,10 @@ describe("desktop usage", () => {
       name: "Usage · Codex · 23% used · Another provider couldn’t load",
     });
     expect(trigger.textContent).toContain("Usage · Codex · 23% used");
+    useRateLimitPopoverStore.setState({ activeTab: "codex" });
     fireEvent.click(trigger);
-    expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
-      providerId: "codex",
-      profileId: null,
-    });
+    expect(useRateLimitPopoverStore.getState().activeTab).toBe("overview");
+    expect(useRateLimitPopoverStore.getState().revealProfile).toBeNull();
   });
 
   it("opens usage from a single neutral item, and names a provider only when it needs attention", () => {

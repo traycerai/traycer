@@ -165,7 +165,7 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
   if (bulkSelection?.selectionMode === true && Actions !== null) {
     return (
       <div
-        className="@container flex h-9 shrink-0 items-center justify-end px-2"
+        className="@container flex h-9 shrink-0 items-center justify-end px-2 md:h-auto md:min-h-9"
         data-panel-header-mode="selection"
       >
         <Actions epicId={props.epicId} tabId={props.tabId} mode="selection" />

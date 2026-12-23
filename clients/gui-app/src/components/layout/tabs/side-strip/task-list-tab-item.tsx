@@ -460,6 +460,9 @@ function rowCloseOf(
 ): SideTabRowClose {
   return {
     label: `Close ${title}`,
+    ...(tab.kind === "epic"
+      ? { tooltip: "Close task. It keeps running." }
+      : {}),
     testId: `tab-close-${tab.kind}-${tab.id}`,
     disabled: !item.canClose,
     onClose: item.close,

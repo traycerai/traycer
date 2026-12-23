@@ -114,6 +114,16 @@ const EPIC_ID = "fixture-epic";
 const VIEW_TAB_ID = "fixture-view-tab";
 const GROUP_ID = "fixture-group";
 const FIXTURE_HOST_ID = "fixture-host";
+const stripActions: {
+  selected: string | null;
+  opened: number;
+  consumed: number;
+} = {
+  selected: null,
+  opened: 0,
+  consumed: 0,
+};
+Object.assign(window, { __tileStripActions: stripActions });
 
 const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
   hostId: FIXTURE_HOST_ID,
@@ -193,12 +203,16 @@ export function CanvasTabStripOverflowFixture(props: {
       groupId={GROUP_ID}
       tabs={props.tiles}
       activeTabId={firstTile.instanceId}
-      onSelectTab={() => undefined}
+      onSelectTab={(_groupId, id) => {
+        stripActions.selected = id;
+      }}
       onCloseTab={() => undefined}
       onPromotePreview={() => undefined}
       onSplit={() => undefined}
       onCloseGroup={() => undefined}
-      onOpenBlankTab={() => undefined}
+      onOpenBlankTab={() => {
+        stripActions.opened += 1;
+      }}
       canRenameTabs
       menuHandlers={{
         onClose: () => undefined,
@@ -304,7 +318,11 @@ createRoot(container).render(
           }
         >
           <TooltipProvider>
-            <NotificationConsumptionContext.Provider value={() => undefined}>
+            <NotificationConsumptionContext.Provider
+              value={() => {
+                stripActions.consumed += 1;
+              }}
+            >
               <EpicSessionContext.Provider value={epicHandle}>
                 <DndContext>
                   <CanvasTabStripOverflowFixture tiles={tiles} />

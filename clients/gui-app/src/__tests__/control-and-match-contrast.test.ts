@@ -55,6 +55,60 @@ function inputFill(
 }
 
 describe("colours index.css mixes from every built-in theme", () => {
+  it("keeps desktop dark menu text readable on raised and highlighted surfaces", () => {
+    const surface =
+      /--raised-surface:\s*color-mix\(in srgb,\s*var\(--popover\)\s*(\d+)%/.exec(
+        css,
+      );
+    const row =
+      /--raised-row-highlight:\s*color-mix\(in srgb,\s*var\(--foreground\)\s*(\d+)%/.exec(
+        css,
+      );
+    const muted =
+      /--raised-muted-foreground:\s*color-mix\(in srgb,\s*var\(--muted-foreground\)\s*(\d+)%/.exec(
+        css,
+      );
+    if (surface === null || row === null || muted === null)
+      throw new Error("Missing raised surface tokens");
+    for (const preset of themePresets()) {
+      const tokens = resolveThemeTokens(preset, "dark");
+      const dialog = themeToken(tokens, "--popover");
+      const foreground = themeToken(tokens, "--foreground");
+      const raised = compositeOverBackground(
+        foreground,
+        1 - Number(surface[1]) / 100,
+        dialog,
+      );
+      const highlighted = compositeOverBackground(
+        foreground,
+        Number(row[1]) / 100,
+        raised,
+      );
+      const raisedMuted = compositeOverBackground(
+        "#ffffff",
+        1 - Number(muted[1]) / 100,
+        themeToken(tokens, "--muted-foreground"),
+      );
+      expect(contrastRatio(raised, dialog), preset).toBeGreaterThanOrEqual(
+        1.18,
+      );
+      for (const background of [raised, highlighted]) {
+        expect(
+          contrastRatio(themeToken(tokens, "--popover-foreground"), background),
+          preset,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(raisedMuted, background),
+          preset,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(
+        contrastRatio(themeToken(tokens, "--accent-foreground"), highlighted),
+        preset,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it.each(MODES)("a control's border clears 3:1, mode=%s", (mode) => {
     const alpha = mixes("control-border")[mode];
     for (const preset of themePresets()) {

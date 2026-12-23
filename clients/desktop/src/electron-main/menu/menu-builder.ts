@@ -72,7 +72,7 @@ function buildAppMenu(
         { role: "services" },
         { type: "separator" },
         { role: "hide" },
-        { role: "hideOthers" },
+        { role: "hideOthers", label: "Hide others" },
         { role: "unhide" },
         { type: "separator" },
         { role: "quit" },
@@ -243,7 +243,10 @@ function buildViewMenu(
       ? []
       : [
           { type: "separator" } satisfies MenuItemConstructorOptions,
-          { role: "togglefullscreen" } satisfies MenuItemConstructorOptions,
+          {
+            role: "togglefullscreen",
+            label: "Toggle full screen",
+          } satisfies MenuItemConstructorOptions,
         ];
   const submenu: MenuItemConstructorOptions[] = [
     ...viewReloadItems(state.platform).map(
@@ -426,6 +429,7 @@ function terminalConflictingRole(
 ): MenuItemConstructorOptions {
   return {
     role,
+    ...(role === "selectAll" ? { label: "Select all" } : {}),
     registerAccelerator: registerTerminalConflictingAccelerator(platform),
   };
 }
