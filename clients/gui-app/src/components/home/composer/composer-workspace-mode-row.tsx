@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { ComposerNarrowProvider } from "@/components/home/composer/composer-narrow-context";
 import { useComposerNarrowObserver } from "@/components/home/composer/composer-narrow-hooks";
+import { cn } from "@/lib/utils";
 import { ViewEyeSlot } from "@/components/courier/view-eye-slot";
 
 interface ComposerWorkspaceRowProps {
@@ -64,8 +65,20 @@ export function ComposerRowLead(props: {
   readonly eye: ReactNode;
 }) {
   return (
-    <div className="@container flex min-w-0 items-center gap-2">
-      <div className="flex min-w-0 flex-[0_1_auto] items-center gap-2 overflow-hidden">
+    <div
+      className={cn(
+        "@container flex min-w-0 items-center gap-2",
+        // New task's: the eye ends on the task list's right edge.
+        props.eye !== null && "pe-1.75",
+      )}
+    >
+      <div
+        className={cn(
+          "flex min-w-0 flex-[0_1_auto] items-center gap-2 overflow-hidden",
+          // New task's: the first picker's text starts on the composer's own.
+          props.eye !== null && "ps-2.25",
+        )}
+      >
         {props.children}
       </div>
       {props.eye === null ? null : <ViewEyeSlot>{props.eye}</ViewEyeSlot>}

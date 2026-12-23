@@ -68,7 +68,8 @@ export function needsYouAsk(reason: NeedsYouReason): string {
 
 /** An activity's word, and when it was, where it says when. */
 export interface BotActivityParts {
-  readonly word: string;
+  /** `null` at rest while the bot waits on the person: Needs you says it. */
+  readonly word: string | null;
   readonly detail: string | null;
 }
 
@@ -86,9 +87,13 @@ export function botActivityParts(
   if (state.activity === "working") return { word: "Working", detail: null };
   if (state.activity === "waiting") return { word: "Waiting", detail: null };
   return {
-    word: botReplied(readState, bot) ? "Replied" : "Idle",
+    word: botReplied(readState, bot) ? "Replied" : idleWord(state),
     detail: panelTimeLabel(bot.updatedAt, now),
   };
+}
+
+function idleWord(state: TaskBotState): string | null {
+  return state.needsYou === null ? "Idle" : null;
 }
 
 /**
@@ -135,7 +140,9 @@ export function botCardActivityParts(
 ): BotActivityParts {
   if (state.activity === "working") return { word: "Working", detail: null };
   if (state.activity === "waiting") return { word: "Waiting", detail: null };
-  if (!botReplied(readState, bot)) return { word: "Idle", detail: null };
+  if (!botReplied(readState, bot)) {
+    return { word: idleWord(state), detail: null };
+  }
   return { word: "Replied", detail: panelTimeLabel(bot.updatedAt, now) };
 }
 
@@ -147,7 +154,7 @@ export function botStateWord(
   now: number,
 ): string {
   const { word, detail } = botCardActivityParts(state, bot, readState, now);
-  return detail === null ? word : `${word} · ${detail}`;
+  return [word, detail].filter((part) => part !== null).join(" · ");
 }
 
 /**

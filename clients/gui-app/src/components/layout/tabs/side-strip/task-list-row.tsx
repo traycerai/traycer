@@ -176,6 +176,7 @@ export function TaskListRow(props: {
             // A size container: the name's floor is a share of its width.
             "@container flex min-w-0 flex-1 items-center rounded-lg text-start outline-none focus-visible:ring-2 focus-visible:ring-ring",
             box.frame,
+            hasPills(props.needsYouCount, failed) && "gap-1",
             frame.className,
           )}
         >
@@ -187,6 +188,7 @@ export function TaskListRow(props: {
                 // A row whose card is open keeps its hover fill, and its name
                 // keeps the hover's strength with it.
                 fullStrength={props.selected || card.open || props.lifted}
+                needsYou={props.needsYouCount > 0}
                 row={props.row}
                 title={props.title}
                 peopleMark={props.peopleMark}
@@ -208,8 +210,7 @@ export function TaskListRow(props: {
                 // A live task with no pill says its state by the meter alone.
                 markShown={
                   !hasLiveAgents(props.agents) ||
-                  props.needsYouCount > 0 ||
-                  failed !== null
+                  hasPills(props.needsYouCount, failed)
                 }
                 mark={
                   inDrawer ? (
@@ -262,8 +263,9 @@ export function TaskListRow(props: {
 }
 
 /**
- * Whether the row's name has a read state: a draft and a factory are not read
- * tasks, so only an unread signal on them draws (a factory's name in bold).
+ * The row's name read state. A draft waits on nothing, so it rests in the read
+ * tone; a factory is not a read task, so only an unread signal on it draws (its
+ * name in bold).
  */
 function nameReadStateOf(
   unread: boolean | null,
@@ -271,7 +273,8 @@ function nameReadStateOf(
   draft: boolean,
 ): boolean | null {
   if (unread === true) return true;
-  return draft || row.kind === "factory" ? null : unread;
+  if (draft) return false;
+  return row.kind === "factory" ? null : unread;
 }
 
 /**
@@ -281,6 +284,8 @@ function nameReadStateOf(
 function RowTitle(props: {
   readonly unread: boolean | null;
   readonly selected: boolean;
+  /** Something in the task waits on the person: the name is medium weight. */
+  readonly needsYou: boolean;
   /** A read name at full strength, not muted at rest. */
   readonly fullStrength: boolean;
   readonly row: TaskListGroupInput;
@@ -301,13 +306,16 @@ function RowTitle(props: {
         data-testid="task-list-row-name"
         className={cn(
           SIDE_TAB_TITLE_CLASS,
-          props.selected && SELECTED_NAME_CLASS,
+          (props.selected || props.needsYou) && SELECTED_NAME_CLASS,
           // Its basis is its floor, 4rem or a narrow row's 30%: short of
           // room the meter gives way first, then the name narrows, so the
           // pills and the close never overlap.
           "@container/name flex min-w-0 grow basis-[min(4rem,30cqw)] items-center truncate",
           props.unread !== null &&
-            sideTabNameToneClass(props.unread, props.fullStrength),
+            sideTabNameToneClass(
+              props.unread,
+              props.fullStrength || props.needsYou,
+            ),
           props.className,
         )}
       >
@@ -426,7 +434,7 @@ function RowTrailing(props: {
       <span
         className={cn(
           "col-start-2 row-start-1 flex items-center justify-end",
-          close !== null && markShown && "min-w-5",
+          close !== null && markShown && "min-w-4",
           yields,
         )}
       >
@@ -660,6 +668,11 @@ function knownTime(recentAt: number): boolean {
   return recentAt > 0;
 }
 
+/** The row draws a pill, Needs you or Failed. */
+function hasPills(needsYouCount: number, failed: TaskFailures | null): boolean {
+  return needsYouCount > 0 || failed !== null;
+}
+
 /** The meter mounts only with a live agent to draw; a floor has one too. */
 function hasLiveAgents(agents: SideTabLiveAgents): boolean {
   return agents.turn + agents.background > 0;
@@ -684,7 +697,7 @@ function RowState(props: {
   readonly idleLine: ReactNode;
 }): ReactNode {
   const { failed, needsYouCount } = props;
-  if (needsYouCount > 0 || failed !== null) {
+  if (hasPills(needsYouCount, failed)) {
     return (
       <TaskRowMarks
         id={props.contentId}

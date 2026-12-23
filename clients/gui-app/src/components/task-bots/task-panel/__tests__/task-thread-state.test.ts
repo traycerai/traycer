@@ -117,6 +117,9 @@ describe("botActivityParts", () => {
       word: "Idle",
       detail: time,
     });
+    expect(
+      botActivityParts(state({ needsYou: "reply" }), BOT_ROW, NEVER_SEEN, NOW),
+    ).toEqual({ word: null, detail: time });
     expect(botActivityParts(state({}), BOT_ROW, SEEN_BEFORE, NOW)).toEqual({
       word: "Replied",
       detail: time,
@@ -158,12 +161,7 @@ describe("botStateWord, the hover card's word", () => {
       ),
     ).toBe("Waiting");
     expect(
-      botStateWord(
-        state({ needsYou: "reply", failed: true }),
-        BOT_ROW,
-        NEVER_SEEN,
-        NOW,
-      ),
+      botStateWord(state({ failed: true }), BOT_ROW, NEVER_SEEN, NOW),
     ).toBe("Idle");
     expect(botStateWord(state({}), BOT_ROW, SEEN_BEFORE, NOW)).toBe(
       `Replied \u00b7 ${time}`,

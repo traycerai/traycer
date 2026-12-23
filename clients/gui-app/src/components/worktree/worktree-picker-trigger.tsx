@@ -1,7 +1,7 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { ChevronDown } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { StartTruncatedText } from "@/components/ui/start-truncated-text";
+import { MiddleTruncatedText } from "@/components/ui/middle-truncated-text";
 import { cn } from "@/lib/utils";
 
 export interface WorktreePickerTriggerProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -31,7 +31,7 @@ export function WorktreePickerTrigger(props: WorktreePickerTriggerProps) {
       className={cn(
         // muted-fill-ok: this is the PopoverTrigger, sitting on the canvas-scoped
         // sidebar - not inside the popover this file opens
-        "@container flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md bg-muted/20 px-2 py-1.5 text-left transition-colors hover:bg-accent/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+        "@container flex min-h-8 w-full min-w-0 items-center gap-1 rounded-md bg-muted/20 px-2 py-1.5 text-left transition-colors hover:bg-accent/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
         className,
       )}
       {...rest}
@@ -40,9 +40,13 @@ export function WorktreePickerTrigger(props: WorktreePickerTriggerProps) {
         <div className="truncate text-ui-sm font-medium text-foreground">
           {worktreeLabel}
         </div>
-        <StartTruncatedText className="block min-w-0 text-ui-xs text-muted-foreground">
-          {secondaryLabel}
-        </StartTruncatedText>
+        <div className="text-ui-xs text-muted-foreground">
+          <MiddleTruncatedText
+            text={secondaryLabel}
+            className={undefined}
+            data-testid={undefined}
+          />
+        </div>
       </div>
       {trailingStatus}
       {changeCount !== null ? (

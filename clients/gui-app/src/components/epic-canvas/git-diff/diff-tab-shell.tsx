@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { FileDiff } from "lucide-react";
+import { MiddleTruncatedText } from "@/components/ui/middle-truncated-text";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
@@ -44,8 +45,12 @@ export function DiffTabShell(props: DiffTabShellProps) {
                 </div>
               ) : null}
               {props.contextLabel !== null ? (
-                <div className="truncate text-ui-xs text-muted-foreground">
-                  {props.contextLabel}
+                <div className="text-ui-xs text-muted-foreground">
+                  <MiddleTruncatedText
+                    text={props.contextLabel}
+                    className={undefined}
+                    data-testid={undefined}
+                  />
                 </div>
               ) : null}
             </div>

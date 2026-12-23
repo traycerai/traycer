@@ -537,7 +537,7 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
       }
     >
       <CommandInput placeholder="Find an environment" />
-      <CommandList>
+      <CommandList className="max-h-[min(50vh,24rem)]">
         <CommandEmpty>No matching environments</CommandEmpty>
         <CommandGroup>
           {item({ kind: "personal" }, "Personal", null, false)}

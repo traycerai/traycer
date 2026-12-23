@@ -32,7 +32,6 @@ import {
   type HistoryRowProvenance,
 } from "@/components/epics/history-row-provenance";
 import { ImportedUnseenDot } from "@/components/session-import/imported-unseen-dot";
-import { Badge } from "@/components/ui/badge";
 import { TeamTaskChip } from "@/components/epics/team-task-chip";
 import {
   ContextMenu,
@@ -345,14 +344,12 @@ function HistoryOpenBadge(props: {
 }): ReactNode {
   if (!props.isOpen) return null;
   return (
-    <Badge
-      variant="muted"
+    <span
       data-testid={`task-history-open-${props.epicId}`}
-      className="h-4"
-      size="sm"
+      className="shrink-0 text-ui-xs text-muted-foreground"
     >
       Open
-    </Badge>
+    </span>
   );
 }
 

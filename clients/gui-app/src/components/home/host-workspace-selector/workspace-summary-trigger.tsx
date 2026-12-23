@@ -93,10 +93,12 @@ export function WorkspaceSummaryTrigger(
           <span className="min-w-0 max-w-[min(30vw,11rem)] truncate">
             {primary.displayName}
           </span>
-          <span className="shrink-0 text-lg leading-none text-current/70">
+          {/* In a row narrower than this the branch would be a stub, so it
+              leaves the line whole; the hover card still names it. */}
+          <span className="shrink-0 text-lg leading-none text-current/70 @max-[34rem]:hidden">
             ·
           </span>
-          <span className="flex min-w-0 max-w-[min(44vw,18rem)] flex-1">
+          <span className="flex min-w-0 max-w-[min(44vw,18rem)] flex-1 @max-[34rem]:sr-only">
             <WorkspaceBranchLabel
               target={primary.branchLabel}
               source={workspaceRunBranchSourceLabel(primary.currentIntent)}

@@ -36,7 +36,7 @@ describe("curated core highlighter (smoke)", () => {
     const themes = core.getLoadedThemes();
     expect(themes).toHaveLength(2);
     expect(themes).toContain("github-dark");
-    expect(themes).toContain("github-light");
+    expect(themes).toContain("github-light-default");
 
     expect(core.getLoadedLanguages()).toEqual([]);
     expect(core.supportedLanguages).toContain("typescript");

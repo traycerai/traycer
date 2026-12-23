@@ -16,13 +16,16 @@
  * (`>`, `#`, `@`, `?`). The input shows the raw query with the prefix visible;
  * a custom cmdk filter strips the prefix before substring matching.
  */
+import { Layers } from "lucide-react";
 import { toast } from "sonner";
 import { LIST_FULL } from "@/lib/persist/device-preference-lists";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useState,
   type ComponentType,
   type KeyboardEvent,
 } from "react";
@@ -68,6 +71,8 @@ import type {
   CommandItem as CommandItemShape,
   CommandScope,
 } from "@/lib/commands/types";
+import { fitWholeRows } from "@/lib/dom/fit-whole-rows";
+import { mergeRefs } from "@/lib/merge-refs";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import {
   COMMAND_PALETTE_LIMITS,
@@ -157,6 +162,16 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
   // auto-selected first match stays in view instead of cmdk's scroll landing
   // off-target.
   const { listRef, handleQueryChange } = usePaletteScrollReset(setQuery);
+  // State, not a ref: the list mounts with the open dialog.
+  const [list, setList] = useState<HTMLElement | null>(null);
+  const mergedListRef = useMemo(
+    () => mergeRefs<HTMLDivElement>(listRef, setList),
+    [listRef],
+  );
+  useLayoutEffect(
+    () => (list === null ? undefined : fitWholeRows(list, "[cmdk-item]")),
+    [list],
+  );
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       handlePalettePageNavigation(event, listRef);
@@ -216,8 +231,8 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
               aria-label="Search commands"
             />
             <CommandList
-              ref={listRef}
-              className="max-h-[60vh] min-h-0"
+              ref={mergedListRef}
+              className="mb-1 max-h-[63vh] min-h-0"
               data-testid="command-palette-list"
             >
               {activeSubpage !== null ? (
@@ -389,6 +404,9 @@ function GroupBlock(props: GroupBlockProps) {
                 className="size-4"
                 fallback={null}
               />
+            ) : null}
+            {item.group === "epics" ? (
+              <Layers className="size-4 text-muted-foreground" aria-hidden />
             ) : null}
             <span className="truncate">{item.label}</span>
             <PinToggle

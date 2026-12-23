@@ -659,17 +659,13 @@ test("the desktop list draws a Tasks line with a + that starts a task, and no em
   await expect(page.getByRole("button", { name: "New task" })).toBeVisible();
 });
 
-test("bolds task names with unread replies in the desktop list", async ({
-  page,
-}) => {
+test("weighs task names by urgency in the desktop list", async ({ page }) => {
   await openStrip(page);
   const title = (name: string) => page.getByText(name, { exact: true });
   await expect(title("Release checklist")).toHaveCSS("font-weight", "700");
-  for (const name of [
-    "Migration dry run",
-    "Onboarding copy",
-    "Host watcher fix",
-  ]) {
+  for (const name of ["Migration dry run", "Host watcher fix"]) {
     await expect(title(name)).toHaveCSS("font-weight", "400");
   }
+  // It waits on the person.
+  await expect(title("Onboarding copy")).toHaveCSS("font-weight", "500");
 });

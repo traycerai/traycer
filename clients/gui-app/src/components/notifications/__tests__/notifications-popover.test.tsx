@@ -1548,7 +1548,6 @@ describe("NotificationsPopover", () => {
     ).toBeNull();
     expect(within(row).queryByRole("button", { name: "Dismiss" })).toBeNull();
     expect(within(row).queryByRole("button", { name: "Clear" })).toBeNull();
-    expect(within(row).queryByTestId("notification-unread-rail")).toBeNull();
   });
 
   it("does not render a row-level Clear action for an unread cloud row", async () => {

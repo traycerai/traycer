@@ -19,7 +19,7 @@ describe("DiffTabShell", () => {
 
     expect(screen.getByText("test-file.tsx")).toBeTruthy();
     expect(screen.getByText("src · Working")).toBeTruthy();
-    expect(screen.getByText("traycer · main")).toBeTruthy();
+    expect(document.body.textContent).toContain("traycer · main");
   });
 
   it("renders toolbar in header", () => {

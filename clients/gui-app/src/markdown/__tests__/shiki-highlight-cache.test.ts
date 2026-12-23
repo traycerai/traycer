@@ -68,9 +68,9 @@ describe("shiki highlight MRU cache", () => {
     expect(cachedHighlightForTests("github-dark", "ts", "const a = 1;")).toBe(
       node,
     );
-    expect(cachedHighlightForTests("github-light", "ts", "const a = 1;")).toBe(
-      undefined,
-    );
+    expect(
+      cachedHighlightForTests("github-light-default", "ts", "const a = 1;"),
+    ).toBe(undefined);
     expect(cachedHighlightForTests("github-dark", "js", "const a = 1;")).toBe(
       undefined,
     );

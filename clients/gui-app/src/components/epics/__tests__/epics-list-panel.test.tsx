@@ -2002,11 +2002,9 @@ describe("<EpicsListPanel />", () => {
     const link = await screen.findByRole("link", {
       name: "Open task Local only epic",
     });
-    const glyphSlot = glyph.parentElement;
+    const glyphSlot = glyph.parentElement?.closest("[id]") ?? null;
     if (glyphSlot === null) {
-      throw new Error(
-        "expected the provenance glyph to have a status slot parent",
-      );
+      throw new Error("expected the provenance glyph to sit in a status slot");
     }
     // The row names both status slots; the leading one comes first.
     expect(link.getAttribute("aria-describedby")?.split(" ").at(0)).toBe(

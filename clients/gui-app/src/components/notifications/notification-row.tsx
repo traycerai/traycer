@@ -244,7 +244,6 @@ function notificationRowAttributes(input: {
 function NotificationRowIndicators(props: {
   readonly highlightRelocation: boolean;
   readonly shouldReduceMotion: boolean;
-  readonly isRead: boolean;
 }): ReactNode {
   return (
     <>
@@ -258,13 +257,6 @@ function NotificationRowIndicators(props: {
           transition={{ duration: 0.9, ease: "easeOut" }}
         />
       ) : null}
-      {props.isRead ? null : (
-        <span
-          aria-hidden
-          data-testid="notification-unread-rail"
-          className="absolute inset-y-0 left-0 w-0.5 bg-primary"
-        />
-      )}
     </>
   );
 }
@@ -276,15 +268,11 @@ function NotificationRowIndicators(props: {
  * activate) with a sibling mark-as-read affordance while unread; a
  * payload-less row never pretends to navigate - its only control is an
  * explicit acknowledge button, so neither shape ever nests a button inside
- * a button. Unread state is a full-height accent
- * rail on the row's leading edge (matching the app's pre-existing rail
- * language) plus title weight - the rail is absolutely positioned inside a
- * permanently-reserved edge inset (`pl-6` on the row regardless of rail
- * visibility), so its presence never shifts row content. The row itself
+ * a button. Unread state is the title's weight and the
+ * mark-as-read control. The row itself
  * spans the popover's true edge-to-edge width (no section-level inset) so
  * its bottom divider isn't cut off short of the popover's edges - `pl-6`/
- * `pr-4` reproduce the section inset plus the rail gutter purely as content
- * padding.
+ * `pr-4` are content padding.
  */
 export const NotificationRow = memo(function NotificationRow(
   props: NotificationRowProps,
@@ -392,7 +380,6 @@ export const NotificationRow = memo(function NotificationRow(
       <NotificationRowIndicators
         highlightRelocation={props.highlightRelocation}
         shouldReduceMotion={shouldReduceMotion}
-        isRead={isRead}
       />
       <span
         aria-hidden

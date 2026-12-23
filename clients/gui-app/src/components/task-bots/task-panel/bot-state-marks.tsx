@@ -17,8 +17,9 @@ import { needsYouAsk, type BotActivityParts } from "./task-thread-state";
  * A bot's three marks, left to right: what it is doing ("Working" with the
  * typing dots, "Waiting" without, else its resting word and when), then a
  * "Needs you" label while it waits on the person, then the Failed chip while
- * a failure is unread. Any of the labels shows beside any activity. No count
- * anywhere.
+ * a failure is unread. Any of the labels shows beside any activity. A bot at
+ * rest that waits on the person has no word, so "Needs you" stands in its place
+ * and the time follows. No count anywhere.
  *
  * One rule for every surface when space runs short. The activity's word is
  * never cut. The resting time goes first, then the labels fold to their
@@ -43,7 +44,7 @@ export function BotStateMarks(props: {
   const measureRef = useRef<HTMLSpanElement | null>(null);
   const contentKey = [
     state.activity,
-    activity.word,
+    activity.word ?? "",
     activity.detail ?? "",
     ask ?? "",
     String(state.failed),
@@ -53,6 +54,22 @@ export function BotStateMarks(props: {
     contentKey,
   );
   const glyphs = fit === "glyphs";
+  const needsYou =
+    ask === null ? null : (
+      <TooltipWrapper
+        label={`Needs you: ${ask}`}
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <NeedsYouLabel
+          words="Needs you"
+          ask={ask}
+          glyph={glyphs}
+          testId="bot-needs-you-label"
+        />
+      </TooltipWrapper>
+    );
   return (
     <span
       ref={boxRef}
@@ -65,10 +82,14 @@ export function BotStateMarks(props: {
       )}
       style={minWidth === null ? undefined : { minWidth }}
     >
-      <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted-foreground">
-        {state.activity === "working" ? <WorkingDots /> : null}
-        <span data-testid="bot-activity-word">{activity.word}</span>
-      </span>
+      {activity.word === null ? (
+        needsYou
+      ) : (
+        <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted-foreground">
+          {state.activity === "working" ? <WorkingDots /> : null}
+          <span data-testid="bot-activity-word">{activity.word}</span>
+        </span>
+      )}
       {activity.detail === null ? null : (
         <span
           data-testid="bot-activity-time"
@@ -81,21 +102,7 @@ export function BotStateMarks(props: {
           {`· ${activity.detail}`}
         </span>
       )}
-      {ask === null ? null : (
-        <TooltipWrapper
-          label={`Needs you: ${ask}`}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <NeedsYouLabel
-            words="Needs you"
-            ask={ask}
-            glyph={glyphs}
-            testId="bot-needs-you-label"
-          />
-        </TooltipWrapper>
-      )}
+      {activity.word === null ? null : needsYou}
       {state.failed ? (
         <FailedMark glyph={glyphs} glyphTestId="bot-failed-glyph" />
       ) : null}
@@ -125,12 +132,13 @@ function MarksMeasure({
   readonly needsYou: boolean;
   readonly failed: boolean;
 }): ReactNode {
-  const word = (
-    <span className="flex shrink-0 items-center gap-1.5">
-      {props.working ? <WorkingDots /> : null}
-      <span>{props.activity.word}</span>
-    </span>
-  );
+  const word =
+    props.activity.word === null ? null : (
+      <span className="flex shrink-0 items-center gap-1.5">
+        {props.working ? <WorkingDots /> : null}
+        <span>{props.activity.word}</span>
+      </span>
+    );
   const time =
     props.activity.detail === null ? null : (
       <span>{`· ${props.activity.detail}`}</span>

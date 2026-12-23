@@ -1,3 +1,4 @@
+import { MiddleTruncatedText } from "@/components/ui/middle-truncated-text";
 import { cn } from "@/lib/utils";
 
 /**
@@ -13,12 +14,11 @@ export function WorkspaceBranchLabel(props: {
 }) {
   if (props.source === null) {
     return (
-      <span
-        className={cn("min-w-0 flex-1 truncate text-left", props.className)}
+      <MiddleTruncatedText
+        text={props.target}
+        className={cn("flex-1 text-left", props.className)}
         data-testid="folder-branch-label"
-      >
-        {props.target}
-      </span>
+      />
     );
   }
 
@@ -30,12 +30,11 @@ export function WorkspaceBranchLabel(props: {
       )}
       data-testid="folder-branch-label"
     >
-      <span
-        className="max-w-[60%] shrink-0 truncate"
+      <MiddleTruncatedText
+        text={props.target}
+        className="max-w-[60%] shrink-0"
         data-testid="folder-branch-target"
-      >
-        {props.target}
-      </span>
+      />
       <span
         className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground"
         data-testid="folder-branch-source"

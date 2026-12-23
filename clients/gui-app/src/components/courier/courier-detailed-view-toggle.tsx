@@ -46,8 +46,8 @@ const VIEW_EYE_TAP_WORDS_MS = 2000;
  */
 const FLOATING_EYE_GAP_PX = 6;
 
-/** The eye's distance from the pane's right edge. */
-const FLOATING_EYE_EDGE_PX = 4;
+/** The eye's distance from the pane's right edge: the minimap's and the jump arrow's. */
+const FLOATING_EYE_EDGE_PX = 11;
 
 /** The chat whose view the eye floating over its conversation switches. */
 export function CourierViewEyeScope(props: {

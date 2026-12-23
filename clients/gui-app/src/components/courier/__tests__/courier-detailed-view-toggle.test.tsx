@@ -157,7 +157,7 @@ describe("the Detailed view eye", () => {
     const wrapper = screen.getByTestId("courier-floating-eye");
     expect(wrapper.contains(toggle())).toBe(true);
     expect(wrapper.className).toContain("absolute");
-    expect(wrapper.style.right).toBe("4px");
+    expect(wrapper.style.right).toBe("11px");
     expect(wrapper.className).toContain("bg-canvas");
   });
 
@@ -276,7 +276,7 @@ describe("the Detailed view eye", () => {
       DeliverableResizeObserver.deliver();
       vi.advanceTimersByTime(16);
     });
-    expect(wrapper.style.right).toBe("4px");
+    expect(wrapper.style.right).toBe("11px");
 
     // Flip minimap to the right edge with no resize event.
     railRect.mockReturnValue(new DOMRect(330, 10, 18, 120));

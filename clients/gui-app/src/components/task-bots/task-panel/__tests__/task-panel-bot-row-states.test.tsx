@@ -269,12 +269,14 @@ describe("a bot's row for each activity, Needs you and Failed", () => {
         activeWorkers: activity === "idle" ? 0 : 3,
       });
 
-      const words = activityWord(row);
-      if (activity === "idle") {
-        expect(words).toMatch(new RegExp(`^${word} · \\S`));
+      if (activity === "idle" && needsYou) {
+        expect(drawnByTestId(row, "bot-activity-word")).toHaveLength(0);
+        expect(drawnByTestId(row, "bot-activity-time")).toHaveLength(1);
+      } else if (activity === "idle") {
+        expect(activityWord(row)).toMatch(new RegExp(`^${word} · \\S`));
         expect(onlyDrawn(row, "bot-activity-word").textContent).toBe(word);
       } else {
-        expect(words).toBe(word);
+        expect(activityWord(row)).toBe(word);
         expect(drawnByTestId(row, "bot-activity-time")).toHaveLength(0);
       }
       const marks = within(row).getByTestId("bot-state-marks");

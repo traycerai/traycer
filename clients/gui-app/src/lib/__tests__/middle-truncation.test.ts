@@ -1,24 +1,34 @@
 import { describe, expect, it } from "vitest";
-import { splitForMiddleTruncation } from "@/lib/middle-truncation";
+import { truncateMiddle } from "@/lib/middle-truncation";
 
-describe("splitForMiddleTruncation", () => {
-  it("keeps the distinguishing end whole and lets the rest shrink", () => {
-    expect(splitForMiddleTruncation("Q3-report-final-v12.pdf", 8)).toEqual({
-      head: "Q3-report-final",
-      tail: "-v12.pdf",
-    });
+/** Every UTF-16 unit one wide, the ellipsis too. */
+function truncate(text: string, width: number): string {
+  return truncateMiddle({
+    text,
+    width,
+    ellipsisWidth: 1,
+    measure: (start, end) => end - start,
+  });
+}
+
+describe("truncateMiddle", () => {
+  it("starts the tail at a separator, the longest inside half the width", () => {
+    const branch = "feature/carrier-webhooks/prevent-duplicate-deliveries";
+    expect(truncate(branch, 31)).toBe("feature/carrier-web…-deliveries");
+    expect(truncate(branch, 45)).toBe(
+      "feature/carrier-webhook…-duplicate-deliveries",
+    );
   });
 
-  it("puts a text no longer than the tail all in the tail", () => {
-    expect(splitForMiddleTruncation("a.md", 8)).toEqual({
-      head: "",
-      tail: "a.md",
-    });
+  it("drops a head too short to read", () => {
+    expect(truncate("feature/prevent-deliveries", 14)).toBe("…-deliveries");
+  });
+
+  it("cuts the end when no separator leaves a tail that fits", () => {
+    expect(truncate("deliveries", 6)).toBe("deliv…");
   });
 
   it("never cuts an emoji in two", () => {
-    const { head, tail } = splitForMiddleTruncation("chart 👩🏽‍💻 v2", 4);
-    expect(`${head}${tail}`).toBe("chart 👩🏽‍💻 v2");
-    expect(tail).toBe("👩🏽‍💻 v2");
+    expect(truncate("chart 👩🏽‍💻 v2", 9)).toBe("chart …");
   });
 });

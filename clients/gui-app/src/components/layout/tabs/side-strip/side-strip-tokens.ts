@@ -137,8 +137,8 @@ export const SIDE_TAB_LEADING_CLASS = "size-4 me-2";
  */
 export const SIDE_FIXED_ROW_ICON_CLASS = "size-4 me-2";
 export const SIDE_FIXED_ROW_TONE = { title: "normal", detail: null } as const;
-export const SIDE_TAB_TITLE_CLASS = "text-ui-sm leading-4.5";
-/** The name of the row whose task or tab is on screen. */
+export const SIDE_TAB_TITLE_CLASS = "text-ui-sm leading-4.5 tracking-[-0.01em]";
+/** The name of the row on screen, or of a task that waits on the person. */
 export const SELECTED_NAME_CLASS = "font-medium";
 /**
  * The weight of a name a bot has sent the person an unread message under:

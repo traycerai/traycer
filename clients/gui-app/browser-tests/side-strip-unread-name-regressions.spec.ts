@@ -38,7 +38,7 @@ function factoryRow(page: Page, id: string): Locator {
 for (const theme of ["light", "dark"] as const) {
   const themeQuery = theme === "dark" ? "&theme=dark" : "";
 
-  test(`phone system tabs and drafts keep their row tone at rest (${theme})`, async ({
+  test(`phone system tabs keep their row tone at rest (${theme})`, async ({
     page,
   }) => {
     await ready(
@@ -61,9 +61,6 @@ for (const theme of ["light", "dark"] as const) {
         .getByTestId("tab-settings-settings")
         .locator(".header-tab-title-text"),
       page.getByTestId("tab-history-history").locator(".header-tab-title-text"),
-      page.locator(".header-tab-title-text").filter({
-        hasText: "Draft the onboarding email",
-      }),
     ];
     for (const title of titles) {
       await expect(title).toBeVisible();
@@ -76,7 +73,7 @@ for (const theme of ["light", "dark"] as const) {
     }
   });
 
-  test(`desktop draft names keep their row tone at rest (${theme})`, async ({
+  test(`desktop draft names rest in the read tone (${theme})`, async ({
     page,
   }) => {
     await ready(page, `${STRIP}?edge=left&drafts=1${themeQuery}`);
@@ -85,14 +82,10 @@ for (const theme of ["light", "dark"] as const) {
       hasText: "Draft the onboarding email",
     });
     await expect(title).toBeVisible();
-    const full = await tokenColor(page, "foreground");
     const readTone = await readNameToneColor(page);
     await expect
       .poll(() => title.evaluate((node) => getComputedStyle(node).color))
-      .toBe(full);
-    expect(
-      await title.evaluate((node) => getComputedStyle(node).color),
-    ).not.toBe(readTone);
+      .toBe(readTone);
   });
 
   test(`inactive factory names keep their tone at rest (${theme})`, async ({
@@ -100,9 +93,9 @@ for (const theme of ["light", "dark"] as const) {
   }) => {
     await ready(
       page,
-      `${STRIP}?edge=left&tasks=marks&names=1&viewer=1&factory=fixture-untouched${themeQuery}`,
+      `${STRIP}?edge=left&tasks=marks&names=1&viewer=1&factory=fixture-quiet${themeQuery}`,
     );
-    const row = factoryRow(page, "fixture-untouched");
+    const row = factoryRow(page, "fixture-quiet");
     const title = row.locator("[data-task-row-name-text]");
     const full = await tokenColor(page, "foreground");
     const readTone = await readNameToneColor(page);
@@ -149,8 +142,8 @@ test.describe("touch press restores read names before release", () => {
     }) => {
       await ready(page, `${MARKS}&${view.query}`);
       const row = view.tab
-        ? page.getByTestId("tab-epic-fixture-untouched")
-        : page.locator('[data-task-list-row="fixture-untouched"]');
+        ? page.getByTestId("tab-epic-fixture-quiet")
+        : page.locator('[data-task-list-row="fixture-quiet"]');
       const title = view.tab
         ? row.locator(".header-tab-title-text")
         : row.locator("[data-task-row-name-text]");

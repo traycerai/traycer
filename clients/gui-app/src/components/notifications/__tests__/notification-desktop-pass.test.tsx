@@ -577,15 +577,9 @@ describe("notification desktop-pass design corrections", () => {
 
       expect(unread.dataset.notificationRead).toBe("false");
       expect(read.dataset.notificationRead).toBe("true");
-      expect(
-        within(unread).getByTestId("notification-unread-rail"),
-      ).not.toBeNull();
-      expect(within(read).queryByTestId("notification-unread-rail")).toBeNull();
       expect(screen.queryByTestId("notification-unread-dot")).toBeNull();
 
-      // Permanent edge inset + relative positioning so the absolute rail never
-      // shifts the icon/title stack between read and unread. pl-6/pr-4 are the
-      // edge-to-edge divider content paddings (old section inset + rail gutter).
+      // Read and unread rows share one box, so reading one moves no content.
       expect(unread.className.split(/\s+/)).toEqual(
         expect.arrayContaining(["relative", "pl-6", "pr-4"]),
       );
@@ -595,7 +589,7 @@ describe("notification desktop-pass design corrections", () => {
       expect(unread.className).toBe(read.className);
     });
 
-    it("keys the rail and trailing tick only on unread state", async () => {
+    it("draws the trailing tick only on unread rows", async () => {
       applyHostSnapshot(
         [
           hostPrompt("attn-read", 200, 50),
@@ -628,25 +622,19 @@ describe("notification desktop-pass design corrections", () => {
 
       expect(promptRead.dataset.notificationRead).toBe("true");
       expect(
-        within(promptRead).queryByTestId("notification-unread-rail"),
-      ).toBeNull();
-      expect(
         within(promptRead).queryByRole("button", { name: "Mark as read" }),
       ).toBeNull();
       expect(recentRead.dataset.notificationRead).toBe("true");
-      expect(
-        within(recentRead).queryByTestId("notification-unread-rail"),
-      ).toBeNull();
       expect(
         within(recentRead).queryByTestId("notification-mark-read"),
       ).toBeNull();
       expect(recentUnread.dataset.notificationRead).toBe("false");
       expect(
-        within(recentUnread).getByTestId("notification-unread-rail"),
+        within(recentUnread).getByTestId("notification-mark-read"),
       ).not.toBeNull();
     });
 
-    it("removes the rail after mark-as-read without changing the row class contract", async () => {
+    it("drops the tick after mark-as-read without changing the row class contract", async () => {
       const stream = openGlobalStream();
       renderPopoverRouter(noopFilterMenuOpenChange);
       act(() => {
@@ -669,15 +657,9 @@ describe("notification desktop-pass design corrections", () => {
 
       const row = await screen.findByTestId("notification-entry");
       const classBefore = row.className;
-      expect(
-        within(row).getByTestId("notification-unread-rail"),
-      ).not.toBeNull();
-
       fireEvent.click(within(row).getByTestId("notification-mark-read"));
       await waitFor(() => {
-        expect(
-          within(row).queryByTestId("notification-unread-rail"),
-        ).toBeNull();
+        expect(within(row).queryByTestId("notification-mark-read")).toBeNull();
       });
       expect(row.className).toBe(classBefore);
       expect(row.className.split(/\s+/)).toEqual(

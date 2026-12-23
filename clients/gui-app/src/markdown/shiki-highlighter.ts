@@ -63,7 +63,7 @@ const CURATED_LANG_IMPORTERS = [
 
 export type ShikiThemeId =
   | "github-dark"
-  | "github-light"
+  | "github-light-default"
   | "dracula"
   | "dracula-soft"
   | "catppuccin-mocha"
@@ -87,7 +87,14 @@ const THEME_IMPORTERS: Record<
   () => Promise<{ default: ThemeRegistrationRaw }>
 > = {
   "github-dark": () => import("shiki/themes/github-dark.mjs"),
-  "github-light": () => import("shiki/themes/github-light.mjs"),
+  "github-light-default": async () => {
+    const theme = (await import("shiki/themes/github-light-default.mjs"))
+      .default;
+    // Its comments are the one colour under 4.5:1 on a code block's fill.
+    return {
+      default: { ...theme, colorReplacements: { "#6e7781": "#57606a" } },
+    };
+  },
   dracula: () => import("shiki/themes/dracula.mjs"),
   "dracula-soft": () => import("shiki/themes/dracula-soft.mjs"),
   "catppuccin-mocha": () => import("shiki/themes/catppuccin-mocha.mjs"),
@@ -108,7 +115,7 @@ interface ShikiPresetThemes {
 }
 
 const DEFAULT_SHIKI: ShikiPresetThemes = {
-  light: "github-light",
+  light: "github-light-default",
   dark: "github-dark",
 };
 
@@ -118,7 +125,7 @@ const SHIKI_BY_PRESET: Record<ThemePreset, ShikiPresetThemes> = {
   amoled: DEFAULT_SHIKI,
   dracula: { light: "dracula-soft", dark: "dracula" },
   catppuccin: { light: "catppuccin-latte", dark: "catppuccin-mocha" },
-  github: { light: "github-light", dark: "github-dark" },
+  github: { light: "github-light-default", dark: "github-dark" },
   gruvbox: { light: "gruvbox-light-medium", dark: "gruvbox-dark-medium" },
   "tokyo-night": { light: "min-light", dark: "tokyo-night" },
   nord: { light: "min-light", dark: "nord" },

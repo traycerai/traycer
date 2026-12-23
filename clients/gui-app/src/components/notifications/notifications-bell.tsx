@@ -117,8 +117,8 @@ export function NotificationsBell() {
               className="size-4 text-muted-foreground group-hover/button:text-foreground"
               aria-hidden
             />
-            {/* Every mark reaches 2px past the bell's right edge and no
-                further, the room the task list leaves before History. */}
+            {/* A count sits on the bell's upper right, clear of its body, and
+                ends before History. */}
             <AnimatePresence initial={false}>
               {mark === "needsYou" ? (
                 <m.span
@@ -129,7 +129,7 @@ export function NotificationsBell() {
                   animate={BADGE_PRESENT}
                   exit={badgeExit}
                   transition={BADGE_TRANSITION}
-                  className="absolute -right-0.5 -top-1.5 flex h-3.5 min-w-3.5 origin-bottom-left items-center justify-center rounded-sm bg-warning px-0.5 text-micro font-semibold leading-none text-black tabular-nums shadow-sm ring-2 ring-background"
+                  className="absolute -top-1.5 left-3 flex h-3.5 min-w-3.5 origin-bottom-left items-center justify-center rounded-full bg-warning px-0.5 text-micro font-semibold leading-none text-black tabular-nums shadow-sm ring-2 ring-background"
                 >
                   <BellCount
                     count={needsYouCount}
@@ -146,7 +146,7 @@ export function NotificationsBell() {
                   animate={BADGE_PRESENT}
                   exit={badgeExit}
                   transition={BADGE_TRANSITION}
-                  className="absolute -right-0.5 -top-1.5 flex h-3.5 min-w-3.5 origin-bottom-left items-center justify-center rounded-sm bg-destructive px-0.5 text-micro font-semibold leading-none text-destructive-foreground tabular-nums shadow-sm ring-2 ring-background"
+                  className="absolute -top-1.5 left-3 flex h-3.5 min-w-3.5 origin-bottom-left items-center justify-center rounded-full bg-destructive px-0.5 text-micro font-semibold leading-none text-destructive-foreground tabular-nums shadow-sm ring-2 ring-background"
                 >
                   <BellCount
                     count={bellState.count}
@@ -190,6 +190,8 @@ export function NotificationsBell() {
         layout="bare"
         side={placement?.side}
         align={placement?.align ?? "end"}
+        // Beside a column, the panel starts past the badge.
+        sideOffset={placement === null ? undefined : 12}
         className="w-auto overflow-hidden"
         {...contentHandlers}
       >

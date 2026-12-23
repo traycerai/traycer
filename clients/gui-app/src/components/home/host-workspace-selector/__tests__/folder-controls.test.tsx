@@ -605,7 +605,7 @@ describe("FolderRow", () => {
     expect(trigger.textContent).toContain("traycer/new-feature");
     expect(trigger.textContent).toContain("from development");
     expect(screen.getByTestId("folder-branch-target").className).toContain(
-      "truncate",
+      "overflow-hidden",
     );
     const source = screen.getByTestId("folder-branch-source");
     expect(source.className).toContain("text-ui-xs");
@@ -1037,7 +1037,7 @@ describe("WorkspaceFolderRows", () => {
       "min-w-0",
     );
     expect(screen.getByTestId("folder-branch-target").className).toContain(
-      "truncate",
+      "overflow-hidden",
     );
     expect(screen.getByTestId("folder-branch-source").className).toContain(
       "truncate",

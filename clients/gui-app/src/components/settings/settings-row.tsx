@@ -74,7 +74,11 @@ export function SettingsRow(props: SettingsRowProps) {
       )}
     >
       <div
-        className={cn("min-w-[50%] flex-1 space-y-1", SETTINGS_ROW_STACK.label)}
+        className={cn(
+          "flex-1 space-y-1",
+          labelFloor(described, hint),
+          SETTINGS_ROW_STACK.label,
+        )}
       >
         <div className="font-medium text-foreground">
           {row.label}
@@ -120,6 +124,11 @@ export function SettingsRow(props: SettingsRowProps) {
       ) : null}
     </div>
   );
+}
+
+/** Copy needs half the row to read; a bare label needs its own width. */
+function labelFloor(described: boolean, hint: ReactNode): string {
+  return described || rendersContent(hint) ? "min-w-[50%]" : "min-w-fit";
 }
 
 /** Whether a node draws anything — `null`, booleans and `""` draw nothing. */

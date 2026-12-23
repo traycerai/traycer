@@ -33,7 +33,6 @@ interface RowReading {
   readonly dot: Box | null;
   readonly title: Box;
   readonly timestamp: Box;
-  readonly rail: Box | null;
   readonly markRead: Box | null;
 }
 
@@ -98,9 +97,6 @@ async function readRow(page: Page, id: string): Promise<RowReading> {
         title: need(entry.querySelector('[data-testid="notification-title"]')),
         timestamp: need(
           entry.querySelector('[data-testid="notification-timestamp"]'),
-        ),
-        rail: box(
-          entry.querySelector('[data-testid="notification-unread-rail"]'),
         ),
         markRead: box(
           entry.querySelector('[data-testid="notification-mark-read"]'),
@@ -185,10 +181,8 @@ test.describe("notification chat marks", () => {
           expect(after.slot, id).toEqual(plain.slot);
           expect(after.title, id).toEqual(plain.title);
           expect(after.timestamp, id).toEqual(plain.timestamp);
-          expect(after.rail, id).toEqual(plain.rail);
           expect(after.markRead, id).toEqual(plain.markRead);
         }
-        expect((await readRow(page, "n-bot")).rail).not.toBeNull();
         expect((await readRow(page, "n-bot")).markRead).not.toBeNull();
         await shoot(page, testInfo, "marks-list", `after-list-${width}.png`);
       });

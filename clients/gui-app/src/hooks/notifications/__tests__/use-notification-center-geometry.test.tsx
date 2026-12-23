@@ -755,7 +755,7 @@ describe("useNotificationCenterGeometry integration", () => {
     expect(shell.style.height).toBe(locked.height);
   });
 
-  it("holds the outer rect across unread-rail, title length, and nested menu toggles", async () => {
+  it("holds the outer rect across unread state, title length, and nested menu toggles", async () => {
     const shell = await openAndLock({ isColdOpen: false });
     const locked = {
       width: shell.style.width,
@@ -782,7 +782,7 @@ describe("useNotificationCenterGeometry integration", () => {
       },
     };
 
-    // Unread rail mount via host snapshot (full replace, not Yjs merge).
+    // Unread row via host snapshot (full replace, not Yjs merge).
     act(() => {
       useHostNotificationsStore.getState().applySnapshot({
         attention: { entries: [], nextCursor: null },
@@ -790,13 +790,11 @@ describe("useNotificationCenterGeometry integration", () => {
         summary: { unreadCount: 1, attentionCount: 0 },
       });
     });
-    expect(
-      await screen.findByTestId("notification-unread-rail"),
-    ).not.toBeNull();
+    expect(await screen.findByTestId("notification-mark-read")).not.toBeNull();
     expect(shell.style.width).toBe(locked.width);
     expect(shell.style.height).toBe(locked.height);
 
-    // Rail unmount when the same row flips to read.
+    // The same row flips to read.
     act(() => {
       useHostNotificationsStore.getState().applySnapshot({
         attention: { entries: [], nextCursor: null },
@@ -808,7 +806,7 @@ describe("useNotificationCenterGeometry integration", () => {
       });
     });
     await waitFor(() => {
-      expect(screen.queryByTestId("notification-unread-rail")).toBeNull();
+      expect(screen.queryByTestId("notification-mark-read")).toBeNull();
     });
     expect(shell.style.width).toBe(locked.width);
     expect(shell.style.height).toBe(locked.height);

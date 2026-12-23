@@ -205,15 +205,18 @@ export function HistoryRowLeadingIcon(props: {
     );
   }
   return (
-    <HistoryRowStatusIcon
-      item={props.item}
-      testIdPrefix="epics-list-row"
-      className="text-muted-foreground group-hover/list-row:text-foreground"
-      defaultIcon={
-        <Layers className="size-4 shrink-0 text-muted-foreground group-hover/list-row:text-foreground" />
-      }
-      withPills={false}
-    />
+    // One slot, so a smaller status glyph moves no title.
+    <span className="flex size-4 shrink-0 items-center justify-center">
+      <HistoryRowStatusIcon
+        item={props.item}
+        testIdPrefix="epics-list-row"
+        className="text-muted-foreground group-hover/list-row:text-foreground"
+        defaultIcon={
+          <Layers className="size-4 shrink-0 text-muted-foreground group-hover/list-row:text-foreground" />
+        }
+        withPills={false}
+      />
+    </span>
   );
 }
 

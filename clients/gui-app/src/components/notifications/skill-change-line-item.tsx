@@ -63,10 +63,6 @@ export function SkillChangeLineItem(props: {
     >
       <span
         aria-hidden
-        className="absolute inset-y-0 left-0 w-0.5 bg-primary"
-      />
-      <span
-        aria-hidden
         className="flex size-6 shrink-0 items-center justify-center"
       >
         <Sparkles className="size-4 text-muted-foreground" />

@@ -183,9 +183,9 @@ describe("SettingsRow", () => {
     expect(row.className).toContain("flex-wrap");
     expect(row.className).toContain("max-md:gap-y-3");
 
-    // Both floors coexist: the desktop half-row one, and the narrower-viewport
-    // one that supersedes it only below the breakpoint.
-    expect(labelBlock.className).toContain("min-w-[50%]");
+    // Both floors coexist: the desktop one, a bare label's own width, and the
+    // narrower-viewport one that supersedes it only below the breakpoint.
+    expect(labelBlock.className).toContain("min-w-fit");
     expect(labelBlock.className).toContain("max-md:min-w-[70%]");
 
     const control = screen.getByTestId("control");

@@ -21,7 +21,7 @@ const BUILT_IN_THEMES: Record<
   (typeof bundledThemes)[BundledTheme]
 > = {
   "github-dark": bundledThemes["github-dark"],
-  "github-light": bundledThemes["github-light"],
+  "github-light-default": bundledThemes["github-light-default"],
   dracula: bundledThemes["dracula"],
   "dracula-soft": bundledThemes["dracula-soft"],
   "catppuccin-mocha": bundledThemes["catppuccin-mocha"],
@@ -84,7 +84,7 @@ const SAMPLE = [
 
 /** The neutral presets' pair, and a person's own theme. */
 const DEFAULT_THEMES: readonly string[] = [
-  "github-light",
+  "github-light-default",
   "github-dark",
   CUSTOM_THEME_NAME,
 ];

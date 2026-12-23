@@ -246,7 +246,7 @@ export function ChatAccumulatedChangesPanel(
             ) : (
               <RotateCcw className="size-3" aria-hidden />
             )}
-            <span className="@max-[22rem]/changes:sr-only">Undo all</span>
+            <span className="@max-[14.5rem]/changes:sr-only">Undo all</span>
           </Button>
         </span>
       </TooltipWrapper>
@@ -366,17 +366,16 @@ export function ChatAccumulatedChangesPanel(
                 className={undefined}
                 testId={undefined}
               />{" "}
-              <span className="@max-[13rem]/changes:sr-only">
-                {fileCount === 1 ? "file changed" : "files changed"}
-              </span>
+              {fileCount === 1 ? "file" : "files"}
+              <span className="@max-[19rem]/changes:sr-only"> changed</span>
             </span>
             <DiffLineDeltas
               counts={totals}
-              className="@max-[13rem]/changes:hidden"
+              className="@max-[22rem]/changes:hidden"
               rolling
             />
           </CollapsibleTrigger>
-          <div className="flex shrink-0 items-center gap-1 pr-1.5">
+          <div className="flex shrink-0 items-center gap-1 pr-1.5 @max-[10rem]/changes:gap-0 @max-[10rem]/changes:pr-0">
             {actions}
           </div>
         </div>

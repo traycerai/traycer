@@ -67,6 +67,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { fitWholeRows } from "@/lib/dom/fit-whole-rows";
 import { cn } from "@/lib/utils";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -77,7 +78,7 @@ const GROUP_PREVIEW_COUNT = 5;
 const EMPTY_WORKTREES: readonly WorktreeHostEntryV12[] = [];
 const ROW_SELECTOR = "[data-current-task-id]";
 const MORE_CLASS_NAME =
-  "mt-2 ml-1 self-start rounded-sm bg-foreground/6 px-2.5 py-1.25 text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground active:press-scrim focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2";
+  "mt-2 self-start rounded-sm bg-foreground/6 px-3 py-1.25 text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground active:press-scrim focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2";
 
 export function CurrentTasksSection(): ReactNode {
   const {
@@ -152,7 +153,11 @@ export function CurrentTasksSection(): ReactNode {
   const sectionRef = useRef<HTMLElement>(null);
   const historyRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  useWholeRowHeight(sectionRef, listRef);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (list === null) return;
+    return fitWholeRows(list, "li, section > button");
+  }, []);
   const onRowKeyDown = useCurrentTaskFocus(sectionRef, historyRef);
   const epicIds = useMemo(
     () =>
@@ -186,9 +191,9 @@ export function CurrentTasksSection(): ReactNode {
           ref={sectionRef}
           data-testid="current-tasks-section"
           aria-labelledby={headingId}
-          className="mt-7 flex min-h-0 flex-1 flex-col"
+          className="mt-7 flex min-h-0 flex-1 flex-col px-0.75"
         >
-          <div className="mb-3 flex shrink-0 items-center justify-between gap-3 px-1">
+          <div className="mb-3 flex shrink-0 items-center justify-between gap-3 px-3">
             <h2
               id={headingId}
               className="text-ui-sm font-semibold text-foreground/85"
@@ -209,7 +214,11 @@ export function CurrentTasksSection(): ReactNode {
               )}
             </button>
           </div>
-          <div ref={listRef} className="min-h-0 overflow-y-auto">
+          <div
+            ref={listRef}
+            // The scrollbar stands outside the column, so ages keep its edge.
+            className="-mr-2.5 min-h-0 overflow-y-auto [scrollbar-gutter:stable]"
+          >
             <div>
               {confirmedEmpty ? (
                 <div className="flex flex-col items-center gap-1.5 px-4 py-9 text-center">
@@ -299,7 +308,7 @@ function CurrentTaskGroup(props: {
     >
       <h3
         id={headingId}
-        className="mb-1 flex items-baseline gap-2 px-2.5 text-ui-xs font-medium text-muted-foreground"
+        className="mb-1 flex items-baseline gap-2 px-3 text-ui-xs font-medium text-muted-foreground"
       >
         {props.title}
         <span className="text-micro font-normal tracking-normal tabular-nums">
@@ -328,7 +337,7 @@ function CurrentTaskGroup(props: {
         </button>
       ) : null}
       {props.notice === null ? null : (
-        <p className="flex items-baseline gap-2 px-2.5 py-1 text-ui-xs text-muted-foreground">
+        <p className="flex items-baseline gap-2 px-3 py-1 text-ui-xs text-muted-foreground">
           {props.notice}
           {props.onNoticeRetry === null ? null : (
             <button
@@ -459,37 +468,6 @@ function useCurrentTaskWorktrees(
     epicIds,
   );
   return worktreesByEpicId.get(item.epicId) ?? EMPTY_WORKTREES;
-}
-
-/** Ends the scrolling list on a whole row, so none is cut at rest. */
-function useWholeRowHeight(
-  sectionRef: RefObject<HTMLElement | null>,
-  listRef: RefObject<HTMLDivElement | null>,
-): void {
-  useLayoutEffect(() => {
-    const section = sectionRef.current;
-    const list = listRef.current;
-    const content = list?.firstElementChild ?? null;
-    if (section === null || list === null || content === null) return;
-    const fit = (): void => {
-      const top = content.getBoundingClientRect().top;
-      const available =
-        section.getBoundingClientRect().bottom -
-        list.getBoundingClientRect().top;
-      const ends = [
-        content,
-        ...content.querySelectorAll("li, section > button"),
-      ]
-        .map((element) => element.getBoundingClientRect().bottom - top)
-        .filter((end) => end <= available);
-      list.style.maxHeight =
-        ends.length === 0 ? "" : `${Math.ceil(Math.max(...ends))}px`;
-    };
-    const observer = new ResizeObserver(fit);
-    observer.observe(section);
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, [listRef, sectionRef]);
 }
 
 function pinnedTasksUnavailableNotice(pinnedCount: number): string {

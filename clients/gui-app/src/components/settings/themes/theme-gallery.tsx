@@ -259,7 +259,7 @@ function ThemeSlot({
         // has stacked, so the theme's name reads instead of being squeezed
         // into the third of the row the label leaves. Both arms are scoped, so
         // which width applies never depends on utility source order.
-        <div className="flex min-w-0 items-center gap-1 max-md:w-full md:w-[min(40cqw,24rem)]">
+        <div className="flex min-w-0 items-center gap-1 max-md:w-full md:w-[min(40cqw,24rem)] md:min-w-60">
           <ThemePicker
             appearance={appearance}
             id={id}

@@ -1270,7 +1270,7 @@ const DioramaPane = memo(function DioramaPane(props: {
     >
       {chat ? (
         <>
-          <div className="flex min-h-0 flex-1 flex-col justify-end gap-3 overflow-hidden p-4 text-ui-sm leading-relaxed">
+          <div className="flex min-h-0 flex-1 flex-col justify-end gap-2 overflow-hidden px-4 pb-2 text-ui-sm leading-relaxed">
             <p className="diorama-chat-prompt ml-auto max-w-[90%] rounded-lg border border-border bg-foreground/5 px-3 py-1.5">
               Build the page from the launch plan.
             </p>

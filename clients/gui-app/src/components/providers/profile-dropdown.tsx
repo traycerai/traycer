@@ -9,7 +9,6 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Badge } from "@/components/ui/badge";
 import {
   LOCAL_SIGN_IN_LABEL,
   localSignInOnComputer,
@@ -488,7 +487,7 @@ function ProfileTriggerContents(props: {
         <span className="min-w-0 flex-1 truncate text-left font-medium">
           {identity.label}
         </span>
-        <LocalSignInBadge label={identity.badge} />
+        <LocalSignInNote label={identity.badge} />
         {!profile.enabled ? (
           <span className="shrink-0 text-muted-foreground">Disabled</span>
         ) : null}
@@ -813,7 +812,7 @@ function ProfileSelectionContents(props: {
             <ProfileOtherNameChips otherNames={otherNames} />
           </span>
         )}
-        <LocalSignInBadge label={state.identity.badge} />
+        <LocalSignInNote label={state.identity.badge} />
         {!props.grouped || props.enablementPending ? (
           <ProfileEnablementLabel
             enabled={profile.enabled}
@@ -1140,12 +1139,12 @@ function accessibleProfileIdentity(identity: ProfileDropdownIdentity): string {
     : `${identity.label}, ${identity.badge}`;
 }
 
-function LocalSignInBadge(props: { readonly label: string | null }): ReactNode {
+function LocalSignInNote(props: { readonly label: string | null }): ReactNode {
   if (props.label === null) return null;
   return (
-    <Badge variant="muted" className="h-5 max-w-1/2" size="xs">
-      <span className="truncate">{props.label}</span>
-    </Badge>
+    <span className="max-w-1/2 shrink-0 truncate text-ui-xs text-muted-foreground">
+      {props.label}
+    </span>
   );
 }
 
