@@ -1,12 +1,10 @@
 import { use, useState, type ReactNode } from "react";
-import { MessageSquarePlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Textarea } from "@/components/ui/textarea";
 import { SendToButton } from "@/components/task-bots/send-to-button";
 import { useSendToRecipients } from "@/components/task-bots/use-send-to-recipients";
@@ -35,33 +33,46 @@ export function DashboardRequest({
   readonly widget: WidgetPointer | null;
 }): ReactNode {
   const target = use(DashboardRequestContext);
-  const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
-  if (target === null) return null;
+  if (!target?.selecting) return null;
   const label =
-    widget === null ? "Ask for changes" : `Ask for changes to ${widget.title}`;
+    widget === null ? "Whole dashboard" : "Comment on " + widget.title;
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <TooltipWrapper
-        label={label}
-        side="top"
-        align={undefined}
-        sideOffset={undefined}
-      >
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="ghost"
-            aria-label={label}
-          >
-            <MessageSquarePlus />
+    <Popover
+      onOpenChange={(next) => {
+        if (!next) target.cancelSelection();
+      }}
+    >
+      <PopoverTrigger asChild>
+        {widget === null ? (
+          <Button type="button" size="sm" variant="outline">
+            {label}
           </Button>
-        </PopoverTrigger>
-      </TooltipWrapper>
-      <PopoverContent align="end" aria-label={label} className="max-w-[90vw]">
+        ) : (
+          <button
+            type="button"
+            aria-label={label}
+            className="absolute inset-0 z-10 cursor-crosshair rounded-lg ring-1 ring-primary/40 hover:bg-primary/5 hover:ring-2 hover:ring-primary focus-visible:ring-2 focus-visible:ring-primary data-[state=open]:ring-2 data-[state=open]:ring-primary"
+          />
+        )}
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        aria-label={label}
+        className="max-w-[90vw]"
+        onInteractOutside={(event) => {
+          // Let the tool's click exit selection once. Dismissing on focus
+          // before activation would turn selection back on.
+          if (
+            event.target instanceof Node &&
+            target.tool.current?.contains(event.target)
+          ) {
+            event.preventDefault();
+          }
+        }}
+      >
         <p className="truncate text-ui-sm font-medium">
-          {widget?.title ?? "Dashboard"}
+          {widget?.title ?? label}
         </p>
         <Textarea
           aria-label="Requested changes"
@@ -81,8 +92,8 @@ export function DashboardRequest({
           widget={widget}
           note={note}
           onPick={() => {
-            setOpen(false);
             setNote("");
+            target.cancelSelection();
             target.onLeave?.();
           }}
         />

@@ -1,5 +1,7 @@
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
-import { useMemo, useState, type ReactNode } from "react";
+import { DashboardRequestContext } from "./dashboard-request-context";
+import { DashboardRequest } from "./dashboard-request";
+import { use, useMemo, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { FACTORY_WORK_LABEL_FILTER_MAX } from "@traycer/protocol/host/factory-dashboard";
 import type {
@@ -47,6 +49,7 @@ interface FactoryDashboardProps {
 }
 
 export function FactoryDashboard(props: FactoryDashboardProps): ReactNode {
+  const target = use(DashboardRequestContext);
   const { widgets } = props;
   const [labelFilter, setLabelFilter] = useState<readonly FactoryWorkLabel[]>(
     [],
@@ -81,7 +84,31 @@ export function FactoryDashboard(props: FactoryDashboardProps): ReactNode {
   };
   return (
     <div className="flex flex-col gap-3" data-testid="factory-dashboard">
-      <div className="flex flex-wrap items-center gap-2">
+      {target !== null ? (
+        <div
+          className={
+            target.selecting ? "flex flex-wrap items-center gap-2" : "hidden"
+          }
+        >
+          <span role="status" className="flex-1 text-ui-sm text-primary">
+            Select a widget or the whole dashboard.
+          </span>
+          <DashboardRequest widget={null} />
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={target.cancelSelection}
+          >
+            Cancel
+          </Button>
+        </div>
+      ) : null}
+      <div
+        className={
+          target?.selecting ? "hidden" : "flex flex-wrap items-center gap-2"
+        }
+      >
         <FactoryLabelFilter labels={labelFilter} onChange={setLabelFilter} />
         <FreshnessNote
           note={freshnessNote(factoryFreshness(answered.results.values()))}
