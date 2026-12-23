@@ -11,12 +11,15 @@ const LABELS = [
   "DeepSeek V4.1 Flash",
 ];
 
+const HOST_NAME = "Ada's MacBook Pro";
+
 interface ViewOptions {
   readonly width: number;
   readonly height: number;
   readonly tile: number;
   readonly models: boolean;
   readonly nomodel: boolean;
+  readonly otherHost: boolean;
 }
 
 async function open(page: Page, options: ViewOptions): Promise<void> {
@@ -27,6 +30,7 @@ async function open(page: Page, options: ViewOptions): Promise<void> {
     root: "15",
     ...(options.models ? {} : { models: "0" }),
     ...(options.nomodel ? { nomodel: "1" } : {}),
+    ...(options.otherHost ? { otherhost: "1" } : {}),
   });
   await page.goto(`${fixture("worker-model-names")}?${query.toString()}`);
   await expect(page.locator(LIST)).toBeVisible();
@@ -101,7 +105,12 @@ for (const size of [
     test(`${size.name}: worker names, quiet models, and layout`, async ({
       page,
     }, testInfo) => {
-      await open(page, { ...size, models: true, nomodel: true });
+      await open(page, {
+        ...size,
+        models: true,
+        nomodel: true,
+        otherHost: false,
+      });
       await expect(page.locator(ROWS)).toHaveCount(6);
       await expect(page.getByTestId("courier-worker-model")).toHaveCount(5);
       await expect(
@@ -114,7 +123,12 @@ for (const size of [
           .evaluate((row) => row.getBoundingClientRect().height);
         expect(Math.abs(noModelHeight - 44)).toBeLessThanOrEqual(1);
       }
-      await open(page, { ...size, models: true, nomodel: false });
+      await open(page, {
+        ...size,
+        models: true,
+        nomodel: false,
+        otherHost: false,
+      });
       await expect(page.locator(ROWS)).toHaveCount(5);
       if (size.isMobile) {
         expect(
@@ -149,7 +163,7 @@ for (const size of [
             const title = row.querySelector("[data-worker-open]");
             const titleText = title?.querySelector("span") ?? title;
             const model = row.querySelector(
-              '[data-testid="courier-worker-model"]',
+              '[data-testid="courier-worker-details"]',
             );
             const state = row.querySelector("small");
             if (titleText === null || model === null || state === null)
@@ -209,7 +223,7 @@ for (const size of [
       const metrics = await page.locator(ROWS).evaluateAll((rows) =>
         rows.map((row) => {
           const model = row.querySelector(
-            '[data-testid="courier-worker-model"]',
+            '[data-testid="courier-worker-details"]',
           );
           const title = row.querySelector("[data-worker-open]");
           const titleText = title?.querySelector("span") ?? title;
@@ -252,7 +266,12 @@ for (const size of [
         expect(metric.modelFont).toBe(metric.stateFont);
       }
       const withModels = await stateCellX(page);
-      await open(page, { ...size, models: false, nomodel: false });
+      await open(page, {
+        ...size,
+        models: false,
+        nomodel: false,
+        otherHost: false,
+      });
       const withoutModels = await stateCellX(page);
       expect(withModels).toEqual(withoutModels);
       if (size.tile === 320) {
@@ -267,8 +286,30 @@ for (const size of [
           ),
         ).toBe(true);
       }
-      await open(page, { ...size, models: true, nomodel: false });
+      await open(page, {
+        ...size,
+        models: true,
+        nomodel: false,
+        otherHost: false,
+      });
       await save(page, size.picture, testInfo.outputPath.bind(testInfo));
+      await open(page, {
+        ...size,
+        models: true,
+        nomodel: false,
+        otherHost: true,
+      });
+      for (const [index, label] of LABELS.entries()) {
+        await expect(
+          page.locator(ROWS).nth(index).getByTestId("courier-worker-details"),
+        ).toHaveText(`${label} · ${HOST_NAME}`);
+      }
+      expect(await stateCellX(page)).toEqual(withoutModels);
+      await save(
+        page,
+        `other-host-${size.picture}`,
+        testInfo.outputPath.bind(testInfo),
+      );
     });
   });
 }
