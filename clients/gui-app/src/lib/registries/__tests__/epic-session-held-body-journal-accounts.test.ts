@@ -15,6 +15,7 @@ import {
   writesToServers,
 } from "@/lib/registries/test-support/held-body-worlds";
 import {
+  MORE,
   WORDS,
   endProcess,
   nextName,
@@ -26,7 +27,7 @@ import {
 import { act, render, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { deleteDatabaseWhenClosed } from "@/lib/composer/__tests__/fake-idb";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
 
 installHeldBodyJournalSuiteHooks();
@@ -76,6 +77,65 @@ describe("accounts, sign-out and Clear local app state", () => {
     const end = reopened.snapshot();
     expect(end.pool).toEqual(line(WORDS));
     expect(first.occurrences(end.shown ?? [], WORDS)).toBe(1);
+  }, 20_000);
+
+  it("Sign-out forgets where the window placed its edits, and what is typed after it is placed once", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    // Placed on a computer that never confirms it, then on a second pool.
+    await first.rig.type(first.edits.append(0, WORDS));
+    await first.rig.poolLeaves();
+    first.rig.computerStopsAnswering();
+    await first.rig.computerSeeds({ paragraphs: line(), position: 72 });
+    await first.rig.drive();
+    await first.rig.secondPoolSeeds(line(), 73);
+    await first.rig.drive();
+    await waitFor(async () => expect(await journalKeys()).toEqual([]));
+
+    render(createElement(first.Bridge, { children: null }));
+    act(() => first.authStore.getState().setSignedOut());
+    await waitFor(() => expect(first.peekSession(first.epicId)).toBeNull());
+
+    const reopened = await first.open();
+    await reopened.type(first.edits.append(0, MORE));
+    await reopened.poolLeaves();
+    reopened.serversRecordWhatArrived("answered");
+    const asked = vi.spyOn(reopened.transportSpy.sessionRecords, "get");
+    await reopened.computerSeeds({ paragraphs: line(), position: 74 });
+    await reopened.drive();
+    expect(reopened.computerSaved()).toEqual(line(MORE));
+    expect(new Set(asked.mock.calls.flat())).toEqual(
+      new Set([`${name}-pool-guid`]),
+    );
+  }, 20_000);
+
+  it("Words placed twice before sign-out and never confirmed come back once", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await first.rig.type(first.edits.append(0, WORDS));
+    await first.rig.poolLeaves();
+    first.rig.computerStopsAnswering();
+    await first.rig.computerSeeds({ paragraphs: line(), position: 72 });
+    await first.rig.drive();
+    first.rig.holdSecondPoolAnswer();
+    await first.rig.secondPoolSeeds(line(), 73);
+    await waitFor(async () => {
+      await first.rig.drive();
+      expect(first.rig.computerSaved()).toEqual(line(WORDS));
+    });
+
+    render(createElement(first.Bridge, { children: null }));
+    act(() => first.authStore.getState().setSignedOut());
+    await waitFor(() => expect(first.peekSession(first.epicId)).toBeNull());
+    expect((await journalKeys()).length).toBeGreaterThan(0);
+
+    const reopened = await first.open();
+    await waitFor(() => expect(reopened.snapshot().shown).toEqual(line(WORDS)));
+    await reopened.poolLeaves();
+    await reopened.computerSeeds({ paragraphs: line(), position: 74 });
+    await reopened.drive();
+    expect(reopened.computerSaved()).toEqual(line(WORDS));
+    expect(reopened.snapshot().shown).toEqual(line(WORDS));
   }, 20_000);
 
   it("An expired sign-in whose renewal is refused keeps the device copy", async () => {

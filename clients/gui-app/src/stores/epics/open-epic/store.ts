@@ -1,8 +1,10 @@
+import { statePlacing } from "./runtime/worker/own-body-edits";
 import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
 import {
   NO_SESSION_RECORDS,
   askedDocuments,
+  heldLast,
   outdatedRecords,
   readSessionRecords,
   SESSION_RECORDS_WAIT_MS,
@@ -2947,6 +2949,8 @@ export function createOpenEpicStore(
       placed: boolean;
       onAuthorityUpdate: () => void;
       onCaptureReady: () => void;
+      onPlacedRefused: (docGuid: string) => void;
+      placedDocuments: () => ReadonlySet<string>;
     }
   >();
   const takeoverWatchOwners = new Map<string, object>();
@@ -3825,10 +3829,15 @@ export function createOpenEpicStore(
           try {
             const didAdopt = adopt(
               () => {
+                const placed =
+                  carried.update === null
+                    ? undefined
+                    : statePlacing(at.publishedSeq, carried.readPlaced);
                 const commit = {
                   ...request,
                   update: carried.update,
                   admission: "commit",
+                  ...(placed === undefined ? {} : { placed }),
                 } as const;
                 const fallback = (
                   editor: PreparedBodyEditorInstall,
@@ -4048,6 +4057,8 @@ export function createOpenEpicStore(
   }
 
   let resolveBodyWork: ResolveBodyWork | undefined;
+  /** The document of each body whose last placing the server refused. */
+  const refusedPlacings = new Map<string, string>();
   let notePlacing: NotePlacing | undefined;
   async function notePlacingWhile(
     isFresh: () => boolean,
@@ -4685,15 +4696,15 @@ export function createOpenEpicStore(
             !positionCoversAcknowledgement(cut.publishedSeq, seed.publishedSeq),
         );
       if (cuts.length === 0 && acknowledged.length === 0) return new Set();
-      const sessions = heldContext.work.placedDocuments();
+      const held = new Set<string>();
       const add = (docGuid: string | undefined) => {
-        if (docGuid !== undefined) sessions.add(docGuid);
+        if (docGuid !== undefined) held.add(docGuid);
       };
       for (const { source } of acknowledged) add(source.sourceDocGuid);
       for (const cut of cuts) add(cutDocument(cut));
       for (const origin of sources)
         add(origin.getDisplayedBodyTarget?.(artifactId)?.docGuid);
-      return sessions;
+      return heldLast(heldContext.work.placedDocuments(), held);
     }
 
     /**
@@ -4890,6 +4901,12 @@ export function createOpenEpicStore(
           placed: false,
           onAuthorityUpdate,
           onCaptureReady: () => wake("capture"),
+          placedDocuments: () => heldContext.work.placedDocuments(),
+          onPlacedRefused: (docGuid: string) => {
+            heldContext.work.refusePlaced(docGuid, null);
+            releaseHeldStaging();
+            onAuthorityUpdate();
+          },
         };
         bodyProgressDestinations.set(artifactId, subscription);
         let requestedRefusal: string | null = null;
@@ -5469,6 +5486,10 @@ export function createOpenEpicStore(
             writableCarryGeneration(artifactId, target.docGuid) !== generation
           )
             return { settlement: { kind: "wait", for: "proof" } };
+          const placing =
+            staged.update === null
+              ? undefined
+              : statePlacing(seed?.publishedSeq, staged.readPlaced);
           const request = {
             artifactId,
             binding,
@@ -5477,6 +5498,7 @@ export function createOpenEpicStore(
             generation,
             update: staged.update,
             seedSnapshot: staged.seedSnapshot,
+            ...(placing === undefined ? {} : { placed: placing }),
           };
           return {
             settlement:
@@ -6047,10 +6069,15 @@ export function createOpenEpicStore(
         NO_TRANSFER,
       );
       if (body.docGuid === null || body.update === null) return body;
+      const sessions = heldSessions(body.sources ?? []);
+      const placed =
+        sessions.length === 0
+          ? undefined
+          : bodyProgressDestinations.get(artifactId)?.placedDocuments();
       const records = await readOpeningRecords({
         artifactId,
         docGuid: body.docGuid,
-        sessions: heldSessions(body.sources ?? []),
+        sessions: heldLast(placed ?? [], sessions),
       });
       return { ...body, records };
     },
@@ -6131,6 +6158,7 @@ export function createOpenEpicStore(
         current: null,
       };
       const sources = seed.sources ?? [];
+      const refused = refusedPlacings.get(key) === target.docGuid;
       bodyDocs.install({
         docKey: key,
         docGuid: target.docGuid,
@@ -6142,21 +6170,23 @@ export function createOpenEpicStore(
           ? {
               stage: (fresh: Y.Doc) => {
                 const binding = getBodyWriteBinding();
+                const work =
+                  sources.length > 0 || edits.length > 0
+                    ? (resolveBodyWork?.(key, sources, target, binding) ?? null)
+                    : null;
                 staged.current = stageBodyObligation({
                   key,
                   target,
                   fresh,
-                  work:
-                    sources.length > 0 || edits.length > 0
-                      ? (resolveBodyWork?.(key, sources, target, binding) ??
-                        null)
-                      : null,
+                  work,
                   binding,
                   authority:
                     seed.authoritySnapshot === undefined
                       ? null
                       : Y.decodeSnapshot(seed.authoritySnapshot),
                   records: seed.records,
+                  publishedSeq: seed.publishedSeq,
+                  refused,
                   sources,
                   edits,
                   previous,
@@ -6165,6 +6195,7 @@ export function createOpenEpicStore(
             }
           : {}),
       });
+      refusedPlacings.delete(key);
       return staged.current;
     },
     nextSequence: () => nextBodyLocalSequence++,
@@ -7656,6 +7687,11 @@ export function createOpenEpicStore(
       onBodyCutCoverage: (coverage) =>
         namedBodies.noteBodyCutCoverage(coverage),
       onBodyOffered: (offered) => namedBodies.noteBodyOffered(offered),
+      onPlacedRefused: ({ docKey, docGuid }) => {
+        if (bodyDocs.docGuid(docKey) === docGuid) bodyDocs.abandon(docKey);
+        refusedPlacings.set(docKey, docGuid);
+        bodyProgressDestinations.get(docKey)?.onPlacedRefused(docGuid);
+      },
       onWorkerLost: () => {
         bodyWorkerLost = true;
         for (const drain of bodyWriterDrains) drain();

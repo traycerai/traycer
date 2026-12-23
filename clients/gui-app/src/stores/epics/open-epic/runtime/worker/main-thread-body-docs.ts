@@ -192,6 +192,11 @@ export interface MainThreadBodyDocStore extends MainThreadBodyDocs {
    */
   applyRemote(docKey: string, update: Uint8Array): boolean;
   settleCutBasis(docKey: string, allCovered: boolean): void;
+  /**
+   * The next install replaces this document, whatever its identity: it holds
+   * edits the server refused, which a merge would keep.
+   */
+  abandon(docKey: string): void;
   /** A remote presence frame from the worker: `body/awareness-in`. */
   applyRemoteAwareness(docKey: string, frame: Uint8Array): void;
   /** Every resident doc key. The main-side answer to `materializedRoomIds`. */
@@ -522,6 +527,11 @@ export function createMainThreadBodyDocStore(
 
     settleCutBasis(docKey, allCovered): void {
       bodies.get(docKey)?.settleCutBasis(allCovered);
+    },
+
+    abandon(docKey): void {
+      const held = bodies.get(docKey);
+      if (held !== undefined) held.docGuid = null;
     },
 
     applyRemoteAwareness(docKey, frame): void {
