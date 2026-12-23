@@ -126,7 +126,7 @@ export function useRereadSkillStoreOnFocus(environmentId: string | null): void {
 }
 
 /**
- * The page's one read: its rows, the Needs approval strip, the sidebar's
+ * The page's one read: its rows, what waits for approval, the sidebar's
  * count and every control's on or off. `environmentId` is null while the
  * sidebar has not resolved it. `null` data: the store refused this person
  * the environment ({@link SkillListAnswer}).

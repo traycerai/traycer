@@ -1206,15 +1206,17 @@ The Skills page (`skill-store/skills-settings-page.tsx` picks the environment,
 approval, Activity, Deleted and Settings. All are read from the environment's
 skill store through the shell's `skillsRequest`, so none needs a computer. The
 page holds what the person set on the list (`skill-list-view.ts`), so a visit
-to another tab keeps it, and `showList` opens the list from elsewhere on the
-page with given ticks.
+to another tab keeps it, and what Add skill is open on. From elsewhere on the
+page, `showList` opens the list with given ticks, `openAddSkill` opens Add
+skill on a repository, and `moveToTab` shows another tab with the keyboard on
+its button.
 
 Add skill (`skill-store/add-skill-dialog.tsx`) takes a skill from a file, or
 those of a GitHub repository (`skill-store/found-repository-form.tsx`), followed
 or imported. While new skills go to a repository (`newSkillsIn`), a skill from
 a file becomes a pull request there and the page then shows Activity; anything
-else added leads back to the list. `importMoreFrom` opens the dialog on a
-repository imported already.
+else added leads back to the list. Given a `repository`, the dialog opens on it
+found, to import more of it.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,
