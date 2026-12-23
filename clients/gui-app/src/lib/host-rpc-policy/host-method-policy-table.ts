@@ -1268,6 +1268,11 @@ export const HOST_METHOD_POLL_TABLE = {
       resetLaneIds: new Set(),
     }),
   },
+  "epic.refusedChanges.dismiss": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "epic.artifactVersions.restore": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
