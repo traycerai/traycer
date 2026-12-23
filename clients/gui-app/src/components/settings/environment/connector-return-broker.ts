@@ -164,6 +164,8 @@ const RETENTION_MS = 86_400_000;
 const RECHECK_MS = 3_000;
 const SLOW_RECHECK_MS = 15_000;
 const SLOW_RECHECK_AFTER_MS = 30_000;
+/** How long after its deadline an attempt is read once more, so the server can end it. */
+const EXPIRED_RECHECK_MS = 1_000;
 
 export function connectorKey(
   environmentId: string,
@@ -683,6 +685,7 @@ class Connection {
   private recheck: number | undefined;
   /** When the server first left this attempt's status undecided. */
   private undecidedSince: number | null = null;
+  private statusReadAtMs = 0;
   private queuedReceipt: string | null = null;
   private claimingReceipt: string | null = null;
   private checking: number | null = null;
@@ -770,32 +773,42 @@ class Connection {
     publish();
   }
   /**
-   * Reads an undecided status again with no press, until it changes or the
-   * attempt expires. Returns whether the next read is due.
+   * Reads an undecided status again with no press until it changes: every
+   * few seconds while the attempt lasts, then once after its deadline.
+   * Returns whether the next read is due.
    */
   private watch(): boolean {
     window.clearTimeout(this.recheck);
     this.recheck = undefined;
-    const now = Date.now();
+    const deadline = this.attempt?.expiresAtMs;
     if (
       this.view.state.kind !== "pending" ||
       this.view.busy ||
-      !this.attempt ||
-      this.attempt.expiresAtMs <= now ||
+      deadline === undefined ||
+      this.statusReadAtMs >= deadline + EXPIRED_RECHECK_MS ||
       !this.live()
     ) {
       this.undecidedSince = null;
       return false;
     }
+    const now = Date.now();
     this.undecidedSince ??= now;
-    this.recheck = window.setTimeout(
-      () => {
-        if (this.watch()) this.refresh();
-      },
+    const step =
       now - this.undecidedSince < SLOW_RECHECK_AFTER_MS
         ? RECHECK_MS
-        : SLOW_RECHECK_MS,
-    );
+        : SLOW_RECHECK_MS;
+    this.recheck =
+      now + step < deadline
+        ? window.setTimeout(() => {
+            if (this.watch()) this.refresh();
+          }, step)
+        : window.setTimeout(
+            () => {
+              this.recheck = undefined;
+              this.refresh();
+            },
+            Math.max(0, deadline + EXPIRED_RECHECK_MS - now),
+          );
     return true;
   }
   private retain(attempt: Attempt): void {
@@ -1515,6 +1528,7 @@ class Connection {
     const epoch = this.epoch;
     if (this.checking === epoch || !this.live()) return;
     this.checking = epoch;
+    this.statusReadAtMs = Date.now();
     try {
       const answer = await readConnectorReturnStatus(this.cloud, attempt, {
         verifier: attempt.verifier,

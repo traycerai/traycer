@@ -653,6 +653,29 @@ function harness(options: Partial<HarnessOptions>): Harness {
   };
 }
 
+/** A saved Slack attempt, as a restart finds it. */
+function slackRecord(
+  attemptId: string,
+  expiresAtMs: number,
+): ConnectorAttemptRecord {
+  return {
+    environmentId: ENVIRONMENT_ID,
+    provider: "slack",
+    attemptId,
+    verifier: "A".repeat(43),
+    selection: {
+      catalogueId: "slack",
+      part: "events",
+      serverId: null,
+      offer: { tools: null, events: "disconnected" },
+      actionSnapshot: { tools: null, install: null },
+    },
+    phaseId: PHASE_ID,
+    expiresAtMs,
+    copies: 0,
+  };
+}
+
 /** Slack's row once its bot approval is committed at this revision. */
 function installRow(
   installKey: string,
@@ -784,23 +807,7 @@ describe("unified connector return broker", () => {
 
   it("restores one exact sign-in scoped attempt and never starts it again", async () => {
     const test = harness({ statusResult: { kind: "waiting" } });
-    const saved: ConnectorAttemptRecord = {
-      environmentId: ENVIRONMENT_ID,
-      provider: "slack",
-      attemptId: ATTEMPT_ID,
-      verifier: "A".repeat(43),
-      selection: {
-        catalogueId: "slack",
-        part: "events",
-        serverId: null,
-        offer: { tools: null, events: "disconnected" },
-        actionSnapshot: { tools: null, install: null },
-      },
-      phaseId: PHASE_ID,
-      expiresAtMs: expiry(),
-      copies: 0,
-    };
-    test.store.records.set(ATTEMPT_ID, saved);
+    test.store.records.set(ATTEMPT_ID, slackRecord(ATTEMPT_ID, expiry()));
 
     const { restoreConnectorReturns } =
       await import("../connector-return-broker");
@@ -818,22 +825,7 @@ describe("unified connector return broker", () => {
 
     function storeBoth(test: Harness): void {
       for (const attemptId of [ATTEMPT_ID, SECOND_ATTEMPT_ID]) {
-        test.store.records.set(attemptId, {
-          environmentId: ENVIRONMENT_ID,
-          provider: "slack",
-          attemptId,
-          verifier: "A".repeat(43),
-          selection: {
-            catalogueId: "slack",
-            part: "events",
-            serverId: null,
-            offer: { tools: null, events: "disconnected" },
-            actionSnapshot: { tools: null, install: null },
-          },
-          phaseId: PHASE_ID,
-          expiresAtMs: expiry(),
-          copies: 0,
-        });
+        test.store.records.set(attemptId, slackRecord(attemptId, expiry()));
       }
     }
 
@@ -2597,15 +2589,55 @@ describe("a claim the server has yet to decide", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("reads every 3 s for 30 s, then every 15 s, and stops when the attempt expires", async () => {
+  it("reads every 3 s for 30 s, then every 15 s, and one last time after the attempt expires", async () => {
     const test = harness({ statusResult: PENDING, expiresAtMs: 70_000 });
     await claimUndecided(test, test.press, "slack");
 
     await advance(300_000);
 
     expect(statusSeconds(test)).toEqual([
-      3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 45, 60,
+      3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 45, 60, 71,
     ]);
+  });
+
+  it("shows the refusal the last read brings back for an expired attempt", async () => {
+    const statusResults = new Map<string, unknown>();
+    const test = harness({
+      statusResult: PENDING,
+      statusResults,
+      expiresAtMs: 70_000,
+    });
+    const attemptId = await claimUndecided(test, test.press, "slack");
+    await advance(70_000);
+
+    statusResults.set(attemptId, {
+      kind: "refused",
+      code: "connector_state_expired",
+      reason: null,
+    });
+    await advance(1_000);
+
+    expect(screen.getByRole("alert").textContent).toBe(
+      "This connection attempt expired or was already used. Start again from Connectors.",
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("reads a restored attempt that already expired only once", async () => {
+    vi.useFakeTimers({ now: 60_000 });
+    const expiresAtMs = 10_000;
+    const test = harness({ statusResult: PENDING, expiresAtMs });
+    test.store.records.set(ATTEMPT_ID, slackRecord(ATTEMPT_ID, expiresAtMs));
+
+    await restoreConnectorReturns(test.runtime, test.press.cloud);
+    render(<ReturnPanel catalogueId="slack" />);
+    await advance(300_000);
+
+    expect(statusSeconds(test)).toEqual([60]);
+    expect(screen.getByRole("button", { name: "Refresh" })).toHaveProperty(
+      "disabled",
+      false,
+    );
   });
 
   it("restarts its one wait after a read on focus", async () => {
