@@ -64,6 +64,7 @@ import {
   connectorMentionsResponseSchema,
   connectorMentionUpdateSchema,
   type ConnectorChatMention,
+  type ConnectorGitlabConnected,
   type ConnectorMentionChoice,
   type ConnectorMentionProject,
   type ConnectorMentionNameResponse,
@@ -267,6 +268,8 @@ export type BotConnectorSettingsAnswer =
       readonly gitlabProjects: readonly ConnectorMentionProject[] | null;
       /** Null when this server's bots do not answer by name in chat. */
       readonly chatMentions: readonly ConnectorChatMention[] | null;
+      /** Null when this server does not list the connected projects. */
+      readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
     }
   | {
       readonly op: "mentions.update";
@@ -679,7 +682,8 @@ function answerOf(
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
       if (!parsed.success) return null;
-      const { mentions, gitlabProjects, chatMentions } = parsed.data;
+      const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
+        parsed.data;
       return new Set(mentions.map((choice) => choice.provider)).size ===
         mentions.length
         ? {
@@ -687,6 +691,7 @@ function answerOf(
             mentions,
             gitlabProjects: gitlabProjects ?? null,
             chatMentions: chatMentions ?? null,
+            gitlabConnected: gitlabConnected ?? null,
           }
         : null;
     }

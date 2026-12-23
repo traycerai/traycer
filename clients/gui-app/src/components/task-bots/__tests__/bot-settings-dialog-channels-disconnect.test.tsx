@@ -19,6 +19,7 @@ import {
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import type {
   BotConnectorSettingsFailure,
   BotConnectorSettingsRequest,
@@ -189,7 +190,7 @@ async function openWithStagedHandleAndGitLab(server: Server): Promise<{
   const { user, dialog, slack } = await openChannelsWithEditedHandle(server);
   await user.click(within(slack).getByRole("button", { name: "Close Slack" }));
   await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
-  await user.click(within(dialog).getByRole("button", { name: "Add by hand" }));
+  await openService("GitLab");
 
   const gitlab = await within(dialog).findByTestId(
     "bot-trigger-service-gitlab",
