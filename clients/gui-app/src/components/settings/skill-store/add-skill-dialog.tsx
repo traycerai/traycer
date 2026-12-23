@@ -96,17 +96,15 @@ function unreadableRepositoryMessage(
 export function AddSkillDialog(props: {
   readonly environment: SkillsPickEnvironment;
   /**
-   * A link to a repository imported already, which the dialog looks up at
-   * once to import more of; null to start with nothing given.
+   * A repository imported already, as a link or `owner/repo`, which the dialog
+   * looks up at once to import more of; null to start with nothing given.
    */
-  readonly importMoreFrom: string | null;
-  /** What was added here is in the list. */
-  readonly onAdded: () => void;
-  /** The skill became a pull request, which Activity tells. */
-  readonly onProposed: () => void;
+  readonly repository: string | null;
+  /** What was added shows on this tab: in the list once it is in use, in Activity while it is a pull request. */
+  readonly onAdded: (shownOn: "skills" | "activity") => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const { environment, importMoreFrom } = props;
+  const { environment } = props;
   const { environmentId } = environment;
   const [drop, setDrop] = useState<SkillDrop | null>(null);
   // Kept while a skill given is replaced by another.
@@ -123,12 +121,11 @@ export function AddSkillDialog(props: {
   const { busy, addSkill, importSkills, followRepository } = useAddWrites({
     environmentId,
     onAdded: props.onAdded,
-    onProposed: props.onProposed,
     onClose: props.onClose,
   });
   const search = useRepositorySearch({
     environmentId,
-    startsAt: importMoreFrom,
+    startsAt: props.repository,
     latestReadRef,
   });
   const { github, handleConnectGithub } = useSkillGithub({
@@ -201,7 +198,7 @@ export function AddSkillDialog(props: {
             reviewer={reviewer}
             starts={settings}
             followedAlready={isFollowed(found.source, repositories)}
-            importsMore={search.link === importMoreFrom}
+            importsMore={search.link === props.repository}
             pending={busy}
             onChangeSource={search.clear}
             onCancel={props.onClose}
@@ -251,8 +248,7 @@ export function AddSkillDialog(props: {
  */
 function useAddWrites(props: {
   readonly environmentId: string;
-  readonly onAdded: () => void;
-  readonly onProposed: () => void;
+  readonly onAdded: (shownOn: "skills" | "activity") => void;
   readonly onClose: () => void;
 }): {
   readonly busy: boolean;
@@ -268,7 +264,7 @@ function useAddWrites(props: {
   const follow = useSkillRepositoryFollow(environmentId);
   const showAdded = (skillIds: readonly string[]): void => {
     mark(skillIds);
-    props.onAdded();
+    props.onAdded("skills");
   };
   return {
     busy: add.isPending || repoImport.isPending || follow.isPending,
@@ -279,7 +275,7 @@ function useAddWrites(props: {
           const { answer } = result;
           if (answer.outcome === "live" || answer.outcome === "live_here")
             showAdded([answer.skillId]);
-          else if (answer.outcome === "raised") props.onProposed();
+          else if (answer.outcome === "raised") props.onAdded("activity");
           props.onClose();
         },
       }),
