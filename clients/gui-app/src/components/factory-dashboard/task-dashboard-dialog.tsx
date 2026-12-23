@@ -131,6 +131,7 @@ function DashboardSurface({
       viewTabId,
       windowDays,
       selecting,
+      tool,
       cancelSelection,
       onLeave: onOpenChange === null ? null : () => onOpenChange(false),
     }),

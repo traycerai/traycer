@@ -56,7 +56,21 @@ export function DashboardRequest({
           />
         )}
       </PopoverTrigger>
-      <PopoverContent align="end" aria-label={label} className="max-w-[90vw]">
+      <PopoverContent
+        align="end"
+        aria-label={label}
+        className="max-w-[90vw]"
+        onInteractOutside={(event) => {
+          // Let the tool's click exit selection once. Dismissing on focus
+          // before activation would turn selection back on.
+          if (
+            event.target instanceof Node &&
+            target.tool.current?.contains(event.target)
+          ) {
+            event.preventDefault();
+          }
+        }}
+      >
         <p className="truncate text-ui-sm font-medium">
           {widget?.title ?? label}
         </p>

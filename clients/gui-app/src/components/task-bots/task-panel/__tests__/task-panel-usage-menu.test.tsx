@@ -604,6 +604,18 @@ describe("the task panel's More menu, its groups", () => {
     await user.click(
       within(tile).getByRole("button", { name: "Whole dashboard" }),
     );
+    await screen.findByRole("textbox", { name: "Requested changes" });
+    act(() => tool.focus());
+    expect(tool.getAttribute("aria-pressed")).toBe("true");
+    await user.click(tool);
+    expect(tool.getAttribute("aria-pressed")).toBe("false");
+    expect(
+      screen.queryByRole("textbox", { name: "Requested changes" }),
+    ).toBeNull();
+    await user.click(tool);
+    await user.click(
+      within(tile).getByRole("button", { name: "Whole dashboard" }),
+    );
     await user.type(
       await screen.findByRole("textbox", { name: "Requested changes" }),
       "Add a chart",

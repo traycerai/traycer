@@ -1,6 +1,7 @@
-import { createContext } from "react";
+import { createContext, type RefObject } from "react";
 
 export interface DashboardRequestTarget {
+  readonly tool: RefObject<HTMLButtonElement | null>;
   readonly selecting: boolean;
   readonly cancelSelection: () => void;
   readonly epicId: string;
