@@ -431,16 +431,20 @@ function TileFindStatusLabel(props: {
 /**
  * The snapshot to read out: a search answered within
  * {@link SEARCHING_LABEL_DELAY_MS} never shows as searching, so the bar does
- * not change its words and width twice on every key.
+ * not change its words and width twice on every key. Only words that lasted a
+ * frame are held: a new search can pass through a reading nobody saw on its
+ * way to searching.
  */
 function useSettledSnapshot(
   snapshot: TileFindStateSnapshot,
 ): TileFindStateSnapshot {
   const [shown, setShown] = useState(snapshot);
   const searching = snapshot.status === "searching";
-  if (!searching && shown !== snapshot) setShown(snapshot);
   useEffect(() => {
-    if (!searching) return;
+    if (!searching) {
+      const frame = requestAnimationFrame(() => setShown(snapshot));
+      return () => cancelAnimationFrame(frame);
+    }
     const timer = setTimeout(
       () => setShown(snapshot),
       SEARCHING_LABEL_DELAY_MS,

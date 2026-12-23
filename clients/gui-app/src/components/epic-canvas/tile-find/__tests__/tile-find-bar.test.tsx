@@ -176,7 +176,12 @@ describe("<TileFindBar />", () => {
       });
     };
     publish("partial", "need", "Older notes are not searched.");
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
 
+    // A reading replaced within the frame was never seen, so it is not held.
+    publish("partial", "needl", "3 older notes are not loaded.");
     publish("searching", "needl", null);
     act(() => {
       vi.advanceTimersByTime(100);
