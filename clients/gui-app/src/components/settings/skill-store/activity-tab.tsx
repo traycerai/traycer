@@ -12,6 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useSkillSeenMutation } from "@/hooks/skill-store/use-skill-seen-mutation";
 import {
   useSkillActivityQuery,
@@ -35,7 +36,7 @@ import type {
   PullRequestEvent,
   SkillActivity,
 } from "@/lib/skill-store/skill-store-answers";
-import { authorName } from "@/lib/skill-store/skill-store-words";
+import { authorName, authorWhere } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import {
@@ -272,7 +273,8 @@ function ActivityToolbar(props: {
 
 /**
  * Every row is a subgrid of the one table, so the columns line up under
- * their heads whatever each row holds. Narrow, the table keeps two columns
+ * their heads whatever each row holds. "What happened" takes what its words
+ * need and leaves the rest to the names. Narrow, the table keeps two columns
  * and a row stacks: the name beside View, what happened, then who and when.
  */
 const ROW =
@@ -311,7 +313,7 @@ function ActivityBody(props: {
       <div
         role="table"
         aria-label="Activity"
-        className="grid grid-cols-[minmax(0,1fr)_auto] @min-[36rem]/activity:grid-cols-[minmax(0,1.1fr)_minmax(0,1.4fr)_minmax(0,1.1fr)_auto_auto]"
+        className="grid grid-cols-[minmax(0,1fr)_auto] @min-[36rem]/activity:grid-cols-[minmax(0,1.2fr)_minmax(0,max-content)_minmax(0,1fr)_auto_auto]"
       >
         <div
           role="row"
@@ -421,6 +423,7 @@ function ActivityRow(props: {
 }): ReactNode {
   const { opens } = props;
   const age = useCompactRelativeTime(props.at);
+  const where = authorWhere(props.author);
   return (
     <div
       role="row"
@@ -455,10 +458,19 @@ function ActivityRow(props: {
       </div>
       <div
         role="cell"
-        className="flex min-w-0 items-center gap-1.5 text-muted-foreground @max-[36rem]/activity:row-start-3"
+        className="flex min-w-0 text-muted-foreground @max-[36rem]/activity:row-start-3"
       >
-        <AuthorPicture author={props.author} />
-        <span className="min-w-0 wrap-anywhere">{props.who}</span>
+        <TooltipWrapper
+          label={where === null ? props.who : `${props.who}. ${where}`}
+          side="top"
+          sideOffset={undefined}
+          align="start"
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <AuthorPicture author={props.author} />
+            <span className="truncate">{props.who}</span>
+          </span>
+        </TooltipWrapper>
       </div>
       <div
         role="cell"
