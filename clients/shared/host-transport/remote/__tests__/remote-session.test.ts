@@ -57,6 +57,7 @@ import {
   SESSION_CLOSED_FATAL_CODE,
   SESSION_NOT_READY_FATAL_CODE,
   STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
+  STREAM_CAPABILITY_HOST_CREDENTIAL_STATE_UPDATES,
   STREAM_CAPABILITY_CREDENTIAL_UPDATE,
   STREAM_CAPABILITY_MUX_V1,
 } from "@traycer/protocol/framework/stream-ws-protocol";
@@ -581,6 +582,8 @@ class RecordingEvidence implements TransportEvidenceReporter {
     this.calls.push({ method: "reportFinalStop", hostId, hostInstanceId });
     this.finalStopReported.resolve();
   }
+
+  reportHostSignIn(): void {}
 }
 
 /**
@@ -7184,7 +7187,7 @@ describe("local multiplexed RemoteSession transport", () => {
     },
   );
 
-  it("delivers team-unavailable credential state without provision capability", async () => {
+  it("delivers the credential state without provision capability, at the open and at each change", async () => {
     const relay = new FakeRelayHost();
     const lease = new MutableBearerLease("token", "user-1");
     const reassembler = new ChunkReassembler(undefined);
@@ -7192,6 +7195,9 @@ describe("local multiplexed RemoteSession transport", () => {
     const subscriptionSent = Promise.withResolvers<void>();
     const credentialStateSeen = Promise.withResolvers<void>();
     let pendingCredential = true;
+    const states: string[] = [];
+    const changesSeen = Promise.withResolvers<void>();
+    const sockets: FakeSocket[] = [];
     const session = createProtocolLocalSession({
       ...buildSessionOptions(relay, lease, null),
       localUrl: () => "wss://localhost:43127/stream",
@@ -7212,6 +7218,7 @@ describe("local multiplexed RemoteSession transport", () => {
           const created = new FakeSocket(
             (data) => {
               if (typeof data === "string") {
+                sockets.push(created);
                 const open = JSON.parse(data) as { readonly manifest: unknown };
                 queueMicrotask(() =>
                   created.onmessage?.({
@@ -7274,8 +7281,8 @@ describe("local multiplexed RemoteSession transport", () => {
       }),
       onLegacyRequired: () => undefined,
       onHostCredentialState: (state, canProvision) => {
-        expect(state).toBe("team-unavailable");
-        expect(canProvision).toBe(false);
+        states.push(`${state}:${String(canProvision)}`);
+        if (state === "active") changesSeen.resolve();
         pendingCredential = false;
         credentialStateSeen.resolve();
       },
@@ -7288,6 +7295,25 @@ describe("local multiplexed RemoteSession transport", () => {
       await credentialStateSeen.promise;
       await subscriptionSent.promise;
       expect(pendingCredential).toBe(false);
+      expect(states.splice(0)).toEqual(["team-unavailable:false"]);
+      for (const [index, state] of ["needs-reauth", "active"].entries())
+        sockets[0].onmessage?.({
+          type: "binary",
+          data: encodeMuxFrame({
+            type: MuxFrameType.HOST_CREDENTIAL_STATE,
+            streamId: SESSION_CONTROL_STREAM_ID,
+            seq: index + 1,
+            qos: QosClass.INTERACTIVE,
+            chunked: false,
+            chunkFirst: false,
+            chunkLast: false,
+            compressed: false,
+            json: null,
+            binary: encodeMuxMessageBody({ state }, null),
+          }),
+        });
+      await changesSeen.promise;
+      expect(states).toEqual(["needs-reauth:false", "active:false"]);
       expect(
         await session.pushHostCredentialProvision(
           {
@@ -7760,6 +7786,7 @@ describe("local multiplexed RemoteSession transport", () => {
       expect(openSent.capabilities).toEqual(
         expect.arrayContaining([
           STREAM_CAPABILITY_MUX_V1,
+          STREAM_CAPABILITY_HOST_CREDENTIAL_STATE_UPDATES,
           CLIENT_CAPABILITY_FINAL_STOP,
           CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
           CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,

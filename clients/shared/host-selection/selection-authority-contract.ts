@@ -406,6 +406,15 @@ export interface SelectionHostAbsenceEndedEvidence {
   at: number;
 }
 
+/** Whether a computer that answers this window has its own sign-in. */
+export interface SelectionHostSignInEvidence {
+  kind: "host-sign-in";
+  hostId: string;
+  signedIn: boolean;
+  /** Same caveat as dial `at`. */
+  at: number;
+}
+
 /**
  * Everything a window may report. Raw inbound values cross the binding
  * through {@link parseSelectionEvidenceReport}; a report that does not parse
@@ -417,6 +426,7 @@ export type SelectionEvidenceReport =
   | SelectionCompatEvidence
   | SelectionRestartIntentEvidence
   | SelectionFinalStopEvidence
+  | SelectionHostSignInEvidence
   | SelectionHostAbsenceEndedEvidence;
 
 function parseAbsentParkId(value: unknown): string | null {
@@ -547,6 +557,12 @@ export function parseSelectionEvidenceReport(
       const hostInstanceId = record["hostInstanceId"];
       return isHostInstanceId(hostInstanceId)
         ? { kind: "final-stop", hostId, hostInstanceId, at }
+        : null;
+    }
+    case "host-sign-in": {
+      const signedIn = record["signedIn"];
+      return typeof signedIn === "boolean"
+        ? { kind: "host-sign-in", hostId, signedIn, at }
         : null;
     }
     case "restart-intent": {

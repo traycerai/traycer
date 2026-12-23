@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type HostLeaseSnapshot,
+  type SelectionEvidenceReport,
 } from "../selection-authority-contract";
 import {
   CONFIRMED_DEATH_REFUSAL_STREAK,
@@ -258,6 +259,47 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
 
     expect(leaseFor(fixture.engine).status).toBe("ready");
 
+    fixture.dispose();
+  });
+
+  it("tells a replacement kernel what a host last said of its sign-in", async () => {
+    const fixture = buildFixture();
+    const reports: SelectionEvidenceReport[] = [];
+    const ingest = fixture.engine.ingestEvidence.bind(fixture.engine);
+    vi.spyOn(fixture.engine, "ingestEvidence").mockImplementation(
+      (reporterId, incarnationId, report) => {
+        if (report.kind === "host-sign-in") reports.push(report);
+        ingest(reporterId, incarnationId, report);
+      },
+    );
+    const at = fixture.clock.now();
+    const told = (signedIn: boolean) => ({
+      kind: "host-sign-in",
+      hostId: HOST_ID,
+      signedIn,
+      at,
+    });
+
+    // Before anything is bound, and again before the kernel has attached.
+    fixture.relay.reportHostSignIn(HOST_ID, false);
+    const first = fixture.newKernel();
+    const release = fixture.relay.bind(first.kernel);
+    await first.kernel.start();
+    await settle();
+    expect(reports.splice(0)).toEqual([told(false)]);
+
+    // The authority outlives a reload, and must hear what changed during it.
+    release();
+    fixture.relay.reportHostSignIn(HOST_ID, true);
+    const second = fixture.newKernel();
+    fixture.relay.bind(second.kernel);
+    await second.kernel.start();
+    await settle();
+    expect(reports.splice(0)).toEqual([told(true)]);
+
+    fixture.relay.reportHostSignIn(HOST_ID, false);
+    await settle();
+    expect(reports).toEqual([told(false)]);
     fixture.dispose();
   });
 

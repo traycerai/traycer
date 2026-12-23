@@ -957,6 +957,8 @@ class RecordingEvidence implements TransportEvidenceReporter {
   reportFinalStop(hostId: string, hostInstanceId: string): void {
     this.calls.push({ method: "reportFinalStop", hostId, hostInstanceId });
   }
+
+  reportHostSignIn(): void {}
 }
 
 describe("WsRpcClient", () => {

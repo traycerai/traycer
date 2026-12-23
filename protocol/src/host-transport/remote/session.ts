@@ -28,6 +28,7 @@ import {
 import {
   STREAM_CAPABILITY_MUX_V1,
   STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
+  STREAM_CAPABILITY_HOST_CREDENTIAL_STATE_UPDATES,
   hostStreamFatalErrorFrameSchema,
   hostStreamOpenAckFrameSchema,
   type ClientStreamOpenFrame,
@@ -3822,6 +3823,7 @@ export class RemoteSession<
     const capabilities = new Set(frame.capabilities ?? []);
     capabilities.add(STREAM_CAPABILITY_MUX_V1);
     capabilities.add(CLIENT_CAPABILITY_FINAL_STOP);
+    capabilities.add(STREAM_CAPABILITY_HOST_CREDENTIAL_STATE_UPDATES);
     if (options.takesOwnDeleteVerdict === true)
       capabilities.add(CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1);
     if (options.showsLocalRecordStalled === true)
@@ -4844,11 +4846,13 @@ export class RemoteSession<
         return;
       }
       case MuxFrameType.HOST_CREDENTIAL_STATE: {
-        if (!("localUrl" in this.options) || !this.localHostProvisionSupported)
-          return;
+        if (!("localUrl" in this.options)) return;
         const parsed = hostCredentialStatePayloadSchema.safeParse(message.json);
         if (parsed.success)
-          this.options.onHostCredentialState(parsed.data.state, true);
+          this.options.onHostCredentialState(
+            parsed.data.state,
+            this.localHostProvisionSupported,
+          );
         return;
       }
       case MuxFrameType.LOCAL_PONG: {

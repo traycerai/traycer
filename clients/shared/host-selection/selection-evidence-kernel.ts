@@ -159,6 +159,8 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
    */
   private readonly sessions = new Map<string, KernelSessionRecord>();
   private readonly pendingFinalStops: SelectionFinalStopEvidence[] = [];
+  /** What each host last said of its own sign-in, told again at each attach. */
+  private readonly hostSignIns = new Map<string, boolean>();
 
   /**
    * Restart tombstones observed while this window had no accepted
@@ -693,6 +695,20 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     }
   }
 
+  reportHostSignIn(hostId: string, signedIn: boolean): void {
+    this.hostSignIns.set(hostId, signedIn);
+    if (this.current.attached) this.sendHostSignIn(hostId, signedIn);
+  }
+
+  private sendHostSignIn(hostId: string, signedIn: boolean): void {
+    void this.options.client.reportEvidence({
+      kind: "host-sign-in",
+      hostId,
+      signedIn,
+      at: this.options.now(),
+    });
+  }
+
   // ------------------------------------------------------------- internals
 
   private reportDial(
@@ -756,6 +772,8 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
         for (const report of this.pendingFinalStops.splice(0)) {
           void this.options.client.reportEvidence(report);
         }
+        for (const [hostId, signedIn] of this.hostSignIns)
+          this.sendHostSignIn(hostId, signedIn);
         return result;
       });
   }

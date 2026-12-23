@@ -49,6 +49,7 @@ import {
   type SelectionChange,
   type SelectionFleetMembership,
   type SelectionChangeCause,
+  type SelectionHostSignInEvidence,
   type SelectionEvidenceReport,
   type SelectionIncompatibility,
   type SelectionReattachRequired,
@@ -612,6 +613,12 @@ interface HostEvidence {
   effectiveSessionLostAt: number | null;
   /** This outage's silence deadline actually declared the effective host dead. */
   silenceDead: boolean;
+  /**
+   * The host answers but has lost its own sign-in, until it says that it is
+   * signed in again. Its lease says nothing of it: chats and terminals go on
+   * there, while its documents are no longer current.
+   */
+  signedOut: boolean;
 }
 
 function emptyHostEvidence(): HostEvidence {
@@ -626,6 +633,7 @@ function emptyHostEvidence(): HostEvidence {
     provedAliveAtLeastOnce: false,
     effectiveSessionLostAt: null,
     silenceDead: false,
+    signedOut: false,
   };
 }
 
@@ -889,9 +897,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private readonly usableSince = new Map<string, number>();
   /**
    * Per host, when its lease became continuously `ready`, or absent while it
-   * is not. The return clock ({@link returnCredited}) counts from it, so a
-   * pick that turned `ready` while derivation still damped the move to it
-   * has that time counted.
+   * is not or the host is signed out. The return clock ({@link returnCredited})
+   * counts from it, so a pick that turned `ready` while derivation still
+   * damped the move to it has that time counted.
    */
   private readonly readySince = new Map<string, number>();
   /**
@@ -1208,6 +1216,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         break;
       case "final-stop":
         this.ingestFinalStop(report);
+        break;
+      case "host-sign-in":
+        this.ingestHostSignIn(report);
         break;
       case "host-absence-ended":
         this.endAbsence(attachment, report.hostId, report.parkId);
@@ -1934,6 +1945,20 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
   }
 
+  private ingestHostSignIn({
+    kind,
+    hostId,
+    signedIn,
+  }: SelectionHostSignInEvidence): void {
+    if (hostId === POOL_HOST_ID || this.dropsAsOutsideFleet(hostId, kind))
+      return;
+    this.hostEvidence(hostId).signedOut = !signedIn;
+  }
+
+  private isSignedOut(hostId: string): boolean {
+    return this.evidence.get(hostId)?.signedOut === true;
+  }
+
   private ingestRestartIntent(
     report: Extract<SelectionEvidenceReport, { kind: "restart-intent" }>,
   ): void {
@@ -2319,16 +2344,23 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * One pass's serving answer: a peer, `null` while an existing hold or
    * discovery is still being waited on (today's presentation), or `no-peer`
    * when neither peer can serve and the window's clock runs.
+   *
+   * A computer that lost its sign-in is no choice while the pool can serve,
+   * nor after the pool has taken over from it, even if the pool then drops.
    */
   private choosePeer(
     effectiveHostId: string | null,
-    leases: readonly HostLeaseSnapshot[],
+    allLeases: readonly HostLeaseSnapshot[],
     poolOpen: boolean,
     now: number,
   ): ServingPeer | null | "no-peer" {
     const discoverySettled =
       this.hasFleetAnswer ||
       this.fleetReadFailedGeneration === this.identityGeneration;
+    const leases =
+      discoverySettled && (poolOpen || this.poolAfterLoss)
+        ? allLeases.filter(({ hostId }) => !this.isSignedOut(hostId))
+        : allLeases;
     if (
       effectiveHostId === null &&
       (!discoverySettled ||
@@ -2434,7 +2466,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
 
     this.returnReady = null;
     if (!poolOpen || !discoverySettled) return "no-peer";
-    if (this.servedByComputer) this.poolAfterLoss = true;
+    if (this.servedByComputer || leases.length < allLeases.length)
+      this.poolAfterLoss = true;
     return POOL_SERVING_PEER;
   }
 
@@ -2833,7 +2866,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     const ready = new Set(
       leases
-        .filter((lease) => lease.status === "ready")
+        .filter(
+          ({ hostId, status }) =>
+            status === "ready" && !this.isSignedOut(hostId),
+        )
         .map((lease) => lease.hostId),
     );
     for (const hostId of ready) {
