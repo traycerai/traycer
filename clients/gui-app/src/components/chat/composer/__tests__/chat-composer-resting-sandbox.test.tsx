@@ -558,6 +558,16 @@ describe("the composer of a resting sandbox's chat, served by another host", () 
     expect(submitted().sendDisabled).toBe(false);
   });
 
+  it("keeps a model the serving host does not list, and can send it", () => {
+    mountComposer({ ...seed("claude"), model: "claude-from-the-sandbox" });
+
+    expect(submitted().toolbarStore.getState().selection).toMatchObject({
+      harnessId: "claude",
+      modelSlug: "claude-from-the-sandbox",
+    });
+    expect(submitted().sendDisabled).toBe(false);
+  });
+
   it("lets Codex send when the resting sandbox's Traycer provider is off", () => {
     queryClient.setQueryData(RESTING_PROVIDERS_KEY, {
       providers: TRAYCER_OFF_PROVIDERS,
@@ -616,6 +626,21 @@ describe("the composer of a resting sandbox's chat, on a tab bound to that sandb
     answers.tabHostId = "p3-host";
     answers.tabHostAnswersModels = false;
   });
+
+  it.each(["claude", "codex"] as const)(
+    "keeps the chat's own %s model while the sandbox answers no list, so Send is open",
+    (harnessId) => {
+      answers.harnesses = [];
+
+      mountComposer({ ...seed(harnessId), reasoningEffort: "high" });
+
+      expect(submitted().toolbarStore.getState().selection).toMatchObject({
+        harnessId,
+        modelSlug: SEEDED_MODEL[harnessId],
+      });
+      expect(submitted().sendDisabled).toBe(false);
+    },
+  );
 
   it("resolves a Traycer pick with no model to the cloud catalog's default, so Send is open", () => {
     mountComposer({ ...seed("traycer"), model: "" });
