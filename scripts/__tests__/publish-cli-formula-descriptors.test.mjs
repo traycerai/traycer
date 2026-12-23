@@ -82,14 +82,9 @@ function downloadDescriptors(answer) {
   };
 }
 
-// Each case starts several processes, which a busy machine slows past the
-// default five seconds.
-const CASE = { timeout: 60_000 };
-
 // The step is bash on a Linux runner.
 describe.skipIf(process.platform === "win32")(
   "the formula's descriptor download",
-  CASE,
   () => {
     it("downloads every descriptor the release lists", () => {
       const result = downloadDescriptors(listed([...MACOS, ...LINUX]));

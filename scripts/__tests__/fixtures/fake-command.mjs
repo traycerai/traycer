@@ -2,47 +2,49 @@
 // child would otherwise sleep.
 
 import {
-  chmodSync,
   existsSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const PROGRAM = fileURLToPath(
+  new URL("./fake-command-bin.cjs", import.meta.url),
+);
 
 function lines(file) {
   return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
 }
 
 /**
- * Writes `name` into `directory` as a node script, which Windows does not
- * execute. Each call records its arguments and takes the next of `answers`; the
- * last one repeats. `respond` is the script's body, with `args` and `answer` in
- * scope; the exit status is `answer.exit` unless it sets one. Returns a reader
- * of the recorded calls.
+ * Puts a fake `name` into `directory`, with the `node` that runs it, so the
+ * directory can be the whole PATH. Windows does not execute it. Each call
+ * records its arguments and takes the next of `answers`; the last one repeats.
+ * `respond` is a function body with `args` and `answer` in scope; the exit
+ * status is `answer.exit` unless it sets one. Returns a reader of the recorded
+ * calls.
+ *
+ * It is a link to one committed program because macOS checks every new
+ * executable on its first run, which took 0.3 s each.
  */
 export function writeFakeCommand(directory, name, answers, respond) {
-  const record = join(directory, `${name}.calls`);
-  const script = join(directory, name);
+  const link = join(directory, name);
+  symlinkSync(PROGRAM, link);
+  symlinkSync(process.execPath, join(directory, "node"));
+  writeFileSync(`${link}.answers.json`, JSON.stringify(answers));
   writeFileSync(
-    script,
-    `#!${process.execPath}
-const fs = require("node:fs");
+    `${link}.respond.cjs`,
+    `const fs = require("node:fs");
 const path = require("node:path");
-const args = process.argv.slice(2);
-const record = ${JSON.stringify(record)};
-const seen = fs.existsSync(record)
-  ? fs.readFileSync(record, "utf8").trim().split("\\n").length
-  : 0;
-fs.appendFileSync(record, JSON.stringify(args) + "\\n");
-const answers = ${JSON.stringify(answers)};
-const answer = answers[Math.min(seen, answers.length - 1)];
+module.exports = (args, answer) => {
 ${respond}
-process.exitCode ??= answer.exit;
+};
 `,
   );
-  chmodSync(script, 0o755);
-  return () => lines(record).map((line) => JSON.parse(line));
+  return () => lines(`${link}.calls`).map((line) => JSON.parse(line));
 }
 
 /** A `--require` preload that records each `Atomics.wait` and does not sleep. */

@@ -110,11 +110,7 @@ afterAll(() => {
   rmSync(sandbox, { recursive: true, force: true });
 });
 
-// Each case starts several processes, which a busy machine slows past the
-// default five seconds.
-const CASE = { timeout: 60_000 };
-
-describe("ci-last-green-sha.sh", CASE, () => {
+describe("ci-last-green-sha.sh", () => {
   it("prints <before> when the previous push was green", () => {
     const [, c2, c3] = commits;
     // Newest first, as the API returns them.

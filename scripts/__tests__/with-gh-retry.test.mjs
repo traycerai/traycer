@@ -41,12 +41,8 @@ process.stderr.write(answer.stderr ?? "");`,
   };
 }
 
-// Each case starts several processes, which a busy machine slows past the
-// default five seconds.
-const CASE = { timeout: 60_000 };
-
 // The fake gh is a shebang script, which Windows does not execute.
-describe.skipIf(process.platform === "win32")("with-gh-retry", CASE, () => {
+describe.skipIf(process.platform === "win32")("with-gh-retry", () => {
   it.each([
     ["a 502", "gh: Bad Gateway (HTTP 502)"],
     ["a GraphQL 502", "GraphQL: non-200 OK status code: 502 Bad Gateway"],

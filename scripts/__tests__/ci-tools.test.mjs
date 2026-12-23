@@ -79,12 +79,8 @@ try {
   };
 }
 
-// Each case starts several processes, which a busy machine slows past the
-// default five seconds.
-const CASE = { timeout: 60_000 };
-
 // The fake curl is a shebang script, which Windows does not execute.
-describe.skipIf(process.platform === "win32")("ci-tools download", CASE, () => {
+describe.skipIf(process.platform === "win32")("ci-tools download", () => {
   it.each([
     ["an upstream 503", UNAVAILABLE],
     ["a broken upstream connection", { exit: 56, http: "000" }],
