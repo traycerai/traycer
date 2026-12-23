@@ -24,6 +24,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: updateAction.update,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,

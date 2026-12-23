@@ -1,4 +1,5 @@
 import { useRunnerApplyStaged } from "@/hooks/runner/use-runner-apply-staged-mutation";
+import { useRunnerHostControllerStatusQuery } from "@/hooks/runner/use-runner-host-controller-status-query";
 import { useUpdateHostVersionPolicy } from "@/hooks/auth/use-update-host-version-mutation";
 import {
   hostPolicyWritable,
@@ -12,10 +13,25 @@ import { HOST_DESIRED_VERSION_LATEST } from "@traycer/protocol/host/version";
 import type {
   ApplyStagedOk,
   MutationOutcome,
+  OlderHostUpdateState,
 } from "@traycer-clients/shared/platform/runner-host";
+
+const AGENTS_WORKING =
+  "Your agents are still working. This computer updates as soon as they finish.";
+const UPDATE_STATE_COPY = {
+  "host-busy": AGENTS_WORKING,
+  "check-failed": "Couldn't check for updates. The app tries again on its own.",
+  "no-update":
+    "No update is available for this computer yet. The app checks again on its own.",
+} as const;
 
 export interface OlderHostUpdate {
   readonly update: () => void;
+  /** Ends the work that holds this computer's update back; `null` without any. */
+  readonly stopWork: {
+    readonly message: string;
+    readonly update: () => void;
+  } | null;
   readonly pending: boolean;
   /**
    * Whether this person may dispatch it: this machine's own host always, any
@@ -37,20 +53,19 @@ export interface OlderHostUpdate {
 export function useOlderHostUpdate(hostId: string): OlderHostUpdate {
   const localHostId = useReactiveLocalHostId();
   const entry = useHostDirectoryEntry(hostId);
-  const localUpdate = useRunnerApplyStaged();
   const remoteUpdate = useUpdateHostVersionPolicy(hostId, "inline");
   const route = useHostPolicyWriteRoute(hostId);
   const remoteWritable = hostPolicyWritable(route);
   const local = hostId === localHostId;
-  const result = local
-    ? describeLocalUpdate(localUpdate.data)
-    : { localStatus: null, failure: null };
+  const localUpdate = useLocalHostUpdate(local);
   const error = reportedSaveFailure(
     local ? localUpdate.error : remoteUpdate.error,
     "Couldn't update this host.",
   );
   let failure =
-    error === null ? result.failure : { message: error.message, code: null };
+    error === null
+      ? localUpdate.failure
+      : { message: error.message, code: null };
   if (!local && !remoteWritable) {
     failure = {
       message:
@@ -67,7 +82,7 @@ export function useOlderHostUpdate(hostId: string): OlderHostUpdate {
   return {
     update: () => {
       if (local) {
-        localUpdate.mutate({ trigger: "manual", force: false });
+        localUpdate.run(false);
       } else {
         // Each host picks its newest on its own release line, as this
         // computer's apply does for itself.
@@ -78,23 +93,57 @@ export function useOlderHostUpdate(hostId: string): OlderHostUpdate {
         });
       }
     },
-    pending: local ? localUpdate.isPending : remoteUpdate.isPending,
+    stopWork: localUpdate.stopWork,
+    pending: local ? localUpdate.pending : remoteUpdate.isPending,
     writable: local || remoteWritable,
     remotePending: remoteState === "pending",
     remoteRequired: remoteState === "required",
     // The registry can acknowledge a request for the newest version before
     // the host resolves a target. Its directory row may never say "pending".
     remoteRequested: !local && remoteWritable && remoteUpdate.isSuccess,
-    localStatus: result.localStatus,
+    localStatus: localUpdate.localStatus,
     failure,
+  };
+}
+
+/** `local`: whether the host in question is this computer's. */
+function useLocalHostUpdate(local: boolean) {
+  const apply = useRunnerApplyStaged();
+  const status = useRunnerHostControllerStatusQuery();
+  const state = local ? (status.data?.olderHostUpdate ?? null) : null;
+  const run = (force: boolean) => apply.mutate({ trigger: "manual", force });
+  return {
+    run,
+    pending: apply.isPending,
+    error: apply.error,
+    stopWork:
+      state?.kind === "host-busy"
+        ? { message: state.message, update: () => run(true) }
+        : null,
+    ...describeLocalUpdate(local ? apply.data : undefined, state),
   };
 }
 
 function describeLocalUpdate(
   outcome: MutationOutcome<ApplyStagedOk> | undefined,
+  state: OlderHostUpdateState | null,
 ): Pick<OlderHostUpdate, "localStatus" | "failure"> {
+  // The app goes on trying after this request was answered, also on a surface
+  // that did not ask, so its state is the newer word.
+  if (state?.kind === "failed") {
+    return {
+      localStatus: null,
+      failure: { message: state.message, code: state.errorCode },
+    };
+  }
+  if (state !== null) {
+    return { localStatus: UPDATE_STATE_COPY[state.kind], failure: null };
+  }
   if (outcome === undefined) return { localStatus: null, failure: null };
-  if (outcome.kind === "busy" || outcome.kind === "deferred") {
+  if (outcome.kind === "busy") {
+    return { localStatus: AGENTS_WORKING, failure: null };
+  }
+  if (outcome.kind === "deferred") {
     return { localStatus: outcome.message, failure: null };
   }
   if (outcome.kind === "ok") {

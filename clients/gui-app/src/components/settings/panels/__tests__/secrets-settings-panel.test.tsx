@@ -43,6 +43,7 @@ vi.mock("@/hooks/environment/use-environment-reads", () => ({
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: () => undefined,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,
