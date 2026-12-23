@@ -70,10 +70,10 @@ export function CommandSegment(props: CommandSegmentProps) {
     return (
       <span
         className={cn(
-          "shrink-0 rounded border px-1 font-mono text-code-xs font-medium",
+          "shrink-0 rounded border px-1 font-mono text-code-sm leading-4.5 font-medium",
           errored
-            ? "border-destructive/40 bg-destructive/10 text-destructive"
-            : "border-border/50 bg-muted/50 text-muted-foreground",
+            ? "border-destructive/40 bg-destructive/10 text-[color-mix(in_oklab,var(--destructive)_75%,var(--foreground))]"
+            : "border-border/50 bg-foreground/5 text-muted-foreground",
         )}
       >
         exit {exitCode}
@@ -82,7 +82,7 @@ export function CommandSegment(props: CommandSegmentProps) {
   })();
 
   const commandLabelEl = (
-    <span className="min-w-0 flex-1 truncate font-mono text-code-sm text-foreground/85">
+    <span className="min-w-0 flex-1 truncate font-mono text-code text-foreground/85">
       {command}
     </span>
   );
@@ -96,7 +96,7 @@ export function CommandSegment(props: CommandSegmentProps) {
       <TooltipWrapper
         label={
           cwd === null || cwd.length === 0 ? null : (
-            <span className="font-mono text-code-sm">cwd: {cwd}</span>
+            <span className="font-mono text-code">cwd: {cwd}</span>
           )
         }
         side="top"
@@ -148,7 +148,7 @@ export function CommandSegment(props: CommandSegmentProps) {
         bodyChrome="framed"
         className={undefined}
       >
-        <pre className="m-0 px-3 py-2 font-mono text-code-sm whitespace-pre-wrap text-foreground/90">
+        <pre className="m-0 px-3 py-2 font-mono text-code whitespace-pre-wrap text-foreground/90">
           <span className="text-muted-foreground">$ </span>
           {command}
         </pre>

@@ -159,7 +159,7 @@ export function ManagedCommandRestartSegment(
       bodyChrome="framed"
       className={undefined}
     >
-      <pre className="m-0 px-3 py-2 font-mono text-code-sm whitespace-pre-wrap text-foreground/90">
+      <pre className="m-0 px-3 py-2 font-mono text-code whitespace-pre-wrap text-foreground/90">
         <span className="text-muted-foreground">$ </span>
         {restart.effectiveCommand}
       </pre>

@@ -273,8 +273,8 @@ function nameReadStateOf(
 }
 
 /**
- * A factory's badge, then the name, which fades at its edge as every title in
- * the strip is cut, and the people icon after it.
+ * A factory's badge, then the name, cut with an ellipsis as every title in the
+ * strip is, and the people icon after it.
  */
 function RowTitle(props: {
   readonly unread: boolean | null;
@@ -310,9 +310,7 @@ function RowTitle(props: {
         {typeof props.title === "string" ? (
           <span className="header-tab-title-text min-w-0 flex-1">
             {/* The name in its own element, apart from the unread word. */}
-            <span data-task-row-name-text className="inline-block">
-              {props.title}
-            </span>
+            <span data-task-row-name-text>{props.title}</span>
             {props.unread ? <UnreadWord /> : null}
           </span>
         ) : (
@@ -496,7 +494,7 @@ interface RowBox {
   readonly title: string;
 }
 
-const STRIP_ROW_BOX: RowBox = { row: "", frame: "h-8 gap-2 px-2", title: "" };
+const STRIP_ROW_BOX: RowBox = { row: "", frame: "h-8.5 gap-2 px-2", title: "" };
 const DRAWER_ROW_BOX: RowBox = {
   row: "pl-2",
   frame: "min-h-8.5 gap-1.5 px-2 pt-1.5 pb-0.5",
@@ -509,7 +507,7 @@ const DRAWER_SELECTED_ROW_BOX: RowBox = {
 };
 
 /**
- * The strip's dense 32px row, or in the phone's drawer a row a finger can
+ * The strip's dense 34px row, or in the phone's drawer a row a finger can
  * take: a 34px line with 6px above it and 2px below, inset by the row and
  * again by its frame, or for the selected row the 34px line alone.
  */

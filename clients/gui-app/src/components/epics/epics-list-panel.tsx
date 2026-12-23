@@ -1786,7 +1786,7 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
         {props.chrome}
         <div
           ref={rowsScopeRef}
-          className="mx-[calc(50%-50cqw)] min-h-0 flex-1 overflow-y-auto px-[calc(50cqw-50%)] pb-10"
+          className="mx-[calc(50%-50cqw)] min-h-0 flex-1 overflow-y-auto px-[calc(50cqw-50%+0.5rem)] pb-10"
         >
           {taskList}
         </div>
@@ -2480,6 +2480,7 @@ function HistoryRowSweepControl(props: {
             size="icon-sm"
             aria-label={`Sweep worktrees for ${props.displayTitle}`}
             aria-haspopup="dialog"
+            data-history-row-action=""
             data-testid="epics-list-row-sweep"
             className="absolute right-11 top-1/2 -translate-y-1/2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
             onClick={props.sweep.requestSweep}
@@ -2501,6 +2502,7 @@ function HistoryRowSweepControl(props: {
           type="button"
           aria-disabled="true"
           aria-label={`No worktrees to sweep for ${props.displayTitle}`}
+          data-history-row-action=""
           data-testid="epics-list-row-sweep-disabled"
           className="absolute right-11 top-1/2 inline-flex size-8 -translate-y-1/2 cursor-not-allowed items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-opacity outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50 group-hover:opacity-100"
           onClick={(event) => {
@@ -2608,6 +2610,7 @@ function HistoryRowDeleteControl(props: {
         size="icon-sm"
         aria-label={`Delete ${historyItemDisplayTitle(props.item)}`}
         aria-haspopup="dialog"
+        data-history-row-action=""
         data-testid="epics-list-row-delete"
         className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
         onClick={() => {
@@ -2625,6 +2628,7 @@ function HistoryRowDeleteControl(props: {
           type="button"
           aria-disabled="true"
           aria-label={`Cannot delete ${historyItemDisplayTitle(props.item)}`}
+          data-history-row-action=""
           data-testid="epics-list-row-delete-disabled"
           className="absolute right-2 top-1/2 inline-flex size-8 -translate-y-1/2 cursor-not-allowed items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-opacity outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50 group-hover:opacity-100"
           onClick={props.onBlockUnavailableDelete}

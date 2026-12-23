@@ -279,7 +279,7 @@ function ProviderRateLimitSettingsCard({
   useRefreshProviderRateLimitsOnTurn(providerId, profileId, fetchEligible);
 
   return (
-    <div className="mb-3 flex flex-col gap-3 rounded-lg border border-border/60 p-3">
+    <div className="mb-3 flex flex-col gap-3 rounded-lg border border-border/60 px-4 py-3">
       <div className="flex items-center justify-between gap-2">
         <RateLimitsHeading
           updatedAt={shownReadingAt(query, usageUpdatedAt)}

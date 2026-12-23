@@ -173,7 +173,7 @@ export function ChordCaptureCore(props: ChordCaptureCoreProps) {
     buttonContent = "Press chord…";
   } else if (value !== null) {
     buttonContent = (
-      <Kbd className="text-code-xs tabular-nums" variant="mono">
+      <Kbd className="tabular-nums" variant="mono">
         {display}
       </Kbd>
     );

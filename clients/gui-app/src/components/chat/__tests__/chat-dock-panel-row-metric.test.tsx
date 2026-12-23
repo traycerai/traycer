@@ -543,7 +543,7 @@ describe("the six attached dock panels share one row metric", () => {
     // The file branch's verb and path plus the artifact branch's title on
     // the code ramp, the artifact verb and the port-forward-style chips on
     // the shared token, the `+/-` deltas one step down.
-    filesChanged: ["text-code-sm", "text-code-xs", CHAT_DOCK_PANEL_ROW_TEXT],
+    filesChanged: ["text-code", "text-code-xs", CHAT_DOCK_PANEL_ROW_TEXT],
     activeAgents: [CHAT_DOCK_PANEL_ROW_TEXT],
     background: [CHAT_DOCK_PANEL_ROW_TEXT],
     // The shared sandbox status row, two lines by design; L-171 binds one-line rows.

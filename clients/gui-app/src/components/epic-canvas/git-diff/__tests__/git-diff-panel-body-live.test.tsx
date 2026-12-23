@@ -976,7 +976,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
       await screen.findByTestId("file-list-/other");
 
       fireEvent.pointerDown(
-        screen.getByRole("button", { name: "More Git Diff actions" }),
+        screen.getByRole("button", { name: "More Git diff actions" }),
         { button: 0 },
       );
       fireEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));
@@ -1001,7 +1001,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     await screen.findByTestId("file-list-/other");
 
     fireEvent.pointerDown(
-      screen.getByRole("button", { name: "More Git Diff actions" }),
+      screen.getByRole("button", { name: "More Git diff actions" }),
       { button: 0 },
     );
     fireEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));

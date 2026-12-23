@@ -90,7 +90,7 @@ async function expectSettled(page: Page): Promise<void> {
     .toBe(true);
 }
 
-test("draws a pair as one 32px row of the split icon and two equal halves", async ({
+test("draws a pair as one 34px row of the split icon and two equal halves", async ({
   page,
 }) => {
   await open(page, "");
@@ -108,7 +108,7 @@ test("draws a pair as one 32px row of the split icon and two equal halves", asyn
   if (row === null || left === null || right === null || icon === null) {
     throw new Error("no layout");
   }
-  expect(row.height).toBeCloseTo(32, 0);
+  expect(row.height).toBeCloseTo(34, 0);
   // Side by side on one line, the icon first, the halves equal and 4px apart.
   expect(icon.x + icon.width).toBeLessThanOrEqual(left.x);
   expect(left.y).toBeCloseTo(right.y, 0);
@@ -146,7 +146,7 @@ test("keeps inactive desktop split titles at the resting read-name tone", async 
   }
 });
 
-test("fades a half's cut title at its edge, as a row's title does, with no ellipsis", async ({
+test("ends a half's cut title in an ellipsis, as a row's title does", async ({
   page,
 }) => {
   await open(page, "");
@@ -156,12 +156,10 @@ test("fades a half's cut title at its edge, as a row's title does, with no ellip
     .locator(".header-tab-title-text");
   const cut = await title.evaluate((node) => ({
     overflows: node.scrollWidth > node.clientWidth,
-    mask: getComputedStyle(node).maskImage,
     overflow: getComputedStyle(node).textOverflow,
   }));
   expect(cut.overflows).toBe(true);
-  expect(cut.mask).not.toBe("none");
-  expect(cut.overflow).toBe("clip");
+  expect(cut.overflow).toBe("ellipsis");
 });
 
 test("lines a half's caption up with the agents under it: its icon on their glyphs, its title on their names", async ({
@@ -222,7 +220,7 @@ test("previews a split as the pair the row will become, the dragged task's half 
   // The row keeps its own task in the other half, and its height.
   const row = await page.getByTestId("tab-epic-fixture-start").boundingBox();
   if (row === null) throw new Error("no layout");
-  expect(row.height).toBeCloseTo(32, 0);
+  expect(row.height).toBeCloseTo(34, 0);
   await expect(page.getByTestId("tab-epic-fixture-start")).toContainText(
     "Start Page",
   );
@@ -282,7 +280,7 @@ test("keeps a pair one line as its waiting agent is drawn below, with no row ove
   await open(page, "&scene=sections&agents=waiting&form=expanded");
   const pair = page.getByTestId("split-tab-group-split-current");
   await expect(pair.getByTestId("side-tab-section-detail")).toHaveCount(0);
-  expect((await pair.boundingBox())?.height).toBeCloseTo(32, 0);
+  expect((await pair.boundingBox())?.height).toBeCloseTo(34, 0);
 
   // React UI Performance Audit's Perf agent waits on an approval. The chevron
   // takes its room on hover.
@@ -299,7 +297,7 @@ test("keeps a pair one line as its waiting agent is drawn below, with no row ove
     .getByTestId("strip-agent-fixture-react-chat")
     .boundingBox();
   if (row === null || agent === null) throw new Error("no layout");
-  expect(row.height).toBeCloseTo(32, 0);
+  expect(row.height).toBeCloseTo(34, 0);
   expect(agent.y).toBeGreaterThanOrEqual(row.y + row.height);
 });
 

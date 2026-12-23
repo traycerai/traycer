@@ -89,7 +89,7 @@ export function ScrollToEndPill({
       tabIndex={visible ? 0 : -1}
       style={{ bottom: bottomOffsetPx }}
       className={cn(
-        "pointer-events-auto absolute left-1/2 z-10 flex -translate-x-1/2 select-none items-center justify-center rounded-full bg-popover/95 text-popover-foreground shadow-md ring-1 ring-foreground/10",
+        "pointer-events-auto absolute left-1/2 z-10 flex -translate-x-1/2 select-none items-center justify-center rounded-full border border-border bg-popover text-popover-foreground shadow-md",
         arrow
           ? // As tall as the words pill under a mouse, whose target is the
             // circle itself: the message text around it stays the reader's.
@@ -97,7 +97,7 @@ export function ScrollToEndPill({
             // at any text size.
             "size-8 pointer-coarse:size-[44px]"
           : "h-8 gap-1.5 whitespace-nowrap ps-3 pe-2.5 font-medium text-ui-sm",
-        "outline-none transition-[opacity,scale,background-color,box-shadow,color] duration-150 ease-out hover:bg-popover hover:shadow-lg hover:ring-foreground/15 active:scale-96 focus-visible:ring-2 focus-visible:ring-ring/70",
+        "outline-none transition-[opacity,scale,border-color,box-shadow] duration-150 ease-out hover:border-foreground/20 hover:shadow-lg active:scale-96 focus-visible:ring-2 focus-visible:ring-ring/70",
         "motion-reduce:transition-none motion-reduce:active:scale-100",
         "[.traycer-panel-resizing_&]:pointer-events-none [.traycer-panel-resizing_&]:opacity-0",
         visible ? "opacity-100" : "pointer-events-none opacity-0",
@@ -139,24 +139,7 @@ export function ScrollToEndPill({
       )}
     </button>
   );
-  if (!arrow) {
-    return (
-      <>
-        {/* The transcript fades out behind the pill instead of running under
-            its edges, down to the dock the pill floats above and clear of the
-            scrollbar. */}
-        <div
-          aria-hidden
-          style={{ bottom: bottomOffsetPx }}
-          className={cn(
-            "pointer-events-none absolute inset-x-3 z-10 -mb-1.5 h-17.5 bg-linear-to-t from-canvas from-50% to-transparent transition-opacity duration-150 ease-out motion-reduce:transition-none",
-            visible ? "opacity-100" : "opacity-0",
-          )}
-        />
-        {button}
-      </>
-    );
-  }
+  if (!arrow) return button;
   // The label opens for a hovering mouse and for a key's focus, never for the
   // focus a tap leaves behind: under a finger the name is on the button.
   return (

@@ -4,7 +4,7 @@ import {
 } from "@/components/home/pickers/harness-icon";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
-import { Settings } from "lucide-react";
+import { ChevronDown, Settings } from "lucide-react";
 import { useId, type ReactNode } from "react";
 import type {
   HarnessOption,
@@ -94,27 +94,32 @@ export function ProviderRail(props: ProviderRailProps) {
     // The settings gear is a sibling of the tablist, not a child - only tab
     // elements belong inside `role="tablist"` for correct screen-reader nav.
     <div className="flex min-h-0 flex-col items-center border-r bg-muted/20 p-1">
-      <div
-        role="tablist"
-        aria-label="Model providers"
-        className="no-scrollbar scroll-fade-y flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto overscroll-contain px-1 py-1"
-      >
-        {pending && entries.length === 0 ? (
-          <span className="mt-1 flex size-8 items-center justify-center rounded-lg text-muted-foreground">
-            <MutedAgentSpinner />
-          </span>
-        ) : null}
-        {entries.map((entry, index) => (
-          <ProviderRailButton
-            key={railEntryKey(entry.harness.id)}
-            entry={entry}
-            index={index}
-            active={railEntryKey(entry.harness.id) === activeEntryKey}
-            disabled={harnessAvailabilityUnsettled(entry.harness)}
-            onEntryChange={onEntryChange}
-            onRetryPack={onRetryPack}
-          />
-        ))}
+      {/* The list is as tall as the whole tabs that fit (each 2rem and its
+          0.25rem gap), and scrolls a tab at a time, so none is ever cut. */}
+      <div className="min-h-0 w-10 flex-1 [container-type:size]">
+        <div
+          role="tablist"
+          aria-label="Model providers"
+          className="no-scrollbar flex max-h-[calc(round(down,100cqh-0.25rem,2.25rem)+0.25rem)] snap-y snap-mandatory scroll-py-1 flex-col items-center gap-1 overflow-y-auto overscroll-contain px-1 py-1"
+        >
+          {pending && entries.length === 0 ? (
+            <span className="mt-1 flex size-8 items-center justify-center rounded-lg text-muted-foreground">
+              <MutedAgentSpinner />
+            </span>
+          ) : null}
+          {entries.map((entry, index) => (
+            <ProviderRailButton
+              key={railEntryKey(entry.harness.id)}
+              entry={entry}
+              index={index}
+              active={railEntryKey(entry.harness.id) === activeEntryKey}
+              disabled={harnessAvailabilityUnsettled(entry.harness)}
+              onEntryChange={onEntryChange}
+              onRetryPack={onRetryPack}
+            />
+          ))}
+          <ChevronDown aria-hidden className="provider-rail-more" />
+        </div>
       </div>
       <RefreshIconButton
         onRefresh={onRefresh}
@@ -248,7 +253,7 @@ function railButtonClassName(state: {
   readonly packRetryable: boolean;
 }): string {
   return cn(
-    "relative flex size-8 shrink-0 items-center justify-center rounded-lg outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",
+    "relative flex size-8 shrink-0 snap-start items-center justify-center rounded-lg outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",
     state.active
       ? "bg-primary/10 text-foreground shadow-sm ring-1 ring-primary/25 hover:bg-primary/15 hover:text-foreground"
       : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground",

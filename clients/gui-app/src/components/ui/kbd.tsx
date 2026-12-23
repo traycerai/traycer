@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
 //   - `size="xs"` — a cap inside dense chrome (the Drafts popover rows, the
 //     leader-key digit on a tab).
 const kbdVariants = cva(
-  "pointer-events-none inline-flex w-fit items-center justify-center gap-1 border border-border/60 bg-foreground/8 px-1 font-sans font-medium text-muted-foreground select-none in-data-[slot=tooltip-content]:border-background/20 in-data-[slot=tooltip-content]:bg-background/20 in-data-[slot=tooltip-content]:text-background dark:in-data-[slot=tooltip-content]:bg-background/10 [&_svg:not([class*='size-'])]:size-3",
+  "pointer-events-none inline-flex w-fit items-center justify-center gap-1 border border-border/60 bg-foreground/8 px-1 font-sans font-medium text-foreground/80 select-none in-data-[slot=tooltip-content]:border-background/20 in-data-[slot=tooltip-content]:bg-background/20 in-data-[slot=tooltip-content]:text-background dark:in-data-[slot=tooltip-content]:bg-background/10 [&_svg:not([class*='size-'])]:size-3",
   {
     variants: {
       variant: {
@@ -49,10 +49,10 @@ function Kbd({
         kbdVariants({ variant, size }),
         // A keycap's default fill and label are calibrated for the AMBIENT
         // surface: `bg-foreground/8` sits one step off the page/card behind
-        // it, and `--muted-foreground` is that surface's own quiet text token.
+        // it, and the label is most of that surface's own text colour.
         // A variant that paints an OPAQUE fill breaks both halves at once - a
         // foreground alpha over `bg-primary` washes the fill instead of
-        // stepping off it, and `--muted-foreground` has no relationship to
+        // stepping off it, and `--foreground` has no relationship to
         // `--primary-foreground`. `--muted-foreground` on `--primary` clears
         // 4.5:1 in NO preset, in either mode (best case 4.36 on amoled light,
         // worst 1.01 on traycer-green light), so on a primary button the caps

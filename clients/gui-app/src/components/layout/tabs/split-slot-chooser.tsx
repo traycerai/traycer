@@ -165,7 +165,7 @@ export function SplitSlotChooserContent(
 
         <SplitDestinationGroup
           id={`open-tabs-${props.splitId}-${props.side}`}
-          title="Open Tabs"
+          title="Open tabs"
           testId="split-open-tabs"
           sectionClassName={undefined}
           bodyClassName="max-h-[35vh] space-y-1 overflow-y-auto"

@@ -228,7 +228,7 @@ export const GENERAL = defineSettingsSection("general", {
   dangerZone: {
     kind: "group",
     search: { anchor: "general-danger-zone" },
-    label: "Danger Zone",
+    label: "Danger zone",
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,

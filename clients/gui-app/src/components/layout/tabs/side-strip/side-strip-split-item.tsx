@@ -313,7 +313,7 @@ function SplitHalfCaption(props: {
           size="size-3"
         />
       </span>
-      {/* Fades at the edge, as the agent names below it do. */}
+      {/* Cut with an ellipsis, as the agent names below it are. */}
       <span className="header-tab-title-text min-w-0 flex-1">
         {props.title}
       </span>

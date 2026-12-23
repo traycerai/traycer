@@ -14,10 +14,8 @@ import {
 const DETAIL_CLASS = "flex min-w-0 items-center gap-1.5 text-ui-xs leading-4";
 
 /**
- * The line's words fade at the edge, as the title above does, rather than end
- * in an ellipsis. The fade is the last 1.25rem of the text's own box, so the
- * box takes the room the line has (a "+N" after it sits at the line's end) and
- * short words leave the fade over empty space.
+ * The line's words end in an ellipsis, as the title above does. The box takes
+ * the room the line has, so a "+N" after it sits at the line's end.
  */
 const DETAIL_TEXT_CLASS = "header-tab-title-text min-w-0 flex-1";
 

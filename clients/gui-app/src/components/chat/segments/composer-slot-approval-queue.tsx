@@ -395,7 +395,7 @@ export function ApprovalCallDetails(props: {
   return (
     <>
       {toolName === null && inputSummary === null ? null : (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-code-sm text-foreground/80">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-code text-foreground/80">
           {/* An ACP harness names the call by its title, which can carry the
               whole command, so the name wraps like the summary beside it. */}
           {toolName === null ? null : (

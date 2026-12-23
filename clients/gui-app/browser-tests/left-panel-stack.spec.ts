@@ -122,7 +122,7 @@ test("takes a stacked section out to the rail when its header is dropped there",
   await open(page);
   const sharing = await centreOf(sectionHeader(page, "sharing", "Sharing"));
   const fileTree = await page
-    .getByRole("button", { name: "File Tree", exact: true })
+    .getByRole("button", { name: "File tree", exact: true })
     .boundingBox();
   if (fileTree === null) throw new Error("no layout for the File Tree icon");
   await dragTo(page, sharing, {

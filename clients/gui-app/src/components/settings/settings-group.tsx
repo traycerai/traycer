@@ -60,9 +60,9 @@ export function SettingsGroup(props: SettingsGroupProps): ReactNode {
       {showTitle ? (
         <h2
           className={cn(
-            "px-1 font-semibold text-ui-xs text-muted-foreground",
+            "px-1 font-semibold text-ui-sm text-foreground/85",
             compact ? "mb-1" : "mb-1.5",
-            tone === "danger" && "text-destructive/80",
+            tone === "danger" && "text-destructive",
             fill && "shrink-0",
             titleStatus !== undefined && "flex flex-wrap items-center gap-2",
           )}

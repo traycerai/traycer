@@ -1292,9 +1292,9 @@ describe("<EpicLeftPanelRail />", () => {
         "Terminals",
         "Browsers",
         "Mobile simulators",
-        "Git Diff",
-        "Pull Requests",
-        "File Tree",
+        "Git diff",
+        "Pull requests",
+        "File tree",
         "Sharing",
         "Comments",
       ]);
@@ -1851,7 +1851,7 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
       expect(flexGrowOf("terminals")).toBeCloseTo(0.3);
       expect(flexGrowOf("browsers")).toBeCloseTo(0.7);
       expect(
-        screen.getByRole("button", { name: "Expand Git Diff" }),
+        screen.getByRole("button", { name: "Expand Git diff" }),
       ).not.toBeNull();
     });
 
@@ -1864,7 +1864,7 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
       // The header is all a collapsed member draws, so it is the only way to
       // the panel's own actions until the user expands it again.
       expect(
-        screen.getByRole("button", { name: "More Git Diff actions" }),
+        screen.getByRole("button", { name: "More Git diff actions" }),
       ).not.toBeNull();
     });
 

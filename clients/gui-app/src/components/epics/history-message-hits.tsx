@@ -245,7 +245,7 @@ function HistoryMessageHitsSection(
             : null}
         </p>
         {filtersActive ? (
-          <p className="px-3.5 pb-2 text-ui-xs text-muted-foreground">
+          <p className="px-3 pb-2 text-ui-xs text-muted-foreground">
             Filters apply to tasks only.
           </p>
         ) : null}
@@ -330,7 +330,7 @@ function HistoryMessageHitsBody(props: {
     status.loadMoreError === null
   ) {
     return (
-      <p className="px-4.5 py-1.5 text-ui-xs text-muted-foreground">
+      <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
         No messages match.
       </p>
     );

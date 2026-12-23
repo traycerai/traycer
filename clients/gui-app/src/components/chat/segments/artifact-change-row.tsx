@@ -165,7 +165,7 @@ function ArtifactBundleMemberRow(props: {
         ·
       </span>
       <FilePathTooltip content={row.filePath} side="bottom">
-        <StartTruncatedText className="min-w-0 flex-1 font-mono text-code-sm text-foreground/85">
+        <StartTruncatedText className="min-w-0 flex-1 font-mono text-code text-foreground/85">
           {label}
         </StartTruncatedText>
       </FilePathTooltip>

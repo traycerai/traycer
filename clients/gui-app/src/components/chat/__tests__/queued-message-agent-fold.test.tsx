@@ -62,7 +62,7 @@ const SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-const THREE_LINE_CLASS = "max-h-[calc(3lh+--spacing(1))]";
+const THREE_LINE_CLASS = "max-h-[calc(3lh+--spacing(2.25))]";
 
 function content(text: string): JsonContent {
   return {

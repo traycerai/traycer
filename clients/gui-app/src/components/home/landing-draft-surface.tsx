@@ -213,7 +213,7 @@ export function LandingDraftSurface() {
       <div
         ref={appearanceSurfaceRef}
         className={cn(
-          "landing-appearance-surface relative isolate grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-x-hidden overflow-y-auto max-md:short-landscape:content-start",
+          "@container/start-page landing-appearance-surface relative isolate grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-x-hidden overflow-y-auto max-md:short-landscape:content-start",
           layout.rows,
         )}
       >
@@ -282,7 +282,7 @@ export function LandingDraftSurface() {
             </button>
           ) : null}
           {layout.recentTasks && !isMobile ? (
-            <div className="flex min-h-0 flex-1 flex-col pb-6">
+            <div className="flex min-h-0 flex-1 flex-col pb-6 @max-[54rem]/start-page:pb-12">
               {!systemModalOpen && activity.visible ? (
                 <CurrentTasksSection />
               ) : null}
@@ -344,7 +344,7 @@ interface StartPageLayout {
 
 /** The start page's greeting: at the bottom of its row, above the composer. */
 const START_PAGE_HERO =
-  "items-end pb-10 pt-3 max-md:pb-6 max-md:short-landscape:h-0 max-md:short-landscape:overflow-hidden max-md:short-landscape:p-0";
+  "items-end pb-10 pt-3 md:[@media(max-height:840px)]:pt-18 md:[@media(max-height:840px)]:pb-8 max-md:pb-6 max-md:short-landscape:h-0 max-md:short-landscape:overflow-hidden max-md:short-landscape:p-0";
 
 function startPageLayout(
   showGreeting: boolean,
@@ -354,6 +354,9 @@ function startPageLayout(
     ? {
         rows: cn(
           "md:grid-rows-[auto_minmax(0,1fr)_minmax(0,1fr)]",
+          // A short window keeps the greeting near the top, so the task list
+          // has room.
+          "md:[@media(max-height:840px)]:grid-rows-[auto_auto_minmax(0,1fr)]",
           "max-md:grid-rows-[auto_minmax(0,1fr)_minmax(min-content,1.4fr)] max-md:short-landscape:grid-rows-[auto_0_auto]",
         ),
         hero: cn(START_PAGE_HERO, !showGreeting && "invisible"),

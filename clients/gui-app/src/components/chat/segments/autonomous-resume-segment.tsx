@@ -830,7 +830,7 @@ function ResumeOutputReadPanel(props: {
         className={undefined}
       >
         <div className="px-3 py-2">
-          <p className="m-0 break-all font-mono text-code-sm text-muted-foreground">
+          <p className="m-0 break-all font-mono text-code text-muted-foreground">
             {props.outputFile.filePath}
           </p>
         </div>
@@ -900,7 +900,7 @@ function resumeOutputBody(input: {
   }
   return (
     <>
-      <pre className="m-0 whitespace-pre-wrap font-mono text-code-sm text-foreground/90">
+      <pre className="m-0 whitespace-pre-wrap font-mono text-code text-foreground/90">
         {input.content}
       </pre>
       {input.truncated ? (

@@ -21,7 +21,7 @@ export function ToolInputPanel({
         bodyChrome="framed"
         className={undefined}
       >
-        <pre className="m-0 px-3 py-2 font-mono text-code-sm whitespace-pre-wrap text-foreground/90">
+        <pre className="m-0 px-3 py-2 font-mono text-code whitespace-pre-wrap text-foreground/90">
           <span className="text-muted-foreground">$ </span>
           {detail.command}
         </pre>
@@ -41,10 +41,10 @@ export function ToolInputPanel({
           // Keyed on the raw input key (unique), since distinct keys can
           // prettify to the same `label` (e.g. `output_mode` / `outputMode`).
           <div key={entry.key} className="contents">
-            <dt className="font-mono text-code-sm text-muted-foreground">
+            <dt className="font-mono text-code text-muted-foreground">
               {entry.label}
             </dt>
-            <dd className="m-0 min-w-0 font-mono text-code-sm whitespace-pre-wrap break-words text-foreground/90">
+            <dd className="m-0 min-w-0 font-mono text-code whitespace-pre-wrap break-words text-foreground/90">
               {entry.value}
             </dd>
           </div>

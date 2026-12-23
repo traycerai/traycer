@@ -189,7 +189,7 @@ export function CurrentTasksSection(): ReactNode {
           <div className="mb-3 flex shrink-0 items-center justify-between gap-3 px-1">
             <h2
               id={headingId}
-              className="text-ui-xs font-medium text-muted-foreground"
+              className="text-ui-sm font-semibold text-foreground/85"
             >
               Current tasks
             </h2>

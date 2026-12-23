@@ -569,7 +569,7 @@ function DioramaWindow(props: {
               <DioramaPanel
                 id="git"
                 beat={beat}
-                title="Git Diff"
+                title="Git diff"
                 icon={<GitBranch className="size-3.5" />}
                 actions={
                   <>
@@ -613,7 +613,7 @@ function DioramaWindow(props: {
               <DioramaPanel
                 id="pulls"
                 beat={beat}
-                title="Pull Requests"
+                title="Pull requests"
                 icon={<GitPullRequest className="size-3.5" />}
                 actions={null}
               >
@@ -640,7 +640,7 @@ function DioramaWindow(props: {
               <DioramaPanel
                 id="files"
                 beat={beat}
-                title="File Tree"
+                title="File tree"
                 icon={<FolderTree className="size-3.5" />}
                 actions={null}
               >

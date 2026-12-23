@@ -22,7 +22,7 @@ export function SectionHeaderTitle(props: {
 }): ReactNode {
   const { icon: Icon } = props;
   const title = (
-    <p className="truncate text-ui-xs font-medium text-muted-foreground">
+    <p className="truncate text-ui-xs font-semibold text-foreground/85">
       {props.title}
     </p>
   );

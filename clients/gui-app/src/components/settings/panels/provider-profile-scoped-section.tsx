@@ -396,7 +396,7 @@ export function ProviderProfileScopedSection(
       {...profileInventoryAttributes(selectedProfile)}
     >
       {profiles.length === 0 ? null : (
-        <div className="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
+        <div className="flex flex-col gap-3 rounded-lg border border-border/60 px-4 py-3">
           <div className="flex items-center justify-between gap-2">
             <div className="text-ui-sm font-medium text-foreground">
               Profiles

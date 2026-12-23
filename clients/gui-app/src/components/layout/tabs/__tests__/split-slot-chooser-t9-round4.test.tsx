@@ -180,7 +180,7 @@ describe("SplitSlotChooserContent grouped destinations", () => {
       historyAvailable: true,
     });
 
-    expect(screen.getByRole("heading", { name: "Open Tabs" })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Open tabs" })).toBeDefined();
     expect(screen.getByRole("heading", { name: "Create" })).toBeDefined();
     expect(screen.getByRole("heading", { name: "History" })).toBeDefined();
     expect(screen.getByTestId("embedded-history-panel")).toBeDefined();

@@ -307,7 +307,7 @@ describe("the sample sidebar's body", () => {
   it("has Pull Requests and Comments present by default (Auto panels)", () => {
     render(<SampleWorkspaceSidebar />);
 
-    expect(screen.getByLabelText("Pull Requests")).not.toBeNull();
+    expect(screen.getByLabelText("Pull requests")).not.toBeNull();
     expect(screen.getByLabelText("Comments")).not.toBeNull();
   });
 
@@ -382,7 +382,7 @@ describe("the sample sidebar's body", () => {
     // Re-render happens via subscription; query after the store write.
     // The section header repeats the panel title, so match on any instance.
     const body = within(sidebarBody());
-    expect(body.getAllByText("Pull Requests").length).toBeGreaterThan(0);
+    expect(body.getAllByText("Pull requests").length).toBeGreaterThan(0);
     expect(body.getAllByTestId("pr-row")).toHaveLength(
       SAMPLE_PULL_REQUESTS.length,
     );

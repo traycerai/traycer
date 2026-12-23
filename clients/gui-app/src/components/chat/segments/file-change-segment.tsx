@@ -407,7 +407,7 @@ export function FileChangeHeader(props: FileChangeHeaderProps) {
   return (
     <>
       <MaterialFileIcon filename={filePath} className="size-4 shrink-0" />
-      <span className="shrink-0 font-mono text-code-sm font-medium text-foreground/85">
+      <span className="shrink-0 font-mono text-code font-medium text-foreground/85">
         {fileChangeVerb(operation)}
       </span>
       <span aria-hidden className="shrink-0 text-muted-foreground/40">
@@ -415,7 +415,7 @@ export function FileChangeHeader(props: FileChangeHeaderProps) {
       </span>
       {clickHandlers === null ? (
         <FilePathTooltip content={filePath} side="bottom">
-          <StartTruncatedText className="min-w-0 flex-1 font-mono text-code-sm text-foreground/85">
+          <StartTruncatedText className="min-w-0 flex-1 font-mono text-code text-foreground/85">
             {label}
           </StartTruncatedText>
         </FilePathTooltip>
@@ -444,7 +444,7 @@ export function FileChangeHeader(props: FileChangeHeaderProps) {
               clickHandlers.onClick();
             }}
             className={cn(
-              "min-w-0 flex-1 font-mono text-code-sm text-foreground/85",
+              "min-w-0 flex-1 font-mono text-code text-foreground/85",
               "hover:text-foreground hover:underline underline-offset-2",
               "focus-visible:outline-none focus-visible:underline",
               "cursor-pointer",

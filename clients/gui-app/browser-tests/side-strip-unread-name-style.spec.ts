@@ -4,7 +4,7 @@ import { fixture } from "./support/fixtures.ts";
 import { readNameToneColor } from "./support/read-name-tone.ts";
 
 const MARKS = `${fixture("side-tab-strip")}?edge=left&tasks=marks&names=1&unread=1`;
-const WEIGHT = { unread: "700", read: "400" } as const;
+const WEIGHT = { unread: "700", read: "500" } as const;
 
 interface SideTabStripProbe {
   readonly activate: (epicId: string) => void;
@@ -205,7 +205,7 @@ test("a read inactive phone row stays at full strength in its drag overlay", asy
   const name = overlay.getByTestId("side-tab-title");
   await expect
     .poll(() => name.evaluate((node) => getComputedStyle(node).fontWeight))
-    .toBe("400");
+    .toBe("500");
   await expect
     .poll(() => name.evaluate((node) => getComputedStyle(node).color))
     .toBe(await colorToken(page, "foreground"));

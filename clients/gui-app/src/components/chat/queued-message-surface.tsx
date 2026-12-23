@@ -825,7 +825,10 @@ function QueuedMessageRowContent(props: {
             />
           ) : null}
         </QueuedMessageFloatingChrome>
-        <QueuedMessageRowText item={item} agentFold={props.agentFold} />
+        {/* Centres the first line on the toolbar beside it. */}
+        <div className={cn(framed && "pt-1.25")}>
+          <QueuedMessageRowText item={item} agentFold={props.agentFold} />
+        </div>
       </div>
       {/* A folded agent row is one line, its held reason included: the
           reason comes back with the rest of the message when it is unfolded
@@ -841,7 +844,7 @@ function QueuedMessageRowContent(props: {
 }
 
 /** A row's text at its usual three-line cap. */
-const CONTENT_SCROLL_FULL = "max-h-[calc(3lh+--spacing(1))] overflow-y-auto";
+const CONTENT_SCROLL_FULL = "max-h-[calc(3lh+--spacing(2.25))] overflow-y-auto";
 /**
  * A folded agent row's box. NOT clipped (#2441): the sender chip
  * and the status toolbar float in this box and are taller than a text line,

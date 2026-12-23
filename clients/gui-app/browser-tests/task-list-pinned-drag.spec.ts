@@ -278,7 +278,7 @@ test("a pinned read task stays full strength while reordered, then dims at rest"
   await page.mouse.move(1, 1);
   await expect
     .poll(() => title.evaluate((node) => getComputedStyle(node).fontWeight))
-    .toBe("400");
+    .toBe("500");
   await expect
     .poll(() => title.evaluate((node) => getComputedStyle(node).color))
     .toBe(readTone);
@@ -296,7 +296,7 @@ test("a pinned read task stays full strength while reordered, then dims at rest"
     .toBe(full);
   await expect
     .poll(() => title.evaluate((node) => getComputedStyle(node).fontWeight))
-    .toBe("400");
+    .toBe("500");
 
   await page.mouse.up();
   await page.mouse.move(1, 1);
@@ -315,7 +315,7 @@ test("a factory in Pinned keeps its own title tone", async ({ page }) => {
   await page.mouse.move(1, 1);
   await expect
     .poll(() => title.evaluate((node) => getComputedStyle(node).fontWeight))
-    .toBe("400");
+    .toBe("500");
   await expect
     .poll(() => title.evaluate((node) => getComputedStyle(node).color))
     .toBe(full);

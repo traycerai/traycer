@@ -375,7 +375,7 @@ describe("<TabSwitcherSheet />", () => {
   it("shows the embedded desktop PR panel body when the category is selected", async () => {
     const user = userEvent.setup();
     renderSheet(true, () => {});
-    await user.click(screen.getByRole("tab", { name: "Pull Requests" }));
+    await user.click(screen.getByRole("tab", { name: "Pull requests" }));
     expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
       "pull-requests",
     );
@@ -391,7 +391,7 @@ describe("<TabSwitcherSheet />", () => {
     renderSheet(true, () => {});
     expect(
       screen
-        .getByRole("tab", { name: "Pull Requests" })
+        .getByRole("tab", { name: "Pull requests" })
         .getAttribute("data-state"),
     ).toBe("active");
   });
@@ -401,7 +401,7 @@ describe("<TabSwitcherSheet />", () => {
       activePanelIdByTabId: { [TAB_ID]: "pull-requests" },
     });
     renderSheet(true, () => {});
-    expect(screen.getByRole("tab", { name: "Pull Requests" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Pull requests" })).toBeTruthy();
   });
 
   it("renders nothing when closed (controlled open prop)", () => {
@@ -580,7 +580,7 @@ describe("<TabSwitcherSheet /> close-on-open", () => {
     seedCanvas({ "inst-1": artifactRef("a1", "inst-1") }, "inst-1");
     const onOpenChange = vi.fn();
     renderSheet(true, onOpenChange);
-    await user.click(screen.getByRole("tab", { name: "Git Diff" }));
+    await user.click(screen.getByRole("tab", { name: "Git diff" }));
     expect(onOpenChange).not.toHaveBeenCalled();
   });
 });

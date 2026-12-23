@@ -251,7 +251,7 @@ function SettledShell(props: {
             <span
               className={cn(
                 "min-w-0 flex-1 truncate text-muted-foreground",
-                settled.mono && "font-mono text-code-sm",
+                settled.mono && "font-mono text-code",
               )}
             >
               {settled.subject}
@@ -338,7 +338,7 @@ export function RequestAsk(props: { readonly children: ReactNode }): ReactNode {
 /** A command, whole: it wraps inside the column, keeping its own lines. */
 export function RequestCommand(props: { readonly command: string }): ReactNode {
   return (
-    <pre className="m-0 min-w-0 rounded-sm bg-foreground/5 px-2.5 py-2 font-mono text-code-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
+    <pre className="m-0 min-w-0 rounded-sm bg-foreground/5 px-2.5 py-2 font-mono text-code whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
       {props.command}
     </pre>
   );
@@ -422,7 +422,7 @@ export function OutcomeLine(props: {
           "min-w-0 flex-1 truncate",
           // The verdict's line height; the row's fixed height keeps a line
           // with a command as tall as one without, on the same baseline.
-          props.mono && "font-mono text-code-sm leading-5",
+          props.mono && "font-mono text-code leading-5",
         )}
       >
         {props.subject}

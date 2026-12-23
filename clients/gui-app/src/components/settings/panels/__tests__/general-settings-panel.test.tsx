@@ -533,7 +533,7 @@ describe("GeneralSettingsPanel", () => {
 
     const chat = screen.getByText("Messages & composer");
     const agents = screen.getByText("Agents");
-    const danger = screen.getByText("Danger Zone");
+    const danger = screen.getByText("Danger zone");
 
     expect(documentPosition(chat, agents)).toBe("before");
     expect(documentPosition(agents, danger)).toBe("before");
@@ -565,7 +565,7 @@ describe("GeneralSettingsPanel", () => {
       screen.getByRole("textbox", { name: "Branch prefix" }),
     ).not.toBeNull();
     expect(screen.getByText("Messages & composer")).not.toBeNull();
-    expect(screen.getByText("Danger Zone")).not.toBeNull();
+    expect(screen.getByText("Danger zone")).not.toBeNull();
   });
 
   it("renders named sections as h2 headings outside separate bordered cards", () => {
@@ -577,7 +577,7 @@ describe("GeneralSettingsPanel", () => {
     const sectionTitles = [
       "Messages & composer",
       "Agents",
-      "Danger Zone",
+      "Danger zone",
     ] as const;
 
     const headings = sectionTitles.map((title) =>
@@ -639,7 +639,7 @@ describe("GeneralSettingsPanel", () => {
 
     const chat = screen.getByText("Messages & composer");
     const agents = screen.getByText("Agents");
-    const danger = screen.getByText("Danger Zone");
+    const danger = screen.getByText("Danger zone");
 
     const voice = screen.getByText("Voice input");
     const quote = screen.getByText("Quote reply on text selection");

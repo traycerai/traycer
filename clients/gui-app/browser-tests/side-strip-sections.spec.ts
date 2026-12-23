@@ -56,11 +56,11 @@ const title = (page: Page, id: string): Locator =>
 const mark = (page: Page, id: string): Locator =>
   closeWrapper(page, id).locator("xpath=preceding-sibling::span[1]");
 
-test("draws every task row as one 32px line", async ({ page }) => {
+test("draws every task row as one 34px line", async ({ page }) => {
   await openStrip(page);
 
   for (const id of ROW_IDS) {
-    expect((await boxOf(shell(page, id))).height, id).toBe(32);
+    expect((await boxOf(shell(page, id))).height, id).toBe(34);
   }
 });
 
@@ -268,7 +268,7 @@ test.describe("the phone strip's open tabs", () => {
     await openPhoneSceneStrip(page, "&replies=1");
 
     for (const id of ["staging", "onboarding", "migration"]) {
-      await expect(titleText(page, id)).toHaveCSS("font-weight", "400");
+      await expect(titleText(page, id)).toHaveCSS("font-weight", "500");
     }
     for (const id of ["react", "launch", "release"]) {
       await expect(titleText(page, id)).toHaveCSS("font-weight", "700");
@@ -442,14 +442,14 @@ test.describe.skip("the phone strip's sectioned open tabs", () => {
     await openPhoneStrip(page, "&replies=1");
 
     for (const id of ["staging", "onboarding", "migration"]) {
-      await expect(titleText(page, id)).toHaveCSS("font-weight", "400");
+      await expect(titleText(page, id)).toHaveCSS("font-weight", "500");
     }
     for (const id of ["react", "launch", "release"]) {
       await expect(titleText(page, id)).toHaveCSS("font-weight", "700");
     }
   });
 
-  test("draws Needs you and failed To review rows 52px tall, and an unread reply's To review row and Working and Idle rows 32px tall", async ({
+  test("draws Needs you and failed To review rows 52px tall, and an unread reply's To review row and Working and Idle rows 34px tall", async ({
     page,
   }) => {
     await openPhoneStrip(page, "");
@@ -466,11 +466,11 @@ test.describe.skip("the phone strip's sectioned open tabs", () => {
       "launch",
       "react",
     ]) {
-      expect((await boxOf(row(page, id))).height, id).toBe(32);
+      expect((await boxOf(row(page, id))).height, id).toBe(34);
     }
   });
 
-  test("draws an expanded Needs you task whose agent says the request as a 32px row, the agent right below it", async ({
+  test("draws an expanded Needs you task whose agent says the request as a 34px row, the agent right below it", async ({
     page,
   }) => {
     await openPhoneStrip(page, "&agents=waiting");
@@ -485,7 +485,7 @@ test.describe.skip("the phone strip's sectioned open tabs", () => {
     await expect(agent).toBeVisible();
     const rowBox = await boxOf(staging);
     const agentBox = await boxOf(agent);
-    expect(rowBox.height).toBe(32);
+    expect(rowBox.height).toBe(34);
     expect(agentBox.y).toBeGreaterThanOrEqual(rowBox.y + rowBox.height);
     expect((await boxOf(row(page, "onboarding"))).y).toBeGreaterThanOrEqual(
       agentBox.y + agentBox.height,
@@ -623,7 +623,7 @@ test.describe.skip("the phone strip's sectioned open tabs", () => {
     );
   });
 
-  test("fades a long second line at the edge, as the title does, instead of ending in an ellipsis", async ({
+  test("ends a long second line in an ellipsis, as the title does", async ({
     page,
   }) => {
     await openPhoneStrip(page, "&titles=long");
@@ -633,21 +633,15 @@ test.describe.skip("the phone strip's sectioned open tabs", () => {
       .getByTestId("side-tab-section-detail")
       .locator(":scope > span:not([aria-hidden])")
       .first();
-    const faded = (locator: Locator) =>
-      locator.evaluate((node) => {
-        const style = getComputedStyle(node);
-        return { mask: style.maskImage, overflow: style.textOverflow };
-      });
-
     expect(
       await detailText.evaluate((node) => node.scrollWidth > node.clientWidth),
       "the second line is wider than its box",
     ).toBe(true);
-    expect(await faded(detailText)).toEqual(
-      await faded(titleText(page, "staging")),
+    await expect(detailText).toHaveCSS("text-overflow", "ellipsis");
+    await expect(titleText(page, "staging")).toHaveCSS(
+      "text-overflow",
+      "ellipsis",
     );
-    expect((await faded(detailText)).mask).toContain("linear-gradient");
-    expect((await faded(detailText)).overflow).toBe("clip");
   });
 });
 
@@ -676,6 +670,6 @@ test("bolds task names with unread replies in the desktop list", async ({
     "Onboarding copy",
     "Host watcher fix",
   ]) {
-    await expect(title(name)).toHaveCSS("font-weight", "400");
+    await expect(title(name)).toHaveCSS("font-weight", "500");
   }
 });

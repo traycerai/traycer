@@ -62,18 +62,18 @@ export const SIDE_STRIP_LIST_CLASS: Readonly<
   expanded: "relative flex flex-col gap-0.5 p-2",
   collapsed: "relative flex flex-col gap-2 p-2",
 };
-/** One expanded row: 32px tall, 8px radius, 8px padding and gap. */
-export const SIDE_TAB_ROW_CLASS = "h-8 rounded-lg px-2 gap-2";
+/** One expanded row: 34px tall, 8px radius, 8px padding and gap. */
+export const SIDE_TAB_ROW_CLASS = "h-8.5 rounded-lg px-2 gap-2";
 /**
  * The Activity view's rows by section (owner default: the loud rows are the
  * tall ones): Needs you and To review draw a second line in 52px, Working and
- * Idle keep the strip's one-line row, `SIDE_TAB_ROW_CLASS`'s 32px.
+ * Idle keep the strip's one-line row, `SIDE_TAB_ROW_CLASS`'s 34px.
  */
 export const SIDE_TAB_TWO_LINE_ROW_CLASS = "h-13";
 /**
  * A two-line row's trailing cell sits on its title's line: the 20px cell's
  * centre 7px below the row's content top, where the centred title/detail pair
- * (34px in the 52px row) puts the title's centre.
+ * (36px in the 52px row) puts the title's centre.
  */
 export const SIDE_TAB_TWO_LINE_TRAILING_CLASS = "mt-1.75 self-start";
 /**
@@ -137,21 +137,21 @@ export const SIDE_TAB_LEADING_CLASS = "size-4 me-2";
  */
 export const SIDE_FIXED_ROW_ICON_CLASS = "size-4 me-2";
 export const SIDE_FIXED_ROW_TONE = { title: "normal", detail: null } as const;
-export const SIDE_TAB_TITLE_CLASS = "text-[0.8125rem] leading-4";
+export const SIDE_TAB_TITLE_CLASS = "text-ui-sm leading-4.5 font-medium";
 /**
  * The weight of a name a bot has sent the person an unread message under:
  * a task's, a nested bot's or thread's in the strip, a bot's in the Bots panel.
  */
 export const UNREAD_NAME_CLASS = "font-bold";
 /**
- * The tone a read task name rests in, so the unread names stand out: halfway
- * from the muted tone to the foreground, which keeps a read name at 4.5:1 or
+ * The tone a read task name rests in, so the unread names stand out: a step
+ * from the foreground towards the muted tone, which keeps a read name at 4.5:1 or
  * more on the list's ground wherever the foreground itself is.
  * `side-strip-read-name-contrast.test.ts` holds its measured contrast in every
  * preset.
  */
 const READ_NAME_TONE_CLASS =
-  "text-[color-mix(in_oklab,var(--muted-foreground)_50%,var(--foreground))]";
+  "text-[color-mix(in_oklab,var(--muted-foreground)_20%,var(--foreground))]";
 /**
  * A read task name at rest, which is at full strength while its row is under
  * the pointer, held by a finger (`useTouchPress`), holds keyboard focus, or is
@@ -202,7 +202,7 @@ export const SIDE_TAB_ACCENT_PIECE_CLASS =
 /**
  * The bar's last place when there are more colours than it draws: three
  * 1.5px dots, 1px apart, as tall as they need while the two colour pieces
- * above share the rest. The largest dots that fit a 32px row and still show
+ * above share the rest. The largest dots that fit a 34px row and still show
  * in a dark theme, with each piece still taller than the bar is wide.
  */
 export const SIDE_TAB_ACCENT_MORE_CLASS =
@@ -331,18 +331,19 @@ export const SIDE_TAB_METER_MORE_CLASS = {
 /**
  * A split pair in the expanded strip: one row, the strip's 8px radius, its
  * line of the split icon and two halves 2px inside its edge, so the row is the
- * strip's 32px (52px with the Activity view's second line, 4px under the
+ * strip's 34px (52px with the Activity view's second line, 4px under the
  * halves). The current pair's row is what joins the sheet.
  */
 export const SIDE_SPLIT_ROW_CLASS = "flex flex-col gap-1 rounded-lg p-0.5";
 /** The row's line: the split icon, then the two halves 4px apart. */
-export const SIDE_SPLIT_ROW_LINE_CLASS = "flex h-7 min-w-0 items-center gap-1";
+export const SIDE_SPLIT_ROW_LINE_CLASS =
+  "flex h-7.5 min-w-0 items-center gap-1";
 /**
- * One half: 28px, a 6px radius concentric in the row's 8px, equal in width
+ * One half: 30px, a 6px radius concentric in the row's 8px, equal in width
  * whatever the panes' ratio, with a title and its own trailing cell.
  */
 export const SIDE_SPLIT_HALF_CLASS =
-  "h-7 min-w-0 flex-1 basis-0 rounded-md px-2 gap-1";
+  "h-7.5 min-w-0 flex-1 basis-0 rounded-md px-2 gap-1";
 /** A half at rest: the faint fill that parts the two titles, a step up on hover. */
 export const SIDE_SPLIT_HALF_REST_CLASS =
   "bg-foreground/5 hover:bg-foreground/8";
@@ -384,7 +385,7 @@ export const SIDE_SPLIT_CAPTION_CLASS =
 export const SIDE_TAB_TITLE_INPUT_CLASS =
   "min-w-0 flex-1 rounded-sm border border-border bg-background px-1 text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring";
 /** A row's footprint before hydration: the expanded row's height and radius. */
-export const SIDE_TAB_ROW_PLACEHOLDER_CLASS = "h-8 w-full rounded-lg";
+export const SIDE_TAB_ROW_PLACEHOLDER_CLASS = "h-8.5 w-full rounded-lg";
 /** The 8px inline inset of the top block's rows. */
 export const SIDE_STRIP_INSET_CLASS = "px-2";
 /**

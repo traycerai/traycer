@@ -81,7 +81,7 @@ export function HistoryScopedResults(props: {
         <div
           ref={rowsScopeRef}
           data-history-scroll=""
-          className="mx-[calc(50%-50cqw)] min-h-0 flex-1 overflow-y-auto px-[calc(50cqw-50%)] [--history-header-clearance:max(var(--history-tasks-header-height,3rem),var(--history-messages-header-height,3rem))] [&_[data-history-row-target]]:scroll-my-(--history-header-clearance) [&_[data-chat-search-nav]]:scroll-my-(--history-header-clearance)"
+          className="mx-[calc(50%-50cqw)] min-h-0 flex-1 overflow-y-auto px-[calc(50cqw-50%+0.5rem)] [--history-header-clearance:max(var(--history-tasks-header-height,3rem),var(--history-messages-header-height,3rem))] [&_[data-history-row-target]]:scroll-my-(--history-header-clearance) [&_[data-chat-search-nav]]:scroll-my-(--history-header-clearance)"
         >
           <p role="status" className="sr-only">
             {scope !== "messages"
@@ -170,7 +170,7 @@ function TasksGroup(props: {
           group's sticky header, as well as beneath the Messages header. */}
       <div className="isolate">
         {props.controls.filters.active ? (
-          <div className="px-3.5 pb-2">
+          <div className="pb-2">
             <ClearFiltersButton onClick={props.controls.filters.onClear} />
           </div>
         ) : null}

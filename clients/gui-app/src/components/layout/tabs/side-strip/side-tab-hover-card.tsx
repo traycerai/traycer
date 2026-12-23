@@ -213,7 +213,7 @@ function WarmAgentList(props: { readonly epicId: string }): ReactNode {
             mascotSize={14}
             fallback={null}
           />
-          {/* Fades at the edge, as the strip's titles do. */}
+          {/* Cut with an ellipsis, as the strip's titles are. */}
           <span className="header-tab-title-text min-w-0 flex-1 text-foreground">
             {displayTitle(
               agent.title ?? "",

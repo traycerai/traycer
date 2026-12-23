@@ -96,7 +96,7 @@ export function GitDiffPanelActions(props: LeftPanelHeaderSlotProps) {
   return (
     <DropdownMenu open={menuOpen} onOpenChange={handleMenuOpenChange}>
       <TooltipWrapper
-        label="More Git Diff actions"
+        label="More Git diff actions"
         side="top"
         sideOffset={undefined}
         align={undefined}
@@ -106,7 +106,7 @@ export function GitDiffPanelActions(props: LeftPanelHeaderSlotProps) {
             type="button"
             variant="muted"
             size="icon-sm"
-            aria-label="More Git Diff actions"
+            aria-label="More Git diff actions"
             data-testid="git-diff-panel-more"
             className="shrink-0"
           >
@@ -150,7 +150,7 @@ export function GitDiffPanelInlineActions(props: {
           type="button"
           variant="muted"
           size="icon-sm"
-          aria-label="More Git Diff actions"
+          aria-label="More Git diff actions"
           data-testid="git-diff-panel-more"
           className="shrink-0"
         >

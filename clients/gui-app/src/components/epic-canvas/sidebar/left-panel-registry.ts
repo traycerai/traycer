@@ -119,7 +119,7 @@ export const LEFT_PANEL_DEFINITIONS: ReadonlyArray<LeftPanelMetadataDefinition> 
     },
     {
       id: "git-diff",
-      title: "Git Diff",
+      title: "Git diff",
       icon: GitBranch,
       isAutoVisible: () => true,
       forcedOnHint: null,
@@ -131,7 +131,7 @@ export const LEFT_PANEL_DEFINITIONS: ReadonlyArray<LeftPanelMetadataDefinition> 
       // escape hatch for a user who wants the panel there before any PR
       // exists (see `isLeftPanelVisible`).
       id: "pull-requests",
-      title: "Pull Requests",
+      title: "Pull requests",
       icon: GitPullRequest,
       isAutoVisible: (context) => context.hasPullRequests,
       forcedOnHint: "No PRs yet",
@@ -139,7 +139,7 @@ export const LEFT_PANEL_DEFINITIONS: ReadonlyArray<LeftPanelMetadataDefinition> 
     },
     {
       id: "file-tree",
-      title: "File Tree",
+      title: "File tree",
       icon: FolderTree,
       isAutoVisible: () => true,
       forcedOnHint: null,

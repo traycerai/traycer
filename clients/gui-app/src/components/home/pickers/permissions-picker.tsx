@@ -405,8 +405,9 @@ export function PermissionsTrigger({
       className={cn(
         "min-w-0",
         experimental ? "max-w-full" : "max-w-[min(32cqw,13rem)]",
-        !labelWhenNarrow &&
-          "@max-lg:size-7 @max-lg:justify-center @max-lg:px-0",
+        labelWhenNarrow
+          ? "@max-xs:max-w-none"
+          : "@max-lg:size-7 @max-lg:justify-center @max-lg:px-0",
         compact && "size-7 justify-center px-0",
       )}
     >
@@ -428,7 +429,8 @@ export function PermissionsTrigger({
       <ChevronDown
         className={cn(
           "size-3.5 shrink-0 text-muted-foreground",
-          !labelWhenNarrow && "@max-lg:hidden",
+          // The kept name takes the chevron's room before it is cut.
+          labelWhenNarrow ? "@max-xs:hidden" : "@max-lg:hidden",
           compact && "hidden",
         )}
       />

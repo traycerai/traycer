@@ -152,7 +152,7 @@ export const FALLBACK = defineSettingsSection("fallback", {
   dangerZone: {
     kind: "group",
     search: { contributesTo: "page" },
-    label: "Danger Zone",
+    label: "Danger zone",
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,

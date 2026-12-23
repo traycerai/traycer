@@ -1943,7 +1943,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
         throw new Error("expected a preceding timestamp sibling span");
       }
       expect(timestamp.className).toMatch(/\btruncate\b/);
-      expect(timestamp.textContent).toMatch(/^activity/);
+      expect(timestamp.textContent).toMatch(/^Nov 1[45], 2023/);
     });
 
     it("renders the preserved-orphan provenance label with a destructive tint", async () => {
@@ -1974,7 +1974,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
         throw new Error("expected a preceding timestamp sibling span");
       }
       expect(timestamp.className).toMatch(/\btruncate\b/);
-      expect(timestamp.textContent).toMatch(/^activity/);
+      expect(timestamp.textContent).toMatch(/^Nov 1[45], 2023/);
     });
 
     it("renders neither provenance label for an ordinary row carrying no marker", async () => {
@@ -2049,9 +2049,8 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
         renderPanel("page", "/");
 
         expect(
-          await screen.findByText("updated about 2 hours ago"),
+          await screen.findByText(/^updated Nov 1[45], 2023$/),
         ).not.toBeNull();
-        expect(screen.queryByText("activity just now")).toBeNull();
       },
     );
   });

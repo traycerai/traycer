@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/select";
 
 /**
- * The master-detail body a settings panel draws inside its shell card:
+ * The master-detail body a settings panel draws inside its shell:
  * Settings ▸ Providers' layout, shared with Settings ▸ Layout (H2).
  *
  * From `md` up a rail column sits beside the detail column, both filling the
@@ -36,7 +36,11 @@ export function SettingsMasterDetail(props: {
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div className="flex flex-col md:h-full md:min-h-0 md:flex-row">
+    <div
+      data-settings-master-detail=""
+      // The rail's own padding hangs outside the page's text edge.
+      className="flex flex-col md:-ms-2 md:h-full md:min-h-0 md:flex-row"
+    >
       <div className="shrink-0 border-b border-border/60 p-2 md:hidden">
         {props.mobileSelect}
       </div>

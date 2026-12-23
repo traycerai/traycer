@@ -198,7 +198,7 @@ function CompactSubagentSegment(props: CompactSubagentSegmentProps) {
         size={16}
         className={null}
       />
-      <span className="shrink-0 font-mono text-code-sm font-medium text-foreground/85">
+      <span className="shrink-0 font-mono text-code font-medium text-foreground/85">
         {displayName}
       </span>
       {displayAgentType !== null ? (
@@ -516,7 +516,7 @@ function PromotedSubagentTrigger(props: PromotedSubagentTriggerProps) {
       />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5 self-stretch">
         <span className="flex w-full min-w-0 items-center gap-1.5">
-          <span className="min-w-0 truncate font-mono text-code-sm font-medium text-foreground/90">
+          <span className="min-w-0 truncate font-mono text-code font-medium text-foreground/90">
             {displayName}
           </span>
           {displayAgentType !== null ? (
@@ -990,7 +990,7 @@ function WorkflowCardSegment(props: WorkflowCardSegmentProps) {
       >
         <WorkflowIcon className="size-2.5" />
       </span>
-      <span className="shrink-0 text-code-sm font-medium text-foreground/85">
+      <span className="shrink-0 text-code font-medium text-foreground/85">
         {displayName}
       </span>
       <Badge variant="secondary" className="shrink-0 uppercase">

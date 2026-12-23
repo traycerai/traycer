@@ -104,7 +104,7 @@ export function StripAgentRow(props: {
     >
       <NestedChatStatusGlyph kind={agent.kind} />
       {props.leadMark ?? null}
-      {/* Fades at the edge, as the task's title above does. */}
+      {/* Cut with an ellipsis, as the task's title above is. */}
       <span
         className={cn(
           "header-tab-title-text min-w-0 flex-1",

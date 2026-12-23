@@ -652,7 +652,7 @@ function GenericToolHeader(props: GenericToolHeaderProps) {
         />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5 self-stretch">
           <span className="flex w-full min-w-0 items-center gap-1.5">
-            <span className="min-w-0 truncate font-mono text-code-sm font-medium text-foreground/85">
+            <span className="min-w-0 truncate font-mono text-code font-medium text-foreground/85">
               {label}
             </span>
             {status}
@@ -662,7 +662,7 @@ function GenericToolHeader(props: GenericToolHeaderProps) {
               aria-hidden
               className="mt-[0.2rem] h-2.5 w-3 shrink-0 rounded-bl-sm border-b border-l border-muted-foreground/35"
             />
-            <span className="min-w-0 flex-1 truncate font-mono text-code-sm">
+            <span className="min-w-0 flex-1 truncate font-mono text-code">
               {runningLine}
             </span>
           </span>
@@ -677,7 +677,7 @@ function GenericToolHeader(props: GenericToolHeaderProps) {
         className="size-3.5 shrink-0 text-muted-foreground/80"
         aria-hidden
       />
-      <span className="shrink-0 font-mono text-code-sm font-medium text-foreground/85">
+      <span className="shrink-0 font-mono text-code font-medium text-foreground/85">
         {label}
       </span>
       {props.summary !== null ? (
@@ -685,7 +685,7 @@ function GenericToolHeader(props: GenericToolHeaderProps) {
           <span aria-hidden className="shrink-0 text-muted-foreground/40">
             ·
           </span>
-          <span className="min-w-0 flex-1 truncate font-mono text-code-sm text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate font-mono text-code text-muted-foreground">
             {props.summary}
           </span>
         </>
@@ -767,7 +767,7 @@ function ToolSegmentBody(props: ToolSegmentBodyProps) {
           bodyChrome="framed"
           className={undefined}
         >
-          <pre className="m-0 px-3 py-2 font-mono text-code-sm whitespace-pre-wrap text-destructive">
+          <pre className="m-0 px-3 py-2 font-mono text-code whitespace-pre-wrap text-destructive">
             {props.error}
           </pre>
         </SegmentPanel>
@@ -808,7 +808,7 @@ function BackgroundOutputPanels(props: {
           bodyChrome="framed"
           className={undefined}
         >
-          <pre className="m-0 px-3 py-2 font-mono text-code-sm whitespace-pre-wrap text-foreground/90">
+          <pre className="m-0 px-3 py-2 font-mono text-code whitespace-pre-wrap text-foreground/90">
             {props.stdout}
           </pre>
         </SegmentPanel>
@@ -821,7 +821,7 @@ function BackgroundOutputPanels(props: {
           bodyChrome="framed"
           className={undefined}
         >
-          <pre className="m-0 px-3 py-2 font-mono text-code-sm whitespace-pre-wrap text-destructive">
+          <pre className="m-0 px-3 py-2 font-mono text-code whitespace-pre-wrap text-destructive">
             {props.stderr}
           </pre>
         </SegmentPanel>
@@ -1058,7 +1058,7 @@ function A2ASendToolSegment(
           bodyChrome="framed"
           className={undefined}
         >
-          <pre className="m-0 px-3 py-2 font-mono text-code-sm whitespace-pre-wrap text-destructive">
+          <pre className="m-0 px-3 py-2 font-mono text-code whitespace-pre-wrap text-destructive">
             {error}
           </pre>
         </SegmentPanel>

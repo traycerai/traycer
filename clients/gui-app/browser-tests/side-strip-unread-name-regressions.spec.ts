@@ -110,7 +110,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.mouse.move(1, 1);
     await expect
       .poll(() => title.evaluate((node) => getComputedStyle(node).fontWeight))
-      .toBe("400");
+      .toBe("500");
     await expect
       .poll(() => title.evaluate((node) => getComputedStyle(node).color))
       .toBe(full);

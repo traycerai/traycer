@@ -163,7 +163,7 @@ export interface SideTabRowProps {
   /** The chevron of a task with nested agents; `null` on every other row. */
   readonly disclosure: SideTabDisclosure | null;
   /**
-   * The title. A string is painted as one faded line, the hover card carrying
+   * The title. A string is painted as one cut line, the hover card carrying
    * it in full; any other node (the rename input) is rendered as given.
    */
   readonly title: ReactNode;
@@ -370,7 +370,7 @@ export function SideTabDropIndicator(props: {
   );
 }
 
-/** An expanded tab's box: a 32px row (52px with a second line), or a split half. */
+/** An expanded tab's box: a 34px row (52px with a second line), or a split half. */
 function expandedBox(
   shape: SideTabRowShape,
   section: SideRowSection | null,
@@ -662,8 +662,8 @@ function ExpandedContent(
             <span
               ref={props.hoverCardOnOverflow ? titleRef : null}
               className={cn(
-                // A half fades at its edge as a row does: the strip cuts
-                // every title one way.
+                // A half is cut as a row is: the strip cuts every title one
+                // way.
                 "header-tab-title-text",
                 props.tile.kind === "generating" && "text-muted-foreground",
               )}

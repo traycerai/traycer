@@ -181,12 +181,6 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
                 )}
               </HistoryRowStatusSlot>
               <HistoryTeamChip teamId={props.item.teamId} />
-              {props.showOpenBadge ? (
-                <HistoryOpenBadge
-                  epicId={props.item.epicId}
-                  isOpen={props.isOpen}
-                />
-              ) : null}
               {props.onSetPinned === null || isDeleting ? null : (
                 <HistoryPinControl
                   item={props.item}
@@ -209,8 +203,14 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
             fallback={props.item.organization}
           />
         )}
+        {props.showOpenBadge ? (
+          <HistoryOpenBadge epicId={props.item.epicId} isOpen={props.isOpen} />
+        ) : null}
         <HistoryRowTrailingMetadata
           epicId={props.item.epicId}
+          hasActions={!isDeleting && props.deleteControl !== null}
+          hasSweepControl={props.hasSweepControl}
+          isDeleting={isDeleting}
           selectionMode={props.selectionMode}
           updatedLabel={props.timeLabel}
           worktrees={props.worktrees}
@@ -229,7 +229,12 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
     <li
       data-testid="epics-list-row"
       data-pinned={props.item.isPinned}
-      className="group/list-row flex items-stretch gap-1.5"
+      className={cn(
+        "group/list-row flex items-stretch gap-1.5",
+        // The checkbox hangs in the page margin, so the row keeps the search
+        // box's edges.
+        props.selectionControl !== null && "md:-ms-6.5",
+      )}
     >
       {props.selectionControl === null ? null : (
         <div className="flex w-5 shrink-0 items-center justify-center">
@@ -259,6 +264,10 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
 
 function HistoryRowTrailingMetadata(props: {
   readonly epicId: string;
+  /** Whether actions take the time's place on hover. */
+  readonly hasActions: boolean;
+  readonly hasSweepControl: boolean;
+  readonly isDeleting: boolean;
   readonly selectionMode: boolean;
   readonly updatedLabel: string;
   readonly worktrees: readonly WorktreeHostEntryV12[];
@@ -267,7 +276,18 @@ function HistoryRowTrailingMetadata(props: {
   const hasPrPills =
     !props.selectionMode && worktreePrReferences(props.worktrees).length > 0;
   return (
-    <span className="grid shrink-0 items-center justify-items-end text-ui-xs max-md:flex max-md:min-w-0 max-md:gap-2 max-md:pl-6">
+    <span
+      className={cn(
+        "grid shrink-0 items-center justify-items-end text-ui-xs max-md:flex max-md:min-w-0 max-md:gap-2 max-md:pl-6",
+        // The pills stand beside the row's actions rather than under them.
+        hasPrPills &&
+          !props.isDeleting &&
+          (props.hasSweepControl
+            ? "md:group-hover/list-row:pr-17 md:group-focus-within/list-row:pr-17"
+            : "md:group-hover/list-row:pr-9 md:group-focus-within/list-row:pr-9"),
+        props.isDeleting && "md:pr-9",
+      )}
+    >
       {/* Holds the cell at the widest updated label, so every row's trailing
           block is the same width and the organization labels sitting against
           it line up down the list. */}
@@ -280,8 +300,11 @@ function HistoryRowTrailingMetadata(props: {
       <span
         className={cn(
           "col-start-1 row-start-1 text-muted-foreground",
-          hasPrPills &&
-            "transition-opacity md:group-hover/list-row:opacity-0 md:group-focus-within/list-row:opacity-0",
+          (hasPrPills || props.hasActions) &&
+            "transition-opacity md:group-hover/list-row:opacity-0",
+          hasPrPills
+            ? "md:group-focus-within/list-row:opacity-0"
+            : "md:group-has-[[data-history-row-action]:focus-visible]/list-row:opacity-0",
         )}
       >
         {props.updatedLabel}
@@ -457,9 +480,9 @@ function HistoryRowStatusSlot(props: {
 
 function historyRowContentClassName(hasSweepControl: boolean): string {
   return cn(
-    "pointer-events-none relative z-10 flex items-center justify-between gap-3 p-3 pr-12 text-ui-sm",
+    "pointer-events-none relative z-10 flex items-center justify-between gap-3 p-3 text-ui-sm max-md:pr-12 pointer-coarse:pr-12",
     "max-md:flex-wrap max-md:gap-y-1",
-    hasSweepControl && "pr-20",
+    hasSweepControl && "max-md:pr-20 pointer-coarse:pr-20",
   );
 }
 

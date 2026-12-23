@@ -3338,11 +3338,11 @@ describe("<EpicsListPanel />", () => {
     ).not.toBeNull();
   });
 
-  it("keeps the activity timestamp visible when a task has no PR pills", async () => {
+  it("gives the time's place to the row's actions on hover, and keeps it while the row itself has focus", async () => {
     renderPanel("page", "/");
 
     const updated = await screen.findByText(/^Nov 1[45], 2023$/);
-    expect(updated.className).not.toContain("group-hover/list-row:opacity-0");
+    expect(updated.className).toContain("group-hover/list-row:opacity-0");
     expect(updated.className).not.toContain(
       "group-focus-within/list-row:opacity-0",
     );

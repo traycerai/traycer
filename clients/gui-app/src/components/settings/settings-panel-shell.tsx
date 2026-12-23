@@ -97,6 +97,9 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
         data-settings-panel-body
         className={cn(
           "overflow-hidden rounded-xl border border-border/60 bg-card/40",
+          // A master-detail body divides itself with its rail, and its detail
+          // holds the cards.
+          "md:has-[[data-settings-master-detail]]:overflow-visible md:has-[[data-settings-master-detail]]:border-transparent md:has-[[data-settings-master-detail]]:bg-transparent",
           fillHeight && "min-h-0 flex-1",
           bodyClassName,
         )}

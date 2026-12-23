@@ -90,10 +90,10 @@ export const CHAT_DOCK_PANEL_ROW_BUTTON = `${CHAT_DOCK_PANEL_ROW_CONTENT} rounde
  * ARTIFACT branch was a third size again.
  *
  * One exception, and it is a face rather than a size: the changed-files row
- * draws its path and its artifact title in `text-code-sm`, because a path is
+ * draws its path and its artifact title in `text-code`, because a path is
  * code, it is the same component the transcript and the diff tile draw, and
- * 12px mono beside 11.25px UI text reads as a different KIND of text rather
- * than as a second size. Its 1.375rem line box is well inside the row's
+ * 13px mono beside 11.25px UI text reads as a different KIND of text rather
+ * than as a second size. Its 1.55 line box is well inside the row's
  * budget, so it cannot move a height. Everything else in that row - the verb,
  * the `+/-` deltas - takes a token from this file or the code ramp beside it.
  */

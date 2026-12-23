@@ -154,7 +154,7 @@ const buttonVariants = cva(
           "border-primary/40 bg-primary/10 text-foreground hover:bg-primary/15 active:press-scrim aria-expanded:bg-primary/20",
         // Clickable overline heading; the focus/hover affordance stays a button.
         "section-label":
-          "text-ui-xs font-medium text-muted-foreground hover:bg-foreground/5 hover:text-foreground active:press-scrim",
+          "text-ui-sm font-semibold text-foreground/85 hover:bg-foreground/5 hover:text-foreground active:press-scrim",
         // The one variant with no scrim: a link has no box to tint, so a
         // rectangle blooming behind the text reads as a rendering fault rather
         // than a press. The underline it already uses for hover is the feedback.

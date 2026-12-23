@@ -290,6 +290,16 @@
 /* A task going into waiting: its row or tile rings out twice in the warning
    role, 1.2s in total, then stays still. Set only on the transition, and
    only while motion is enabled. */
+@keyframes provider-rail-more {
+  from,
+  99% {
+    visibility: visible;
+  }
+  to {
+    visibility: hidden;
+  }
+}
+
 @keyframes side-strip-waiting-pulse {
   from {
     box-shadow: 0 0 0 0
@@ -1315,9 +1325,14 @@
    * use `style="color: ..."` on inner spans, not the pre).
    */
   .traycer-md-shiki > pre,
-  .traycer-md-shiki pre.shiki {
+  .traycer-md-shiki pre.shiki,
+  .traycer-md-shiki code {
     font-size: inherit !important;
     line-height: inherit !important;
+  }
+
+  .traycer-md-shiki > pre,
+  .traycer-md-shiki pre.shiki {
     background: transparent !important;
     margin: 0 !important;
     padding: 0 !important;
@@ -1480,10 +1495,31 @@ html[data-chips-as-twins]
   padding-left: 0;
 }
 
+/* Drawn here because the browser greys out a disabled checkbox, and these are
+   always disabled. */
 .md-prose .task-list-item > input {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  width: 0.875em;
+  height: 0.875em;
   margin-inline-end: 0.5em;
   vertical-align: -0.1em;
-  accent-color: var(--primary);
+  border: 1px solid var(--muted-foreground);
+  border-radius: 0.1875rem;
+}
+
+.md-prose .task-list-item > input:checked {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+
+.md-prose .task-list-item > input:checked::before {
+  content: "";
+  width: 0.625em;
+  height: 0.625em;
+  background: var(--primary-foreground);
+  clip-path: polygon(14% 44%, 0 60%, 40% 96%, 100% 20%, 84% 6%, 38% 65%);
 }
 
 /* Keep identifier labels intact while letting prose links wrap. */
@@ -2139,6 +2175,23 @@ html[data-chips-as-twins]
  * for the composer's contenteditable root.
  */
 @layer components {
+  /* The model picker's rail has more tabs below: a mark in the last visible
+     tab's bottom padding, there until the rail is scrolled to its end. A rail
+     that does not scroll has no active timeline, so it stays hidden. */
+  .provider-rail-more {
+    position: sticky;
+    bottom: -0.25rem;
+    flex-shrink: 0;
+    width: 0.75rem;
+    height: 0.75rem;
+    margin-top: -1rem;
+    color: var(--muted-foreground);
+    pointer-events: none;
+    visibility: hidden;
+    animation: provider-rail-more linear both;
+    animation-timeline: scroll(nearest);
+  }
+
   /* Shrinking tabs spend less room on padding as their own frame narrows. */
   [data-tab-layout="shrink"] .group\/tab {
     --header-tab-padding: min(10cqw, 1.25rem);
@@ -2160,19 +2213,13 @@ html[data-chips-as-twins]
     pointer-events: none;
   }
 
-  /* Mask only the text so the fade follows its available width without
-     fading the icon, close button or tooltip. */
   .header-tab-title-text {
     display: block;
     overflow: hidden;
     -webkit-user-select: none;
     user-select: none;
     white-space: nowrap;
-    mask-image: linear-gradient(
-      to right,
-      #000 calc(100% - 1.25rem),
-      transparent
-    );
+    text-overflow: ellipsis;
   }
 
   /* Only the title's text box shrinks. Its full-width tooltip anchor stays

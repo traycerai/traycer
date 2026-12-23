@@ -139,7 +139,7 @@ test("expanded: the task's name row heads the column over the rail, with its men
   const rail = page.getByTestId("epic-sidebar-rail");
   await expect(rail).toHaveAttribute("data-orientation", "horizontal");
   // A stack shows as its top member's icon, named for all its members.
-  for (const name of [/^Bots/, /^Terminals/, /^Git Diff/]) {
+  for (const name of [/^Bots/, /^Terminals/, /^Git diff/]) {
     await expect(rail.getByRole("button", { name })).toBeVisible();
   }
   // Workers and Threads have no rail icons of their own.

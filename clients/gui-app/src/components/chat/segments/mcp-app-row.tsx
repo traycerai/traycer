@@ -803,7 +803,7 @@ function AppLabelLine(props: {
             />
           </span>
         ) : (
-          <span dir="auto" className="min-w-0 truncate font-mono text-code-sm">
+          <span dir="auto" className="min-w-0 truncate font-mono text-code">
             {props.tool}
           </span>
         )}
@@ -1040,7 +1040,7 @@ function AppApprovalCard(props: {
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
         <span
           data-testid="mcp-app-approval-tool"
-          className="font-mono text-code-sm break-all text-foreground/80"
+          className="font-mono text-code break-all text-foreground/80"
         >
           {server} · {request.tool}
         </span>
@@ -1066,7 +1066,7 @@ function AppApprovalCard(props: {
           data-testid="mcp-app-approval-args"
           aria-label="Arguments"
           // Bounded and scrollable, never cut: the whole value is here.
-          className="m-0 max-h-48 overflow-auto rounded-md border border-border/50 bg-foreground/3 px-2.5 py-2 font-mono text-code-sm break-all whitespace-pre-wrap text-foreground"
+          className="m-0 max-h-48 overflow-auto rounded-md border border-border/50 bg-foreground/3 px-2.5 py-2 font-mono text-code break-all whitespace-pre-wrap text-foreground"
         >
           {argumentsText(request.args)}
         </pre>

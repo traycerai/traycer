@@ -236,8 +236,8 @@ describe("the region registry covers every region", () => {
 
   it("names the rail panels after the sidebar's own titles", () => {
     expect(regionFacts("railBots").name).toBe("Bots");
-    expect(regionFacts("railPullRequests").name).toBe("Pull Requests");
-    expect(regionFacts("railGitDiff").name).toBe("Git Diff");
+    expect(regionFacts("railPullRequests").name).toBe("Pull requests");
+    expect(regionFacts("railGitDiff").name).toBe("Git diff");
   });
 
   it("spells out the presence rule only where a panel has one", () => {

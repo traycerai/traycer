@@ -443,7 +443,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         {task.factoryBadge === null ? null : (
           <FactoryBadge color={task.factoryBadge.color} className={undefined} />
         )}
-        <span className="line-clamp-3 min-w-0 flex-1 text-ui-sm font-medium text-foreground">
+        <span className="line-clamp-3 min-w-0 flex-1 text-ui-sm leading-4.75 font-semibold text-foreground">
           {displayTitle(task.title, "epic")}
         </span>
         {addBot === null ? null : (

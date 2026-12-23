@@ -163,7 +163,7 @@ function SecretAsk(props: { readonly secret: ChatRequestSecret }): ReactNode {
     <>
       <RequestAsk>
         The agent needs{" "}
-        <span className="font-mono text-code-sm [overflow-wrap:anywhere]">
+        <span className="font-mono text-code [overflow-wrap:anywhere]">
           {secret.name}
         </span>
       </RequestAsk>

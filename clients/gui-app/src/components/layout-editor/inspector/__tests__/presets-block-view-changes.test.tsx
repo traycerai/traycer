@@ -114,11 +114,11 @@ describe("panels the rail shows are not a preset's to change", () => {
     const arrangement = within(
       screen.getByTestId("layout-change-list"),
     ).getByRole("region", { name: "Arrangement" });
-    expect(arrangement.textContent).toContain("File Tree");
+    expect(arrangement.textContent).toContain("File tree");
     expect(arrangement.textContent).toContain("Default: ");
     expect(arrangement.textContent).not.toContain("Compact: ");
 
-    fireEvent.click(screen.getByRole("button", { name: "Revert File Tree" }));
+    fireEvent.click(screen.getByRole("button", { name: "Revert File tree" }));
 
     expect(useLayoutStore.getState().overrides.railFileTree).toBeUndefined();
   });

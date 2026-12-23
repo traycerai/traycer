@@ -235,7 +235,7 @@ test.describe("phone drawer rail row on touch, 390 wide", () => {
       const shown = tab(page, "file-tree");
       await expect(shown).toHaveAttribute("aria-selected", "true");
       await expect(shown).toBeVisible();
-      await expect(shown).toContainText("File Tree");
+      await expect(shown).toContainText("File tree");
       const body = page.getByRole("tabpanel");
       await expect(body).toHaveCount(1);
       await expect(body).toHaveAttribute(

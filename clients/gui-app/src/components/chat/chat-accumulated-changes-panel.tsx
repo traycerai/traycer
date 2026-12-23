@@ -767,7 +767,7 @@ function ArtifactAccumulatedHeaderView(
             display.openArtifact();
           }}
           className={cn(
-            "min-w-0 flex-1 text-code-sm text-foreground/85",
+            "min-w-0 flex-1 text-code text-foreground/85",
             "hover:text-foreground hover:underline underline-offset-2",
             "focus-visible:underline focus-visible:outline-none",
             "cursor-pointer",
@@ -778,7 +778,7 @@ function ArtifactAccumulatedHeaderView(
       ) : (
         <StartTruncatedText
           className={cn(
-            "min-w-0 flex-1 text-code-sm text-foreground/85",
+            "min-w-0 flex-1 text-code text-foreground/85",
             display.isDeleted && "text-muted-foreground line-through",
           )}
         >

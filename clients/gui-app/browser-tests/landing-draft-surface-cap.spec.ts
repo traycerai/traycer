@@ -211,7 +211,8 @@ async function openStartPage(page: Page): Promise<void> {
 }
 
 test.describe("a new task on desktop", () => {
-  test.use({ viewport: DESKTOP });
+  // Taller than the short windows that keep the greeting near the top.
+  test.use({ viewport: { width: 1280, height: 900 } });
 
   test("opens on the start page, the hero above a box that starts at the middle of the page", async ({
     page,

@@ -236,7 +236,7 @@ export function FileEditApprovalDetails(props: {
     <>
       <div className="flex flex-wrap items-center gap-2">
         {toolName === null || badge === toolName ? null : (
-          <span className="font-mono text-code-sm text-foreground/80">
+          <span className="font-mono text-code text-foreground/80">
             {toolName}
           </span>
         )}
@@ -261,7 +261,7 @@ export function FileEditApprovalDetails(props: {
               sideOffset={undefined}
               align={undefined}
             >
-              <li className="min-w-0 truncate rounded-sm bg-canvas/70 px-2 py-1 font-mono text-code-sm text-canvas-foreground/80">
+              <li className="min-w-0 truncate rounded-sm bg-canvas/70 px-2 py-1 font-mono text-code text-canvas-foreground/80">
                 {filePath}
               </li>
             </TooltipWrapper>

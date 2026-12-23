@@ -28,7 +28,7 @@ beforeEach(() => {
 
 function openMoreMenu(): void {
   fireEvent.pointerDown(
-    screen.getByRole("button", { name: "More Git Diff actions" }),
+    screen.getByRole("button", { name: "More Git diff actions" }),
     { button: 0 },
   );
 }
@@ -71,12 +71,12 @@ describe("<GitDiffPanelActions />", () => {
     );
 
     const trigger = screen.getByRole("button", {
-      name: "More Git Diff actions",
+      name: "More Git diff actions",
     });
     fireEvent.focus(trigger);
 
     expect((await screen.findByRole("tooltip")).textContent).toBe(
-      "More Git Diff actions",
+      "More Git diff actions",
     );
   });
 

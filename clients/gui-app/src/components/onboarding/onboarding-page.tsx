@@ -590,7 +590,7 @@ function OnboardingTour(props: {
                   dashes above it already say which act this is - and the act's
                   own name is what the title says. */}
               {phone ? null : (
-                <p className="onboarding-eyebrow text-muted-foreground">
+                <p className="onboarding-eyebrow text-foreground/85">
                   {step.label} · {index + 1} of {steps.length}
                 </p>
               )}

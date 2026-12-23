@@ -222,7 +222,7 @@ describe("Kbd on a button surface", () => {
       // the very alpha drift that would quietly dim the ambient keycap.
       const tokens = keycap.className.split(" ");
       expect(tokens, variant).toContain("bg-foreground/8");
-      expect(tokens, variant).toContain("text-muted-foreground");
+      expect(tokens, variant).toContain("text-foreground/80");
     }
   });
 
