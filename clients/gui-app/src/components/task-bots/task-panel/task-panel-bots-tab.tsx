@@ -215,6 +215,10 @@ import {
   BotOrderDropLine,
   BotOrderDropZone,
 } from "./task-bots-order-parts";
+import {
+  LIST_ROW_HOVER_CLASS,
+  LIST_ROW_SELECTED_CLASS,
+} from "@/components/ui/list-row";
 
 /**
  * Its rows' sharing entries read the task's sharing facts, resolved once for
@@ -301,6 +305,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
           epicId={props.epicId}
           sessionHostId={props.sessionHostId}
           query={query}
+          onClearQuery={() => setQuery("")}
           bots={props.bots}
         />
       ) : (
@@ -1591,9 +1596,9 @@ function TaskBotRow(props: {
           data-chat-powers={powers}
           data-sidebar-node-id={bot.chat.id}
           className={cn(
-            "group/bot relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-foreground/6",
+            "group/bot relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5",
             SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
-            props.filled && "bg-foreground/6",
+            props.filled ? LIST_ROW_SELECTED_CLASS : LIST_ROW_HOVER_CLASS,
             cursorClass,
             isDragging && "opacity-60",
           )}
@@ -1950,10 +1955,12 @@ function TaskThreadRow(props: {
         className={cn(
           THREAD_ROW_BODY_CLASS,
           menuRoom,
-          "hover:bg-foreground/6 focus-visible:ring-2 focus-visible:ring-ring",
+          "focus-visible:ring-2 focus-visible:ring-ring",
           SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
           threadToneClass(props.unread),
-          inFront && !props.outranked && "bg-foreground/6",
+          inFront && !props.outranked
+            ? LIST_ROW_SELECTED_CLASS
+            : LIST_ROW_HOVER_CLASS,
           cursorClass,
           isDragging && "opacity-60",
         )}
@@ -2097,8 +2104,8 @@ function TeammateBotThreadRow(props: {
       className={cn(
         props.elbow,
         THREAD_ROW_BODY_CLASS,
-        "w-full text-foreground/75 hover:bg-foreground/6 focus-visible:ring-2 focus-visible:ring-ring",
-        inFront && "bg-foreground/6",
+        "w-full text-foreground/75 focus-visible:ring-2 focus-visible:ring-ring",
+        inFront ? LIST_ROW_SELECTED_CLASS : LIST_ROW_HOVER_CLASS,
       )}
       onClick={() => {
         props.open(chat, title, "side");

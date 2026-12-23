@@ -1,3 +1,4 @@
+import { ChevronLeft } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -56,6 +57,7 @@ import {
 import { composerMenuOptionId } from "./composer-menu-option-id";
 import { SlashMenuItem } from "./slash-menu-item";
 import { ZERO_DOM_RECT } from "./zero-dom-rect";
+import { fitWholeRows } from "@/lib/dom/fit-whole-rows";
 
 const SLASH_MENU_COPY = {
   header: "Slash commands",
@@ -219,15 +221,6 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
     return SLASH_MENU_COPY;
   }, [kind, menuCopy, step]);
 
-  const showEmptyLabelWithItems = useMemo(
-    () =>
-      kind === "mention" &&
-      items.length === 1 &&
-      items[0].kind === "mention" &&
-      items[0].entry.action.kind === "back",
-    [items, kind],
-  );
-
   const chrome = kind === "mention" ? stepChrome : null;
   // Focus goes back to the EDITOR, never to the popover's trigger: the caret
   // lives in the composer and Radix's default restore would strand it in the
@@ -250,6 +243,11 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
     const active = list.querySelector<HTMLElement>('[data-active="true"]');
     if (active !== null) active.scrollIntoView({ block: "nearest" });
   }, [activeIndex]);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    return list === null ? undefined : fitWholeRows(list, '[role="option"]');
+  }, []);
 
   // Floating-ui positioning. The caret rect can be unavailable at open, so
   // recompute placement on each update and let the middleware keep the menu
@@ -369,6 +367,7 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
           className="flex shrink-0 items-center gap-2 border-b border-border/60 px-3 py-1.5"
         >
           <div className="flex min-w-0 shrink items-center gap-1.5">
+            <MentionBackButton pickerStore={pickerStore} />
             <div className="min-w-0 truncate text-ui-xs font-medium text-muted-foreground">
               {headerLabel}
             </div>
@@ -409,17 +408,21 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
               : "max-h-[min(50vh,16rem)]",
           )}
         >
-          {chrome === null ? null : <MentionStepChromeBanner chrome={chrome} />}
-          <ComposerMenuBody
-            renderedItems={renderedItems}
-            loading={loading}
-            loadFailed={loadFailed}
-            emptyLabel={emptyLabel}
-            showEmptyLabelWithItems={showEmptyLabelWithItems}
-            activeIndex={activeIndex}
-            pickerStore={pickerStore}
-            appendedStatus={chrome?.appendedStatus ?? null}
-          />
+          {/* One child, which `fitWholeRows` measures the rows in. */}
+          <div role="presentation">
+            {chrome === null ? null : (
+              <MentionStepChromeBanner chrome={chrome} />
+            )}
+            <ComposerMenuBody
+              renderedItems={renderedItems}
+              loading={loading}
+              loadFailed={loadFailed}
+              emptyLabel={emptyLabel}
+              activeIndex={activeIndex}
+              pickerStore={pickerStore}
+              appendedStatus={chrome?.appendedStatus ?? null}
+            />
+          </div>
         </div>
       </div>
     </RemoveScroll>
@@ -524,8 +527,8 @@ function renderPickerItem(
  * "selected" never reads as "actionable".
  */
 function rowHighlightClass(isActive: boolean, disabled: boolean): string {
-  if (!isActive) return "hover:bg-accent/40";
-  return disabled ? "bg-accent/25" : "bg-accent/60";
+  if (!isActive) return "";
+  return disabled ? "bg-foreground/5" : "bg-row-highlight";
 }
 
 interface ComposerMenuBodyProps {
@@ -533,7 +536,6 @@ interface ComposerMenuBodyProps {
   readonly loading: boolean;
   readonly loadFailed: boolean;
   readonly emptyLabel: string;
-  readonly showEmptyLabelWithItems: boolean;
   readonly activeIndex: number;
   readonly pickerStore: ComposerPickerStore;
   /**
@@ -551,7 +553,6 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
     loading,
     loadFailed,
     emptyLabel,
-    showEmptyLabelWithItems,
     activeIndex,
     pickerStore,
     appendedStatus,
@@ -600,11 +601,16 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
       />
     );
   if (renderedItems.length === 0) {
-    // Same rule as the Back-row-only branch below: a settled "nothing matched"
-    // must not be shown beside a search that has not answered yet.
+    // `appendedStatus` is non-null while a remote search is in flight OR after
+    // one failed, and "No pull requests match" is a SETTLED claim - true in
+    // neither state, so the verdict waits.
     return (
       <>
-        {appendedStatus === null ? emptyRow(emptyLabel, false) : null}
+        {appendedStatus === null ? (
+          <div className="px-3 py-2 text-center text-ui-xs text-muted-foreground">
+            {emptyLabel}
+          </div>
+        ) : null}
         {statusRow}
       </>
     );
@@ -657,20 +663,6 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
       </>
     );
   }
-  if (showEmptyLabelWithItems) {
-    // `appendedStatus` is non-null while a remote search is in flight OR after
-    // one failed, and "No pull requests match" is a SETTLED claim - true in
-    // neither state. Rendering both at once told the user nothing matched and
-    // that the search was still running, in that order - so the
-    // honest-but-premature verdict is the one that waits.
-    return (
-      <>
-        {rows}
-        {appendedStatus === null ? emptyRow(emptyLabel, true) : null}
-        {statusRow}
-      </>
-    );
-  }
   return (
     <>
       {rows}
@@ -679,15 +671,31 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
   );
 }
 
-function emptyRow(emptyLabel: string, centered: boolean): ReactNode {
+/** Out of a mention category, in the header, which the list scrolls under. */
+function MentionBackButton(props: {
+  readonly pickerStore: ComposerPickerStore;
+}): ReactNode {
+  const { pickerStore } = props;
+  const inCategory = useStore(
+    pickerStore,
+    (state) => state.kind === "mention" && state.step.kind !== "root",
+  );
+  if (!inCategory) return null;
   return (
-    <div
-      className={cn(
-        "px-3 py-2 text-ui-xs text-muted-foreground",
-        centered ? "text-center" : undefined,
-      )}
+    <Button
+      type="button"
+      variant="muted"
+      size="xs"
+      className="-ml-1.5"
+      aria-label="Back to mentions"
+      // The caret stays in the editor, and with it a phone's keyboard.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => {
+        pickerStore.getState().goBack();
+      }}
     >
-      {emptyLabel}
-    </div>
+      <ChevronLeft data-icon="inline-start" />
+      Mentions
+    </Button>
   );
 }

@@ -466,6 +466,7 @@ function drawerPingsFor(
         <TaskCountPings
           needsYou={needsYou}
           failed={failed}
+          dotOnly={false}
           testIdPrefix="mobile-nav-task"
         />
       </span>

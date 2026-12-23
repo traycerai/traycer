@@ -89,7 +89,7 @@ describe("Bots provider task order", () => {
           context({ botEntries: base, botPageEntries: page }),
         ),
       ),
-    ).toEqual(["Back", "Page late", "Page early"]);
+    ).toEqual(["Page late", "Page early"]);
   });
 
   it("ranks the Bots page query against botEntries and preserves tied input order", () => {
@@ -100,7 +100,7 @@ describe("Bots provider task order", () => {
           context({ botEntries: base, botPageEntries: page, query: "build" }),
         ),
       ),
-    ).toEqual(["Back", "Build two", "Build one"]);
+    ).toEqual(["Build two", "Build one"]);
   });
 
   it("uses botEntries for root search", () => {
@@ -121,6 +121,6 @@ describe("Bots provider task order", () => {
           context({ botEntries: base, botPageEntries: null }),
         ),
       ),
-    ).toEqual(["Back", "Build two", "Build one"]);
+    ).toEqual(["Build two", "Build one"]);
   });
 });

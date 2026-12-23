@@ -21,6 +21,7 @@ import {
   Building2,
   ChevronRight,
   Files,
+  CheckIcon,
   Folder,
   FolderOpen,
   FolderTree,
@@ -57,7 +58,11 @@ import {
   useOpenerFileTreeExpandedPaths,
   useOpenerFileTreeStore,
 } from "@/stores/file-tree/opener-file-tree-store";
-import { CommandEmpty, CommandGroup } from "@/components/ui/command";
+import {
+  CommandEmpty,
+  CommandNoMatch,
+  CommandGroup,
+} from "@/components/ui/command";
 import { PaletteItemRow } from "@/components/command-palette/palette-item-row";
 import {
   buildCmdkValue,
@@ -88,6 +93,7 @@ import type {
   CommandSubpage,
   OpenerChatRowMeta,
 } from "@/lib/commands/types";
+import { MatchedText } from "@/components/matched-text";
 
 const OPENER_ROOT_ICONS: Readonly<Record<string, LucideIcon>> = {
   "open:category:bots": Bot,
@@ -118,19 +124,26 @@ const MOVED_CHAT_SUBPAGE_IDS: ReadonlySet<string> = new Set([
  * this is a no-op for them.
  */
 function SubpageItemLabel({ label }: { label: string }) {
+  const query = useCommandState((state) => state.search);
   const slash = label.lastIndexOf("/");
   // The directory dimming is a file-path convention; a URL label (the
   // Browser sub-page's "Open https://…" leaf) has slashes that are not
   // directories, and a bare origin would otherwise dim entirely.
   if (slash === -1 || label.includes("://")) {
-    return <span className="truncate">{label}</span>;
+    return (
+      <span className="truncate">
+        <MatchedText text={label} query={query} />
+      </span>
+    );
   }
   return (
     <span className="flex min-w-0 items-baseline">
       <span className="truncate text-muted-foreground">
-        {label.slice(0, slash + 1)}
+        <MatchedText text={label.slice(0, slash + 1)} query={query} />
       </span>
-      <span className="shrink-0">{label.slice(slash + 1)}</span>
+      <span className="shrink-0">
+        <MatchedText text={label.slice(slash + 1)} query={query} />
+      </span>
     </span>
   );
 }
@@ -430,16 +443,18 @@ function OpenerEmptyStatusMessage(props: { readonly label: string }) {
 
 /**
  * A filtered chat page with no matching row. A read that is still loading or
- * has failed keeps its notice: "No matches" waits for the read to settle.
+ * has failed keeps its notice: the no-match line waits for the read to settle.
  */
 function FilteredEmptyState(props: {
   readonly statusItem: CommandItemShape | undefined;
+  /** What the page lists: "Bots". */
+  readonly heading: string;
 }) {
   const { statusItem } = props;
   if (statusItem !== undefined && statusItem.statusNotice !== "empty") {
     return <OpenerEmptyStatusMessage label={statusItem.label} />;
   }
-  return <CommandEmpty>No matches</CommandEmpty>;
+  return <CommandNoMatch things={props.heading.toLowerCase()} empty={null} />;
 }
 
 /**
@@ -565,7 +580,7 @@ function OpenerChatSubpageView(props: {
             {results.map((item) => renderRow(item, true))}
           </CommandGroup>
         ) : null}
-        <FilteredEmptyState statusItem={statusItem} />
+        <FilteredEmptyState statusItem={statusItem} heading={props.heading} />
       </>
     );
   }
@@ -820,7 +835,7 @@ function AgentSubpageView(props: {
         {results.length > 0 ? (
           <CommandGroup>{renderRows(results, true)}</CommandGroup>
         ) : null}
-        <FilteredEmptyState statusItem={statusItem} />
+        <FilteredEmptyState statusItem={statusItem} heading={props.heading} />
       </>
     );
   }
@@ -1223,6 +1238,7 @@ function FlatSubpageRows(props: {
       value={rowValue(openerRows, item)}
       keywords={[...item.keywords]}
       disabled={item.disabled === true}
+      aria-current={item.current === true ? "true" : undefined}
       onSelect={() => props.onSelect(item)}
     >
       <BrowserHostDetails item={item}>
@@ -1233,6 +1249,16 @@ function FlatSubpageRows(props: {
       ) : null}
       {item.statusBadge !== undefined ? (
         <RowStatusBadge>{item.statusBadge}</RowStatusBadge>
+      ) : null}
+      {item.current === true ? (
+        <CheckIcon
+          aria-hidden
+          className={cn(
+            item.statusBadge === undefined &&
+              item.hostBadge === undefined &&
+              "ml-auto",
+          )}
+        />
       ) : null}
     </PaletteItemRow>
   ));
@@ -1252,7 +1278,6 @@ const BROWSER_ACTION_IDS: ReadonlySet<string> = new Set([
 function BrowserSubpageView(props: {
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly onSelect: (item: CommandItemShape) => void;
-  readonly emptySearchMessage: string | undefined;
 }) {
   const openerRows = useOpenerRows();
   const query = openerFilterQuery(openerRows);
@@ -1297,8 +1322,8 @@ function BrowserSubpageView(props: {
   if (bestScore(inventoryItems) > bestScore(browserActions)) groups.reverse();
   return (
     <>
-      {props.emptySearchMessage !== undefined && search.trim().length > 0 ? (
-        <CommandEmpty>{props.emptySearchMessage}</CommandEmpty>
+      {search.trim().length > 0 ? (
+        <CommandNoMatch things="tabs" empty={null} />
       ) : null}
       {groups}
     </>
@@ -1309,28 +1334,16 @@ interface SubpageViewProps {
   readonly subpage: CommandSubpage;
   readonly ctx: CommandContext;
   readonly onSelect: (item: CommandItemShape) => void;
-  /**
-   * Shown via `CommandEmpty` when a non-empty search matches zero rows.
-   * Provided by the inline pane opener; omitted by the global command palette
-   * so global sub-pages keep their existing empty-filter behavior.
-   */
-  readonly emptySearchMessage?: string;
 }
 
 export function SubpageView(props: SubpageViewProps) {
-  const { subpage, ctx, onSelect, emptySearchMessage } = props;
+  const { subpage, ctx, onSelect } = props;
   const items = subpage.useItems(ctx);
   const openerRows = useOpenerRows();
   const search =
     useCommandState((state): string | undefined => state.search) ?? "";
   if (subpage.id === "open:browser") {
-    return (
-      <BrowserSubpageView
-        items={items}
-        onSelect={onSelect}
-        emptySearchMessage={emptySearchMessage}
-      />
-    );
+    return <BrowserSubpageView items={items} onSelect={onSelect} />;
   }
   if (subpage.id === "open:bots" || subpage.id === "open:threads") {
     return (
@@ -1372,17 +1385,15 @@ export function SubpageView(props: SubpageViewProps) {
     shown = rankForOpener(openerRows, items, itemHaystack);
     rows = <FlatSubpageRows items={shown} onSelect={onSelect} />;
   }
-  let emptyMessage: string | null = null;
+  let empty: ReactNode = null;
   if (items.length === 0) {
-    emptyMessage = "Nothing available";
-  } else if (emptySearchMessage !== undefined && search.trim().length > 0) {
-    emptyMessage = emptySearchMessage;
+    empty = <CommandEmpty>Nothing available</CommandEmpty>;
+  } else if (search.trim().length > 0) {
+    empty = <CommandNoMatch things="results" empty={null} />;
   }
   return (
     <>
-      {emptyMessage === null ? null : (
-        <CommandEmpty>{emptyMessage}</CommandEmpty>
-      )}
+      {empty}
       {shown.length > 0 || openerFilterQuery(openerRows) === null ? (
         <CommandGroup heading={subpage.title}>{rows}</CommandGroup>
       ) : null}
@@ -1885,7 +1896,7 @@ function OpenerRootSearchResults(props: {
   );
   return (
     <>
-      <CommandEmpty>No matches</CommandEmpty>
+      <CommandNoMatch things="results" empty={null} />
       {results.length > 0 ? (
         <CommandGroup data-opener-results-group="true">
           {results.map((result) =>

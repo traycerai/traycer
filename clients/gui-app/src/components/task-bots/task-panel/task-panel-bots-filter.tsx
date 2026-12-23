@@ -2,7 +2,6 @@ import { AttentionContext, tones } from "./task-attention";
 import { use, type ReactNode } from "react";
 import { ListFilter } from "lucide-react";
 import { CornerCountBadge } from "@/components/corner-count-badge";
-import { useHeaderMenuPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -47,9 +46,7 @@ function BotsFilterMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly trigger: ReactNode;
-  readonly side: "top" | "right" | "bottom" | "left";
   readonly align: "start" | "end";
-  readonly avoidCollisions: boolean;
 }): ReactNode {
   const { epicId, tabId } = props;
   const showArchived =
@@ -59,13 +56,7 @@ function BotsFilterMenu(props: {
   return (
     <DropdownMenu>
       {props.trigger}
-      <DropdownMenuContent
-        side={props.side}
-        align={props.align}
-        sideOffset={8}
-        avoidCollisions={props.avoidCollisions}
-        className="w-max max-w-64"
-      >
+      <DropdownMenuContent align={props.align} className="w-max max-w-64">
         {chats.size > 0 && (
           <>
             <DropdownMenuRadioGroup
@@ -178,15 +169,12 @@ export function BotsRailFilter(props: {
   readonly epicId: string;
   readonly tabId: string;
 }): ReactNode {
-  const placement = useHeaderMenuPlacement();
   const count = useBotsFilterCount(props.epicId, props.tabId);
   return (
     <BotsFilterMenu
       epicId={props.epicId}
       tabId={props.tabId}
-      side={placement.side}
-      align={placement.align}
-      avoidCollisions={placement.avoidCollisions}
+      align="end"
       trigger={
         <TooltipWrapper
           label={FILTER_LABEL}
@@ -224,9 +212,7 @@ export function BotsListFilter(props: {
     <BotsFilterMenu
       epicId={props.epicId}
       tabId={props.tabId}
-      side="bottom"
       align="start"
-      avoidCollisions
       trigger={
         <TooltipWrapper
           label={FILTER_LABEL}

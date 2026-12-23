@@ -251,18 +251,17 @@ describe("TaskPanelBotsTab task search", () => {
     ).toBeTruthy();
   });
 
-  it("shows both empty messages when titles and message search have no matches", async () => {
+  it("names messages in the empty state when titles and message search have no matches", async () => {
     const user = userEvent.setup();
     render(<SearchPanel />);
     await user.type(searchInput(), "absent");
-    // The second line comes once the host has answered with nothing.
-    await screen.findByText("…and no messages match.");
+    // Messages are named once the host has answered with nothing.
+    await screen.findByText("No bots, threads or messages match");
     const empty = within(screen.getByTestId("task-panel-bots-search-empty"));
+    expect(empty.getByText("No bots, threads or messages match")).toBeTruthy();
     expect(
-      empty.getByText("No bots or threads match your search."),
+      empty.getByRole("button", { name: /^Search all tasks/ }),
     ).toBeTruthy();
-    expect(empty.getByText("…and no messages match.")).toBeTruthy();
-    expect(empty.getByRole("button", { name: /^All tasks/ })).toBeTruthy();
   });
 
   it("renders a chat search handler error in an alert", async () => {
@@ -358,7 +357,7 @@ describe("TaskPanelBotsTab task search", () => {
     const user = userEvent.setup();
     render(<SearchPanel />);
     await enterQuery(user, "absent");
-    await screen.findByText("…and no messages match.");
+    await screen.findByText("No bots, threads or messages match");
     await answered(1);
     expect(
       screen.queryByRole("button", { name: "Show more matches" }),
@@ -449,7 +448,7 @@ describe("TaskPanelBotsTab task search", () => {
     ]);
     render(<SearchPanel />);
     await enterQuery(user, "passage");
-    await screen.findByText("…and no messages match.");
+    await screen.findByText("No bots, threads or messages match");
     expect(
       screen.queryByRole("region", {
         name: "Other bots and threads in this task",
@@ -610,12 +609,9 @@ describe("TaskPanelBotsTab task search", () => {
     ]);
     render(<SearchPanel />);
     await enterQuery(user, "passage");
-    await screen.findByText("…and no messages match.");
+    await screen.findByText("No bots, threads or messages match");
     const empty = within(screen.getByTestId("task-panel-bots-search-empty"));
-    expect(
-      empty.getByText("No bots or threads match your search."),
-    ).toBeTruthy();
-    expect(empty.getByText("…and no messages match.")).toBeTruthy();
+    expect(empty.getByText("No bots, threads or messages match")).toBeTruthy();
   });
 
   it("hands the query to the all-tasks search from the empty state", async () => {
@@ -625,7 +621,7 @@ describe("TaskPanelBotsTab task search", () => {
     const empty = within(
       await screen.findByTestId("task-panel-bots-search-empty"),
     );
-    await user.click(empty.getByRole("button", { name: /^All tasks/ }));
+    await user.click(empty.getByRole("button", { name: /^Search all tasks/ }));
     const search = useChatSearchStore.getState();
     expect(search.open).toBe(true);
     expect(search.scope).toBe("all-accessible-tasks");

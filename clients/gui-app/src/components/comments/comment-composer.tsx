@@ -323,7 +323,7 @@ export function CommentComposer(props: CommentComposerProps) {
           // height, which also shrinks for the phone keyboard.
           class: cn(
             "tc-editor-prose prose prose-sm dark:prose-invert md-prose max-w-none",
-            "min-h-[3.5rem] max-h-[calc(var(--spacing-safe-dvh)*0.4)] w-full overflow-y-auto rounded-md border border-input bg-background px-3 py-2",
+            "min-h-[3.5rem] max-h-[calc(var(--spacing-safe-dvh)*0.4)] w-full overflow-y-auto rounded-md border border-control-border bg-background px-3 py-2",
             "text-ui-sm leading-relaxed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
           ),
           "data-slot": "comment-composer-editor",

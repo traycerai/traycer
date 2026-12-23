@@ -1292,7 +1292,7 @@ describe("<SideTabStrip />", () => {
 
       const row = screen.getByTestId("tab-epic-e-alpha");
       const needs = within(row).getByTestId("side-tab-needs-you-ping");
-      expect(needs.querySelector("[aria-hidden]")?.textContent).toBe("1");
+      expect(needs.querySelector("[aria-hidden]")?.textContent).toBe("");
       expect(needs.querySelector(".sr-only")?.textContent).toBe("Needs you");
     });
 
@@ -1714,8 +1714,7 @@ describe("<SideTabStrip />", () => {
     await renderStrip("/elsewhere", LEFT_STRIP);
 
     fireEvent.contextMenu(screen.getByTestId("tab-epic-e-alpha"));
-    expect(await screen.findByText("Close other tabs")).toBeDefined();
-    fireEvent.click(screen.getByText("Rename"));
+    fireEvent.click(await screen.findByText("Rename"));
 
     const input = await screen.findByTestId("tab-title-input-epic-e-alpha");
     expect((input as HTMLInputElement).value).toBe("Alpha");
@@ -3110,7 +3109,7 @@ describe("<SideTabStrip />", () => {
     expect(strip.className).toContain("[-webkit-app-region:drag]");
 
     fireEvent.contextMenu(screen.getByTestId("tab-epic-e-alpha"));
-    await screen.findByText("Close other tabs");
+    await screen.findByRole("menu");
 
     expect(strip.className).toContain("[-webkit-app-region:no-drag]");
     expect(strip.className).not.toContain("[-webkit-app-region:drag]");
@@ -4508,7 +4507,7 @@ describe("<SideTabStrip />", () => {
           };
         };
         expect(pills("e-alpha")).toEqual({
-          needs: ["1", "1 needs you"],
+          needs: ["", "1 needs you"],
           failed: null,
         });
         expect(pills("e-beta")).toEqual({
@@ -4516,7 +4515,7 @@ describe("<SideTabStrip />", () => {
           failed: ["1", "Failed"],
         });
         expect(pills("e-gamma")).toEqual({
-          needs: ["1", "1 needs you"],
+          needs: ["", "1 needs you"],
           failed: ["1", "Failed"],
         });
         expect(pills("e-delta")).toEqual({ needs: null, failed: null });
@@ -4650,7 +4649,7 @@ describe("<SideTabStrip />", () => {
             screen.getByTestId("tab-epic-e-alpha"),
           ).getByTestId("side-tab-needs-you-ping");
           expect(ping.dataset["pingCount"]).toBe("1");
-          expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
+          expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("");
           expect(ping.querySelector(".sr-only")?.textContent).toBe(
             "1 needs you",
           );
@@ -4684,7 +4683,7 @@ describe("<SideTabStrip />", () => {
             screen.getByTestId("tab-epic-e-alpha"),
           ).getByTestId("side-tab-needs-you-ping");
           expect(ping.dataset["pingCount"]).toBe("1");
-          expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
+          expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("");
           expect(ping.querySelector(".sr-only")?.textContent).toBe("Needs you");
         } finally {
           disposeAllChatSessions();
@@ -4974,7 +4973,7 @@ describe("<SideTabStrip />", () => {
         expect(
           within(alpha).queryByTestId("side-tab-needs-you-ping"),
         ).toBeNull();
-        expect(betaPing.querySelector("[aria-hidden]")?.textContent).toBe("1");
+        expect(betaPing.querySelector("[aria-hidden]")?.textContent).toBe("");
         const betaRenders = needsYouRenderProbe.rowCalls["e-beta"] ?? 0;
         const mapCalls = needsYouRenderProbe.countMapCalls;
 
@@ -4990,7 +4989,7 @@ describe("<SideTabStrip />", () => {
             within(alpha)
               .getByTestId("side-tab-needs-you-ping")
               .querySelector("[aria-hidden]")?.textContent,
-          ).toBe("1");
+          ).toBe("");
         });
         const alphaRendersAfterAdd =
           needsYouRenderProbe.rowCalls["e-alpha"] ?? 0;
@@ -5019,7 +5018,7 @@ describe("<SideTabStrip />", () => {
           betaRendersAfterAdd,
         );
         expect(needsYouRenderProbe.countMapCalls - mapCallsAfterAdd).toBe(1);
-        expect(betaPing.querySelector("[aria-hidden]")?.textContent).toBe("1");
+        expect(betaPing.querySelector("[aria-hidden]")?.textContent).toBe("");
         expect(alpha.isConnected).toBe(true);
         expect(beta.isConnected).toBe(true);
         cleanup();

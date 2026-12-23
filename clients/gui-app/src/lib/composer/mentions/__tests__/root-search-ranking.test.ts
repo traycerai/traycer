@@ -21,7 +21,7 @@ function entry(fields: {
     searchText: null,
     disabledReason: null,
     icon: createElement("span"),
-    action: { kind: "back" },
+    action: { kind: "navigate", step: { kind: "root" } },
     updatedAt: null,
     archived: false,
     dormant: false,

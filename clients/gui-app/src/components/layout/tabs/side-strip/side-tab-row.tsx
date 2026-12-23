@@ -32,9 +32,7 @@ import {
   SIDE_SPLIT_HALF_FOCUSED_CLASS,
   SIDE_SPLIT_HALF_REST_CLASS,
   SIDE_SPLIT_PREVIEW_TILE_CLASS,
-  SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_DROP_LINE_SEAT_CLASS,
-  SIDE_TAB_HOVER_CLASS,
   SIDE_TAB_TILE_PINGS_POSITION_CLASS,
   SIDE_TAB_ROW_CLASS,
   SIDE_TAB_TWO_LINE_ROW_CLASS,
@@ -51,6 +49,10 @@ import {
 } from "./side-strip-tokens";
 import { UnreadWord } from "./unread-word";
 import { useTouchPress } from "./use-touch-press";
+import {
+  LIST_ROW_HOVER_CLASS,
+  LIST_ROW_SELECTED_CLASS,
+} from "@/components/ui/list-row";
 export type SideTabRowVariant = "expanded" | "collapsed";
 
 /**
@@ -406,7 +408,7 @@ function expandedFill(
   const half = props.shape !== "row";
   if (props.active) {
     return cn(
-      half ? SIDE_SPLIT_HALF_FOCUSED_CLASS : SIDE_TAB_ACTIVE_CLASS,
+      half ? SIDE_SPLIT_HALF_FOCUSED_CLASS : LIST_ROW_SELECTED_CLASS,
       "text-foreground",
     );
   }
@@ -419,7 +421,7 @@ function expandedFill(
     !phonePlainRow &&
     (props.section === null || props.section.title === "muted");
   return cn(
-    half ? SIDE_SPLIT_HALF_REST_CLASS : SIDE_TAB_HOVER_CLASS,
+    half ? SIDE_SPLIT_HALF_REST_CLASS : LIST_ROW_HOVER_CLASS,
     quiet ? "text-muted-foreground hover:text-foreground" : "text-foreground",
   );
 }
@@ -576,6 +578,7 @@ function CornerPings(props: { readonly counts: SideTabRowProps["counts"] }) {
       <TaskCountPings
         needsYou={needsYou}
         failed={failed}
+        dotOnly
         testIdPrefix="side-tab-tile"
       />
     </span>

@@ -234,9 +234,7 @@ describe("switcher Artifacts narrowing", () => {
     useLeftPanelStore.getState().toggleArtifactStatus(EPIC_ID, 2);
     view.rerender(<SwitcherArtifactsList {...PROPS} />);
     expect(renderedArtifactNames()).toEqual([]);
-    expect(
-      screen.getByText("No matches for the current filters."),
-    ).toBeDefined();
+    expect(screen.getByText("No artifacts match")).toBeDefined();
     expect(
       screen.getByText("Status, Type, or Read state may be hiding artifacts."),
     ).toBeDefined();
@@ -244,7 +242,7 @@ describe("switcher Artifacts narrowing", () => {
 
   it("keeps the plain empty state when no filter is on", () => {
     render(<SwitcherArtifactsList {...PROPS} />);
-    expect(screen.getByText("No artifacts yet.")).toBeDefined();
+    expect(screen.getByText("No artifacts yet")).toBeDefined();
   });
 
   it("orders by the epic's artifact sort", () => {
@@ -381,8 +379,8 @@ describe("switcher Artifacts search", () => {
       response: { results: [], outcome: "ready", truncated: false },
     });
     view.rerender(<SwitcherArtifactsList {...PROPS} />);
-    expect(screen.getAllByText("No artifacts match your search.")).toHaveLength(
-      2,
-    );
+    // The live region for a screen reader, and the visible state.
+    expect(screen.getByText("No artifacts match your search.")).toBeDefined();
+    expect(screen.getByText("No artifacts match")).toBeDefined();
   });
 });

@@ -12,6 +12,10 @@ import {
 import { useSurfaceOverlayContainerEl } from "@/providers/surface-overlay-container-context";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
+import {
+  DisabledItemReason,
+  DisabledReasonText,
+} from "@/components/ui/disabled-reason";
 import { MenuOpenMarker } from "@/components/ui/open-menus";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
 
@@ -163,23 +167,54 @@ function DropdownMenuItem({
   className,
   inset,
   variant = "default",
+  disabledReason = null,
+  onSelect,
+  children,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Item> & {
   inset?: boolean;
   variant?: "default" | "destructive" | "muted";
+  /** Turns the item off and says why (see `ui/disabled-reason.tsx`). */
+  disabledReason?: string | null;
 }) {
-  return (
+  const reasonId = React.useId();
+  const off = disabledReason !== null;
+  const item = (
     <DropdownMenuPrimitive.Item
       data-slot="dropdown-menu-item"
       data-inset={inset}
       data-variant={variant}
       className={cn(
-        "group/dropdown-menu-item relative flex cursor-default aria-[current=true]:bg-primary/10 items-center gap-1.5 rounded-md px-1.5 py-1 text-ui-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-[variant=muted]:text-muted-foreground data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 group-data-[appearance=touch-menu]/dropdown-menu-content:min-h-11 group-data-[appearance=touch-menu]/dropdown-menu-content:gap-3 group-data-[appearance=touch-menu]/dropdown-menu-content:rounded-2xl group-data-[appearance=touch-menu]/dropdown-menu-content:px-3 group-data-[appearance=touch-menu]/dropdown-menu-content:py-2.5 group-data-[appearance=touch-menu]/dropdown-menu-content:text-ui group-data-[appearance=touch-menu]/dropdown-menu-content:leading-snug group-data-[appearance=touch-menu]/dropdown-menu-content:active:bg-foreground/8 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 group-data-[appearance=touch-menu]/dropdown-menu-content:[&_svg:not([class*='size-'])]:size-4.5 data-[variant=destructive]:*:[svg]:text-destructive",
+        "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-ui-sm outline-hidden select-none focus:bg-row-highlight focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-[variant=muted]:text-muted-foreground data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 group-data-[appearance=touch-menu]/dropdown-menu-content:min-h-11 group-data-[appearance=touch-menu]/dropdown-menu-content:gap-3 group-data-[appearance=touch-menu]/dropdown-menu-content:rounded-2xl group-data-[appearance=touch-menu]/dropdown-menu-content:px-3 group-data-[appearance=touch-menu]/dropdown-menu-content:py-2.5 group-data-[appearance=touch-menu]/dropdown-menu-content:text-ui group-data-[appearance=touch-menu]/dropdown-menu-content:leading-snug group-data-[appearance=touch-menu]/dropdown-menu-content:active:bg-foreground/8 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 group-data-[appearance=touch-menu]/dropdown-menu-content:[&_svg:not([class*='size-'])]:size-4.5 data-[variant=destructive]:*:[svg]:text-destructive",
         className,
       )}
       {...props}
-    />
+      {...(off
+        ? { "aria-disabled": true, "aria-describedby": reasonId }
+        : undefined)}
+      onSelect={off ? preventSelect : onSelect}
+    >
+      {off ? (
+        <>
+          {children}
+          <DisabledReasonText id={reasonId} reason={disabledReason} />
+        </>
+      ) : (
+        // Alone, because `asChild` takes exactly one child.
+        children
+      )}
+    </DropdownMenuPrimitive.Item>
   );
+  return off ? (
+    <DisabledItemReason reason={disabledReason}>{item}</DisabledItemReason>
+  ) : (
+    item
+  );
+}
+
+/** An item that is off keeps its menu open, as a `disabled` one does. */
+function preventSelect(event: Event): void {
+  event.preventDefault();
 }
 
 function DropdownMenuCheckboxItem({
@@ -192,8 +227,8 @@ function DropdownMenuCheckboxItem({
 }: React.ComponentProps<typeof DropdownMenuPrimitive.CheckboxItem> & {
   inset?: boolean;
   /**
-   * `box` leads the row with a checkbox and leaves a ticked row unshaded, for
-   * a list where any number can be ticked; the default trails a check.
+   * `box` leads the row with a checkbox, for a list where any number can be
+   * ticked; the default trails a check.
    */
   indicator?: "check" | "box";
 }) {
@@ -203,8 +238,8 @@ function DropdownMenuCheckboxItem({
       data-slot="dropdown-menu-checkbox-item"
       data-inset={inset}
       className={cn(
-        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pl-1.5 text-ui-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground focus:**:text-accent-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
-        box ? "gap-2 pr-1.5" : "pr-8 data-[state=checked]:bg-foreground/5",
+        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pl-1.5 text-ui-sm outline-hidden select-none focus:bg-row-highlight focus:text-accent-foreground focus:**:text-accent-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        box ? "gap-2 pr-1.5" : "pr-8",
         className,
       )}
       checked={checked}
@@ -260,7 +295,7 @@ function DropdownMenuRadioItem({
       data-slot="dropdown-menu-radio-item"
       data-inset={inset}
       className={cn(
-        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 text-ui-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground focus:**:text-accent-foreground data-inset:pl-7 data-[state=checked]:bg-foreground/5 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 text-ui-sm outline-hidden select-none focus:bg-row-highlight focus:text-accent-foreground focus:**:text-accent-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}
@@ -310,7 +345,12 @@ function DropdownMenuSeparator({
   return (
     <DropdownMenuPrimitive.Separator
       data-slot="dropdown-menu-separator"
-      className={cn("-mx-1 my-1 h-px bg-border", className)}
+      className={cn(
+        // An item left out must not leave its divider at an end of the menu or
+        // beside another one.
+        "-mx-1 my-1 h-px bg-border first:hidden last:hidden has-[+[data-slot=dropdown-menu-separator]]:hidden",
+        className,
+      )}
       {...props}
     />
   );
@@ -351,7 +391,7 @@ function DropdownMenuSubTrigger({
       data-slot="dropdown-menu-sub-trigger"
       data-inset={inset}
       className={cn(
-        "flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-ui-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-open:bg-accent data-open:text-accent-foreground pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-ui-sm outline-hidden select-none focus:bg-row-highlight focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-open:bg-row-highlight data-open:text-accent-foreground pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}

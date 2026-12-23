@@ -68,13 +68,13 @@ function openThread(id: string): void {
 }
 
 function lit(row: HTMLElement): boolean {
-  return row.classList.contains("bg-foreground/6");
+  return row.classList.contains("bg-foreground/8");
 }
 
 function expectNoFilledWrapper(row: HTMLElement): void {
   let ancestor = row.parentElement;
   while (ancestor !== null) {
-    expect(ancestor.classList.contains("bg-foreground/6")).toBe(false);
+    expect(ancestor.classList.contains("bg-foreground/8")).toBe(false);
     ancestor = ancestor.parentElement;
   }
 }

@@ -86,7 +86,7 @@ test.describe("the installed phone drawer at 320px", () => {
 
     const needs = row.getByTestId("mobile-nav-task-needs-you-ping");
     const failed = row.getByTestId("mobile-nav-task-failed-ping");
-    await expect(needs.locator("[aria-hidden]")).toHaveText("2");
+    await expect(needs.locator("[aria-hidden]").first()).toHaveText("2");
     await expect(needs.locator(".sr-only")).toHaveText("2 need you");
     await expect(failed.locator("[aria-hidden]")).toHaveText("1");
     await expect(failed.locator(".sr-only")).toHaveText("Failed");

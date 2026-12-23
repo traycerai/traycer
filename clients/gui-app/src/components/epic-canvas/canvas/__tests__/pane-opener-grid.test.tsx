@@ -181,7 +181,7 @@ describe("PaneOpener categorized root", () => {
     await waitFor(() => {
       expect(backButton()).not.toBeNull();
     });
-    expect(searchInput().getAttribute("placeholder")).toBe("Bots");
+    expect(screen.getByText("Bots")).not.toBeNull();
     await waitFor(() => {
       expect(selectedName()).toBe("New bot");
     });
@@ -304,13 +304,13 @@ describe("PaneOpener categorized root", () => {
     });
   });
 
-  it("shows No matches when nothing fits, and Enter then opens nothing", () => {
+  it("says nothing matched when nothing fits, and Enter then opens nothing", () => {
     const { container } = renderRoot("tab-empty", "group-empty");
 
     fireEvent.change(searchInput(), { target: { value: "zzzzqx" } });
     fireEvent.keyDown(searchInput(), { key: "Enter" });
 
-    expect(screen.getByText("No matches")).not.toBeNull();
+    expect(screen.getByText(/^No .+ match/)).not.toBeNull();
     expect(screen.queryAllByRole("option")).toHaveLength(0);
     expect(layoutOf(container)).toBe("list");
     expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();

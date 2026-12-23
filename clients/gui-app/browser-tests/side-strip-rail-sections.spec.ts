@@ -46,7 +46,7 @@ async function expectPaintedTilePing(
 ): Promise<void> {
   const ping = task.getByTestId(`side-tab-tile-${kind}-ping`);
   await expect(ping).toBeVisible();
-  const pill = ping.locator("[aria-hidden]");
+  const pill = ping.locator(".rounded-full");
   await expect(pill).toBeVisible();
   const painted = await pill.evaluate((element) => {
     const rect = element.getBoundingClientRect();
@@ -63,8 +63,10 @@ async function expectPaintedTilePing(
           : Number(getComputedStyle(pingLayer).zIndex),
     };
   });
-  expect(painted.width).toBeGreaterThanOrEqual(16);
-  expect(painted.height).toBeGreaterThanOrEqual(16);
+  // The Needs you dot, or the red pill with its count.
+  const size = kind === "needs-you" ? 6 : 16;
+  expect(painted.width).toBeGreaterThanOrEqual(size);
+  expect(painted.height).toBeGreaterThanOrEqual(size);
   const tokenClass = kind === "needs-you" ? "bg-warning" : "bg-destructive";
   const tokenColor = await page.evaluate((className) => {
     const sample = document.createElement("span");
@@ -88,7 +90,9 @@ async function expectPaintedTilePing(
 
   const hitChecks = await pill.evaluate((element) => {
     const rect = element.getBoundingClientRect();
-    const diagonal = 6 / Math.sqrt(2);
+    // One pixel inside the circle, whatever its size.
+    const edge = rect.height / 2 - 1;
+    const diagonal = (edge - 1) / Math.sqrt(2);
     const previousPointerEvents = element.style.pointerEvents;
     const bridge = document.querySelector<HTMLElement>(
       "[data-sheet-join-bridge][data-join-active]",
@@ -103,15 +107,15 @@ async function expectPaintedTilePing(
       [-diagonal, diagonal],
       [diagonal, diagonal],
     ];
-    const edgeDiagonal = 7 / Math.sqrt(2);
+    const edgeDiagonal = edge / Math.sqrt(2);
     points.push(
-      [0, -7],
+      [0, -edge],
       [edgeDiagonal, -edgeDiagonal],
-      [7, 0],
+      [edge, 0],
       [edgeDiagonal, edgeDiagonal],
-      [0, 7],
+      [0, edge],
       [-edgeDiagonal, edgeDiagonal],
-      [-7, 0],
+      [-edge, 0],
       [-edgeDiagonal, -edgeDiagonal],
     );
     try {

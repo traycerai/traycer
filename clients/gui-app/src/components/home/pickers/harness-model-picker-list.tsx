@@ -24,6 +24,8 @@ interface HarnessModelPickerListProps {
   readonly activeRowId: string;
   readonly hoveredRowId: string;
   readonly hasQuery: boolean;
+  readonly query: string;
+  readonly onClearQuery: () => void;
   readonly initialTopMostItemIndex: IndexLocationWithAlign;
   readonly catalogLoading: boolean;
   readonly catalogError: boolean;
@@ -89,6 +91,8 @@ export function HarnessModelPickerList(
     catalogError,
     hostUnavailableLabel,
     hasQuery,
+    query: props.query,
+    onClearQuery: props.onClearQuery,
     activeProvider,
     activeProviderState,
     localSignInShown,

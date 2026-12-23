@@ -28,9 +28,7 @@ import { TaskCountPings } from "./count-ping";
 import { SideTabFailedChip } from "./side-tab-failed-chip";
 import {
   SELECTED_NAME_CLASS,
-  SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_CARD_OPEN_CLASS,
-  SIDE_TAB_HOVER_CLASS,
   SIDE_TAB_SESSION_ACTIVE_CLASS,
   SIDE_TAB_TITLE_CLASS,
   TASK_ROW_CONTAINER_CLASS,
@@ -48,6 +46,11 @@ import {
 import type { TaskFailures } from "./task-failures";
 import { UnreadWord } from "./unread-word";
 import { useTouchPress } from "./use-touch-press";
+import {
+  LIST_ROW_HOVER_CLASS,
+  LIST_ROW_SELECTED_CLASS,
+} from "@/components/ui/list-row";
+import { NeedsYouDot } from "@/components/needs-you-dot";
 
 /**
  * One open tab in the task list, as paint only: one line, the same height
@@ -608,7 +611,7 @@ function rowFill(selected: boolean, session: "active" | "rest" | null): string {
   if (session === "active") {
     return cn(SIDE_TAB_SESSION_ACTIVE_CLASS, SESSION_TAB_LABEL_CLASS);
   }
-  return selected ? SIDE_TAB_ACTIVE_CLASS : SIDE_TAB_HOVER_CLASS;
+  return selected ? LIST_ROW_SELECTED_CLASS : LIST_ROW_HOVER_CLASS;
 }
 
 /** A row's classes: on the row, on its frame, and on its name. */
@@ -867,6 +870,7 @@ function TaskRowMarks(props: {
           needsYouCount > 0 ? { count: needsYouCount, counted: true } : null
         }
         failed={failed}
+        dotOnly={false}
         testIdPrefix="task-row"
       />
     </span>
@@ -970,12 +974,6 @@ export function FailedMark(props: {
       <FailedIcon />
       <span className="sr-only">Failed</span>
     </span>
-  );
-}
-
-export function NeedsYouDot(): ReactNode {
-  return (
-    <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
   );
 }
 

@@ -213,7 +213,7 @@ describe("PaneOpener loading and error notices while filtering", () => {
 
     fireEvent.change(searchInput(), { target: { value: "maple" } });
     expect(screen.getByText("Loading threads…")).not.toBeNull();
-    expect(screen.queryByText("No matches")).toBeNull();
+    expect(screen.queryByText(/^No .+ match/)).toBeNull();
 
     state.threadsStatus = "error";
     rerender(
@@ -225,7 +225,7 @@ describe("PaneOpener loading and error notices while filtering", () => {
       />,
     );
     expect(screen.getByText("Couldn’t load threads.")).not.toBeNull();
-    expect(screen.queryByText("No matches")).toBeNull();
+    expect(screen.queryByText(/^No .+ match/)).toBeNull();
 
     state.threadsStatus = "empty";
     rerender(
@@ -236,7 +236,7 @@ describe("PaneOpener loading and error notices while filtering", () => {
         active
       />,
     );
-    expect(screen.getByText("No matches")).not.toBeNull();
+    expect(screen.getByText(/^No .+ match/)).not.toBeNull();
     expect(screen.queryByText("Loading threads…")).toBeNull();
     expect(screen.queryByText("Couldn’t load threads.")).toBeNull();
   });
@@ -248,7 +248,7 @@ describe("PaneOpener loading and error notices while filtering", () => {
 
     fireEvent.change(searchInput(), { target: { value: "maple" } });
     expect(screen.getByText("Loading workers…")).not.toBeNull();
-    expect(screen.queryByText("No matches")).toBeNull();
+    expect(screen.queryByText(/^No .+ match/)).toBeNull();
 
     state.workersStatus = "error";
     rerender(
@@ -260,7 +260,7 @@ describe("PaneOpener loading and error notices while filtering", () => {
       />,
     );
     expect(screen.getByText("Couldn’t load workers.")).not.toBeNull();
-    expect(screen.queryByText("No matches")).toBeNull();
+    expect(screen.queryByText(/^No .+ match/)).toBeNull();
 
     state.workersStatus = "empty";
     rerender(
@@ -271,7 +271,7 @@ describe("PaneOpener loading and error notices while filtering", () => {
         active
       />,
     );
-    expect(screen.getByText("No matches")).not.toBeNull();
+    expect(screen.getByText(/^No .+ match/)).not.toBeNull();
     expect(screen.queryByText("Loading workers…")).toBeNull();
     expect(screen.queryByText("Couldn’t load workers.")).toBeNull();
   });

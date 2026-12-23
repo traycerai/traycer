@@ -353,7 +353,12 @@ function DocumentPreviewOverflowMenu(
         {/* Zoom is a repeated gesture - keep the menu open across picks so
             three steps in is three clicks, not three menu reopenings. */}
         <DropdownMenuItem
-          disabled={!props.zoom.ready || !props.zoom.canZoomIn}
+          disabled={!props.zoom.ready}
+          disabledReason={
+            props.zoom.ready && !props.zoom.canZoomIn
+              ? "As close as it goes"
+              : null
+          }
           onSelect={(event) => {
             event.preventDefault();
             props.zoom.onZoomIn();
@@ -363,7 +368,12 @@ function DocumentPreviewOverflowMenu(
           Zoom in
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={!props.zoom.ready || !props.zoom.canZoomOut}
+          disabled={!props.zoom.ready}
+          disabledReason={
+            props.zoom.ready && !props.zoom.canZoomOut
+              ? "As far out as it goes"
+              : null
+          }
           onSelect={(event) => {
             event.preventDefault();
             props.zoom.onZoomOut();

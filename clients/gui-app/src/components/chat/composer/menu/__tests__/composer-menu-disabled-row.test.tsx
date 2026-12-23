@@ -61,7 +61,7 @@ function mentionEntry(
     searchText: null,
     disabledReason,
     icon: <span />,
-    action: { kind: "back" },
+    action: { kind: "navigate", step: { kind: "root" } },
     updatedAt: null,
     archived: false,
     dormant: false,

@@ -217,7 +217,7 @@ describe("Bots and Threads steps", () => {
       stepFor("bots"),
       context({ botEntries: BOTS }),
     );
-    expect(labels(rows)).toEqual(["Back", "Release bot", "Build bot"]);
+    expect(labels(rows)).toEqual(["Release bot", "Build bot"]);
   });
 
   it("starts the Threads step with Back and keeps the given order with an empty query", () => {
@@ -225,7 +225,7 @@ describe("Bots and Threads steps", () => {
       stepFor("threads"),
       context({ threadEntries: THREADS }),
     );
-    expect(labels(rows)).toEqual(["Back", "Cache thread", "Lint thread"]);
+    expect(labels(rows)).toEqual(["Cache thread", "Lint thread"]);
   });
 
   it("reports no real-match count for a step", () => {
@@ -246,7 +246,7 @@ describe("Bots and Threads steps", () => {
       stepFor("bots"),
       context({ botEntries: bots, query: "build" }),
     );
-    expect(labels(rows)).toEqual(["Back", "Build bot", "Rebuild helper"]);
+    expect(labels(rows)).toEqual(["Build bot", "Rebuild helper"]);
   });
 
   it("keeps the given order for rows that match equally", () => {
@@ -258,7 +258,7 @@ describe("Bots and Threads steps", () => {
       stepFor("bots"),
       context({ botEntries: bots, query: "build" }),
     );
-    expect(labels(rows)).toEqual(["Back", "Build two", "Build one"]);
+    expect(labels(rows)).toEqual(["Build two", "Build one"]);
   });
 
   it("ranks the Threads step by label match and keeps the given order on a tie", () => {
@@ -271,7 +271,7 @@ describe("Bots and Threads steps", () => {
       stepFor("threads"),
       context({ threadEntries: threads, query: "lint" }),
     );
-    expect(labels(rows)).toEqual(["Back", "Lint b", "Lint a", "Old lint pass"]);
+    expect(labels(rows)).toEqual(["Lint b", "Lint a", "Old lint pass"]);
   });
 
   it("drops rows that do not match the query", () => {
@@ -279,7 +279,7 @@ describe("Bots and Threads steps", () => {
       stepFor("bots"),
       context({ botEntries: BOTS, query: "zzzz" }),
     );
-    expect(labels(rows)).toEqual(["Back"]);
+    expect(labels(rows)).toEqual([]);
   });
 
   it("lists nothing in a step outside a task", () => {
@@ -287,7 +287,7 @@ describe("Bots and Threads steps", () => {
       stepFor("bots"),
       context({ currentEpicId: null, botEntries: BOTS }),
     );
-    expect(labels(rows)).toEqual(["Back"]);
+    expect(labels(rows)).toEqual([]);
   });
 
   it("titles the steps", () => {
@@ -423,7 +423,6 @@ describe("the @ menu of a real task", () => {
       const chats = [BOT, WORKER_OF_BOT, ...unlisted];
       expect(rootSearchIds(chats, query)).toEqual([`chat:epic-1:${foundId}`]);
       expect(labels(workersStep(chats, NO_ARTIFACTS))).toEqual([
-        "Back",
         "Review worker",
       ]);
     },
@@ -436,7 +435,7 @@ describe("the @ menu of a real task", () => {
       updatedAt: 20,
     });
     const rows = workersStep([BOT, WORKER_OF_BOT, nested], NO_ARTIFACTS);
-    expect(labels(rows)).toEqual(["Back", "Review worker", "Nested worker"]);
+    expect(labels(rows)).toEqual(["Review worker", "Nested worker"]);
     expect(rowFor(rows, "Review worker").action).toMatchObject({
       kind: "complete",
       mention: {
@@ -457,7 +456,7 @@ describe("the @ menu of a real task", () => {
       [BOT, WORKER_OF_BOT, artifactChat],
       [artifactProjection("spec-1")],
     );
-    expect(labels(rows)).toEqual(["Back", "Review worker", "Spec discussion"]);
+    expect(labels(rows)).toEqual(["Review worker", "Spec discussion"]);
   });
 
   it("offers each chat once in root search", () => {
@@ -598,6 +597,6 @@ describe("completing a Bots or Threads row", () => {
       stepFor("bots"),
       context({ botEntries: [AGENT_LIST[0]] }),
     );
-    expect(ids(rows).slice(1)).toEqual(["chat:epic-1:bot-a"]);
+    expect(ids(rows)).toEqual(["chat:epic-1:bot-a"]);
   });
 });

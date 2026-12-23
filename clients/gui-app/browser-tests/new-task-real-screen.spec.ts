@@ -216,7 +216,7 @@ function startRecording(page: Page): Promise<void> {
             ?.parentElement?.textContent.trim() ?? null,
         artifactsHeading: rectOrNull(artifacts),
         artifactsEmpty:
-          section("artifacts")?.textContent.includes("No artifacts yet.") ===
+          section("artifacts")?.textContent.includes("No artifacts yet") ===
           true,
         terminalsText: section("terminals")?.textContent ?? null,
         terminalsHeading: rectOrNull(heading("terminals")),
@@ -524,7 +524,7 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
       /bots\s*1$/i,
     );
     expect(frame.terminalsText, `empty Terminals ${where}`).toBe(
-      "TerminalsNo terminals yet.",
+      "TerminalsNo terminals yet",
     );
     // The bot row says Working and Add folder stays through the epic snapshot's
     // record for it (titled Inspect project), the chat's own snapshot and the

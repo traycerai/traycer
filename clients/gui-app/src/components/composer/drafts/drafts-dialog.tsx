@@ -7,6 +7,7 @@ import { DraftDetail } from "@/components/composer/drafts/draft-detail";
 import { DraftRow } from "@/components/composer/drafts/draft-row";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -280,11 +281,12 @@ export function DraftsDialog(
               </div>
               <CommandList className="max-h-none min-h-0 flex-1">
                 {visibleRows.length === 0 ? (
-                  <p className="py-6 text-center text-ui-sm text-muted-foreground">
-                    {rows.length === 0
-                      ? "No drafts yet. Messages you don't send are kept here."
-                      : "No drafts match"}
-                  </p>
+                  <NoDrafts
+                    any={rows.length > 0}
+                    search={search}
+                    onClearSearch={() => setSearch("")}
+                    onClearFilter={() => changeFilter(ALL_DRAFTS)}
+                  />
                 ) : (
                   <CommandGroup>
                     {visibleRows.map((row) => (
@@ -347,5 +349,32 @@ function FilterOption(props: {
       />
       {props.label}
     </label>
+  );
+}
+
+function NoDrafts(props: {
+  /** Whether there are drafts that the search or the filter hides. */
+  readonly any: boolean;
+  readonly search: string;
+  readonly onClearSearch: () => void;
+  readonly onClearFilter: () => void;
+}) {
+  if (!props.any) {
+    return (
+      <p className="py-6 text-center text-ui-sm text-muted-foreground">
+        No drafts yet. Messages you don&apos;t send are kept here.
+      </p>
+    );
+  }
+  const searching = props.search.trim() !== "";
+  return (
+    <NoMatchState
+      things="drafts"
+      query={searching ? props.search : null}
+      note={null}
+      onClear={searching ? props.onClearSearch : props.onClearFilter}
+      size="inline"
+      testId={undefined}
+    />
   );
 }

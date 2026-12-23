@@ -678,9 +678,7 @@ describe("PrPanelBody card list", () => {
       await emitSnapshot(epicId, []);
 
       const empty = await screen.findByTestId("pr-panel-empty");
-      expect(empty.textContent).toContain(
-        "No pull requests found for this task yet",
-      );
+      expect(empty.textContent).toContain("No pull requests yet");
       expect(screen.queryByTestId("pr-panel-filtered-empty")).toBeNull();
     });
   });

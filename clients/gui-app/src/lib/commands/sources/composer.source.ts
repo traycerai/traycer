@@ -425,16 +425,18 @@ function profilesOfHarness(
 
 function useProviderSubpageItems(): ReadonlyArray<CommandItem> {
   const catalog = useFocusedComposerCatalog();
+  const selection = useFocusedComposerEntry()?.catalogSelection;
   const providers = useProvidersListForClient(useFocusedComposerClient(), {
     enabled: true,
     subscribed: true,
   }).data?.providers;
   return useMemo(
     () =>
-      paletteProviderOrder(catalog.harnesses, providers).map((provider) =>
-        buildProviderItem(provider, profilesOfHarness(providers, provider)),
-      ),
-    [catalog.harnesses, providers],
+      paletteProviderOrder(catalog.harnesses, providers).map((provider) => ({
+        ...buildProviderItem(provider, profilesOfHarness(providers, provider)),
+        current: provider.id === selection?.harnessId,
+      })),
+    [catalog.harnesses, providers, selection],
   );
 }
 
@@ -446,6 +448,7 @@ function useProviderSubpageItems(): ReadonlyArray<CommandItem> {
  */
 function useModelSubpageItems(): ReadonlyArray<CommandItem> {
   const catalog = useFocusedComposerCatalog();
+  const selection = useFocusedComposerEntry()?.catalogSelection;
   const providers = useProvidersListForClient(useFocusedComposerClient(), {
     enabled: true,
     subscribed: true,
@@ -457,9 +460,14 @@ function useModelSubpageItems(): ReadonlyArray<CommandItem> {
         const profiles = profilesOfHarness(providers, provider);
         return provider.models
           .filter((model) => !modelProviderHidden(model, hidden))
-          .map((model) => buildModelItem(provider, model, profiles));
+          .map((model) => ({
+            ...buildModelItem(provider, model, profiles),
+            current:
+              provider.id === selection?.harnessId &&
+              model.slug === selection.modelSlug,
+          }));
       }),
-    [catalog.harnesses, providers],
+    [catalog.harnesses, providers, selection],
   );
 }
 

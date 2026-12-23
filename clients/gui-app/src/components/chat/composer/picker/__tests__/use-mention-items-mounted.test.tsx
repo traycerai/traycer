@@ -387,10 +387,10 @@ describe("useMentionItems mounted publication", () => {
         workspacePath: null,
       }),
     );
-    expect(ids()).toEqual(["mention-back", "user:ada"]);
+    expect(ids()).toEqual(["user:ada"]);
     stableMocks.authState.status = "signed-out";
     rerender();
-    expect(ids()).toEqual(["mention-back"]);
+    expect(ids()).toEqual([]);
   });
 
   it("withdraws a teammate even while a workspace refresh holds the root results", () => {
@@ -469,11 +469,10 @@ describe("useMentionItems mounted publication", () => {
     );
     await waitFor(() =>
       expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
-        "mention-back",
         "host:offline-1",
       ]),
     );
-    expect(pickerStore.getState().items[1]).toMatchObject({
+    expect(pickerStore.getState().items[0]).toMatchObject({
       entry: { action: { kind: "complete", mention: { hostId: "offline-1" } } },
     });
   });
@@ -576,7 +575,6 @@ describe("useMentionItems mounted publication", () => {
 
     await waitFor(() => {
       expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
-        "mention-back",
         "file:provider",
       ]);
     });
@@ -657,10 +655,7 @@ describe("useMentionItems mounted publication", () => {
       await waitFor(() => {
         expect(pickerStore.getState().itemsForStepId).toBe("artifacts:root:");
       });
-      const offered = pickerStore
-        .getState()
-        .items.map((item) => item.id)
-        .filter((id) => id !== "mention-back");
+      const offered = pickerStore.getState().items.map((item) => item.id);
       cleanup();
       return offered;
     }
@@ -701,7 +696,6 @@ describe("useMentionItems mounted publication", () => {
       act(() => pickerStore.getState().setStep(WORKERS_STEP));
       await waitFor(() => {
         expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
-          "mention-back",
           "chat:epic-1:worker-1",
         ]);
       });

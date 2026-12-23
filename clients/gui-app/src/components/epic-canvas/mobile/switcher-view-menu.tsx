@@ -160,7 +160,7 @@ export function SwitcherArtifactsViewMenu(props: { readonly epicId: string }) {
       <ArtifactDetailContent detail="read" {...detailProps} />
       <DropdownMenuSeparator />
       <DropdownMenuItem
-        disabled={unreadArtifacts.length === 0}
+        disabledReason={unreadArtifacts.length === 0 ? "Nothing unread" : null}
         data-testid="switcher-artifacts-mark-all-read"
         onSelect={() => {
           unreadArtifacts.forEach((artifact) => {

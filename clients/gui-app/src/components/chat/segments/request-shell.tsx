@@ -13,6 +13,7 @@ import { useLiveActivityPromote } from "@/components/chat/segments/live-activity
 import { useMessageTime } from "@/lib/relative-time";
 import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
 import { cn } from "@/lib/utils";
+import { NeedsYouDot } from "@/components/needs-you-dot";
 
 /**
  * Every request an agent raised is drawn in one bubble, whichever path draws
@@ -143,10 +144,7 @@ export function RequestShell(props: {
       <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground [&>time]:ml-auto [&>time]:max-w-full [&>time]:text-right [&>time]:whitespace-normal">
         {props.readOnly ? null : (
           <span className="inline-flex shrink-0 items-center gap-2 font-medium text-warning-foreground">
-            <span
-              aria-hidden
-              className="size-1.5 shrink-0 rounded-full bg-warning"
-            />
+            <NeedsYouDot />
             Needs you
           </span>
         )}

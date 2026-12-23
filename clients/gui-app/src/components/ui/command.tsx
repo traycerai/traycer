@@ -1,11 +1,25 @@
 import * as React from "react";
-import { Command as CommandPrimitive } from "cmdk";
+import { Command as CommandPrimitive, useCommandState } from "cmdk";
 
 import { cn } from "@/lib/utils";
 import { InputGroup, InputGroupAddon } from "@/components/ui/input-group";
 import { SearchIcon, CheckIcon } from "lucide-react";
 import { Kbd } from "@/components/ui/kbd";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
+import { fitWholeRows } from "@/lib/dom/fit-whole-rows";
+import { mergeRefs } from "@/lib/merge-refs";
+
+/**
+ * The query of a list whose caller does not hold it (one that passes `value`
+ * to `CommandInput` keeps its own), and the field's way to empty either, for
+ * `CommandNoMatch`.
+ */
+const CommandSearchContext = React.createContext<{
+  readonly search: string;
+  readonly setSearch: (search: string) => void;
+  readonly clearRef: React.RefObject<(() => void) | null>;
+}>({ search: "", setSearch: () => undefined, clearRef: { current: null } });
 
 function Command({
   className,
@@ -26,33 +40,42 @@ function Command({
    * primary tint, a border and a shadow, for a list of ACTIONS where the
    * cursor is the only state a row has.
    *
-   * `flat` is for a picker of VALUES, where a row can also be the CHOSEN one -
-   * which the primitive marks with the same primary. Two pickers cancelled the
-   * lift by hand so the two states stay distinguishable; with `flat` the
-   * cursor is a neutral fill and primary means "this is the current value".
+   * `flat` is for a picker of VALUES, where the cursor is a menu's neutral
+   * highlight. Either way the fill is the cursor and the trailing check, at the
+   * row's own colour, is the current value (`data-checked`).
    */
   readonly selection?: "lifted" | "flat";
 }) {
+  const [search, setSearch] = React.useState("");
+  const clearRef = React.useRef<(() => void) | null>(null);
+  const heldSearch = React.useMemo(
+    () => ({ search, setSearch, clearRef }),
+    [search],
+  );
   return (
-    <CommandPrimitive
-      data-slot="command"
-      data-variant={variant}
-      data-selection={selection}
-      className={cn(
-        "group/command flex size-full flex-col overflow-hidden text-popover-foreground",
-        variant === "embedded" || variant === "opener"
-          ? "bg-transparent p-0"
-          : "rounded-xl bg-[var(--command-surface-background,var(--popover))] p-1",
-        className,
-      )}
-      {...props}
-    />
+    <CommandSearchContext value={heldSearch}>
+      <CommandPrimitive
+        data-slot="command"
+        data-variant={variant}
+        data-selection={selection}
+        className={cn(
+          "group/command flex size-full flex-col overflow-hidden text-popover-foreground",
+          variant === "embedded" || variant === "opener"
+            ? "bg-transparent p-0"
+            : "rounded-xl bg-[var(--command-surface-background,var(--popover))] p-1",
+          className,
+        )}
+        {...props}
+      />
+    </CommandSearchContext>
   );
 }
 
 function CommandInput({
   className,
   leading,
+  value,
+  onValueChange,
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.Input> & {
   /**
@@ -61,6 +84,12 @@ function CommandInput({
    */
   leading?: React.ReactNode;
 }) {
+  const held = React.use(CommandSearchContext);
+  const changeSearch = (next: string): void => {
+    held.setSearch(next);
+    onValueChange?.(next);
+  };
+  React.useImperativeHandle(held.clearRef, () => () => changeSearch(""));
   return (
     <div
       data-slot="command-input-wrapper"
@@ -68,10 +97,12 @@ function CommandInput({
     >
       <InputGroup
         variant="search"
-        className="group-data-[variant=standalone]/command:h-8! group-data-[variant=embedded]/command:h-8! group-data-[variant=opener]/command:h-8 border-[color-mix(in_srgb,var(--input)_30%,var(--popover))] bg-[color-mix(in_srgb,var(--input)_30%,var(--popover))]! group-data-[variant=opener]/command:border-border group-data-[variant=opener]/command:focus-within:border-[color-mix(in_srgb,var(--primary)_65%,var(--border))]"
+        className="group-data-[variant=standalone]/command:h-8! group-data-[variant=embedded]/command:h-8! group-data-[variant=opener]/command:h-8 bg-[color-mix(in_srgb,var(--input)_30%,var(--popover))]! group-data-[variant=opener]/command:focus-within:border-[color-mix(in_srgb,var(--primary)_65%,var(--border))]"
       >
         <CommandPrimitive.Input
           data-slot="command-input"
+          value={value ?? held.search}
+          onValueChange={changeSearch}
           className={cn(
             "w-full text-ui-sm outline-hidden disabled:cursor-not-allowed disabled:opacity-50 group-data-[variant=opener]/command:pr-2 placeholder:text-muted-foreground placeholder:opacity-100",
             className,
@@ -91,11 +122,28 @@ function CommandInput({
 function CommandList({
   className,
   ref,
+  wholeRows = true,
   ...props
-}: React.ComponentProps<typeof CommandPrimitive.List>) {
+}: React.ComponentProps<typeof CommandPrimitive.List> & {
+  /** `false` for a list that fills the height it is given to its last pixel. */
+  readonly wholeRows?: boolean;
+}) {
+  // State, not a ref: a list can mount after its popup opens.
+  const [list, setList] = React.useState<HTMLElement | null>(null);
+  const mergedRef = React.useMemo(
+    () => mergeRefs<HTMLDivElement>(ref, setList),
+    [ref],
+  );
+  React.useLayoutEffect(
+    () =>
+      list === null || !wholeRows
+        ? undefined
+        : fitWholeRows(list, "[cmdk-item]"),
+    [list, wholeRows],
+  );
   return (
     <CommandPrimitive.List
-      ref={ref}
+      ref={mergedRef}
       data-slot="command-list"
       className={cn(
         // `overflow-anchor:none` is required: cmdk physically re-sorts the item
@@ -126,6 +174,47 @@ function CommandEmpty({
   );
 }
 
+/**
+ * What a command list says when no row is left: that nothing matches what was
+ * typed, with the way back, or that there is nothing yet.
+ */
+function CommandNoMatch({
+  things,
+  empty,
+}: {
+  /** What the list holds, in the plural: "tabs". */
+  readonly things: string;
+  /** What to say with nothing typed; `null` for "No <things> yet". */
+  readonly empty: string | null;
+}) {
+  const { clearRef } = React.use(CommandSearchContext);
+  const search = useCommandState((state) => state.search);
+  const ref = React.useRef<HTMLDivElement>(null);
+  if (search.trim().length === 0) {
+    return <CommandEmpty>{empty ?? `No ${things} yet`}</CommandEmpty>;
+  }
+  return (
+    <CommandPrimitive.Empty ref={ref} data-slot="command-empty">
+      <NoMatchState
+        things={things}
+        query={search}
+        note={null}
+        onClear={() => {
+          // The button goes with the state it is in, so the focus goes back to
+          // the field.
+          ref.current
+            ?.closest("[cmdk-root]")
+            ?.querySelector<HTMLElement>("[cmdk-input]")
+            ?.focus();
+          clearRef.current?.();
+        }}
+        size="inline"
+        testId={undefined}
+      />
+    </CommandPrimitive.Empty>
+  );
+}
+
 function CommandGroup({
   className,
   ...props
@@ -134,7 +223,10 @@ function CommandGroup({
     <CommandPrimitive.Group
       data-slot="command-group"
       className={cn(
-        "overflow-hidden p-1 text-foreground group-data-[variant=opener]/command:p-0 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:py-1.5 **:[[cmdk-group-heading]]:text-ui-sm **:[[cmdk-group-heading]]:font-semibold **:[[cmdk-group-heading]]:text-foreground/85",
+        "overflow-clip p-1 text-foreground group-data-[variant=opener]/command:p-0 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:py-1.5 **:[[cmdk-group-heading]]:text-ui-sm **:[[cmdk-group-heading]]:font-semibold **:[[cmdk-group-heading]]:text-foreground/85",
+        // The heading stays while its rows scroll, on the plate the list is
+        // on. The opener's list is on its pane, whose ground is not known here.
+        "**:[[cmdk-group-heading]]:sticky **:[[cmdk-group-heading]]:top-0 **:[[cmdk-group-heading]]:z-10 **:[[cmdk-group-heading]]:bg-[var(--command-surface-background,var(--popover))] group-data-[variant=opener]/command:**:[[cmdk-group-heading]]:static group-data-[variant=opener]/command:**:[[cmdk-group-heading]]:bg-transparent",
         className,
       )}
       {...props}
@@ -167,25 +259,28 @@ function CommandSeparator({
  * `src/__tests__/data-selected-value-form-lint.test.ts` keeps the bare form
  * out of the tree; `__tests__/command-selected-state.test.tsx` checks that the
  * compiled rules actually discriminate.
+ *
+ * No `hover:` fill: cmdk moves the cursor to the row under a moving pointer, so
+ * a hover fill only ever paints a second highlight under a resting one.
  */
 function CommandItem({
   className,
   children,
+  "data-checked": checked,
   ...props
-}: React.ComponentProps<typeof CommandPrimitive.Item>) {
+}: React.ComponentProps<typeof CommandPrimitive.Item> & {
+  /** The picker's current value: the check, never a fill. */
+  readonly "data-checked"?: boolean | "true" | "false";
+}) {
   return (
     <CommandPrimitive.Item
       data-slot="command-item"
+      data-checked={checked}
+      aria-current={checked === true || checked === "true" ? "true" : undefined}
       className={cn(
-        "group/command-item relative flex cursor-default items-center gap-2 rounded-sm border border-transparent px-2 py-1.5 text-ui-sm outline-hidden select-none transition-[background-color,border-color,box-shadow,color] duration-150 in-data-[slot=dialog-content]:rounded-lg hover:bg-[color-mix(in_srgb,var(--foreground)_6%,var(--popover))] hover:text-foreground active:press-scrim data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:border-primary/35 data-[selected=true]:bg-[color-mix(in_srgb,var(--primary)_14%,var(--popover))] data-[selected=true]:text-foreground data-[selected=true]:shadow-sm [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[selected=true]:*:[svg]:text-primary",
-        // `selection="flat"` (see `Command`): the cursor stops competing with
-        // the primary the CHOSEN row is marked in. A foreground alpha rather
-        // than `bg-accent`, which both sites reached for and which AGENTS.md
-        // rules out on a raised surface.
-        "group-data-[selection=flat]/command:data-[selected=true]:border-transparent group-data-[selection=flat]/command:data-[selected=true]:bg-foreground/8 group-data-[selection=flat]/command:data-[selected=true]:shadow-none group-data-[selection=flat]/command:data-[selected=true]:*:[svg]:text-current",
-        // …and the primary it gave up is what the CHOSEN row takes instead,
-        // which is the whole point of the split.
-        "group-data-[selection=flat]/command:data-[checked=true]:text-primary",
+        "group/command-item relative flex cursor-default items-center gap-2 rounded-sm border border-transparent px-2 py-1.5 text-ui-sm outline-hidden select-none transition-[background-color,border-color,box-shadow,color] duration-150 in-data-[slot=dialog-content]:rounded-lg active:press-scrim data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:border-primary/35 data-[selected=true]:bg-[color-mix(in_srgb,var(--primary)_14%,var(--popover))] data-[selected=true]:text-foreground data-[selected=true]:shadow-sm [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[selected=true]:*:[svg]:text-primary",
+        // `selection="flat"` (see `Command`): a menu's highlight.
+        "group-data-[selection=flat]/command:data-[selected=true]:border-transparent group-data-[selection=flat]/command:data-[selected=true]:bg-row-highlight group-data-[selection=flat]/command:data-[selected=true]:shadow-none group-data-[selection=flat]/command:data-[selected=true]:*:[svg]:text-current",
         className,
       )}
       {...props}
@@ -234,6 +329,7 @@ export {
   CommandInput,
   CommandList,
   CommandEmpty,
+  CommandNoMatch,
   CommandGroup,
   CommandItem,
   CommandShortcut,

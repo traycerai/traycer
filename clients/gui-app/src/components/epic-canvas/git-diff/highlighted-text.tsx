@@ -1,15 +1,12 @@
 import type { ReactNode } from "react";
 import type { HighlightRanges } from "@/lib/git/path-highlight";
+import { SEARCH_MATCH_CLASS } from "@/components/ui/search-match";
 
 export interface HighlightedTextProps {
   readonly text: string;
   /** Inclusive `[start, end]` ranges into `text` to emphasize. */
   readonly ranges: HighlightRanges;
 }
-
-// Subtle filled highlight so matched characters read as hits in both the
-// foreground filename span and the muted directory span.
-const MATCH_CLASS_NAME = "rounded-xs bg-primary/25 text-foreground";
 
 /**
  * Renders `text` with the given ranges wrapped in highlight `<mark>`s. Empty
@@ -35,7 +32,7 @@ export function HighlightedText(props: HighlightedTextProps): ReactNode {
     // Key by text position: marks never overlap after clamping, so the start
     // offset is unique and stable across renders.
     segments.push(
-      <mark key={`m${safeStart}`} className={MATCH_CLASS_NAME}>
+      <mark key={`m${safeStart}`} className={SEARCH_MATCH_CLASS}>
         {text.slice(safeStart, safeEnd + 1)}
       </mark>,
     );

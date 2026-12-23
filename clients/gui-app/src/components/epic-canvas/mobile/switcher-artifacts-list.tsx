@@ -32,7 +32,6 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   ARTIFACT_FILTER_EMPTY_DESCRIPTION,
-  FILTERED_EMPTY_TITLE,
   useArtifactFilterMatchIds,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
 import {
@@ -112,7 +111,7 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
   const [searchQuery, setSearchQuery] = useState("");
   // The same gate the sidebar's affordance uses: emptiness, not size. An epic
   // with no artifacts has nothing to match, so offering to search it is a dead
-  // end - and the category's own "No artifacts yet." already says so.
+  // end - and the category's own "No artifacts yet" already says so.
   const searchAvailable = useArtifactSearchAvailable();
   const debouncedQuery = useDebouncedValue(searchQuery, SEARCH_DEBOUNCE_MS);
   const search = useArtifactSearchResults({ epicId, debouncedQuery });
@@ -463,7 +462,7 @@ function SwitcherArtifactSearchBody(props: {
     return (
       <SidebarPanelEmptyState
         icon={FileText}
-        title="No artifacts match your search."
+        title="No artifacts match"
         description={
           search.response.truncated
             ? "More results exist beyond the search limit - refine your query."
@@ -506,7 +505,7 @@ function SwitcherArtifactsEmpty(props: {
     return (
       <SidebarPanelEmptyState
         icon={FileText}
-        title="No artifacts yet."
+        title="No artifacts yet"
         description={null}
         action={null}
         testId="epic-artifact-sidebar-empty"
@@ -516,7 +515,7 @@ function SwitcherArtifactsEmpty(props: {
   return (
     <SidebarPanelEmptyState
       icon={FileText}
-      title={FILTERED_EMPTY_TITLE}
+      title="No artifacts match"
       description={ARTIFACT_FILTER_EMPTY_DESCRIPTION}
       action={null}
       testId="epic-artifact-sidebar-filter-empty"

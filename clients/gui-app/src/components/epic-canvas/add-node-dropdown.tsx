@@ -1,6 +1,5 @@
 import { NODE_TINT_CLASS } from "@/components/epic-canvas/use-epic-node-icon-tone";
 import type { CSSProperties, ReactNode } from "react";
-import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import {
   EPIC_NODE_ICONS,
   DEFAULT_EPIC_NODE_NAMES,
@@ -21,7 +20,6 @@ export interface AddArtifactDropdownProps {
   children: ReactNode;
   open: boolean | undefined;
   onOpenChange: ((open: boolean) => void) | undefined;
-  menuPlacement: "header" | "row";
   menuTestId: string;
   itemTestId: (type: EpicNodeKind) => string;
   onAdd: (type: EpicNodeKind) => void;
@@ -42,12 +40,10 @@ export interface AddArtifactDropdownProps {
  * sidebar header "+", per-row inline "+", and other add-node entry points.
  */
 export function AddNodeDropdown(props: AddArtifactDropdownProps) {
-  const placement = useColumnOverlayPlacement("row");
   const {
     children,
     open,
     onOpenChange,
-    menuPlacement,
     menuTestId,
     itemTestId,
     onAdd,
@@ -91,10 +87,7 @@ export function AddNodeDropdown(props: AddArtifactDropdownProps) {
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent
-        side={placement?.side ?? "bottom"}
-        align={placement?.align ?? "end"}
-        sideOffset={menuPlacement === "header" ? 8 : 4}
-        avoidCollisions={placement === null || menuPlacement !== "header"}
+        align="end"
         className="w-[min(90vw,11rem)]"
         data-testid={menuTestId}
         onCloseAutoFocus={onCloseAutoFocus}

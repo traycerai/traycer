@@ -530,7 +530,7 @@ describe("<DraftsDialog />", () => {
 
     fireEvent.change(searchBox(), { target: { value: "zzz" } });
 
-    expect(screen.getByText("No drafts match")).toBeTruthy();
+    expect(screen.getByText("No drafts match “zzz”")).toBeTruthy();
     expect(
       screen.queryByText(
         "No drafts yet. Messages you don't send are kept here.",

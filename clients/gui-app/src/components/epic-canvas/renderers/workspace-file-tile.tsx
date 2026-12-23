@@ -1051,7 +1051,8 @@ function WorkspaceFilePath(props: {
           appearance="tooltip"
           // A chip to look at, but it carries the Copy button.
           semantics={{ role: "dialog", label: "File path" }}
-          side="bottom"
+          // Off the bar's upper edge, so the path never covers the file's text.
+          side="top"
           sideOffset={4}
           align="start"
           enabled={!popoverOpen}
@@ -1063,6 +1064,7 @@ function WorkspaceFilePath(props: {
         <PopoverContent
           appearance="tooltip"
           layout="bare"
+          side="top"
           align="start"
           className="w-auto"
         >

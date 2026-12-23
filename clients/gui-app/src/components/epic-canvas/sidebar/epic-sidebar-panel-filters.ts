@@ -30,14 +30,7 @@ import {
 } from "@/stores/epics/left-panel-store";
 
 /**
- * Heading for a surface whose list is empty only because a filter is on. It has
- * to be distinguishable from "there is nothing here yet": one is a state the
- * user created and can undo, the other is not.
- */
-export const FILTERED_EMPTY_TITLE = "No matches for the current filters.";
-
-/**
- * The Artifacts counterpart. Named rather than derived because its three facets
+ * What may be hiding artifacts. Named rather than derived because three facets
  * combine freely - a status and a kind constraint routinely narrow together, so
  * singling one out would be a guess.
  */

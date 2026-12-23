@@ -37,7 +37,7 @@ export function PickerOptionButton(props: PickerOptionButtonProps) {
       data-testid={option.testId ?? undefined}
       disabled={option.disabled}
       className={cn(
-        "group flex w-full min-w-0 items-start gap-2 rounded-lg px-2 py-1.5 text-left text-ui-sm outline-none transition-colors hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-accent/70 data-[selected=true]:bg-accent/55 disabled:cursor-not-allowed disabled:hover:bg-transparent",
+        "group flex w-full min-w-0 items-start gap-2 rounded-lg px-2 py-1.5 text-left text-ui-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-row-highlight disabled:cursor-not-allowed disabled:hover:bg-transparent",
         option.disabled ? "text-muted-foreground" : "text-foreground",
       )}
       onMouseEnter={onActive}
@@ -82,7 +82,7 @@ export function PickerOptionButton(props: PickerOptionButtonProps) {
         )}
       </span>
       {option.selected ? (
-        <Check className="mt-0.5 size-4 shrink-0 text-primary" />
+        <Check className="mt-0.5 size-4 shrink-0" />
       ) : (
         <span className="mt-0.5 size-4 shrink-0" />
       )}
@@ -139,7 +139,7 @@ export function PickerActionButton(props: PickerActionButtonProps) {
       data-selected={action.selected}
       data-testid={action.testId ?? undefined}
       disabled={action.disabled}
-      className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-sm text-muted-foreground outline-none transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-accent/70 data-[active=true]:text-foreground disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
+      className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-row-highlight data-[active=true]:text-foreground disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
       onMouseEnter={onActive}
       onFocus={onActive}
       onClick={() => {
@@ -150,7 +150,7 @@ export function PickerActionButton(props: PickerActionButtonProps) {
       {action.icon}
       <span className="min-w-0 flex-1 truncate">{action.label}</span>
       {action.selected ? (
-        <Check className="size-4 shrink-0 text-primary" />
+        <Check className="size-4 shrink-0" />
       ) : (
         <span className="size-4 shrink-0" />
       )}

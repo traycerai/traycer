@@ -195,7 +195,7 @@ function MentionSuggestionListContent({
     >
       {items.length === 0 ? (
         <div className="px-2 py-3 text-center text-ui-xs text-muted-foreground">
-          No matching collaborators
+          No collaborators match
         </div>
       ) : (
         items.map((item, index) => {

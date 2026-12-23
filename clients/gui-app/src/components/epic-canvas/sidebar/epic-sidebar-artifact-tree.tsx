@@ -2517,7 +2517,6 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
     <AddNodeDropdown
       open={open}
       onOpenChange={setOpen}
-      menuPlacement="row"
       menuTestId={`epic-sidebar-add-menu-${nodeId}`}
       itemTestId={(t) => `epic-sidebar-add-${t}-${nodeId}`}
       onAdd={onAdd}

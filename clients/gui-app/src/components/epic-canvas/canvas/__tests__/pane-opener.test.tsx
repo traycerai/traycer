@@ -7,8 +7,6 @@
  *   active pane, the newer request wins, and a canceled mount (StrictMode)
  *   never steals focus.
  * - A pane that is not the active group never takes focus.
- * - The global palette is untouched: its search placeholder and its sub-page
- *   views carry none of the opener's styling or "No matches" notice.
  *
  * The categorized grid is in `pane-opener-grid.test.tsx`; the keyboard, filter
  * and legacy-query repros are in `pane-opener-chat-filters.test.tsx`.
@@ -23,8 +21,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { Command, CommandInput, CommandList } from "@/components/ui/command";
-import { SubpageView } from "@/components/command-palette/palette-cmdk";
 import type {
   CommandContext,
   CommandItem,
@@ -35,7 +31,6 @@ import {
   searchInput,
   spies,
   stubCoarsePointer,
-  stubRouter,
   type OpenTileArgs,
 } from "./pane-opener-test-fixture";
 
@@ -814,70 +809,5 @@ describe("PaneOpener", () => {
       .getByText("Inner Leaf")
       .closest('[data-slot="command-item"]');
     expect(innerLeafRow?.textContent).not.toContain("Remote Box");
-  });
-});
-
-describe("the global palette stays unchanged", () => {
-  it("gives the standalone search input no unconditional placeholder color", () => {
-    const { container } = render(
-      <Command>
-        <CommandInput placeholder="Search" />
-      </Command>,
-    );
-
-    const input = container.querySelector('[data-slot="command-input"]');
-    expect(input).not.toBeNull();
-    expect((input?.getAttribute("class") ?? "").split(/\s+/)).not.toContain(
-      "placeholder:text-muted-foreground",
-    );
-    expect((input?.getAttribute("class") ?? "").split(/\s+/)).toContain(
-      "group-data-[variant=opener]/command:placeholder:text-muted-foreground",
-    );
-  });
-
-  it("shows no No matches notice for a standalone sub-page whose search has no hits", () => {
-    const subpage: CommandSubpage = {
-      id: "global:theme",
-      title: "Change theme",
-      useItems: (): ReadonlyArray<CommandItem> => [
-        {
-          id: "global:theme:a",
-          label: "Alpha theme",
-          description: null,
-          keywords: [],
-          group: "open",
-          scope: "actions",
-          shortcut: null,
-          actionId: null,
-          subpage: null,
-          run: () => undefined,
-        },
-      ],
-    };
-    render(
-      <Command>
-        <CommandInput
-          value="zzzzqx"
-          onValueChange={() => undefined}
-          aria-label="Search commands"
-        />
-        <CommandList>
-          <SubpageView
-            subpage={subpage}
-            ctx={{
-              pathname: "/",
-              router: stubRouter,
-              activeTabId: "tab-1",
-              activeEpicId: null,
-              focusedComposerKind: null,
-              targetGroupId: null,
-            }}
-            onSelect={() => undefined}
-          />
-        </CommandList>
-      </Command>,
-    );
-
-    expect(screen.queryByText("No matches")).toBeNull();
   });
 });

@@ -62,6 +62,17 @@ function focusMentionStepChrome(): boolean {
 }
 
 /**
+ * With nothing typed after the trigger, neither key has a character of the
+ * query to act on, so in a category both mean "back to the categories".
+ */
+function isBackKey(event: KeyboardEvent): boolean {
+  if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
+    return false;
+  }
+  return event.key === "Backspace" || event.key === "ArrowLeft";
+}
+
+/**
  * The open picker's keys, for an editor that hands it every keydown: moving
  * the highlight, committing the highlighted row, reaching the step's chrome,
  * and closing `sessionId`'s menu. `true` when the key was the picker's, and
@@ -112,6 +123,7 @@ export function composerPickerKeyDown(
     if (activePickerItemDisabledReason(state) !== null) return true;
     return state.commitActiveItem();
   }
+  if (state.query === "" && isBackKey(event)) return state.goBack();
   if (event.key === "Escape") {
     // Tiptap itself dispatches the plugin exit for Escape, synchronously
     // in its handleKeyDown - only the store needs closing here. Any other
@@ -203,9 +215,8 @@ export function createComposerSuggestionRender<
     // the root menu open on it and its workspace and epic providers fetching
     // for a query root would never have opened for.
     //
-    // Store-subscribed rather than hooked into the Back row, because Back is
-    // one of several ways the step returns to root (click, keyboard commit)
-    // and the rule belongs to the STEP, not to the control that changed it.
+    // Store-subscribed rather than hooked into Back, because Back is reached
+    // several ways (its button, Backspace, Left) and the rule belongs to the STEP, not to the control that changed it.
     let unwatchStep: (() => void) | null = null;
 
     const stopWatchingStep = (): void => {

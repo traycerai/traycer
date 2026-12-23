@@ -644,7 +644,7 @@ describe("SwitcherBrowsersList", () => {
     // The shared component's plain headline: this task has no browsers this
     // window can see anywhere, so "yet" is the honest word. The other-machine
     // headline is pinned where the component is defined.
-    expect(screen.getByText("No browsers yet.")).toBeTruthy();
+    expect(screen.getByText("No browsers yet")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Add browser" })).toHaveLength(
       1,
     );

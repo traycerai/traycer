@@ -1,12 +1,7 @@
 /**
- * SidebarRowMoreMenu's column-edge placement, against REAL Radix.
- *
- * The more menu now reads `useColumnOverlayPlacement("row")` so a row's
- * dropdown opens toward the canvas content rather than off the visible edge
- * when the sidebar sits on the right. This is the same wiring the sidebar's
- * header popovers use, applied to the row-level more menu, whose trigger
- * mounts its Radix root lazily on first use
- * (`use-sidebar-row-dropdown-mount.ts`).
+ * A sidebar row's more menu opens under its trigger, end-aligned, in either
+ * column, against REAL Radix: the trigger mounts its Radix root lazily on
+ * first use (`use-sidebar-row-dropdown-mount.ts`).
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -33,25 +28,18 @@ function entries(): ReadonlyArray<SidebarRowMenuEntry> {
 }
 
 function renderMoreMenu(
-  edge: "left" | "right" | null,
+  edge: "left" | "right",
   drawn: { readonly className: string; readonly size: "icon-xs" } | null,
 ): void {
-  const trigger = (
-    <SidebarRowMoreMenu
-      nodeId={ROW_ID}
-      label="Row actions"
-      drawn={drawn}
-      entries={entries()}
-    />
-  );
   render(
-    edge === null ? (
-      trigger
-    ) : (
-      <ColumnEdgeContext.Provider value={edge}>
-        {trigger}
-      </ColumnEdgeContext.Provider>
-    ),
+    <ColumnEdgeContext.Provider value={edge}>
+      <SidebarRowMoreMenu
+        nodeId={ROW_ID}
+        label="Row actions"
+        drawn={drawn}
+        entries={entries()}
+      />
+    </ColumnEdgeContext.Provider>,
   );
 }
 
@@ -63,23 +51,19 @@ function openMoreMenu(pointerType: "mouse" | "touch"): void {
   });
 }
 
-describe("<SidebarRowMoreMenu /> placement (D7)", () => {
+describe("<SidebarRowMoreMenu /> placement", () => {
   afterEach(() => {
     cleanup();
   });
 
   for (const placement of [
     {
-      name: "under a right sidebar",
+      name: "in a right sidebar",
       edge: "right" as const,
-      side: "left",
-      align: "start",
     },
     {
-      name: "outside a column",
-      edge: null,
-      side: "bottom",
-      align: "end",
+      name: "in a left sidebar",
+      edge: "left" as const,
     },
   ]) {
     it(`opens a drawn trigger ${placement.name}`, () => {
@@ -91,8 +75,8 @@ describe("<SidebarRowMoreMenu /> placement (D7)", () => {
       openMoreMenu("mouse");
 
       const menu = screen.getByRole("menu");
-      expect(menu.getAttribute("data-side")).toBe(placement.side);
-      expect(menu.getAttribute("data-align")).toBe(placement.align);
+      expect(menu.getAttribute("data-side")).toBe("bottom");
+      expect(menu.getAttribute("data-align")).toBe("end");
     });
 
     it(`opens an undrawn trigger ${placement.name} on touch`, () => {
@@ -110,8 +94,8 @@ describe("<SidebarRowMoreMenu /> placement (D7)", () => {
           .getAttribute("data-row-press-trigger"),
       ).toBe("no-ring");
       const menu = screen.getByRole("menu");
-      expect(menu.getAttribute("data-side")).toBe(placement.side);
-      expect(menu.getAttribute("data-align")).toBe(placement.align);
+      expect(menu.getAttribute("data-side")).toBe("bottom");
+      expect(menu.getAttribute("data-align")).toBe("end");
     });
   }
 });

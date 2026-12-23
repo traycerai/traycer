@@ -185,6 +185,7 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
             aria-label={
               isSplit ? "Switch to unified view" : "Switch to split view"
             }
+            aria-pressed={isSplit}
           >
             {isSplit ? (
               <DiffSplitIcon className="size-4" />

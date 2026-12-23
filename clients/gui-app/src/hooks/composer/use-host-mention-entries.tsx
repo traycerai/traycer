@@ -1,6 +1,5 @@
 import { useMemo } from "react";
 import {
-  backEntry,
   scoreLabelAndId,
   type MentionFlowStep,
   type MentionMenuEntry,
@@ -12,6 +11,19 @@ import {
   type RootSearchCandidate,
 } from "@/lib/composer/mentions/root-search-ranking";
 import { hostCategoryIcon } from "@/lib/composer/mentions/mention-entry-display";
+import { shortMachineName } from "@/lib/host/short-machine-name";
+
+/** The short name, or the full one while another computer shares the short. */
+function distinctMachineName(
+  name: string,
+  hosts: ReadonlyArray<MentionHost>,
+): string {
+  const short = shortMachineName(name);
+  const shared = hosts.filter(
+    (host) => shortMachineName(host.label) === short,
+  ).length;
+  return shared > 1 ? name : short;
+}
 
 export interface MentionHost {
   readonly hostId: string;
@@ -43,7 +55,7 @@ export function useHostMentionEntries(
         const entry: MentionMenuEntry = {
           id: `host:${host.hostId}`,
           labelPrefix: null,
-          label: host.label,
+          label: distinctMachineName(host.label, hosts),
           detail: "Host",
           description: host.hostId,
           searchText: host.hostId,
@@ -75,7 +87,7 @@ export function useHostMentionEntries(
       .map(({ entry }) => entry);
     if (inHosts) {
       return {
-        entries: [backEntry("Mentions"), ...hostEntries],
+        entries: hostEntries,
         matchedCount: null,
       };
     }

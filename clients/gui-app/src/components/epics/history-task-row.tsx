@@ -3,6 +3,7 @@ import {
   HistoryImportedStatus,
 } from "@/components/organization/organization-metadata";
 import {
+  use,
   type FocusEvent,
   type ReactNode,
   useCallback,
@@ -59,6 +60,8 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { HistorySearchQueryContext } from "@/components/epics/history-search-query-context";
+import { MatchedText } from "@/components/matched-text";
 
 const ROW_TARGET_OWN_TOOLTIP_ATTRIBUTE = "data-history-row-target-own-tooltip";
 // The widest `historyRowTimeLabel`, which is also room for one PR pill and
@@ -148,6 +151,7 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
   }, []);
   const isDeleting = props.isDeleting;
   const displayTitle = historyItemDisplayTitle(props.item);
+  const searchQuery = use(HistorySearchQueryContext);
   const rowCard = (
     <div
       data-testid="epics-list-row-card"
@@ -174,7 +178,7 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
           {props.renameEditor ?? (
             <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
               <span className="truncate font-medium text-foreground">
-                {displayTitle}
+                <MatchedText text={displayTitle} query={searchQuery} />
               </span>
               <HistoryRowStatusSlot
                 id={importedDescriptionId}

@@ -10,7 +10,6 @@ import type { CommandContext, CommandItem } from "@/lib/commands/types";
 import {
   backButton,
   resetOpenerFixture,
-  searchInput,
   spies,
   type OpenTileArgs,
 } from "./pane-opener-test-fixture";
@@ -91,7 +90,7 @@ describe("PaneOpener reachability", () => {
 
       fireEvent.click(screen.getByRole("option", { name: title }));
 
-      expect(searchInput().getAttribute("placeholder")).toBe(title);
+      expect(screen.getByText(title)).not.toBeNull();
       expect(backButton()).not.toBeNull();
       fireEvent.click(screen.getByRole("option", { name: leaf }));
       expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);

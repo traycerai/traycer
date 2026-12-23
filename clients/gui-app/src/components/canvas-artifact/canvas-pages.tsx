@@ -106,7 +106,9 @@ export function CanvasPageMenu({
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
-                        disabled={pages.length <= 1}
+                        disabledReason={
+                          pages.length <= 1 ? "A canvas keeps one page" : null
+                        }
                         variant="destructive"
                         onSelect={() => onRemove(item.id)}
                       >

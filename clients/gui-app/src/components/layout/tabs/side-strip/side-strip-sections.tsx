@@ -17,7 +17,6 @@ import type { SideTabRowVariant } from "./side-tab-row";
 import {
   SIDE_STRIP_RAIL_NEEDS_YOU_DOT_CLASS,
   SIDE_STRIP_RAIL_SECTION_SEPARATOR_CLASS,
-  SIDE_TAB_HOVER_CLASS,
   SIDE_TAB_ROW_CLASS,
   SIDE_TAB_TWO_LINE_ROW_CLASS,
   SIDE_TAB_TWO_LINE_TRAILING_CLASS,
@@ -48,6 +47,7 @@ import {
 import { useNeedsYouActivation } from "./use-needs-you-activation";
 import { useNeedsYouAnnouncement } from "./use-needs-you-announcement";
 import { StripSectionsContext } from "./strip-sections-context";
+import { LIST_ROW_HOVER_CLASS } from "@/components/ui/list-row";
 
 /**
  * The Activity view's rows: each non-empty section under its header, its
@@ -325,7 +325,7 @@ function StripPromptRow(props: {
         "group/side-tab flex items-center text-start text-foreground outline-none select-none focus-visible:ring-2 focus-visible:ring-ring [-webkit-app-region:no-drag]",
         SIDE_TAB_ROW_CLASS,
         SIDE_TAB_TWO_LINE_ROW_CLASS,
-        SIDE_TAB_HOVER_CLASS,
+        LIST_ROW_HOVER_CLASS,
       )}
     >
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">

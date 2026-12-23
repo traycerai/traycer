@@ -448,7 +448,7 @@ describe("terminal sidebar Close", () => {
       getByTestId(`epic-terminal-sidebar-item-${SESSION_ID}`).className.split(
         " ",
       ),
-    ).toContain("bg-accent");
+    ).toContain("bg-foreground/8");
   });
 
   it("scrolls to and flash-highlights a revealed terminal row", async () => {

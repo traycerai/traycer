@@ -576,7 +576,7 @@ describe("PaneOpener live parent rename in an inactive split", () => {
     expect(document.activeElement).toBe(inputA);
     expect(inputA.value).toBe("files");
     expect(inputB.value).toBe("Release helper");
-    expect(within(paneB).getByText("No matches")).not.toBeNull();
+    expect(within(paneB).getByText(/^No .+ match/)).not.toBeNull();
     expect(within(paneB).queryAllByRole("option")).toEqual([]);
   });
 });

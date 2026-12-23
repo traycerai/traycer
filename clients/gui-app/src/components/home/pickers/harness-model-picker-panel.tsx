@@ -557,6 +557,11 @@ export function HarnessModelPickerPanelBody(
                   activeRowId={effectiveActiveRowId}
                   hoveredRowId={hoveredRowId}
                   hasQuery={hasQuery}
+                  query={query}
+                  onClearQuery={() => {
+                    onQueryChange("");
+                    inputRef.current?.focus();
+                  }}
                   initialTopMostItemIndex={initialTopMostItemIndex}
                   catalogLoading={catalogHarnessesLoading}
                   catalogError={catalogHarnessesError}

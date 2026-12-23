@@ -44,10 +44,18 @@ const THEME_SUBPAGE_ITEMS: ReadonlyArray<CommandItem> = THEME_OPTIONS.map(
   }),
 );
 
+function useThemeItems(): ReadonlyArray<CommandItem> {
+  const theme = useSettingsStore((state) => state.theme);
+  return THEME_SUBPAGE_ITEMS.map((item) => ({
+    ...item,
+    current: item.id === `theme:${theme}`,
+  }));
+}
+
 const THEME_SUBPAGE: CommandSubpage = {
   id: "theme:pick",
   title: "Change theme",
-  useItems: () => THEME_SUBPAGE_ITEMS,
+  useItems: useThemeItems,
 };
 
 const CHANGE_THEME_ITEM: CommandItem = {

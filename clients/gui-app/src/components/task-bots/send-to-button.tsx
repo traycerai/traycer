@@ -35,7 +35,7 @@ interface SendToButtonProps {
   /** Starts a new bot with the content; `null` where the surface cannot. */
   readonly onNewBot: (() => void) | null;
   /** `outline` where the button floats over content, `ghost` in a bar. */
-  readonly variant: "ghost" | "outline";
+  readonly variant: "ghost" | "outline" | "floating";
   readonly disabled: boolean;
   /** A send is under way: the main part shows it and both parts wait. */
   readonly pending: boolean;

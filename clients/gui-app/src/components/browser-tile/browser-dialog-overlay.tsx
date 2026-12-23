@@ -60,7 +60,7 @@ export function BrowserDialogOverlay(props: {
       <input
         aria-label="Prompt response"
         className={cn(
-          "rounded border border-input bg-background px-3 py-2 text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "rounded border border-control-border bg-background px-3 py-2 text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring",
           className,
         )}
         value={bounded(promptText)}

@@ -937,8 +937,9 @@ function renderOpenPalette(category: "Terminals" | "Browser") {
 function pressDisabledPaletteOption(label: string, query: string): void {
   const input = screen.getByRole("combobox", { name: "Search commands" });
   fireEvent.change(input, { target: { value: query } });
-  const option = screen.getByText(label).closest('[role="option"]');
-  if (option === null) throw new Error(`Missing palette option: ${label}`);
+  const option = screen.getByRole("option", {
+    name: (name) => name.startsWith(label),
+  });
   expect(option.getAttribute("aria-disabled")).toBe("true");
   const recentIds = useCommandPaletteStore.getState().recentIds;
   fireEvent.click(option);

@@ -762,7 +762,7 @@ function FieldControl(props: {
           role="presentation"
           onMouseDown={focusAnswerOnFramePress}
           className={cn(
-            "flex w-full min-w-0 rounded-sm border border-input px-2.5 py-1.5 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/50 dark:bg-input/30",
+            "flex w-full min-w-0 rounded-sm border border-control-border px-2.5 py-1.5 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/50 dark:bg-input/30",
             props.disabled && "bg-input/50 dark:bg-input/80",
           )}
         >

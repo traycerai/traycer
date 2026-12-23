@@ -57,7 +57,7 @@ export function AgentSelectionGuideEditorSurface({
         data-agent-selection-guide-editor-shell=""
         aria-disabled={disabled}
         className={cn(
-          "relative flex min-h-0 flex-col overflow-hidden rounded-md border border-input bg-background shadow-xs transition-[color,box-shadow]",
+          "relative flex min-h-0 flex-col overflow-hidden rounded-md border border-control-border bg-background shadow-xs transition-[color,box-shadow]",
           "focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/50",
           disabled && "cursor-not-allowed opacity-50",
           editorClassName,

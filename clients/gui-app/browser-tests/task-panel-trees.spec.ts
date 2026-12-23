@@ -152,10 +152,15 @@ async function expectOnScreen(page: Page): Promise<void> {
   expect(box.y).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
   expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
-  // Moved to fit, not squeezed to it: nothing in the menu is cut short.
+  // Moved to fit, not squeezed to it: nothing drawn in the menu is cut short.
   const clipped = await menu.evaluate((node) =>
     [node, ...node.querySelectorAll("*")]
-      .filter((el) => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1)
+      .filter(
+        (el) =>
+          !el.classList.contains("sr-only") &&
+          el.clientWidth > 0 &&
+          el.scrollWidth > el.clientWidth + 1,
+      )
       .map((el) => `${el.tagName} ${el.textContent.trim().slice(0, 30)}`),
   );
   expect(clipped).toEqual([]);

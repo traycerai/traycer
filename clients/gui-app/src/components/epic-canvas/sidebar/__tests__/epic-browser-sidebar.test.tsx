@@ -1842,7 +1842,7 @@ describe("BrowsersPanelActions", () => {
 
     await user.click(screen.getByRole("button", { name: "Filter browsers" }));
     const filterMenu = screen.getByTestId("epic-browsers-panel-filter-menu");
-    expect(filterMenu.getAttribute("data-side")).toBe("right");
+    expect(filterMenu.getAttribute("data-side")).toBe("bottom");
     await user.click(
       screen.getByRole("menuitemcheckbox", { name: "Show offline hosts" }),
     );
@@ -1869,7 +1869,7 @@ describe("BrowsersPanelActions", () => {
       screen
         .getByTestId("epic-browsers-panel-filter-menu")
         .getAttribute("data-side"),
-    ).toBe("right");
+    ).toBe("bottom");
     fireEvent.click(screen.getByRole("option", { name: /Work Mac/ }));
 
     expect(browserHostPinState.setSelection).toHaveBeenCalledWith("host-2");
@@ -2144,7 +2144,7 @@ describe("grouped catalog list", () => {
         .openSearch("view-tab-1", "browsers", "router"),
     );
 
-    expect(screen.getByText("No matching browsers.")).toBeTruthy();
+    expect(screen.getByText("No browsers match")).toBeTruthy();
     await user.click(
       screen.getByRole("button", { name: "Include offline hosts" }),
     );

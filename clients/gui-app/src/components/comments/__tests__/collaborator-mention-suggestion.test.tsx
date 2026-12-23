@@ -118,6 +118,6 @@ describe("MentionSuggestionList", () => {
     );
     await flush();
 
-    expect(screen.getByText("No matching collaborators")).toBeTruthy();
+    expect(screen.getByText(/^No collaborators match/)).toBeTruthy();
   });
 });

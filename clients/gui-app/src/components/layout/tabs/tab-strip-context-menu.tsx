@@ -611,50 +611,53 @@ export function TabContextMenuContent(
         </ContextMenuItem>
       ) : null}
       <ContextMenuSeparator />
-      <ContextMenuItem
-        disabled={!recovery.available}
-        data-testid="tab-reopen-closed"
-        onSelect={() => {
-          void recovery.reopen();
-        }}
-      >
-        Reopen closed tab
-        {reopenChord === null ? null : (
-          <ShortcutHint>
-            <span className="ml-auto text-ui-xs text-muted-foreground">
-              {formatChordForDisplay(reopenChord)}
-            </span>
-          </ShortcutHint>
-        )}
-      </ContextMenuItem>
+      {recovery.available ? (
+        <ContextMenuItem
+          data-testid="tab-reopen-closed"
+          onSelect={() => {
+            void recovery.reopen();
+          }}
+        >
+          Reopen closed tab
+          {reopenChord === null ? null : (
+            <ShortcutHint>
+              <span className="ml-auto text-ui-xs text-muted-foreground">
+                {formatChordForDisplay(reopenChord)}
+              </span>
+            </ShortcutHint>
+          )}
+        </ContextMenuItem>
+      ) : null}
       <TabSplitMenuItems tab={tab} onSplitCommand={onSplitCommand} />
       <ContextMenuSeparator />
       {/* The collapsed rail tile draws no hover ×, so for it this item is the
           only pointer close. Offered everywhere so the menu reads the same in
           every placement. */}
-      <ContextMenuItem
-        disabled={!canClose}
-        onSelect={() => onClose(tab)}
-        data-testid={`tab-close-${tab.kind}-${tab.id}-menu`}
-      >
-        <X />
-        Close tab
-        {closeChord === null ? null : (
-          <ShortcutHint>
-            <span className="ml-auto text-ui-xs text-muted-foreground">
-              {formatChordForDisplay(closeChord)}
-            </span>
-          </ShortcutHint>
-        )}
-      </ContextMenuItem>
-      <ContextMenuItem
-        disabled={!canCloseOtherTabs}
-        onSelect={() => onCloseOtherTabs(tab)}
-        data-testid={`tab-close-others-${tab.kind}-${tab.id}`}
-      >
-        <X />
-        Close other tabs
-      </ContextMenuItem>
+      {canClose ? (
+        <ContextMenuItem
+          onSelect={() => onClose(tab)}
+          data-testid={`tab-close-${tab.kind}-${tab.id}-menu`}
+        >
+          <X />
+          Close tab
+          {closeChord === null ? null : (
+            <ShortcutHint>
+              <span className="ml-auto text-ui-xs text-muted-foreground">
+                {formatChordForDisplay(closeChord)}
+              </span>
+            </ShortcutHint>
+          )}
+        </ContextMenuItem>
+      ) : null}
+      {canCloseOtherTabs ? (
+        <ContextMenuItem
+          onSelect={() => onCloseOtherTabs(tab)}
+          data-testid={`tab-close-others-${tab.kind}-${tab.id}`}
+        >
+          <X />
+          Close other tabs
+        </ContextMenuItem>
+      ) : null}
       <CloseTabsAfterMenuItem tab={tab} />
     </ContextMenuContent>
   );
@@ -670,10 +673,9 @@ function CloseTabsAfterMenuItem(props: { readonly tab: HeaderTab }): ReactNode {
   const { tab } = props;
   const closeTabsAfter = useCloseTabsAfter();
   const placement = useTabStripPlacement();
-  const hasTabsAfter = tabsDrawnAfter(tab, readTabStripLayout()).length > 0;
+  if (tabsDrawnAfter(tab, readTabStripLayout()).length === 0) return null;
   return (
     <ContextMenuItem
-      disabled={!hasTabsAfter}
       onSelect={() => closeTabsAfter(tab)}
       data-testid={`tab-close-after-${tab.kind}-${tab.id}`}
     >
@@ -803,28 +805,30 @@ function TabSplitMenuItems(props: {
 
   return (
     <>
-      <ContextMenuItem
-        disabled={!splitAvailability.add}
-        onSelect={() => onSplitCommand(TAB_SPLIT_COMMANDS.add.id, tab)}
-        data-testid={`tab-add-split-${tab.kind}-${tab.id}`}
-      >
-        <SplitSquareHorizontal />
-        {TAB_SPLIT_COMMANDS.add.label}
-        {addSplitChord === null ? null : (
-          <ShortcutHint>
-            <span className="ml-auto text-ui-xs text-muted-foreground">
-              {formatChordForDisplay(addSplitChord)}
-            </span>
-          </ShortcutHint>
-        )}
-      </ContextMenuItem>
-      <ContextMenuItem
-        disabled={!splitAvailability.pair}
-        onSelect={() => onSplitCommand(TAB_SPLIT_COMMANDS.pair.id, tab)}
-        data-testid={`tab-pair-current-${tab.kind}-${tab.id}`}
-      >
-        {TAB_SPLIT_COMMANDS.pair.label}
-      </ContextMenuItem>
+      {splitAvailability.add ? (
+        <ContextMenuItem
+          onSelect={() => onSplitCommand(TAB_SPLIT_COMMANDS.add.id, tab)}
+          data-testid={`tab-add-split-${tab.kind}-${tab.id}`}
+        >
+          <SplitSquareHorizontal />
+          {TAB_SPLIT_COMMANDS.add.label}
+          {addSplitChord === null ? null : (
+            <ShortcutHint>
+              <span className="ml-auto text-ui-xs text-muted-foreground">
+                {formatChordForDisplay(addSplitChord)}
+              </span>
+            </ShortcutHint>
+          )}
+        </ContextMenuItem>
+      ) : null}
+      {splitAvailability.pair ? (
+        <ContextMenuItem
+          onSelect={() => onSplitCommand(TAB_SPLIT_COMMANDS.pair.id, tab)}
+          data-testid={`tab-pair-current-${tab.kind}-${tab.id}`}
+        >
+          {TAB_SPLIT_COMMANDS.pair.label}
+        </ContextMenuItem>
+      ) : null}
       {showsGroupCommands ? (
         <>
           <ContextMenuSeparator />

@@ -3,6 +3,7 @@
 import * as React from "react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 
+import { LabelledOnHoverContext } from "@/components/ui/labelled-on-hover-context";
 import { cn } from "@/lib/utils";
 import {
   readSafeAreaInsets,
@@ -60,7 +61,11 @@ function Tooltip({
 function TooltipTrigger({
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
-  return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />;
+  return (
+    <LabelledOnHoverContext value>
+      <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />
+    </LabelledOnHoverContext>
+  );
 }
 
 function TooltipContent({

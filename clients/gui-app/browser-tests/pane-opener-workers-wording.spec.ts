@@ -38,7 +38,7 @@ test("the Workers sub-page names only working rows and offers no creation row", 
   const opener = page.getByTestId("pane-opener");
   await opener.getByRole("option", { name: "Workers" }).click();
 
-  await expect(opener.getByPlaceholder("Workers")).toBeVisible();
+  await expect(opener.getByText("Workers", { exact: true })).toBeVisible();
   for (const title of ["Idle worker", "Running worker", "Background worker"]) {
     await expect(opener.getByText(title, { exact: true })).toBeVisible();
   }

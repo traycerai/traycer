@@ -1,7 +1,5 @@
 import type { ReactNode } from "react";
-import { SearchX } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { NoMatchState } from "@/components/ui/empty-state";
 
 export interface NoMatchingFilesProps {
   readonly query: string;
@@ -15,31 +13,13 @@ export interface NoMatchingFilesProps {
  */
 export function NoMatchingFiles(props: NoMatchingFilesProps): ReactNode {
   return (
-    <div
-      className={cn(
-        "flex h-full min-h-0 flex-col items-center justify-center gap-3 text-center",
-        "px-4 py-8",
-      )}
-      data-testid="git-no-matching-files"
-    >
-      <SearchX className="size-8 text-muted-foreground" />
-      <div className="min-w-0">
-        <p className="text-sm font-medium text-foreground">
-          No changed files match
-        </p>
-        <p className="min-w-0 truncate text-xs text-muted-foreground">
-          “{props.query}”
-        </p>
-      </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={props.onClear}
-        className="mt-2"
-      >
-        Clear filter
-      </Button>
-    </div>
+    <NoMatchState
+      things="changed files"
+      query={props.query}
+      note={null}
+      onClear={props.onClear}
+      size="panel"
+      testId="git-no-matching-files"
+    />
   );
 }

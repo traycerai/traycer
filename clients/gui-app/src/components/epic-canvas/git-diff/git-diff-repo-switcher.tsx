@@ -255,9 +255,7 @@ function RepoSwitcherRowButton(props: {
       className={cn(
         "group flex min-h-11 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-sm transition-colors",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
-        row.selected
-          ? "bg-accent text-accent-foreground"
-          : "hover:bg-accent/50",
+        "hover:bg-row-highlight focus-visible:bg-row-highlight",
         disabled && "cursor-default opacity-50 hover:bg-transparent",
       )}
     >
@@ -280,7 +278,7 @@ function RepoSwitcherRowButton(props: {
       <RepoSwitcherRowMarker row={row} />
       <Check
         className={cn(
-          "size-3.5 shrink-0 text-primary transition-opacity",
+          "size-4 shrink-0 transition-opacity",
           row.selected ? "opacity-100" : "opacity-0",
         )}
         aria-hidden

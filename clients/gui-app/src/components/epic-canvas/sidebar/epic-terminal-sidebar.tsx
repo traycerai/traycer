@@ -1,7 +1,6 @@
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
-import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
 /**
@@ -100,6 +99,10 @@ import type {
   ListedTerminalSidebarSession,
   TerminalSidebarSessionRow,
 } from "@/lib/terminals/reconcile-terminal-sidebar-sessions";
+import {
+  LIST_ROW_HOVER_CLASS,
+  LIST_ROW_SELECTED_CLASS,
+} from "@/components/ui/list-row";
 
 const TERMINALS_PANEL_SKELETON = <TerminalsPanelSkeleton />;
 
@@ -361,7 +364,6 @@ interface TerminalRowProps {
 }
 
 function TerminalRow(props: TerminalRowProps) {
-  const placement = useColumnOverlayPlacement("row");
   const {
     authority,
     durable,
@@ -512,7 +514,7 @@ function TerminalRow(props: TerminalRowProps) {
               <div
                 className={cn(
                   "flex h-7 w-full items-center gap-1.5 rounded-md pl-2 pr-2 text-ui-sm",
-                  "bg-accent text-accent-foreground",
+                  LIST_ROW_SELECTED_CLASS,
                 )}
               >
                 <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground/70" />
@@ -542,8 +544,11 @@ function TerminalRow(props: TerminalRowProps) {
                     "focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2",
                     isDragging && "cursor-grabbing opacity-60",
                     isActive
-                      ? "bg-accent font-medium text-accent-foreground"
-                      : "text-foreground/75 hover:bg-accent/70 hover:text-accent-foreground",
+                      ? cn(LIST_ROW_SELECTED_CLASS, "font-medium")
+                      : cn(
+                          LIST_ROW_HOVER_CLASS,
+                          "text-foreground/75 hover:text-foreground",
+                        ),
                   )}
                   onClick={onOpen}
                   onDoubleClick={handleDoubleClick}
@@ -590,11 +595,7 @@ function TerminalRow(props: TerminalRowProps) {
                         <MoreHorizontal className="size-3" />
                       </Button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent
-                      side={placement?.side}
-                      align={placement?.align ?? "end"}
-                      className="w-max"
-                    >
+                    <DropdownMenuContent align="end" className="w-max">
                       <SidebarDropdownMenuItems entries={rowMenuEntries} />
                     </DropdownMenuContent>
                   </DropdownMenu>

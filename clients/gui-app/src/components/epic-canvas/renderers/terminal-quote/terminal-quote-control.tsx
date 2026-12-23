@@ -18,16 +18,15 @@ interface TerminalQuoteControlProps {
 }
 
 /**
- * The floating Send to button over a terminal selection. Only where it sits
- * is terminal-specific: it floats over the output, so it is outlined and
- * raised.
+ * The floating Send to button beside a terminal selection. Only where it sits
+ * is terminal-specific.
  */
 export function TerminalQuoteControl(props: TerminalQuoteControlProps) {
   return (
     <div
       data-slot={QUOTE_CONTROL_SLOT}
       className={cn(
-        "absolute z-20 rounded-md shadow-lg",
+        "absolute z-20 rounded-md",
         props.anchor.placement === "above" && "-translate-y-full",
       )}
       // Both offsets and the width cap come from the anchor: it is the one
@@ -46,7 +45,7 @@ export function TerminalQuoteControl(props: TerminalQuoteControlProps) {
         verb="Send to"
         onSend={props.onSendToChat}
         onNewBot={props.onSendToNewChat}
-        variant="outline"
+        variant="floating"
         disabled={false}
         pending={false}
         onMenuOpenChange={props.onMenuOpenChange}

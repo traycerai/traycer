@@ -444,6 +444,7 @@ interface PassThroughMenuItemProps {
   // shape the production component never emits.
   readonly "aria-disabled": boolean | undefined;
   readonly "aria-describedby": string | undefined;
+  readonly disabledReason: string | null | undefined;
 }
 
 vi.mock("@/components/ui/dropdown-menu", async (importOriginal) => {
@@ -484,6 +485,7 @@ vi.mock("@/components/ui/dropdown-menu", async (importOriginal) => {
           disabled={props.disabled}
           aria-disabled={props["aria-disabled"]}
           aria-describedby={props["aria-describedby"]}
+          data-disabled-reason={props.disabledReason}
           onClick={props.onSelect}
         >
           {props.children}
@@ -1650,8 +1652,8 @@ describe("epic sidebar selection mode", () => {
     expect(
       screen
         .getByRole("menuitem", { name: "Select artifacts" })
-        .matches(":disabled"),
-    ).toBe(true);
+        .getAttribute("data-disabled-reason"),
+    ).toBe("No artifacts to select");
     expect(
       screen.getAllByRole("button", { name: "Add artifact" }),
     ).toHaveLength(2);

@@ -16,6 +16,7 @@ import type {
   WorktreeWorkspaceSummary,
 } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -24,10 +25,7 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { PickerOptionButton } from "@/components/home/worktree/worktree-branch-picker-options";
-import {
-  pickerEmptyStateLabel,
-  type WorktreeBranchPickerRow,
-} from "@/components/home/worktree/worktree-branch-picker-model";
+import { type WorktreeBranchPickerRow } from "@/components/home/worktree/worktree-branch-picker-model";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -549,12 +547,23 @@ const SourceBranchList = memo(function SourceBranchList(props: {
         style={{ maxHeight: SOURCE_LIST_HEIGHT_CAP }}
         data-testid="new-worktree-source-list"
       >
-        <div className="px-2 py-1.5 text-ui-sm text-muted-foreground">
-          {pickerEmptyStateLabel(
-            deferredQuery.trim().length > 0,
-            props.emptyLabel,
-          )}
-        </div>
+        {deferredQuery.trim().length > 0 ? (
+          <NoMatchState
+            things="branches"
+            query={deferredQuery}
+            note={null}
+            onClear={() => {
+              setQuery("");
+              inputRef.current?.focus();
+            }}
+            size="inline"
+            testId={undefined}
+          />
+        ) : (
+          <div className="px-2 py-1.5 text-ui-sm text-muted-foreground">
+            {props.emptyLabel}
+          </div>
+        )}
       </div>
     );
   } else {

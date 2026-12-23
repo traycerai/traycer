@@ -25,6 +25,7 @@ describe("terminalSelectionAnchor", () => {
       terminalSelectionAnchor({
         ...GRID,
         selectionStartRow: 10,
+        selectionEndRow: 10,
         selectionStartColumn: 20,
         viewportY: 0,
       }),
@@ -43,6 +44,7 @@ describe("terminalSelectionAnchor", () => {
       terminalSelectionAnchor({
         ...GRID,
         selectionStartRow: 0,
+        selectionEndRow: 0,
         selectionStartColumn: 20,
         viewportY: 0,
       }),
@@ -54,12 +56,37 @@ describe("terminalSelectionAnchor", () => {
     });
   });
 
+  it("opens below the last selected line, not over the selection", () => {
+    expect(
+      terminalSelectionAnchor({
+        ...GRID,
+        selectionStartRow: 0,
+        selectionEndRow: 4,
+        selectionStartColumn: 20,
+        viewportY: 0,
+      }).top,
+    ).toBe(8 + 5 * 20 + 4);
+  });
+
+  it("stays inside the pane when the selection runs past its bottom", () => {
+    const anchor = terminalSelectionAnchor({
+      ...GRID,
+      selectionStartRow: 0,
+      selectionEndRow: 90,
+      selectionStartColumn: 20,
+      viewportY: 0,
+    });
+    expect(anchor.placement).toBe("below");
+    expect(anchor.top).toBe(8 + 480 - 28 - 4);
+  });
+
   it("measures against the scrolled viewport, not the buffer", () => {
     // Row 1002 with 1000 rows of scrollback above it is the third visible line.
     expect(
       terminalSelectionAnchor({
         ...GRID,
         selectionStartRow: 1002,
+        selectionEndRow: 1002,
         selectionStartColumn: 20,
         viewportY: 1000,
       }),
@@ -78,6 +105,7 @@ describe("terminalSelectionAnchor", () => {
       terminalSelectionAnchor({
         ...GRID,
         selectionStartRow: 5,
+        selectionEndRow: 5,
         selectionStartColumn: 20,
         viewportY: 400,
       }),
@@ -96,6 +124,7 @@ describe("terminalSelectionAnchor", () => {
         ...GRID,
         screenHeight: 240,
         selectionStartRow: 10,
+        selectionEndRow: 10,
         selectionStartColumn: 20,
         viewportY: 0,
       }),
@@ -113,6 +142,7 @@ describe("terminalSelectionAnchor", () => {
     const anchor = terminalSelectionAnchor({
       ...GRID,
       selectionStartRow: 10,
+      selectionEndRow: 10,
       selectionStartColumn: 60,
       viewportY: 0,
     });
@@ -127,6 +157,7 @@ describe("terminalSelectionAnchor", () => {
         ...GRID,
         screenWidth: 500,
         selectionStartRow: 10,
+        selectionEndRow: 10,
         selectionStartColumn: 20,
         viewportY: 0,
       }).left,
@@ -139,6 +170,7 @@ describe("terminalSelectionAnchor", () => {
     const anchor = terminalSelectionAnchor({
       ...GRID,
       selectionStartRow: 10,
+      selectionEndRow: 10,
       selectionStartColumn: 95,
       viewportY: 0,
     });
@@ -155,6 +187,7 @@ describe("terminalSelectionAnchor", () => {
         ...GRID,
         screenLeft: 0,
         selectionStartRow: 10,
+        selectionEndRow: 10,
         selectionStartColumn: 0,
         viewportY: 0,
       }).left,
@@ -170,6 +203,7 @@ describe("terminalSelectionAnchor", () => {
       screenWidth: 60,
       paneWidth: 60,
       selectionStartRow: 10,
+      selectionEndRow: 10,
       selectionStartColumn: 5,
       viewportY: 0,
     });
@@ -188,6 +222,7 @@ describe("terminalSelectionAnchor", () => {
         screenWidth: 0,
         paneWidth: 0,
         selectionStartRow: 0,
+        selectionEndRow: 0,
         selectionStartColumn: 0,
         viewportY: 0,
       }),

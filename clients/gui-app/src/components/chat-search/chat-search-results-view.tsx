@@ -23,6 +23,7 @@ import type {
   ChatSearchMessageHit,
   ChatSearchRange,
 } from "@traycer/protocol/host/chat-search/schemas";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -47,6 +48,7 @@ import { ChatSearchWaitNote } from "@/components/chat-search/chat-search-wait-no
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { displayTitle } from "@/lib/display-title";
+import { SEARCH_MATCH_CLASS } from "@/components/ui/search-match";
 
 export interface ChatSearchOpenTarget {
   readonly epicId: string;
@@ -137,11 +139,16 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
   return (
     <div className="flex flex-col pb-2">
       {exhausted ? (
-        <p className="px-3 py-6 text-center text-ui-sm text-muted-foreground">
-          {indexing
-            ? "Nothing matches yet. Some messages are still being added to search."
-            : "Nothing matches"}
-        </p>
+        <NoMatchState
+          things="agents or messages"
+          query={null}
+          note={
+            indexing ? "Some messages are still being added to search." : null
+          }
+          onClear={null}
+          size="inline"
+          testId={undefined}
+        />
       ) : null}
 
       {chatsShown ? (
@@ -787,10 +794,7 @@ export function ChatSearchHighlightedText(props: {
       {highlightSegments(props.text, props.ranges).map((segment) =>
         segment.highlighted ? (
           // Keyed by offset: segments never overlap, so the start is unique.
-          <mark
-            key={segment.start}
-            className="rounded-xs bg-foreground px-0.5 font-medium text-background"
-          >
+          <mark key={segment.start} className={SEARCH_MATCH_CLASS}>
             {segment.text}
           </mark>
         ) : (

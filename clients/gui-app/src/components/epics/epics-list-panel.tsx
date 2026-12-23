@@ -157,6 +157,7 @@ import {
   type HistorySearchState,
 } from "@/lib/history-search";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
+import { HistorySearchQueryContext } from "@/components/epics/history-search-query-context";
 
 const EMPTY_REPOS: ReadonlyArray<string> = [];
 const EMPTY_WORKSPACES: ReadonlyArray<HistoryWorkspaceRef> = [];
@@ -1307,76 +1308,78 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
         )}
       >
         <HistoryTitleRenameContext.Provider value={historyRenameRoute}>
-          <NotificationIndicatorsProvider indicators={notificationIndicators}>
-            <HistoryListBody
-              sort={sort}
-              isCountPending={isCountPending}
-              isBulkSelectionPending={selectAllPending}
-              scope={selectionMode ? "tasks" : props.scope}
-              onScopeChange={selectionMode ? () => {} : props.onScopeChange}
-              pageSearch={pageSearch}
-              chrome={
-                <PanelChromeBar
-                  leading={
-                    showToolbarSearch ? (
-                      <PanelSearchInput
-                        inputRef={searchInputRef}
-                        value={search.query}
-                        onChange={(next) => {
-                          updateSearch({ query: next });
-                        }}
-                        onKeyDown={keyboardNav.onSearchKeyDown}
-                        clearOnEscape={!selectionMode}
-                        isFetching={isFetching}
-                        focusOnMount={props.autoFocusSearch}
-                        scope="tasks"
-                        hostId={hostId}
-                        placement="toolbar"
-                        placeholder="Search by title, repo, branch, or PR"
-                        ariaLabel="Search tasks"
-                      />
-                    ) : null
-                  }
-                  controls={controls}
-                />
-              }
-              controls={controls}
-              variant={variant}
-              error={error}
-              isPending={isPending}
-              isFetching={isFetching}
-              hasActiveFilters={hasActiveFilters}
-              chatHostFilterUnsupported={chatHostFilterUnsupported}
-              filterUnsupported={filterUnsupported}
-              hostRequiresCloudToList={hostRequiresCloudToList}
-              items={items}
-              onRetry={handleRetry}
-              selectionMode={selectionMode}
-              selectionEnabled={selectionEnabled}
-              selectedIds={selectedIds}
-              onToggleSelection={toggleSelection}
-              onRequestDelete={requestDelete}
-              onRequestSweep={requestSweep}
-              onSetPinned={handleSetPinned}
-              pendingSetPinnedEpicIds={pendingSetPinnedEpicIds}
-              hasNextPage={hasNextPage}
-              isFetchingNextPage={isFetchingNextPage}
-              onLoadMore={fetchNextPage}
-              onSelectEpic={onSelectEpic}
-              onOpenItem={onOpenItem}
-              onOpenInNewWindow={openInNewWindowFlow.requestOpen}
-              openInNewWindowAvailable={openInNewWindowFlow.isAvailable}
-              worktreesByEpicId={worktreesByEpicId}
-              surfaceHostId={hostId}
-              openEpicIds={openEpicIdSet}
-              completeness={view.completeness}
-              cloudPagePending={cloudPagePending}
-              rowsScopeRef={rowsScopeRef}
-              onRowKeyDown={keyboardNav.onRowKeyDown}
-              messageHits={messageHits}
-              onRefresh={refreshHistory}
-            />
-          </NotificationIndicatorsProvider>
+          <HistorySearchQueryContext value={search.query}>
+            <NotificationIndicatorsProvider indicators={notificationIndicators}>
+              <HistoryListBody
+                sort={sort}
+                isCountPending={isCountPending}
+                isBulkSelectionPending={selectAllPending}
+                scope={selectionMode ? "tasks" : props.scope}
+                onScopeChange={selectionMode ? () => {} : props.onScopeChange}
+                pageSearch={pageSearch}
+                chrome={
+                  <PanelChromeBar
+                    leading={
+                      showToolbarSearch ? (
+                        <PanelSearchInput
+                          inputRef={searchInputRef}
+                          value={search.query}
+                          onChange={(next) => {
+                            updateSearch({ query: next });
+                          }}
+                          onKeyDown={keyboardNav.onSearchKeyDown}
+                          clearOnEscape={!selectionMode}
+                          isFetching={isFetching}
+                          focusOnMount={props.autoFocusSearch}
+                          scope="tasks"
+                          hostId={hostId}
+                          placement="toolbar"
+                          placeholder="Search by title, repo, branch, or PR"
+                          ariaLabel="Search tasks"
+                        />
+                      ) : null
+                    }
+                    controls={controls}
+                  />
+                }
+                controls={controls}
+                variant={variant}
+                error={error}
+                isPending={isPending}
+                isFetching={isFetching}
+                hasActiveFilters={hasActiveFilters}
+                chatHostFilterUnsupported={chatHostFilterUnsupported}
+                filterUnsupported={filterUnsupported}
+                hostRequiresCloudToList={hostRequiresCloudToList}
+                items={items}
+                onRetry={handleRetry}
+                selectionMode={selectionMode}
+                selectionEnabled={selectionEnabled}
+                selectedIds={selectedIds}
+                onToggleSelection={toggleSelection}
+                onRequestDelete={requestDelete}
+                onRequestSweep={requestSweep}
+                onSetPinned={handleSetPinned}
+                pendingSetPinnedEpicIds={pendingSetPinnedEpicIds}
+                hasNextPage={hasNextPage}
+                isFetchingNextPage={isFetchingNextPage}
+                onLoadMore={fetchNextPage}
+                onSelectEpic={onSelectEpic}
+                onOpenItem={onOpenItem}
+                onOpenInNewWindow={openInNewWindowFlow.requestOpen}
+                openInNewWindowAvailable={openInNewWindowFlow.isAvailable}
+                worktreesByEpicId={worktreesByEpicId}
+                surfaceHostId={hostId}
+                openEpicIds={openEpicIdSet}
+                completeness={view.completeness}
+                cloudPagePending={cloudPagePending}
+                rowsScopeRef={rowsScopeRef}
+                onRowKeyDown={keyboardNav.onRowKeyDown}
+                messageHits={messageHits}
+                onRefresh={refreshHistory}
+              />
+            </NotificationIndicatorsProvider>
+          </HistorySearchQueryContext>
         </HistoryTitleRenameContext.Provider>
       </section>
       <DeleteTasksDialog
@@ -2320,7 +2323,7 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
             type="text"
             aria-label={`Rename ${displayTitle}`}
             data-testid="epics-list-row-title-input"
-            className="pointer-events-auto w-full min-w-0 flex-1 rounded border border-input bg-background/90 px-1.5 py-0.5 font-medium text-foreground outline-none focus:border-ring/70 focus-visible:ring-0"
+            className="pointer-events-auto w-full min-w-0 flex-1 rounded border border-control-border bg-background/90 px-1.5 py-0.5 font-medium text-foreground outline-none focus:border-ring/70 focus-visible:ring-0"
           />
         ) : null
       }

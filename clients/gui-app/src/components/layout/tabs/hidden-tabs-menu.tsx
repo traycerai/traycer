@@ -5,7 +5,7 @@ import {
   Command,
   CommandInput,
   CommandList,
-  CommandEmpty,
+  CommandNoMatch,
   CommandGroup,
   CommandItem,
 } from "@/components/ui/command";
@@ -89,7 +89,7 @@ function HiddenTabsPopover(props: HiddenTabsMenuProps) {
             aria-label="Search hidden tabs"
           />
           <CommandList>
-            <CommandEmpty>No matching tabs.</CommandEmpty>
+            <CommandNoMatch things="tabs" empty={null} />
             <CommandGroup heading={label}>
               {props.tabs.map((tab) => (
                 <HiddenTabMenuItem

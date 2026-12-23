@@ -417,7 +417,6 @@ describe("mention selection", () => {
       expect(state.query).toBe("");
       rerender({ step: state.step, search: state.query });
       expect(result.current.entries.map((entry) => entry.id)).toEqual([
-        "mention-back",
         "host:machine-42",
       ]);
       unmount();
@@ -478,7 +477,7 @@ describe("mention selection", () => {
     });
     rerender({ step: pickerStore.getState().step });
     publish();
-    pressKey(editor, "Enter");
+    pressKey(editor, "Backspace");
     expect(pickerStore.getState().step).toEqual({ kind: "root" });
     rerender({ step: pickerStore.getState().step });
     publish();
@@ -491,7 +490,6 @@ describe("mention selection", () => {
     });
     rerender({ step: pickerStore.getState().step });
     publish();
-    pressKey(editor, "ArrowDown");
     pressKey(editor, "Enter");
     expect(editor.getJSON().content[0].content?.[0]).toMatchObject({
       attrs: { contextType: "host", id: "host-42" },

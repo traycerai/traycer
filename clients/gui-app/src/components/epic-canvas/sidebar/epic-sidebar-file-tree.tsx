@@ -55,6 +55,7 @@ import {
 import { flashSidebarElement } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { workspaceFileRefFromTreePath } from "@/components/epic-canvas/workspace-file/workspace-file-ref";
 import { getBasename } from "@/lib/path/cross-platform-path";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { FileTreeRowContextMenu } from "@/components/epic-canvas/sidebar/file-tree-row-context-menu";
 import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
@@ -765,11 +766,15 @@ function FileTreeBodyForResolvedHost(
             <FileTree model={model} style={PIERRE_FILE_TREE_THEME_STYLE} />
           </div>
           {noMatches ? (
-            <output
-              aria-label="No matching files"
-              className="pointer-events-none absolute inset-0 flex items-center justify-center px-3 text-center text-ui-xs text-muted-foreground"
-            >
-              No files match the filter.
+            <output aria-label="No matching files" className="absolute inset-0">
+              <NoMatchState
+                things="files"
+                query={searchQuery}
+                note={null}
+                onClear={clearSearchQuery}
+                size="panel"
+                testId={undefined}
+              />
             </output>
           ) : null}
           {source.isLoading ? (

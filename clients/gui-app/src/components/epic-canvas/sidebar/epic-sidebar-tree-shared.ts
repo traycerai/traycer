@@ -10,6 +10,10 @@ import type { EpicNodeKind } from "@/lib/artifacts/node-display";
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { SIDEBAR_NODE_REVEAL_VISIBILITY_MS } from "@/stores/epics/sidebar-node-reveal-store";
+import {
+  LIST_ROW_HOVER_CLASS,
+  LIST_ROW_SELECTED_CLASS,
+} from "@/components/ui/list-row";
 
 export const INDENT_PX = 16;
 export const BASE_PAD_LEFT = 8;
@@ -252,8 +256,8 @@ export function chatRowClassName(state: {
     state.selectionMode && "cursor-pointer",
     state.isArchived && ARCHIVED_ROW_CLASS,
     state.isActive
-      ? "bg-accent text-accent-foreground"
-      : "text-foreground/75 hover:bg-accent/70 hover:text-accent-foreground",
+      ? LIST_ROW_SELECTED_CLASS
+      : cn(LIST_ROW_HOVER_CLASS, "text-foreground/75 hover:text-foreground"),
     SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
   );
 }
@@ -275,8 +279,8 @@ export function artifactRowClassName(state: {
     state.padRightClass,
     state.selectionMode && "cursor-pointer",
     state.isActive
-      ? "bg-accent text-accent-foreground"
-      : "text-foreground/75 hover:bg-accent/70 hover:text-accent-foreground",
+      ? LIST_ROW_SELECTED_CLASS
+      : cn(LIST_ROW_HOVER_CLASS, "text-foreground/75 hover:text-foreground"),
     SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
   );
 }

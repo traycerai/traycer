@@ -37,7 +37,9 @@ function createSource(): TerminalSelectionSource & {
     hasSelection: () => text.length > 0,
     getSelection: () => text,
     getSelectionPosition: () =>
-      text.length === 0 ? undefined : { start: { x: 5, y: 3 } },
+      text.length === 0
+        ? undefined
+        : { start: { x: 5, y: 3 }, end: { x: 9, y: 3 } },
     onSelectionChange: (listener) => {
       selectionListeners.push(listener);
       return { dispose: () => undefined };

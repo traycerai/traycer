@@ -155,9 +155,6 @@ describe("<NotificationIndicatorIcon />", () => {
       ),
     );
     expect(glyphKind("indicator-approval-subject-1")).toBe("approval");
-    expect(
-      screen.getByTestId("indicator-approval-subject-1").getAttribute("class"),
-    ).toContain("text-warning-foreground");
 
     rerender(
       renderIconContent(

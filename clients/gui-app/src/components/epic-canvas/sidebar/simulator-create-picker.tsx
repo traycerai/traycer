@@ -24,7 +24,6 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { SimulatorAgentBadge } from "@/components/simulator-tile/simulator-agent-badge";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
 import { hostChoice } from "@/components/settings/host-scope/host-choice-model";
@@ -142,7 +141,6 @@ export function SimulatorCreatePicker(props: {
   readonly showLabel?: boolean;
 }) {
   const opening = useTaskAwaitingFirstSession(props.epicId);
-  const placement = useColumnOverlayPlacement("row");
   const [open, setOpen] = useState(false);
   const pickerOpen = open && !opening;
   const { onOpened } = props;
@@ -172,8 +170,7 @@ export function SimulatorCreatePicker(props: {
             event.preventDefault();
         }}
         layout="bare"
-        side={placement?.side}
-        align={placement?.align ?? "end"}
+        align="end"
         className="w-[min(90vw,26rem)]"
         data-testid="simulator-create-picker"
       >

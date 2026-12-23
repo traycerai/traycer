@@ -80,7 +80,7 @@ function EmptyTaskPullRequests() {
   return (
     <SidebarPanelEmptyState
       icon={GitPullRequest}
-      title="No pull requests found for this task yet"
+      title="No pull requests yet"
       description="PRs are discovered from the branches agents worked on."
       action={null}
       testId="pr-panel-empty"

@@ -161,7 +161,7 @@ describe("<HiddenTabsMenu />", () => {
     await user.clear(search);
     await user.type(search, "zzz");
     expect(screen.queryAllByRole("option")).toHaveLength(0);
-    expect(screen.getByText("No matching tabs.")).toBeTruthy();
+    expect(screen.getByText("No tabs match “zzz”")).toBeTruthy();
   });
 
   it("activates the clicked tab and closes the menu", async () => {

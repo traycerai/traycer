@@ -58,6 +58,7 @@ import type { SearchRunTarget } from "@/lib/commands/sources/open/search-target"
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { SEARCH_MATCH_CLASS } from "@/components/ui/search-match";
 export interface SearchRunViewProps {
   readonly target: SearchRunTarget;
   readonly ctx: CommandContext;
@@ -157,9 +158,7 @@ function HighlightedText({
       {keyed.map((segment) => (
         <span
           key={segment.key}
-          className={cn(
-            segment.highlighted && "rounded-xs bg-primary/20 text-foreground",
-          )}
+          className={segment.highlighted ? SEARCH_MATCH_CLASS : undefined}
         >
           {segment.text}
         </span>
@@ -322,7 +321,7 @@ function SearchRun({
     if (data.outcome === "invalid_regex") {
       return <StatusRow>Invalid regular expression.</StatusRow>;
     }
-    if (data.results.length === 0) return <StatusRow>No matches.</StatusRow>;
+    if (data.results.length === 0) return <StatusRow>No lines match</StatusRow>;
     return (
       <>
         <CommandGroup heading={sourceLabel}>

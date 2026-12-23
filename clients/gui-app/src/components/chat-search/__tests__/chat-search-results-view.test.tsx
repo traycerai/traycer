@@ -181,10 +181,10 @@ describe("ChatSearchResultsView: sections", () => {
     expect(screen.queryByRole("separator")).toBeNull();
   });
 
-  it("shows 'No agents match.' when both sections are empty", () => {
+  it("says nothing matched when both sections are empty", () => {
     renderView({ results: results({}) });
 
-    expect(screen.getByText("Nothing matches")).not.toBeNull();
+    expect(screen.getByText("No agents or messages match")).not.toBeNull();
     expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
     expect(screen.queryByRole("separator")).toBeNull();
   });
@@ -195,11 +195,8 @@ describe("ChatSearchResultsView: nothing found yet", () => {
     renderView({ indexing: true });
 
     expect(
-      screen.getByText(
-        "Nothing matches yet. Some messages are still being added to search.",
-      ),
+      screen.getByText("Some messages are still being added to search."),
     ).toBeTruthy();
-    expect(screen.queryByText("Nothing matches")).toBeNull();
   });
 
   it("adds words to the dots of a show-more page that takes long", () => {
@@ -685,7 +682,7 @@ describe("ChatSearchResultsView: an empty page that still has a cursor", () => {
     });
 
     expect(screen.getByText("Nothing found so far.")).toBeTruthy();
-    expect(screen.queryByText("Nothing matches")).toBeNull();
+    expect(screen.queryByText("No agents or messages match")).toBeNull();
     await userEvent.click(
       screen.getByRole("button", { name: "Show more agents" }),
     );
@@ -719,7 +716,7 @@ describe("ChatSearchResultsView: an empty page that still has a cursor", () => {
       }),
     });
 
-    expect(screen.getByText("Nothing matches")).toBeTruthy();
+    expect(screen.getByText("No agents or messages match")).toBeTruthy();
     expect(screen.queryByText("Nothing found so far.")).toBeNull();
     expect(screen.queryByRole("button", { name: /Show more/ })).toBeNull();
   });

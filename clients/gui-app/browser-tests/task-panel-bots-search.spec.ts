@@ -107,7 +107,9 @@ test.describe("Bots panel task search for what a bot said", () => {
   }) => {
     await openBots(page, false, "");
     await page.getByTestId("task-panel-bots-search-input").fill("shipped");
-    await expect(page.getByText("…and no messages match.")).toBeVisible();
+    await expect(
+      page.getByText("No bots, threads or messages match"),
+    ).toBeVisible();
     await expect(
       page.getByTestId("task-panel-bots-search-message"),
     ).toHaveCount(0);

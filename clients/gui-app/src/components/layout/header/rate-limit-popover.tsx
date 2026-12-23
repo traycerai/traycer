@@ -184,6 +184,7 @@ import { useSettingsSearchStore } from "@/stores/settings/settings-search-store"
 import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
+import { shortMachineName } from "@/lib/host/short-machine-name";
 
 /**
  * A rail/Overview entry, in draw order: either a host-RPC provider or the
@@ -1267,7 +1268,7 @@ function RateLimitHostUnavailableNotice({
         data-testid="rate-limit-host-connecting"
       >
         <MutedAgentSpinner />
-        Finding {scope.hostLabel}…
+        Finding {shortMachineName(scope.hostLabel)}…
       </span>
     );
   }
@@ -1279,8 +1280,8 @@ function RateLimitHostUnavailableNotice({
     >
       <p className="text-ui-sm font-medium text-foreground">
         {scope.status === "vanished"
-          ? `${scope.hostLabel} is no longer connected`
-          : `Can't reach ${scope.hostLabel}`}
+          ? `${shortMachineName(scope.hostLabel)} is no longer connected`
+          : `Can't reach ${shortMachineName(scope.hostLabel)}`}
       </p>
       <p className="text-ui-sm text-muted-foreground">
         {scope.status === "vanished"
@@ -1462,7 +1463,7 @@ function RateLimitRail({
       {refreshAll === null ? null : (
         <RefreshIconButton
           onRefresh={refreshAll}
-          label="Refresh all"
+          label="Refresh all providers"
           refreshing={fetchingProviders.size > 0}
           className="mt-1"
         />

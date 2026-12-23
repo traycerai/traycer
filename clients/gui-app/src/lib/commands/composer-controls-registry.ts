@@ -68,6 +68,8 @@ export interface FocusedComposerEntry {
     HarnessModelSelection,
     "harnessId" | "profileId"
   > & {
+    /** The composer's current model, which the palette's Pick model checks. */
+    readonly modelSlug?: string;
     /** null while the target computer has yet to report its accounts. */
     readonly otherProfileIds?: Readonly<
       Partial<Record<ProviderId, string>>

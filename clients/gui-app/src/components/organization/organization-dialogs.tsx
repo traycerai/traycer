@@ -10,6 +10,7 @@ import type {
   LabelDefinition,
   TaskLabel,
 } from "@traycer/protocol/host/organization/schemas";
+import { NoMatchState } from "@/components/ui/empty-state";
 import {
   Dialog,
   DialogContent,
@@ -515,6 +516,7 @@ function LabelCatalogList(props: {
           loading={props.task !== null && props.task.labels === undefined}
           empty={labels.length === 0}
           search={search}
+          onClearSearch={() => setSearch("")}
         />
       </section>
       <DialogFooter>
@@ -568,6 +570,7 @@ function LabelListEmptyState(props: {
   readonly loading: boolean;
   readonly empty: boolean;
   readonly search: string;
+  readonly onClearSearch: () => void;
 }) {
   if (props.loading)
     return (
@@ -578,9 +581,18 @@ function LabelListEmptyState(props: {
       />
     );
   if (!props.empty) return null;
-  return (
-    <p className="px-2 py-4 text-ui-sm text-muted-foreground">
-      {props.search ? "No matching labels" : "No labels yet"}
+  return props.search ? (
+    <NoMatchState
+      things="labels"
+      query={props.search}
+      note={null}
+      onClear={props.onClearSearch}
+      size="inline"
+      testId={undefined}
+    />
+  ) : (
+    <p className="px-2 py-4 text-center text-ui-sm text-muted-foreground">
+      No labels yet
     </p>
   );
 }

@@ -351,7 +351,8 @@ vi.mock("@/stores/tile-find", () => ({
   createMissingDiffTileFindSource: vi.fn(),
 }));
 
-vi.mock("@/components/ui/tooltip-wrapper", () => ({
+vi.mock("@/components/ui/tooltip-wrapper", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/ui/tooltip-wrapper")>()),
   TooltipWrapper: (props: { readonly children: ReactNode }) => props.children,
 }));
 

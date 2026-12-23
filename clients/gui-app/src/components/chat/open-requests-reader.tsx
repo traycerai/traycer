@@ -14,7 +14,6 @@ import type {
 } from "@/components/chat/chat-dock-compact-context";
 import {
   ChildRequestSessions,
-  NeedsYouDot,
   OpenRequestsAnnouncer,
   OpenRequestsList,
 } from "@/components/chat/open-requests-bar";
@@ -31,6 +30,7 @@ import {
   useChatDockOpenStore,
   useChatDockRequestsListOpen,
 } from "@/stores/chats/chat-dock-open-store";
+import { NeedsYouDot } from "@/components/needs-you-dot";
 
 /**
  * Reads the chat's open requests, its children's permissions included, where

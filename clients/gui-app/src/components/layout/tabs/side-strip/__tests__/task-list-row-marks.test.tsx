@@ -693,7 +693,7 @@ describe("the selected row", () => {
   });
 
   it.each([
-    { count: 1, visible: "1", words: "1 needs you" },
+    { count: 1, visible: "", words: "1 needs you" },
     { count: 3, visible: "3", words: "3 need you" },
     { count: 12, visible: "9+", words: "12 need you" },
   ])(

@@ -17,6 +17,7 @@ import type {
   LabelDefinition,
   TaskLabel,
 } from "@traycer/protocol/host/organization/schemas";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem } from "@/components/ui/context-menu";
@@ -257,9 +258,14 @@ export function TaskLabelsPanel(props: {
         ),
       )}
       {shown.nothingMatches ? (
-        <p role="status" className="px-2 py-1 text-ui-xs text-muted-foreground">
-          No labels match.
-        </p>
+        <NoMatchState
+          things="labels"
+          query={search}
+          note={null}
+          onClear={() => setSearch("")}
+          size="inline"
+          testId={undefined}
+        />
       ) : null}
       {editor?.target.kind === "create"
         ? editorNode(

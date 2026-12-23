@@ -810,7 +810,9 @@ describe("the Labels panel in a task's menu", () => {
 
       await user.type(searchField(), "zebra{Enter}");
 
-      expect(screen.getByRole("status").textContent).toBe("No labels match.");
+      expect(screen.getByRole("status").textContent).toContain(
+        "No labels match “zebra”",
+      );
       expect(listedNames()).toEqual([]);
       expect(state.command).not.toHaveBeenCalled();
     });
@@ -1324,7 +1326,9 @@ describe("the Labels panel in a task's menu", () => {
       expect(document.activeElement).toBe(searchField());
       await release();
       await user.type(searchField(), "zebra");
-      expect(screen.getByRole("status").textContent).toBe("No labels match.");
+      expect(screen.getByRole("status").textContent).toContain(
+        "No labels match “zebra”",
+      );
     });
   });
 

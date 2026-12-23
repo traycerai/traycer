@@ -691,7 +691,7 @@ describe("<EpicsList />", () => {
         listTasksRequests.some((request) => request.filters?.query === "beta"),
       ).toBe(true);
     });
-    await screen.findByText("Beta Epic");
+    await screen.findByText("Beta", { selector: "mark" });
 
     act(() => {
       resolveOldPage({
@@ -709,7 +709,7 @@ describe("<EpicsList />", () => {
     await waitFor(() => {
       expect(screen.queryByText("Stale Page Two Epic")).toBeNull();
     });
-    expect(screen.getByText("Beta Epic")).not.toBeNull();
+    expect(screen.getByText("Beta", { selector: "mark" })).not.toBeNull();
     result.cleanupOnly();
   });
 

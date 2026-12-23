@@ -249,6 +249,10 @@ vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
       prepare(),
 }));
 
+// The empty list's own way to open a terminal reads the window's computers.
+vi.mock("@/components/epic-canvas/sidebar/new-terminal-picker", () => ({
+  NewTerminalPicker: () => null,
+}));
 vi.mock("@/components/ui/dropdown-menu", () => ({
   DropdownMenu: (props: { readonly children: ReactNode }) => props.children,
   DropdownMenuTrigger: (props: { readonly children: ReactNode }) =>

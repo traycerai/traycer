@@ -2,6 +2,7 @@ import { useCallback, useEffect, type ReactNode, type RefObject } from "react";
 import type { IndexLocationWithAlign, VirtuosoHandle } from "react-virtuoso";
 import { Search } from "lucide-react";
 import { Virtuoso } from "react-virtuoso";
+import { NoMatchState } from "@/components/ui/empty-state";
 import {
   InputGroup,
   InputGroupAddon,
@@ -18,7 +19,6 @@ import {
 } from "@/components/home/worktree/worktree-branch-picker-options";
 import {
   pickerElementId,
-  pickerEmptyStateLabel,
   pickerEntryId,
   type PickerEntry,
   type WorktreeBranchPickerContentProps,
@@ -161,6 +161,11 @@ export function WorktreeBranchPickerContent(
         emptyLabel={emptyLabel}
         filteredRows={filteredRows}
         hasQuery={hasQuery}
+        query={query}
+        onClearQuery={() => {
+          setQuery("");
+          inputRef.current?.focus();
+        }}
         idPrefix={idPrefix}
         initialTopMostItemIndex={initialTopMostItemIndex}
         listboxId={listboxId}
@@ -187,6 +192,8 @@ interface WorktreeBranchPickerListboxProps {
   readonly emptyLabel: string;
   readonly filteredRows: ReadonlyArray<WorktreeBranchPickerRow>;
   readonly hasQuery: boolean;
+  readonly query: string;
+  readonly onClearQuery: () => void;
   readonly idPrefix: string;
   readonly initialTopMostItemIndex: IndexLocationWithAlign;
   readonly listboxId: string;
@@ -254,9 +261,20 @@ function WorktreeBranchPickerListbox(props: WorktreeBranchPickerListboxProps) {
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-hidden p-1">
-        {filteredRows.length === 0 ? (
-          <PickerStateRow label={pickerEmptyStateLabel(hasQuery, emptyLabel)} />
-        ) : (
+        {filteredRows.length === 0 && hasQuery ? (
+          <NoMatchState
+            things="branches"
+            query={props.query}
+            note={null}
+            onClear={props.onClearQuery}
+            size="inline"
+            testId={undefined}
+          />
+        ) : null}
+        {filteredRows.length === 0 && !hasQuery ? (
+          <PickerStateRow label={emptyLabel} />
+        ) : null}
+        {filteredRows.length === 0 ? null : (
           <Virtuoso<WorktreeBranchPickerRow>
             key={listKey}
             ref={listRef}

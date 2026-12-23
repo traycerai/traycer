@@ -5,6 +5,7 @@ import { GitChangedFileRow } from "@/components/epic-canvas/git-diff/git-changed
 import { NO_HIGHLIGHT, type HighlightRanges } from "@/lib/git/path-highlight";
 
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
+import { LIST_ROW_SELECTED_CLASS } from "@/components/ui/list-row";
 afterEach(() => {
   cleanup();
 });
@@ -243,9 +244,9 @@ describe("GitChangedFileRow panel density", () => {
     const row = screen.getByRole("button", {
       name: "Modified index.ts in src/routes/epic",
     });
-    expect(row.className).toContain("pl-9");
-    expect(row.className).toContain("pr-3");
-    expect(row.className).not.toContain("px-3");
+    expect(row.className).toContain("pl-7");
+    expect(row.className).toContain("pr-1");
+    expect(row.className).not.toContain("px-1");
   });
 
   it("emphasizes matched characters across the filename and directory", () => {
@@ -282,7 +283,7 @@ describe("GitChangedFileRow panel density", () => {
     expect(row.getAttribute("title")).toBeNull();
   });
 
-  it("marks the active row with aria-current and accent styling", () => {
+  it("marks the active row with aria-current and the list's selected fill", () => {
     renderRow({
       file: makeFile({ path: "src/app.tsx", previousPath: null }),
       density: "panel",
@@ -294,13 +295,12 @@ describe("GitChangedFileRow panel density", () => {
       name: "Modified app.tsx in src",
     });
     expect(row.getAttribute("aria-current")).toBe("true");
-    expect(row.className).toContain("bg-accent");
+    expect(row.className).toContain(LIST_ROW_SELECTED_CLASS);
     // Regression: the class merger used to misread text-ui-sm as a color and
-    // drop it once text-accent-foreground joined the merge, so the active row
+    // drop it once a text color joined the merge, so the active row
     // rendered at the larger inherited font size. `cn` only classifies it
     // because `cn.config.mjs` registers the `--text-*` tokens.
     expect(row.className).toContain("text-ui-sm");
-    expect(row.className).toContain("text-accent-foreground");
   });
 
   it("reveals the counts in flow on a coarse pointer, where hover never fires", () => {

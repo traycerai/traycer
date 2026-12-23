@@ -71,7 +71,8 @@ vi.mock("@/hooks/agent/use-host-reachability", () => ({
   }),
 }));
 
-vi.mock("@/components/ui/tooltip-wrapper", () => ({
+vi.mock("@/components/ui/tooltip-wrapper", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/ui/tooltip-wrapper")>()),
   TooltipWrapper: ({ children }: { readonly children: ReactNode }) => (
     <>{children}</>
   ),

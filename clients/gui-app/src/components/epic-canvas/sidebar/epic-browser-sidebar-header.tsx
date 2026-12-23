@@ -21,7 +21,6 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import type { LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
 import { BrowserCreatePicker } from "./browser-create-picker";
@@ -130,7 +129,6 @@ export function BrowserOfflineFilter(props: {
     "filter",
   );
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
-  const placement = useColumnOverlayPlacement("row");
   const showFilter = filterOpen && !opening;
   const label = preferences.showOffline
     ? "Filter browsers, 1 filter active"
@@ -171,8 +169,7 @@ export function BrowserOfflineFilter(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        side={props.mobile ? "bottom" : (placement?.side ?? "right")}
-        align={props.mobile ? "end" : (placement?.align ?? "start")}
+        align="end"
         className="w-max"
         data-testid="epic-browsers-panel-filter-menu"
       >
@@ -272,7 +269,7 @@ function BrowserHostFilterChoices(props: {
           {followingHostName}
         </span>
         {hostPin.selection === null ? (
-          <Check aria-hidden className="size-4 shrink-0 text-primary" />
+          <Check aria-hidden className="size-4 shrink-0" />
         ) : null}
       </button>
       {options.isLoading ? (

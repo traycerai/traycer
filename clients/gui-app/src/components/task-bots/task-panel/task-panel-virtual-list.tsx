@@ -38,6 +38,7 @@ import {
   clearSidebarNodeRevealRequest,
   useSidebarNodeRevealRequest,
 } from "@/stores/epics/sidebar-node-reveal-store";
+import { LabelledOnHoverContext } from "@/components/ui/labelled-on-hover-context";
 
 export interface PanelVirtualRow {
   readonly key: string;
@@ -909,7 +910,9 @@ function VirtualPanelItem(props: {
       }}
     >
       <OverlayAnchorHoldContext.Provider value={hold}>
-        {row.content}
+        {/* A row mounts no overlay until it is used, so its icon buttons do
+            not carry the hint every other icon button does. */}
+        <LabelledOnHoverContext value>{row.content}</LabelledOnHoverContext>
       </OverlayAnchorHoldContext.Provider>
     </div>
   );

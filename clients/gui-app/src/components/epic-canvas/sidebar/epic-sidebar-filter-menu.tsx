@@ -13,10 +13,6 @@ import { EPIC_NODE_LABELS } from "@/lib/artifacts/node-display";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
-  useColumnOverlayPlacement,
-  useHeaderMenuPlacement,
-} from "@/components/layout/column-edge-context";
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -151,7 +147,6 @@ function ViewDetailEntry<TDetail extends string>(props: {
   readonly children: ReactNode;
 }) {
   const [subOpen, setSubOpen] = useState(false);
-  const placement = useColumnOverlayPlacement("row");
   if (props.drillIn) {
     return (
       <DropdownMenuItem
@@ -184,7 +179,6 @@ function ViewDetailEntry<TDetail extends string>(props: {
       <DropdownMenuSubContent
         sideOffset={8}
         alignOffset={-4}
-        avoidCollisions={placement?.side === "left"}
         className="min-w-52"
       >
         {props.children}
@@ -243,7 +237,6 @@ export function ArtifactFilterMenu(props: {
   const filterCount = artifactFilterCount(filter);
   const active = filterActive || isSortModeActive(sort);
   const menu = useViewMenuState<ArtifactViewDetail>(props.tabId, "artifacts");
-  const placement = useHeaderMenuPlacement();
 
   const detailProps = {
     filterStatuses: filter.statuses,
@@ -282,10 +275,7 @@ export function ArtifactFilterMenu(props: {
         setTriggerElement={menu.setTriggerElement}
       />
       <DropdownMenuContent
-        side={placement.side}
-        align={placement.align}
-        sideOffset={8}
-        avoidCollisions={placement.avoidCollisions}
+        align="end"
         className={VIEW_MENU_CONTENT_CLASS}
         style={{ maxHeight: VIEW_MENU_MAX_HEIGHT }}
         data-testid="epic-sidebar-artifact-view-menu"
@@ -339,7 +329,9 @@ export function ArtifactFilterMenu(props: {
             </ViewDetailEntry>
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              disabled={props.markAllReadDisabled}
+              disabledReason={
+                props.markAllReadDisabled ? "Nothing unread" : null
+              }
               onSelect={props.onMarkAllRead}
             >
               Mark all as read

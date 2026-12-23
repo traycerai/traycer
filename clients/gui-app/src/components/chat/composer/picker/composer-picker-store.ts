@@ -265,6 +265,8 @@ export interface ComposerPickerActions {
     readonly clientRect: ComposerPickerClientRect | null;
   }) => void;
   readonly setStep: (step: MentionFlowStep) => void;
+  /** Leaves a category for the list of them; `false` when not in one. */
+  readonly goBack: () => boolean;
   readonly setItems: (input: {
     readonly sessionId: number;
     readonly kind: ComposerPickerKind;
@@ -384,7 +386,7 @@ export function pruneHeldTeamMentions(
 }
 
 /**
- * A commit that puts something in the prompt. Category rows and Back only
+ * A commit that puts something in the prompt. Category rows only
  * move between steps, and recording those would nudge a category row the
  * root search never ranks anyway.
  */
@@ -564,6 +566,13 @@ export function createComposerPickerStore(): ComposerPickerStore {
         retryLoad: null,
         stepChrome: null,
       });
+    },
+
+    goBack: () => {
+      const { open, kind, step, setStep } = get();
+      if (!open || kind !== "mention" || step.kind === "root") return false;
+      setStep(ROOT_MENTION_STEP);
+      return true;
     },
 
     setStepChrome: ({ sessionId, step, chrome }) => {

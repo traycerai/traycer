@@ -18,6 +18,10 @@ import { HighlightedText } from "./highlighted-text";
 import { MiddleTruncatedText } from "@/components/ui/middle-truncated-text";
 import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  LIST_ROW_HOVER_CLASS,
+  LIST_ROW_SELECTED_CLASS,
+} from "@/components/ui/list-row";
 export type GitChangedFileRowDensity = "panel" | "tile";
 
 export interface GitChangedFileRowProps {
@@ -214,14 +218,16 @@ function gitChangedFileRowClassName(args: {
     // tap target that opens the diff (or collapses the bundle section), so it
     // takes the 44px guideline height; the fine-pointer list is untouched.
     "pointer-coarse:min-h-11",
-    args.isPanel && args.nested && "min-h-6 gap-1.5 py-0.5 pl-9 pr-3",
-    args.isPanel && !args.nested && "min-h-6 gap-1.5 px-3 py-0.5",
+    // A panel's row is set in 8px from the panel's edges.
+    args.isPanel &&
+      "mx-2 min-h-6 w-[calc(100%-1rem)] gap-1.5 rounded-md py-0.5",
+    args.isPanel && (args.nested ? "pr-1 pl-7" : "px-1"),
     !args.isPanel && "min-h-7 gap-2 px-2 py-1",
     args.isConflict &&
       (args.nested
-        ? "border-l-2 border-l-destructive pl-8"
-        : "border-l-2 border-l-destructive pl-2"),
-    args.active && "bg-accent text-accent-foreground",
+        ? "border-l-2 border-l-destructive pl-6"
+        : "border-l-2 border-l-destructive pl-0.5"),
+    args.active && LIST_ROW_SELECTED_CLASS,
     args.className,
   );
 }
@@ -326,7 +332,7 @@ export function GitChangedFileRow(props: GitChangedFileRowProps): ReactNode {
       className={cn(
         rowClassName,
         "transition-colors",
-        props.active ? "hover:bg-accent" : "hover:bg-accent/50",
+        !props.active && LIST_ROW_HOVER_CLASS,
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
       )}
       aria-label={ariaLabel}

@@ -34,12 +34,14 @@ import {
   SIDE_STRIP_NAV_TILE_QUIET_DOT_CLASS,
   SIDE_STRIP_NAV_TILE_UNKNOWN_DOT_CLASS,
   SIDE_STRIP_SECTION_LABEL_CLASS,
-  SIDE_TAB_ACTIVE_CLASS,
-  SIDE_TAB_HOVER_CLASS,
   SIDE_TAB_LEADING_CLASS,
   SIDE_TAB_ROW_CLASS,
   SIDE_TAB_TITLE_CLASS,
 } from "./side-strip-tokens";
+import {
+  LIST_ROW_HOVER_CLASS,
+  LIST_ROW_SELECTED_CLASS,
+} from "@/components/ui/list-row";
 
 /**
  * The strip's nav rows under the top block's controls: Notifications, which
@@ -174,8 +176,8 @@ export function NavRowButton(
         collapsed
           ? cn(SIDE_STRIP_NAV_TILE_CLASS, "justify-center self-center")
           : cn(SIDE_TAB_ROW_CLASS, "w-full"),
-        SIDE_TAB_HOVER_CLASS,
-        active && cn(SIDE_TAB_ACTIVE_CLASS, "text-foreground"),
+        LIST_ROW_HOVER_CLASS,
+        active && cn(LIST_ROW_SELECTED_CLASS, "text-foreground"),
         className,
       )}
     />

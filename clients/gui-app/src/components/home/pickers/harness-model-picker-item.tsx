@@ -71,12 +71,7 @@ export function HarnessModelPickerItem(props: HarnessModelPickerItemProps) {
         data-selected={selected}
         className={cn(
           "group flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-          // Hover/keyboard active: subtle, transient feedback.
-          active && "bg-accent/30",
-          // Selected: the prominent persistent state (matches the primary Check).
-          // Listed last so `cn` lets it win when you hover the selected
-          // row - the selection stays loud, hover just adds nothing extra.
-          selected && "bg-accent/70",
+          active && "bg-row-highlight",
         )}
         onMouseEnter={() => {
           onHover(row.id);
@@ -108,7 +103,7 @@ export function HarnessModelPickerItem(props: HarnessModelPickerItemProps) {
           </span>
         )}
         {selected ? (
-          <Check className="size-4 shrink-0 text-primary" />
+          <Check className="size-4 shrink-0" />
         ) : (
           <span className="size-4 shrink-0" />
         )}

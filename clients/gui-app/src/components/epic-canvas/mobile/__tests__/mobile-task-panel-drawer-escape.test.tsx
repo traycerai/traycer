@@ -513,7 +513,7 @@ describe("the phone's task drawer for a task just sent, before its session opens
     expect(rows[0].textContent).toContain("New bot");
 
     await user.click(screen.getByRole("tab", { name: /artifacts/i }));
-    expect(await screen.findByText("No artifacts yet.")).toBeTruthy();
+    expect(await screen.findByText("No artifacts yet")).toBeTruthy();
     expect(
       drawer().querySelector('[aria-busy="true"], [data-slot="skeleton"]'),
     ).toBeNull();

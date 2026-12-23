@@ -41,7 +41,6 @@ import { SwitcherCategoryTabs } from "@/components/epic-canvas/mobile/switcher-c
 import { SwitcherCommentsList } from "@/components/epic-canvas/mobile/switcher-comments-list";
 import { SwitcherLastTileRow } from "@/components/epic-canvas/mobile/switcher-last-tile-row";
 import { ArtifactReadLifecycleBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
-import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -471,7 +470,6 @@ function TaskPanelMoreMenuBody(props: {
   const { epicId, tabId, snapshotLoaded, status } = props;
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const frontItems = useTaskPanelDrawerFrontItems();
-  const placement = useColumnOverlayPlacement("top");
   const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
   // A row that opens a dialog waits for the menu to finish closing, then
   // focuses the "…" before the dialog opens, so the dialog records the "…"
@@ -520,9 +518,7 @@ function TaskPanelMoreMenuBody(props: {
           </DropdownMenuTrigger>
         </TooltipWrapper>
         <DropdownMenuContent
-          side={placement?.side ?? "bottom"}
-          align={placement?.align ?? "end"}
-          sideOffset={8}
+          align="end"
           className="w-max max-w-64"
           onCloseAutoFocus={(event) => {
             const chosen = chosenDialog.current;

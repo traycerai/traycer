@@ -1166,6 +1166,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     expect(registeredComposerCatalogSelections.at(-1)).toEqual({
       harnessId: "codex",
       profileId: "profile-b",
+      modelSlug,
     });
 
     act(() => {

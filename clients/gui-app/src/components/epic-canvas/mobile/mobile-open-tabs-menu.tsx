@@ -11,7 +11,6 @@ import {
 import { useMobileEpicTiles } from "@/components/epic-canvas/mobile/use-mobile-epic-tiles";
 import {
   FailedIcon,
-  NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { isTaskBotOrThread } from "@/components/task-bots/chat-rows";
@@ -48,6 +47,7 @@ import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
+import { NeedsYouDot } from "@/components/needs-you-dot";
 
 /** Who opens the open-tabs menu, where its trigger does not on its own. */
 export interface OpenTabsMenuControl {

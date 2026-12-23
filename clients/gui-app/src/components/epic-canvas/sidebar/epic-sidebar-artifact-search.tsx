@@ -33,7 +33,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { FileText, Search, SearchX } from "lucide-react";
+import { Search, SearchX } from "lucide-react";
 import type {
   SearchArtifactHit,
   SearchArtifactsResponse,
@@ -78,11 +78,17 @@ import {
   usePanelHeaderSearchStore,
 } from "@/stores/epics/panel-header-search-store";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { SidebarContent } from "@/components/ui/sidebar";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useArtifactTreeSurface } from "./artifact-tree-surface";
+import { SEARCH_MATCH_CLASS } from "@/components/ui/search-match";
+import {
+  LIST_ROW_HOVER_CLASS,
+  LIST_ROW_SELECTED_CLASS,
+} from "@/components/ui/list-row";
 
 /** The panel whose header this search takes over while it is active. */
 const ARTIFACTS_PANEL_ID = "artifacts";
@@ -437,6 +443,8 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
           isFetching={isFetching}
           onRetry={refetch}
           response={response}
+          query={searchQuery}
+          onClearQuery={clearSearch}
           results={results}
           activeIndex={clampedActiveIndex}
           onActivate={openHit}
@@ -458,6 +466,8 @@ interface ArtifactSearchResultsRegionProps {
   readonly isFetching: boolean;
   readonly onRetry: () => void;
   readonly response: SearchArtifactsResponse | null;
+  readonly query: string;
+  readonly onClearQuery: () => void;
   readonly results: ReadonlyArray<SearchArtifactHit>;
   readonly activeIndex: number;
   readonly onActivate: (
@@ -544,15 +554,12 @@ function ArtifactSearchResultsRegion(props: ArtifactSearchResultsRegionProps) {
     // exist beyond the 50-result cap; say so rather than a flat "no matches".
     const truncated = props.response?.truncated === true;
     return (
-      <SidebarPanelEmptyState
-        icon={FileText}
-        title="No artifacts match your search."
-        description={
-          truncated
-            ? "More results exist beyond the search limit - refine your query."
-            : null
-        }
-        action={null}
+      <NoMatchState
+        things="artifacts"
+        query={props.query}
+        note={truncated ? "More results may exist. Try a longer search." : null}
+        onClear={props.onClearQuery}
+        size="panel"
         testId="epic-artifact-search-empty"
       />
     );
@@ -629,7 +636,7 @@ const ArtifactSearchResultRow = memo(function ArtifactSearchResultRow(
       aria-disabled={stale}
       className={cn(
         "cursor-pointer rounded-md px-2 py-1.5 outline-none",
-        active ? "bg-accent" : "hover:bg-accent/50",
+        active ? LIST_ROW_SELECTED_CLASS : LIST_ROW_HOVER_CLASS,
         stale && "opacity-60",
       )}
       onMouseEnter={onHover}
@@ -707,10 +714,7 @@ function ArtifactSnippetLine(props: {
     <p className="truncate text-ui-xs text-muted-foreground">
       {segments.map((segment) =>
         segment.highlighted ? (
-          <mark
-            key={segment.start}
-            className="rounded-sm bg-primary/20 text-foreground"
-          >
+          <mark key={segment.start} className={SEARCH_MATCH_CLASS}>
             {segment.text}
           </mark>
         ) : (

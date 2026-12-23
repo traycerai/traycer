@@ -14,6 +14,7 @@ import {
   profilePickerSections,
   type ProfilePickerSection,
 } from "@/components/providers/provider-profile-model";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import {
   InputGroup,
@@ -213,12 +214,14 @@ export function ProfilePickerList(props: {
       >
         {main.map((profile) => props.renderRow(profile, showHints, false))}
         {main.length === 0 && visibleGroups.length === 0 ? (
-          <div
-            role="status"
-            className="px-2 py-3 text-ui-sm text-muted-foreground"
-          >
-            No matching profiles
-          </div>
+          <NoMatchState
+            things="profiles"
+            query={text}
+            note={null}
+            onClear={() => setText("")}
+            size="inline"
+            testId={undefined}
+          />
         ) : null}
         {visibleGroups.map((section) => (
           <div

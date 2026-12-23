@@ -174,7 +174,7 @@ function PathSource(props: {
   if (why !== null) {
     return (
       <TooltipWrapper
-        label={label}
+        label={label === null ? why : `${label}: ${why}`}
         side="bottom"
         sideOffset={undefined}
         align="start"
@@ -187,7 +187,7 @@ function PathSource(props: {
           )}
         >
           {title}
-          <span className="sr-only">{why}</span>
+          <span className="sr-only">, {why}</span>
         </span>
       </TooltipWrapper>
     );
@@ -313,7 +313,7 @@ function PathFoldItem(props: {
   const why = closedWhy(thread, powers);
   return (
     <DropdownMenuItem
-      disabled={why !== null}
+      disabledReason={why}
       className="items-start"
       onSelect={() => {
         if (openPathThread(press, thread)) props.onOpened();
@@ -322,10 +322,7 @@ function PathFoldItem(props: {
       <span className="flex h-5 shrink-0 items-center">
         <ThreadMark className="size-3.5" />
       </span>
-      <span className="min-w-0 whitespace-normal wrap-anywhere">
-        {title}
-        {why === null ? null : <span className="sr-only">{why}</span>}
-      </span>
+      <span className="min-w-0 whitespace-normal wrap-anywhere">{title}</span>
     </DropdownMenuItem>
   );
 }
@@ -338,15 +335,15 @@ function directionAt(element: HTMLElement | null): "ltr" | "rtl" {
 }
 
 /**
- * Why a thread of the path opens nothing, as it is read out: archived, still
+ * Why a thread of the path opens nothing: archived, still
  * being converted by its host, or set aside; `null` for a thread that opens
  * as its Bots list row does ({@link taskRowChatOpens}).
  */
 function closedWhy(thread: TaskChatRow, powers: ChatPowers): string | null {
   if (taskRowChatOpens(thread, powers)) return null;
-  if (thread.archivedAt !== null) return ", archived";
-  if (thread.pendingMove) return `, ${CHAT_POWERS_ROW_LINE.unknown}`;
-  return `, ${CHAT_POWERS_ROW_LINE["set-aside"]}`;
+  if (thread.archivedAt !== null) return "Archived";
+  if (thread.pendingMove) return CHAT_POWERS_ROW_LINE.unknown;
+  return CHAT_POWERS_ROW_LINE["set-aside"];
 }
 
 /**

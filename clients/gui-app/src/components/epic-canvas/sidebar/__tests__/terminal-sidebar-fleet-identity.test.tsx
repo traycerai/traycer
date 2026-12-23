@@ -289,7 +289,7 @@ describe("terminal sidebar fleet identity consumers", () => {
     }
     expect(hostARow.getAttribute("data-terminal-host-id")).toBe(HOST_A);
     expect(hostBRow.getAttribute("data-terminal-host-id")).toBe(HOST_B);
-    expect(hostARow.className).toContain("bg-accent font-medium");
+    expect(hostARow.className).toContain("bg-foreground/8 font-medium");
     expect(hostBRow.className).not.toContain("font-medium");
 
     const dragIds = draggableCalls.calls.map((call) => call.id);

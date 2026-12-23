@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import { cn } from "@/lib/utils";
+import { shortMachineName } from "@/lib/host/short-machine-name";
 
 /** Tasks stick within their group; Messages span the scrolling flow. */
 export function HistoryGroupHeader(props: {
@@ -65,7 +66,7 @@ export function HistoryGroupHeader(props: {
               <>
                 <span aria-hidden="true">·</span>{" "}
                 <span className="min-w-0 truncate font-normal tracking-normal text-foreground normal-case">
-                  {props.hostLabel}
+                  {shortMachineName(props.hostLabel)}
                 </span>
               </>
             )}

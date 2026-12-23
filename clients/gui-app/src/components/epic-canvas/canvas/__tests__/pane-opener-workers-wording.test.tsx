@@ -112,12 +112,12 @@ describe("PaneOpener Workers wording", () => {
     expect(screen.queryByText("Agent office")).toBeNull();
   });
 
-  it("drills into Workers with its own placeholder, no creation row, and status labels only for working rows", () => {
+  it("drills into Workers under its own name, no creation row, and status labels only for working rows", () => {
     renderOpener();
 
     fireEvent.click(screen.getByRole("option", { name: "Workers" }));
 
-    expect(screen.getByPlaceholderText("Workers")).not.toBeNull();
+    expect(screen.getByText("Workers")).not.toBeNull();
     for (const name of [
       "Idle worker",
       "Running worker · Working",
@@ -139,7 +139,7 @@ describe("PaneOpener Workers wording", () => {
 
     fireEvent.click(screen.getByRole("option", { name: "Bots" }));
 
-    expect(screen.getByPlaceholderText("Bots")).not.toBeNull();
+    expect(screen.getByText("Bots")).not.toBeNull();
     expect(screen.getByRole("option", { name: "New bot" })).not.toBeNull();
   });
 });

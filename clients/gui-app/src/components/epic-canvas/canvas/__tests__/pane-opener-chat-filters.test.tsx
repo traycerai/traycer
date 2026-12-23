@@ -137,7 +137,7 @@ describe("PaneOpener keyboard and focus repros", () => {
 
     await user.click(screen.getByRole("option", { name: "Bots" }));
 
-    expect(searchInput().getAttribute("placeholder")).toBe("Bots");
+    expect(screen.getByText("Bots")).not.toBeNull();
     expect(document.activeElement).toBe(searchInput());
     await user.keyboard("alp");
     expect(screen.queryByRole("option", { name: "New bot" })).toBeNull();
@@ -151,7 +151,7 @@ describe("PaneOpener keyboard and focus repros", () => {
 
     await user.click(screen.getByRole("option", { name: "Bots" }));
 
-    expect(searchInput().getAttribute("placeholder")).toBe("Bots");
+    expect(screen.getByText("Bots")).not.toBeNull();
     expect(document.activeElement).not.toBe(searchInput());
   });
 
@@ -206,13 +206,13 @@ describe("PaneOpener keyboard and focus repros", () => {
     expect(document.activeElement).toBe(inputA);
   });
 
-  it('shows "No matches" for an opener sub-page with no hits', () => {
+  it("says nothing matched for an opener sub-page with no hits", () => {
     renderRoot("tab-nomatch", "group-nomatch");
     fireEvent.click(screen.getByRole("option", { name: "Bots" }));
 
     fireEvent.change(searchInput(), { target: { value: "zzzzqx" } });
 
-    expect(screen.getByText("No matches")).not.toBeNull();
+    expect(screen.getByText(/^No .+ match/)).not.toBeNull();
   });
 });
 describe("PaneOpener first filter on the moved chat pages", () => {
@@ -243,7 +243,7 @@ describe("PaneOpener first filter on the moved chat pages", () => {
 
   function openPage(page: string): void {
     fireEvent.click(screen.getByRole("option", { name: page }));
-    expect(searchInput().getAttribute("placeholder")).toBe(page);
+    expect(screen.getByText(page)).not.toBeNull();
   }
 
   /** The one option that is selected, with the input's active descendant on its id. */
@@ -348,7 +348,7 @@ describe("PaneOpener legacy combined queries", () => {
       fireEvent.change(searchInput(), { target: { value: query } });
 
       const row = await screen.findByRole("option", { name });
-      expect(screen.queryByText("No matches")).toBeNull();
+      expect(screen.queryByText(/^No .+ match/)).toBeNull();
       expect(screen.queryByText("Agents", { exact: true })).toBeNull();
       await waitFor(() => {
         expect(

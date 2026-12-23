@@ -27,7 +27,7 @@ export function DeletedArtifactsOpenMenuItem(props: {
   if (!available && !computerNeeded) return null;
   return (
     <DropdownMenuItem
-      disabled={computerNeeded}
+      disabledReason={computerNeeded ? "Needs a connected computer" : null}
       onSelect={openDeletedArtifacts}
       data-testid="epic-sidebar-more-open-deleted-artifacts"
     >

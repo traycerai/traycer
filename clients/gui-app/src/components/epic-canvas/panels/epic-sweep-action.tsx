@@ -56,7 +56,8 @@ function EpicSweepMenuItemBody(props: {
   return (
     <DropdownMenuItem
       data-testid="epic-sweep-menu-item"
-      disabled={!sweep.canSweep}
+      disabled={!sweep.canSweep && sweep.unavailableReason === null}
+      disabledReason={sweep.unavailableReason}
       onSelect={props.onSelect}
     >
       <Paintbrush />
@@ -133,7 +134,8 @@ function EpicSweepLabelledButtonBody(props: {
       size="xs"
       aria-haspopup={sweep.canSweep ? "dialog" : undefined}
       data-testid="epic-sweep-labelled-button"
-      disabled={!sweep.canSweep}
+      disabled={!sweep.canSweep && sweep.unavailableReason === null}
+      disabledReason={sweep.unavailableReason}
       onClick={props.onSelect}
     >
       <Paintbrush data-icon="inline-start" />
@@ -151,6 +153,8 @@ interface EpicSweep {
   readonly entryCount: number;
   /** False when there is nothing to sweep, which makes it unavailable. */
   readonly canSweep: boolean;
+  /** Why it is unavailable; null while it is available or still being read. */
+  readonly unavailableReason: string | null;
   readonly sessionHostClient: HostClient<HostRpcRegistry> | null;
   readonly sessionHostId: string | null;
   readonly preferredHostId: string | null;
@@ -186,6 +190,15 @@ function useEpicSweep(epicId: string, tabId: string): EpicSweep {
     return tab?.epicId === epicId ? tab.name : null;
   });
   const servedByCloud = useServedByCloud();
+  // Only a completed listing proves "owns nothing": one in flight, failed, or
+  // never started (a disabled read) proves nothing.
+  const listed =
+    metadata.isSuccess && !metadata.isFetching && metadata.error === null;
+  const canSweep =
+    !servedByCloud && (entries.length > 0 || hasNodesOnOtherHosts);
+  let unavailableReason: string | null = null;
+  if (servedByCloud) unavailableReason = "Needs a connected computer";
+  else if (!canSweep && listed) unavailableReason = "No worktrees to clean up";
   return {
     epicIds,
     entryCount: entries.length,
@@ -194,18 +207,14 @@ function useEpicSweep(epicId: string, tabId: string): EpicSweep {
     // for: agents ran on another machine, this host owns nothing, and the only
     // route to those worktrees was greyed out. The second clause is the fleet-
     // shaped question, answered from records already in hand.
-    canSweep: !servedByCloud && (entries.length > 0 || hasNodesOnOtherHosts),
+    canSweep,
+    unavailableReason,
     sessionHostClient,
     sessionHostId,
     preferredHostId: sweepOpeningHostId({
       hostIds: nodeHostIds,
       surfaceHostId: sessionHostId,
-      // Only a completed listing proves "owns nothing": one in flight,
-      // failed, or never started (a disabled read) proves nothing.
-      surfaceWorktreeCount:
-        metadata.isSuccess && !metadata.isFetching && metadata.error === null
-          ? entries.length
-          : null,
+      surfaceWorktreeCount: listed ? entries.length : null,
     }),
     taskTitle,
   };

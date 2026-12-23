@@ -36,6 +36,8 @@ function harnessEntry(
 function renderRowsState(
   props: Omit<
     Parameters<typeof ModelRowsState>[0],
+    | "query"
+    | "onClearQuery"
     | "onOpenProviderSettings"
     | "onOpenHostUpdates"
     | "onSignInProfile"
@@ -47,6 +49,8 @@ function renderRowsState(
     <TooltipProvider>
       {ModelRowsState({
         ...props,
+        query: "",
+        onClearQuery: () => undefined,
         onOpenProviderSettings: () => undefined,
         onOpenHostUpdates: () => undefined,
         onSignInProfile: null,
@@ -308,6 +312,8 @@ describe("<ModelRowsState /> refusal rows for the browsed account", () => {
           catalogError: false,
           hostUnavailableLabel: null,
           hasQuery: false,
+          query: "",
+          onClearQuery: () => undefined,
           activeProvider: harnessEntry({
             modelsError: new HostRpcError({
               code,

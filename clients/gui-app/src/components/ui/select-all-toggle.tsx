@@ -59,7 +59,7 @@ export function SelectAllToggle(props: {
               "flex size-3.5 items-center justify-center rounded-[0.1875rem] border",
               allSelected || indeterminate
                 ? "border-foreground/70 bg-foreground text-background"
-                : "border-muted-foreground/50",
+                : "border-control-border",
             )}
           >
             {indicator}

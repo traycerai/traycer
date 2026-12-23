@@ -5,11 +5,11 @@ import { WorktreeRowStatusBadge } from "@/components/worktree/worktree-row-statu
 import type { WorktreeFolderRowBadge } from "@/lib/worktree/worktree-folder-disabled-reason";
 import {
   Command,
-  CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
+  CommandNoMatch,
 } from "@/components/ui/command";
 import { DropdownMenuLabel } from "@/components/ui/dropdown-menu";
 import { StartTruncatedText } from "@/components/ui/start-truncated-text";
@@ -87,7 +87,7 @@ export function WorktreeFolderList(props: WorktreeFolderListProps): ReactNode {
             placeholder="Search repo, branch, or path…"
           />
           <CommandList>
-            <CommandEmpty>{props.emptyMessage}</CommandEmpty>
+            <CommandNoMatch things="folders" empty={props.emptyMessage} />
             <CommandGroup>
               {props.rows.map((row) => {
                 const label = formatGitWorktreeLabel(row);

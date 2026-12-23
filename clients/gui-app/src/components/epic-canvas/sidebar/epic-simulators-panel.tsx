@@ -55,6 +55,10 @@ import {
   type SimulatorLiveRow,
   type SimulatorPendingRow,
 } from "./use-simulator-list-model";
+import {
+  LIST_ROW_HOVER_CLASS,
+  LIST_ROW_SELECTED_CLASS,
+} from "@/components/ui/list-row";
 
 export function SimulatorsPanelActions(props: LeftPanelSlotProps) {
   return (
@@ -363,8 +367,11 @@ function SimulatorLiveRowItem(props: {
         className={cn(
           ROW_CLASS,
           isActive
-            ? "bg-accent text-accent-foreground"
-            : "text-foreground/75 hover:bg-accent/70 hover:text-accent-foreground",
+            ? LIST_ROW_SELECTED_CLASS
+            : cn(
+                LIST_ROW_HOVER_CLASS,
+                "text-foreground/75 hover:text-foreground",
+              ),
           isDragging && "cursor-grabbing opacity-60",
           SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
         )}

@@ -1,4 +1,4 @@
-import { CornerUpLeft, File, UserRound, UsersRound } from "lucide-react";
+import { File, UserRound, UsersRound } from "lucide-react";
 import type { ReactElement } from "react";
 import { isSubsequence } from "@traycer/protocol/utils/text/fuzzy";
 import type {
@@ -109,7 +109,6 @@ export type MentionMenuAction =
       readonly step: MentionFlowStep;
       readonly clearQuery?: boolean;
     }
-  | { readonly kind: "back" }
   | {
       readonly kind: "mention-user";
       readonly userId: string;
@@ -184,7 +183,7 @@ export interface MentionMenuEntry {
   readonly dormant: boolean;
   /**
    * Full, untruncated preview content for the side preview panel. `null` for
-   * `Back` and category-navigate rows, which have nothing to preview.
+   * category-navigate rows, which have nothing to preview.
    */
   readonly preview: MentionPreview | null;
 }
@@ -592,12 +591,9 @@ class FileMentionProvider extends ComposerMentionProvider {
     _step: MentionFlowStep,
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
-    return [
-      backEntry("Mentions"),
-      ...context.workspaceEntries.flatMap((entry) =>
-        entry.kind === "file" ? suggestionEntry(entry) : [],
-      ),
-    ];
+    return context.workspaceEntries.flatMap((entry) =>
+      entry.kind === "file" ? suggestionEntry(entry) : [],
+    );
   }
 }
 
@@ -651,12 +647,9 @@ class FolderMentionProvider extends ComposerMentionProvider {
     _step: MentionFlowStep,
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
-    return [
-      backEntry("Mentions"),
-      ...context.workspaceEntries.flatMap((entry) =>
-        entry.kind === "folder" ? suggestionEntry(entry) : [],
-      ),
-    ];
+    return context.workspaceEntries.flatMap((entry) =>
+      entry.kind === "folder" ? suggestionEntry(entry) : [],
+    );
   }
 }
 
@@ -711,12 +704,9 @@ class WorktreeMentionProvider extends ComposerMentionProvider {
     _step: MentionFlowStep,
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
-    return [
-      backEntry("Mentions"),
-      ...context.workspaceEntries.flatMap((entry) =>
-        entry.kind === "worktree" ? suggestionEntry(entry) : [],
-      ),
-    ];
+    return context.workspaceEntries.flatMap((entry) =>
+      entry.kind === "worktree" ? suggestionEntry(entry) : [],
+    );
   }
 }
 
@@ -762,24 +752,20 @@ class GitMentionProvider extends ComposerMentionProvider {
   ): ReadonlyArray<MentionMenuEntry> {
     if (step.kind !== "provider") return EMPTY_MENU_ENTRIES;
     if (step.stepId === "workspaces") {
-      return [
-        backEntry("Mentions"),
-        ...context.roots.map((root) =>
-          navigateEntry({
-            id: `git-workspace:${root}`,
-            label: basenameOfPath(root) || root,
-            detail: "",
-            description: root,
-            icon: folderIcon(),
-            step: this.providerStep("root", root),
-          }),
-        ),
-      ];
+      return context.roots.map((root) =>
+        navigateEntry({
+          id: `git-workspace:${root}`,
+          label: basenameOfPath(root) || root,
+          detail: "",
+          description: root,
+          icon: folderIcon(),
+          step: this.providerStep("root", root),
+        }),
+      );
     }
 
     if (step.stepId === "root") {
       return [
-        backEntry("Mentions"),
         ...context.workspaceEntries.flatMap((entry) =>
           entry.kind === "git" ? suggestionEntry(entry) : [],
         ),
@@ -802,12 +788,9 @@ class GitMentionProvider extends ComposerMentionProvider {
       ];
     }
 
-    return [
-      backEntry("Git"),
-      ...context.workspaceEntries.flatMap((entry) =>
-        entry.kind === "git" ? suggestionEntry(entry) : [],
-      ),
-    ];
+    return context.workspaceEntries.flatMap((entry) =>
+      entry.kind === "git" ? suggestionEntry(entry) : [],
+    );
   }
 
   menuCopy(step: MentionFlowStep): MentionMenuCopy {
@@ -866,12 +849,9 @@ class EpicMentionProvider extends ComposerMentionProvider {
     _step: MentionFlowStep,
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
-    return [
-      backEntry("Mentions"),
-      ...context.epicEntries.flatMap((entry) =>
-        entry.kind === "epic" ? suggestionEntry(entry) : [],
-      ),
-    ];
+    return context.epicEntries.flatMap((entry) =>
+      entry.kind === "epic" ? suggestionEntry(entry) : [],
+    );
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
@@ -942,7 +922,7 @@ class TeamMemberMentionProvider extends ComposerMentionProvider {
     _step: MentionFlowStep,
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
-    return [backEntry("Mentions"), ...this.rootSearchEntries(context)];
+    return this.rootSearchEntries(context);
   }
 }
 
@@ -982,15 +962,12 @@ class TaskBotMentionProvider extends ComposerMentionProvider {
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
     const unfiltered = context.query.trim().length === 0;
-    return [
-      backEntry("Mentions"),
-      ...listedSuggestionEntries(
-        unfiltered && context.botPageEntries !== null
-          ? context.botPageEntries
-          : context.botEntries,
-        context,
-      ),
-    ];
+    return listedSuggestionEntries(
+      unfiltered && context.botPageEntries !== null
+        ? context.botPageEntries
+        : context.botEntries,
+      context,
+    );
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
@@ -1032,10 +1009,7 @@ class TaskThreadMentionProvider extends ComposerMentionProvider {
     _step: MentionFlowStep,
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
-    return [
-      backEntry("Mentions"),
-      ...listedSuggestionEntries(context.threadEntries, context),
-    ];
+    return listedSuggestionEntries(context.threadEntries, context);
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
@@ -1076,10 +1050,7 @@ class WorkerMentionProvider extends ComposerMentionProvider {
     _step: MentionFlowStep,
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
-    return [
-      backEntry("Mentions"),
-      ...rankedChatSuggestionEntries(context.workerEntries, context),
-    ];
+    return rankedChatSuggestionEntries(context.workerEntries, context);
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
@@ -1121,7 +1092,7 @@ class BrowserTabMentionProvider extends ComposerMentionProvider {
     _step: MentionFlowStep,
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
-    return [backEntry("Mentions"), ...browserTabSuggestionEntries(context)];
+    return browserTabSuggestionEntries(context);
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
@@ -1166,7 +1137,7 @@ class TerminalMentionProvider extends ComposerMentionProvider {
     _step: MentionFlowStep,
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
-    return [backEntry("Mentions"), ...terminalSuggestionEntries(context)];
+    return terminalSuggestionEntries(context);
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
@@ -1239,12 +1210,9 @@ class ArtifactMentionProvider extends ComposerMentionProvider {
     _step: MentionFlowStep,
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
-    return [
-      backEntry("Mentions"),
-      ...context.epicEntries.flatMap((entry) =>
-        entry.kind === "epic-artifact" ? suggestionEntry(entry) : [],
-      ),
-    ];
+    return context.epicEntries.flatMap((entry) =>
+      entry.kind === "epic-artifact" ? suggestionEntry(entry) : [],
+    );
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
@@ -1353,7 +1321,7 @@ class GithubMentionProvider extends ComposerMentionProvider {
     _step: MentionFlowStep,
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
-    return [backEntry("Mentions"), ...this.rowEntries(context)];
+    return this.rowEntries(context);
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
@@ -1665,24 +1633,6 @@ function navigateEntry(args: NavigateEntryArgs): MentionMenuEntry {
     disabledReason: null,
     icon: args.icon,
     action: { kind: "navigate", step: args.step },
-    updatedAt: null,
-    archived: false,
-    dormant: false,
-    preview: null,
-  };
-}
-
-export function backEntry(description: string): MentionMenuEntry {
-  return {
-    id: "mention-back",
-    labelPrefix: null,
-    label: "Back",
-    detail: "",
-    description,
-    searchText: null,
-    disabledReason: null,
-    icon: <CornerUpLeft className={MENU_ICON_CLASS} aria-hidden />,
-    action: { kind: "back" },
     updatedAt: null,
     archived: false,
     dormant: false,

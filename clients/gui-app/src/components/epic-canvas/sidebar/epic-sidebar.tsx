@@ -279,10 +279,6 @@ import {
   SimulatorsPanelBody,
 } from "@/components/epic-canvas/sidebar/epic-simulators-panel";
 import { useSimulatorPanelAvailability } from "@/components/epic-canvas/sidebar/use-simulator-panel-availability";
-import {
-  useColumnOverlayPlacement,
-  useHeaderMenuPlacement,
-} from "@/components/layout/column-edge-context";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 const ARTIFACTS_PANEL_SKELETON = <ArtifactsPanelSkeleton />;
 const COMMENTS_PANEL_SKELETON = <CommentsPanelSkeleton />;
@@ -2324,7 +2320,6 @@ export function TreePanelActions(props: TreePanelActionsProps) {
     <AddNodeDropdown
       open={artifactMenuOpen}
       onOpenChange={handleArtifactMenuOpenChange}
-      menuPlacement="header"
       menuTestId={props.menuTestId}
       itemTestId={props.itemTestId}
       onAdd={addRoot}
@@ -2420,7 +2415,6 @@ function ArtifactHeaderMoreMenu(props: {
 }) {
   const selection = useSidebarBulkSelection();
   const menu = useHeaderMenu(props.tabId, "artifacts");
-  const placement = useHeaderMenuPlacement();
 
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
@@ -2429,10 +2423,7 @@ function ArtifactHeaderMoreMenu(props: {
         testId="epic-sidebar-more-artifacts"
       />
       <DropdownMenuContent
-        side={placement.side}
-        align={placement.align}
-        sideOffset={8}
-        avoidCollisions={placement.avoidCollisions}
+        align="end"
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-52"
       >
         <DeletedArtifactsOpenMenuItem epicId={props.epicId} />
@@ -2441,7 +2432,7 @@ function ArtifactHeaderMoreMenu(props: {
           Collapse all
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={!selection.canSelect}
+          disabledReason={selection.canSelect ? null : "No artifacts to select"}
           onSelect={selection.enterSelectionMode}
         >
           <ListChecks className="size-4" />
@@ -2590,10 +2581,6 @@ function useBulkDeleteUnavailable(
 }
 
 function SidebarBulkSelectionActions() {
-  const placement = useColumnOverlayPlacement("row") ?? {
-    side: undefined,
-    align: "end" as const,
-  };
   const selection = useSidebarBulkSelection();
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
@@ -2687,7 +2674,7 @@ function SidebarBulkSelectionActions() {
             )}
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent side={placement.side} align={placement.align}>
+        <DropdownMenuContent align="end">
           <DropdownMenuItem
             data-testid="epic-sidebar-export-selected-markdown"
             disabled={!canExportSelected || exportArtifacts.isPending}

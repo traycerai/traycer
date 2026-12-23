@@ -526,7 +526,7 @@ describe("NewWorktreeForm — typing performance", () => {
 });
 
 describe("NewWorktreeForm — source search", () => {
-  it("shows 'No matching branches' for a non-matching query, then restores rows once cleared", () => {
+  it("says no branch matches for a non-matching query, then restores rows once cleared", () => {
     branchesData = {
       branches: [
         { name: "development", isCurrent: true, isRemoteOnly: false },
@@ -542,7 +542,7 @@ describe("NewWorktreeForm — source search", () => {
       vi.advanceTimersToNextFrame();
     });
 
-    expect(screen.getByText("No matching branches")).toBeTruthy();
+    expect(screen.getByText(/^No branches match/)).toBeTruthy();
     expect(screen.queryAllByRole("option")).toHaveLength(0);
 
     fireEvent.change(search, { target: { value: "" } });
@@ -550,7 +550,7 @@ describe("NewWorktreeForm — source search", () => {
       vi.advanceTimersToNextFrame();
     });
 
-    expect(screen.queryByText("No matching branches")).toBeNull();
+    expect(screen.queryByText(/^No branches match/)).toBeNull();
     expect(screen.getAllByRole("option").length).toBe(2);
   });
 });

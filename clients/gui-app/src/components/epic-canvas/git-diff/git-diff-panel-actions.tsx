@@ -114,13 +114,7 @@ export function GitDiffPanelActions(props: LeftPanelHeaderSlotProps) {
           </Button>
         </DropdownMenuTrigger>
       </TooltipWrapper>
-      <DropdownMenuContent
-        side="right"
-        align="start"
-        sideOffset={8}
-        avoidCollisions={false}
-        className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-52"
-      >
+      <DropdownMenuContent align="end" className="w-max">
         <GitDiffPanelMenuItems epicId={props.epicId} />
       </DropdownMenuContent>
     </DropdownMenu>
@@ -132,8 +126,7 @@ export function GitDiffPanelActions(props: LeftPanelHeaderSlotProps) {
  * BODY alone, with no left-panel header to carry the Actions slot. Without it
  * the list-layout toggle and the manual refresh have no reachable trigger on a
  * phone at all. The items and their mutations are the sidebar's; only the
- * trigger's home and the menu's placement differ, so the menu opens downward
- * from the body header instead of sideways out of a rail.
+ * trigger's home differs.
  *
  * Open state is local rather than the panel-header menu store: that store exists
  * to survive a collapsing sidebar section, and there is no such section here.
@@ -158,9 +151,7 @@ export function GitDiffPanelInlineActions(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        side="bottom"
         align="end"
-        sideOffset={4}
         // No `max-w-*` here: the primitive owns `max-w-safe-dvw`, and CSS
         // allows one width clamp per element, so a cap named by the caller
         // DISPLACES the safe-area one instead of tightening it.

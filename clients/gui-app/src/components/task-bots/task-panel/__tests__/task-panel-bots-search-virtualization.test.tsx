@@ -285,7 +285,7 @@ describe("TaskPanelBotsTab search over hundreds of matches", () => {
 
     // The field's own clear button comes first; then the heading's link.
     let tabs = 0;
-    while (!stop().startsWith("All tasks")) {
+    while (!stop().startsWith("Search all tasks")) {
       await user.tab();
       tabs += 1;
       expect(tabs).toBeLessThan(5);

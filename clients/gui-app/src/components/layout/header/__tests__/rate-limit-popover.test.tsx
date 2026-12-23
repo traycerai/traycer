@@ -2466,7 +2466,9 @@ describe("<RateLimitPopover /> rail", () => {
     expect(screen.getByText("Terminal")).toBeTruthy();
     expect(screen.getByText("4% used")).toBeTruthy();
     expect(screen.queryByText("No logged-in profiles")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Refresh all" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Refresh all providers" }),
+    ).toBeNull();
 
     fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
     expect(screen.queryByRole("button", { name: "Refresh Codex" })).toBeNull();
@@ -2492,7 +2494,9 @@ describe("<RateLimitPopover /> rail", () => {
       providerId: "codex",
       profileId: null,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Refresh all" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh all providers" }),
+    );
     expect(mocks.fetchProviderRateLimits).toHaveBeenCalledWith(
       fetchScope,
       {
@@ -2575,7 +2579,9 @@ describe("<RateLimitPopover /> rail", () => {
 
     expect(screen.getByText("Terminal")).toBeTruthy();
     expect(screen.getByText("Work")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Refresh all" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Refresh all providers" }),
+    ).toBeTruthy();
     expect(mocks.fetchProviderRateLimits).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
@@ -3782,7 +3788,9 @@ describe("<RateLimitPopover /> Refresh all", () => {
       codex: { ...readyResult(codexReady()), isFetching: true },
     };
     renderPopover();
-    const refreshAll = screen.getByRole("button", { name: "Refresh all" });
+    const refreshAll = screen.getByRole("button", {
+      name: "Refresh all providers",
+    });
     expect((refreshAll as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -3809,7 +3817,9 @@ describe("<RateLimitPopover /> Refresh all", () => {
     expect(
       screen.getByRole("tab", { name: "Kilo Code", busy: true }),
     ).toBeTruthy();
-    const refreshAll = screen.getByRole("button", { name: "Refresh all" });
+    const refreshAll = screen.getByRole("button", {
+      name: "Refresh all providers",
+    });
     expect((refreshAll as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -3922,7 +3932,9 @@ describe("<RateLimitPopover /> Refresh all", () => {
     };
     renderPopover();
     mocks.fetchProviderRateLimits.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Refresh all" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh all providers" }),
+    );
     // Three targets, three INDEPENDENT calls - no batch array, no shared
     // promise chain between them.
     expect(mocks.fetchProviderRateLimits).toHaveBeenCalledTimes(3);
@@ -3982,7 +3994,9 @@ describe("<RateLimitPopover /> Refresh all", () => {
     };
     renderPopover();
     mocks.fetchProviderRateLimits.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Refresh all" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh all providers" }),
+    );
     expect(mocks.fetchProviderRateLimits).toHaveBeenCalledTimes(1);
     expect(mocks.fetchProviderRateLimits).toHaveBeenCalledWith(
       fetchScope,
@@ -4034,7 +4048,9 @@ describe("<RateLimitPopover /> Refresh all", () => {
     const { client } = renderPopover();
     const invalidateSpy = vi.spyOn(client, "invalidateQueries");
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh all" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh all providers" }),
+    );
 
     expect(authUser.refetch).toHaveBeenCalledTimes(1);
     expect(invalidateSpy).not.toHaveBeenCalled();
@@ -4049,7 +4065,9 @@ describe("<RateLimitPopover /> Refresh all", () => {
     const { client } = renderPopover();
     const invalidateSpy = vi.spyOn(client, "invalidateQueries");
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh all" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh all providers" }),
+    );
 
     expect(authUser.refetch).toHaveBeenCalledTimes(1);
     expect(invalidateSpy).toHaveBeenCalledWith({
@@ -4071,7 +4089,9 @@ describe("<RateLimitPopover /> Refresh all", () => {
     const { client } = renderPopover();
     const invalidateSpy = vi.spyOn(client, "invalidateQueries");
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh all" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh all providers" }),
+    );
 
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: traycerUsageQueryKey(DEFAULT_ACCOUNT_CONTEXT),
@@ -4095,7 +4115,9 @@ describe("<RateLimitPopover /> Refresh all", () => {
     expect(label).toBeTruthy();
     expect(label.className).toContain("working-text-shimmer");
     expect(screen.getByTestId("usage-limit-refreshing-dots")).toBeTruthy();
-    const refreshAll = screen.getByRole("button", { name: "Refresh all" });
+    const refreshAll = screen.getByRole("button", {
+      name: "Refresh all providers",
+    });
     expect(refreshAll.getAttribute("disabled")).not.toBeNull();
   });
 
@@ -4114,7 +4136,7 @@ describe("<RateLimitPopover /> Refresh all", () => {
     expect(screen.getByText("Refreshing")).toBeTruthy();
     expect(
       screen
-        .getByRole("button", { name: "Refresh all" })
+        .getByRole("button", { name: "Refresh all providers" })
         .getAttribute("disabled"),
     ).not.toBeNull();
   });
@@ -4550,7 +4572,9 @@ describe("<RateLimitPopover /> Overview block scoping", () => {
     expect(
       screen.queryByRole("button", { name: "Refresh Claude Code" }),
     ).toBeNull();
-    expect(screen.getByRole("button", { name: "Refresh all" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Refresh all providers" }),
+    ).toBeTruthy();
     // Rail buttons are icon-only, so each provider name appears exactly once -
     // in its own block header, confirming the blocks are stacked (not merged).
     expect(screen.getAllByText("Codex").length).toBe(1);

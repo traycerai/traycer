@@ -60,6 +60,7 @@ import {
   captureAccountWriteLifetime,
   accountWriteLifetimeCurrent,
 } from "@/lib/persist/preference-storage";
+import { shortMachineName } from "@/lib/host/short-machine-name";
 
 /**
  * The trigger's accessible name. A `view` surface keeps the wording it has had
@@ -798,6 +799,8 @@ function hostSwitcherTriggerText(
   composer: HostSwitcherComposerMode | null,
 ): {
   readonly label: string;
+  /** What the trigger draws of `label`: a computer's short name. */
+  readonly shown: string;
   readonly ariaLabel: string;
   readonly status: string | null;
 } {
@@ -805,6 +808,7 @@ function hostSwitcherTriggerText(
   if (stagedLabel !== null) {
     return {
       label: stagedLabel,
+      shown: stagedLabel,
       ariaLabel: `Host: ${stagedLabel}`,
       status: null,
     };
@@ -820,6 +824,7 @@ function hostSwitcherTriggerText(
       : status;
   return {
     label: name ?? "Select a host",
+    shown: name === null ? "Select a host" : shortMachineName(name),
     ariaLabel: hostSwitcherLabel(intent, name, spokenStatus),
     status,
   };
@@ -843,10 +848,12 @@ function HostSwitcherStagedBusy(props: {
 /**
  * The trigger's tooltip. An empty label renders a Slot instead of a Tooltip,
  * which remounts the trigger and drops keyboard focus, so the name is always
- * the label and the tooltip opens only while that name is cut off.
+ * the label and the tooltip opens only while that name is cut off or drawn
+ * short.
  */
 function useHostSwitcherTriggerTooltip(
   label: string,
+  drawnShort: boolean,
   nameRef: RefObject<HTMLSpanElement | null>,
 ) {
   const [open, setOpen] = useState(false);
@@ -854,7 +861,7 @@ function useHostSwitcherTriggerTooltip(
   // fitting either because the label changed or the trigger grew.
   useLayoutEffect(() => {
     const name = nameRef.current;
-    if (!open || name === null) return;
+    if (!open || drawnShort || name === null) return;
     const closeIfFits = (): void => {
       if (!isTextTruncated(name)) setOpen(false);
     };
@@ -862,12 +869,12 @@ function useHostSwitcherTriggerTooltip(
     const observer = new ResizeObserver(closeIfFits);
     observer.observe(name);
     return () => observer.disconnect();
-  }, [label, nameRef, open]);
+  }, [drawnShort, label, nameRef, open]);
   return {
     open,
     onOpenChange: (next: boolean) => {
       const name = nameRef.current;
-      setOpen(next && name !== null && isTextTruncated(name));
+      setOpen(next && name !== null && (drawnShort || isTextTruncated(name)));
     },
   };
 }
@@ -884,7 +891,11 @@ function HostSwitcherTrigger(props: {
   const text = hostSwitcherTriggerText(props.intent, selected, props.composer);
   const triggerStatus = text.status;
   const nameRef = useRef<HTMLSpanElement>(null);
-  const tooltip = useHostSwitcherTriggerTooltip(text.label, nameRef);
+  const tooltip = useHostSwitcherTriggerTooltip(
+    text.label,
+    text.shown !== text.label,
+    nameRef,
+  );
 
   return (
     <TooltipWrapper
@@ -932,7 +943,7 @@ function HostSwitcherTrigger(props: {
                 !props.disabled && "group-hover/host-switcher:text-foreground",
               )}
             >
-              {text.label}
+              {text.shown}
             </span>
             {triggerStatus === null ? null : (
               <span className="flex shrink-0 items-center gap-2 text-ui-xs whitespace-nowrap text-muted-foreground">

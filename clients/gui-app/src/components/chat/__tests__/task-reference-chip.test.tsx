@@ -230,7 +230,8 @@ vi.mock("@/lib/commands/actions/open-epic-in-background", () => ({
   openEpicInBackground: mocks.openEpicInBackground,
 }));
 
-vi.mock("@/components/ui/tooltip-wrapper", () => ({
+vi.mock("@/components/ui/tooltip-wrapper", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/ui/tooltip-wrapper")>()),
   TooltipWrapper: (props: {
     readonly label: string;
     readonly children: ReactNode;

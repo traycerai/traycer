@@ -70,6 +70,7 @@ import {
   useChatDockOpenStore,
 } from "@/stores/chats/chat-dock-open-store";
 import { setCourierReply } from "@/stores/courier/courier-reply-store";
+import { NeedsYouDot } from "@/components/needs-you-dot";
 
 type InputChatRequest = Extract<ChatRequest, { kind: "input" }>;
 
@@ -144,13 +145,6 @@ export function OpenRequestsAnnouncer(props: {
     <span role="status" className="sr-only">
       {props.count === 0 ? "" : openRequestsHeadline(props.count)}
     </span>
-  );
-}
-
-/** The amber dot the chip leads with, as the warning role's solid mark. */
-export function NeedsYouDot(): ReactNode {
-  return (
-    <span aria-hidden className="size-2 shrink-0 rounded-full bg-warning" />
   );
 }
 

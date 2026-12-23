@@ -414,14 +414,14 @@ describe("mention provider registry", () => {
       context({ currentEpicId: "epic-1", workerEntries }),
     );
 
-    expect(labels(workerRows)).toEqual(["Back", "Kickoff chat"]);
+    expect(labels(workerRows)).toEqual(["Kickoff chat"]);
     expect(
       mentionProviderRegistry.menuCopy(
         navigateEntry(entryByLabel(entries, "Workers")),
       ),
     ).toEqual({ header: "Workers", empty: "No workers match" });
 
-    expect(completeEntry(workerRows[1])).toMatchObject({
+    expect(completeEntry(workerRows[0])).toMatchObject({
       contextType: "chat",
       path: "chat:epic-1/chat-1",
       epicId: "epic-1",
@@ -458,12 +458,8 @@ describe("mention provider registry", () => {
 
     // Terminals never appear under Workers: a shell has no inbox, so listing it
     // there would imply it can be messaged.
-    expect(labels(rows)).toEqual(["Back", "web · vite", "repo · zsh"]);
-    expect(rows.map((row) => row.detail)).toEqual([
-      "",
-      "/repo/apps/web",
-      "/repo",
-    ]);
+    expect(labels(rows)).toEqual(["web · vite", "repo · zsh"]);
+    expect(rows.map((row) => row.detail)).toEqual(["/repo/apps/web", "/repo"]);
     expect(mentionProviderRegistry.menuCopy(terminalsStep)).toEqual({
       header: "Terminals",
       empty: "No terminals found",
@@ -489,7 +485,7 @@ describe("mention provider registry", () => {
       context({ currentEpicId: "epic-1", terminalEntries }),
     );
 
-    expect(completeEntry(rows[1])).toMatchObject({
+    expect(completeEntry(rows[0])).toMatchObject({
       contextType: "terminal",
       path: "terminal:epic-1/term-1",
       epicId: "epic-1",
@@ -514,20 +510,18 @@ describe("mention provider registry", () => {
   });
 
   it("keeps a Worker row selectable and stamps its activity on updatedAt", () => {
-    const rows = mentionProviderRegistry
-      .entries(
-        {
-          kind: "provider",
-          providerId: "workers",
-          stepId: "root",
-          workspacePath: null,
-        },
-        context({
-          currentEpicId: "epic-1",
-          workerEntries: [chatEntry("chat-1", "Kickoff", 10)],
-        }),
-      )
-      .slice(1);
+    const rows = mentionProviderRegistry.entries(
+      {
+        kind: "provider",
+        providerId: "workers",
+        stepId: "root",
+        workspacePath: null,
+      },
+      context({
+        currentEpicId: "epic-1",
+        workerEntries: [chatEntry("chat-1", "Kickoff", 10)],
+      }),
+    );
 
     expect(rows.map((row) => row.detail)).toEqual([""]);
     expect(rows.map((row) => row.updatedAt)).toEqual([10]);
@@ -535,25 +529,23 @@ describe("mention provider registry", () => {
   });
 
   it("ranks archived Workers below live ones at equal match quality", () => {
-    const rows = mentionProviderRegistry
-      .entries(
-        {
-          kind: "provider",
-          providerId: "workers",
-          stepId: "root",
-          workspacePath: null,
-        },
-        context({
-          currentEpicId: "epic-1",
-          workerEntries: [
-            // The archived record is the more recent one: archived-ness must
-            // outweigh recency, not just tie-break it.
-            { ...chatEntry("chat-arch", "Archived run", 100), archived: true },
-            chatEntry("chat-live", "Live run", 10),
-          ],
-        }),
-      )
-      .slice(1);
+    const rows = mentionProviderRegistry.entries(
+      {
+        kind: "provider",
+        providerId: "workers",
+        stepId: "root",
+        workspacePath: null,
+      },
+      context({
+        currentEpicId: "epic-1",
+        workerEntries: [
+          // The archived record is the more recent one: archived-ness must
+          // outweigh recency, not just tie-break it.
+          { ...chatEntry("chat-arch", "Archived run", 100), archived: true },
+          chatEntry("chat-live", "Live run", 10),
+        ],
+      }),
+    );
 
     expect(rows.map((row) => row.id)).toEqual([
       "chat:epic-1:chat-live",
@@ -567,24 +559,22 @@ describe("mention provider registry", () => {
   });
 
   it("never lets archived-ness override match quality", () => {
-    const rows = mentionProviderRegistry
-      .entries(
-        {
-          kind: "provider",
-          providerId: "workers",
-          stepId: "root",
-          workspacePath: null,
-        },
-        context({
-          currentEpicId: "epic-1",
-          query: "auth",
-          workerEntries: [
-            chatEntry("chat-live", "my oauth notes", 10),
-            { ...chatEntry("chat-arch", "auth runner", 5), archived: true },
-          ],
-        }),
-      )
-      .slice(1);
+    const rows = mentionProviderRegistry.entries(
+      {
+        kind: "provider",
+        providerId: "workers",
+        stepId: "root",
+        workspacePath: null,
+      },
+      context({
+        currentEpicId: "epic-1",
+        query: "auth",
+        workerEntries: [
+          chatEntry("chat-live", "my oauth notes", 10),
+          { ...chatEntry("chat-arch", "auth runner", 5), archived: true },
+        ],
+      }),
+    );
 
     // The archived prefix hit still beats the live substring hit: demotion
     // applies within a match-quality band, never across bands.
@@ -623,24 +613,22 @@ describe("mention provider registry", () => {
   });
 
   it("filters Workers by query and falls back to untitled labels", () => {
-    const rows = mentionProviderRegistry
-      .entries(
-        {
-          kind: "provider",
-          providerId: "workers",
-          stepId: "root",
-          workspacePath: null,
-        },
-        context({
-          currentEpicId: "epic-1",
-          query: "untitled",
-          workerEntries: [
-            chatEntry("chat-1", "Untitled chat", 10),
-            chatEntry("chat-2", "Refactor run", 8),
-          ],
-        }),
-      )
-      .slice(1);
+    const rows = mentionProviderRegistry.entries(
+      {
+        kind: "provider",
+        providerId: "workers",
+        stepId: "root",
+        workspacePath: null,
+      },
+      context({
+        currentEpicId: "epic-1",
+        query: "untitled",
+        workerEntries: [
+          chatEntry("chat-1", "Untitled chat", 10),
+          chatEntry("chat-2", "Refactor run", 8),
+        ],
+      }),
+    );
 
     expect(labels(rows)).toEqual(["Untitled chat"]);
   });
@@ -736,9 +724,9 @@ describe("mention provider registry", () => {
       gitStep,
       context({ roots: ["/work/repo-a", "/work/repo-b"] }),
     );
-    expect(labels(workspaceEntries)).toEqual(["Back", "repo-a", "repo-b"]);
+    expect(labels(workspaceEntries)).toEqual(["repo-a", "repo-b"]);
 
-    const gitRootStep = navigateEntry(workspaceEntries[1]);
+    const gitRootStep = navigateEntry(workspaceEntries[0]);
     expect(gitRootStep).toMatchObject({
       kind: "provider",
       providerId: "git",
@@ -764,17 +752,16 @@ describe("mention provider registry", () => {
       }),
     );
     expect(labels(gitRows)).toEqual([
-      "Back",
       "Diff against branch 'main'",
       "Diff against branch…",
       "Diff against commit…",
     ]);
-    expect(navigateEntry(gitRows[2])).toMatchObject({
+    expect(navigateEntry(gitRows[1])).toMatchObject({
       providerId: "git",
       stepId: "branches",
       workspacePath: "/work/repo-a",
     });
-    expect(completeEntry(gitRows[1])).toMatchObject({
+    expect(completeEntry(gitRows[0])).toMatchObject({
       contextType: "git",
       path: "git:branch:main",
     });
@@ -815,8 +802,8 @@ describe("mention provider registry", () => {
         ],
       }),
     );
-    expect(labels(rows)).toEqual(["Back", "feature"]);
-    expect(completeEntry(rows[1])).toMatchObject({
+    expect(labels(rows)).toEqual(["feature"]);
+    expect(completeEntry(rows[0])).toMatchObject({
       contextType: "worktree",
       path: "/home/u/.traycer/worktrees/o/r/feature",
       worktreePath: "/home/u/.traycer/worktrees/o/r/feature",
@@ -936,16 +923,15 @@ describe("mention provider registry", () => {
     );
 
     expect(labels(entries)).toEqual([
-      "Back",
       "Auth spec",
       "Auth ticket",
       "Auth story",
       "Auth review",
     ]);
-    expect(completeEntry(entries[1]).contextType).toBe("spec");
-    expect(completeEntry(entries[2]).contextType).toBe("ticket");
-    expect(completeEntry(entries[3]).contextType).toBe("story");
-    expect(completeEntry(entries[4]).contextType).toBe("review");
+    expect(completeEntry(entries[0]).contextType).toBe("spec");
+    expect(completeEntry(entries[1]).contextType).toBe("ticket");
+    expect(completeEntry(entries[2]).contextType).toBe("story");
+    expect(completeEntry(entries[3]).contextType).toBe("review");
     expect(mentionProviderRegistry.menuCopy(artifactStep)).toEqual({
       header: "Artifacts",
       empty: "No artifacts found",
@@ -1149,7 +1135,7 @@ describe("mention preview payloads", () => {
         ],
       }),
     );
-    expect(entries[1].preview).toEqual({
+    expect(entries[0].preview).toEqual({
       kind: "path",
       tree: {
         rootLabel: "src",
@@ -1184,7 +1170,7 @@ describe("mention preview payloads", () => {
         ],
       }),
     );
-    expect(entries[1].preview).toEqual({
+    expect(entries[0].preview).toEqual({
       kind: "path",
       tree: {
         rootLabel: "src",
@@ -1220,7 +1206,7 @@ describe("mention preview payloads", () => {
         ],
       }),
     );
-    expect(entries[1].preview).toEqual({
+    expect(entries[0].preview).toEqual({
       kind: "path",
       tree: {
         rootLabel: "/home/u/.traycer/worktrees",
@@ -1256,7 +1242,7 @@ describe("mention preview payloads", () => {
         ],
       }),
     );
-    expect(entries[1].preview).toMatchObject({ kind: "path", footer: null });
+    expect(entries[0].preview).toMatchObject({ kind: "path", footer: null });
   });
 
   it("previews an artifact entry with its full title and parent epic title", () => {
@@ -1286,7 +1272,7 @@ describe("mention preview payloads", () => {
         ],
       }),
     );
-    expect(entries[1].preview).toEqual({
+    expect(entries[0].preview).toEqual({
       kind: "text",
       primary: "Auth spec",
       secondary: "Auth epic",
@@ -1309,7 +1295,7 @@ describe("mention preview payloads", () => {
       }),
     );
 
-    expect(entries[1].preview).toEqual({
+    expect(entries[0].preview).toEqual({
       kind: "text",
       primary: "Kickoff",
       secondary: null,
@@ -1341,7 +1327,7 @@ describe("mention preview payloads", () => {
         ],
       }),
     );
-    expect(entries[1].preview).toEqual({
+    expect(entries[0].preview).toEqual({
       kind: "text",
       primary: "abc1234567890",
       secondary: "Fix bug in parser",
@@ -1621,12 +1607,7 @@ describe("Browser mention category", () => {
       context({ currentEpicId: "epic-1", browserTabEntries }),
     );
     // Back row, then co-located first, then the rest by session recency.
-    expect(labels(rows)).toEqual([
-      "Back",
-      "Dashboard",
-      "Issue tracker",
-      "Docs",
-    ]);
+    expect(labels(rows)).toEqual(["Dashboard", "Issue tracker", "Docs"]);
   });
 
   it("demotes a dormant tab below a live tab of equal match quality and co-location, but a more recent dormant tab still beats an older live one", () => {
@@ -1662,7 +1643,7 @@ describe("Browser mention category", () => {
     // Dormancy is a tiebreak, not an override: it only applies among rows
     // already equal on match quality and coLocated. With no query, every row
     // scores 0, so the live tab sorts first despite being far less recent.
-    expect(labels(rows)).toEqual(["Back", "Notes", "Docs"]);
+    expect(labels(rows)).toEqual(["Notes", "Docs"]);
   });
 
   it("root search matches a tab's url as well as its title", () => {

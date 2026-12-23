@@ -389,7 +389,7 @@ export function useEpicTerminalsPanel(args: {
   // The list no longer captions partial fleet coverage - the epic status
   // pill owns that signal (one amber light, the sentence on hover). The grace
   // still matters here: until it elapses a catalog that is merely hydrating
-  // must not read as "No terminals yet.", so the loading state holds instead.
+  // must not read as "No terminals yet", so the loading state holds instead.
   const fleetGapSettled = useDelayedTerminalFleetWarning(
     incompleteFleet,
     JSON.stringify([activeHostId, epicId]),

@@ -1521,20 +1521,27 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
         ) : null}
       </span>
       {leaderBadge === null ? (
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={`Close ${displayTitle}`}
-          data-testid={`tab-close-${tabInstanceId}`}
-          className={cn(
-            "pointer-events-none absolute right-2 inline-flex size-4 items-center justify-center rounded-sm opacity-0 transition-[background-color,color,opacity] focus-visible:opacity-100",
-            "hover:bg-foreground/5",
-            "group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100",
-            pinClose && "pointer-events-auto opacity-100",
-          )}
+        <TooltipWrapper
+          label="Close tab"
+          side="bottom"
+          sideOffset={undefined}
+          align={undefined}
         >
-          <X className="size-3" />
-        </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={`Close ${displayTitle}`}
+            data-testid={`tab-close-${tabInstanceId}`}
+            className={cn(
+              "pointer-events-none absolute right-2 inline-flex size-4 items-center justify-center rounded-sm opacity-0 transition-[background-color,color,opacity] focus-visible:opacity-100",
+              "hover:bg-foreground/5",
+              "group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100",
+              pinClose && "pointer-events-auto opacity-100",
+            )}
+          >
+            <X className="size-3" />
+          </button>
+        </TooltipWrapper>
       ) : null}
     </>
   );

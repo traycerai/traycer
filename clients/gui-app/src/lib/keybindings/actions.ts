@@ -626,7 +626,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   "app.sidebar.toggle": {
     id: "app.sidebar.toggle",
     label: "Toggle task panel",
-    description: "Show or hide the task left panel; the rail stays visible.",
+    description: "Show or hide the task panel; the rail stays visible.",
     category: "app",
     kind: "chord",
     defaultChord: "mod+b",

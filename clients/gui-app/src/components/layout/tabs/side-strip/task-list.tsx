@@ -1786,7 +1786,7 @@ function TaskListSectionMenuContent(props: {
       {canReorder ? (
         <>
           <ContextMenuItem
-            disabled={!canMoveUp}
+            disabledReason={canMoveUp ? null : "Already first"}
             data-testid={`section-move-up-${section.key}`}
             onSelect={() => onMove(-1)}
           >
@@ -1794,7 +1794,7 @@ function TaskListSectionMenuContent(props: {
             Move section up
           </ContextMenuItem>
           <ContextMenuItem
-            disabled={!canMoveDown}
+            disabledReason={canMoveDown ? null : "Already last"}
             data-testid={`section-move-down-${section.key}`}
             onSelect={() => onMove(1)}
           >

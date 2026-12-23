@@ -967,13 +967,13 @@ describe("sidebar file tree filter source", () => {
 
     typeFilter("zzz-no-such-file");
     await waitFor(() => {
-      expect(screen.getByLabelText("No matching files")).toBeTruthy();
+      expect(screen.getByText("No files match")).toBeTruthy();
     });
 
     // A query that does match clears the empty state again.
     typeFilter("live");
     await waitFor(() => {
-      expect(screen.queryByLabelText("No matching files")).toBeNull();
+      expect(screen.queryByText("No files match")).toBeNull();
     });
   });
 
@@ -983,7 +983,7 @@ describe("sidebar file tree filter source", () => {
 
     typeFilter("zzz-no-such-file");
     await waitFor(() => {
-      expect(screen.getByLabelText("No matching files")).toBeTruthy();
+      expect(screen.getByText("No files match")).toBeTruthy();
     });
   });
 

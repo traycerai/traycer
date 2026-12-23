@@ -47,6 +47,7 @@ import { useIsActiveTile } from "@/stores/epics/canvas/store";
 import { cn } from "@/lib/utils";
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import { SEARCH_MATCH_CLASS } from "@/components/ui/search-match";
 
 /**
  * Every badge on row 1 speaks the hover card's dialect: borderless tint,
@@ -296,7 +297,7 @@ function PrRowTitle(props: { readonly title: string }): ReactNode {
           segment.match ? (
             <mark
               key={segment.start}
-              className="rounded-sm bg-warning/25 text-foreground"
+              className={SEARCH_MATCH_CLASS}
               data-testid="pr-row-title-match"
             >
               {segment.text}

@@ -28,9 +28,8 @@ import {
   type SetStateAction,
 } from "react";
 import { useCommandState } from "cmdk";
-import { ArrowLeftIcon } from "lucide-react";
 import { Command, CommandInput, CommandList } from "@/components/ui/command";
-import { InputGroupButton } from "@/components/ui/input-group";
+import { PaletteBackButton } from "@/components/command-palette/palette-back-button";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useCommandPaletteRouter } from "@/components/command-palette/command-palette-context";
 import {
@@ -779,7 +778,7 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
 
   const inputPlaceholder = (): string => {
     if (searchRunTarget !== null) return "Text search…";
-    return activeSubpage !== null ? activeSubpage.title : "Open into pane…";
+    return activeSubpage !== null ? "Search…" : "Open into pane…";
   };
 
   const renderListBody = () => {
@@ -799,7 +798,6 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
           subpage={activeSubpage}
           ctx={ctx}
           onSelect={handleSelectItem}
-          emptySearchMessage="No matches"
         />
       );
     }
@@ -823,7 +821,11 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
   // pointers, including when Back was focused); at the root it does nothing
   // (the pane stays empty/open, still a drop target).
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" && activeSubpage !== null) {
+    if (
+      activeSubpage !== null &&
+      (event.key === "Escape" ||
+        (event.key === "Backspace" && query === "" && !event.repeat))
+    ) {
       event.preventDefault();
       event.stopPropagation();
       handleBack();
@@ -860,25 +862,7 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
                 onValueChange={handleQueryChange}
                 leading={
                   activeSubpage !== null ? (
-                    <InputGroupButton
-                      size="icon-xs"
-                      aria-label="Back"
-                      data-opener-back-button="true"
-                      data-own-hit-area=""
-                      onClick={handleBack}
-                      onKeyDown={(event) => {
-                        const { key } = event;
-                        if (key === "Enter") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          handleBack();
-                        } else if (key === " ") {
-                          event.stopPropagation();
-                        }
-                      }}
-                    >
-                      <ArrowLeftIcon />
-                    </InputGroupButton>
+                    <PaletteBackButton onBack={handleBack} />
                   ) : undefined
                 }
                 placeholder={inputPlaceholder()}
@@ -888,6 +872,7 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
                   fills the full pane height instead of clipping mid-way. */}
               <CommandList
                 ref={listRef}
+                wholeRows={false}
                 data-pane-opener-list=""
                 data-opener-layout={rootGridActive ? "grid" : "list"}
                 className="max-h-none min-h-0 flex-1"

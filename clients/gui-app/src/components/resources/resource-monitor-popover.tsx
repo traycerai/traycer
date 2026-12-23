@@ -219,6 +219,7 @@ import {
   type ResourceSortOption,
 } from "@/stores/resources/resource-monitor-store";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { shortMachineName } from "@/lib/host/short-machine-name";
 
 type NavigateFn = UseNavigateResult<string>;
 
@@ -1068,7 +1069,7 @@ function ResourceMonitorHostUnavailableNotice(props: {
         data-testid="resource-monitor-host-connecting"
       >
         <MutedAgentSpinner />
-        Finding {scope.hostLabel}…
+        Finding {shortMachineName(scope.hostLabel)}…
       </div>
     );
   }
@@ -1080,8 +1081,8 @@ function ResourceMonitorHostUnavailableNotice(props: {
     >
       <p className="max-w-[40ch] text-ui-sm font-medium text-foreground">
         {scope.status === "vanished"
-          ? `${scope.hostLabel} is no longer connected`
-          : `Can't reach ${scope.hostLabel}`}
+          ? `${shortMachineName(scope.hostLabel)} is no longer connected`
+          : `Can't reach ${shortMachineName(scope.hostLabel)}`}
       </p>
       <p className="max-w-[40ch] text-ui-sm text-muted-foreground">
         {scope.status === "vanished"
@@ -1130,7 +1131,7 @@ function ResourceMonitorHostIncompatibleNotice(props: {
       data-testid="resource-monitor-host-incompatible"
     >
       <p className="max-w-[40ch] text-ui-sm font-medium text-foreground">
-        {scope.hostLabel} can&apos;t report its processes
+        {shortMachineName(scope.hostLabel)} can&apos;t report its processes
       </p>
       <p className="max-w-[40ch] text-ui-sm text-muted-foreground">
         It&apos;s running an older Traycer host, which doesn&apos;t stream
@@ -1157,7 +1158,7 @@ function resourceMonitorWaitingCopy(
   hasExplicitPick: boolean,
 ): string {
   return watchesNamedHost(scope, hasExplicitPick)
-    ? `Waiting for ${scope.hostLabel}…`
+    ? `Waiting for ${shortMachineName(scope.hostLabel)}…`
     : "Waiting for resource data.";
 }
 

@@ -30,6 +30,10 @@ import type {
   BrowserSidebarSession,
   BrowserSidebarTab,
 } from "./use-browser-tab-rows";
+import {
+  LIST_ROW_HOVER_CLASS,
+  LIST_ROW_SELECTED_CLASS,
+} from "@/components/ui/list-row";
 
 interface BrowserTabRowProps {
   readonly unavailable: boolean;
@@ -155,8 +159,11 @@ export function BrowserTabRow(props: BrowserTabRowProps) {
         className={cn(
           "group/browser-row relative grid h-8 min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto_auto] items-center rounded-md transition-colors duration-100 motion-reduce:transition-none",
           isActive
-            ? "bg-accent text-accent-foreground"
-            : "text-foreground/75 hover:bg-accent/70 hover:text-accent-foreground",
+            ? LIST_ROW_SELECTED_CLASS
+            : cn(
+                LIST_ROW_HOVER_CLASS,
+                "text-foreground/75 hover:text-foreground",
+              ),
           isClosing && "opacity-60",
           isDragging && "cursor-grabbing opacity-60",
           SIDEBAR_REVEAL_HIGHLIGHT_CLASS,

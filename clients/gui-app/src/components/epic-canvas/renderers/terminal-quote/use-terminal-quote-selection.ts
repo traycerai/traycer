@@ -33,7 +33,10 @@ export interface TerminalSelectionSource {
   hasSelection(): boolean;
   getSelection(): string;
   getSelectionPosition():
-    | { readonly start: { readonly x: number; readonly y: number } }
+    | {
+        readonly start: { readonly x: number; readonly y: number };
+        readonly end: { readonly x: number; readonly y: number };
+      }
     | undefined;
   onSelectionChange(listener: () => void): IDisposable;
   onScroll(listener: (yDisp: number) => void): IDisposable;
@@ -110,6 +113,7 @@ export function useTerminalQuoteSelection(
         text,
         anchor: terminalSelectionAnchor({
           selectionStartRow: range.start.y,
+          selectionEndRow: range.end.y,
           selectionStartColumn: range.start.x,
           viewportY: term.buffer.active.viewportY,
           rows: term.rows,

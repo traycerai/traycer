@@ -67,6 +67,7 @@ import type {
   FocusPromptRow,
   FocusTaskRow,
 } from "@/lib/home-focus/focus-model";
+import { MachineName } from "@/components/machine-name";
 
 /**
  * What a row can do, declared structurally rather than imported from
@@ -259,7 +260,11 @@ function OriginHostChip(props: {
       className="shrink-0 rounded-sm bg-foreground/8 px-1.5 py-0.5 text-ui-xs text-muted-foreground"
       data-testid="home-focus-origin-host"
     >
-      {entry === null ? "another host" : entry.label}
+      {entry === null ? (
+        "another host"
+      ) : (
+        <MachineName name={entry.label} className={undefined} />
+      )}
     </span>
   );
 }

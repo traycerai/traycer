@@ -229,7 +229,7 @@ describe("mounted Bots page order", () => {
           .items.map((item) =>
             item.kind === "mention" ? item.entry.label : item.id,
           ),
-      ).toEqual(["Back", "Beta", "Alpha"]);
+      ).toEqual(["Beta", "Alpha"]);
     });
     mounted.unmount();
   });

@@ -385,7 +385,7 @@ describe("the Bots panel of a 3,594-record task", () => {
     const filledBots = (): string[] =>
       screen
         .getAllByTestId("task-panel-bot-row")
-        .filter((row) => row.classList.contains("bg-foreground/6"))
+        .filter((row) => row.classList.contains("bg-foreground/8"))
         .map((row) => row.dataset.chatId ?? "");
     const click = (botId: string): void => {
       fireEvent.click(nameOf(botId));

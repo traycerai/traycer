@@ -408,13 +408,14 @@ for (const form of [DESKTOP, DEFAULT]) {
           row.querySelector<HTMLElement>(
             `[data-testid="${testId}"] [aria-hidden]`,
           );
-        const needs = numeric("task-row-needs-you-ping");
+        const needs = row.querySelector<HTMLElement>(
+          '[data-testid="task-row-needs-you-ping"] .rounded-full',
+        );
         const failed = numeric("task-row-failed-ping");
         return {
           needsBackground: needs
             ? getComputedStyle(needs).backgroundColor
             : null,
-          needsColor: needs ? getComputedStyle(needs).color : null,
           failedBackground: failed
             ? getComputedStyle(failed).backgroundColor
             : null,
@@ -425,7 +426,6 @@ for (const form of [DESKTOP, DEFAULT]) {
         };
       });
       expect(colors.needsBackground).toBe(colors.warning);
-      expect(colors.needsColor).toBe("rgb(0, 0, 0)");
       expect(colors.failedBackground).toBe(colors.destructive);
       expect(colors.failedColor).toBe(colors.destructiveForeground);
 
@@ -539,7 +539,8 @@ async function openTightRow(
 async function expectPillsInsideFrame(
   row: Locator,
   toggle: Locator | null,
-  expectedNeedsCount: string,
+  /** What shows beside the Needs you dot: nothing for one, "9+" past nine. */
+  expectedNeedsText: string,
 ): Promise<void> {
   const marks = row.getByTestId("task-row-marks");
   const marksBox = await marks.boundingBox();
@@ -549,7 +550,7 @@ async function expectPillsInsideFrame(
   if (marksBox === null || frameBox === null) return;
 
   const pills = [
-    { id: "task-row-needs-you-ping", count: expectedNeedsCount },
+    { id: "task-row-needs-you-ping", count: expectedNeedsText },
     { id: "task-row-failed-ping", count: "1" },
   ];
   for (const pill of pills) {
@@ -557,11 +558,7 @@ async function expectPillsInsideFrame(
     await expect(node).toBeVisible();
     const box = await node.boundingBox();
     expect(box).not.toBeNull();
-    await expect(node.locator("[aria-hidden]")).toHaveText(
-      pill.id === "task-row-needs-you-ping" && expectedNeedsCount === "12"
-        ? "9+"
-        : pill.count,
-    );
+    await expect(node.locator("[aria-hidden]").first()).toHaveText(pill.count);
     if (box !== null) {
       for (const [label, bound] of [
         ["marks", marksBox],
@@ -609,7 +606,7 @@ for (const factory of [false, true]) {
         ? row.getByTestId("task-row-panel-toggle")
         : null;
       if (panelToggle !== null) await expect(panelToggle).toBeVisible();
-      await expectPillsInsideFrame(row, panelToggle, "1");
+      await expectPillsInsideFrame(row, panelToggle, "");
       const name = await row.evaluate((rowElement) => {
         const box = rowElement.querySelector<HTMLElement>(
           '[data-testid="task-list-row-name"]',
@@ -663,7 +660,7 @@ test("keeps a 9+ needs-you pill whole with 15 agents at 18px", async ({
   });
   const toggle = row.getByTestId("task-row-panel-toggle");
   await expect(toggle).toBeVisible();
-  await expectPillsInsideFrame(row, toggle, "12");
+  await expectPillsInsideFrame(row, toggle, "9+");
 });
 
 test("keeps the factory row's close inside the tab frame and before the panel toggle on hover", async ({

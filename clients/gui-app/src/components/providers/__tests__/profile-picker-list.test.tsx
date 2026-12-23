@@ -168,7 +168,7 @@ describe("the model picker's profile list", () => {
     await user.type(search, "x");
     expect(rowNames(menu)).toEqual([]);
     expect(within(menu).queryByRole("group", { name: "Disabled" })).toBeNull();
-    expect(within(menu).getByText("No matching profiles")).toBeDefined();
+    expect(within(menu).getByText(/^No profiles match/)).toBeDefined();
   });
 
   it("keeps the original digit mapping through filtering and selects from search", async () => {

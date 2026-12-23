@@ -23,7 +23,7 @@ import { isEditableRole } from "@/lib/epic-permissions";
  * Zero is different in kind. An Epic with no artifacts has nothing to match, so
  * search there is not a judgement call the user could disagree with - every
  * query returns nothing. That case is common (every Epic starts there) and is
- * already answered by the panel's own "No artifacts yet." empty state, so
+ * already answered by the panel's own "No artifacts yet" empty state, so
  * offering to search it is a dead end the header should not advertise.
  *
  * Read-only access is a dead end of a different kind: the host only runs epic

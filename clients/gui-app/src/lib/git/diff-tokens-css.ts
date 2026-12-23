@@ -4,9 +4,8 @@ export const DIFF_PANEL_UNSAFE_CSS = `
     --diffs-font-family: var(--font-mono);
     --diffs-header-font-family: var(--font-sans);
     --diffs-font-size: calc(var(--code-font-size, 12px) * 1.0833);
-  }
-
-  [data-code] {
+    /* On the host, so the padding around the code and the split view's empty
+       number cells take it too, not only the lines. */
     --diffs-bg: var(--canvas);
     --diffs-fg: var(--canvas-foreground);
   }

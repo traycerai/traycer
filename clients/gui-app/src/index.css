@@ -1603,12 +1603,38 @@ html[data-chips-as-twins]
   /* The destructive role as TEXT, held to a lightness that also reads on its
      own tint; `text-destructive` resolves here, fills keep `--destructive`. */
   --destructive-text: oklch(from var(--destructive) min(l, 0.47) c h);
+
+  /* The row under the pointer or the keyboard in a menu, picker or command
+     list. A foreground alpha, because `--accent` is 1.05-1.4:1 against the
+     popover it sits on. Never a chosen row's fill: a check says chosen. */
+  --row-highlight: color-mix(in srgb, var(--foreground) 8%, transparent);
+  /* The edge that shows where a field is. `--input` is a fill token, about
+     1.2:1 on its surface; this holds 3:1 in every palette
+     (`unchecked-control-border-contrast.test.ts`). */
+  --control-border: color-mix(
+    in srgb,
+    var(--muted-foreground) 80%,
+    transparent
+  );
+  /* Text that matches the query (`ui/search-match.tsx`). Its own text colour,
+     because plain foreground on the tint falls under 4.5:1 in the low-contrast
+     palettes. */
+  --search-match: color-mix(in srgb, var(--primary) 18%, transparent);
+  --search-match-foreground: color-mix(in srgb, var(--foreground) 80%, black);
 }
 
 :root.dark {
   --press-scrim: #ffffff1a;
   --destructive-text: oklch(from var(--destructive) max(l, 0.76) c h);
   --primary-text: oklch(from var(--primary) max(l, 0.72) c h);
+  --row-highlight: color-mix(in srgb, var(--foreground) 12%, transparent);
+  --control-border: color-mix(
+    in srgb,
+    var(--muted-foreground) 70%,
+    transparent
+  );
+  --search-match: color-mix(in srgb, var(--primary) 20%, transparent);
+  --search-match-foreground: color-mix(in srgb, var(--foreground) 80%, white);
 }
 
 .theme-base-dark {
@@ -1883,6 +1909,10 @@ html[data-chips-as-twins]
   --color-chart-1: var(--chart-1);
   --color-ring: var(--ring);
   --color-input: var(--input);
+  --color-control-border: var(--control-border);
+  --color-row-highlight: var(--row-highlight);
+  --color-search-match: var(--search-match);
+  --color-search-match-foreground: var(--search-match-foreground);
   --color-border: var(--border);
   --color-info-foreground: var(--info-foreground);
   --color-info: var(--info);

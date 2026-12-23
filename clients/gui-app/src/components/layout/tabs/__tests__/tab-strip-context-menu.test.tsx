@@ -38,6 +38,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import * as appServingDecision from "@/lib/host/app-serving-decision";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
 
 /**
  * `useEpicPinLocalHomeSupported` resolves a host client, which throws outside a
@@ -110,6 +111,21 @@ function QueryClientWrapper(props: { readonly children: ReactNode }) {
       {props.children}
     </QueryClientProvider>
   );
+}
+
+/** One closed tab to bring back, so the menu offers Reopen closed tab. */
+function seedClosedTab(): void {
+  useTabRecoveryHistory.setState({
+    entries: [
+      {
+        kind: "header",
+        id: "closed-1",
+        items: [{ kind: "draft", draftId: "draft-1", hostId: null, index: 0 }],
+        bulk: false,
+      },
+    ],
+    ready: true,
+  });
 }
 
 function renderWithQueryClient(ui: ReactElement) {
@@ -199,6 +215,7 @@ function renderPinMenu(
 
 describe("TabContextMenuContent preserved-orphan pin guard", () => {
   afterEach(() => {
+    useTabRecoveryHistory.setState({ entries: [], ready: true });
     cleanup();
     setMobileApp(false);
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
@@ -252,6 +269,7 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
   });
 
   it("renders live non-Mac binding labels for reopen and duplicate actions on desktop", () => {
+    seedClosedTab();
     (window as { runnerHost?: unknown }).runnerHost = {};
     try {
       setMobileApp(false);
@@ -291,6 +309,7 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
   });
 
   it("hides browser-reserved Close tab and Reopen closed tab chords in a browser tab", async () => {
+    seedClosedTab();
     setMobileApp(false);
     renderWithQueryClient(
       <ContextMenu open>
@@ -361,6 +380,7 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
   });
 
   it("updates a duplicate hint when rebound, then hides it when cleared while keeping the action", () => {
+    seedClosedTab();
     const onDuplicateTab = vi.fn<(tab: HeaderTab) => void>();
     const view = renderWithQueryClient(
       <ContextMenu open>
@@ -652,16 +672,13 @@ describe("the Close tab item", () => {
     }
   });
 
-  it("is disabled for a tab the strip cannot close", async () => {
-    const onClose = vi.fn<(tab: HeaderTab) => void>();
-    renderCloseMenu(false, onClose);
+  it("is left out for a tab the strip cannot close", async () => {
+    renderCloseMenu(false, vi.fn<(tab: HeaderTab) => void>());
 
-    const close = await screen.findByRole("menuitem", {
-      name: /^Close tab(?!s)/,
-    });
-    expect(close.getAttribute("data-disabled")).not.toBeNull();
-    fireEvent.click(close);
-    expect(onClose).not.toHaveBeenCalled();
+    await screen.findByRole("menu");
+    expect(
+      screen.queryByRole("menuitem", { name: /^Close tab(?!s)/ }),
+    ).toBeNull();
   });
 });
 
@@ -734,19 +751,16 @@ describe("the Close tabs After item", () => {
     ).not.toBeNull();
   });
 
-  it("is enabled when a tab is drawn after the menu's tab and disabled on the last one", async () => {
+  it("is offered when a tab is drawn after the menu's tab and left out on the last one", async () => {
     renderMenuOnStripTab("first");
-    const onFirst = await screen.findByRole("menuitem", {
-      name: /^Close tabs/,
-    });
-    expect(onFirst.getAttribute("data-disabled")).toBeNull();
+    expect(
+      await screen.findByRole("menuitem", { name: /^Close tabs/ }),
+    ).not.toBeNull();
     cleanup();
 
     renderMenuOnStripTab("last");
-    const onLast = await screen.findByRole("menuitem", {
-      name: /^Close tabs/,
-    });
-    expect(onLast.getAttribute("data-disabled")).not.toBeNull();
+    await screen.findByRole("menu");
+    expect(screen.queryByRole("menuitem", { name: /^Close tabs/ })).toBeNull();
   });
 });
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, Laptop, Lock, Search, Split } from "lucide-react";
 import type { WorktreeFolderIntent } from "@traycer/protocol/host/worktree-schemas";
+import { NoMatchState } from "@/components/ui/empty-state";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -217,6 +218,7 @@ function FolderLocationMenu(props: {
       >
         <DropdownMenuItem
           data-testid="folder-location-local"
+          aria-current={value === "local" ? "true" : undefined}
           onSelect={() => item.onSelectMode("local")}
         >
           <Laptop className="size-4" aria-hidden />
@@ -224,12 +226,11 @@ function FolderLocationMenu(props: {
             label="This folder"
             detail="Edits your files directly"
           />
-          {value === "local" ? (
-            <Check className="size-4 text-primary" aria-hidden />
-          ) : null}
+          {value === "local" ? <Check className="size-4" aria-hidden /> : null}
         </DropdownMenuItem>
         <DropdownMenuItem
           data-testid="folder-location-worktree"
+          aria-current={value === "worktree" ? "true" : undefined}
           onSelect={() => item.onSelectMode("worktree")}
         >
           <Split className="size-4 rotate-90" aria-hidden />
@@ -238,7 +239,7 @@ function FolderLocationMenu(props: {
             detail="A separate copy on its own branch"
           />
           {value === "worktree" ? (
-            <Check className="size-4 text-primary" aria-hidden />
+            <Check className="size-4" aria-hidden />
           ) : null}
         </DropdownMenuItem>
         {importRows.length === 0 ? null : (
@@ -247,7 +248,7 @@ function FolderLocationMenu(props: {
               <Split className="size-4 rotate-90" aria-hidden />
               <span className="flex-1">Existing worktree</span>
               {value === "import" ? (
-                <Check className="size-4 text-primary" aria-hidden />
+                <Check className="size-4" aria-hidden />
               ) : null}
             </DropdownMenuSubTrigger>
             <DropdownMenuSubContent
@@ -400,9 +401,14 @@ export function ExistingWorktreeList(props: {
         data-testid="folder-location-existing-list"
       >
         {filtered.length === 0 ? (
-          <div className="px-2 py-1.5 text-ui-sm text-muted-foreground">
-            No matching worktrees
-          </div>
+          <NoMatchState
+            things="worktrees"
+            query={query}
+            note={null}
+            onClear={() => setQuery("")}
+            size="inline"
+            testId={undefined}
+          />
         ) : (
           filtered.map((row) => {
             const uncommitted = props.uncommittedByPath.get(row.worktreePath);
@@ -410,6 +416,7 @@ export function ExistingWorktreeList(props: {
               <DropdownMenuItem
                 key={row.id}
                 data-testid={`folder-location-import-${row.worktreePath}`}
+                aria-current={row.selected ? "true" : undefined}
                 onSelect={() => props.onSelect(row.intent)}
               >
                 {row.isLocked ? (
@@ -433,7 +440,7 @@ export function ExistingWorktreeList(props: {
                   </span>
                 ) : null}
                 {row.selected ? (
-                  <Check className="size-4 shrink-0 text-primary" aria-hidden />
+                  <Check className="size-4 shrink-0" aria-hidden />
                 ) : null}
               </DropdownMenuItem>
             );

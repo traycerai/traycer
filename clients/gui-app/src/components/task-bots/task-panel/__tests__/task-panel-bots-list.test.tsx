@@ -913,7 +913,7 @@ describe("the Bots panel lists bots and threads only", () => {
         useEpicCanvasStore.getState().openTileInTab(tabId, tile);
       });
       const row = screen.getByTestId("task-panel-thread-row");
-      expect(row.classList.contains("bg-foreground/6")).toBe(expectedLit);
+      expect(row.classList.contains("bg-foreground/8")).toBe(expectedLit);
     };
 
     openAndCheck(

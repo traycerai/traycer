@@ -50,7 +50,6 @@ import {
   SIDE_STRIP_RAIL_DIVIDER_CLASS,
   SIDE_STRIP_RAIL_NAV_CLASS,
   SIDE_STRIP_SECTION_LABEL_CLASS,
-  SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_LEADING_CLASS,
   SIDE_TAB_ROW_CLASS,
   SIDE_TAB_TILE_ACTIVE_CLASS,
@@ -67,6 +66,7 @@ import {
   type SheetJoin,
 } from "@/components/layout/tabs/side-strip/side-tab-join";
 import { cn } from "@/lib/utils";
+import { LIST_ROW_SELECTED_CLASS } from "@/components/ui/list-row";
 
 /**
  * The app's frame around the regions, for the preset cards' miniatures: the
@@ -410,7 +410,7 @@ function AppFrameTaskRow(props: {
       className={cn(
         "flex items-center text-muted-foreground",
         SIDE_TAB_ROW_CLASS,
-        task.active && cn("text-foreground", SIDE_TAB_ACTIVE_CLASS),
+        task.active && cn("text-foreground", LIST_ROW_SELECTED_CLASS),
       )}
     >
       <span className={cn(SIDE_TAB_TITLE_CLASS, "min-w-0 flex-1 truncate")}>

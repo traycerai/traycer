@@ -37,6 +37,7 @@ import { Slot } from "radix-ui";
 import { DismissableLayer } from "radix-ui/internal";
 
 import { HOVER_PREVIEW_SURFACE_CLASS } from "@/components/ui/hover-preview-surface";
+import { LabelledOnHoverContext } from "@/components/ui/labelled-on-hover-context";
 import { useAnyMenuOpen } from "@/components/ui/open-menus";
 import { useOverlayAnchorHold } from "@/components/ui/overlay-anchor-hold";
 import { TooltipsSuppressedContext } from "@/components/ui/tooltip-wrapper";
@@ -420,9 +421,11 @@ export function HoverCard(props: HoverCardProps): ReactNode {
       {/* `Slot` composes the trigger's own handlers and ref with these, as
           `asChild` did, so a trigger that is also a popover, menu or drag
           handle keeps every one of its own behaviours. */}
-      <Slot.Root ref={setReference} {...getReferenceProps()}>
-        {props.trigger}
-      </Slot.Root>
+      <LabelledOnHoverContext value>
+        <Slot.Root ref={setReference} {...getReferenceProps()}>
+          {props.trigger}
+        </Slot.Root>
+      </LabelledOnHoverContext>
       {isMounted && !concealed ? (
         <FloatingPortal>
           <DismissableLayer.Root

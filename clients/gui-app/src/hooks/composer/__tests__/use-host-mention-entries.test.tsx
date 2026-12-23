@@ -43,16 +43,14 @@ describe("host mention entries", () => {
       { initialProps: { query: "" } },
     );
     expect(result.current.entries.map((entry) => entry.id)).toEqual([
-      "mention-back",
       "host:offline-42",
       "host:other-1",
     ]);
     rerender({ query: "OFFLINE-42" });
     expect(result.current.entries.map((entry) => entry.id)).toEqual([
-      "mention-back",
       "host:offline-42",
     ]);
-    expect(result.current.entries[1]?.action).toMatchObject({
+    expect(result.current.entries[0]?.action).toMatchObject({
       kind: "complete",
       mention: { contextType: "host", hostId: "offline-42" },
     });
@@ -71,13 +69,11 @@ describe("host mention entries", () => {
       { initialProps: { query: "Laptop" } },
     );
     expect(result.current.entries.map((entry) => entry.id)).toEqual([
-      "mention-back",
       "host:machine-42",
       "host:machine-long-42",
     ]);
     rerender({ query: "machine-42" });
     expect(result.current.entries.map((entry) => entry.id)).toEqual([
-      "mention-back",
       "host:machine-42",
       "host:machine-long-42",
     ]);

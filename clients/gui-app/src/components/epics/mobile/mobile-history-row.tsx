@@ -431,7 +431,7 @@ function RowTitleBlock(props: {
         type="text"
         aria-label={`Rename ${props.displayTitle}`}
         data-testid="epics-list-row-title-input"
-        className="w-full min-w-0 flex-1 rounded border border-input bg-background/90 px-1.5 py-0.5 font-medium text-foreground outline-none focus:border-ring/70 focus-visible:ring-0"
+        className="w-full min-w-0 flex-1 rounded border border-control-border bg-background/90 px-1.5 py-0.5 font-medium text-foreground outline-none focus:border-ring/70 focus-visible:ring-0"
       />
     );
   }

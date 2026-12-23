@@ -207,10 +207,7 @@ function OptionRow(props: OptionRowProps) {
       aria-checked={props.selected}
       disabled={props.disabled}
       data-testid={props.testId}
-      className={cn(
-        "flex w-full items-start gap-3 rounded-md px-3 py-2.5 text-left transition-colors active:bg-accent/60 disabled:cursor-not-allowed disabled:opacity-50",
-        props.selected && "bg-accent/40",
-      )}
+      className="flex w-full items-start gap-3 rounded-md px-3 py-2.5 text-left transition-colors active:bg-row-highlight disabled:cursor-not-allowed disabled:opacity-50"
       onClick={props.onSelect}
     >
       {props.icon}

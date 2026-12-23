@@ -1,6 +1,5 @@
 import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
 import { useNewTerminalPickerDisabled } from "./use-new-terminal-picker-disabled";
-import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 /**
  * Picker popover behind the Terminals panel "+" action. Top section picks
  * the host (machine); below it the shared worktree folder list shows
@@ -52,7 +51,6 @@ interface NewTerminalPickerProps {
 }
 
 export function NewTerminalPicker(props: NewTerminalPickerProps) {
-  const placement = useColumnOverlayPlacement("row");
   const opening = useTaskAwaitingFirstSession(props.epicId);
   const { epicId, onLaunched, tabId } = props;
   const surfaceKey = useTabSurfaceKey("new-terminal", tabId);
@@ -132,8 +130,7 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
       </PopoverTrigger>
       <PopoverContent
         layout="bare"
-        side={placement?.side}
-        align={placement?.align ?? "start"}
+        align={props.inline ? "start" : "end"}
         className="w-[min(90vw,28rem)]"
         data-testid="new-terminal-picker-popover"
         // The host picker's list is a nested Radix popover: it portals OUTSIDE

@@ -103,6 +103,9 @@ function setMentionItems(
   });
 }
 
+/** A row whose pick is not what these tests are about. */
+const STAY = { kind: "navigate", step: ROOT_MENTION_STEP } as const;
+
 describe("composer picker store - navigated highlight carry", () => {
   it("follows the highlighted row by id through a reorder once navigated, even back at index 0", () => {
     const store = createComposerPickerStore();
@@ -112,9 +115,9 @@ describe("composer picker store - navigated highlight carry", () => {
       query: "",
       step: ROOT_MENTION_STEP,
       items: [
-        mentionItem("a", { kind: "back" }),
-        mentionItem("b", { kind: "back" }),
-        mentionItem("c", { kind: "back" }),
+        mentionItem("a", STAY),
+        mentionItem("b", STAY),
+        mentionItem("c", STAY),
       ],
     });
     expect(store.getState().activeIndex).toBe(0);
@@ -131,9 +134,9 @@ describe("composer picker store - navigated highlight carry", () => {
       query: "",
       step: ROOT_MENTION_STEP,
       items: [
-        mentionItem("c", { kind: "back" }),
-        mentionItem("b", { kind: "back" }),
-        mentionItem("a", { kind: "back" }),
+        mentionItem("c", STAY),
+        mentionItem("b", STAY),
+        mentionItem("a", STAY),
       ],
     });
 
@@ -148,9 +151,9 @@ describe("composer picker store - navigated highlight carry", () => {
       query: "",
       step: ROOT_MENTION_STEP,
       items: [
-        mentionItem("a", { kind: "back" }),
-        mentionItem("b", { kind: "back" }),
-        mentionItem("c", { kind: "back" }),
+        mentionItem("a", STAY),
+        mentionItem("b", STAY),
+        mentionItem("c", STAY),
       ],
     });
     expect(store.getState().activeIndex).toBe(0);
@@ -161,9 +164,9 @@ describe("composer picker store - navigated highlight carry", () => {
       query: "",
       step: ROOT_MENTION_STEP,
       items: [
-        mentionItem("c", { kind: "back" }),
-        mentionItem("b", { kind: "back" }),
-        mentionItem("a", { kind: "back" }),
+        mentionItem("c", STAY),
+        mentionItem("b", STAY),
+        mentionItem("a", STAY),
       ],
     });
 
@@ -178,9 +181,9 @@ describe("composer picker store - navigated highlight carry", () => {
       query: "au",
       step: ROOT_MENTION_STEP,
       items: [
-        mentionItem("a", { kind: "back" }),
-        mentionItem("b", { kind: "back" }),
-        mentionItem("c", { kind: "back" }),
+        mentionItem("a", STAY),
+        mentionItem("b", STAY),
+        mentionItem("c", STAY),
       ],
     });
     store.getState().moveActive(1);
@@ -201,9 +204,9 @@ describe("composer picker store - navigated highlight carry", () => {
       query: "auth",
       step: ROOT_MENTION_STEP,
       items: [
-        mentionItem("c", { kind: "back" }),
-        mentionItem("b", { kind: "back" }),
-        mentionItem("a", { kind: "back" }),
+        mentionItem("c", STAY),
+        mentionItem("b", STAY),
+        mentionItem("a", STAY),
       ],
     });
 
@@ -219,10 +222,7 @@ describe("composer picker store - navigated highlight carry", () => {
       sessionId: 1,
       query: "",
       step: ROOT_MENTION_STEP,
-      items: [
-        mentionItem("a", { kind: "back" }),
-        mentionItem("b", { kind: "back" }),
-      ],
+      items: [mentionItem("a", STAY), mentionItem("b", STAY)],
     });
     store.getState().moveActive(1);
     expect(store.getState().navigated).toBe(true);
@@ -283,24 +283,14 @@ describe("composer picker store - onMentionPick observer", () => {
     expect(observed).toHaveLength(0);
   });
 
-  it("does not notify the observer for a back item", () => {
+  it("goes back from a section to the root list, and no further", () => {
     const store = createComposerPickerStore();
-    const observed: MentionMenuEntry[] = [];
-    store.getState().setMentionPickObserver((observedEntry) => {
-      observed.push(observedEntry);
-    });
     openMention(store, 1, "");
-    setMentionItems(store, {
-      sessionId: 1,
-      query: "",
-      step: ROOT_MENTION_STEP,
-      items: [mentionItem("mention-back", { kind: "back" })],
-    });
+    store.getState().setStep(PROVIDER_STEP);
 
-    const committed = store.getState().commitActiveItem();
-
-    expect(committed).toBe(true);
-    expect(observed).toHaveLength(0);
+    expect(store.getState().goBack()).toBe(true);
+    expect(store.getState().step).toEqual(ROOT_MENTION_STEP);
+    expect(store.getState().goBack()).toBe(false);
   });
 
   it("refuses to commit rows that were published for a different query", () => {

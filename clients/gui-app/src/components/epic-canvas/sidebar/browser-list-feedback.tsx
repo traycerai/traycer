@@ -1,4 +1,5 @@
-import { RotateCcw, TriangleAlert } from "lucide-react";
+import { Globe, RotateCcw, TriangleAlert } from "lucide-react";
+import { EmptyState, NoMatchState } from "@/components/ui/empty-state";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import type { BrowserListModel } from "./use-browser-list-model";
@@ -57,36 +58,43 @@ export function BrowserListFeedback(props: BrowserListFeedbackProps) {
  */
 function BrowserListEmptyState(props: BrowserListFeedbackProps) {
   const { model } = props;
-  const noSearchMatches = props.query.trim().length > 0;
-  let message = "No browsers yet";
-  if (model.filteredEmpty) message = "Browsers on offline hosts are hidden.";
-  if (noSearchMatches) message = "No matching browsers.";
-  return (
-    <div
-      className="flex flex-col items-start gap-2 px-2 py-2 text-muted-foreground"
-      data-testid="browser-list-empty-state"
+  const includeOffline = model.hiddenOfflineMatches ? (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      onClick={() => model.preferences.setShowOffline(true)}
     >
-      <p className="text-ui-xs">{message}</p>
-      {noSearchMatches ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          onClick={props.onClearSearch}
-        >
-          Clear search
-        </Button>
-      ) : null}
-      {model.hiddenOfflineMatches ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          onClick={() => model.preferences.setShowOffline(true)}
-        >
-          Include offline hosts
-        </Button>
-      ) : null}
-    </div>
+      Include offline hosts
+    </Button>
+  ) : null;
+  if (props.query.trim().length > 0) {
+    return (
+      <div
+        className="flex flex-col items-center"
+        data-testid="browser-list-empty-state"
+      >
+        <NoMatchState
+          things="browsers"
+          query={props.query}
+          note={null}
+          onClear={props.onClearSearch}
+          size="panel"
+          testId={undefined}
+        />
+        {includeOffline}
+      </div>
+    );
+  }
+  return (
+    <EmptyState
+      icon={Globe}
+      title="No browsers yet"
+      description={
+        model.filteredEmpty ? "Browsers on offline hosts are hidden." : null
+      }
+      action={includeOffline}
+      testId="browser-list-empty-state"
+    />
   );
 }

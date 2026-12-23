@@ -1,3 +1,4 @@
+import { NoMatchState } from "@/components/ui/empty-state";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
   HostMethodVersionUnsatisfiedError,
@@ -70,6 +71,8 @@ interface ModelRowsStateProps {
   readonly catalogError: boolean;
   readonly hostUnavailableLabel: string | null;
   readonly hasQuery: boolean;
+  readonly query: string;
+  readonly onClearQuery: () => void;
   readonly activeProvider: GuiHarnessCatalogEntry | null;
   /** The same provider's `providers.list` row - its `loginCapability` is what
    *  decides whether a terminal sign-in applies. `null` until resolved. */
@@ -174,9 +177,21 @@ export function ModelRowsState(props: ModelRowsStateProps): ReactNode | null {
   }
 
   if (rowsCount === 0) {
-    return (
+    // A query that matches nothing names the harness it searched.
+    return hasQuery ? (
+      <NoMatchState
+        things={
+          activeProvider === null ? "models" : `${activeProvider.label} models`
+        }
+        query={props.query}
+        note={null}
+        onClear={props.onClearQuery}
+        size="inline"
+        testId={undefined}
+      />
+    ) : (
       <PickerStateRow
-        label={noModelsLabel(hasQuery, activeProvider)}
+        label="No models available"
         icon={undefined}
         action={undefined}
       />
@@ -341,18 +356,6 @@ function olderHostRefusalAction(
     default:
       return null;
   }
-}
-
-// Scope-aware empty copy. A query that matches nothing names the harness it
-// searched ("No Claude models match"); an empty harness with no query keeps the
-// generic "No models available".
-function noModelsLabel(
-  hasQuery: boolean,
-  activeProvider: GuiHarnessCatalogEntry | null,
-): string {
-  if (!hasQuery) return "No models available";
-  if (activeProvider === null) return "No models match";
-  return `No ${activeProvider.label} models match`;
 }
 
 // Availability can fail on a credential OR a binary, even for the same

@@ -176,10 +176,16 @@ function ZoomMenu(props: { readonly zoom: CanvasZoomModel }) {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem disabled={!zoom.canZoomIn} onSelect={zoom.onZoomIn}>
+        <DropdownMenuItem
+          disabledReason={zoom.canZoomIn ? null : "As close as it goes"}
+          onSelect={zoom.onZoomIn}
+        >
           Zoom in
         </DropdownMenuItem>
-        <DropdownMenuItem disabled={!zoom.canZoomOut} onSelect={zoom.onZoomOut}>
+        <DropdownMenuItem
+          disabledReason={zoom.canZoomOut ? null : "As far out as it goes"}
+          onSelect={zoom.onZoomOut}
+        >
           Zoom out
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={zoom.onFit}>Fit to screen</DropdownMenuItem>

@@ -1,8 +1,8 @@
 /**
  * Where the quote control sits over a terminal pane.
  *
- * Both axes track the selection's START cell. Vertically that is the line the
- * selection begins on; horizontally it is the column - because on a wide pane
+ * Above the line the selection begins on, or below the one it ends on where
+ * there is no room above. Horizontally it tracks the START cell's column - because on a wide pane
  * a control pinned to the left text rail can sit most of a pane away from the
  * text it belongs to, which reads as a pane-level toolbar and makes the user
  * drag back across the terminal to reach it.
@@ -22,6 +22,8 @@
 export interface TerminalSelectionAnchorInput {
   /** Absolute buffer row the selection starts on (`IBufferRange.start.y`). */
   readonly selectionStartRow: number;
+  /** Absolute buffer row the selection ends on (`IBufferRange.end.y`). */
+  readonly selectionEndRow: number;
   /** Buffer column the selection starts on (`IBufferRange.start.x`). */
   readonly selectionStartColumn: number;
   /** Buffer row currently at the top of the viewport (`buffer.active.viewportY`). */
@@ -94,6 +96,9 @@ const PANE_INSET_PX = 8;
  */
 const MIN_CONTROL_WIDTH_PX = 200;
 
+/** The control's own height (`Button size="sm"`), to keep it in the pane. */
+const CONTROL_HEIGHT_PX = 28;
+
 export function terminalSelectionAnchor(
   input: TerminalSelectionAnchorInput,
 ): TerminalSelectionAnchor {
@@ -129,8 +134,24 @@ export function terminalSelectionAnchor(
   if (lineTop - ANCHOR_GAP_PX >= MIN_ROOM_ABOVE_PX) {
     return { top: lineTop - ANCHOR_GAP_PX, left, maxWidth, placement: "above" };
   }
+  // No room above: under the LAST selected line, so the control never covers
+  // what is being sent, and inside the pane when the selection fills it.
+  const lastRow = clamp(
+    input.selectionEndRow - input.viewportY,
+    viewportRow,
+    Math.max(input.rows - 1, 0),
+  );
   return {
-    top: lineTop + cellHeight + ANCHOR_GAP_PX,
+    top: Math.max(
+      lineTop + cellHeight + ANCHOR_GAP_PX,
+      Math.min(
+        input.screenTop + (lastRow + 1) * cellHeight + ANCHOR_GAP_PX,
+        input.screenTop +
+          input.screenHeight -
+          CONTROL_HEIGHT_PX -
+          ANCHOR_GAP_PX,
+      ),
+    ),
     left,
     maxWidth,
     placement: "below",

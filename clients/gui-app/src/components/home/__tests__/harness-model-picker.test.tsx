@@ -4692,7 +4692,7 @@ describe("<HarnessModelPicker />", () => {
     const input = await openPicker();
     // "opus" matches nothing in Codex (the active harness) -> scope-aware empty.
     fireEvent.change(input, { target: { value: "opus" } });
-    expect(screen.getByText("No Codex models match")).not.toBeNull();
+    expect(screen.getByText(/^No Codex models match/)).not.toBeNull();
     expect(screen.queryByText("Claude Opus 4.7")).toBeNull();
 
     // Switching to Claude from the rail keeps the typed query and re-runs it
@@ -6522,11 +6522,7 @@ describe("<HarnessModelPicker />", () => {
 
       fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
       fireEvent.change(search, { target: { value: "Sonnet" } });
-      expect(
-        screen
-          .getByRole("option", { name: "No Claude models match" })
-          .getAttribute("aria-disabled"),
-      ).toBe("true");
+      expect(screen.getByText(/^No Claude models match/)).toBeDefined();
       expect(harness.store.getState().values.selection).toEqual(
         claudeSelection(claudeDefault.slug),
       );

@@ -351,7 +351,7 @@ describe("PaneOpener delayed parent-bot keyword updates while filtering", () => 
     );
     fireEvent.click(screen.getByRole("option", { name: "Threads" }));
     fireEvent.change(searchInput(), { target: { value: "Zyzzbot" } });
-    expect(screen.getByText("No matches")).not.toBeNull();
+    expect(screen.getByText(/^No .+ match/)).not.toBeNull();
 
     scenario.incumbentParentLabel = "Zyzzbot";
     rerender(
@@ -364,7 +364,7 @@ describe("PaneOpener delayed parent-bot keyword updates while filtering", () => 
     );
 
     await waitFor(() => {
-      expect(screen.queryByText("No matches")).toBeNull();
+      expect(screen.queryByText(/^No .+ match/)).toBeNull();
       const match = screen.getByRole("option", { name: /Incumbent/ });
       expect(match.getAttribute("aria-selected")).toBe("true");
     });
@@ -427,7 +427,7 @@ describe("PaneOpener recovery from zero hits re-ranks before selecting", () => {
     fireEvent.click(screen.getByRole("option", { name: "Threads" }));
 
     fireEvent.change(searchInput(), { target: { value: "closedx" } });
-    expect(screen.getByText("No matches")).not.toBeNull();
+    expect(screen.getByText(/^No .+ match/)).not.toBeNull();
 
     fireEvent.change(searchInput(), { target: { value: "closed" } });
     await waitFor(() => {
@@ -456,7 +456,7 @@ describe("PaneOpener recovery from zero hits re-ranks before selecting", () => {
     );
 
     fireEvent.change(searchInput(), { target: { value: "agents runningx" } });
-    expect(screen.getByText("No matches")).not.toBeNull();
+    expect(screen.getByText(/^No .+ match/)).not.toBeNull();
 
     fireEvent.change(searchInput(), { target: { value: "agents running" } });
     await waitFor(() => {
@@ -504,7 +504,7 @@ describe("PaneOpener inactive split hover isolation", () => {
   });
 });
 
-describe("Browser sub-page emptySearchMessage parity", () => {
+describe("Browser sub-page with nothing matching", () => {
   const browserSubpage: CommandSubpage = {
     id: "open:browser",
     title: "Browser",
@@ -545,8 +545,7 @@ describe("Browser sub-page emptySearchMessage parity", () => {
     targetGroupId: "group-browser",
   };
 
-  it('renders "No matches" when emptySearchMessage is provided and omits it when not', () => {
-    const onSelect = vi.fn<(item: CommandItem) => void>();
+  it("says nothing matched, and Clear search brings the list back", () => {
     render(
       <Command filter={paletteFilter} label="Browser">
         <CommandInput placeholder="Browser" />
@@ -554,31 +553,20 @@ describe("Browser sub-page emptySearchMessage parity", () => {
           <SubpageView
             subpage={browserSubpage}
             ctx={ctx}
-            onSelect={onSelect}
-            emptySearchMessage="No matches"
+            onSelect={vi.fn<(item: CommandItem) => void>()}
           />
         </CommandList>
       </Command>,
     );
-    fireEvent.change(screen.getByRole("combobox"), {
-      target: { value: "zzzznomatch" },
-    });
-    expect(screen.getByText("No matches")).not.toBeNull();
+    const rows = screen.getAllByRole("option").length;
+    const search = screen.getByRole<HTMLInputElement>("combobox");
+    fireEvent.change(search, { target: { value: "zzzznomatch" } });
+    expect(screen.getByRole("status").textContent).toContain("zzzznomatch");
 
-    cleanup();
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
 
-    render(
-      <Command filter={paletteFilter} label="Browser">
-        <CommandInput placeholder="Browser" />
-        <CommandList>
-          <SubpageView subpage={browserSubpage} ctx={ctx} onSelect={onSelect} />
-        </CommandList>
-      </Command>,
-    );
-    fireEvent.change(screen.getByRole("combobox"), {
-      target: { value: "zzzznomatch" },
-    });
-    expect(screen.queryByText("No matches")).toBeNull();
+    expect(search.value).toBe("");
+    expect(screen.getAllByRole("option")).toHaveLength(rows);
   });
 });
 

@@ -72,6 +72,8 @@ function harnessEntry(
 function modelRowsStateFixture(
   props: Omit<
     Parameters<typeof ModelRowsState>[0],
+    | "query"
+    | "onClearQuery"
     | "onOpenHostUpdates"
     | "onSignInProfile"
     | "onChooseAccount"
@@ -80,6 +82,8 @@ function modelRowsStateFixture(
 ) {
   return ModelRowsState({
     ...props,
+    query: "",
+    onClearQuery: () => undefined,
     onOpenHostUpdates: () => undefined,
     onSignInProfile: null,
     onChooseAccount: null,

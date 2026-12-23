@@ -45,7 +45,7 @@ function interviewOptionKey(
 }
 
 const ANSWER_TEXTAREA_CLASS =
-  "w-full resize-none rounded-sm border border-input bg-background/70 px-2.5 py-2 text-ui-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60";
+  "w-full resize-none rounded-sm border border-control-border bg-background/70 px-2.5 py-2 text-ui-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60";
 
 interface QuestionPageProps {
   question: InterviewQuestion;
@@ -250,7 +250,7 @@ export function OtherAnswerFrame(props: {
     <div
       role="presentation"
       onMouseDown={focusAnswerOnFramePress}
-      className="relative flex w-full items-start gap-2 rounded-sm border border-input bg-background/70 px-2 py-1.5 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/50"
+      className="relative flex w-full items-start gap-2 rounded-sm border border-control-border bg-background/70 px-2 py-1.5 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/50"
     >
       <OtherIconBadge selected />
       {props.children}

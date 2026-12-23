@@ -3,7 +3,6 @@ import { Badge } from "@/components/ui/badge";
 import {
   FailedIcon,
   FailedMark,
-  NeedsYouDot,
   NeedsYouLabel,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
@@ -12,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { useMarksFit, useNameFloor } from "./marks-fit";
 import type { TaskBotState } from "./task-bots-model";
 import { needsYouAsk, type BotActivityParts } from "./task-thread-state";
+import { NeedsYouDot } from "@/components/needs-you-dot";
 
 /**
  * A bot's three marks, left to right: what it is doing ("Working" with the

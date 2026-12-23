@@ -332,6 +332,7 @@ export function useComposerToolbarStore(
   // stale response can never resolve a slug for the wrong harness.
   const harnessId = useStore(store, (s) => s.selection.harnessId);
   const profileId = useStore(store, (s) => s.selection.profileId);
+  const modelSlug = useStore(store, (s) => s.selection.modelSlug);
   const staged = useStagedSandboxStore(
     (s) =>
       stagedSurfaceKey !== null && s.bySurface[stagedSurfaceKey] !== undefined,
@@ -454,10 +455,11 @@ export function useComposerToolbarStore(
     () => ({
       harnessId,
       profileId,
+      modelSlug,
       ...((otherProfileIds === null ||
         Object.keys(otherProfileIds).length > 0) && { otherProfileIds }),
     }),
-    [harnessId, profileId, otherProfileIds],
+    [harnessId, profileId, modelSlug, otherProfileIds],
   );
   useRegisterFocusedComposerControls(
     focusedKind,

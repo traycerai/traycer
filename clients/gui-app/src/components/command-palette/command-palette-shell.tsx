@@ -16,6 +16,7 @@
  * (`>`, `#`, `@`, `?`). The input shows the raw query with the prefix visible;
  * a custom cmdk filter strips the prefix before substring matching.
  */
+import { useCommandState } from "cmdk";
 import { Layers } from "lucide-react";
 import { toast } from "sonner";
 import { LIST_FULL } from "@/lib/persist/device-preference-lists";
@@ -23,7 +24,6 @@ import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useState,
   type ComponentType,
@@ -31,10 +31,10 @@ import {
 } from "react";
 import {
   Command,
-  CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandList,
+  CommandNoMatch,
   CommandSeparator,
   CommandShortcut,
 } from "@/components/ui/command";
@@ -73,8 +73,6 @@ import type {
   CommandItem as CommandItemShape,
   CommandScope,
 } from "@/lib/commands/types";
-import { fitWholeRows } from "@/lib/dom/fit-whole-rows";
-import { mergeRefs } from "@/lib/merge-refs";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import {
   COMMAND_PALETTE_LIMITS,
@@ -84,6 +82,8 @@ import {
 
 const PIN_LIMIT_MESSAGE = `Not pinned: ${COMMAND_PALETTE_LIMITS.pinned} commands are already pinned.`;
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { MatchedText } from "@/components/matched-text";
+import { PaletteBackButton } from "@/components/command-palette/palette-back-button";
 
 const PLACEHOLDER_HINT = "Search commands…";
 
@@ -164,21 +164,16 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
   // auto-selected first match stays in view instead of cmdk's scroll landing
   // off-target.
   const { listRef, handleQueryChange } = usePaletteScrollReset(setQuery);
-  // State, not a ref: the list mounts with the open dialog.
-  const [list, setList] = useState<HTMLElement | null>(null);
-  const mergedListRef = useMemo(
-    () => mergeRefs<HTMLDivElement>(listRef, setList),
-    [listRef],
-  );
-  useLayoutEffect(
-    () => (list === null ? undefined : fitWholeRows(list, "[cmdk-item]")),
-    [list],
-  );
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
+      // Not a held key, which is clearing the query rather than leaving.
+      if (event.key === "Backspace" && query === "" && !event.repeat) {
+        popSubpage();
+        return;
+      }
       handlePalettePageNavigation(event, listRef);
     },
-    [listRef],
+    [listRef, query, popSubpage],
   );
 
   const handleOpenChange = useCallback(
@@ -227,13 +222,19 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
             <CommandInput
               value={query}
               onValueChange={handleQueryChange}
+              // The page's heading names it; the field does not say it again.
               placeholder={
-                activeSubpage !== null ? activeSubpage.title : PLACEHOLDER_HINT
+                activeSubpage !== null ? "Search…" : PLACEHOLDER_HINT
+              }
+              leading={
+                activeSubpage === null ? undefined : (
+                  <PaletteBackButton onBack={popSubpage} />
+                )
               }
               aria-label="Search commands"
             />
             <CommandList
-              ref={mergedListRef}
+              ref={listRef}
               className="mb-1 max-h-[63vh] min-h-0"
               data-testid="command-palette-list"
             >
@@ -391,7 +392,7 @@ export function RootView(props: RootViewProps) {
   return (
     <>
       {loading && items.length === 0 ? null : (
-        <CommandEmpty>No commands match</CommandEmpty>
+        <CommandNoMatch things="commands" empty={null} />
       )}
       {orderedBuckets.map((bucket, index) => (
         <GroupBlock
@@ -426,6 +427,8 @@ interface GroupBlockProps {
 function GroupBlock(props: GroupBlockProps) {
   const { bucket, onSelect, onTogglePin, pinnedIdSet, withLeadingSeparator } =
     props;
+  const search = useCommandState((state) => state.search);
+  const query = parseScopePrefix(search)?.restQuery ?? search;
   return (
     <>
       {withLeadingSeparator ? <CommandSeparator /> : null}
@@ -452,7 +455,9 @@ function GroupBlock(props: GroupBlockProps) {
             {item.group === "epics" ? (
               <Layers className="size-4 text-muted-foreground" aria-hidden />
             ) : null}
-            <span className="truncate">{item.label}</span>
+            <span className="truncate">
+              <MatchedText text={item.label} query={query} />
+            </span>
             <PinToggle
               itemId={item.id}
               pinned={pinnedIdSet.has(item.id)}

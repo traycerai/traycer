@@ -10,11 +10,11 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import {
   Command,
-  CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
+  CommandNoMatch,
 } from "@/components/ui/command";
 import { InputGroupButton } from "@/components/ui/input-group";
 import { StartTruncatedText } from "@/components/ui/start-truncated-text";
@@ -130,7 +130,7 @@ export function LandingTerminalDirectoryPicker(
             </div>
           ) : null}
           <CommandList className="max-h-none min-h-0 flex-1 p-1">
-            <CommandEmpty>No folders match</CommandEmpty>
+            <CommandNoMatch things="folders" empty={null} />
             <CommandGroup heading="Open terminal in">
               {props.workspacePaths.map((workspacePath) => (
                 <CommandItem

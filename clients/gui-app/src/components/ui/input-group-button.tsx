@@ -2,6 +2,7 @@ import type { ComponentProps } from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 
 import { Button } from "@/components/ui/button";
+import { IconButtonTooltip } from "@/components/ui/icon-button-tooltip";
 import { cn } from "@/lib/utils";
 
 const inputGroupButtonVariants = cva(
@@ -34,16 +35,18 @@ function InputGroupButton({
   const resolvedSize = size ?? "xs";
 
   return (
-    <Button
-      type={resolvedType}
-      data-size={resolvedSize}
-      variant={resolvedVariant}
-      className={cn(
-        inputGroupButtonVariants({ size: resolvedSize }),
-        className,
-      )}
-      {...props}
-    />
+    <IconButtonTooltip size={resolvedSize} label={props["aria-label"]}>
+      <Button
+        type={resolvedType}
+        data-size={resolvedSize}
+        variant={resolvedVariant}
+        className={cn(
+          inputGroupButtonVariants({ size: resolvedSize }),
+          className,
+        )}
+        {...props}
+      />
+    </IconButtonTooltip>
   );
 }
 

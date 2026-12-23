@@ -788,7 +788,10 @@ describe("the projected header path", () => {
     trigger.focus();
     await user.keyboard("{Enter}");
     expect(
-      screen.getByRole("menuitem", { name: /Ancestor A, Couldn't be updated/ }),
+      screen.getByRole("menuitem", {
+        name: "Ancestor A",
+        description: "Couldn't be updated",
+      }),
     ).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).toBeNull();
@@ -808,7 +811,8 @@ describe("the projected header path", () => {
       screen.getByRole("button", { name: "Show 1 more thread" }),
     );
     const folded = screen.getByRole("menuitem", {
-      name: /Ancestor A, Couldn't be updated/,
+      name: "Ancestor A",
+      description: "Couldn't be updated",
     });
     expect(folded.getAttribute("aria-disabled")).toBe("true");
 
@@ -868,7 +872,8 @@ describe("the projected header path", () => {
       screen.getByRole("button", { name: "Show 1 more thread" }),
     );
     const item = screen.getByRole("menuitem", {
-      name: /Ancestor A, Not ready yet/,
+      name: "Ancestor A",
+      description: /^Not ready yet/,
     });
     expect(item.getAttribute("aria-disabled")).toBe("true");
   });
@@ -941,8 +946,8 @@ describe("the projected header path", () => {
     const items = screen.getAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
       "Ancestor 1",
-      "Ancestor 2, archived",
-      "Ancestor 3, Couldn't be updated",
+      "Ancestor 2Archived",
+      "Ancestor 3Couldn't be updated",
       "Ancestor 4",
     ]);
     expect(items[1]?.getAttribute("aria-disabled")).toBe("true");

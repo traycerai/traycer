@@ -18,6 +18,7 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
  */
 import { Terminal as TerminalIcon } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -100,15 +101,16 @@ export function TerminalsErrorState(props: {
   );
 }
 
-/** One line: the list's heading carries the way to open a terminal. */
+/** No action: the list's heading carries the way to open a terminal. */
 export function TerminalsEmptyState(props: { readonly testIdPrefix: string }) {
   return (
-    <p
-      className="px-2 py-2 text-ui-xs text-muted-foreground"
-      data-testid={`${props.testIdPrefix}-empty`}
-    >
-      No terminals yet
-    </p>
+    <EmptyState
+      icon={TerminalIcon}
+      title="No terminals yet"
+      description={null}
+      action={null}
+      testId={`${props.testIdPrefix}-empty`}
+    />
   );
 }
 

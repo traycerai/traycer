@@ -1,6 +1,6 @@
 import { use, type ReactNode } from "react";
 import type { PointerDragSource } from "@/components/epic-canvas/dnd/use-pointer-drag-source";
-import { NeedsYouDot } from "@/components/layout/tabs/side-strip/task-list-row";
+import { NeedsYouDot } from "@/components/needs-you-dot";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -11,6 +11,10 @@ import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import { needsYouAsk } from "./task-thread-state";
 import { ListNamedByPanelHeaderContext } from "./task-rail-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import {
+  LIST_ROW_HOVER_CLASS,
+  LIST_ROW_SELECTED_CLASS,
+} from "@/components/ui/list-row";
 
 /**
  * A list's own heading, which steps aside where the panel's header already
@@ -158,9 +162,9 @@ export function PanelRow(props: {
       data-testid={props.testId}
       data-sidebar-node-id={props.nodeId ?? undefined}
       className={cn(
-        "flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none hover:bg-foreground/6 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
+        "flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
         SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
-        props.active && "bg-foreground/6",
+        props.active ? LIST_ROW_SELECTED_CLASS : LIST_ROW_HOVER_CLASS,
         drag?.cursorClass,
         drag?.isDragging === true && "opacity-60",
       )}

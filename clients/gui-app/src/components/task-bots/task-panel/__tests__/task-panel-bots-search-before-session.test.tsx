@@ -131,7 +131,7 @@ describe("Bots search in a new task whose session is not open yet", () => {
     expect(searchInput().value).toBe("needle");
     expect(
       screen.getByTestId("task-panel-bots-search-empty").textContent,
-    ).toContain("No bots or threads match your search.");
+    ).toContain("No bots or threads match");
     expect(requests).toEqual([]);
   });
 

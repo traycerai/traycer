@@ -26,21 +26,19 @@ export const PIERRE_FILE_TREE_THEME_STYLE = {
     "color-mix(in oklab, var(--foreground) 75%, transparent)",
   "--trees-fg-muted-override": "var(--muted-foreground)",
   "--trees-accent-override": "var(--accent)",
-  "--trees-selected-bg-override": "var(--accent)",
-  "--trees-selected-fg-override": "var(--accent-foreground)",
+  // `LIST_ROW_SELECTED_CLASS`, mixed onto the surface because rows are opaque.
+  "--trees-selected-bg-override":
+    "color-mix(in srgb, var(--foreground) 8%, var(--pierre-tree-surface, var(--background)))",
+  "--trees-selected-fg-override": "var(--foreground)",
   "--trees-selected-focused-border-color-override": "transparent",
   "--trees-border-color-override": "var(--border)",
 } as CSSProperties;
 
 export const GIT_PANEL_PIERRE_FILE_TREE_THEME_STYLE = {
   ...PIERRE_FILE_TREE_THEME_STYLE,
-  "--trees-item-padding-x-override": "0.75rem",
-  "--trees-border-radius-override": "0px",
-  "--trees-icon-width-override": "14px",
-  // Selection mirrors the canvas's focused diff tile; solid accent keeps it
-  // visually identical to the flat list's active row.
-  "--trees-selected-bg-override": "var(--accent)",
-  "--trees-selected-fg-override": "var(--accent-foreground)",
+  // Set in as the flat list's rows are.
+  "--trees-padding-inline-override": "0.5rem",
+  "--trees-item-padding-x-override": "0.25rem",
 } as CSSProperties;
 
 /**

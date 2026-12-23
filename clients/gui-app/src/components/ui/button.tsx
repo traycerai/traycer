@@ -3,6 +3,11 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { Slot } from "radix-ui";
 
 import { CONTROL_TRANSITION } from "@/components/ui/control-transition";
+import {
+  DisabledReasonText,
+  DisabledReasonTooltip,
+} from "@/components/ui/disabled-reason";
+import { IconButtonTooltip } from "@/components/ui/icon-button-tooltip";
 import { cn } from "@/lib/utils";
 
 /**
@@ -85,6 +90,10 @@ const buttonVariants = cva(
         // keyboard focus still draws its ring. The attribute outranks the
         // hover fill, and the `dark:` twin outranks the dark one.
         outline: `border-border bg-background hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 aria-disabled:hover:bg-background dark:aria-disabled:hover:bg-input/30 ${ON_STATE}`,
+        // `outline` for a button that floats over content (a terminal's
+        // output, a page): every state is opaque, so nothing reads through.
+        floating:
+          "border-border bg-popover text-popover-foreground shadow-lg hover:bg-[color-mix(in_srgb,var(--foreground)_8%,var(--popover))] active:press-scrim aria-expanded:bg-[color-mix(in_srgb,var(--foreground)_12%,var(--popover))]",
         // `outline`'s border with a translucent fill: a clickable ROW sitting
         // over other rows scrolling underneath it (session import's
         // already-imported task), where `outline`'s opaque `bg-background`
@@ -308,16 +317,24 @@ function Button({
   size = "default",
   asChild = false,
   retainEnabledAppearance = false,
+  disabledReason = null,
+  onClick,
+  children,
   ...props
 }: React.ComponentProps<"button"> &
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean;
     /** Keep a known action's normal tone while its first session is opening. */
     retainEnabledAppearance?: boolean;
+    /** Turns the button off and says why (see `ui/disabled-reason.tsx`). */
+    disabledReason?: string | null;
   }) {
   const Comp = asChild ? Slot.Root : "button";
+  const reasonId = React.useId();
+  const [reasonShown, setReasonShown] = React.useState(false);
+  const off = disabledReason !== null;
 
-  return (
+  const button = (
     <Comp
       data-slot="button"
       data-variant={variant}
@@ -327,9 +344,40 @@ function Button({
         buttonVariants({ variant, size, className }),
         retainEnabledAppearance &&
           "disabled:opacity-100 aria-disabled:opacity-100",
+        off && "opacity-50",
       )}
       {...props}
-    />
+      {...(off
+        ? {
+            "aria-disabled": true,
+            "aria-describedby": reasonShown ? undefined : reasonId,
+          }
+        : undefined)}
+      // Prevented as well as dropped, so a submit button that is off does not
+      // submit its form.
+      onClick={off ? (event) => event.preventDefault() : onClick}
+    >
+      {off ? (
+        <>
+          {children}
+          <DisabledReasonText id={reasonId} reason={disabledReason} />
+        </>
+      ) : (
+        children
+      )}
+    </Comp>
+  );
+  return off ? (
+    <DisabledReasonTooltip
+      reason={disabledReason}
+      onShownChange={setReasonShown}
+    >
+      {button}
+    </DisabledReasonTooltip>
+  ) : (
+    <IconButtonTooltip size={size} label={props["aria-label"]}>
+      {button}
+    </IconButtonTooltip>
   );
 }
 

@@ -146,6 +146,8 @@ export interface CommandItem {
    * Prevent selection in cmdk while retaining the row as contextual feedback.
    */
   readonly disabled?: boolean;
+  /** The value in use now, in a sub-page that picks one: drawn as a check. */
+  readonly current?: boolean;
   /** Recheck dispatch-time availability for an item backed by live evidence. */
   readonly readDisabled?: () => boolean;
   /** Browser destinations keep the gesture tied to one row and its displayed wake terms. */

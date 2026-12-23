@@ -565,7 +565,8 @@ describe("how a thread's opening line and header say it started", () => {
       screen.getByRole("button", { name: "Show 2 more threads" }),
     );
     const archived = screen.getByRole("menuitem", {
-      name: /Ancestor A, archived/,
+      name: "Ancestor A",
+      description: "Archived",
     });
     expect(archived.getAttribute("aria-disabled")).toBe("true");
     expect(

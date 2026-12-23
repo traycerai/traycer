@@ -860,7 +860,7 @@ describe("HistoryMessageHits: loading and failure", () => {
 
     renderSection({});
 
-    expect(screen.getByText("Nothing matches")).toBeTruthy();
+    expect(screen.getByText("No agents or messages match")).toBeTruthy();
   });
 });
 

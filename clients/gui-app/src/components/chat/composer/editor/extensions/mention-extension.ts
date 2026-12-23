@@ -114,10 +114,6 @@ export function createMentionExtension(deps: MentionExtensionDeps) {
         const item = props as ComposerPickerItem;
         if (item.kind !== "mention") return;
         const action = item.entry.action;
-        if (action.kind === "back") {
-          deps.pickerStore.getState().setStep({ kind: "root" });
-          return;
-        }
         if (action.kind === "navigate") {
           deps.pickerStore.getState().setStep(action.step);
           if (action.clearQuery === true && range.to > range.from + 1) {

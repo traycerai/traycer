@@ -281,7 +281,7 @@ test.describe("wide pane", () => {
     await openPage(page, openerUrl("lone", "dark"));
 
     await option(page, "Bots").click();
-    await expect(searchField(page)).toHaveAttribute("placeholder", "Bots");
+    await expect(searchField(page)).toHaveAttribute("placeholder", "Search…");
     await expect(searchField(page)).toBeFocused();
     await page.keyboard.type("docs");
 
@@ -397,7 +397,7 @@ test.describe("wide pane", () => {
       await openPage(page, openerUrl("lone", "dark"));
       if (pageName === "Bots") await page.keyboard.press("Enter");
       else await option(page, pageName).click();
-      await expect(searchField(page)).toHaveAttribute("placeholder", pageName);
+      await expect(searchField(page)).toHaveAttribute("placeholder", "Search…");
 
       await searchField(page).fill(query);
 
@@ -429,7 +429,7 @@ test.describe("wide pane", () => {
       await searchField(page).fill(query);
 
       await expect(option(page, row)).toBeVisible();
-      await expect(page.getByText("No matches")).toHaveCount(0);
+      await expect(page.getByText(/^No .+ match/)).toHaveCount(0);
       await expect(
         page.getByTestId("pane-opener").getByText("Agents", { exact: true }),
       ).toHaveCount(0);
@@ -450,7 +450,7 @@ test.describe("wide pane", () => {
     await openPage(page, openerUrl("lone", "dark"));
 
     await searchField(page).fill("agents runningx");
-    await expect(page.getByText("No matches")).toBeVisible();
+    await expect(page.getByText(/^No .+ match/)).toBeVisible();
 
     await page.keyboard.press("Backspace");
     await expect(searchField(page)).toHaveValue("agents running");
@@ -470,10 +470,10 @@ test.describe("wide pane", () => {
   }) => {
     await openPage(page, openerUrl("lone", "dark"));
     await option(page, "Threads").click();
-    await expect(searchField(page)).toHaveAttribute("placeholder", "Threads");
+    await expect(searchField(page)).toHaveAttribute("placeholder", "Search…");
 
     await searchField(page).fill("closedx");
-    await expect(page.getByText("No matches")).toBeVisible();
+    await expect(page.getByText(/^No .+ match/)).toBeVisible();
 
     await page.keyboard.press("Backspace");
     await expect(searchField(page)).toHaveValue("closed");
@@ -517,7 +517,7 @@ test.describe("wide pane", () => {
   }) => {
     await openPage(page, `${openerUrl("lone", "dark")}&delayedfork=1`);
     await option(page, "Threads").click();
-    await expect(searchField(page)).toHaveAttribute("placeholder", "Threads");
+    await expect(searchField(page)).toHaveAttribute("placeholder", "Search…");
 
     await searchField(page).fill("Incumbent");
     await expect(option(page, /^Incumbent/)).toBeVisible();
@@ -553,7 +553,7 @@ test.describe("wide pane", () => {
   }) => {
     await openPage(page, `${openerUrl("lone", "dark")}&delayedfork=1`);
     await option(page, "Threads").click();
-    await expect(searchField(page)).toHaveAttribute("placeholder", "Threads");
+    await expect(searchField(page)).toHaveAttribute("placeholder", "Search…");
 
     await searchField(page).fill("st");
     await expect(option(page, /^Incumbent/)).toBeVisible();
@@ -596,7 +596,7 @@ test.describe("wide pane", () => {
       ),
     );
     await option(page, "Threads").click();
-    await expect(searchField(page)).toHaveAttribute("placeholder", "Threads");
+    await expect(searchField(page)).toHaveAttribute("placeholder", "Search…");
 
     await searchField(page).fill("ticket");
     await expect(option(page, /^Ticket 000/)).toBeVisible();
@@ -655,7 +655,7 @@ test.describe("wide pane", () => {
       ),
     );
     await option(page, "Threads").click();
-    await expect(searchField(page)).toHaveAttribute("placeholder", "Threads");
+    await expect(searchField(page)).toHaveAttribute("placeholder", "Search…");
     await expect(option(page, /^Ticket 000/)).toBeVisible();
 
     await page.keyboard.press("End");
@@ -717,7 +717,7 @@ test.describe("wide pane", () => {
     });
 
     await secondPane.getByRole("option", { name: "Threads" }).click();
-    await expect(secondInput).toHaveAttribute("placeholder", "Threads");
+    await expect(secondInput).toHaveAttribute("placeholder", "Search…");
     await secondInput.fill("thread");
     const stagingRow = secondPane.getByRole("option", {
       name: /^Staging rollout/,
@@ -776,7 +776,7 @@ test.describe("wide pane", () => {
     });
 
     await secondPane.getByRole("option", { name: "Threads" }).click();
-    await expect(secondInput).toHaveAttribute("placeholder", "Threads");
+    await expect(secondInput).toHaveAttribute("placeholder", "Search…");
     await secondInput.fill("Release helper");
     await expect(
       secondPane.getByRole("option", { name: /^Release helper handoff/ }),

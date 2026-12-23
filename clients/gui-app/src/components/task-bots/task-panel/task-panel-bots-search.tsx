@@ -27,6 +27,7 @@ import {
 import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -157,6 +158,7 @@ export function TaskBotsSearchList(props: {
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly query: string;
+  readonly onClearQuery: () => void;
   readonly bots: ReadonlyArray<TaskBotSummary>;
 }): ReactNode {
   const { epicId, sessionHostId, query } = props;
@@ -362,23 +364,29 @@ export function TaskBotsSearchList(props: {
     rows.push({
       key: "search-empty",
       nodeId: null,
-      estimate: 72,
+      estimate: 220,
       content: (
         <div
-          className="flex flex-col gap-1 px-2 py-3 text-ui-xs text-muted-foreground"
+          className="flex flex-col items-center"
           data-testid="task-panel-bots-search-empty"
         >
-          <p className="text-foreground">{NO_MATCHES}</p>
-          {/* Nothing listed and nothing left to page to: the messages, as
-              this panel reads them, matched nothing. */}
-          {messages.kind === "ready" &&
-          messages.showMore === null &&
-          messages.loadMoreError === null ? (
-            <p>…and no messages match.</p>
-          ) : null}
-          <span className="self-start">
-            <AllTasksLink query={query} />
-          </span>
+          <NoMatchState
+            // Messages are named only once this panel's reading of them has
+            // settled with nothing listed and nothing left to page to.
+            things={
+              messages.kind === "ready" &&
+              messages.showMore === null &&
+              messages.loadMoreError === null
+                ? "bots, threads or messages"
+                : "bots or threads"
+            }
+            query={query}
+            note={null}
+            onClear={props.onClearQuery}
+            size="panel"
+            testId={undefined}
+          />
+          <AllTasksLink query={query} />
         </div>
       ),
     });
@@ -529,7 +537,7 @@ function AllTasksLink(props: { readonly query: string }): ReactNode {
         );
       }}
     >
-      All tasks
+      Search all tasks
       {chord === null || phone ? null : (
         <span className="text-muted-foreground">
           {formatChordForDisplay(chord)}

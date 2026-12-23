@@ -50,7 +50,7 @@ export const FOCUS_ROW_STATES: Readonly<
 > = {
   "needs-you": {
     word: "needs you",
-    dotClassName: "bg-warning-foreground",
+    dotClassName: "bg-warning",
     wordClassName: "text-warning-foreground",
   },
   turn: {
