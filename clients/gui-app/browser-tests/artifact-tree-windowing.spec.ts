@@ -680,7 +680,7 @@ test("the lane-backed panel expands, sorts, reveals and selects without fetching
   await expect(page.getByTestId("epic-sidebar-item-folder-file")).toHaveCount(
     0,
   );
-  await page.getByRole("button", { name: /Sort artifacts/ }).click();
+  await page.getByRole("button", { name: /Filter artifacts/ }).click();
   await page.getByRole("menuitem", { name: /Ordering/ }).click();
   await page.getByRole("menuitemradio", { name: "Name" }).click();
   await page.keyboard.press("Escape");

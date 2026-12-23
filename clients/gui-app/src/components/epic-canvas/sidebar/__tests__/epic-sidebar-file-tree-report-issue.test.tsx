@@ -289,6 +289,7 @@ vi.mock("@/stores/epics/left-panel-store", () => ({
   useAcknowledgedRootCreatePending: () => null,
   useActiveLeftPanelId: () => "file-tree",
   useArtifactSort: () => ({ field: "updated", direction: "desc" }),
+  useArtifactTypeFilter: () => [],
   useChatFilter: () => ({ origin: "all", ownership: "all" }),
   useChatSort: () => ({ field: "updated", direction: "desc" }),
   useCommentsPanelRevealed: () => false,

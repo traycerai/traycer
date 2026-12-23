@@ -1,5 +1,14 @@
+import type { CSSProperties } from "react";
+import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import {
+  EPIC_NODE_ICONS,
+  EPIC_NODE_LABELS,
+} from "@/lib/artifacts/node-display";
+import { cn } from "@/lib/utils";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { ArrowDownWideNarrow, ArrowUpNarrowWide } from "lucide-react";
 import {
+  DropdownMenuCheckboxItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -12,6 +21,8 @@ import {
   type SortMode,
 } from "@/lib/epic-sort";
 import {
+  useArtifactTypeFilter,
+  useLeftPanelStore,
   type ChatArchiveVisibility,
   type ChatOwnershipFilter,
 } from "@/stores/epics/left-panel-store";
@@ -144,4 +155,63 @@ export function ChatOwnershipDetail(props: {
       ))}
     </DropdownMenuRadioGroup>
   );
+}
+
+export function ViewMenuBadge(props: { readonly filterCount: number }) {
+  if (props.filterCount <= 0) return null;
+  return (
+    <span
+      aria-hidden
+      className="pointer-events-none absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-foreground px-0.5 text-micro leading-none font-semibold text-background ring-1 ring-background"
+    >
+      {props.filterCount}
+    </span>
+  );
+}
+
+const ARTIFACT_KIND_OPTIONS: readonly EpicArtifactKind[] = [
+  "spec",
+  "ticket",
+  "story",
+  "review",
+  "html",
+  "canvas",
+  "file",
+];
+
+export function ArtifactTypeDetail({ epicId }: { readonly epicId: string }) {
+  const kinds = useArtifactTypeFilter(epicId);
+  const toggle = useLeftPanelStore((state) => state.toggleArtifactKind);
+  const artifactIconColors = useSettingsStore(
+    (state) => state.artifactIconColors,
+  );
+  const artifactIconColorMode = useSettingsStore(
+    (state) => state.artifactIconColorMode,
+  );
+
+  return ARTIFACT_KIND_OPTIONS.map((kind) => {
+    const TypeIcon = EPIC_NODE_ICONS[kind];
+    const iconStyle =
+      artifactIconColorMode === "byType"
+        ? ({ "--swatch": artifactIconColors[kind] } as CSSProperties)
+        : undefined;
+    return (
+      <DropdownMenuCheckboxItem
+        key={kind}
+        checked={kinds.includes(kind)}
+        onCheckedChange={() => toggle(epicId, kind)}
+        onSelect={(event) => event.preventDefault()}
+      >
+        <TypeIcon
+          className={cn(
+            "size-3.5",
+            artifactIconColorMode === "byType" && "text-[var(--swatch)]",
+            artifactIconColorMode === "none" && "text-muted-foreground",
+          )}
+          style={iconStyle}
+        />
+        {EPIC_NODE_LABELS[kind]}
+      </DropdownMenuCheckboxItem>
+    );
+  });
 }

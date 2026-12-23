@@ -673,7 +673,7 @@ test("the Artifacts header's menus open to the right of their buttons", async ({
 
   await expectHeaderMenusBeside(page, [
     "More artifact actions",
-    "Sort artifacts",
+    "Filter artifacts",
     "Add artifact",
   ]);
 });

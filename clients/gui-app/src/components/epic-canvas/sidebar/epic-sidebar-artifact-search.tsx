@@ -39,6 +39,10 @@ import type {
   SearchArtifactsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import {
+  epicIndexConfirmationOf,
+  useEpicIndexConfirmation,
+} from "@/hooks/epic/use-epic-index-question";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import {
@@ -73,6 +77,7 @@ import {
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
 import {
+  type ArtifactSearchResults,
   deriveArtifactSearchStatusMessage,
   useArtifactSearchResults,
 } from "@/components/epic-canvas/sidebar/use-artifact-search-results";
@@ -84,11 +89,22 @@ import {
   usePanelHeaderSearchStore,
 } from "@/stores/epics/panel-header-search-store";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
+import {
+  useArtifactTypeFilter,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
+import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { SidebarContent } from "@/components/ui/sidebar";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useArtifactTreeSurface } from "./artifact-tree-surface";
+import {
+  ArtifactResultRevealButton,
+  ArtifactSearchStatus,
+  ArtifactTypeResultsRegion,
+} from "./epic-sidebar-artifact-type-results";
+import { useArtifactTypeResults } from "./use-artifact-type-results";
 
 /** The panel whose header this search takes over while it is active. */
 const ARTIFACTS_PANEL_ID = "artifacts";
@@ -119,27 +135,31 @@ export function ArtifactPanelSearchShell(props: ArtifactPanelSearchShellProps) {
   const openSearch = usePanelHeaderSearchStore((s) => s.openSearch);
   const searchAvailable = useArtifactSearchAvailable();
   const closeSearch = usePanelHeaderSearchStore((s) => s.closeSearch);
+  const typeActive = useArtifactTypeFilter(props.epicId).length > 0;
 
   const debouncedRaw = useDebouncedValue(searchQuery, 200);
   // Treat an empty/whitespace box as immediate: clearing or leaving search must
   // restore the tree in the same cycle, not after the typing debounce.
   const debouncedQuery = searchQuery.trim().length === 0 ? "" : debouncedRaw;
   const searchActive = searchOpen && debouncedQuery.trim().length > 0;
+  const resultsActive = searchActive || typeActive;
 
   // Preserve the tree's scroll viewport across search mode. `onScroll` captures
   // the live position while the tree is visible (a hidden element reports 0), and
   // the layout effect restores it the moment search is cleared.
   const treeScrollRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const treeScrollTopRef = useRef(0);
   const handleTreeScroll = useCallback(() => {
     const element = treeScrollRef.current;
-    if (element !== null) treeScrollTopRef.current = element.scrollTop;
-  }, []);
+    if (!resultsActive && element !== null)
+      treeScrollTopRef.current = element.scrollTop;
+  }, [resultsActive]);
   useLayoutEffect(() => {
-    if (!searchActive && treeScrollRef.current !== null) {
+    if (!resultsActive && treeScrollRef.current !== null) {
       treeScrollRef.current.scrollTop = treeScrollTopRef.current;
     }
-  }, [searchActive]);
+  }, [resultsActive]);
 
   // Leaving the availability window while search is already OPEN - the last
   // artifact deleted here, by a collaborator, or in another retained view -
@@ -163,7 +183,7 @@ export function ArtifactPanelSearchShell(props: ArtifactPanelSearchShellProps) {
   // scroll container, and a JSX key handler would oblige it to claim an
   // interactive role it does not have (the tree inside owns `role="tree"`).
   useEffect(() => {
-    const region = treeScrollRef.current;
+    const region = panelRef.current;
     if (region === null) return;
     // Both entry points read the same gate, so an Epic with no artifacts cannot
     // reach search by typing into a tree whose header offers no search item.
@@ -183,13 +203,14 @@ export function ArtifactPanelSearchShell(props: ArtifactPanelSearchShellProps) {
     // outer surface never competes with the inner scroll surfaces below: the
     // hidden-scrollbar tree viewport (browse mode) and the results list (search
     // mode) are each the single active scroller for their mode.
-    <SidebarContent className="overflow-hidden">
-      {searchOpen ? (
+    <SidebarContent ref={panelRef} className="overflow-hidden">
+      {searchOpen || typeActive ? (
         <ArtifactSearchBox
           epicId={props.epicId}
           tabId={props.tabId}
           searchQuery={searchQuery}
           debouncedQuery={debouncedQuery}
+          searchOpen={searchOpen}
         />
       ) : null}
       <div
@@ -202,7 +223,7 @@ export function ArtifactPanelSearchShell(props: ArtifactPanelSearchShellProps) {
           // takes its height from its rows, which a flex column would shrink
           // to fit. The padding is the sidebar group's.
           "no-scrollbar min-h-0 flex-1 overflow-auto px-2 py-1",
-          searchActive && "hidden",
+          resultsActive && "hidden",
         )}
         data-testid="epic-artifact-tree-region"
       >
@@ -218,19 +239,80 @@ interface ArtifactSearchBoxProps {
   readonly searchQuery: string;
   /** Debounced form of `searchQuery`; drives the host request. */
   readonly debouncedQuery: string;
+  /** A type-only view can show rows without taking over the header. */
+  readonly searchOpen?: boolean;
 }
 
-/**
- * The artifact-panel search control plus its result surface. Mounted only in
- * search mode. The input row is portaled into the header's slot (so it visually
- * replaces the header) while the results render here in the panel body - one
- * component, two DOM homes.
- */
-// Composes the query, scope-retention, keyboard, and open flows in
-// a fixed hook order; the branches are independent, not reducible nesting.
-// eslint-disable-next-line complexity
+function useArtifactResultSelection(
+  visibleHits: readonly Pick<SearchArtifactHit, "artifactId">[],
+  response: SearchArtifactsResponse | null,
+  indexed: boolean,
+) {
+  const [staleArtifactId, setStaleArtifactId] = useState<string | null>(null);
+  const listboxId = useId();
+  const [activeIndex, setActiveIndex] = useState(0);
+  const resultCount = visibleHits.length;
+
+  // When the visible result set changes (new query, filter, retained→fresh),
+  // reset the active row to the top and clear any stale marker. Done at render
+  // time keyed on `results` identity rather than in an effect, so there is no
+  // extra commit/paint cycle. Where the task is read through the index lane,
+  // one response's hits come and go as their pins answer; while they settle,
+  // the active hit stays active.
+  const [prevResults, setPrevResults] = useState(visibleHits);
+  const [prevResponse, setPrevResponse] = useState(response);
+  if (prevResults !== visibleHits) {
+    const settling = indexed && prevResponse === response;
+    const activeId =
+      activeIndex < prevResults.length
+        ? prevResults[activeIndex].artifactId
+        : null;
+    const kept = settling
+      ? visibleHits.findIndex((hit) => hit.artifactId === activeId)
+      : -1;
+    setPrevResults(visibleHits);
+    setPrevResponse(response);
+    setActiveIndex(Math.max(kept, 0));
+    setStaleArtifactId(null);
+  }
+
+  const clampedActiveIndex =
+    resultCount === 0 ? -1 : Math.min(activeIndex, resultCount - 1);
+  const activeOptionId =
+    clampedActiveIndex >= 0
+      ? `${listboxId}-option-${clampedActiveIndex}`
+      : undefined;
+
+  // Scroll the active option into view without stealing focus from the input.
+  useEffect(() => {
+    if (activeOptionId === undefined) return;
+    const element = document.getElementById(activeOptionId);
+    element?.scrollIntoView({ block: "nearest" });
+  }, [activeOptionId, visibleHits]);
+
+  return {
+    listboxId,
+    activeOptionId,
+    clampedActiveIndex,
+    setActiveIndex,
+    staleArtifactId,
+    setStaleArtifactId,
+  };
+}
+
+function searchCanShowHits(search: ArtifactSearchResults): boolean {
+  return (
+    !search.computerNeeded &&
+    !search.isUnsupported &&
+    !search.isError &&
+    search.response?.outcome === "ready"
+  );
+}
+
+/** Search and type filtering share a result list. Only search takes over the header. */
 export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
   const { epicId, tabId, searchQuery, debouncedQuery } = props;
+  const showInput = props.searchOpen !== false;
   // BOTH from the Epic session, and that is the point - these two were read
   // from two different sources (the ambient client, and the app-wide
   // addressable id beside it) and then used together: the id keys the scope
@@ -243,11 +325,18 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
   const headerSlot = usePanelHeaderSearchSlot(tabId, ARTIFACTS_PANEL_ID);
   const setSearchQuery = usePanelHeaderSearchStore((s) => s.setSearchQuery);
   const closeSearch = usePanelHeaderSearchStore((s) => s.closeSearch);
+  const clearArtifactTypes = useLeftPanelStore(
+    (s) => s.clearArtifactTypeFilter,
+  );
   const onSearchQueryChange = useCallback(
     (value: string) => setSearchQuery(tabId, ARTIFACTS_PANEL_ID, value),
     [setSearchQuery, tabId],
   );
 
+  const search = useArtifactSearchResults({
+    epicId,
+    debouncedQuery: showInput ? debouncedQuery : "",
+  });
   const {
     searchActive,
     results: allResults,
@@ -257,26 +346,71 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
     isError,
     isFetching,
     refetch,
-  } = useArtifactSearchResults({ epicId, debouncedQuery });
+  } = search;
+  const typeResults = useArtifactTypeResults({
+    epicId,
+    enabled: !showInput || debouncedQuery.trim() === "",
+  });
+  const typeActive = typeResults.state !== "idle";
 
-  const results = useMemo(
-    () =>
-      allResults.filter((hit): hit is SearchArtifactHit =>
-        isEpicArtifactKind(hit.kind),
-      ),
-    [allResults],
-  );
+  // Retained hits stay selectable during a refresh. Once an error replaces
+  // the list, keyboard navigation and pending opens must lose those hits too.
+  const showSearchHits = searchCanShowHits(search);
+  const results = useMemo(() => {
+    if (!showSearchHits) return [];
+    return allResults.filter((hit): hit is SearchArtifactHit =>
+      isEpicArtifactKind(hit.kind),
+    );
+  }, [allResults, showSearchHits]);
 
   // ── Opening a hit (authoritative selection route) ─────────────────────────
   const handle = useOpenEpicHandle();
   const { openTile } = useEpicTileNavigation();
   const surface = useArtifactTreeSurface();
-  const [staleArtifactId, setStaleArtifactId] = useState<string | null>(null);
   const indexSession = useArtifactIndexSession();
-  const requestPin = useArtifactPinRequest(indexSession);
+  const confirmation = useEpicIndexConfirmation(indexSession);
+  const visibleHits = searchActive ? results : typeResults.results;
+  const resultCount = visibleHits.length;
+  const {
+    listboxId,
+    activeOptionId,
+    clampedActiveIndex,
+    setActiveIndex,
+    staleArtifactId,
+    setStaleArtifactId,
+  } = useArtifactResultSelection(visibleHits, response, indexSession !== null);
+  const actionScope = useMemo(
+    () => ({
+      epicId,
+      tabId,
+      indexSession,
+      activeHostId,
+      confirmation,
+      searchQuery,
+      visibleHits,
+    }),
+    [
+      epicId,
+      tabId,
+      indexSession,
+      activeHostId,
+      confirmation,
+      searchQuery,
+      visibleHits,
+    ],
+  );
+  const requestPin = useArtifactPinRequest(indexSession, actionScope);
+  const currentActionScope = useRef<typeof actionScope | null>(null);
+  useLayoutEffect(() => {
+    currentActionScope.current = actionScope;
+    return () => {
+      currentActionScope.current = null;
+    };
+  }, [actionScope]);
 
   const openHit = useCallback(
-    (hit: SearchArtifactHit, gesture: TileOpenGesture) => {
+    (hit: Pick<SearchArtifactHit, "artifactId">, gesture: TileOpenGesture) => {
+      if (currentActionScope.current !== actionScope) return;
       const hostId = activeHostId ?? UNKNOWN_HOST_PLACEHOLDER;
       const open = (ref: EpicNodeRef | null): void => {
         if (ref === null) {
@@ -300,7 +434,12 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
         return;
       }
       void requestPin(hit.artifactId).then((outcome) => {
-        if (outcome.state === "cancelled") return;
+        if (
+          outcome.state === "cancelled" ||
+          currentActionScope.current !== actionScope ||
+          epicIndexConfirmationOf(indexSession) !== confirmation
+        )
+          return;
         open(
           outcome.state === "live"
             ? epicNodeRefForIndexArtifact(outcome.row.artifact, hostId)
@@ -308,50 +447,28 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
         );
       });
     },
-    [handle, activeHostId, indexSession, requestPin, openTile, surface, tabId],
+    [
+      handle,
+      activeHostId,
+      indexSession,
+      requestPin,
+      setStaleArtifactId,
+      openTile,
+      surface,
+      tabId,
+      actionScope,
+      confirmation,
+    ],
   );
-
-  // ── Combobox keyboard navigation ──────────────────────────────────────────
-  const listboxId = useId();
-  const [activeIndex, setActiveIndex] = useState(0);
-  const resultCount = results.length;
-
-  // When the visible result set changes (new query, filter, retained→fresh),
-  // reset the active row to the top and clear any stale marker. Done at render
-  // time keyed on `results` identity rather than in an effect, so there is no
-  // extra commit/paint cycle. Where the task is read through the index lane,
-  // one response's hits come and go as their pins answer; while they settle,
-  // the active hit stays active.
-  const [prevResults, setPrevResults] = useState(results);
-  const [prevResponse, setPrevResponse] = useState(response);
-  if (prevResults !== results) {
-    const settling = indexSession !== null && prevResponse === response;
-    const activeId =
-      activeIndex < prevResults.length
-        ? prevResults[activeIndex].artifactId
-        : null;
-    const kept = settling
-      ? results.findIndex((hit) => hit.artifactId === activeId)
-      : -1;
-    setPrevResults(results);
-    setPrevResponse(response);
-    setActiveIndex(Math.max(kept, 0));
-    setStaleArtifactId(null);
-  }
-
-  const clampedActiveIndex =
-    resultCount === 0 ? -1 : Math.min(activeIndex, resultCount - 1);
-  const activeOptionId =
-    clampedActiveIndex >= 0
-      ? `${listboxId}-option-${clampedActiveIndex}`
-      : undefined;
-
-  // Scroll the active option into view without stealing focus from the input.
-  useEffect(() => {
-    if (activeOptionId === undefined) return;
-    const element = document.getElementById(activeOptionId);
-    element?.scrollIntoView({ block: "nearest" });
-  }, [activeOptionId]);
+  const revealHit = useCallback(
+    (artifactId: string): void => {
+      if (currentActionScope.current !== actionScope) return;
+      clearArtifactTypes(epicId);
+      closeSearch(tabId, ARTIFACTS_PANEL_ID);
+      requestSidebarNodeReveal(tabId, artifactId);
+    },
+    [actionScope, clearArtifactTypes, closeSearch, epicId, tabId],
+  );
 
   const clearSearch = useCallback(() => {
     onSearchQueryChange("");
@@ -368,9 +485,9 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
   // Focus the portaled input as soon as the header slot exists, so both entry
   // paths (header icon, type-to-filter) land the caret without a mouse click.
   useEffect(() => {
-    if (headerSlot === null) return;
+    if (!showInput || headerSlot === null) return;
     inputRef.current?.focus();
-  }, [headerSlot]);
+  }, [headerSlot, showInput]);
 
   const handleInputKeyDown = useCallback(
     (event: KeyboardEvent<HTMLInputElement>) => {
@@ -396,24 +513,20 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
       } else if (event.key === "Enter") {
         if (clampedActiveIndex < 0) return;
         event.preventDefault();
-        openHit(results[clampedActiveIndex], "explicit");
+        openHit(visibleHits[clampedActiveIndex], "explicit");
       }
     },
-    [exitSearch, resultCount, clampedActiveIndex, openHit, results],
+    [
+      exitSearch,
+      resultCount,
+      clampedActiveIndex,
+      openHit,
+      visibleHits,
+      setActiveIndex,
+    ],
   );
 
-  // The listbox (`role="listbox"`) is only in the DOM when ranked results are
-  // actually shown - not during loading / empty / error / unsupported /
-  // mirror-unavailable. The combobox's `aria-expanded` / `aria-controls` /
-  // `aria-activedescendant` are gated on this so they never reference an absent
-  // element or a non-existent active option.
-  const listboxRendered =
-    searchActive &&
-    !isUnsupported &&
-    !isError &&
-    response !== null &&
-    response.outcome === "ready" &&
-    results.length > 0;
+  const listboxRendered = resultCount > 0;
 
   const statusMessage = deriveArtifactSearchStatusMessage({
     searchActive,
@@ -447,17 +560,20 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
     <div
       className={cn(
         "flex min-h-0 flex-col",
-        searchActive ? "flex-1" : "shrink-0",
+        searchActive || typeActive ? "flex-1" : "shrink-0",
       )}
     >
       {/* The header slot is written by a ref callback during the header's
           commit, so it is null only on this component's very first render;
           the resulting store write re-renders us with the target in hand. */}
-      {headerSlot === null ? null : createPortal(inputRow, headerSlot)}
+      {showInput && headerSlot !== null
+        ? createPortal(inputRow, headerSlot)
+        : null}
 
-      <p className="sr-only" role="status" aria-live="polite">
-        {statusMessage}
-      </p>
+      <ArtifactSearchStatus
+        scopeNotice={search.scopeNotice}
+        message={statusMessage}
+      />
 
       {searchActive ? (
         <ArtifactSearchResultsRegion
@@ -473,6 +589,20 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
           results={results}
           activeIndex={clampedActiveIndex}
           onActivate={openHit}
+          onReveal={revealHit}
+          onHoverIndex={setActiveIndex}
+          staleArtifactId={staleArtifactId}
+        />
+      ) : null}
+      {!searchActive && typeActive ? (
+        <ArtifactTypeResultsRegion
+          epicId={epicId}
+          page={typeResults}
+          listboxId={listboxId}
+          combobox={showInput}
+          activeIndex={clampedActiveIndex}
+          onActivate={openHit}
+          onReveal={revealHit}
           onHoverIndex={setActiveIndex}
           staleArtifactId={staleArtifactId}
         />
@@ -498,6 +628,7 @@ interface ArtifactSearchResultsRegionProps {
     gesture: TileOpenGesture,
   ) => void;
   readonly onHoverIndex: (index: number) => void;
+  readonly onReveal: (artifactId: string) => void;
   readonly staleArtifactId: string | null;
 }
 
@@ -608,6 +739,7 @@ function ArtifactSearchResultsRegion(props: ArtifactSearchResultsRegionProps) {
             active={index === props.activeIndex}
             stale={props.staleArtifactId === hit.artifactId}
             onActivate={props.onActivate}
+            onReveal={props.onReveal}
             onHover={() => props.onHoverIndex(index)}
           />
         ))}
@@ -632,6 +764,7 @@ interface ArtifactSearchResultRowProps {
     gesture: TileOpenGesture,
   ) => void;
   readonly onHover: () => void;
+  readonly onReveal: (artifactId: string) => void;
 }
 
 const ArtifactSearchResultRow = memo(function ArtifactSearchResultRow(
@@ -651,60 +784,68 @@ const ArtifactSearchResultRow = memo(function ArtifactSearchResultRow(
     hit.status !== null && Object.hasOwn(STATUS_DOT_CLASSES, hit.status);
 
   return (
-    <li
-      id={props.optionId}
-      role="option"
-      aria-selected={active}
-      aria-disabled={stale}
-      className={cn(
-        "cursor-pointer rounded-md px-2 py-1.5 outline-none",
-        active ? "bg-accent" : "hover:bg-accent/50",
-        stale && "opacity-60",
-      )}
-      onMouseEnter={onHover}
-      onClick={() => onActivate(hit, "single")}
-      onKeyDown={(event) => {
-        // The combobox input owns navigation; this only matters if a row ever
-        // receives direct focus (satisfies the click/key-parity a11y rule).
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onActivate(hit, "explicit");
-        }
-      }}
-      data-testid={`epic-artifact-search-result-${hit.artifactId}`}
-    >
-      <div className="flex min-w-0 items-center gap-1.5">
-        {showStatusDot && hit.status !== null ? (
-          <span
-            className={cn(
-              "size-2 shrink-0 rounded-full",
-              STATUS_DOT_CLASSES[hit.status],
-            )}
-            aria-label={STATUS_LABELS[hit.status]}
+    <li role="presentation" className="flex min-w-0 items-start">
+      <div
+        id={props.optionId}
+        role="option"
+        tabIndex={-1}
+        aria-selected={active}
+        aria-disabled={stale}
+        className={cn(
+          "min-w-0 flex-1 cursor-pointer rounded-md px-2 py-1.5 outline-none",
+          active ? "bg-accent" : "hover:bg-accent/50",
+          stale && "opacity-60",
+        )}
+        onMouseEnter={onHover}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => onActivate(hit, "single")}
+        onKeyDown={(event) => {
+          // The combobox input owns navigation; this only matters if a row ever
+          // receives direct focus (satisfies the click/key-parity a11y rule).
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            onActivate(hit, "explicit");
+          }
+        }}
+        data-testid={`epic-artifact-search-result-${hit.artifactId}`}
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          {showStatusDot && hit.status !== null ? (
+            <span
+              className={cn(
+                "size-2 shrink-0 rounded-full",
+                STATUS_DOT_CLASSES[hit.status],
+              )}
+              aria-label={STATUS_LABELS[hit.status]}
+            />
+          ) : null}
+          <EpicArtifactIcon
+            epicId={props.epicId}
+            artifactId={hit.artifactId}
+            kind={hit.kind}
+            className="size-3.5 shrink-0"
           />
+          <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground">
+            {title}
+          </span>
+        </div>
+        {ancestors.length > 0 ? (
+          <p className="truncate pl-5 text-ui-xs text-muted-foreground/70">
+            {ancestors.join(" › ")}
+          </p>
         ) : null}
-        <EpicArtifactIcon
-          epicId={props.epicId}
-          artifactId={hit.artifactId}
-          kind={hit.kind}
-          className="size-3.5 shrink-0"
-        />
-        <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground">
-          {title}
-        </span>
+        {stale ? (
+          <p className="pl-5 text-ui-xs text-destructive">
+            This artifact no longer exists.
+          </p>
+        ) : (
+          <ArtifactSnippetList hit={hit} />
+        )}
       </div>
-      {ancestors.length > 0 ? (
-        <p className="truncate pl-5 text-ui-xs text-muted-foreground/70">
-          {ancestors.join(" › ")}
-        </p>
-      ) : null}
-      {stale ? (
-        <p className="pl-5 text-ui-xs text-destructive">
-          This artifact no longer exists.
-        </p>
-      ) : (
-        <ArtifactSnippetList hit={hit} />
-      )}
+      <ArtifactResultRevealButton
+        title={title}
+        onClick={() => props.onReveal(hit.artifactId)}
+      />
     </li>
   );
 });

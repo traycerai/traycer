@@ -59,6 +59,14 @@ vi.mock("@/hooks/epic/use-epic-search-artifacts-query", () => ({
     return harness.result;
   },
 }));
+vi.mock(
+  "@/components/epic-canvas/sidebar/use-artifact-type-results",
+  async () => {
+    const { IDLE_ARTIFACT_TYPE_RESULTS } =
+      await import("@/components/epic-canvas/sidebar/test-support/idle-artifact-type-results");
+    return { useArtifactTypeResults: () => IDLE_ARTIFACT_TYPE_RESULTS };
+  },
+);
 // The two host reads this box makes, mocked as DISTINGUISHABLE pairs. The
 // search box is a sidebar - outside every tile `TabHostProvider` - and both of
 // its reads belong to the Epic SESSION: the client the search runs on, and the
@@ -789,6 +797,46 @@ describe("ArtifactSearchBox", () => {
       />,
     );
     expect(screen.getByText("Kept hit")).toBeTruthy();
+  });
+
+  it("hides a retained hit when the next query fails, so Enter cannot open it and Escape still leaves search", () => {
+    // A live projection ref: were the retained hit still active, Enter opens it.
+    harness.epicNodeRef = { id: "a1", type: "ticket" };
+    harness.result = successResult(
+      ready([hit({ artifactId: "a1", title: "Kept hit" })], false),
+    );
+    openArtifactsSearch(DEFAULT_TAB_ID, "auth");
+    const { rerender } = renderBox({
+      tabId: DEFAULT_TAB_ID,
+      searchQuery: "auth",
+      debouncedQuery: "auth",
+      epicId: "epic-1",
+    });
+    expect(screen.getByText("Kept hit")).toBeTruthy();
+    expect(screen.getByRole("listbox")).toBeTruthy();
+
+    harness.result = errorResult("RPC_ERROR");
+    rerender(
+      <BoxHarness
+        epicId="epic-1"
+        tabId={DEFAULT_TAB_ID}
+        searchQuery="authz"
+        debouncedQuery="authz"
+      />,
+    );
+
+    expect(screen.getByTestId("epic-artifact-search-error")).toBeTruthy();
+    expect(screen.queryByText("Kept hit")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    const input = screen.getByLabelText("Search artifacts");
+    expect(input.getAttribute("aria-activedescendant")).toBeNull();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(harness.openMock).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(searchOpenInStore(DEFAULT_TAB_ID)).toBe(false);
+    expect(searchQueryInStore(DEFAULT_TAB_ID)).toBe("");
   });
 });
 

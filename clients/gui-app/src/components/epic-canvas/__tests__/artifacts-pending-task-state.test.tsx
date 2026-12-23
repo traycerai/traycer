@@ -30,6 +30,7 @@ vi.mock(
 
 const INACTIVE_SEARCH: ArtifactSearchResults = {
   searchActive: false,
+  scopeNotice: null,
   results: [],
   response: null,
   computerNeeded: false,

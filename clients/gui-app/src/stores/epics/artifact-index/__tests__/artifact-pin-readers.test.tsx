@@ -147,10 +147,12 @@ describe("useArtifactPinRequest", () => {
 
   function RequestProbe({
     session,
+    scope,
   }: {
     session: ArtifactIndexSession;
+    scope: object;
   }): ReactElement {
-    request = useArtifactPinRequest(session);
+    request = useArtifactPinRequest(session, scope);
     return <p>probe</p>;
   }
 
@@ -161,7 +163,7 @@ describe("useArtifactPinRequest", () => {
 
   it("cancels the older request when a newer one starts", async () => {
     const opened = openLane();
-    render(<RequestProbe session={opened.session} />);
+    render(<RequestProbe session={opened.session} scope={opened.session} />);
 
     const older = ask("doc");
     const newer = ask("busy");
@@ -173,7 +175,9 @@ describe("useArtifactPinRequest", () => {
 
   it("aborts the request in flight when the caller unmounts", async () => {
     const opened = openLane();
-    const view = render(<RequestProbe session={opened.session} />);
+    const view = render(
+      <RequestProbe session={opened.session} scope={opened.session} />,
+    );
 
     const inFlight = ask("doc");
     view.unmount();
@@ -181,6 +185,53 @@ describe("useArtifactPinRequest", () => {
 
     await expect(inFlight).resolves.toEqual({ state: "cancelled" });
     expect(pinned(opened)).toEqual([]);
+  });
+
+  it("releases the pin and cancels the request when its scope changes, without waiting for an answer", async () => {
+    const opened = openLane();
+    opened.lane.mode = "queued";
+    const view = render(
+      <RequestProbe session={opened.session} scope={{ page: 1 }} />,
+    );
+
+    const inFlight = ask("doc");
+    opened.settle();
+    expect(pinned(opened)).toEqual(["doc"]);
+
+    view.rerender(
+      <RequestProbe session={opened.session} scope={{ page: 2 }} />,
+    );
+    opened.settle();
+
+    await expect(inFlight).resolves.toEqual({ state: "cancelled" });
+    // Released before the computer answered anything.
+    expect(unpinned(opened)).toEqual(["doc"]);
+    act(() => opened.lane.flush());
+    expect(opened.lane.session.connection?.pins.has("doc")).toBe(false);
+  });
+
+  it("keeps the request while its scope is unchanged, and releases the pin only once it has answered", async () => {
+    const opened = openLane();
+    opened.lane.mode = "queued";
+    const scope = { page: 1 };
+    const view = render(
+      <RequestProbe session={opened.session} scope={scope} />,
+    );
+
+    const inFlight = ask("doc");
+    opened.settle();
+    view.rerender(<RequestProbe session={opened.session} scope={scope} />);
+    opened.settle();
+    // Nothing has answered, and an unchanged scope let nothing go.
+    expect(unpinned(opened)).toEqual([]);
+
+    act(() => opened.lane.flush());
+    opened.settle();
+
+    await expect(inFlight).resolves.toMatchObject({ state: "live" });
+    // The answered request is released, as a pin held only for the action.
+    opened.settle();
+    expect(unpinned(opened)).toEqual(["doc"]);
   });
 });
 
