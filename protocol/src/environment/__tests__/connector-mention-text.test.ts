@@ -56,6 +56,7 @@ describe("matchesMentionName", () => {
     ["Swift Checker", "Swift Check"],
     ["@traycerai Swift Check", "Swift Check"],
     ["Swift Check", " \t "],
+    ["Swift\nCheck", "Swift\nCheck"],
   ])("rejects %j for the name %j", (text, name) => {
     expect(matchesMentionName(text, name)).toBe(false);
   });

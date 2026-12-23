@@ -1,4 +1,5 @@
 const ACCOUNT = "@traycerai";
+const LINE_BREAK = /[\r\n\u2028\u2029]/u;
 
 /** Skip directory reads for comments that cannot possibly address a bot. */
 export function startsConnectorMention(text: string): boolean {
@@ -16,7 +17,7 @@ export function normalizeConnectorMentionName(mentionName: string): string {
 /** The address typed at the start of a comment, using the workspace mention name. */
 export function connectorMentionPrefix(mentionName: string): string | null {
   const name = normalizeConnectorMentionName(mentionName);
-  if (!name || /[\r\n\u2028\u2029]/u.test(name)) return null;
+  if (!name || LINE_BREAK.test(name)) return null;
   return `${ACCOUNT} ${name}`;
 }
 
@@ -48,7 +49,7 @@ export function matchesConnectorMention(
  * separate its words. */
 export function matchesMentionName(text: string, mentionName: string): boolean {
   const name = normalizeConnectorMentionName(mentionName);
-  if (!name) return false;
+  if (!name || LINE_BREAK.test(name)) return false;
   const literal = name
     .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     .replaceAll(" ", "[ \\t]+");
