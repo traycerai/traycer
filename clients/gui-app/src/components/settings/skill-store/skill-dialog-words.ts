@@ -6,10 +6,7 @@ import type {
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import {
-  skillModeLabel,
-  sourceDisplayName,
-} from "@/lib/skill-store/skill-store-words";
+import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
 
 /**
  * The sentences the skill and review dialogs build from values. Several were
@@ -58,6 +55,10 @@ export function notASkillLine(label: string): string {
 /** Beside the name Add skill read, when the environment already has a skill of that name. */
 export const NAME_ALREADY_HERE = "Already here. Rename it in the file.";
 
+/** In the same place, for a name only Traycer's skills may have. */
+export const NAME_IS_TRAYCERS =
+  "Names that start with traycer- are Traycer's. Rename it in the file.";
+
 /** The setting's tooltip for a member, who cannot change it. */
 export const LOCK_TOOLTIP_MEMBER = "Only admins change this.";
 
@@ -69,8 +70,7 @@ export interface SkillModeOption {
 
 /**
  * The dropdown options for a skill's setting: following its source is one only
- * when the skill has a source to take updates from (built-in, or imported from
- * a branch).
+ * when the skill was imported from a branch, whose updates it can take.
  */
 export function skillModeOptions(
   source: SkillSource | null,
@@ -88,34 +88,30 @@ export function skillModeOptions(
       option("supervised", `Nothing changes until ${acceptor} it.`),
       option("frozen", "Agents can't change it."),
     ];
-  const sourceName = sourceDisplayName(source);
   const waiter = personal ? "you" : "an admin";
-  const builtIn = source.kind === "built_in";
   return [
     option(
       "auto_update",
-      `Always ${builtIn ? "Traycer's version" : "the repository's version"}. An agent's change waits for ${waiter}.`,
+      `Always the repository's version. An agent's change waits for ${waiter}.`,
     ),
     option(
       "self_evolving",
-      builtIn
-        ? `Agents change it at once. Updates from ${sourceName} apply until it is changed here.`
-        : `Agents change it at once. An update from ${sourceName} waits for ${waiter}.`,
+      `Agents change it at once. An update from ${source.label} waits for ${waiter}.`,
     ),
     option(
       "supervised",
-      `Nothing changes until ${acceptor} it, an update from ${sourceName} included.`,
+      `Nothing changes until ${acceptor} it, an update from ${source.label} included.`,
     ),
     option(
       "frozen",
-      `Agents can't change it, and no update from ${sourceName} arrives.`,
+      `Agents can't change it, and no update from ${source.label} arrives.`,
     ),
   ];
 }
 
 /** Confirmation dialog when switching a Customized skill back to its source. */
 export function followAgainTitle(source: SkillSource): string {
-  return `Follow ${sourceDisplayName(source)} again?`;
+  return `Follow ${source.label} again?`;
 }
 
 export function followAgainDescription(
@@ -123,11 +119,11 @@ export function followAgainDescription(
   personal: boolean,
 ): string {
   const edits = personal ? "your edits" : "your team's edits";
-  return `Agents will use the latest version from ${sourceDisplayName(source)}, replacing ${edits}. Your earlier version stays in History if you want to restore it.`;
+  return `Agents will use the latest version from ${source.label}, replacing ${edits}. Your earlier version stays in History if you want to restore it.`;
 }
 
 export function followAgainAction(source: SkillSource): string {
-  return `Follow ${sourceDisplayName(source)}`;
+  return `Follow ${source.label}`;
 }
 
 /** Confirmation dialog when restoring a changed version from History onto a skill that takes its source's updates. */
@@ -146,13 +142,15 @@ export function acceptingStopsFollowingNotice(personal: boolean): string {
     : "Accepting moves this skill to Supervised so future changes wait for approval.";
 }
 
-/** Source chip beside a sourced skill's name (Built-in or From <repo>). */
-export function sourceMark(source: SkillSource | ListedSkillSource): {
+/** A chip beside a skill's name, and what its tooltip says, null for one with none. */
+export interface SkillMark {
   readonly label: string;
-  readonly tooltip: string;
-} {
-  if (source.kind === "built_in") return BUILT_IN_MARK;
-  if ("refKind" in source && source.refKind === "pinned") {
+  readonly tooltip: string | null;
+}
+
+/** The source chip beside an imported skill's name (From <repo>). */
+export function sourceMark(source: ListedSkillSource): SkillMark {
+  if (source.refKind === "pinned") {
     const shortSha =
       source.commitSha !== null
         ? source.commitSha.slice(0, 7)
@@ -162,7 +160,7 @@ export function sourceMark(source: SkillSource | ListedSkillSource): {
       tooltip: `Taken at commit ${shortSha}. It will not update.`,
     };
   }
-  if ("ref" in source && source.ref !== null) {
+  if (source.ref !== null) {
     const pathPart = source.subpath.length > 0 ? ` (${source.subpath})` : "";
     return {
       label: `From ${source.label}`,
@@ -175,34 +173,27 @@ export function sourceMark(source: SkillSource | ListedSkillSource): {
   };
 }
 
-/** The marks beside a built-in's name, with their tooltips. */
-const BUILT_IN_MARK = {
+/** The chip beside one of Traycer's skills. */
+export const TRAYCER_SKILL_MARK: SkillMark = {
   label: "Built-in",
-  tooltip: "Shipped with the app.",
-} as const;
-export const CUSTOMIZED_MARK = {
-  label: "Customized",
-  tooltip: "Edited here. Updates from Traycer wait for approval.",
-} as const;
+  tooltip: null,
+};
 
-/** Tooltip for the `Customized` chip on a built-in or repository-imported skill. */
-export function customizedTooltipFor(
-  source: SkillSource | ListedSkillSource | null,
-  mode: SkillMode,
-): string {
-  // Nothing updates it, so no update waits either.
-  if (
-    mode === "frozen" ||
-    (source?.kind === "repo" &&
-      "refKind" in source &&
-      source.refKind === "pinned")
-  ) {
-    return "Edited here.";
-  }
-  if (source === null || source.kind === "built_in") {
-    return CUSTOMIZED_MARK.tooltip;
-  }
-  return `Updates from ${source.label} wait for approval.`;
+export const CUSTOMIZED = "Customized";
+
+/** The chip on an imported skill with edits of its own. */
+export function customizedMark(
+  source: ListedSkillSource,
+  mode: SkillMode | null,
+): SkillMark {
+  return {
+    label: CUSTOMIZED,
+    // Nothing updates a Frozen or a pinned one, so no update waits either.
+    tooltip:
+      mode === "frozen" || source.refKind === "pinned"
+        ? "Edited here."
+        : `Updates from ${source.label} wait for approval.`,
+  };
 }
 export const DERIVED_FROM_TOOLTIP = "Started as a copy of this skill.";
 

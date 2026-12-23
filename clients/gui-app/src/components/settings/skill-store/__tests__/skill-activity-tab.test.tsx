@@ -20,7 +20,6 @@ import {
   byBot,
   byPerson,
   mountSkillsPageForPick,
-  shippedSkillsHandlers,
   unmountSkillsPage,
   type ShellCall,
 } from "./skill-store-test-support";
@@ -106,12 +105,7 @@ describe("the Activity tab", () => {
     });
     answerPeriod(shell, readAt, at(15), [checks]);
     shell.skills = [skillOn(TEAM_OWNER, "checks", [WHOLE_ENVIRONMENT])];
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await screen.findByText("New changes since you last looked");
@@ -169,12 +163,7 @@ describe("the Activity tab", () => {
     shell.skills = ["checks", "migrations", "handbook", "notes"].map((name) =>
       skillOn(TEAM_OWNER, name, [WHOLE_ENVIRONMENT]),
     );
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await screen.findByText("New changes since you last looked");
@@ -222,12 +211,7 @@ describe("the Activity tab", () => {
       }),
     ]);
     shell.skills = [skillOn(TEAM_OWNER, "checks", [WHOLE_ENVIRONMENT])];
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
@@ -260,12 +244,7 @@ describe("the Activity tab", () => {
         changes: [activityChange({ at: at(2), by: byBot("Scribe") })],
       }),
     ]);
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
@@ -282,12 +261,7 @@ describe("the Activity tab", () => {
 
   it("says there were no changes, in the period's own words", async () => {
     const shell = new SkillStoreShell();
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
@@ -329,12 +303,7 @@ describe("the Activity tab", () => {
       }),
     ]);
     shell.skills = [skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT])];
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
@@ -393,12 +362,7 @@ describe("the Activity tab", () => {
         ],
       }),
     ]);
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
@@ -424,12 +388,7 @@ describe("the Activity tab", () => {
         ],
       }),
     ]);
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
@@ -478,12 +437,7 @@ describe("the Activity tab", () => {
         ],
       }),
     ]);
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
@@ -510,12 +464,7 @@ describe("the Activity tab", () => {
         ],
       }),
     ]);
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
@@ -557,12 +506,7 @@ describe("the Activity tab", () => {
         ],
       }),
     ]);
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
@@ -591,12 +535,7 @@ describe("the Activity tab", () => {
     ]);
     // A list read before the removal still holds the skill.
     shell.skills = [skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT])];
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
@@ -630,12 +569,7 @@ describe("the Activity tab", () => {
     ]);
     // The list keeps the skill throughout, as one read before the removal would.
     shell.skills = [skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT])];
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
@@ -677,12 +611,7 @@ describe("the Activity tab", () => {
         ],
       }),
     ]);
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
@@ -716,12 +645,7 @@ describe("the Activity tab", () => {
         ],
       }),
     ]);
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
@@ -764,12 +688,7 @@ describe("the Activity tab", () => {
         changes: [activityChange({ at: at(6) })],
       }),
     ]);
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
     const waiting = await screen.findByRole("region", {
@@ -802,12 +721,7 @@ describe("the Activity tab", () => {
         changes: [activityChange({ at: at(3) })],
       }),
     ]);
-    mountSkillsPageForPick(
-      shell,
-      RELEASE_BOT_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, RELEASE_BOT_PICK, "admin", {});
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
@@ -826,12 +740,7 @@ describe("the Activity tab", () => {
         changes: [activityChange({ at: at(8), by: byBot(null) })],
       }),
     ]);
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "editor",
-      shippedSkillsHandlers([]),
-    );
+    mountSkillsPageForPick(shell, TEAM_PICK, "editor", {});
 
     expect(await screen.findByRole("tab", { name: /^Activity/ })).toBeTruthy();
     const user = userEvent.setup();
