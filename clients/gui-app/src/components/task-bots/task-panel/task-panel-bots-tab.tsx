@@ -50,7 +50,6 @@ import {
   UNREAD_NAME_CLASS,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
-import { DONE_TONE } from "@/components/notifications/notification-indicator-tones";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import {
   rowControlSize,
@@ -2113,9 +2112,7 @@ function TaskThreadRow(props: {
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         <PrivateChatMark chatId={thread.chat.id} rowKind="thread" />
         {props.unread ? <UnreadWord /> : null}
-        {powers === "full" ? (
-          <ThreadRowStateMarks thread={thread} unread={props.unread} />
-        ) : null}
+        {powers === "full" ? <ThreadRowStateMarks thread={thread} /> : null}
       </button>
     </ManagedThreadRow>
   );
@@ -2123,19 +2120,13 @@ function TaskThreadRow(props: {
 
 /**
  * A thread row's own marks (including its worker subtree): working dots or
- * background-waiting clock, needs-you dot, failed icon, or an unread-done
- * check when nothing else holds.
+ * background-waiting clock, needs-you dot or failed icon. An unread reply is
+ * the row's bold name, not a mark.
  */
 function ThreadRowStateMarks(props: {
   readonly thread: TaskThreadSummary;
-  readonly unread: boolean;
 }): ReactNode {
   const { thread } = props;
-  const done =
-    props.unread &&
-    !thread.failed &&
-    thread.needsYou === null &&
-    thread.activity === "idle";
   return (
     <>
       {thread.activity === "working" ? (
@@ -2181,23 +2172,6 @@ function ThreadRowStateMarks(props: {
           <span data-testid="thread-failed-glyph" className="flex shrink-0">
             <FailedIcon />
             <span className="sr-only">Failed</span>
-          </span>
-        </TooltipWrapper>
-      ) : null}
-      {done ? (
-        <TooltipWrapper
-          label={DONE_TONE.title}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <span data-testid="thread-done-glyph" className="flex shrink-0">
-            <StatusGlyph
-              status={DONE_TONE}
-              className="size-3.5"
-              testId={undefined}
-              label={DONE_TONE.title}
-            />
           </span>
         </TooltipWrapper>
       ) : null}
