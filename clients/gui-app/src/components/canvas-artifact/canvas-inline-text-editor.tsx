@@ -48,6 +48,9 @@ export function CanvasInlineTextEditor(props: {
   const input = useRef<HTMLTextAreaElement>(null);
   const [saved, setSaved] = useState(false);
   const committing = useRef(false);
+  // From the send on. The field is only drawn read-only a moment later, and a
+  // key pressed in between must not show a text that is not the one sent.
+  const sent = useRef(false);
   const cancelled = useRef(false);
   const active = useRef(true);
   const isActive = (): boolean => active.current && !cancelled.current;
@@ -108,9 +111,11 @@ export function CanvasInlineTextEditor(props: {
       return;
     }
     committing.current = true;
+    sent.current = true;
     const result = await action.attempt(change.selection, change.edit);
     if (result === null || result === "unknown") {
       committing.current = false;
+      sent.current = false;
       draft.reject(id);
       if (result === "unknown") props.onUnanswered(draft.value);
       return;
@@ -126,6 +131,7 @@ export function CanvasInlineTextEditor(props: {
       readOnly={waiting}
       inputRef={input}
       onChange={(value) => {
+        if (sent.current) return;
         draft.change(value);
         props.onKeep();
       }}

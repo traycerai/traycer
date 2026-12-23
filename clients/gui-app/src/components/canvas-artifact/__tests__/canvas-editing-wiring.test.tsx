@@ -744,6 +744,33 @@ describe("the editing stack over a real canvas document", () => {
       },
     );
 
+    it.each(["saved", "not answered"] as const)(
+      "takes no typing from the moment it is sent, before it looks so, and is %s",
+      async (outcome) => {
+        const { field } = await opened();
+        fireEvent.change(field, { target: { value: "Hello there" } });
+        await act(async () => {
+          fireEvent.keyDown(field, { code: "Enter" });
+          while (pendingSaves.length === 0) await Promise.resolve();
+          // The field is drawn as read-only only after this.
+          expect(field.readOnly).toBe(false);
+          fireEvent.change(field, { target: { value: "Hello there, you" } });
+        });
+        expect(field.readOnly).toBe(true);
+        expect(texts()).toEqual(["Hello there"]);
+
+        if (outcome === "saved") await settleSave(0, savedAs(NEXT));
+        else await loseAnswer(0);
+        expect(texts()).toEqual(["Hello there"]);
+        // Without an answer, the person can type on.
+        expect(field.readOnly).toBe(outcome === "saved");
+        fireEvent.change(field, { target: { value: "Hello again" } });
+        expect(texts()).toEqual([
+          outcome === "saved" ? "Hello there" : "Hello again",
+        ]);
+      },
+    );
+
     describe("sent, and never answered", () => {
       const MAY_BE_SAVED =
         "The change may have been saved. Check the page before making another edit.";
