@@ -1174,15 +1174,21 @@ capabilities and cache identity even with no selected computer. This includes
 running computers, items, MCP servers, plans, secrets and member dialogs;
 host-owned status, local values and retrospective evidence retain their target host.
 The MCP servers page (`environment-mcp-servers.tsx`) lists every server once
-from `environment.configuration.mcpServers.list`. The list is headed **Connected
-servers**, with **Add a server** at the end of that heading, including on the
-empty page. A row still shows its transport and an Enabled switch
-(`mcpServers.setEnabled`). Remove is a trash button that confirms. There is no
-Edit button and no Tools button. Opening a card stages one switch per tool
-until **Save changes**. Providers are named in the **Server details** line.
-There is no shared Mixed switch. Tool names on this page truncate, with the
-full name on hover; a provider tab's tool names still wrap. Reading never
-changes a toggle. Each provider keeps its existing cache and discovery polling.
+from `environment.configuration.mcpServers.list`, under **Connected** or
+**Available**, with **Add custom** above the list. A connected catalogue
+service shows its mark, name, account, bots and **Disconnect**. One switched
+off stays under Connected and adds **Turn on** (`mcpServers.setEnabled`); a
+viewer sees Disabled.
+Disconnect ends the sign-in; for a pasted credential, or a server that needs
+none, it asks first and then removes the server, or disconnects the whole
+service where its events are connected. A connector added by hand shows
+its transport and an Enabled switch, and Remove is a trash button that
+confirms. There is no Edit button and no Tools button. Opening a card stages
+one switch per tool until **Save changes**. Providers are named in the
+**Server details** line. There is no shared Mixed switch. Tool names on this
+page truncate, with the full name on hover; a provider tab's tool names still
+wrap. Reading never changes a toggle. Each provider keeps its existing cache
+and discovery polling.
 Add (`mcp-server-dialog.tsx`) writes `mcpServers.put@1.1`; a remote server's
 Secret is picked from the configuration's secrets or typed, and a command
 server is refused one. Remove asks first, naming where the server goes from,
