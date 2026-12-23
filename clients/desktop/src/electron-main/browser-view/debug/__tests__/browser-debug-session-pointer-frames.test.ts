@@ -139,6 +139,8 @@ class FrameTreeHarness {
   private onBeforeHitTest: (() => void) | null = null;
   private hitTestGate: Promise<void> | null = null;
   private onNextHoverMove: (() => Promise<void>) | null = null;
+  /** How far the view of the tab's page has moved, as under a pinch zoom. */
+  viewOffset: Point = { x: 0, y: 0 };
 
   constructor(scenes: readonly DocumentScene[]) {
     for (const scene of scenes) {
@@ -272,6 +274,11 @@ class FrameTreeHarness {
     return this.webContents.debugger.commands.filter(
       (command) => command.method === "Input.dispatchMouseEvent",
     );
+  }
+
+  /** An embedded page's own view does not move. */
+  private viewOffsetFor(sessionId: string | undefined): Point {
+    return sessionId === undefined ? this.viewOffset : { x: 0, y: 0 };
   }
 
   private documentForSession(sessionId: string | undefined): DocumentScene {
@@ -411,10 +418,13 @@ class FrameTreeHarness {
         );
       }
       const doc = this.documentForSession(sessionId);
+      const offset = this.viewOffsetFor(sessionId);
       return Promise.resolve({
         cssVisualViewport: {
-          pageX: doc.scrollX,
-          pageY: doc.scrollY,
+          pageX: doc.scrollX + offset.x,
+          pageY: doc.scrollY + offset.y,
+          offsetX: offset.x,
+          offsetY: offset.y,
           scale: doc.scale,
         },
       });
@@ -457,9 +467,11 @@ class FrameTreeHarness {
       if (node === undefined || node.kind !== "iframe") {
         return Promise.reject(new Error(`No box model for ${backendNodeId}`));
       }
+      // Chromium reports a box where the view shows it.
+      const offset = this.viewOffsetFor(sessionId);
       const origin = {
-        x: node.borderBox.left - doc.scrollX,
-        y: node.borderBox.top - doc.scrollY,
+        x: node.borderBox.left - doc.scrollX - offset.x,
+        y: node.borderBox.top - doc.scrollY - offset.y,
       };
       const border = boxQuad(
         origin,
@@ -1414,7 +1426,7 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
         outOfProcess: false,
         scrollX: 0,
         scrollY: 0,
-        scale: 1,
+        scale: 2,
         nodes: [
           {
             kind: "iframe",
@@ -1447,7 +1459,8 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     ]);
     const releaseLease = await harness.ready();
 
-    // Press inside the visible portion of the negatively-offset OOPIF: (50, 50) -> local (90, 70).
+    // Press inside the visible portion of the negatively-offset OOPIF: (50, 50)
+    // is (90, 70) in it, sent divided by the zoom.
     await harness.session.dispatch(
       ROOT_TARGET,
       mouseCommand("mousePressed", 50, 50),
@@ -1469,7 +1482,7 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
         y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
       })),
     ).toEqual([
-      { sessionId: oopifSession, type: "mousePressed", x: 90, y: 70 },
+      { sessionId: oopifSession, type: "mousePressed", x: 45, y: 35 },
       { sessionId: oopifSession, type: "mouseReleased", x: -1, y: -1 },
     ]);
 
@@ -1478,6 +1491,9 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
 
   it("releases off-page (-1, -1) on a still-live OOPIF when DOM.getBoxModel fails during release", async () => {
     const harness = simpleCrossOriginHarness();
+    const root = harness.documents.get("root");
+    if (root === undefined) throw new Error("Missing root document");
+    root.scale = 2;
     const releaseLease = await harness.ready();
 
     await harness.session.dispatch(
@@ -1503,7 +1519,7 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
         y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
       })),
     ).toEqual([
-      { sessionId: oopifSession, type: "mousePressed", x: 170, y: 50 },
+      { sessionId: oopifSession, type: "mousePressed", x: 85, y: 25 },
       { sessionId: oopifSession, type: "mouseReleased", x: -1, y: -1 },
     ]);
 
@@ -1823,7 +1839,7 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     releaseHoverLease();
   });
 
-  it("applies non-1 visual viewport scale to hit-test lookups and scales wheel deltas without mutating across retries", async () => {
+  it("takes the visual viewport scale out of a point once, at the send to an embedded page, and scales wheel deltas without mutating across retries", async () => {
     const harness = new FrameTreeHarness([
       {
         frameId: "root",
@@ -1857,10 +1873,11 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     ]);
     const releaseLease = await harness.ready();
 
-    // Point (210, 270) at visual scale 1.5:
-    // DOM.getNodeForLocation receives (20 + 210/1.5, 100 + 270/1.5) = (160, 280),
-    // which maps to layout view (140, 180) inside borderBox view [20..360] x [100..300].
-    // content quad starts at (40 - 20, 200 - 100) = (20, 100), so child-local is (120, 80).
+    // Point (210, 270) of the view, the visual scale of 1.5 already out of it:
+    // DOM.getNodeForLocation receives the page's (20 + 210, 100 + 270) = (230, 370),
+    // inside the iframe. Its content quad starts in the view at
+    // (40 - 20, 200 - 100) = (20, 100), so child-local is (190, 170), and the
+    // child session is sent that divided by 1.5.
     const wheel = await harness.session.dispatchAround(
       ROOT_TARGET,
       pointerCommand("mouseWheel", 210, 270, {
@@ -1882,8 +1899,8 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
       (cmd) =>
         cmd.method === "DOM.getNodeForLocation" && cmd.sessionId === undefined,
     );
-    expect(hitTestCalls[0]?.params["x"]).toBe(160);
-    expect(hitTestCalls[0]?.params["y"]).toBe(280);
+    expect(hitTestCalls[0]?.params["x"]).toBe(230);
+    expect(hitTestCalls[0]?.params["y"]).toBe(370);
 
     // Trigger an in-flight detach retry on a second wheel at guestScale = 2:
     // the retried root fallback must carry single-scaled deltas (20, 160), never double-scaled (40, 320).
@@ -1906,10 +1923,10 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     const dispatched = harness.dispatchedMouseCommands();
     expect(dispatched[0]?.sessionId).toBe(firstScaledSession);
     expect(Math.round(Number(dispatched[0]?.params["x"]) * 1000) / 1000).toBe(
-      120,
+      126.667,
     );
     expect(Math.round(Number(dispatched[0]?.params["y"]) * 1000) / 1000).toBe(
-      80,
+      113.333,
     );
     expect(dispatched[0]?.params["deltaX"]).toBe(15);
     expect(dispatched[0]?.params["deltaY"]).toBe(120);
@@ -3008,4 +3025,213 @@ describe("BrowserDebugSession the person's mouse in an embedded page", () => {
       releaseLease();
     },
   );
+});
+
+/**
+ * A page zoomed to 2, scrolled and with its view moved both ways, that embeds
+ * another process's page, which embeds one more.
+ */
+function zoomedHarness(): FrameTreeHarness {
+  const harness = new FrameTreeHarness([
+    {
+      frameId: "root",
+      parentFrameId: null,
+      outOfProcess: false,
+      scrollX: 30,
+      scrollY: 100,
+      scale: 2,
+      nodes: [
+        {
+          kind: "iframe",
+          backendNodeId: 20,
+          frameId: "embed",
+          borderBox: { left: 200, top: 300, width: 300, height: 200 },
+          inset: 0,
+          transform: null,
+          pointerEventsNone: false,
+          shadowHosted: false,
+        },
+      ],
+    },
+    {
+      frameId: "embed",
+      parentFrameId: "root",
+      outOfProcess: true,
+      scrollX: 0,
+      scrollY: 0,
+      scale: 1,
+      nodes: [
+        {
+          kind: "iframe",
+          backendNodeId: 102,
+          frameId: "inner",
+          borderBox: { left: 200, top: 100, width: 80, height: 60 },
+          inset: 0,
+          transform: null,
+          pointerEventsNone: false,
+          shadowHosted: false,
+        },
+      ],
+    },
+    {
+      frameId: "inner",
+      parentFrameId: "embed",
+      outOfProcess: true,
+      scrollX: 0,
+      scrollY: 0,
+      scale: 1,
+      nodes: [],
+    },
+  ]);
+  harness.viewOffset = { x: 117, y: 40 };
+  return harness;
+}
+
+describe("BrowserDebugSession on a zoomed page whose view has moved", () => {
+  // Points of the view, the zoom taken out. The embed starts in it at (53, 160).
+  /** (50, 30) in the embed. */
+  const MIDDLE = { x: 103, y: 190 };
+  /** (290, 190) in the embed. */
+  const FAR_EDGE = { x: 343, y: 350 };
+  /** (20, 10) in the embed inside it. */
+  const NESTED = { x: 273, y: 270 };
+  /** Off the embed: (-33, -60) from its corner. */
+  const OUTSIDE = { x: 20, y: 100 };
+
+  function sent(harness: FrameTreeHarness) {
+    return harness.dispatchedMouseCommands().map((command) => ({
+      sessionId: command.sessionId,
+      type: command.params["type"],
+      x: Math.round(Number(command.params["x"]) * 1000) / 1000,
+      y: Math.round(Number(command.params["y"]) * 1000) / 1000,
+    }));
+  }
+
+  it("sends a wheel, a press and its drag out of the embed to the embed, at its places divided by the zoom", async () => {
+    const harness = zoomedHarness();
+    const releaseLease = await harness.ready();
+    const held = {
+      button: "left" as const,
+      buttons: 1,
+      clickCount: null,
+      deltaX: null,
+      deltaY: null,
+    };
+
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseWheel", MIDDLE.x, MIDDLE.y),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", MIDDLE.x, MIDDLE.y),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseMoved", OUTSIDE.x, OUTSIDE.y, held),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", OUTSIDE.x, OUTSIDE.y),
+    );
+
+    const sessionId = harness.sessionByFrameId.get("embed");
+    expect(sent(harness)).toEqual([
+      { sessionId, type: "mouseWheel", x: 25, y: 15 },
+      { sessionId, type: "mousePressed", x: 25, y: 15 },
+      { sessionId, type: "mouseMoved", x: -16.5, y: -30 },
+      { sessionId, type: "mouseReleased", x: -16.5, y: -30 },
+    ]);
+    releaseLease();
+  });
+
+  it.each([
+    {
+      where: "near the embed's far edge",
+      at: FAR_EDGE,
+      frameId: "embed",
+      placed: { x: 145, y: 95 },
+    },
+    {
+      where: "on an embed inside the embed",
+      at: NESTED,
+      frameId: "inner",
+      placed: { x: 10, y: 5 },
+    },
+  ])(
+    "sends a press $where there, divided once by the zoom",
+    async ({ at, frameId, placed }) => {
+      const harness = zoomedHarness();
+      const releaseLease = await harness.ready();
+
+      await harness.session.dispatch(
+        ROOT_TARGET,
+        mouseCommand("mousePressed", at.x, at.y),
+      );
+
+      expect(sent(harness)).toEqual([
+        {
+          sessionId: harness.sessionByFrameId.get(frameId),
+          type: "mousePressed",
+          ...placed,
+        },
+      ]);
+      releaseLease();
+    },
+  );
+
+  it("divides the hover move sent to the embed the mouse leaves", async () => {
+    const harness = zoomedHarness();
+    const releaseLease = await harness.ready();
+
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", MIDDLE.x, MIDDLE.y),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", OUTSIDE.x, OUTSIDE.y),
+    );
+
+    const sessionId = harness.sessionByFrameId.get("embed");
+    expect(sent(harness)).toEqual([
+      // Entering the embed, the outer page is moved over its frame.
+      { sessionId: undefined, type: "mouseMoved", ...MIDDLE },
+      { sessionId, type: "mouseMoved", x: 25, y: 15 },
+      { sessionId, type: "mouseMoved", x: -16.5, y: -30 },
+      { sessionId: undefined, type: "mouseMoved", ...OUTSIDE },
+    ]);
+    releaseLease();
+  });
+
+  it("sends the person's mouse, whose point still has the zoom in it, to its place in the embed", async () => {
+    const harness = zoomedHarness();
+    const releaseLease = await harness.ready();
+    const point = { x: MIDDLE.x * 2, y: MIDDLE.y * 2 };
+    const click = (type: "mouseDown" | "mouseUp") =>
+      harness.session.sendPersonMouse(
+        { type, x: 0, y: 0, button: "left", clickCount: 1, modifiers: [] },
+        point,
+        { point, isInFrame: true },
+        () => true,
+        () => undefined,
+      );
+
+    // First a release whose press reached the page another way, then a click.
+    await expect(click("mouseUp")).resolves.toBe("sent");
+    await expect(click("mouseDown")).resolves.toBe("sent");
+    await expect(click("mouseUp")).resolves.toBe("sent");
+
+    const placed = {
+      sessionId: harness.sessionByFrameId.get("embed"),
+      x: 25,
+      y: 15,
+    };
+    expect(sent(harness)).toEqual([
+      { ...placed, type: "mouseReleased" },
+      { ...placed, type: "mousePressed" },
+      { ...placed, type: "mouseReleased" },
+    ]);
+    releaseLease();
+  });
 });
