@@ -180,6 +180,7 @@ import {
   type ChatTranscriptLayoutHandle,
 } from "@/components/chat/chat-messages";
 import {
+  isWaitingPersonSend,
   localSendHiddenPromptIds,
   queueWithoutPersistedPrompts,
   splitWaitingPersonSends,
@@ -7296,22 +7297,17 @@ function useChatTileSessionViewModel(
     if (!steerByDefault) return null;
     const held = new Map<string, HeldSend>();
     for (const item of state.queue.items) {
-      if (
-        item.kind !== "prompt" ||
-        item.status !== "paused" ||
-        item.sender.type !== "user" ||
-        item.message.kind !== "user"
-      )
-        continue;
+      if (!isWaitingPersonSend(item) || isOptimisticQueuedItem(item)) continue;
+      const heldByQueue =
+        state.queue.status === "paused" &&
+        (item.status === "pending" || item.status === "fallback");
+      if (item.status !== "paused" && !heldByQueue) continue;
       const { messageId, queueItemId } = item;
       const reaction: boolean = isQueuedPersonReaction(item);
       if (reaction) continue;
       held.set(messageId, {
         cancel:
-          canAct &&
-          !isCopy &&
-          !queueStages.inFlight.has(queueItemId) &&
-          !isOptimisticQueuedItem(item)
+          canAct && !isCopy && !queueStages.inFlight.has(queueItemId)
             ? () => cancelQueuedItem(item)
             : null,
       });
@@ -7319,7 +7315,7 @@ function useChatTileSessionViewModel(
     return held.size === 0 ? null : held;
   }, [
     steerByDefault,
-    state.queue.items,
+    state.queue,
     canAct,
     isCopy,
     queueStages.inFlight,
