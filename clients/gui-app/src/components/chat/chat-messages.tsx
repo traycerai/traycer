@@ -105,7 +105,9 @@ import {
 import { useFullscreenPinnedRowKeys } from "@/lib/sandbox/overlay-owner";
 import { chatFindCoverageMessage } from "@/components/chat/chat-find";
 import {
+  CONVERSATION_FIND_KINDS,
   FULLY_LOADED_TRANSCRIPT,
+  TRANSCRIPT_FIND_KINDS,
   chatFindTranscriptPlacement,
   type ChatFindIndexRead,
   type ChatFindTranscriptPlacement,
@@ -8421,6 +8423,37 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
 
   const drawnReplyQuote = useDrawnReplyQuoteReader();
+  const isConversationRow = useCallback(
+    (message: ChatMessageModel): boolean =>
+      courierSkin &&
+      (oldHistoryCutNow === null ||
+        !isOldHistoryRow(oldHistoryCutNow, message)),
+    [courierSkin, oldHistoryCutNow],
+  );
+  // Every row find searches is listed, but for those a closed old-history fold
+  // holds. A match there opens the fold, and the reveal lands once the rows it
+  // lists reach `onRenderedDataChange`. The identity holds: find registers its
+  // adapter against it.
+  const revealRowForFind = useCallback(
+    (
+      rowKey: string,
+      then: () => void,
+      onCancel: () => void,
+    ): "revealing" | "blocked" | "unchanged" => {
+      const rows = chatRowsRef.current;
+      const first = rows.at(0);
+      if (
+        first?.kind === "fold" &&
+        !first.open &&
+        !rows.some((row) => row.key === rowKey)
+      ) {
+        setOldHistoryOpen(true);
+        return "unchanged";
+      }
+      return revealRowInSlice(rowKey, then, onCancel);
+    },
+    [revealRowInSlice],
+  );
   const {
     onRenderedDataChange: onChatFindRenderedDataChange,
     scheduleMountedHighlightSync: scheduleChatFindMountedHighlightSync,
@@ -8430,18 +8463,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     onIndexReadFailed: onChatFindIndexReadFailed,
   } = useChatFindController({
     instanceId,
-    messages,
-    messagesRef,
+    messages: renderedMessages,
+    messagesRef: renderedMessagesRef,
+    loadedMessagesRef: messagesRef,
     backgroundToolBlockIds,
     backgroundToolBlockIdsRef,
     splitLongTurns,
     drawnReplyQuote,
+    isConversationRow,
     getFindCoverageMessage,
     getFindPlacement,
     requestIndexJump: requestFindIndexJump,
     requestIndexRead: setFindIndexRead,
     rowIndexByKeyRef,
-    revealRowInSlice,
+    revealRowInSlice: revealRowForFind,
     getScroller,
     scrollToLocation: issueFreeTimelineNavigation,
     cancelManualNavigation: releaseForExplicitNavigation,
@@ -9096,6 +9131,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                 chatId={taskId}
                 demandSource={chatFindIndexDemand}
                 hasUnhydratedRows={chatFindIndexHasUnhydratedRows}
+                // An old chat's old part is drawn as the full transcript.
+                kinds={
+                  courierSkin && oldHistoryCutNow === null
+                    ? CONVERSATION_FIND_KINDS
+                    : TRANSCRIPT_FIND_KINDS
+                }
                 onAnswer={setChatFindIndexAnswer}
               />
               <ChatFindIndexReadSource

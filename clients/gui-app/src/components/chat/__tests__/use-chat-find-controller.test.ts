@@ -176,9 +176,11 @@ describe("useChatFindController - chain-open on reveal", () => {
         controller = useChatFindController({
           splitLongTurns: true,
           drawnReplyQuote: null,
+          isConversationRow: () => false,
           instanceId: TILE_INSTANCE_ID,
           messages: currentMessages,
           messagesRef,
+          loadedMessagesRef: messagesRef,
           backgroundToolBlockIds: EMPTY_BACKGROUND_TOOL_BLOCK_IDS,
           backgroundToolBlockIdsRef,
           // This suite drives the legacy line, where the transcript is fully
@@ -581,9 +583,11 @@ describe("useChatFindController - deferred settle gates reveal", () => {
         controller = useChatFindController({
           splitLongTurns: true,
           drawnReplyQuote: null,
+          isConversationRow: () => false,
           instanceId: TILE_INSTANCE_ID,
           messages,
           messagesRef,
+          loadedMessagesRef: messagesRef,
           backgroundToolBlockIds: EMPTY_BACKGROUND_TOOL_BLOCK_IDS,
           backgroundToolBlockIdsRef,
           getFindCoverageMessage: NO_COVERAGE_MESSAGE,

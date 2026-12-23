@@ -8,13 +8,19 @@
  * the chat's records (`chat.find`). What the host names is called the INDEX
  * here: the matching older messages, not a search index.
  *
- * A hybrid rather than a switch, because the host looks in less text. It reads
- * user text, assistant prose, notices and card text (plans, interviews, tool
- * command lines) and leaves out reasoning, subagent bodies, file changes,
- * artifact operations and tool output by design, so a pure switch would drop
- * matches the client scan finds today. The price of the hybrid is stated in
- * the caveat instead: an older match in excluded text is not found until its
- * row is hydrated.
+ * A hybrid rather than a switch, because the host looks in less text: it leaves
+ * out reasoning, subagent bodies and tool output by design, so a pure switch
+ * would drop matches the client scan finds today. The price of the hybrid is
+ * stated in the caveat instead: an older match in excluded text is not found
+ * until its row is hydrated.
+ *
+ * ## Which text, and who decides
+ *
+ * The client names the KINDS of text its view draws ({@link CONVERSATION_FIND_KINDS},
+ * {@link TRANSCRIPT_FIND_KINDS}) and the host names the ones it looked in. The
+ * host never learns of a view, so the two can be of different versions: a kind
+ * the host does not search is said in the caveat, and a hit in text the view
+ * does not draw is dropped by the scan below.
  *
  * An index hit is only ever a MESSAGE-level claim ("this older message
  * contains the text"), and not one find repeats unread: the host matches text
@@ -26,11 +32,28 @@
  * drops it. Only confirmed hits are counted; the rest are the caveat's "may
  * match".
  */
+import {
+  CHAT_FIND_KINDS,
+  type ChatFindKind,
+} from "@traycer/protocol/host/chat-find/schemas";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+
+/** The kinds of text a bot's conversation (the focused view) draws. */
+export const CONVERSATION_FIND_KINDS: ReadonlyArray<ChatFindKind> = [
+  "person",
+  "reply",
+  "question",
+  "approval",
+  "notice",
+];
+
+/** The kinds the full transcript draws: every one. */
+export const TRANSCRIPT_FIND_KINDS: ReadonlyArray<ChatFindKind> =
+  CHAT_FIND_KINDS;
 
 /** The question the bar last searched, as the adapter ran it. */
 export interface ChatFindSearch {
@@ -153,6 +176,8 @@ export type ChatFindIndexAnswer =
       readonly more: boolean;
       /** A further page is in flight. */
       readonly loadingMore: boolean;
+      /** The kinds of text the view draws that the host did not look in. */
+      readonly unsearched: ReadonlyArray<ChatFindKind>;
     };
 
 export const CHAT_FIND_INDEX_ABSENT: ChatFindIndexAnswer = { kind: "absent" };
@@ -502,8 +527,8 @@ export function olderChatFindIndexHits(input: {
  * The bar's caveat once the index has named older messages that have not been
  * read. It replaces the "not loaded" caveat. "May" because an unread hit is a
  * candidate, not a match: the host matches text the transcript does not paint.
- * The tail still has a job: the host does not read every kind of text, so the
- * count is over a narrower corpus than the loaded rows were scanned in.
+ * The tail names what the view draws and the host did not look in: over that,
+ * the count is of a narrower corpus than the loaded rows were scanned in.
  *
  * `more` is "the index has pages past the last one read": the count is then
  * a floor, and says so.
@@ -511,11 +536,37 @@ export function olderChatFindIndexHits(input: {
 export function chatFindIndexCoverageMessage(
   olderMessages: number,
   more: boolean,
+  unsearched: ReadonlyArray<ChatFindKind>,
 ): string {
   const count = olderMessages.toLocaleString();
   const noun = olderMessages === 1 ? "message" : "messages";
   const lead = more ? `At least ${count}` : count;
-  return `${lead} older ${noun} may match; older reasoning, subagent and tool output are not searched.`;
+  const tail =
+    unsearched.length === 0
+      ? ""
+      : `; older ${wordList(unsearched.map((kind) => FIND_KIND_WORDS[kind]))} are not searched`;
+  return `${lead} older ${noun} may match${tail}.`;
+}
+
+/** Each kind as the caveat names it, after "older". */
+const FIND_KIND_WORDS: Readonly<Record<ChatFindKind, string>> = {
+  person: "messages people wrote",
+  reply: "bot messages",
+  question: "question cards",
+  approval: "approvals",
+  notice: "notices",
+  prose: "agent messages",
+  work: "commands",
+  agent: "messages from other agents",
+  reasoning: "reasoning",
+  subagent: "subagent",
+  "tool-output": "tool output",
+};
+
+function wordList(words: ReadonlyArray<string>): string {
+  return words.length < 2
+    ? words.join("")
+    : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 }
 
 /** The caveat while a step waits on a candidate's read. */

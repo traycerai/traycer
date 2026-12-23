@@ -196,6 +196,7 @@ function findUnitsFor(
       handle.store.getState().queuePauseReasonProtocolSupported,
     splitLongTurns: true,
     drawnReplyQuote: null,
+    isConversationRow: () => false,
   }).flatMap((row) => row.units);
 }
 

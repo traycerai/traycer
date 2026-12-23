@@ -46,6 +46,7 @@ function projected(sandbox: ToolCallSandboxCreated | null) {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
+      isConversationRow: () => false,
     }).flatMap((row) => row.units.map((unit) => unit.text)),
   };
 }

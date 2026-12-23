@@ -32,6 +32,7 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import {
   CHAT_FIND_MAX_PAGE_SIZE,
   CHAT_FIND_MAX_QUERY_CHARS,
+  type ChatFindKind,
   type ChatFindRequest,
   type ChatFindResponse,
 } from "@traycer/protocol/host/chat-find/schemas";
@@ -59,6 +60,7 @@ type ChatFindIndexPages =
   | {
       readonly kind: "ready";
       readonly hits: ReadonlyArray<ChatFindIndexHit>;
+      readonly searchedKinds: ReadonlyArray<string>;
       readonly pagesRead: number;
       /** The last page's cursor, `null` when it is the last or in flight. */
       readonly nextCursor: string | null;
@@ -84,6 +86,7 @@ function combineChatFindIndexPages(
   return {
     kind: "ready",
     hits: pages.flatMap((page) => page.hits),
+    searchedKinds: pages[0].searchedKinds,
     pagesRead: pages.length,
     nextCursor: results.at(-1)?.data?.nextCursor ?? null,
     loadingMore: pages.length < results.length,
@@ -132,8 +135,10 @@ export function useChatFindIndexHits(args: {
   readonly chatId: string;
   /** `null` while there is nothing to ask: no query, or nothing unhydrated. */
   readonly demand: ChatFindIndexDemand | null;
+  /** The kinds of text the view draws; a constant, by identity. */
+  readonly kinds: ReadonlyArray<ChatFindKind>;
 }): ChatFindIndexAnswer {
-  const { chatId, client, demand, epicId, hostId } = args;
+  const { chatId, client, demand, epicId, hostId, kinds } = args;
   const served = useHostMethodSupport(hostId, "chat.find") === true;
   const { canExecute } = useReactiveHostReadiness(client);
   const search = demand === null ? null : demand.search;
@@ -141,8 +146,8 @@ export function useChatFindIndexHits(args: {
     () =>
       search === null || !served || !canExecute || !askable(search)
         ? null
-        : { epicId, chatId, ...search },
-    [canExecute, chatId, epicId, search, served],
+        : { epicId, chatId, ...search, kinds: [...kinds] },
+    [canExecute, chatId, epicId, kinds, search, served],
   );
 
   // The host is part of the walk's identity: a cursor is the answering host's.
@@ -186,6 +191,7 @@ export function useChatFindIndexHits(args: {
       pages: pages.pagesRead,
       more: pages.loadingMore || pages.nextCursor !== null,
       loadingMore: pages.loadingMore,
+      unsearched: kinds.filter((kind) => !pages.searchedKinds.includes(kind)),
     };
-  }, [pages, search]);
+  }, [kinds, pages, search]);
 }

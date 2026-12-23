@@ -19,6 +19,7 @@ export function UncheckedCommandLine(props: {
   const command = uncheckedCommandOf(props.message);
   return (
     <RequestShell
+      find={null}
       label="Command that ran unchecked"
       kind="Permission"
       askedAt={null}

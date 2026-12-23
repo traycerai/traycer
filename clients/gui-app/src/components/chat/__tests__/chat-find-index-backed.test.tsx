@@ -47,7 +47,11 @@ import {
   chatFindCoverageMessage,
   type ChatFindAdapter,
 } from "@/components/chat/chat-find";
-import { chatFindTranscriptPlacement } from "@/components/chat/chat-find-index";
+import {
+  CONVERSATION_FIND_KINDS,
+  TRANSCRIPT_FIND_KINDS,
+  chatFindTranscriptPlacement,
+} from "@/components/chat/chat-find-index";
 import type { ChatFindIndexRead } from "@/components/chat/chat-find-index";
 import { buildRowKeyToIndex } from "@/components/chat/chat-messages-scroll-helpers";
 import { useChatFindIndexFeed } from "@/hooks/chats/use-chat-find-index-feed";
@@ -95,6 +99,10 @@ const TILE_INSTANCE_ID = "find-index-tile";
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
 const EMPTY_PROMOTED: ReadonlySet<string> = new Set<string>();
+/** The kinds this host, like the product's, does not look in. */
+const UNSEARCHED_KINDS = ["reasoning", "subagent", "tool-output"];
+/** The kinds of text the mounted view draws. */
+let viewKinds = TRANSCRIPT_FIND_KINDS;
 const EXCLUSION_TAIL =
   "older reasoning, subagent and tool output are not searched.";
 
@@ -336,6 +344,9 @@ function fakeFind(
         .slice(offset, end)
         .map(({ messageId, createdAt }) => ({ messageId, createdAt })),
       nextCursor: end < matching.length ? String(end) : null,
+      searchedKinds: params.kinds.filter(
+        (kind) => !UNSEARCHED_KINDS.includes(kind),
+      ),
     };
   };
 }
@@ -493,9 +504,11 @@ function renderFind(input: {
     const find = useChatFindController({
       splitLongTurns: true,
       drawnReplyQuote: null,
+      isConversationRow: () => false,
       instanceId: TILE_INSTANCE_ID,
       messages: transcript.messages,
       messagesRef,
+      loadedMessagesRef: messagesRef,
       backgroundToolBlockIds: EMPTY_PROMOTED,
       backgroundToolBlockIdsRef,
       getFindCoverageMessage,
@@ -520,6 +533,7 @@ function renderFind(input: {
       chatId: CHAT_ID,
       demandSource: find.indexDemand,
       hasUnhydratedRows: unhydratedRowCount(transcript.window) > 0,
+      kinds: viewKinds,
       onAnswer: find.setIndexAnswer,
     });
     useLayoutEffect(() => {
@@ -571,6 +585,7 @@ function mountRow(scroller: HTMLElement, message: ChatMessageModel): string {
     queuePauseReasonProtocolSupported: null,
     splitLongTurns: true,
     drawnReplyQuote: null,
+    isConversationRow: () => false,
   });
   const element = document.createElement("div");
   element.dataset.messageId = message.id;
@@ -684,6 +699,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
   let requestIndexRead: Mock<(read: ChatFindIndexRead | null) => void>;
 
   beforeEach(() => {
+    viewKinds = TRANSCRIPT_FIND_KINDS;
     scroller = document.createElement("div");
     document.body.append(scroller);
     restoreFrames = installFrameQueue();
@@ -846,6 +862,59 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     // The hydrated row's hit is the client scan's; the one older candidate is
     // uncounted (never loaded/read), so total is just the loaded match.
     expect(adapter.getSnapshot()).toMatchObject({ total: 1 });
+  });
+
+  it("says nothing is left out once the host has looked in every kind the view draws", async () => {
+    viewKinds = CONVERSATION_FIND_KINDS;
+    const host = hostFixture(
+      fakeFind([{ messageId: "u-new", createdAt: 100, text: NEW_TEXT }]),
+    );
+    const adapter = renderFind({
+      initial: oldAndNew(false),
+      client: host.client,
+      queryClient: host.queryClient,
+      scroller,
+      requestIndexJump,
+      requestIndexRead,
+    }).getAdapter();
+
+    act(() => {
+      void adapter.search({ requestId: 1, query: "needle", matchCase: false });
+    });
+
+    await waitFor(() => {
+      expect(adapter.getSnapshot().coverageMessage).toBeNull();
+    });
+    expect(adapter.getSnapshot().total).toBe(1);
+  });
+
+  it("names a kind the view draws that the host cannot look in", async () => {
+    viewKinds = CONVERSATION_FIND_KINDS;
+    const answer = fakeFind([
+      { messageId: "u-old", createdAt: 10, text: OLD_TEXT },
+    ]);
+    const host = hostFixture(async (params) => ({
+      ...(await answer(params)),
+      searchedKinds: ["person", "reply", "approval", "notice"],
+    }));
+    const adapter = renderFind({
+      initial: oldAndNew(false),
+      client: host.client,
+      queryClient: host.queryClient,
+      scroller,
+      requestIndexJump,
+      requestIndexRead,
+    }).getAdapter();
+
+    act(() => {
+      void adapter.search({ requestId: 1, query: "needle", matchCase: false });
+    });
+
+    await waitFor(() => {
+      expect(adapter.getSnapshot().coverageMessage).toBe(
+        "1 older message may match; older question cards are not searched.",
+      );
+    });
   });
 
   it("keeps today's caveat and count when the host refuses", async () => {

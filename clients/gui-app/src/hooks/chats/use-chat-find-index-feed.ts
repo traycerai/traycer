@@ -1,5 +1,6 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { ChatFindKind } from "@traycer/protocol/host/chat-find/schemas";
 import type {
   ChatFindIndexAnswer,
   ChatFindIndexDemandSource,
@@ -19,6 +20,8 @@ export interface ChatFindIndexFeedArgs {
    * and the index is not asked.
    */
   readonly hasUnhydratedRows: boolean;
+  /** The kinds of text the view draws; see `chat-find-index.ts`. */
+  readonly kinds: ReadonlyArray<ChatFindKind>;
   readonly onAnswer: (answer: ChatFindIndexAnswer) => void;
 }
 
@@ -39,6 +42,7 @@ export function useChatFindIndexFeed(args: ChatFindIndexFeedArgs): void {
     epicId: args.epicId,
     chatId: args.chatId,
     demand: args.hasUnhydratedRows ? demand : null,
+    kinds: args.kinds,
   });
   // Layout, so an answer and the transcript it is read against land in the
   // same commit's find pass.

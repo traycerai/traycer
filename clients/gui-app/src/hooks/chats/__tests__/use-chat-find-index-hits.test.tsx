@@ -18,6 +18,7 @@ import {
 import {
   CHAT_FIND_INDEX_ABSENT,
   CHAT_FIND_INDEX_MAX_PAGES,
+  CONVERSATION_FIND_KINDS,
   type ChatFindIndexDemand,
 } from "@/components/chat/chat-find-index";
 import { useChatFindIndexHits } from "@/hooks/chats/use-chat-find-index-hits";
@@ -31,6 +32,7 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 }));
 
 const HIT = { messageId: "m-old", createdAt: 1 };
+const SEARCHED = ["person", "reply"];
 
 function demandOf(query: string, pages: number): ChatFindIndexDemand {
   return { search: { query, matchCase: false }, pages };
@@ -70,6 +72,7 @@ function renderFindHits(
         epicId: "epic-1",
         chatId: "chat-1",
         demand,
+        kinds: CONVERSATION_FIND_KINDS,
       }),
     {
       initialProps: { demand: initialDemand },
@@ -104,9 +107,11 @@ describe("useChatFindIndexHits", () => {
   it("follows empty pages until one has hits", async () => {
     const { result, requests } = renderFindHits(
       (request) => {
-        if (request.cursor === null) return { hits: [], nextCursor: "c1" };
-        if (request.cursor === "c1") return { hits: [], nextCursor: "c2" };
-        return { hits: [HIT], nextCursor: "c3" };
+        if (request.cursor === null)
+          return { hits: [], nextCursor: "c1", searchedKinds: SEARCHED };
+        if (request.cursor === "c1")
+          return { hits: [], nextCursor: "c2", searchedKinds: SEARCHED };
+        return { hits: [HIT], nextCursor: "c3", searchedKinds: SEARCHED };
       },
       demandOf("needle", 1),
     );
@@ -131,7 +136,7 @@ describe("useChatFindIndexHits", () => {
     const { result, requests } = renderFindHits(
       () => {
         served += 1;
-        return { hits: [], nextCursor: `c${served}` };
+        return { hits: [], nextCursor: `c${served}`, searchedKinds: SEARCHED };
       },
       demandOf("needle", 1),
     );
@@ -152,6 +157,7 @@ describe("useChatFindIndexHits", () => {
       (request) => ({
         hits: [HIT],
         nextCursor: request.cursor === null ? "c1" : null,
+        searchedKinds: SEARCHED,
       }),
       demandOf("needle", 1),
     );
@@ -166,7 +172,7 @@ describe("useChatFindIndexHits", () => {
 
   it("sends the query as typed, with its case setting", async () => {
     const { requests } = renderFindHits(
-      () => ({ hits: [], nextCursor: null }),
+      () => ({ hits: [], nextCursor: null, searchedKinds: SEARCHED }),
       { search: { query: " Needle ", matchCase: true }, pages: 1 },
     );
     await advance();
@@ -179,13 +185,26 @@ describe("useChatFindIndexHits", () => {
         matchCase: true,
         cursor: null,
         limit: CHAT_FIND_MAX_PAGE_SIZE,
+        kinds: [...CONVERSATION_FIND_KINDS],
       },
     ]);
   });
 
+  it("names the kinds the view draws that the host did not look in", async () => {
+    const { result } = renderFindHits(
+      () => ({ hits: [HIT], nextCursor: null, searchedKinds: SEARCHED }),
+      demandOf("needle", 1),
+    );
+    await advance();
+
+    expect(result.current).toMatchObject({
+      unsearched: ["question", "approval", "notice"],
+    });
+  });
+
   it("does not send a query of one character besides spaces", async () => {
     const { result, rerender, requests } = renderFindHits(
-      () => ({ hits: [], nextCursor: null }),
+      () => ({ hits: [], nextCursor: null, searchedKinds: SEARCHED }),
       demandOf("  a  ", 1),
     );
     await advance();
@@ -200,7 +219,7 @@ describe("useChatFindIndexHits", () => {
   it("does not ask a host that does not serve chat.find", async () => {
     methodSupport.served = new Set(["chat.search"]);
     const { result, requests } = renderFindHits(
-      () => ({ hits: [HIT], nextCursor: null }),
+      () => ({ hits: [HIT], nextCursor: null, searchedKinds: SEARCHED }),
       demandOf("needle", 1),
     );
     await advance();

@@ -892,7 +892,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       return;
     }
 
-    const coverageMessage = this.publishedCoverage();
+    const coverageMessage = this.publishedCoverage(args);
     if (this.stops.length === 0) {
       this.activeStopIndex = null;
       this.clearReveal();
@@ -1232,16 +1232,28 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.indexDemand.requestPages(answer.pages + 1);
   }
 
-  private publishedCoverage(): string | null {
+  private publishedCoverage(search: ChatFindSearch): string | null {
     if (this.coverage === null) return null;
     if (this.pendingRead !== null) return CHAT_FIND_INDEX_CHECKING_MESSAGE;
     const unread = this.candidates.length + this.unreadable;
-    if (unread === 0) return this.coverage;
     const answer = this.indexAnswer;
-    return chatFindIndexCoverageMessage(
-      unread,
-      answer.kind === "ready" && answer.more,
-    );
+    if (
+      answer.kind !== "ready" ||
+      answer.search.query !== search.query ||
+      answer.search.matchCase !== search.matchCase
+    ) {
+      return this.coverage;
+    }
+    if (unread > 0) {
+      return chatFindIndexCoverageMessage(
+        unread,
+        answer.more,
+        answer.unsearched,
+      );
+    }
+    // The host looked in every kind of text the view draws, to the chat's
+    // start, and each message it named has been read: nothing is left out.
+    return answer.more || answer.unsearched.length > 0 ? this.coverage : null;
   }
 
   private activeClientMatch(): ChatFindMatch | undefined {

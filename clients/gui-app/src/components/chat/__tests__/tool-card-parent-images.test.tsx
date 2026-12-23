@@ -288,6 +288,7 @@ describe.each([
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
         drawnReplyQuote: null,
+        isConversationRow: () => false,
       })[0].units;
       const captionUnit = units.find(
         (unit) =>
@@ -389,6 +390,7 @@ describe.each([
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
+      isConversationRow: () => false,
     })[0].units;
     const captionUnits = units.filter(
       (unit) =>

@@ -44,7 +44,10 @@ import {
   chatFindSegmentUnitId,
   type ChatFindAdapter,
 } from "@/components/chat/chat-find";
-import { chatFindTranscriptPlacement } from "@/components/chat/chat-find-index";
+import {
+  TRANSCRIPT_FIND_KINDS,
+  chatFindTranscriptPlacement,
+} from "@/components/chat/chat-find-index";
 import type { ChatFindIndexRead } from "@/components/chat/chat-find-index";
 import { useChatFindIndexFeed } from "@/hooks/chats/use-chat-find-index-feed";
 import { useChatFindController } from "@/components/chat/use-chat-find-controller";
@@ -95,6 +98,8 @@ const TILE_INSTANCE_ID = "find-index-confirm-tile";
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
 const EMPTY_PROMOTED: ReadonlySet<string> = new Set<string>();
+/** The kinds this host, like the product's, does not look in. */
+const UNSEARCHED_KINDS = ["reasoning", "subagent", "tool-output"];
 const EXCLUSION_TAIL =
   "older reasoning, subagent and tool output are not searched.";
 
@@ -323,6 +328,9 @@ function fakeFind(
         .slice(offset, end)
         .map(({ messageId, createdAt }) => ({ messageId, createdAt })),
       nextCursor: end < matching.length ? String(end) : null,
+      searchedKinds: params.kinds.filter(
+        (kind) => !UNSEARCHED_KINDS.includes(kind),
+      ),
     };
   };
 }
@@ -453,9 +461,11 @@ function renderFind(input: {
     const find = useChatFindController({
       splitLongTurns: true,
       drawnReplyQuote: null,
+      isConversationRow: () => false,
       instanceId: TILE_INSTANCE_ID,
       messages: transcript.messages,
       messagesRef,
+      loadedMessagesRef: messagesRef,
       backgroundToolBlockIds: EMPTY_PROMOTED,
       backgroundToolBlockIdsRef,
       getFindCoverageMessage,
@@ -480,6 +490,7 @@ function renderFind(input: {
       chatId: CHAT_ID,
       demandSource: find.indexDemand,
       hasUnhydratedRows: unhydratedRowCount(transcript.window) > 0,
+      kinds: TRANSCRIPT_FIND_KINDS,
       onAnswer: find.setIndexAnswer,
     });
     useLayoutEffect(() => {
@@ -547,6 +558,7 @@ function mountRow(
     queuePauseReasonProtocolSupported: support,
     splitLongTurns: true,
     drawnReplyQuote: null,
+    isConversationRow: () => false,
   });
   const element = document.createElement("div");
   element.dataset.messageId = message.id;
@@ -2451,6 +2463,7 @@ describe("chat find: census of text the host reads that the transcript does not 
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
         drawnReplyQuote: null,
+        isConversationRow: () => false,
       },
     ).flatMap((projectedRow) => projectedRow.units);
     expect(
@@ -2479,6 +2492,7 @@ describe("chat find: census of text the host reads that the transcript does not 
           queuePauseReasonProtocolSupported: null,
           splitLongTurns: true,
           drawnReplyQuote: null,
+          isConversationRow: () => false,
         },
       ).flatMap((projectedRow) => projectedRow.units);
       const anyUnitMatches = hydratedUnits.some(

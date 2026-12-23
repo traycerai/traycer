@@ -29,6 +29,7 @@ import {
 } from "@/components/chat/segments/subagent-display";
 import { importedChatMarkerLabel } from "@/components/chat/segments/imported-chat-marker-display";
 import { autoJudgeUnattendedDenialText } from "@/components/chat/segments/auto-judge-unattended-denial-display";
+import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
 import { genericToolImageCaption } from "@/components/chat/segments/image-result-presentation";
 import type { ImageGenerationResult } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
@@ -58,6 +59,24 @@ import { normalizeSearchableText } from "@/lib/find-engine/searchable-text";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { isThinkingShown } from "@/stores/layout/layout-store";
+import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
+import { answeredQuestionFindTexts } from "@/components/courier/courier-answered-question";
+import { isCourierLine } from "@/components/courier/courier-lines";
+import {
+  questionBodyFindUnitId,
+  questionLabelFindUnitId,
+  questionTitleFindUnitId,
+} from "@/components/chat/segments/question-find-units";
+import {
+  questionAnswerWords,
+  settledFieldValue,
+} from "@/components/chat/segments/request-question-values";
+import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
+import type {
+  ChatRequestInput,
+  ChatRequestSettlement,
+  ChatRequestStamp,
+} from "@traycer/protocol/persistence/epic/content-blocks";
 import type { DrawnReplyQuoteReader } from "@/components/chat/drawn-reply-quote";
 import type {
   ActivityGroupModel,
@@ -146,12 +165,28 @@ interface ChatFindRendering {
    * in the message.
    */
   readonly drawnReplyQuote: DrawnReplyQuoteReader | null;
+  /**
+   * Whether a row is drawn as a bot's conversation (the focused view), whose
+   * cards differ from the full transcript's. An old chat's old part is drawn
+   * as the full transcript inside the same view, so it is asked per row.
+   */
+  readonly isConversationRow: (message: ChatMessageModel) => boolean;
+}
+
+/** The rendering, and what one row reads of the others. */
+interface ChatFindReading extends ChatFindRendering {
+  /** An answer bubble's words by its row id; see `questionAnswerReader`. */
+  readonly answerWords: (messageId: string) => string | null;
 }
 
 const NO_PART_CUTS: readonly string[] = [];
 
 const NO_UNITS: ReadonlyArray<ChatFindUnit> = [];
 
+/**
+ * `messages` are the rows the list DRAWS, projection and all: a row or a
+ * segment the view leaves out has nothing on screen to find.
+ */
 export function buildChatFindRows(
   messages: ReadonlyArray<ChatMessageModel>,
   tileInstanceId: string,
@@ -165,6 +200,10 @@ export function buildChatFindRows(
   promotedToolBlockIds: ReadonlySet<string>,
   rendering: ChatFindRendering,
 ): ReadonlyArray<ChatFindRow> {
+  const reading: ChatFindReading = {
+    ...rendering,
+    answerWords: questionAnswerReader(messages),
+  };
   return messages.map((message) => {
     // A row the tile withholds (`rowPaintsNothing`: a person's reaction, which
     // is a mark under the message it names) has no text to paint a hit on.
@@ -174,7 +213,7 @@ export function buildChatFindRows(
           message,
           tileInstanceId,
           promotedToolBlockIds,
-          rendering,
+          reading,
         );
     return {
       messageId: message.id,
@@ -314,7 +353,7 @@ function chatFindUnitsForMessage(
   message: ChatMessageModel,
   tileInstanceId: string,
   promotedToolBlockIds: ReadonlySet<string>,
-  rendering: ChatFindRendering,
+  rendering: ChatFindReading,
 ): ReadonlyArray<ChatFindUnit> {
   if (message.role === "assistant") {
     const turnState = message.runState === null ? "complete" : "active";
@@ -330,12 +369,25 @@ function chatFindUnitsForMessage(
       promotedToolBlockIds,
       hideReasoning: rendering.hideReasoning,
     });
+    const conversation = rendering.isConversationRow(message);
     const unitsOf = (
       item: ChatActivityTimelineItem,
-    ): ReadonlyArray<ChatFindUnit> =>
-      settled !== null && item.kind === "segment"
+    ): ReadonlyArray<ChatFindUnit> => {
+      if (conversation && item.kind === "segment") {
+        // The quiet lines naming chats, documents and skills have no anchor.
+        if (isCourierLine(item.segment)) return NO_UNITS;
+        if (item.segment.kind === "interview") {
+          return questionCardUnits(
+            tileInstanceId,
+            item.segment.id,
+            answeredQuestionFindTexts(item.segment),
+          );
+        }
+      }
+      return settled !== null && item.kind === "segment"
         ? settledCardSearchUnits(item.segment, settled, tileInstanceId)
         : timelineItemSearchUnits(item, tileInstanceId);
+    };
     const cuts = rendering.splitLongTurns
       ? assistantTurnPartCuts(message.segments)
       : NO_PART_CUTS;
@@ -350,15 +402,24 @@ function chatFindUnitsForMessage(
     });
   }
 
-  // Every message Traycer sends the agent draws as a line that is
-  // `data-find-skip`: a person's answer as the request's settled line, any
-  // other as "Told the agent".
+  // Of the messages Traycer sends the agent, a person's answer to a question
+  // draws as their own words; any other draws as a line that is
+  // `data-find-skip`.
   if (
     message.role === "user" &&
     message.agentSenderInfo?.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID
   ) {
-    return [];
+    return compactUnits([
+      chatFindUnit({
+        unitId: chatFindMessageContentUnitId(message.id),
+        text: rendering.answerWords(message.id) ?? "",
+        owningChain: [],
+      }),
+    ]);
   }
+
+  // Another chat's message is one line naming the chat in a conversation.
+  if (courierExchangeOf(message) !== null) return NO_UNITS;
 
   if (message.role === "user" && message.agentSenderInfo !== null) {
     return compactUnits([
@@ -383,6 +444,86 @@ function chatFindUnitsForMessage(
   }
 
   return personMessageSearchUnits(message, rendering);
+}
+
+/** A question card's units, each behind the card, which folds once settled. */
+function questionCardUnits(
+  tileInstanceId: string,
+  cardId: string,
+  texts: ReadonlyArray<{ readonly unitId: string; readonly text: string }>,
+): ReadonlyArray<ChatFindUnit> {
+  const owningChain = [deriveInterviewCollapsibleKey(tileInstanceId, cardId)];
+  return compactUnits(
+    texts.map((entry) => chatFindUnit({ ...entry, owningChain })),
+  );
+}
+
+/** What `RequestQuestionCard` draws of a question, by the unit it is drawn in. */
+function questionCardTexts(
+  requestId: string,
+  input: ChatRequestInput,
+  settlement: ChatRequestSettlement | null,
+): ReadonlyArray<{ readonly unitId: string; readonly text: string }> {
+  return [
+    { unitId: questionTitleFindUnitId(requestId), text: input.title ?? "" },
+    ...input.fields.flatMap((field, index) => {
+      const typed =
+        settlement === null
+          ? null
+          : (settledFieldValue(settlement, field)?.text ?? null);
+      const recommended = field.pick?.text ?? null;
+      return [
+        {
+          unitId: questionLabelFindUnitId(requestId, index),
+          text: field.label,
+        },
+        {
+          unitId: questionBodyFindUnitId(requestId, index),
+          text: [
+            field.details === null
+              ? ""
+              : markdownToChatSearchText(field.details),
+            ...field.options.flatMap((option) => [
+              option.label,
+              option.description ?? "",
+            ]),
+            typed ?? "",
+            recommended === null ? "" : `Recommended: ${recommended}`,
+          ].join("\n"),
+        },
+      ];
+    }),
+  ];
+}
+
+/**
+ * The words an answer's bubble draws, read from the question the rows hold it
+ * under; `null` for one whose question is not among them, which the bubble
+ * cannot name either. The questions are gathered on the first answer asked
+ * about, so a chat with none walks nothing.
+ */
+function questionAnswerReader(
+  messages: ReadonlyArray<ChatMessageModel>,
+): (messageId: string) => string | null {
+  let stamps: ReadonlyMap<string, ChatRequestStamp> | null = null;
+  return (messageId) => {
+    const requestId = requestIdOfAnswerMessage(messageId);
+    if (requestId === null) return null;
+    stamps ??= new Map(
+      messages.flatMap((message) =>
+        message.segments.flatMap((segment) =>
+          segment.kind === "tool" && segment.request !== undefined
+            ? [[segment.request.requestId, segment.request] as const]
+            : [],
+        ),
+      ),
+    );
+    const stamp = stamps.get(requestId);
+    if (stamp === undefined || stamp.input === null) return null;
+    return stamp.settlement === null
+      ? null
+      : questionAnswerWords(stamp.input, stamp.settlement);
+  };
 }
 
 /** A message drawn by `UserMessageBody` as its content, and a reply's quote above it. */
@@ -626,6 +767,15 @@ function segmentSearchUnits(
               ],
       }),
     ]);
+  }
+  const question = segment.kind === "tool" ? segment.request : undefined;
+  if (question !== undefined && question.input !== null) {
+    const { requestId, input, settlement } = question;
+    return questionCardUnits(
+      tileInstanceId,
+      requestId,
+      questionCardTexts(requestId, input, settlement),
+    );
   }
   if (segment.kind === "tool") {
     return compactUnits([
@@ -892,7 +1042,7 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
     segment.triggerProposal !== undefined
   )
     return [];
-  // So does a question card (`data-find-skip`): it folds and pages its fields.
+  // So does a secret request's card. A question's has units of its own.
   if (segment.request !== undefined) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
@@ -985,6 +1135,8 @@ function commandSegmentSearchText(
 function providerNoticeSegmentSearchText(
   segment: Extract<MessageSegment, { kind: "provider_notice" }>,
 ): ReadonlyArray<string> {
+  // Drawn as a settled request's card, which is `data-find-skip`.
+  if (isUncheckedCommandNotice(segment.id)) return [];
   // Retry diagnostics are optional disclosure content, outside the Find unit.
   if (segment.presentation === "retry") {
     return [normalizeSearchableText(segment.title)];
