@@ -251,14 +251,28 @@ function withoutAccountPick(
   };
 }
 
-/** A fork stays on its source's computer; any other draft moves until Send. */
+/**
+ * Whether the draft's computer and folders are the person's to choose. A fork
+ * stays with its source, and a thread saved without the text of the message it
+ * is from stays on the one computer that can read it.
+ */
+export function choosesPlace(
+  draft: Pick<ChatDraft, "thread" | "fork" | "anchorText">,
+): boolean {
+  if (draft.fork !== null) return false;
+  return (
+    draft.anchorText !== undefined ||
+    (draft.thread?.anchorMessageId ?? null) === null
+  );
+}
+
 export async function setChatDraftHost(
   draft: Pick<ChatDraft, "userId" | "id">,
   hostId: string,
 ): Promise<ChatDraft | undefined> {
   return changeChatDraft(draft, (current) => {
     if (
-      current.fork !== null ||
+      !choosesPlace(current) ||
       current.submission !== null ||
       current.destination !== null ||
       current.hostId === hostId
@@ -286,7 +300,7 @@ export async function setChatDraftWorkspace(
 ): Promise<ChatDraft | undefined> {
   return changeChatDraft(draft, (current) => {
     if (
-      current.fork !== null ||
+      !choosesPlace(current) ||
       current.submission !== null ||
       current.destination !== null ||
       current.hostId !== hostId

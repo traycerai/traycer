@@ -164,6 +164,7 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import {
   changeChatDraft,
+  choosesPlace,
   editChatDraft,
   readChatDraft,
   recordDraftPick,
@@ -606,7 +607,7 @@ function threadPlace(
 ): ThreadPlace {
   return {
     botHostId,
-    away: draft.fork === null && botHostId !== null && botHostId !== hostId,
+    away: choosesPlace(draft) && botHostId !== null && botHostId !== hostId,
   };
 }
 
@@ -648,7 +649,7 @@ function useDraftHostSelection(
   readonly flushHostSwitch: () => Promise<void>;
 } {
   const isTopLevelBot = draft.thread === null;
-  const choosesPlace = draft.fork === null;
+  const canChoosePlace = choosesPlace(draft);
   const botHostId = useBotHostId(draft);
   const [pendingHost, setPendingHost] = useState<{
     readonly seq: number;
@@ -658,7 +659,7 @@ function useDraftHostSelection(
   const hostSwitchSeqRef = useRef(0);
   const hostWriteRef = useRef<Promise<void> | null>(null);
   const activeHostId =
-    choosesPlace && draft.submission === null && pendingHost !== null
+    canChoosePlace && draft.submission === null && pendingHost !== null
       ? pendingHost.hostId
       : draft.hostId;
   const rawHostClient = useHostClientForHostId(activeHostId);
@@ -666,19 +667,19 @@ function useDraftHostSelection(
   const place = threadPlace(draft, botHostId, activeHostId);
   const poolUnavailable = (isTopLevelBot || place.away) && poolHostUnavailable;
   const hostClient = poolUnavailable ? null : rawHostClient;
-  const directoryList = useHostDirectoryListQuery(choosesPlace);
+  const directoryList = useHostDirectoryListQuery(canChoosePlace);
   const directoryHostIds = useMemo(
     () =>
-      choosesPlace
+      canChoosePlace
         ? (directoryList.data ?? []).map((entry) => entry.hostId)
         : EMPTY_STRINGS,
-    [choosesPlace, directoryList.data],
+    [canChoosePlace, directoryList.data],
   );
   const hostRefusals = useDraftHostRefusals(directoryHostIds, botHostId);
   const { epicId, id: draftId, userId, submission } = draft;
   const handleSelectHost = useCallback(
     (nextHostId: string): void => {
-      if (!choosesPlace || submission !== null || nextHostId === activeHostId)
+      if (!canChoosePlace || submission !== null || nextHostId === activeHostId)
         return;
       const seq = hostSwitchSeqRef.current + 1;
       hostSwitchSeqRef.current = seq;
@@ -731,7 +732,7 @@ function useDraftHostSelection(
     },
     [
       activeHostId,
-      choosesPlace,
+      canChoosePlace,
       draftId,
       epicId,
       isTopLevelBot,
@@ -1207,7 +1208,7 @@ function useDraftWorkspace(input: {
     sending,
     saveFailed,
   } = input;
-  const choosesPlace = draft.fork === null;
+  const canChoosePlace = choosesPlace(draft);
   const stagingKey = useMemo<WorktreeStagingKey>(
     () => draftStagingKey(activeHostId, draft.epicId, draft.id),
     [activeHostId, draft.epicId, draft.id],
@@ -1229,7 +1230,7 @@ function useDraftWorkspace(input: {
     hostSwitchCount,
     readHostSwitchSeq,
     flushHostSwitch,
-    enabled: choosesPlace,
+    enabled: canChoosePlace,
     saveFailed,
   });
   const {
@@ -1246,8 +1247,8 @@ function useDraftWorkspace(input: {
     stagingKey,
     persistedWorkspace,
     inheritsFrom:
-      choosesPlace && !place.away ? (draft.thread?.botChatId ?? null) : null,
-    enabled: choosesPlace,
+      canChoosePlace && !place.away ? (draft.thread?.botChatId ?? null) : null,
+    enabled: canChoosePlace,
   });
   const refusesFolders = useRefusesThreadFolders(
     draft.thread !== null && ownsWorkspace ? activeHostId : null,
@@ -1257,7 +1258,7 @@ function useDraftWorkspace(input: {
     false,
     activeHostId,
   );
-  const controls = choosesPlace ? (
+  const controls = canChoosePlace ? (
     <ActiveHostWorkspaceControls
       disabled={sending || draft.submission !== null}
       layout="inline"

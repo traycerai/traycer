@@ -653,6 +653,22 @@ describe("the computer of a thread draft", () => {
     expect(moved.overrides).toEqual({ model: "claude-opus" });
   });
 
+  it("stays the bot's for a draft saved without the text of its message", async () => {
+    const r = await rig();
+    const draft = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        thread: { botChatId: BOT, anchorMessageId: "m-1", anchorAt: 5 },
+        anchorText: undefined,
+      },
+      null,
+    );
+
+    await r.store.setChatDraftHost(draft, "other-host");
+
+    expect((await stored(r, draft)).hostId).toBe(HOST);
+  });
+
   it("stays its source's for a fork", async () => {
     const r = await rig();
     const draft = await r.store.createChatDraft(
