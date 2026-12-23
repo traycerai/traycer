@@ -1739,7 +1739,11 @@ describe("unified connector return broker", () => {
       const first = await returnFromBrowser(test, refused);
       await vi.waitFor(() => expect(returnView(jiraKey)).toBeNull());
 
-      expect(first.selection.continueTo).toBe("events");
+      expect(
+        test.requests.find(({ path }) => path.endsWith("/prepare"))?.body,
+      ).toHaveProperty("selection.continueTo", "events");
+      // An older app must still read its saved list after a rollback.
+      expect(first.selection).not.toHaveProperty("continueTo");
       expect(redemptions(test)).toEqual([
         {
           id: first.attemptId,
@@ -1882,8 +1886,12 @@ describe("unified connector return broker", () => {
         );
         await beginConnector(test.press, test.runtime);
 
-        const saved = [...test.store.records.values()].at(0);
-        expect(saved?.selection.continueTo).toBe(asks ? "events" : undefined);
+        const prepared = test.requests.find(({ path }) =>
+          path.endsWith("/prepare"),
+        );
+        expect(JSON.stringify(prepared?.body).includes("continueTo")).toBe(
+          asks,
+        );
       },
     );
 

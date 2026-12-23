@@ -617,6 +617,8 @@ class Connection {
   private relink = false;
   private relinkWithdrawn = false;
   private launched = false;
+  /** Whether this trip asked for the events approval too. */
+  private askedForEvents = false;
   /** What claimed this attempt. The second approval of its trip takes the same. */
   private proof: Proof | null = null;
   /** The first approval's proof, until this attempt has spent it. */
@@ -823,12 +825,15 @@ class Connection {
     const attemptId = crypto.randomUUID();
     const challenge = await deriveCodeChallenge(verifier);
     if (!current()) throw new SetupRefusal("revision_conflict", null);
+    // Older apps refuse their whole saved list over a field they don't know.
+    const { continueTo, ...saved } = selection;
+    this.askedForEvents = continueTo !== undefined;
     const attempt: Attempt = {
       environmentId,
       provider,
       attemptId,
       verifier,
-      selection,
+      selection: saved,
       phaseId: null,
       expiresAtMs: Date.now() + 60_000,
       copies: 0,
@@ -838,16 +843,15 @@ class Connection {
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     publish();
     if (!current()) throw new SetupRefusal("revision_conflict", null);
-    const prepare = () =>
+    const prepare = (asked: ConnectorReturnSelection) =>
       prepareConnectorReturn(admission, {
         attemptId,
         challenge,
         scheme: this.app.scheme,
         purpose: purposeByPart[selection.part],
-        selection: attempt.selection,
+        selection: asked,
       });
-    const draft = await prepare().catch((error: unknown) => {
-      const { continueTo, ...older } = selection;
+    const draft = await prepare(selection).catch((error: unknown) => {
       if (
         continueTo === undefined ||
         refusalCode(error) !== "connector_return_invalid" ||
@@ -855,8 +859,8 @@ class Connection {
       )
         throw error;
       // During a deploy, an older server can refuse the field another offered.
-      attempt.selection = older;
-      return prepare();
+      this.askedForEvents = false;
+      return prepare(saved);
     });
     return { attempt, expiresAtMs: draft.expiresAtMs };
   }
@@ -963,7 +967,7 @@ class Connection {
       !this.restored &&
       !this.cancelling &&
       // A trip that asked for both and brought one back was refused the other.
-      !(this.launched && selection.continueTo !== undefined) &&
+      !(this.launched && this.askedForEvents) &&
       selection.part === "tools" &&
       selection.offer.events === "disconnected" &&
       row?.events?.status === "disconnected" &&
