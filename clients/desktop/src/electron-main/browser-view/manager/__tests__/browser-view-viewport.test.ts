@@ -2736,22 +2736,37 @@ describe("BrowserViewViewport phone density", () => {
     );
     let pointer: Point = { x: 500, y: 400 };
     harness.setPointer(pointer);
+    let lostPress = false;
+    /** The page's listener, as the entry factory wires it. */
+    const hear = (event: MouseInputEvent): void => {
+      const sender = harness.viewport.takeGuestMouse(
+        harness.entry,
+        event,
+        false,
+      );
+      if (sender !== "taken")
+        lostPress = harness.viewport.noteGuestMouse(
+          harness.entry,
+          event,
+          sender,
+        );
+    };
+    // A press or release sent from here comes by the listener again.
+    vi.spyOn(harness.webContents, "sendInputEvent").mockImplementation(hear);
     const send = (
       type: MouseInputEvent["type"],
       at: Point,
       offset: Point,
     ): boolean => {
-      const event = {
+      lostPress = false;
+      hear({
         type,
         x: at.x,
         y: at.y,
         globalX: pointer.x + offset.x,
         globalY: pointer.y + offset.y,
-      };
-      // Where a move puts the page is how the tab's box is known.
-      if (type === "mouseMove")
-        harness.viewport.takeGuestMouse(harness.entry, event);
-      return harness.viewport.noteGuestMouse(harness.entry, event);
+      });
+      return lostPress;
     };
     /** An event the page hears `offset` away from the system's pointer. */
     const mouse = (type: MouseInputEvent["type"], offset: Point): boolean =>
@@ -4780,10 +4795,10 @@ describe("BrowserViewViewport phone density", () => {
         noteCrashedGuest: () => undefined,
         observeDesktopInput: (_entry, trigger) => observed.push(trigger),
         observeGuestScroll: () => undefined,
-        takeGuestMouse: (_entry, mouse) =>
-          viewport.takeGuestMouse(entry, mouse),
-        observeGuestMouse: (_entry, mouse) =>
-          viewport.noteGuestMouse(entry, mouse),
+        takeGuestMouse: (_entry, mouse, isPersonPress) =>
+          viewport.takeGuestMouse(entry, mouse, isPersonPress),
+        observeGuestMouse: (_entry, mouse, sender) =>
+          viewport.noteGuestMouse(entry, mouse, sender),
         isRemoteDebuggingOn,
         observeNavigation: () => undefined,
         userActivation: new BrowserViewUserActivation(
@@ -4914,6 +4929,9 @@ describe("BrowserViewViewport phone density", () => {
         readonly setDisplayScale: (scale: number) => void;
         readonly setDrawnCorner: (corner: Point | null) => void;
         readonly setSqueeze: (squeeze: number) => void;
+        readonly presentations: PhoneDensityPresentation[];
+        readonly webContents: PhoneDensityWebContents;
+        readonly onLayoutLost: (callback: () => void) => void;
       };
       readonly enlarged: number;
       /** The presses and releases the page got, in order. */
@@ -5043,28 +5061,52 @@ describe("BrowserViewViewport phone density", () => {
       expect(tab.reached).toEqual(clickAt(moved, 1));
     });
 
+    /** Each leaves the page with neither layout. */
     const FAILURES = [
       {
-        label: "the window refuses the switch, which goes back",
-        after: true,
-        fail: async (answer: (applied: boolean) => void) => answer(false),
-        ends: 1.25,
-      },
-      {
-        label: "the window refuses the way back too",
+        label: "the window refuses the switch and the way back",
         after: false,
         fail: async (answer: (applied: boolean) => void) => answer(false),
         ends: 1,
       },
       {
-        label: "the window never answers, and the switch times out",
-        after: true,
+        label: "the window never answers, and refuses the way back",
+        after: false,
         fail: async () => {
           await vi.advanceTimersByTimeAsync(60_000);
         },
-        ends: 1.25,
+        ends: 1,
       },
     ];
+
+    it.each([
+      {
+        label: "the window refuses the switch",
+        fail: async (answer: (applied: boolean) => void) => answer(false),
+      },
+      {
+        label: "the window never answers",
+        fail: async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        },
+      },
+    ])(
+      "sends a held click once the old layout is back, when $label",
+      async ({ fail }) => {
+        vi.useFakeTimers();
+        const tab = await aimedTab(PLAIN);
+        const answer = await tab.keepAnswer(true);
+        tab.press(tab.enlarged);
+        tab.release(tab.enlarged);
+
+        await fail(answer);
+        await tab.settled();
+
+        expect(tab.reached).toEqual(clickAt(UNDER, tab.enlarged));
+        expect(tab.sent).toHaveBeenCalledTimes(2);
+        expect(tab.observed).not.toContain("dropped press");
+      },
+    );
 
     it.each(FAILURES)(
       "drops a held click and tells the desktop once when $label, and the next click lands",
@@ -5118,7 +5160,7 @@ describe("BrowserViewViewport phone density", () => {
       vi.useFakeTimers();
       const tab = await aimedTab({ ...PLAIN, moved: false });
       const down = tab.press(tab.enlarged);
-      const asked = tab.keepAnswer(true);
+      const asked = tab.keepAnswer(false);
       // With the mouse in use, the phone's next request lands unenlarged.
       const applied = tab.harness.viewport.apply(tab.harness.entry, {
         ...PHONE_INPUT,
@@ -5170,7 +5212,7 @@ describe("BrowserViewViewport phone density", () => {
           tab.deliver(mouse);
         };
         tab.press(tab.enlarged);
-        const asked = tab.keepAnswer(true);
+        const asked = tab.keepAnswer(false);
         const applied = viewport.apply(entry, {
           ...PHONE_INPUT,
           geometry: { width: 390, height: 844, dpr: PLAIN.dpr },
@@ -5293,10 +5335,736 @@ describe("BrowserViewViewport phone density", () => {
       ]);
     });
 
-    it("passes an agent's press and release after a dropped press whose own release never came", async () => {
+    it.each([
+      {
+        order: "the agent's click inside the person's",
+        steps: ["P-down", "A-down", "A-up", "P-up"],
+      },
+      {
+        order: "the agent pressing first",
+        steps: ["A-down", "P-down", "A-up", "P-up"],
+      },
+      {
+        order: "the person's whole click first",
+        steps: ["P-down", "P-up", "A-down", "A-up"],
+      },
+    ] as const)(
+      "passes an agent's click at once during a change and sends the person's held one after it, $order",
+      async ({ steps }) => {
+        vi.useFakeTimers();
+        const tab = await aimedTab(PLAIN);
+        const answer = await tab.keepAnswer(true);
+        const down = agents("mouseDown", "left");
+        const up = agents("mouseUp", "left");
+
+        for (const step of steps) {
+          if (step === "A-down") tab.deliver(down);
+          else if (step === "A-up") tab.deliver(up);
+          else if (step === "P-down") tab.press(tab.enlarged);
+          else tab.release(tab.enlarged);
+        }
+
+        expect(tab.reached).toHaveLength(2);
+        expect(tab.reached[0]).toBe(down);
+        expect(tab.reached[1]).toBe(up);
+        answer(true);
+        await tab.settled();
+        expect(tab.reached).toEqual([down, up, ...clickAt(UNDER, 1)]);
+      },
+    );
+
+    it("passes an agent's release at its own point when the change landed after the agent pressed", async () => {
       vi.useFakeTimers();
       const tab = await aimedTab(PLAIN);
       const answer = await tab.keepAnswer(true);
+      const down = agents("mouseDown", "left");
+      const up = agents("mouseUp", "left");
+      tab.press(tab.enlarged);
+      tab.deliver(down);
+      answer(true);
+      await tab.settled();
+
+      tab.deliver(up);
+      // A drag: only the person's press says this release is to be aimed.
+      tab.moveOnto(1);
+      tab.release(tab.enlarged);
+
+      const [press, release] = clickAt(UNDER, 1);
+      expect(tab.reached).toEqual([down, press, up, release]);
+      expect(tab.reached[2]).toBe(up);
+    });
+
+    it("sends aimed a release the pointer had left, held by a change with no agent about", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab({ ...PLAIN, moved: false });
+      const down = tab.press(tab.enlarged);
+      const asked = tab.keepAnswer(true);
+      const applied = tab.harness.viewport.apply(tab.harness.entry, {
+        ...PHONE_INPUT,
+        geometry: { width: 390, height: 800, dpr: 3 },
+        revision: 2,
+      });
+      const answer = await asked;
+      const up = tab.event("mouseUp", tab.enlarged);
+      tab.pointAt({ x: UNDER.x + 10, y: UNDER.y });
+
+      tab.deliver(up);
+
+      expect(tab.reached).toEqual([down]);
+      answer(true);
+      await applied;
+      await tab.settled();
+      // With the person's mouse in use the page lands unenlarged.
+      expect(tab.reached).toEqual([
+        down,
+        expect.objectContaining({ type: "mouseUp", x: 200, y: 300 }),
+      ]);
+    });
+
+    it("never holds the guard's own press, with the pointer in the tab's corner", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab(PLAIN);
+      await tab.keepAnswer(true);
+      const corner = { x: CORNER.x - 1, y: CORNER.y - 1 };
+      tab.harness.setPointer(corner);
+      const guard: MouseInputEvent = {
+        type: "mouseDown",
+        x: -1,
+        y: -1,
+        globalX: corner.x,
+        globalY: corner.y,
+      };
+      // Electron's own value for it, which its types leave out.
+      Reflect.set(guard, "button", "none");
+
+      tab.deliver(guard);
+
+      expect(tab.reached).toHaveLength(1);
+      expect(tab.reached[0]).toBe(guard);
+    });
+
+    it("drops a click held for a page that was replaced, and still takes the tab", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab(PLAIN);
+      const answer = await tab.keepAnswer(true);
+      tab.press(tab.enlarged);
+      tab.release(tab.enlarged);
+
+      tab.harness.viewport.noteDocumentReplaced(tab.harness.entry);
+      answer(true);
+      await tab.settled();
+
+      expect(tab.reached).toEqual([]);
+      expect(tab.sent).not.toHaveBeenCalled();
+      expect(tab.observed).toEqual(["dropped press"]);
+    });
+
+    it.each([
+      { when: "before the change ends", late: false },
+      { when: "after the change ends", late: true },
+    ])(
+      "swallows the release of a press dropped with its page, coming $when, and passes the next click",
+      async ({ late }) => {
+        vi.useFakeTimers();
+        const tab = await aimedTab(PLAIN);
+        const answer = await tab.keepAnswer(true);
+        tab.press(tab.enlarged);
+        tab.harness.viewport.noteDocumentReplaced(tab.harness.entry);
+
+        if (!late) tab.release(tab.enlarged);
+        answer(true);
+        await tab.settled();
+        if (late) tab.release(1);
+
+        expect(tab.reached).toEqual([]);
+        expect(tab.observed).toEqual(["dropped press"]);
+        const down = tab.press(1);
+        const up = tab.release(1);
+        expect(tab.reached).toHaveLength(2);
+        expect(tab.reached[0]).toBe(down);
+        expect(tab.reached[1]).toBe(up);
+        expect(tab.sent).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { back: "lands", after: true },
+      { back: "fails too", after: false },
+    ])(
+      "lets an agent's release reach the page when the change that holds the person's press fails, and the old layout $back",
+      async ({ after }) => {
+        vi.useFakeTimers();
+        const tab = await aimedTab(PLAIN);
+        const answer = await tab.keepAnswer(after);
+        const down = agents("mouseDown", "left");
+        const up = agents("mouseUp", "left");
+        tab.press(tab.enlarged);
+        tab.deliver(down);
+        tab.deliver(up);
+        // At once, with the change yet to be answered.
+        expect(tab.reached).toHaveLength(2);
+        expect(tab.reached[0]).toBe(down);
+        expect(tab.reached[1]).toBe(up);
+        tab.release(tab.enlarged);
+
+        answer(false);
+        await tab.settled();
+
+        expect(tab.reached).toEqual(
+          after ? [down, up, ...clickAt(UNDER, tab.enlarged)] : [down, up],
+        );
+      },
+    );
+
+    it.each([
+      {
+        between: "an agent's left click",
+        click: (tab: AimedTab): void => {
+          tab.deliver(agents("mouseDown", "left"));
+          tab.deliver(agents("mouseUp", "left"));
+        },
+      },
+      {
+        between: "the person's right click",
+        click: (tab: AimedTab): void => {
+          tab.deliver({ ...tab.event("mouseDown", 1), button: "right" });
+          tab.deliver({ ...tab.event("mouseUp", 1), button: "right" });
+        },
+      },
+    ])(
+      "still counts the person's left button as down after $between",
+      async ({ click }) => {
+        vi.useFakeTimers();
+        const tab = await aimedTab(PLAIN);
+        await tab.settled();
+        const { viewport, entry } = tab.harness;
+        const noted = vi.spyOn(viewport, "noteGuestMouse");
+        tab.press(1);
+        click(tab);
+
+        // Longer than a mouse at rest takes to bring the enlargement back.
+        await vi.advanceTimersByTimeAsync(15_000);
+        await tab.settled();
+        const scale = viewport.effectiveSurfaceScale(entry);
+        tab.release(1);
+
+        expect({
+          scale,
+          releaseLostItsPress: noted.mock.results.at(-1)?.value,
+        }).toEqual({ scale: 1, releaseLostItsPress: false });
+      },
+    );
+
+    /** The window keeps its answer to a resize until it is given. */
+    async function resizing(tab: AimedTab) {
+      const asked = tab.keepAnswer(true);
+      const applied = tab.harness.viewport.apply(tab.harness.entry, {
+        ...PHONE_INPUT,
+        geometry: { width: 390, height: 800, dpr: 3 },
+        revision: 2,
+      });
+      const answer = await asked;
+      return async (lands: boolean): Promise<void> => {
+        answer(lands);
+        await applied;
+        await tab.settled();
+      };
+    }
+
+    it("sends at once a held release whose press the old page got, and lets the button up", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab(PLAIN);
+      await tab.settled();
+      const down = tab.press(1);
+      const end = await resizing(tab);
+      tab.release(1);
+
+      tab.harness.viewport.noteDocumentReplaced(tab.harness.entry);
+
+      expect(tab.reached).toEqual([
+        down,
+        expect.objectContaining({ type: "mouseUp" }),
+      ]);
+      await end(true);
+      // Longer than a mouse at rest takes to bring the enlargement back.
+      await vi.advanceTimersByTimeAsync(15_000);
+      await tab.settled();
+      expect(
+        tab.harness.viewport.effectiveSurfaceScale(tab.harness.entry),
+      ).toBeCloseTo(1.5, 6);
+    });
+
+    it("sends the old press's release with its page gone, and drops the press held after it", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab(PLAIN);
+      await tab.settled();
+      const down = tab.press(1);
+      const end = await resizing(tab);
+      tab.release(1);
+      tab.press(1);
+
+      tab.harness.viewport.noteDocumentReplaced(tab.harness.entry);
+      await end(true);
+      tab.release(1);
+
+      expect(tab.reached).toEqual([
+        down,
+        expect.objectContaining({ type: "mouseUp" }),
+      ]);
+      expect(tab.observed.filter((told) => told === "dropped press")).toEqual([
+        "dropped press",
+      ]);
+    });
+
+    it.each([
+      { is: "said to be the person's", isPersonPress: true, goes: "taken" },
+      { is: "not said to be anyone's", isPersonPress: false, goes: "other" },
+    ])(
+      "handles a press away from the pointer during a change when it is $is",
+      async ({ isPersonPress, goes }) => {
+        vi.useFakeTimers();
+        const tab = await aimedTab(PLAIN);
+        const end = await resizing(tab);
+        // Made on the move: the pointer is 10 px past it when it is read.
+        const down = tab.event("mouseDown", tab.enlarged);
+        tab.pointAt({ x: UNDER.x + 10, y: UNDER.y });
+
+        const sender = tab.harness.viewport.takeGuestMouse(
+          tab.harness.entry,
+          down,
+          isPersonPress,
+        );
+        await end(true);
+
+        expect(sender).toBe(goes);
+        expect(tab.reached).toEqual(
+          isPersonPress
+            ? [expect.objectContaining({ type: "mouseDown", x: 200, y: 300 })]
+            : [],
+        );
+      },
+    );
+
+    it("keeps the page's corner through an agent's move near a resting pointer", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab({ ...PLAIN, moved: false });
+      const end = await resizing(tab);
+      tab.press(tab.enlarged);
+      // Still unused, the mouse leaves the page enlarged, by the new dpr.
+      await end(true);
+
+      tab.deliver({
+        type: "mouseMove",
+        x: 40,
+        y: 60,
+        globalX: CORNER.x + UNDER.x + 20,
+        globalY: CORNER.y + UNDER.y,
+      });
+      tab.release(1.5);
+
+      expect(tab.reached).toEqual(clickAt(UNDER, 1.5));
+    });
+
+    it("drops a press held by a navigation's recovery that fails, and holds nothing after", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab({ ...PLAIN, moved: false });
+      const { viewport, entry, webContents, setDisplayScale } = tab.harness;
+      await tab.settled();
+      // The page lost its size, and the recovery lands it by a new display.
+      setDisplayScale(1);
+      vi.spyOn(webContents, "executeJavaScript").mockResolvedValueOnce({
+        width: 100,
+        height: 100,
+        dpr: 1,
+      });
+      const asked = tab.keepAnswer(true);
+      const recovered = viewport.refreshAfterNavigation(entry);
+      const answer = await asked;
+      tab.press(tab.enlarged);
+      tab.release(tab.enlarged);
+
+      answer(false);
+      await expect(recovered).rejects.toThrow();
+
+      expect(tab.reached).toEqual([]);
+      expect(tab.observed).toEqual(["dropped press"]);
+      // Placed by the display's new scale, where nothing is left to aim.
+      const down = tab.press(PLAIN.dpr);
+      const up = tab.release(PLAIN.dpr);
+      expect(tab.reached).toHaveLength(2);
+      expect(tab.reached[0]).toBe(down);
+      expect(tab.reached[1]).toBe(up);
+    });
+
+    describe("in every order of two drags and a size change", () => {
+      // The person's events are read with the pointer on their point, but for
+      // a release read late, with the pointer moved on. Left out, as accepted:
+      // such a release while an agent holds the same button, which nothing
+      // tells apart from the agent's. Two drags of one button also mix inside
+      // the page, so this is about what the page is handed. The agent's moves
+      // are left out: nothing about the person's click reads them.
+      type Button = "left" | "right";
+      type PersonStep = "P-down" | "P-move" | "P-up" | "P2-down" | "P2-up";
+      type AgentStep = "A-down" | "A-up";
+      type Step =
+        | PersonStep
+        | AgentStep
+        | "size-begins"
+        | "size-ends"
+        | "page-replaced";
+      interface Ordering {
+        readonly agent: Button;
+        /** The change lands, or is refused and the old layout lands or not. */
+        readonly change: "lands" | "goes back" | "fails";
+        /** `again`: released on time, then pressed and released once more. */
+        readonly release: "on time" | "late" | "never" | "again";
+        readonly agentReleases: boolean;
+        readonly replaced: boolean;
+      }
+
+      const DRAG_END: Point = { x: UNDER.x + 40, y: UNDER.y + 20 };
+      const PERSON_AT: Record<PersonStep, Point> = {
+        "P-down": UNDER,
+        "P-move": DRAG_END,
+        "P-up": DRAG_END,
+        "P2-down": UNDER,
+        "P2-up": UNDER,
+      };
+      const AGENT_AT: Record<AgentStep, Point> = {
+        "A-down": { x: 40, y: 60 },
+        "A-up": { x: 60, y: 80 },
+      };
+      const TYPES = {
+        "P-down": "mouseDown",
+        "P-move": "mouseMove",
+        "P-up": "mouseUp",
+        "P2-down": "mouseDown",
+        "P2-up": "mouseUp",
+        "A-down": "mouseDown",
+        "A-up": "mouseUp",
+      } as const;
+      const CLICKS = [
+        { down: "P-down", up: "P-up" },
+        { down: "P2-down", up: "P2-up" },
+      ] as const;
+
+      /** Every merge of `sequences` that keeps each one's own order. */
+      function interleavings(
+        sequences: ReadonlyArray<readonly Step[]>,
+      ): Step[][] {
+        if (sequences.every((sequence) => sequence.length === 0)) return [[]];
+        return sequences.flatMap((sequence, index) => {
+          const [first, ...rest] = sequence;
+          if (first === undefined) return [];
+          const left = sequences.map((other, at) =>
+            at === index ? rest : other,
+          );
+          return interleavings(left).map((tail) => [first, ...tail]);
+        });
+      }
+
+      function isPersonStep(step: Step): step is PersonStep {
+        return step.startsWith("P");
+      }
+
+      function isAgentStep(step: Step): step is AgentStep {
+        return step === "A-down" || step === "A-up";
+      }
+
+      /** Plays one ordering, then a plain click by each sender. */
+      async function play(steps: readonly Step[], ordering: Ordering) {
+        const tab = await aimedTab({ ...PLAIN, moved: false });
+        const { viewport, entry, presentations, onLayoutLost } = tab.harness;
+        // The scale Chromium places the mouse by: the last the window drew.
+        let drawn = tab.enlarged;
+        const report = viewport.reportPresentation.bind(viewport);
+        viewport.reportPresentation = (windowId, result) => {
+          if (result.applied)
+            drawn =
+              presentations.find(
+                (presentation) => presentation.requestId === result.requestId,
+              )?.densityScale ?? 1;
+          report(windowId, result);
+        };
+        onLayoutLost(() => {
+          drawn = 1;
+        });
+        /** The scale drawn as each event set off for the page. */
+        const scales = new Map<MouseInputEvent, number>();
+        tab.sent.mockImplementation((mouse) => {
+          scales.set(mouse, drawn);
+          tab.deliver(mouse);
+        });
+        const deliver = (mouse: MouseInputEvent): MouseInputEvent => {
+          scales.set(mouse, drawn);
+          tab.deliver(mouse);
+          return mouse;
+        };
+        const personEvent = (step: PersonStep, button: Button) => {
+          tab.pointAt(PERSON_AT[step]);
+          // `step` goes with the event into every copy that is sent on.
+          return { ...tab.event(TYPES[step], drawn), button, step };
+        };
+        /** The pointer has moved on by the time the release is read. */
+        const lateRelease = () => {
+          const up = personEvent("P-up", "left");
+          tab.pointAt({ x: DRAG_END.x + 10, y: DRAG_END.y });
+          return up;
+        };
+        const agentEvent = (step: AgentStep, button: Button) => ({
+          type: TYPES[step],
+          button,
+          ...AGENT_AT[step],
+          globalX: 0,
+          globalY: 0,
+          step,
+        });
+        const stepOf = (mouse: MouseInputEvent): string =>
+          "step" in mouse ? String(mouse.step) : "";
+
+        const made = new Map<string, PersonStep>(
+          steps.filter(isPersonStep).map((step) => [step, step]),
+        );
+        const agents: MouseInputEvent[] = [];
+        let answer: (applied: boolean) => void = () => undefined;
+        let applied = Promise.resolve();
+        let isChanging = false;
+        /** The person's button events held, and those their page took along. */
+        let held: PersonStep[] = [];
+        let gone: PersonStep[] = [];
+        /** Releases sent after their page: no point of theirs can be right. */
+        let orphaned: string[] = [];
+        /** How often a held press was given up. */
+        let givenUp = 0;
+        const holdsPress = (): boolean =>
+          held.some((step) => TYPES[step] === "mouseDown");
+        for (const step of steps) {
+          if (step === "size-begins") {
+            const asked = tab.keepAnswer(ordering.change !== "fails");
+            applied = viewport
+              .apply(entry, {
+                ...PHONE_INPUT,
+                geometry: { width: 390, height: 800, dpr: 3 },
+                revision: 2,
+              })
+              .then(
+                () => undefined,
+                () => undefined,
+              );
+            answer = await asked;
+            isChanging = true;
+          } else if (step === "page-replaced") {
+            viewport.noteDocumentReplaced(entry);
+            // A held press goes with its page, and its release with it. A
+            // release alone was for a press the page had, and goes at once.
+            const alone = (step: PersonStep): boolean =>
+              CLICKS.some(
+                ({ down, up }) => step === up && !held.includes(down),
+              );
+            orphaned = held.filter(alone);
+            if (holdsPress()) {
+              gone = held.filter((step) => !alone(step));
+              givenUp += 1;
+            }
+            held = [];
+          } else if (step === "size-ends") {
+            if (ordering.change === "fails" && holdsPress()) {
+              gone = [...gone, ...held];
+              givenUp += 1;
+            }
+            answer(ordering.change === "lands");
+            await applied;
+            isChanging = false;
+          } else if (isPersonStep(step)) {
+            if (isChanging && step !== "P-move") held.push(step);
+            deliver(
+              step === "P-up" && ordering.release === "late"
+                ? lateRelease()
+                : personEvent(step, "left"),
+            );
+          } else if (isAgentStep(step)) {
+            agents.push(deliver(agentEvent(step, ordering.agent)));
+          }
+          if (!isChanging) await tab.settled();
+        }
+
+        const problems: string[] = [];
+        const got = tab.reached.map((mouse) => ({
+          mouse,
+          step: stepOf(mouse),
+          scale: scales.get(mouse) ?? drawn,
+        }));
+        const person = got.filter(({ step }) => step.startsWith("P"));
+        for (const { mouse, step, scale } of person) {
+          if (orphaned.includes(step)) continue;
+          // The plain clicks come later, so each of these is a step.
+          const at = PERSON_AT[made.get(step) ?? "P-down"];
+          const want = `${Math.round(at.x * scale)},${Math.round(at.y * scale)}`;
+          if (`${mouse.x},${mouse.y}` !== want)
+            problems.push(
+              `${step} landed at ${mouse.x},${mouse.y}, not ${want}`,
+            );
+        }
+        const reachedTimes = (wanted: PersonStep): number =>
+          person.filter(({ step }) => step === wanted).length;
+        for (const { down, up } of CLICKS) {
+          if (!steps.includes(down)) continue;
+          const presses = gone.includes(down) ? 0 : 1;
+          const releases = steps.includes(up) ? presses : 0;
+          if (reachedTimes(down) !== presses || reachedTimes(up) !== releases)
+            problems.push(
+              `person: ${reachedTimes(down)} ${down} and ${reachedTimes(up)} ${up}, not ${presses} and ${releases}`,
+            );
+        }
+        const drops = tab.observed.filter(
+          (told) => told === "dropped press",
+        ).length;
+        if (drops !== givenUp)
+          problems.push(`${drops} drops reported, not ${givenUp}`);
+        const agentsGot = got.filter(({ step }) => step.startsWith("A"));
+        if (
+          agentsGot.length !== agents.length ||
+          agentsGot.some(({ mouse }, index) => mouse !== agents[index])
+        )
+          problems.push(
+            `agent: sent ${agents.map(stepOf).join(" ")}, page got ${agentsGot
+              .map(({ mouse, step }) => `${step}@${mouse.x},${mouse.y}`)
+              .join(" ")}`,
+          );
+        // What the person's click came to, to compare with and without agent.
+        const personsClick = [
+          ...person.map(({ mouse, step }) => `${step}@${mouse.x},${mouse.y}`),
+          `${drops} dropped`,
+        ].join(" ");
+
+        await tab.settled();
+        for (const button of new Set<Button>(["left", ordering.agent])) {
+          for (const sender of ["person", "agent"] as const) {
+            const before = tab.reached.length;
+            const plain = (["down", "up"] as const).map((half) =>
+              deliver(
+                sender === "person"
+                  ? personEvent(`P-${half}`, button)
+                  : agentEvent(`A-${half}`, button),
+              ),
+            );
+            const passed = tab.reached.slice(before);
+            if (
+              passed.length !== 2 ||
+              passed[0] !== plain[0] ||
+              passed[1] !== plain[1]
+            )
+              problems.push(
+                `afterwards the ${sender}'s plain ${button} click came to ${passed
+                  .map((mouse) => `${mouse.type}@${mouse.x},${mouse.y}`)
+                  .join(" ")}`,
+              );
+            await tab.settled();
+          }
+        }
+        vi.clearAllTimers();
+        return { problems, personsClick };
+      }
+
+      const CHANGES = ["lands", "goes back", "fails"] as const;
+      // Every release against an agent on the same button. The other button,
+      // an agent that never releases, a replaced page and the second press
+      // each add one path, so they are not crossed with the rest.
+      const ORDERINGS: readonly Ordering[] = CHANGES.flatMap((change) =>
+        (
+          [
+            { release: "on time" },
+            { release: "late" },
+            { release: "never" },
+            { agentReleases: false },
+            { replaced: true },
+            { replaced: true, release: "never" },
+            { agent: "right" },
+            // The press held behind a release, with and without its page.
+            { release: "again", agentReleases: false },
+            { release: "again", agentReleases: false, replaced: true },
+          ] as const
+        ).map((differs) => ({
+          agent: "left" as const,
+          change,
+          release: "on time" as const,
+          agentReleases: true,
+          replaced: false,
+          ...differs,
+        })),
+      );
+
+      /** `steps` with the page replaced at each point of the size change. */
+      function withPageReplaced(steps: readonly Step[]): Step[][] {
+        const begins = steps.indexOf("size-begins");
+        return steps
+          .slice(begins + 1, steps.indexOf("size-ends") + 1)
+          .map((_, at) => steps.toSpliced(begins + 1 + at, 0, "page-replaced"));
+      }
+
+      /** A release read late that nothing tells apart from the agent's. */
+      function isAccepted(steps: readonly Step[], ordering: Ordering): boolean {
+        if (ordering.release !== "late" || ordering.agent !== "left")
+          return false;
+        const release = steps.indexOf("P-up");
+        const agentDown = steps.indexOf("A-down");
+        const agentUp = steps.indexOf("A-up");
+        return agentDown < release && (agentUp === -1 || agentUp > release);
+      }
+
+      function personSteps({ release, replaced }: Ordering): Step[] {
+        if (release === "again") return ["P-down", "P-up", "P2-down", "P2-up"];
+        // A replaced page is about what was held, which a move never is.
+        const drag: Step[] = replaced ? ["P-down"] : ["P-down", "P-move"];
+        if (release !== "never") drag.push("P-up");
+        return drag;
+      }
+
+      it.each(ORDERINGS)(
+        "keeps both clicks whole: agent's $agent button, change $change, person's release $release, agent releases $agentReleases, page replaced $replaced",
+        async (ordering) => {
+          vi.useFakeTimers();
+          const agent: Step[] = ["A-down"];
+          if (ordering.agentReleases) agent.push("A-up");
+          const change: Step[] = ["size-begins", "size-ends"];
+          const merged = interleavings([personSteps(ordering), agent, change]);
+          const orders = ordering.replaced
+            ? merged.flatMap(withPageReplaced)
+            : merged;
+          const alone = new Map<string, string>();
+          const problems: string[] = [];
+
+          for (const steps of orders) {
+            if (isAccepted(steps, ordering)) continue;
+            const without = steps.filter((step) => !isAgentStep(step));
+            const key = without.join(" ");
+            let expected = alone.get(key);
+            if (expected === undefined) {
+              expected = (await play(without, ordering)).personsClick;
+              alone.set(key, expected);
+            }
+            const played = await play(steps, ordering);
+            if (played.personsClick !== expected)
+              played.problems.push(
+                `person's click was "${played.personsClick}", alone "${expected}"`,
+              );
+            problems.push(
+              ...played.problems.map(
+                (problem) => `[${steps.join(" ")}] ${problem}`,
+              ),
+            );
+          }
+
+          expect(problems).toEqual([]);
+        },
+        120_000,
+      );
+    });
+
+    it("passes an agent's press and release after a dropped press whose own release never came", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab(PLAIN);
+      const answer = await tab.keepAnswer(false);
       tab.press(tab.enlarged);
       answer(false);
       await tab.settled();
@@ -5372,7 +6140,8 @@ describe("BrowserViewViewport phone density", () => {
         press: (tab: AimedTab): void => {
           tab.press(tab.enlarged);
         },
-        sentAt: { x: 200, y: 300 },
+        // Where the restored layout, enlarged again, has the pointer.
+        sentAt: { x: 250, y: 375 },
       },
       {
         label: "as it came, with no corner known",
@@ -5452,6 +6221,9 @@ describe("BrowserViewViewport phone density", () => {
     it("keeps the corner the mouse showed when the window's report has not moved", async () => {
       vi.useFakeTimers();
       const tab = await aimedTab({ ...PLAIN, dpr: 3 });
+      tab.pointAt({ x: UNDER.x - 20, y: UNDER.y });
+      tab.deliver(tab.event("mouseMove", tab.enlarged));
+      tab.pointAt(UNDER);
       // This move puts the page's corner 2 px right of the window's report.
       tab.deliver({
         ...tab.event("mouseMove", tab.enlarged),
@@ -5471,6 +6243,9 @@ describe("BrowserViewViewport phone density", () => {
       vi.useFakeTimers();
       const tab = await aimedTab(PLAIN);
       await tab.settled();
+      tab.pointAt({ x: UNDER.x - 20, y: UNDER.y });
+      tab.deliver(tab.event("mouseMove", 1));
+      tab.pointAt(UNDER);
       // This move shows the page 40 px right of where the report had it.
       tab.deliver({ ...tab.event("mouseMove", 1), x: UNDER.x - 40 });
       const asked = tab.keepAnswer(true);

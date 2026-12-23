@@ -22,11 +22,17 @@ import {
   type BrowserViewSend,
 } from "./browser-view-entry";
 import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
+import { isButtonless } from "./browser-view-agent-focus";
 import type { BrowserViewAnnotationHost } from "./browser-view-annotation-host";
 import type { BrowserViewDrawHolds } from "./browser-view-draw-holds";
 import { applyEntryZoom } from "./browser-view-entry-factory";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
-import { BrowserViewMouseAim } from "./browser-view-mouse-aim";
+import {
+  BrowserViewMouseAim,
+  buttonOf,
+  type MouseButton,
+  type MouseSender,
+} from "./browser-view-mouse-aim";
 
 const DENSITY_EPSILON = 1e-6;
 const DPR_READBACK_TOLERANCE = 1e-3;
@@ -48,7 +54,7 @@ const MAX_REFUSED_CHANGES = 3;
 const POINTED_FRAME_WORLD_ID = 1_013;
 
 interface PersonMouse {
-  buttonDown: boolean;
+  readonly buttonsDown: Set<MouseButton>;
   timer: NodeJS.Timeout | null;
   pointer: Point;
   movedAt: number;
@@ -338,22 +344,31 @@ export class BrowserViewViewport {
   }
 
   /**
-   * A mouse event about to reach `entry`'s page. Returns true for one that
-   * must not: a press or release placed by another scale than the page has,
-   * which is sent again at the right point.
+   * A mouse event about to reach `entry`'s page. Returns who sent it, or
+   * "taken" for one that must not reach the page: a press or release placed by
+   * another scale than the page has, which is sent again at the right point.
+   * `isPersonPress` for a press known to be the person's: made on the move, it
+   * is away from the pointer.
    */
-  takeGuestMouse(entry: BrowserViewEntry, mouse: MouseInputEvent): boolean {
+  takeGuestMouse(
+    entry: BrowserViewEntry,
+    mouse: MouseInputEvent,
+    isPersonPress: boolean,
+  ): MouseSender | "taken" {
     const aim = this.states.get(entry)?.mouseAim;
-    if (aim === undefined || this.phoneDensity === null) return false;
+    if (aim === undefined || this.phoneDensity === null) return "other";
+    // The press that guards the agent's focus is nobody's, wherever it lands.
+    if (isButtonEvent(mouse) && isButtonless(mouse)) return "other";
     const pointer = this.phoneDensity.pointerScreenPoint();
-    const isOwnRelease = mouse.type === "mouseUp" && aim.hasTaken(mouse);
-    if (!isOwnRelease && !isPersonMouse(mouse, pointer, true)) {
-      if (mouse.type === "mouseDown") aim.forgetPress(mouse);
-      return false;
-    }
+    const sender = aim.senderOf(
+      mouse,
+      isPersonPress ||
+        isPersonMouse(mouse, pointer, this.hasPointerMoved(pointer)),
+    );
+    if (sender === "other") return sender;
     if (mouse.type === "mouseMove" || aim.placement() === null)
       aim.locate(mouse);
-    return isButtonEvent(mouse) && aim.takeButton(mouse);
+    return isButtonEvent(mouse) && aim.takeButton(mouse) ? "taken" : sender;
   }
 
   /**
@@ -366,29 +381,26 @@ export class BrowserViewViewport {
    * Returns true for a release whose press never came: Chromium drops a press
    * made while the enlargement changes.
    */
-  noteGuestMouse(entry: BrowserViewEntry, mouse: MouseInputEvent): boolean {
+  noteGuestMouse(
+    entry: BrowserViewEntry,
+    mouse: MouseInputEvent,
+    sender: MouseSender,
+  ): boolean {
     if (this.phoneDensity === null) return false;
     // Read on every event, a leave and a tab no phone holds included: a move
     // handled late finds the pointer where it stopped, maybe where it last was.
     const pointer = this.phoneDensity.pointerScreenPoint();
-    const hasMoved =
-      this.lastPointer !== null && !isSamePoint(this.lastPointer, pointer);
+    const hasMoved = this.hasPointerMoved(pointer);
     this.lastPointer = pointer;
     const state = this.states.get(entry);
-    // Let go in the middle of a drag, the pointer is already elsewhere.
-    const isOwnRelease =
-      mouse.type === "mouseUp" && state?.personMouse?.buttonDown === true;
-    if (
-      state === undefined ||
-      !isPhoneHeld(state.confirmed) ||
-      !(isOwnRelease || isPersonMouse(mouse, pointer, hasMoved))
-    ) {
+    const isPersons = isButtonEvent(mouse)
+      ? sender === "person"
+      : isPersonMouse(mouse, pointer, hasMoved);
+    if (state === undefined || !isPhoneHeld(state.confirmed) || !isPersons) {
       return false;
     }
-    const lostPress =
-      mouse.type === "mouseUp" && state.personMouse?.buttonDown !== true;
     const use = (state.personMouse ??= {
-      buttonDown: false,
+      buttonsDown: new Set(),
       timer: null,
       pointer,
       movedAt: 0,
@@ -396,13 +408,18 @@ export class BrowserViewViewport {
     });
     use.pointer = pointer;
     use.movedAt = Date.now();
-    if (mouse.type === "mouseDown") use.buttonDown = true;
-    else if (mouse.type === "mouseUp") use.buttonDown = false;
+    if (mouse.type === "mouseDown") use.buttonsDown.add(buttonOf(mouse));
+    const lostPress =
+      mouse.type === "mouseUp" && !use.buttonsDown.delete(buttonOf(mouse));
     this.watchPersonMouse(entry, state);
     // A press does not start a switch: it would be lost in the middle of one,
     // and it takes the tab from the phone, which ends the enlargement anyway.
     if (mouse.type === "mouseMove") this.refreshDensity(entry, state);
     return lostPress;
+  }
+
+  private hasPointerMoved(pointer: Point): boolean {
+    return this.lastPointer !== null && !isSamePoint(this.lastPointer, pointer);
   }
 
   /**
@@ -417,7 +434,7 @@ export class BrowserViewViewport {
     const use = state.personMouse;
     if (use === null) return;
     if (use.timer !== null) clearTimeout(use.timer);
-    use.timer = use.buttonDown
+    use.timer = hasButtonDown(use)
       ? null
       : setTimeout(() => {
           const pointer =
@@ -463,7 +480,7 @@ export class BrowserViewViewport {
     const now = this.phoneDensity?.pointerScreenPoint() ?? pointer;
     if (
       state.personMouse !== use ||
-      use.buttonDown ||
+      hasButtonDown(use) ||
       use.movedAt !== movedAt ||
       !isSamePoint(now, pointer)
     ) {
@@ -522,7 +539,7 @@ export class BrowserViewViewport {
   ): BrowserViewElectronViewport | null {
     const requested = this.asRequested(state);
     if (
-      state.personMouse?.buttonDown === true ||
+      (state.personMouse !== null && hasButtonDown(state.personMouse)) ||
       requested === null ||
       requested.phoneDensity !== true ||
       !requested.remoteHolder ||
@@ -805,6 +822,11 @@ export class BrowserViewViewport {
     return work;
   }
 
+  /** The tab shows another document now. */
+  noteDocumentReplaced(entry: BrowserViewEntry): void {
+    this.states.get(entry)?.mouseAim.forgetHeld();
+  }
+
   /** Whether recovery changed page zoom after navigation published status. */
   refreshAfterNavigation(entry: BrowserViewEntry): Promise<boolean> {
     const state = this.states.get(entry);
@@ -864,6 +886,9 @@ export class BrowserViewViewport {
       ? await this.land(entry, state, {
           ...(this.asRequested(state) ?? confirmed),
           revision: state.latest.revision,
+        }).catch((error: unknown) => {
+          state.mouseAim.endChange(false);
+          throw error;
         })
       : current;
     if (confirmed.touch === true) {
@@ -1042,20 +1067,17 @@ export class BrowserViewViewport {
     state: ViewportEntry,
     input: BrowserViewElectronViewport,
   ): Promise<BrowserViewportGeometry> {
-    let hasLanded = false;
-    try {
-      const geometry = await withinViewportDeadline(
-        (signal) => this.applyNativeGeometry(entry, state, input, signal),
-        () =>
-          new ViewportNotDrawnError(
-            "The browser did not apply its viewport in time.",
-          ),
-      );
-      hasLanded = true;
-      return geometry;
-    } finally {
-      state.mouseAim.endChange(hasLanded);
-    }
+    const geometry = await withinViewportDeadline(
+      (signal) => this.applyNativeGeometry(entry, state, input, signal),
+      () =>
+        new ViewportNotDrawnError(
+          "The browser did not apply its viewport in time.",
+        ),
+    );
+    // After a failure the mouse waits for the caller, which lands the old
+    // layout, tears down or ends the change.
+    state.mouseAim.endChange(true);
+    return geometry;
   }
 
   private async applyNativeGeometry(
@@ -1408,6 +1430,10 @@ function frameAtScript(point: Point): string {
   }
   return found?.localName === "iframe" || found?.localName === "frame";
 })()`;
+}
+
+function hasButtonDown(use: PersonMouse): boolean {
+  return use.buttonsDown.size > 0;
 }
 
 function forgetPersonMouse(state: ViewportEntry): void {

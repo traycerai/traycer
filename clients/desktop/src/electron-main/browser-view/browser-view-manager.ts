@@ -635,10 +635,10 @@ export class BrowserViewManager {
       entries: this.entries,
       annotations: this.annotations,
       find: this.find,
-      observeGuestMouse: (entry, mouse) =>
-        this.viewport.noteGuestMouse(entry, mouse),
-      takeGuestMouse: (entry, mouse) =>
-        this.viewport.takeGuestMouse(entry, mouse),
+      observeGuestMouse: (entry, mouse, sender) =>
+        this.viewport.noteGuestMouse(entry, mouse, sender),
+      takeGuestMouse: (entry, mouse, isPersonPress) =>
+        this.viewport.takeGuestMouse(entry, mouse, isPersonPress),
       popups: this.popups,
       chords: this.chords,
       observePrimaryProfileOrigin: options.observePrimaryProfileOrigin,
@@ -700,6 +700,7 @@ export class BrowserViewManager {
       isRemoteDebuggingOn: options.isRemoteDebuggingOn,
       observeNavigation: (entry, event) => {
         this.nativeCapture.observeNavigation(entry, event);
+        if (event === "commit") this.viewport.noteDocumentReplaced(entry);
       },
       userActivation: this.userActivation,
     });

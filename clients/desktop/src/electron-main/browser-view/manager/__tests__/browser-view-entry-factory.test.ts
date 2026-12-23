@@ -101,6 +101,8 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
   const lostPresses = new WeakSet<MouseInputEvent>();
   // The events the page's density sends again itself.
   const taken = new WeakSet<MouseInputEvent>();
+  /** Whether each event was said to be the person's press, in order. */
+  const saidPersonPress: boolean[] = [];
   const navigations: string[] = [];
   const userActivation = new BrowserViewUserActivation(
     () => clock.now,
@@ -147,7 +149,10 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     noteCrashedGuest: () => undefined,
     observeDesktopInput: (_entry, trigger) => observed.push(trigger),
     observeGuestScroll: () => observed.push("scroll"),
-    takeGuestMouse: (_entry, mouse) => taken.has(mouse),
+    takeGuestMouse: (_entry, mouse, isPersonPress) => {
+      saidPersonPress.push(isPersonPress);
+      return taken.has(mouse) ? "taken" : "other";
+    },
     observeGuestMouse: (entry, mouse) => {
       mice.push({ entry, mouse });
       return lostPresses.has(mouse);
@@ -176,6 +181,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     mice,
     lostPresses,
     taken,
+    saidPersonPress,
     navigations,
     reports,
     reportedRefusals,
@@ -347,6 +353,27 @@ describe("BrowserViewEntryFactory", () => {
     expect(observed).toEqual([]);
   });
 
+  it.each([true, false])(
+    "tells the page's density whether a press is the person's (%s), and says it of no release",
+    (person) => {
+      const { agentFocus, contents, saidPersonPress } = createHarness(
+        { now: 0 },
+        false,
+      );
+      vi.spyOn(agentFocus, "takePress").mockReturnValue({
+        injected: false,
+        person,
+      });
+      const pass = { preventDefault: vi.fn() };
+      const at = { button: "left" as const, x: 1, y: 2 };
+
+      contents.emit("before-mouse-event", pass, { ...at, type: "mouseDown" });
+      contents.emit("before-mouse-event", pass, { ...at, type: "mouseUp" });
+
+      expect(saidPersonPress).toEqual([person, false]);
+    },
+  );
+
   it("does not observe an injected press as desktop input", () => {
     const { agentFocus, contents, observed } = createHarness({ now: 0 }, false);
     vi.spyOn(agentFocus, "takeInjectedPress").mockReturnValueOnce(true);
@@ -461,7 +488,7 @@ describe("BrowserViewEntryFactory", () => {
       observeDesktopInput: () => undefined,
       observeGuestScroll: () => undefined,
       observeGuestMouse: () => false,
-      takeGuestMouse: () => false,
+      takeGuestMouse: () => "other",
       isRemoteDebuggingOn: () => false,
       observeNavigation: () => undefined,
       userActivation: new BrowserViewUserActivation(

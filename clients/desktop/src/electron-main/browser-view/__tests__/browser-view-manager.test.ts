@@ -2147,6 +2147,92 @@ describe("BrowserViewManager native tab lifecycle", () => {
       source.stop();
     });
 
+    const NEXT_URL = "https://example.com/next";
+
+    it.each([
+      {
+        what: "the main frame commits another document",
+        isDropped: true,
+        navigate: (view: FakeWebContents): void => {
+          view.emit("did-frame-navigate", {}, NEXT_URL, 200, "OK", true, 1, 1);
+        },
+      },
+      {
+        what: "the page navigates in place",
+        isDropped: false,
+        navigate: (view: FakeWebContents): void => {
+          view.emit("did-navigate-in-page", {}, NEXT_URL, true, 1, 1);
+        },
+      },
+      {
+        what: "a subframe commits",
+        isDropped: false,
+        navigate: (view: FakeWebContents): void => {
+          view.emit("did-frame-navigate", {}, NEXT_URL, 200, "OK", false, 1, 2);
+        },
+      },
+    ])(
+      "drops or keeps a press held for a size change when $what",
+      async ({ navigate, isDropped }) => {
+        const { harness, capability, view, takeovers, source } =
+          await nativeTabWithTakeovers();
+        let size = { width: 375, height: 667, dpr: 2 };
+        vi.spyOn(view, "executeJavaScript").mockImplementation(() =>
+          Promise.resolve(size),
+        );
+        const resize = (revision: number) =>
+          harness.manager.applyElectronTabViewport({
+            ...capability,
+            connectionId: "connection-1",
+            revision,
+            intent: { mode: "fit" },
+            geometry: size,
+            touch: false,
+            remoteHolder: true,
+          });
+        await resize(1);
+        const { viewport } = harness.manager;
+        const report = viewport.reportPresentation.bind(viewport);
+        const asked = Promise.withResolvers<() => void>();
+        vi.spyOn(viewport, "reportPresentation").mockImplementationOnce(
+          (windowId, result) => {
+            asked.resolve(() => report(windowId, result));
+          },
+        );
+        size = { width: 390, height: 800, dpr: 2 };
+        const resized = resize(2);
+        const answer = await asked.promise;
+        const sent = vi.spyOn(view, "sendInputEvent");
+        const held = vi.fn();
+        // The person's press: at the system's pointer.
+        view.emit(
+          "before-mouse-event",
+          { preventDefault: held },
+          {
+            type: "mouseDown",
+            button: "left",
+            x: 1,
+            y: 2,
+            globalX: 0,
+            globalY: 0,
+          },
+        );
+        expect(held).toHaveBeenCalledTimes(1);
+
+        navigate(view);
+        answer();
+        await resized;
+
+        expect(sent.mock.calls.map(([mouse]) => mouse.type)).toEqual(
+          isDropped ? [] : ["mouseDown"],
+        );
+        expect(takeovers).toEqual(
+          isDropped ? [{ key: capability, trigger: "pointer" }] : [],
+        );
+        source.stop();
+      },
+    );
+
     it("takes the tab over at the press and reports the interaction to its surface window only at the release", async () => {
       const { harness, capability, view, takeovers, source } =
         await nativeTabWithTakeovers();

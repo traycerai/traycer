@@ -3,7 +3,16 @@ import type { MouseInputEvent, Point } from "electron";
 /** How far, in DIPs, a point may be from where the old placement would put it. */
 const AIM_SLACK = 3;
 
-type MouseButton = NonNullable<MouseInputEvent["button"]>;
+export type MouseButton = NonNullable<MouseInputEvent["button"]>;
+
+/** Someone else is an agent or a remote viewer. */
+export type MouseSender = "person" | "other";
+
+/**
+ * The page got the press as it was, or gets it after the change, or got it
+ * aimed from here, or never gets it.
+ */
+type PressOutcome = "passed" | "held" | "sent" | "dropped";
 
 const HELD_BUTTON = {
   left: "leftbuttondown",
@@ -41,10 +50,10 @@ export class BrowserViewMouseAim {
   private previous: PagePlacement | null = null;
   private isChanging = false;
   private held: MouseInputEvent[] = [];
-  /** The buttons whose press was sent from here, so their release is too. */
-  private readonly sentButtons = new Set<MouseButton>();
-  /** The buttons whose press was dropped, so their release is too. */
-  private readonly droppedButtons = new Set<MouseButton>();
+  /** What became of the person's presses, until their release. */
+  private readonly presses = new Map<MouseButton, PressOutcome>();
+  /** The buttons someone else has down. */
+  private readonly othersButtons = new Set<MouseButton>();
   private isSending = false;
 
   constructor(
@@ -87,19 +96,28 @@ export class BrowserViewMouseAim {
   }
 
   /**
-   * `hasLanded` when the page and its box have the new layout. After a failure
-   * nothing says which one the page has, and with no corner known no point can
-   * be told, so a press that was held is dropped. The release of a button the
-   * page has the press of still goes.
+   * `hasLanded` when the page and its box have the new layout. A refused change
+   * does not end here: the one that brings the old layout back does. When that
+   * fails too, nothing says which layout the page has, and with no corner known
+   * no point can be told, so a press that was held is dropped.
    */
   endChange(hasLanded: boolean): void {
     this.isChanging = false;
-    const canPlace = hasLanded && this.placed.corner !== null;
+    this.settleHeld(hasLanded && this.placed.corner !== null);
+  }
+
+  /** The page a held click was made on is gone, and the click goes with it. */
+  forgetHeld(): void {
+    this.settleHeld(false);
+  }
+
+  /** The release of a button the page has the press of goes in any case. */
+  private settleHeld(sendsPresses: boolean): void {
     let hasDropped = false;
     for (const mouse of this.held.splice(0)) {
       if (this.takeDroppedRelease(mouse)) continue;
-      if (mouse.type === "mouseDown" && !canPlace) {
-        this.droppedButtons.add(buttonOf(mouse));
+      if (mouse.type === "mouseDown" && !sendsPresses) {
+        this.presses.set(buttonOf(mouse), "dropped");
         hasDropped = true;
       } else this.sendAimed(mouse);
     }
@@ -126,23 +144,25 @@ export class BrowserViewMouseAim {
     this.placed = { ...this.placed, corner };
   }
 
-  /** Whether this has taken a press or release of the button of `mouse`. */
-  hasTaken(mouse: MouseInputEvent): boolean {
+  /**
+   * Who sent `mouse`. `isPersons` when the event itself tells. The person's
+   * release does not when the pointer has moved on: it is theirs while nobody
+   * else has the button down.
+   */
+  senderOf(mouse: MouseInputEvent, isPersons: boolean): MouseSender {
+    // An event sent from here comes by again, maybe with the pointer moved on.
+    if (this.isSending) return "person";
     const button = buttonOf(mouse);
-    return (
-      this.sentButtons.has(button) ||
-      this.droppedButtons.has(button) ||
-      this.held.some((held) => buttonOf(held) === button)
-    );
-  }
-
-  /** Someone else presses the button, so its next release is theirs. */
-  forgetPress(mouse: MouseInputEvent): void {
-    // A press sent from here comes by again, maybe with the pointer moved on.
-    if (this.isSending) return;
-    const button = buttonOf(mouse);
-    this.sentButtons.delete(button);
-    this.droppedButtons.delete(button);
+    if (isPersons) {
+      // With no press of theirs known, the one still open was theirs after all.
+      if (mouse.type === "mouseUp" && !this.presses.has(button))
+        this.othersButtons.delete(button);
+      return "person";
+    }
+    if (mouse.type === "mouseDown") this.othersButtons.add(button);
+    if (mouse.type !== "mouseUp" || this.othersButtons.delete(button))
+      return "other";
+    return this.presses.has(button) ? "person" : "other";
   }
 
   /** Whether the person's press or release goes on from here, not as it is. */
@@ -150,13 +170,15 @@ export class BrowserViewMouseAim {
     if (this.isSending) return false;
     if (this.takeDroppedRelease(mouse)) return true;
     const button = buttonOf(mouse);
-    // A new press: the last one's release may have gone elsewhere.
-    if (mouse.type === "mouseDown") this.sentButtons.delete(button);
+    const isPress = mouse.type === "mouseDown";
+    const isSentRelease = !isPress && this.presses.get(button) === "sent";
+    if (isPress) this.presses.set(button, this.isChanging ? "held" : "passed");
+    else this.presses.delete(button);
     if (this.isChanging) {
       this.held.push(mouse);
       return true;
     }
-    if (!this.sentButtons.has(button) && !this.isStale(mouse)) return false;
+    if (!isSentRelease && !this.isStale(mouse)) return false;
     this.sendAimed(mouse);
     return true;
   }
@@ -166,9 +188,10 @@ export class BrowserViewMouseAim {
    * ends what is remembered of its dropped press.
    */
   private takeDroppedRelease(mouse: MouseInputEvent): boolean {
-    return (
-      this.droppedButtons.delete(buttonOf(mouse)) && mouse.type === "mouseUp"
-    );
+    const button = buttonOf(mouse);
+    if (this.presses.get(button) !== "dropped") return false;
+    this.presses.delete(button);
+    return mouse.type === "mouseUp";
   }
 
   private isStale(mouse: MouseInputEvent): boolean {
@@ -191,8 +214,8 @@ export class BrowserViewMouseAim {
     const at = pointIn(this.placed, mouse);
     const button = buttonOf(mouse);
     const isPress = mouse.type === "mouseDown";
-    if (isPress) this.sentButtons.add(button);
-    else this.sentButtons.delete(button);
+    if (isPress) this.presses.set(button, "sent");
+    else this.presses.delete(button);
     this.isSending = true;
     try {
       this.send({
@@ -210,7 +233,7 @@ export class BrowserViewMouseAim {
   }
 }
 
-function buttonOf(mouse: MouseInputEvent): MouseButton {
+export function buttonOf(mouse: MouseInputEvent): MouseButton {
   return mouse.button ?? "left";
 }
 

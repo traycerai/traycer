@@ -38,6 +38,7 @@ import {
 } from "./browser-view-entry-registry";
 import type { NativeCaptureNavigationEvent } from "../capture/native-capture-source";
 import type { BrowserViewFind } from "./browser-view-find";
+import type { MouseSender } from "./browser-view-mouse-aim";
 import type {
   BrowserViewDesktopInput,
   BrowserViewGuestScrollPhase,
@@ -104,15 +105,18 @@ interface BrowserViewEntryFactoryOptions {
   readonly observeGuestMouse: (
     entry: BrowserViewEntry,
     mouse: MouseInputEvent,
+    sender: MouseSender,
   ) => boolean;
   /**
-   * Asked first. True for a press or release that must not reach the guest:
-   * it was placed by another scale than the page has, and is sent again.
+   * Asked first: who sent the event, or "taken" for a press or release that
+   * must not reach the guest. It was placed by another scale than the page
+   * has, and is sent again.
    */
   readonly takeGuestMouse: (
     entry: BrowserViewEntry,
     mouse: MouseInputEvent,
-  ) => boolean;
+    isPersonPress: boolean,
+  ) => MouseSender | "taken";
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -165,11 +169,13 @@ export class BrowserViewEntryFactory {
   private readonly observeGuestMouse: (
     entry: BrowserViewEntry,
     mouse: MouseInputEvent,
+    sender: MouseSender,
   ) => boolean;
   private readonly takeGuestMouse: (
     entry: BrowserViewEntry,
     mouse: MouseInputEvent,
-  ) => boolean;
+    isPersonPress: boolean,
+  ) => MouseSender | "taken";
   private readonly isRemoteDebuggingOn: () => boolean;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -251,7 +257,16 @@ export class BrowserViewEntryFactory {
           );
         },
         "before-mouse-event": (event: Event, mouse: MouseInputEvent): void => {
-          if (this.takeGuestMouse(entry, mouse)) {
+          const press =
+            mouse.type === "mouseDown" && !isButtonless(mouse)
+              ? this.agentFocus.takePress(entry)
+              : null;
+          const sender = this.takeGuestMouse(
+            entry,
+            mouse,
+            press?.person === true,
+          );
+          if (sender === "taken") {
             event.preventDefault();
             return;
           }
@@ -260,11 +275,10 @@ export class BrowserViewEntryFactory {
             event.preventDefault();
             return;
           }
-          const lostPress = this.observeGuestMouse(entry, mouse);
+          const lostPress = this.observeGuestMouse(entry, mouse, sender);
           if (lostPress && pressed === undefined) beginPress(mouse.button);
           if (mouse.type === "mouseUp") return releasePress(mouse.button);
-          if (mouse.type !== "mouseDown" || isButtonless(mouse)) return;
-          const press = this.agentFocus.takePress(entry);
+          if (press === null) return;
           if (press.person) {
             this.userActivation.activated(entry);
             this.userActivation.tileInput(entry, "press");
