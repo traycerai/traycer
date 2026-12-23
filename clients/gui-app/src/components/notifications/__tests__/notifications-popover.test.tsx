@@ -3576,6 +3576,37 @@ describe("NotificationsPopover", () => {
     expect(markAllReadButton().disabled).toBe(false);
   });
 
+  it.each([
+    { name: "an ordinary row", row: cloudDone("entry", null), disabled: false },
+    {
+      name: "only a review queue, which the cloud itself ends,",
+      row: cloudReviewPending("entry"),
+      disabled: true,
+    },
+  ])(
+    "over a cloud reconnect with $name unread, Mark all read has disabled $disabled",
+    async ({ row, disabled }) => {
+      notificationFeedMode.value = "cloud";
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [row],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        version: 9,
+      });
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+      const captured: TargetCapture = {
+        epicId: null,
+        tabId: null,
+        focusArtifactId: null,
+        focusThreadId: null,
+      };
+      const { router } = buildRouterWithCapture(captured, () => undefined);
+      renderRouter(router);
+
+      await screen.findByTestId("notification-entry");
+      expect(markAllReadButton().disabled).toBe(disabled);
+    },
+  );
+
   it("disables Mark all read when the host's only unread row is one the cloud-mode list leaves out", async () => {
     notificationFeedMode.value = "cloud";
     bindHostClient();

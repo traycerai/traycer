@@ -311,6 +311,13 @@ function cloudDone(
   };
 }
 
+/** `reset` keeps the reads still owed, which outlive a stream session. */
+function resetCloudStore(): void {
+  const store = useCloudNotificationsStore.getState();
+  store.dropOccurrenceReads(Object.keys(store.occurrenceReads));
+  store.reset();
+}
+
 /** A team's waiting review count: ended only by the cloud, never by a client. */
 function cloudReviewPending(
   entryId: string,
@@ -530,7 +537,7 @@ describe("useMergedNotificationsActions markAllAsRead composition", () => {
     vi.mocked(toastFromHostError).mockClear();
     vi.mocked(toast.error).mockClear();
     __resetHostNotificationsStoreForTests();
-    useCloudNotificationsStore.getState().reset();
+    resetCloudStore();
     // An opened session for the signed-in account owns the rows seeded below.
     useCloudNotificationsStore.setState({ accountId: "user-actions" });
     __resetAppLocalNotificationsStoreForTests();
@@ -993,7 +1000,7 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     // The feed version is monotonic within a session, so a snapshot below the
     // one already applied is dropped as a stale frame. Leaking it across tests
     // would silently swallow the next test's seed.
-    useCloudNotificationsStore.getState().reset();
+    resetCloudStore();
     // An opened session for the signed-in account owns the rows seeded below.
     useCloudNotificationsStore.setState({ accountId: "user-actions" });
     __resetAppLocalNotificationsStoreForTests();
@@ -1523,13 +1530,15 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
       String(call[0]).startsWith("host.notifications.cloudFeed."),
     );
     expect(cloudCalls).toEqual([]);
-    // Not even marked read locally: an optimistic read the write never sent
-    // would be a lie the next snapshot reverts.
+    // The reads are kept, to go out once the session holds a verdict again.
+    const cloudState = useCloudNotificationsStore.getState();
+    expect(Object.keys(cloudState.occurrenceReads)).toEqual([
+      "entry-a",
+      "entry-b",
+    ]);
     expect(
-      useCloudNotificationsStore.getState().rows[
-        cloudNotificationFeedId("entry-a")
-      ]?.entry.readAt,
-    ).toBeNull();
+      Object.values(cloudState.rows).map((row) => typeof row?.entry.readAt),
+    ).toEqual(["number", "number"]);
   });
 
   it("captures clear-all at the observed version while a newer entry survives", async () => {
@@ -1955,7 +1964,7 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     });
   });
 
-  it("retains an optimistic read marker until a later snapshot reconciles an unavailable command", async () => {
+  it("keeps a read the cloud could not take until a later send applies it", async () => {
     bindHostClient();
     notificationFeedMode.value = "cloud";
     hostRequestMock.mockImplementation((method: string) => {
@@ -1985,13 +1994,10 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
 
     await waitFor(() => {
       expect(
-        useCloudNotificationsStore.getState().mutationOverlay.entryReads[
-          "entry-a"
-        ],
-      ).toBeUndefined();
+        useCloudNotificationsStore.getState().occurrenceReads["entry-a"],
+      ).toMatchObject({ accountId: "user-actions", delivery: "pending" });
     });
-    // A write refusal never degrades the read stream's connectionState, and
-    // the painted optimistic marker stays until a later snapshot reconciles.
+    // A write refusal never degrades the read stream's connectionState.
     expect(useCloudNotificationsStore.getState().connectionState).toBe(
       "connected",
     );
@@ -2009,7 +2015,71 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
         version: 11,
       });
     });
-    expect(result.current.row?.readAt).toBeNull();
+    expect(result.current.row?.readAt).toBeTypeOf("number");
+    expect(useCloudNotificationsStore.getState().summary?.unreadCount).toBe(0);
+
+    act(() => {
+      const store = useCloudNotificationsStore.getState();
+      store.observeOccurrenceDelivery("served");
+      const attempt = store.beginOccurrenceReadAttempt("entry-a");
+      if (attempt === null) throw new Error("expected a kept read to send");
+      store.finishOccurrenceReadAttempt({
+        entryId: "entry-a",
+        attempt,
+        applied: true,
+      });
+    });
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+    expect(
+      useCloudNotificationsStore.getState().mutationOverlay.entryReads,
+    ).toEqual({});
+  });
+
+  it.each([
+    {
+      name: "is refused",
+      answer: (): Promise<unknown> =>
+        Promise.resolve({ status: "unavailable", version: null }),
+    },
+    {
+      name: "fails",
+      answer: (): Promise<unknown> =>
+        Promise.reject(new Error("transient write failure")),
+    },
+  ])("keeps every read of a mark-all that $name", async ({ answer }) => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    hostRequestMock.mockImplementation((method: string) =>
+      method === "host.notifications.cloudFeed.markAllRead"
+        ? answer()
+        : defaultHostRequest(method),
+    );
+    const snapshot = {
+      rows: [cloudDone("entry-a", 1, null), cloudDone("entry-b", 2, null)],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+    };
+    useCloudNotificationsStore
+      .getState()
+      .applySnapshot({ ...snapshot, version: 10 });
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.markAllAsRead();
+    });
+
+    await waitFor(() => {
+      expect(
+        Object.keys(useCloudNotificationsStore.getState().occurrenceReads),
+      ).toEqual(["entry-a", "entry-b"]);
+    });
+    act(() => {
+      useCloudNotificationsStore
+        .getState()
+        .applySnapshot({ ...snapshot, version: 11 });
+    });
+    expect(useCloudNotificationsStore.getState().summary?.unreadCount).toBe(0);
   });
 
   it("does not acknowledge a retained v1 row while cloud is authoritative", () => {
@@ -2283,12 +2353,15 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     ).toBeTypeOf("number");
   });
 
-  it("marks renderer-local failures read without mutating a reconnecting cloud feed", () => {
+  it("marks every listed row read over a reconnecting cloud feed, except one the cloud ends", () => {
     bindHostClient();
     notificationFeedMode.value = "cloud";
     useCloudNotificationsStore.getState().applySnapshot({
-      rows: [cloudDone("entry-a", 1, null)],
-      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      rows: [
+        cloudDone("entry-a", 1, null),
+        cloudReviewPending("review-pending"),
+      ],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 1 },
       version: 10,
     });
     useCloudNotificationsStore.getState().setConnectionState("reconnecting");
@@ -2314,6 +2387,9 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
       useAppLocalNotificationsStore.getState().byId["terminal-crash"].readAt,
     ).toBeTypeOf("number");
     expect(useCloudNotificationsStore.getState().summary?.unreadCount).toBe(1);
+    expect(
+      Object.keys(useCloudNotificationsStore.getState().occurrenceReads),
+    ).toEqual(["entry-a"]);
     expect(hostRequestMock).not.toHaveBeenCalled();
   });
 
