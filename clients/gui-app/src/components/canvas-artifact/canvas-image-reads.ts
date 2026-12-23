@@ -1,12 +1,9 @@
 import { useImageWaitsForComputer } from "@/hooks/agent/use-image-waits-for-computer";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { canImageStillCome } from "@/lib/attachments/can-image-still-come";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { ArtifactReadSpanResult } from "@/lib/sandbox/artifact-serving";
 import { waitUnlessAborted } from "@/lib/wait-unless-aborted";
-import {
-  HostRpcError,
-  isTransientHostRpcFailure,
-} from "@traycer-clients/shared/host-transport/host-messenger";
 
 export const IMAGE_LOADING = "Loading image…";
 export const IMAGE_UNAVAILABLE = "Image unavailable";
@@ -22,13 +19,16 @@ export const UNAVAILABLE_RETRY_MS = 60_000;
 
 /**
  * `refused` is an answer: the picture is not there. `unanswered` is not: the
- * computer could not be reached, or it does not hold the bytes yet.
+ * computer could not be reached, refused the connection, or does not hold the
+ * bytes yet.
  */
 export type ImageMiss = "refused" | "unanswered";
 
 function isUnanswered(error: unknown): boolean {
-  if (error instanceof HostRpcError) return isTransientHostRpcFailure(error);
-  return error instanceof DOMException && error.name === "AbortError";
+  return (
+    canImageStillCome(error) ||
+    (error instanceof DOMException && error.name === "AbortError")
+  );
 }
 
 export async function readImageSpan(

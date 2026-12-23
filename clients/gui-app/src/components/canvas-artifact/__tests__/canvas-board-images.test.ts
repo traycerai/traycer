@@ -1,4 +1,3 @@
-import { CANVAS_STYLE_PROPERTIES } from "@/lib/sandbox/canvas-bridge";
 import {
   afterEach,
   beforeEach,
@@ -8,9 +7,15 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
-import type { CanvasImageState } from "@/lib/sandbox/canvas-bridge";
+import {
+  CANVAS_STYLE_PROPERTIES,
+  type CanvasImageState,
+} from "@/lib/sandbox/canvas-bridge";
 import { BoardImages } from "../canvas-board-images";
 
 const MINUTE = 60_000;
@@ -27,6 +32,21 @@ function unreachable(): HostTransportFailureError {
     requestId: "request-1",
     method: "epic.readArtifactObject",
     fatalDetails: null,
+  });
+}
+
+function connectionRefused(): HostRpcError {
+  return new HostRpcError({
+    code: "RPC_ERROR",
+    message: "The read failed.",
+    requestId: "request-1",
+    method: "epic.readArtifactObject",
+    fatalDetails: {
+      code: "UNAUTHORIZED",
+      reason: "Host access was revoked",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
   });
 }
 
@@ -73,6 +93,14 @@ describe("BoardImages", () => {
     const asked = read.mock.calls.length;
     await pass(10 * MINUTE);
     expect(read).toHaveBeenCalledTimes(asked);
+  });
+
+  it("keeps loading while the computer refuses the connection", async () => {
+    const { images, read, last } = board();
+    read.mockRejectedValue(connectionRefused());
+    images.failed(PLAN, FILE);
+    await pass(10 * MINUTE);
+    expect(last()).toEqual({ src: PLAN, words: LOADING });
   });
 
   it("says that a deleted picture is unavailable, and asks on about once a minute", async () => {
