@@ -1,12 +1,6 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import type { OwedSource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import {
-  AcknowledgedBodyCutReader,
-  type CapturedRendererBodyCut,
-  type RendererBodyCutRef,
-} from "../renderer-body-cut";
 import {
   stageArtifactBodyReplay,
   stageBodyObligation,
@@ -14,6 +8,36 @@ import {
 import type { BodyBlockTarget } from "@/lib/editor/place-uncovered-body-changes";
 import { BodyCarryAttempt, OwedBodyWork } from "../owed-body-work";
 import { stageBodyCarries } from "../stage-body-carries";
+import {
+  type Held,
+  type Node,
+  P,
+  Writer,
+  appendAt,
+  artifactId,
+  base,
+  binding,
+  bodyName,
+  build,
+  copy,
+  hardBreakAt,
+  history,
+  html,
+  insertedText,
+  lines,
+  list,
+  newClients,
+  paths,
+  replica,
+  seeded,
+  shape,
+  stage,
+  swapFirstTwo,
+  table,
+  typed,
+  withParagraph,
+  writerOf,
+} from "./held-own-words-harness";
 
 const counts = vi.hoisted(() => ({ blockKeyReads: 0 }));
 
@@ -30,293 +54,6 @@ vi.mock("@/lib/editor/place-uncovered-body-changes", async (importOriginal) => {
     },
   };
 });
-
-const artifactId = "held-own-words";
-const bodyName = artifactBodyFragmentName(artifactId);
-const history = "history";
-const binding = "binding";
-const base = "Draft notes";
-const typed = "abcdefgh";
-
-interface Node {
-  readonly name: string;
-  readonly text?: string;
-  readonly children?: readonly Node[];
-}
-
-const P = (text: string): Node => ({ name: "paragraph", text });
-const list = (...items: string[]): Node => ({
-  name: "bulletList",
-  children: items.map((item) => ({ name: "listItem", children: [P(item)] })),
-});
-const table = (...cells: string[]): Node => ({
-  name: "table",
-  children: [
-    {
-      name: "tableRow",
-      children: cells.map((cell) => ({
-        name: "tableCell",
-        children: [P(cell)],
-      })),
-    },
-  ],
-});
-
-function build(node: Node): Y.XmlElement {
-  const element = new Y.XmlElement(node.name);
-  if (node.children !== undefined) element.insert(0, node.children.map(build));
-  else if (node.text !== undefined && node.text !== "")
-    element.insert(0, [new Y.XmlText(node.text)]);
-  return element;
-}
-
-function html(node: Node): string {
-  const inner =
-    node.children === undefined
-      ? (node.text ?? "")
-      : node.children.map(html).join("");
-  const tag = node.name.toLowerCase();
-  return `<${tag}>${inner}</${tag}>`;
-}
-
-/** Numbers from 0 to 1, the same ones on every run (mulberry32). */
-function seeded(seed: number): () => number {
-  let state = seed;
-  return () => {
-    state = (state + 0x6d2b79f5) | 0;
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
-    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
-  };
-}
-
-function replica(client: number, nodes: readonly Node[]): Y.Doc {
-  const doc = new Y.Doc({ guid: history });
-  doc.clientID = client;
-  onTestFinished(() => doc.destroy());
-  doc.getXmlFragment(bodyName).insert(0, nodes.map(build));
-  return doc;
-}
-
-function copy(doc: Y.Doc, client: number): Y.Doc {
-  const next = new Y.Doc({ guid: history });
-  next.clientID = client;
-  onTestFinished(() => next.destroy());
-  Y.applyUpdate(next, Y.encodeStateAsUpdate(doc));
-  return next;
-}
-
-function render(parent: Y.XmlFragment): string[] {
-  return Array.from({ length: parent.length }, (_, index) => {
-    const child = parent.get(index);
-    if (child instanceof Y.XmlText) return child.toJSON();
-    if (!(child instanceof Y.XmlElement)) throw new Error("expected element");
-    const tag = child.nodeName.toLowerCase();
-    return `<${tag}>${render(child).join("")}</${tag}>`;
-  });
-}
-
-function shape(doc: Y.Doc): string[] {
-  return render(doc.getXmlFragment(bodyName));
-}
-
-function withParagraph(
-  doc: Y.Doc,
-  path: readonly number[],
-  visit: (paragraph: Y.XmlFragment) => void,
-): void {
-  let node: Y.XmlFragment = doc.getXmlFragment(bodyName);
-  for (const index of path) {
-    const child = node.get(index);
-    if (!(child instanceof Y.XmlElement)) throw new Error("expected element");
-    node = child;
-  }
-  if (!(node instanceof Y.XmlElement)) throw new Error("expected paragraph");
-  visit(node);
-}
-
-/** A theirs-side change: someone else typed `text` at the end of a paragraph. */
-function appendAt(doc: Y.Doc, path: readonly number[], text: string): void {
-  withParagraph(doc, path, (paragraph) => {
-    const leaf = paragraph.get(0);
-    if (leaf instanceof Y.XmlText) leaf.insert(leaf.length, text);
-    else paragraph.insert(0, [new Y.XmlText(text)]);
-  });
-}
-
-/** A theirs-side change: someone else ended a paragraph with a hard break. */
-function hardBreakAt(doc: Y.Doc, path: readonly number[]): void {
-  withParagraph(doc, path, (paragraph) =>
-    paragraph.insert(paragraph.length, [new Y.XmlElement("hardBreak")]),
-  );
-}
-
-/** A theirs-side change: someone else moved the first paragraph below the second. */
-function swapFirstTwo(doc: Y.Doc): void {
-  const body = doc.getXmlFragment(bodyName);
-  const first = body.get(0);
-  if (!(first instanceof Y.XmlElement)) throw new Error("expected element");
-  const moved = first.clone();
-  doc.transact(() => {
-    body.delete(0, 1);
-    body.insert(1, [moved]);
-  });
-}
-
-interface Held {
-  readonly sequence: number;
-  readonly raw: Uint8Array;
-  readonly capture: CapturedRendererBodyCut;
-  readonly cut: RendererBodyCutRef;
-}
-
-/** The writer: one document, one captured renderer edit per key. */
-class Writer {
-  readonly held: Held[] = [];
-  private readonly reader = new AcknowledgedBodyCutReader();
-  private next: number;
-
-  constructor(
-    readonly doc: Y.Doc,
-    first: number,
-  ) {
-    this.next = first;
-    onTestFinished(() => this.reader.destroy());
-  }
-
-  edit(mutate: () => void): void {
-    const sequence = this.next++;
-    const basis = { previous: null, update: Y.encodeStateAsUpdate(this.doc) };
-    const before = Y.encodeStateVector(this.doc);
-    this.doc.transact(mutate);
-    const raw = Y.encodeStateAsUpdate(this.doc, before);
-    const capture = this.reader.capture(history, sequence, basis, raw);
-    this.held.push({
-      sequence,
-      raw,
-      capture,
-      cut: {
-        artifactId,
-        binding,
-        cutId: String(sequence),
-        attachment: "old",
-        sequence,
-        capture: () => capture,
-        state: () => "recoverable",
-        isOwed: () => true,
-        workerAttachment: () => null,
-        retire: () => {},
-      },
-    });
-  }
-
-  type(path: readonly number[], keys: string): void {
-    for (const key of keys) this.edit(() => appendAt(this.doc, path, key));
-  }
-
-  backspace(path: readonly number[]): void {
-    this.edit(() => {
-      withParagraph(this.doc, path, (paragraph) => {
-        const leaf = paragraph.get(0);
-        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
-        leaf.delete(leaf.length - 1, 1);
-      });
-    });
-  }
-
-  enter(index: number): void {
-    this.edit(() =>
-      this.doc.getXmlFragment(bodyName).insert(index, [build(P(""))]),
-    );
-  }
-}
-
-const paths = ["install", "carry"] as const;
-type Path = (typeof paths)[number];
-
-/** Place held edits on a copy of `head`, returning the head after the write. */
-function stage(
-  path: Path,
-  head: Y.Doc,
-  held: readonly Held[],
-  work: OwedBodyWork,
-): {
-  readonly after: Y.Doc;
-  readonly update: Uint8Array | null;
-  readonly attempt: BodyCarryAttempt | null;
-} {
-  const candidate = copy(head, 901);
-  let update: Uint8Array | null;
-  let attempt: BodyCarryAttempt | null = null;
-  if (path === "install") {
-    const settled = stageBodyObligation({
-      key: artifactId,
-      fresh: candidate,
-      work,
-      sources: [],
-      edits: held.map(({ sequence, raw, cut }) => ({
-        source: { docGuid: history, attachment: "old" },
-        sequence,
-        update: raw,
-        cut,
-      })),
-      target: { docGuid: history, attachment: "fresh", hold: "fresh-hold" },
-      previous: null,
-    });
-    update = settled === null ? null : settled.update;
-  } else {
-    attempt = new BodyCarryAttempt();
-    const staged = stageBodyCarries(
-      artifactId,
-      {
-        candidate,
-        authority: Y.snapshot(head),
-        attempt,
-      },
-      held.map(({ capture, cut }) => ({
-        work,
-        sourceBinding: binding,
-        source: capture,
-        authored: cut,
-      })),
-    );
-    expect(staged.unplacedCarries).toEqual([]);
-    update = staged.update;
-  }
-  if (update !== null && update.byteLength === 0) update = null;
-  const after = copy(head, 902);
-  if (update !== null) Y.applyUpdate(after, update);
-  return { after, update, attempt };
-}
-
-/** The text a staged update inserts. It must be plain inserted text only. */
-function insertedText(update: Uint8Array | null): string {
-  if (update === null) return "";
-  const { structs, ds } = Y.decodeUpdate(update);
-  expect(ds.clients.size).toBe(0);
-  return structs
-    .map((struct) => {
-      if (!(struct instanceof Y.Item)) throw new Error("expected an item");
-      if (!(struct.content instanceof Y.ContentString))
-        throw new Error("expected inserted text");
-      return struct.content.str;
-    })
-    .join("");
-}
-
-function newClients(head: Y.Doc, update: Uint8Array | null): number {
-  if (update === null) return 0;
-  const known = Y.decodeStateVector(Y.encodeStateVector(head));
-  return new Set(
-    Y.decodeUpdate(update)
-      .structs.map(({ id }) => id.client)
-      .filter((client) => !known.has(client)),
-  ).size;
-}
-
-function writerOf(nodes: readonly Node[]): Writer {
-  return new Writer(replica(101, nodes), 1);
-}
 
 describe.each(paths)("held own words on the %s path", (path) => {
   it.each([0, 1, 4, typed.length])(
@@ -618,16 +355,6 @@ describe.each(paths)("held own words on the %s path", (path) => {
       readonly base: readonly string[];
       readonly head: readonly string[];
     }
-    const lines = (client: number, [first, ...rest]: readonly string[]) => {
-      const doc = replica(client, [P(first)]);
-      for (const line of rest) {
-        hardBreakAt(doc, [0]);
-        withParagraph(doc, [0], (paragraph) =>
-          paragraph.insert(paragraph.length, [new Y.XmlText(line)]),
-        );
-      }
-      return doc;
-    };
     const typeWord = (
       before: readonly string[],
       word: string,
@@ -791,132 +518,6 @@ describe.each(paths)("held own words on the %s path", (path) => {
       expect(text).toContain(" local");
     });
 
-    describe("with a word formatted in between", () => {
-      const marks = {
-        bold: { bold: {} },
-        link: { link: { href: "https://x.io" } },
-      };
-      const withLeaf = (doc: Y.Doc, change: (leaf: Y.XmlText) => void): void =>
-        withParagraph(doc, [0], (paragraph) => {
-          const leaf = paragraph.get(0);
-          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
-          change(leaf);
-        });
-      /** Types `keys` behind `before`, and after `first` of them formats
-       * `word`, in the edit that types the next key where `together`. The head
-       * has the format only where `isKept`. */
-      const formattedOn = (input: {
-        readonly before: string;
-        readonly keys: string;
-        readonly word: string;
-        readonly mark: keyof typeof marks;
-        readonly first: number;
-        readonly together: boolean;
-        readonly head: string;
-        readonly isKept: boolean;
-      }): string => {
-        const { before, keys, word, mark, first, together, head } = input;
-        const writer = new Writer(lines(101, [before]), 1);
-        const format = (doc: Y.Doc, text: string): void =>
-          withLeaf(doc, (leaf) =>
-            leaf.format(text.indexOf(word), word.length, marks[mark]),
-          );
-        const type = (at: number): void =>
-          withLeaf(writer.doc, (leaf) =>
-            leaf.insert(before.length + at, keys[at], {}),
-          );
-        for (let at = 0; at < keys.length; at++) {
-          if (at === first && !together)
-            writer.edit(() => format(writer.doc, before + keys));
-          writer.edit(() => {
-            type(at);
-            if (at === first && together) format(writer.doc, before + keys);
-          });
-        }
-        const served = lines(201, [head]);
-        if (input.isKept) format(served, head);
-        const { after } = stage(path, served, writer.held, new OwedBodyWork());
-        return shape(after).join("");
-      };
-
-      it.each([
-        ["in front", 0, "peer alpha bravo local more"],
-        ["behind", 0, "alpha bravo local more peer"],
-        ["behind, amid the words", 4, "alpha bravo local more peer"],
-      ])(
-        "stay once where another person took the bold off and typed %s",
-        (_, first, head) => {
-          expect(
-            formattedOn({
-              before: "alpha bravo",
-              keys: " local more",
-              word: "alpha",
-              mark: "bold",
-              first,
-              together: false,
-              head,
-              isKept: false,
-            }),
-          ).toBe(
-            `<paragraph>${head.replace("alpha", "<bold>alpha</bold>")}</paragraph>`,
-          );
-        },
-      );
-
-      it("stay once where the space behind an address made it a link, and another person took the link off", () => {
-        const address = "https://x.io";
-        const head = `see ${address} for more peer`;
-        expect(
-          formattedOn({
-            before: "see",
-            keys: ` ${address} for more`,
-            word: address,
-            mark: "link",
-            first: ` ${address}`.length,
-            together: true,
-            head,
-            isKept: false,
-          }),
-        ).toBe(
-          `<paragraph>${head.replace(address, `<link href="${address}">${address}</link>`)}</paragraph>`,
-        );
-      });
-
-      it("stay once and lose nothing, whatever was formatted and when", () => {
-        const random = seeded(5);
-        const pick = (count: number): number => Math.floor(random() * count);
-        const list = "the end this plan ship small fix then ask next step more";
-        for (let round = 0; round < 300; round++) {
-          const words = list
-            .split(" ")
-            .map((word) => ({ word, order: random() }))
-            .sort((a, b) => a.order - b.order)
-            .map(({ word }) => word);
-          const before = words.splice(0, 3).join(" ");
-          const keys = ` ${words.splice(0, 1 + pick(3)).join(" ")}`;
-          const theirs = words.splice(0, 1 + pick(2)).join(" ");
-          const typed = before + keys;
-          const first = pick(keys.length);
-          const done = typed.slice(0, before.length + first).split(" ");
-          const input = {
-            before,
-            keys,
-            word: done[pick(done.length)] || done[0],
-            mark: pick(2) ? ("bold" as const) : ("link" as const),
-            first,
-            together: !pick(2),
-            head: pick(2) ? `${theirs} ${typed}` : `${typed} ${theirs}`,
-            isKept: !pick(2),
-          };
-          const result = formattedOn(input);
-          expect(
-            result.replaceAll(/<[^>]+>/gu, ""),
-            JSON.stringify({ ...input, result }),
-          ).toBe(input.head);
-        }
-      });
-    });
-
     it("stay once, with the bold the writer then gave the other line", () => {
       const writer = typeWord(["alpha", "bravo"], " local", "alpha".length);
       writer.edit(() =>
@@ -929,173 +530,6 @@ describe.each(paths)("held own words on the %s path", (path) => {
       expect(stagedOn(writer, ["alpha local peer", "bravo"])).toEqual([
         "<paragraph>alpha local peer<hardbreak></hardbreak><bold>bravo</bold></paragraph>",
       ]);
-    });
-  });
-
-  // The server took every key, also the backspaces, and its answer never came.
-  describe("words the writer corrected while typing", () => {
-    const BACKSPACE = "<";
-    const lines = (client: number, text: string): Y.Doc => {
-      const doc = replica(client, [P("")]);
-      for (const key of text) withParagraph(doc, [0], pressAt(key));
-      return doc;
-    };
-    const pressAt =
-      (key: string) =>
-      (paragraph: Y.XmlFragment): void => {
-        const end = paragraph.length;
-        const last = end === 0 ? null : paragraph.get(end - 1);
-        if (key === "\n")
-          paragraph.insert(end, [new Y.XmlElement("hardBreak")]);
-        else if (key !== BACKSPACE && last instanceof Y.XmlText)
-          last.insert(last.length, key);
-        else if (key !== BACKSPACE) paragraph.insert(end, [new Y.XmlText(key)]);
-        else if (last instanceof Y.XmlText && last.length > 1)
-          last.delete(last.length - 1, 1);
-        else paragraph.delete(end - 1, 1);
-      };
-    const textAfter = (writer: Writer, head: string): string =>
-      shape(
-        stage(path, lines(201, head), writer.held, new OwedBodyWork()).after,
-      )
-        .join("|")
-        .replaceAll("<hardbreak></hardbreak>", "\n")
-        .replaceAll(/<[^>]+>/gu, "");
-    const correctedOn = (before: string, keys: string, head: string) => {
-      const writer = new Writer(lines(101, before), 1);
-      for (const key of keys)
-        writer.edit(() => withParagraph(writer.doc, [0], pressAt(key)));
-      return textAfter(writer, head);
-    };
-
-    it.each([
-      ["letters typed again", "Hello", " teh<<he end", "Hello the end peer"],
-      ["a wrong letter", "one", " ans<d", "one and ask and breaks"],
-      ["two wrong letters", "one", " end timtt<<e", "one end timethis"],
-      ["a line break", "Hello", " a\nb<<nd more", "Hello and more peer"],
-      [
-        "a word from before",
-        "Hello wrold",
-        "<<<<orld and more",
-        "Hello world and more peer",
-      ],
-    ])("stay once after %s", (_, before, keys, head) => {
-      expect(correctedOn(before, keys, head)).toBe(head);
-    });
-
-    /** The writer selects a stretch and types over it, or only deletes it. */
-    const replacedOn = (
-      before: string,
-      [from, to]: readonly [number, number],
-      typed: string,
-      head: string,
-    ): string => {
-      const writer = new Writer(lines(101, before), 1);
-      const edit = (change: (leaf: Y.XmlText) => void): void =>
-        writer.edit(() =>
-          withParagraph(writer.doc, [0], (paragraph) => {
-            const leaf = paragraph.get(0);
-            if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
-            change(leaf);
-          }),
-        );
-      edit((leaf) => {
-        leaf.delete(from, to - from);
-        leaf.insert(from, typed.slice(0, 1));
-      });
-      for (let at = 1; at < typed.length; at++)
-        edit((leaf) => leaf.insert(from + at, typed[at]));
-      return textAfter(writer, head);
-    };
-
-    it("are gone where the writer replaced them and that never arrived", () => {
-      const before = "Ship on Monday or Tuesday";
-      expect(
-        replacedOn(before, [8, before.length], "Monday", `${before} please`),
-      ).toBe("Ship on Monday please");
-    });
-
-    // Of the same word deleted by one person and typed there by the other, texts
-    // cannot tell which one stands there. So no word is in it twice.
-    it("are gone where the writer deleted them offline, and nobody else's are", () => {
-      const random = seeded(7);
-      const pick = (count: number): number => Math.floor(random() * count);
-      const list = "the end of this plan is to ship a small fix then ask".split(
-        " ",
-      );
-      const lettersOf = (text: string): string =>
-        Array.from(text.replaceAll(" ", "")).sort().join("");
-      for (let round = 0; round < 200; round++) {
-        const words = list
-          .map((word) => ({ word, order: random() }))
-          .sort((a, b) => a.order - b.order)
-          .map(({ word }) => word);
-        const all = words.splice(0, 5 + pick(3));
-        const first = 1 + pick(all.length - 2);
-        const last = first + 1 + pick(Math.min(3, all.length - first));
-        const old = all.slice(first, last).join(" ");
-        const typed = ["", old.slice(0, 1 + pick(old.length)), words[0]][
-          pick(3)
-        ];
-        const before = all.join(" ");
-        const from = all.slice(0, first).join(" ").length + 1;
-        const to = from + old.length;
-        const at = [0, to, before.length][pick(3)];
-        const theirs = words.slice(1, 2 + pick(2)).join(" ");
-        const head = `${before.slice(0, at)} ${theirs} ${before.slice(at)}`;
-        const result = replacedOn(before, [from, to], typed, head);
-        expect(
-          lettersOf(result),
-          JSON.stringify({ before, old, typed, head, result }),
-        ).toBe(
-          lettersOf(before.slice(0, from) + typed + before.slice(to) + theirs),
-        );
-      }
-    });
-
-    // Repeated letters that match the end of the word by chance can still fool
-    // the comparison, so this seed stands for the usual rounds, not for all.
-    it("take no letter from either person, wherever the other one typed", () => {
-      const random = seeded(11);
-      const pick = (count: number): number => Math.floor(random() * count);
-      const text = (length: number, letters: string): string =>
-        Array.from({ length }, () => letters[pick(letters.length)]).join("");
-      const countOf = (letter: string, inText: string): number =>
-        inText.split(letter).length - 1;
-      for (let round = 0; round < 200; round++) {
-        const before = pick(2) ? "12345" : "6789\n12345";
-        let keys = "";
-        let typed = "";
-        const press = (more: string): void => {
-          keys += more;
-          for (const key of more)
-            typed = key === BACKSPACE ? typed.slice(0, -1) : typed + key;
-        };
-        press(` ${text(3 + pick(3), "aabelorst")}`);
-        for (let corrections = 1 + pick(2); corrections > 0; corrections--) {
-          if (pick(4) === 0) press(`\n${text(pick(2), "abl")}`);
-          press(BACKSPACE.repeat(1 + pick(3)));
-          press(text(3 + pick(3), "aabelorst"));
-        }
-        const end = before.length + typed.length;
-        let head = before + typed;
-        for (let edits = 1 + pick(2); edits > 0; edits--) {
-          const inside = before.length + pick(typed.length + 1);
-          const places = [0, before.length, inside, end, head.length];
-          const at = places[pick(places.length)];
-          head =
-            head.slice(0, at) +
-            text(1 + pick(5), "aabelorst x") +
-            head.slice(at);
-        }
-        const result = correctedOn(before, keys, head);
-        const lost = Array.from("abelorstx123456789").filter(
-          (letter) => countOf(letter, result) < countOf(letter, head),
-        );
-        expect(lost, JSON.stringify({ before, keys, head, result })).toEqual(
-          [],
-        );
-      }
     });
   });
 
