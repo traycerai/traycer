@@ -104,10 +104,11 @@ describe("sandboxEgressEventLine: egress.refused", () => {
       refused("placeholder_not_replaced_in_header_extra", null, false),
     );
 
-    expect(line.headline).toBe(
-      "Refused: placeholder_not_replaced_in_header_extra",
+    expect(line.tone).toBe("notice");
+    expect(line.headline).toBe("Network event");
+    expect(line.description).toBe(
+      "Something happened with a connection to a destination.",
     );
-    expect(line.description).toBe("A connection to a destination was refused.");
   });
 
   it("names a known code with the copy table's headline and the subject in the description", () => {
