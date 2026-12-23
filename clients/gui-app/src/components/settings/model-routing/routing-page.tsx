@@ -8,6 +8,7 @@ import { SettingsPageLoading } from "@/components/settings/settings-page-loading
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
 import { RoutingCatalogsProvider } from "./routing-catalogs-provider";
 import { routingSummary } from "./routing-copy";
 import { RoutingStepsTab } from "./routing-steps-tab";
@@ -116,6 +117,7 @@ function ReadyRoutingPage(
   const [testPick, setTestPick] = useState<TierCandidate | null>(null);
   const testId = useId();
   const testButton = useRef<HTMLButtonElement | null>(null);
+  const tabBody = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (status.kind !== "saved") return;
@@ -142,6 +144,14 @@ function ReadyRoutingPage(
     ),
   ];
   const testShown = testing && computer.client !== null && computer.canSimulate;
+  // A tab picked while the test covers it closes the test.
+  const uncoverTab = (): void => {
+    if (
+      tabBody.current !== null &&
+      getComputedStyle(tabBody.current).display === "none"
+    )
+      setTesting(false);
+  };
 
   return (
     <RoutingCatalogsProvider
@@ -189,9 +199,10 @@ function ReadyRoutingPage(
         />
         <Tabs
           value={tab}
-          onValueChange={(value) =>
-            setTab(value === "steps" ? "steps" : "tiers")
-          }
+          onValueChange={(value) => {
+            setTab(value === "steps" ? "steps" : "tiers");
+            uncoverTab();
+          }}
           className="gap-0 md:min-h-0 md:flex-1"
         >
           {/* The strip rules only its own width, so what is beside it carries
@@ -199,8 +210,12 @@ function ReadyRoutingPage(
           <div className="flex shrink-0 items-end pt-2">
             <div className="w-5 shrink-0 self-stretch border-b border-border/60" />
             <TabsList variant="line" className="shrink-0">
-              <TabsTrigger value="tiers">Tiers</TabsTrigger>
-              <TabsTrigger value="steps">When to switch</TabsTrigger>
+              <TabsTrigger value="tiers" onClick={uncoverTab}>
+                Tiers
+              </TabsTrigger>
+              <TabsTrigger value="steps" onClick={uncoverTab}>
+                When to switch
+              </TabsTrigger>
             </TabsList>
             <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-3 self-stretch border-b border-border/60 pr-5 pb-2 pl-3">
               <SaveStatus status={status} onCheckAgain={checkAgain} />
@@ -220,36 +235,54 @@ function ReadyRoutingPage(
               )}
             </div>
           </div>
-          {testShown ? (
-            <RoutingTestPanel
-              id={testId}
-              client={computer.client}
-              draft={draft}
-              providerNotice={providerNotice}
-              picked={testPick}
-              onPick={setTestPick}
-              onClose={() => {
-                setTesting(false);
-                testButton.current?.focus();
-              }}
-            />
-          ) : null}
-          <TabsContent value="tiers" className="md:min-h-0">
-            <RoutingTiersTab
-              client={computer.client}
-              draft={draft}
-              readOnly={readOnly}
-              providerNotice={providerNotice}
-              selectedKey={selectedKey}
-              onSelect={setSelectedKey}
-              onEdit={edit}
-              onUndoable={offerUndo}
-              onShowSteps={() => setTab("steps")}
-            />
-          </TabsContent>
-          <TabsContent value="steps" className="md:min-h-0 md:overflow-y-auto">
-            <RoutingStepsTab draft={draft} readOnly={readOnly} onEdit={edit} />
-          </TabsContent>
+          <div className="flex flex-col md:[container-type:size] md:min-h-0 md:flex-1">
+            {testShown ? (
+              <RoutingTestPanel
+                id={testId}
+                client={computer.client}
+                draft={draft}
+                providerNotice={providerNotice}
+                picked={testPick}
+                onPick={setTestPick}
+                onClose={() => {
+                  setTesting(false);
+                  testButton.current?.focus();
+                }}
+              />
+            ) : null}
+            {/* Too short for both, the test covers the tab until it closes. */}
+            <div
+              ref={tabBody}
+              className={cn(
+                "flex flex-col md:min-h-0 md:flex-1",
+                testShown && "md:[@container(height<28rem)]:hidden",
+              )}
+            >
+              <TabsContent value="tiers" className="md:min-h-0">
+                <RoutingTiersTab
+                  client={computer.client}
+                  draft={draft}
+                  readOnly={readOnly}
+                  providerNotice={providerNotice}
+                  selectedKey={selectedKey}
+                  onSelect={setSelectedKey}
+                  onEdit={edit}
+                  onUndoable={offerUndo}
+                  onShowSteps={() => setTab("steps")}
+                />
+              </TabsContent>
+              <TabsContent
+                value="steps"
+                className="md:min-h-0 md:overflow-y-auto"
+              >
+                <RoutingStepsTab
+                  draft={draft}
+                  readOnly={readOnly}
+                  onEdit={edit}
+                />
+              </TabsContent>
+            </div>
+          </div>
         </Tabs>
       </div>
     </RoutingCatalogsProvider>

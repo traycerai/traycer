@@ -54,6 +54,35 @@ test("scrolls a long tier to its last control", async ({ page }) => {
   );
 });
 
+test("gives Test a model the whole area where the tiers no longer fit beside it", async ({
+  page,
+}) => {
+  await open(page, { width: 960, height: 520 }, "?computer");
+  const button = page.getByRole("button", {
+    name: "Test a model",
+    exact: true,
+  });
+  const order = page.getByRole("list", {
+    name: "Order tried",
+    exact: true,
+  });
+  const newTier = page.getByRole("button", { name: "New tier" });
+  await button.click();
+  await expect(order.getByRole("listitem").nth(3)).toBeInViewport({ ratio: 1 });
+  await expect(newTier).toBeHidden();
+
+  await page.getByRole("tab", { name: "Tiers" }).click();
+  await expect(order).toBeHidden();
+  await expect(newTier).toBeInViewport({ ratio: 1 });
+
+  await button.click();
+  await page.setViewportSize({ width: 960, height: 860 });
+  await expect(newTier).toBeInViewport({ ratio: 1 });
+  await expect(order).toBeVisible();
+  await page.getByRole("tab", { name: "When to switch" }).click();
+  await expect(order).toBeVisible();
+});
+
 test("centres its loading mark in the pane", async ({ page }) => {
   const pane = await open(page, { width: 960, height: 860 }, "?loading");
   const mark = page.getByText("Loading model routing…");
