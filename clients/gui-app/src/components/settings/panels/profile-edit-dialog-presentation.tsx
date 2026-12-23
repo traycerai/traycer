@@ -24,13 +24,34 @@ import {
 import { focusDialogItself } from "@/lib/focus-dialog-itself";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 
-const PROFILE_DIALOG_CLASS =
-  "flex max-h-[min(85dvh,40rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,30rem)] flex-col overflow-hidden sm:max-w-none";
-const PROFILE_DIALOG_BODY_CLASS =
-  "flex min-h-0 flex-col gap-5 overflow-y-auto p-5";
 const NO_OTHER_PROFILES: readonly ProviderProfile[] = [];
 
 function ignoreEdit(): void {}
+
+function ProfileDialogContent(props: {
+  readonly showCloseButton: boolean;
+  readonly onOpenAutoFocus: ((event: Event) => void) | undefined;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <DialogContent
+      layout="banded"
+      className="flex max-h-[min(85dvh,40rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,30rem)] flex-col overflow-hidden sm:max-w-none"
+      showCloseButton={props.showCloseButton}
+      onOpenAutoFocus={props.onOpenAutoFocus}
+    >
+      {props.children}
+    </DialogContent>
+  );
+}
+
+function ProfileDialogBody(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <div className="flex min-h-0 flex-col gap-5 overflow-y-auto p-5">
+      {props.children}
+    </div>
+  );
+}
 
 /**
  * The profile dialog opened to sign its profile in: the same form, held, with
@@ -50,9 +71,7 @@ export function ProfileSignInDialog(props: {
         if (!open && props.settled) props.onClose();
       }}
     >
-      <DialogContent
-        layout="banded"
-        className={PROFILE_DIALOG_CLASS}
+      <ProfileDialogContent
         showCloseButton={props.settled}
         onOpenAutoFocus={focusDialogItself}
       >
@@ -62,7 +81,7 @@ export function ProfileSignInDialog(props: {
             {PROFILE_SIGN_IN_DIALOG_DESCRIPTION}
           </DialogDescription>
         </DialogHeader>
-        <div className={PROFILE_DIALOG_BODY_CLASS}>
+        <ProfileDialogBody>
           <ProviderProfileCard
             profile={props.profile}
             profiles={NO_OTHER_PROFILES}
@@ -73,8 +92,8 @@ export function ProfileSignInDialog(props: {
             disabled
           />
           {props.children}
-        </div>
-      </DialogContent>
+        </ProfileDialogBody>
+      </ProfileDialogContent>
     </Dialog>
   );
 }
@@ -123,9 +142,7 @@ export function ProfileEditDialogPresentation(props: {
           props.onOpenChange(nextOpen);
         }}
       >
-        <DialogContent
-          layout="banded"
-          className={PROFILE_DIALOG_CLASS}
+        <ProfileDialogContent
           showCloseButton={!props.switchingAccount || props.signInSettled}
           onOpenAutoFocus={
             props.switchingAccount ? focusDialogItself : undefined
@@ -136,7 +153,7 @@ export function ProfileEditDialogPresentation(props: {
             <DialogDescription>{props.description}</DialogDescription>
           </DialogHeader>
 
-          <div className={PROFILE_DIALOG_BODY_CLASS}>
+          <ProfileDialogBody>
             <ProviderProfileCard
               key={props.profile.profileId}
               profile={props.profile}
@@ -149,7 +166,7 @@ export function ProfileEditDialogPresentation(props: {
             />
 
             {props.children}
-          </div>
+          </ProfileDialogBody>
 
           <DialogFooter className={props.switchingAccount ? "hidden" : ""}>
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -203,7 +220,7 @@ export function ProfileEditDialogPresentation(props: {
               </div>
             </div>
           </DialogFooter>
-        </DialogContent>
+        </ProfileDialogContent>
       </Dialog>
       {props.removeConfirmation ?? (
         <ConfirmDestructiveDialog
