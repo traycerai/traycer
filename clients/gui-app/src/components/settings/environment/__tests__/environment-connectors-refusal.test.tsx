@@ -13,181 +13,51 @@ import {
 import {
   act,
   fireEvent,
-  render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
-import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
-import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { selectedPart } from "@/components/settings/environment/connector-selection";
-import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  CONNECTOR_SERVICES_PATH,
-  EMPTY_ACTION_SNAPSHOT,
   GITHUB_PATHS,
   GITHUB_RETURN_PATHS,
   MCP_SERVERS_PATH,
-  SELECTED_TOOLS_SERVER_ID,
   githubAccount,
-  githubRow,
   withHeldConnectorNotifications,
 } from "./environment-connectors-support";
-import { EnvironmentBPerson } from "./environment-connectors-github-probes";
 import {
-  catalogueEntryById,
-  expectPlainConnectRow,
-  mountEnvPage,
+  ACCESS_DENIED,
+  ACCESS_LINE,
+  CUSTOM_NAME,
+  FIRST_AT,
+  MOVED_AT,
+  REFUSED_LINE,
+  SERVICES_READ,
+  answerWith,
+  holdNext,
+  mountSettings,
+  openSettings,
+  prepareRoute,
+  press,
   requireSingleItem,
-  serverDeclaration,
-  slackServiceRow,
-  startedOAuthAuthnServer,
+  rereadServices,
+  settled,
+  slackRow,
+  startRoute,
+  type HeldAnswer,
 } from "./environment-connectors-plain-row-support";
 import {
   WIRE_PHASE_ID,
-  mountConnectorReturns,
   wireEnvelope,
   wireRefusal,
-  type ConnectorReturnWireOptions,
 } from "./connector-return-runtime-test-support";
-import {
-  controlTeamSignIn,
-  type TeamPageHarness,
-} from "./team-configuration-test-support";
+import type { TeamPageHarness } from "./team-configuration-test-support";
 
-const REFUSED_LINE = "This connector changed. Try again.";
-const ACCESS_LINE = /Couldn't read/u;
-const ACCESS_DENIED = wireRefusal(403, "forbidden", null);
-const SERVICES_READ = `GET ${CONNECTOR_SERVICES_PATH}`;
 const SERVERS_READ = `GET ${MCP_SERVERS_PATH}`;
-const CUSTOM_NAME = "my-tools";
-const CUSTOM_SERVER_ID = "33333333-3333-4333-8333-333333333333";
 const SAVED_ATTEMPT_ID = "66666666-6666-4666-8666-666666666666";
-const FIRST_AT = "2026-12-12T09:00:00.000Z";
-const MOVED_AT = "2026-12-12T09:05:00.000Z";
-
-const discordRow: EnvironmentConnectorSummary = {
-  catalogueId: "discord",
-  tools: null,
-  events: { status: "disconnected", installs: [] },
-  actionSnapshot: EMPTY_ACTION_SNAPSHOT,
-};
-
-function prepareRoute(provider: string): string {
-  return `POST ${GITHUB_RETURN_PATHS.prepare.replace("github", provider)}`;
-}
-
-function startRoute(provider: string): string {
-  return `POST ${GITHUB_RETURN_PATHS.start.replace("github", provider)}`;
-}
-
-/** When Slack and the hand-added connector last changed, as every read answers it. */
-interface World {
-  updatedAt: string;
-}
-
-function slackRow(world: World): EnvironmentConnectorSummary {
-  return {
-    ...slackServiceRow(SELECTED_TOOLS_SERVER_ID, false),
-    actionSnapshot: {
-      tools: {
-        serverId: SELECTED_TOOLS_SERVER_ID,
-        updatedAt: world.updatedAt,
-      },
-      install: null,
-    },
-  };
-}
-
-/** Settings over Slack, Discord, GitHub and a hand-added connector, on the real connect-return runtime. */
-async function mountSettings(overrides: Partial<ConnectorReturnWireOptions>) {
-  const world: World = { updatedAt: FIRST_AT };
-  const declared = [
-    serverDeclaration(
-      SELECTED_TOOLS_SERVER_ID,
-      "slack",
-      catalogueEntryById("slack").url,
-      null,
-    ),
-    serverDeclaration(
-      CUSTOM_SERVER_ID,
-      CUSTOM_NAME,
-      "https://mcp.example.test/mcp",
-      null,
-    ),
-  ];
-  const harness = mountEnvPage({
-    servers: () => declared,
-    hostServers: [],
-    revision: () => "1",
-    mcpServers: () => ({
-      servers: declared.map((server) => ({
-        ...startedOAuthAuthnServer(server),
-        updatedAt: Date.parse(world.updatedAt),
-      })),
-    }),
-    services: () => ({
-      connectors: [
-        slackRow(world),
-        discordRow,
-        githubRow([githubAccount(1, {})], false),
-      ],
-    }),
-  });
-  // Rows outlive a closed page as in the app's cache window, and a failed read retries at once.
-  harness.queryClient.setQueryDefaults(
-    connectorServicesEnvironmentKey("env-a"),
-    { gcTime: Infinity, retryDelay: 0 },
-  );
-  answerEnvironmentB(harness, newWorld([]));
-  const signIn = controlTeamSignIn(harness);
-  const returns = await mountConnectorReturns(harness, overrides);
-  return { world, harness, signIn, ...returns };
-}
-
-/** Settings beside another environment's reader, so closing it isn't the last services listener leaving. */
-function openSettings(harness: TeamPageHarness) {
-  const tree = (open: boolean) => (
-    <>
-      {open ? <EnvironmentMcpServersPage /> : null}
-      <EnvironmentBPerson />
-    </>
-  );
-  const view = render(tree(true), { wrapper: harness.Wrapper });
-  return {
-    close: () => view.rerender(tree(false)),
-    reopen: () => view.rerender(tree(true)),
-  };
-}
-
-interface HeldAnswer {
-  readonly asked: () => Promise<void>;
-  /** Answers with `answer`, or as the route would now for null. */
-  readonly release: (answer: EnvironmentTransportAnswer | null) => void;
-}
-
-/** Holds the next request to `route`; the ones after it are answered as before. */
-function holdNext(harness: TeamPageHarness, route: string): HeldAnswer {
-  const served = harness.cloudResponses.get(route);
-  if (served === undefined) throw new Error(`${route} is not served.`);
-  let arrived = false;
-  const answer = Promise.withResolvers<EnvironmentTransportAnswer | null>();
-  harness.cloudResponses.set(route, async (request) => {
-    harness.cloudResponses.set(route, served);
-    arrived = true;
-    const chosen = await answer.promise;
-    // The route still runs, so the wire records the request either way.
-    const usual = await served(request);
-    return chosen ?? usual;
-  });
-  return {
-    asked: () => waitFor(() => expect(arrived).toBe(true)),
-    release: answer.resolve,
-  };
-}
 
 /** Holds every request to `route` until the returned release. */
 function holdAll(harness: TeamPageHarness, route: string): () => void {
@@ -201,18 +71,6 @@ function holdAll(harness: TeamPageHarness, route: string): () => void {
   return open.resolve;
 }
 
-/** Answers every request to `route` with `answer` until the returned restore. */
-function answerWith(
-  harness: TeamPageHarness,
-  route: string,
-  answer: EnvironmentTransportAnswer,
-): () => void {
-  const served = harness.cloudResponses.get(route);
-  if (served === undefined) throw new Error(`${route} is not served.`);
-  harness.cloudResponses.set(route, () => answer);
-  return () => void harness.cloudResponses.set(route, served);
-}
-
 /** Releases a held list reread and waits until its answer replaced the one on screen. */
 async function landReread(harness: TeamPageHarness, reread: HeldAnswer) {
   const read = environmentARead(harness);
@@ -221,33 +79,6 @@ async function landReread(harness: TeamPageHarness, reread: HeldAnswer) {
   await waitFor(() =>
     expect(read.state.dataUpdateCount).toBeGreaterThan(before),
   );
-}
-
-async function rereadServices(harness: TeamPageHarness): Promise<void> {
-  await act(() =>
-    harness.queryClient.invalidateQueries({
-      queryKey: connectorServicesEnvironmentKey("env-a"),
-    }),
-  );
-}
-
-/** Every press and every refresh it started has finished. */
-async function settled(harness: TeamPageHarness): Promise<void> {
-  await waitFor(() => {
-    expect(harness.queryClient.isMutating()).toBe(0);
-    expect(harness.queryClient.isFetching()).toBe(0);
-  });
-}
-
-async function press(row: string, button: string): Promise<void> {
-  const control = await waitFor(() => {
-    const found = within(requireSingleItem(row)).getByRole("button", {
-      name: button,
-    });
-    expect(found).toHaveProperty("disabled", false);
-    return found;
-  });
-  fireEvent.click(control);
 }
 
 describe("Connect on one service while another one's change is reread", () => {
@@ -398,87 +229,6 @@ describe("a Connect that fails after Settings closed", () => {
       expect(await waitFor(() => requireSingleItem("Discord"))).toBeTruthy();
     },
   );
-});
-
-describe("a Connect whose sign-in, access or page goes away mid-start", () => {
-  describe.each([
-    { stage: "its service read", route: SERVICES_READ, starts: 0 },
-    { stage: "its start", route: startRoute("slack"), starts: 1 },
-  ])("during $stage", ({ route, starts }) => {
-    it.each(["the sign-in changes", "access is lost", "the page closes"])(
-      "opens nothing and leaves no line when %s",
-      async (cause) => {
-        const { harness, signIn, wire, runtime } = await mountSettings({});
-        const page = openSettings(harness);
-        await waitFor(() => requireSingleItem("Slack"));
-        const held = holdNext(harness, route);
-        await press("Slack", "Connect");
-        await held.asked();
-
-        if (cause === "the sign-in changes") signIn.switchTo("another-user");
-        else if (cause === "the page closes") page.close();
-        else {
-          answerWith(harness, SERVICES_READ, ACCESS_DENIED);
-          await rereadServices(harness);
-          expect(await screen.findByText(ACCESS_LINE)).toBeTruthy();
-        }
-        held.release(null);
-        await settled(harness);
-
-        expect(runtime.opened).toEqual([]);
-        expect(wire.starts()).toHaveLength(starts);
-        // Only a start the server already took has anything to cancel.
-        expect(wire.attemptCalls().map((call) => call.operation)).toEqual(
-          starts === 1 && cause !== "the sign-in changes" ? ["cancel"] : [],
-        );
-        if (cause === "the page closes") {
-          page.reopen();
-          expectPlainConnectRow(
-            await waitFor(() => requireSingleItem("Slack")),
-            "Slack",
-          );
-        }
-        expect(screen.queryByText(REFUSED_LINE)).toBeNull();
-      },
-    );
-  });
-
-  it("shows the line when the same person's session refreshes during its service read", async () => {
-    const { harness, wire, runtime } = await mountSettings({});
-    openSettings(harness);
-    await waitFor(() => requireSingleItem("Slack"));
-    const read = holdNext(harness, SERVICES_READ);
-    await press("Slack", "Connect");
-    await read.asked();
-
-    await runtime.refreshSession();
-    read.release(null);
-
-    expect(await screen.findByText(REFUSED_LINE)).toBeTruthy();
-    expect(wire.prepares()).toEqual([]);
-  });
-
-  it("keeps the changed line for a service that really changed while the page closed", async () => {
-    const { world, harness, wire } = await mountSettings({});
-    const page = openSettings(harness);
-    await waitFor(() => requireSingleItem("Slack"));
-    const start = holdNext(harness, startRoute("slack"));
-    await press("Slack", "Connect");
-    await start.asked();
-    world.updatedAt = MOVED_AT;
-    page.close();
-    start.release(wireRefusal(409, "revision_conflict", null));
-    await settled(harness);
-
-    page.reopen();
-
-    expect(
-      await within(await waitFor(() => requireSingleItem("Slack"))).findByText(
-        REFUSED_LINE,
-      ),
-    ).toBeTruthy();
-    expect(wire.starts()).toHaveLength(1);
-  });
 });
 
 describe("the reread before a changed connector's line", () => {

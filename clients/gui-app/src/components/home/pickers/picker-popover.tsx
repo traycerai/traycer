@@ -1,6 +1,7 @@
 import { createContext, use, type ComponentProps, type ReactNode } from "react";
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
@@ -41,6 +42,13 @@ export function PickerPopoverTrigger(
   ) : (
     <PopoverTrigger {...props} />
   );
+}
+
+/** What the popover is placed against when not its trigger; a sheet has no place. */
+export function PickerPopoverAnchor(
+  props: ComponentProps<typeof PopoverAnchor>,
+): ReactNode {
+  return use(PickerSheetContext) ? null : <PopoverAnchor {...props} />;
 }
 
 type PickerPopoverContentProps = ComponentProps<typeof PopoverContent> & {

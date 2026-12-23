@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { CanvasMovingLayer } from "@/components/canvas-artifact/canvas-moving-layer";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-form-context";
@@ -14,6 +13,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE NOTIFICATION CENTER BESIDE WHAT IT LIES OVER, in real Chrome.
@@ -40,9 +40,7 @@ useAuthStore.getState().setSignedIn(
   [],
 );
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "notifications-outside-tap",

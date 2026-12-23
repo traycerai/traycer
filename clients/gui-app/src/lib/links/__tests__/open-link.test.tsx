@@ -14,8 +14,16 @@ import type {
   BrowserTabInfo,
 } from "@traycer/protocol/host/browser/contracts";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
-import { epicScope } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
+import {
+  epicScope,
+  fakePrepareOpenTab,
+} from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
 import { LinkTargetContext } from "@/lib/links/link-target-context";
 import { setMobileApp } from "@/lib/mobile-app";
 import {
@@ -25,7 +33,10 @@ import {
 } from "@/lib/links/open-link";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { isBrowserSessionTileRef } from "@/stores/epics/canvas/types";
-import { useSettingsStore } from "@/stores/settings/settings-store";
+import {
+  DEFAULT_TILE_PLACEMENT_SETTINGS,
+  useSettingsStore,
+} from "@/stores/settings/settings-store";
 
 const EPIC_ID = "epic-links";
 const VIEW_TAB_ID = "view-tab-links";
@@ -124,10 +135,27 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
     openTile: (intent: TileOpenIntent) => {
       harness.intents.push(intent);
-      return null;
+      return openTileWithNavigation(intent, commitWithoutNavigation, {
+        ...MANUAL_TILE_OPEN,
+        provenance: "user",
+      });
     },
   }),
 }));
+
+function browserTilesInTab(viewTabId: string) {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
+  if (canvas === undefined) return [];
+  return Object.values(canvas.tilesByInstanceId).flatMap((tile) =>
+    tile === undefined || tile.type !== "browser-session" ? [] : [tile],
+  );
+}
+
+function activeSessionsFor(hostId: string): BrowserSessionsState | null {
+  if (harness.openSessions?.hostId === hostId) return harness.openSessions;
+  if (harness.sessions?.hostId === hostId) return harness.sessions;
+  return null;
+}
 
 function tab(overrides: Partial<BrowserTabInfo>): BrowserTabInfo {
   return {
@@ -169,6 +197,13 @@ const openTab = vi.fn<BrowserSessionsState["openTab"]>(() =>
 function liveSessions(
   items: readonly BrowserSessionInfo[],
 ): BrowserSessionsState {
+  const prepareForHost = (hostId: string) =>
+    fakePrepareOpenTab({
+      hostId: () => hostId,
+      scope: epicScope(EPIC_ID),
+      openTab: (sessionId, url) =>
+        (activeSessionsFor(hostId)?.openTab ?? openTab)(sessionId, url),
+    });
   return {
     hostId: HOST_ID,
     lifecycle: "live",
@@ -178,9 +213,23 @@ function liveSessions(
     remoteDesktopPlacementPending: false,
     reopenTabHere: null,
     openTabOnWindow: () => Promise.reject(new Error("not used")),
-    prepareOpenTabOnWindow: () => {
-      throw new Error("not used");
-    },
+    prepareOpenTabOnWindow: (tabId, url, desktopWindowId, presentation) =>
+      fakePrepareOpenTab({
+        hostId: () => harness.sessions?.hostId ?? HOST_ID,
+        scope: epicScope(EPIC_ID),
+        openTab: async (_sessionId, requestedUrl) => {
+          const current = harness.sessions;
+          if (current === null) throw new Error("no sessions");
+          const outcome = await current.openTabOnWindow(
+            null,
+            tabId,
+            requestedUrl,
+            desktopWindowId,
+          );
+          if (!outcome.ok) throw new Error(outcome.reason);
+          return outcome;
+        },
+      })(url, presentation),
     connectionGeneration: 0,
     viewports: {},
     setViewport: () => Promise.reject(new Error("not used")),
@@ -189,9 +238,8 @@ function liveSessions(
     errorMessage: null,
     retry: () => undefined,
     openTab,
-    prepareOpenTab: () => {
-      throw new Error("not used in this test");
-    },
+    prepareOpenTab: (url, presentation) =>
+      prepareForHost(harness.sessions?.hostId ?? HOST_ID)(url, presentation),
     closeTab: () => Promise.resolve(),
     attachTab: () => Promise.reject(new Error("not used")),
     moveTab: () => Promise.reject(new Error("not used")),
@@ -214,6 +262,15 @@ function openHostSessions(
     ...liveSessions([{ ...session(tabs), hostId: OPEN_HOST_ID }]),
     hostId: OPEN_HOST_ID,
     openTab: openTabOnOpenHost,
+    prepareOpenTab: fakePrepareOpenTab({
+      hostId: () => OPEN_HOST_ID,
+      scope: epicScope(EPIC_ID),
+      openTab: (sessionId, url) =>
+        (activeSessionsFor(OPEN_HOST_ID)?.openTab ?? openTabOnOpenHost)(
+          sessionId,
+          url,
+        ),
+    }),
   };
 }
 
@@ -262,6 +319,7 @@ beforeEach(() => {
   harness.localHostId = null;
   openViewTab();
   useSettingsStore.setState({
+    tilePlacement: DEFAULT_TILE_PLACEMENT_SETTINGS,
     linkOpen: {
       default: "in-app",
       markdown: "in-app",
@@ -375,14 +433,24 @@ describe("useOpenLink", () => {
 
     void openLink(DOCS_URL, "markdown", null);
 
-    await waitFor(() => expect(harness.intents).toHaveLength(1));
-    expect(openTabOnWindow).toHaveBeenCalledWith(null, null, DOCS_URL, "win-1");
-    expect(openTab).not.toHaveBeenCalled();
+    expect(harness.intents).toHaveLength(1);
     expect(harness.intents[0].node).toMatchObject({
       type: "browser-session",
-      sessionId: "session-window",
-      tabId: "tab-window",
+      hostId: HOST_ID,
+      sessionId: null,
+      tabId: null,
     });
+    await waitFor(() =>
+      expect(browserTilesInTab(VIEW_TAB_ID)).toMatchObject([
+        {
+          type: "browser-session",
+          sessionId: "session-window",
+          tabId: "tab-window",
+        },
+      ]),
+    );
+    expect(openTabOnWindow).toHaveBeenCalledWith(null, null, DOCS_URL, "win-1");
+    expect(openTab).not.toHaveBeenCalled();
   });
 
   it.each(["auth", "docs", "account", "app"] as const)(
@@ -576,23 +644,39 @@ describe("useOpenLink", () => {
     const { current: openLink } = renderOpenLink();
 
     // Both clicks land before the first `openTab` settles, so neither can see
-    // the other's tab in the snapshot.
+    // the other's tab in the snapshot. The first commits a pending tile
+    // synchronously; the second focuses that pending tile instead of opening a
+    // second host tab or a second canvas tile.
     void openLink(DOCS_URL, "markdown", null);
+    const pendingTiles = browserTilesInTab(VIEW_TAB_ID);
+    expect(pendingTiles).toMatchObject([
+      { hostId: HOST_ID, sessionId: null, tabId: null },
+    ]);
+    const pendingInstanceId = pendingTiles[0]?.instanceId;
+
     void openLink(DOCS_URL, "markdown", null);
 
     expect(openTab).toHaveBeenCalledTimes(1);
+    expect(browserTilesInTab(VIEW_TAB_ID)).toHaveLength(1);
+    expect(harness.intents).toHaveLength(2);
+    expect(harness.intents[1]?.node.id).toBe(harness.intents[0]?.node.id);
     pending.settle({
       sessionId: "session-1",
       tabId: "tab-joined",
       handoffToken: null,
     });
 
-    await waitFor(() => expect(harness.intents).toHaveLength(2));
+    await waitFor(() =>
+      expect(browserTilesInTab(VIEW_TAB_ID)).toMatchObject([
+        {
+          instanceId: pendingInstanceId,
+          sessionId: "session-1",
+          tabId: "tab-joined",
+        },
+      ]),
+    );
     expect(openTab).toHaveBeenCalledTimes(1);
-    expect(harness.intents.map((intent) => intent.node)).toEqual([
-      expect.objectContaining({ tabId: "tab-joined" }),
-      expect.objectContaining({ tabId: "tab-joined" }),
-    ]);
+    expect(harness.intents).toHaveLength(2);
   });
 
   it("middle-click skips the match and opens a fresh background tab", async () => {
@@ -621,7 +705,14 @@ describe("useOpenLink", () => {
     ]);
   });
 
-  it("falls back to the epic when the view tab closed mid-open (R8)", async () => {
+  it("falls back to the epic when the view tab is already closed or closes mid-open in PiP (R8)", async () => {
+    useSettingsStore.setState((state) => ({
+      tilePlacement: {
+        ...state.tilePlacement,
+        default: "per-category",
+        browser: "pip",
+      },
+    }));
     const settles: Array<(tab: BrowserOpenedTab) => void> = [];
     openTab.mockImplementationOnce(
       () =>
@@ -633,7 +724,7 @@ describe("useOpenLink", () => {
 
     void openLink(DOCS_URL, "markdown", null);
     await waitFor(() => expect(settles).toHaveLength(1));
-    // The header tab goes away while the host is still opening the tab.
+    // The header tab goes away while the host is still opening the PiP tab.
     useEpicCanvasStore.setState({
       tabsById: {},
       openTabOrder: [],
@@ -649,15 +740,26 @@ describe("useOpenLink", () => {
     expect(harness.intents[0].target).toEqual({ epicId: EPIC_ID });
   });
 
-  it("offers the OS browser on a refusal instead of taking it", async () => {
-    openTab.mockImplementationOnce(() =>
-      Promise.reject(new Error("no runtime")),
+  it("removes the pending tile and offers the OS browser on a refusal instead of taking it", async () => {
+    const rejectHolder: { reject: (error: Error) => void } = {
+      reject: () => undefined,
+    };
+    openTab.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectHolder.reject = reject;
+        }),
     );
     const { current: openLink } = renderOpenLink();
 
     void openLink(DOCS_URL, "markdown", null);
+    expect(browserTilesInTab(VIEW_TAB_ID)).toMatchObject([
+      { hostId: HOST_ID, sessionId: null, tabId: null },
+    ]);
+    rejectHolder.reject(new Error("no runtime"));
 
     await waitFor(() => expect(toastError).toHaveBeenCalled());
+    expect(browserTilesInTab(VIEW_TAB_ID)).toEqual([]);
     expect(harness.bridged).toEqual([]);
     const [message, options] = toastError.mock.calls[0];
     expect(message).toBe("no runtime");
@@ -935,7 +1037,21 @@ describe("useOpenLink on a loopback address", () => {
 
     void openLink(LOOPBACK_URL, "markdown", null);
 
-    await waitFor(() => expect(harness.intents).toHaveLength(1));
+    expect(harness.intents).toHaveLength(1);
+    expect(harness.intents[0].node).toMatchObject({
+      hostId: HOST_ID,
+      sessionId: null,
+      tabId: null,
+    });
+    await waitFor(() =>
+      expect(browserTilesInTab(VIEW_TAB_ID)).toMatchObject([
+        {
+          hostId: HOST_ID,
+          sessionId: "session-native",
+          tabId: "tab-native",
+        },
+      ]),
+    );
     expect(openTabOnWindow).toHaveBeenCalledWith(
       null,
       null,
@@ -943,11 +1059,6 @@ describe("useOpenLink on a loopback address", () => {
       "window-1",
     );
     expect(openTab).not.toHaveBeenCalled();
-    expect(harness.intents[0].node).toMatchObject({
-      hostId: HOST_ID,
-      sessionId: "session-native",
-      tabId: "tab-native",
-    });
   });
 
   it("opens a loopback link from a chat on this computer in this computer's browser", async () => {

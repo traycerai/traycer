@@ -13,7 +13,9 @@ import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type {
   ConnectorMentionChoice,
+  ConnectorMentionProject,
   ConnectorMentionNameResponse,
+  ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type {
@@ -136,6 +138,11 @@ interface ServerState {
   audienceUpdateFailure: BotConnectorSettingsFailure | null;
   /** Holds the bindings read until it settles. */
   bindingsGate: Promise<void> | null;
+  /** Options that differ by the scope kind asked for. */
+  optionsByScopeKind: Record<
+    string,
+    Array<{ key: string; label: string }>
+  > | null;
   /** Holds each options read until it settles. */
   optionsGate: Promise<void> | null;
   /** Installs whose options read answers not connected. */
@@ -175,7 +182,9 @@ interface ServerState {
   descriptorsFailure: BotConnectorSettingsFailure | null;
   descriptorsGate: Promise<void> | null;
   mentions: ConnectorMentionChoice[];
+  gitlabProjects: ConnectorMentionProject[] | null;
   mentionsFailure: BotConnectorSettingsFailure | null;
+  mentionsUpdateFailure: BotConnectorSettingsFailure | null;
   mentionName: ConnectorMentionNameResponse;
   mentionNameFailure: BotConnectorSettingsFailure | null;
   mentionNameUpdateFailure: BotConnectorSettingsFailure | null;
@@ -355,7 +364,10 @@ function answerOptions(
   let options = state.options;
   const installOptions = state.optionsByInstall?.[request.query.installKey];
   const providerPages = state.optionsByProvider?.[request.query.provider];
-  if (installOptions !== undefined) {
+  const kindOptions = state.optionsByScopeKind?.[request.query.scopeKind];
+  if (kindOptions !== undefined) {
+    options = kindOptions;
+  } else if (installOptions !== undefined) {
     options = installOptions;
   } else if (providerPages !== undefined) {
     options = providerPages[request.query.cursor ?? "root"] ?? [];
@@ -711,6 +723,33 @@ type MentionSettingsRequest = Extract<
   }
 >;
 
+function storeMention(
+  state: ServerState,
+  write: ConnectorMentionUpdate,
+): BotConnectorSettingsResult {
+  const groups = [write, ...(write.otherInstalls ?? [])];
+  const scopes = groups.flatMap((group) =>
+    group.scopeKeys.map((scopeKey) => ({
+      installKey: group.installKey,
+      scopeKey,
+    })),
+  );
+  const all = scopes.some((scope) => scope.scopeKey === "all");
+  let stateValue: ConnectorMentionChoice["state"] = "narrowed";
+  if (scopes.length === 0) stateValue = "removed";
+  else if (all) stateValue = "everywhere";
+  const choice: ConnectorMentionChoice = {
+    provider: write.provider,
+    state: stateValue,
+    scopes: all ? [] : scopes,
+  };
+  state.mentions = [
+    ...state.mentions.filter((item) => item.provider !== write.provider),
+    choice,
+  ];
+  return { kind: "ok", answer: { op: "mentions.update", mention: choice } };
+}
+
 function answerMentions(
   state: ServerState,
   request: MentionSettingsRequest,
@@ -720,33 +759,15 @@ function answerMentions(
       return (
         state.mentionsFailure ?? {
           kind: "ok",
-          answer: { op: request.op, mentions: state.mentions },
+          answer: {
+            op: request.op,
+            mentions: state.mentions,
+            gitlabProjects: state.gitlabProjects,
+          },
         }
       );
-    case "mentions.update": {
-      const write = request.write;
-      const groups = [write, ...(write.otherInstalls ?? [])];
-      const scopes = groups.flatMap((group) =>
-        group.scopeKeys.map((scopeKey) => ({
-          installKey: group.installKey,
-          scopeKey,
-        })),
-      );
-      const all = scopes.some((scope) => scope.scopeKey === "all");
-      let stateValue: ConnectorMentionChoice["state"] = "narrowed";
-      if (scopes.length === 0) stateValue = "removed";
-      else if (all) stateValue = "everywhere";
-      const choice: ConnectorMentionChoice = {
-        provider: write.provider,
-        state: stateValue,
-        scopes: all ? [] : scopes,
-      };
-      state.mentions = [
-        ...state.mentions.filter((item) => item.provider !== write.provider),
-        choice,
-      ];
-      return { kind: "ok", answer: { op: request.op, mention: choice } };
-    }
+    case "mentions.update":
+      return state.mentionsUpdateFailure ?? storeMention(state, request.write);
     case "mention-name.get": {
       const installFailure =
         state.mentionNameFailureByInstall[request.query.installKey];
@@ -867,6 +888,7 @@ export function createServer(init: Partial<ServerState>): Server {
     ],
     optionsByProvider: null,
     optionsByInstall: null,
+    optionsByScopeKind: null,
     audience: { audience: "bot_access", updatedAt: STAMP },
     channelsFailure: null,
     channelUpdateFailure: null,
@@ -897,7 +919,9 @@ export function createServer(init: Partial<ServerState>): Server {
     descriptorsFailure: null,
     descriptorsGate: null,
     mentions: [],
+    gitlabProjects: null,
     mentionsFailure: null,
+    mentionsUpdateFailure: null,
     mentionName: {
       mentionName: "Reviewer",
       version: "00000000-0000-4000-8000-000000000001",

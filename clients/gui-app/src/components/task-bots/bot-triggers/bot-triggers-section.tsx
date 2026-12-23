@@ -2,6 +2,7 @@ import { MessageSquare, Plus } from "lucide-react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
+import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
@@ -16,6 +17,7 @@ export function BotTriggersSection(props: {
   readonly onAsk?: (() => void) | null;
   readonly controller: BotTriggersController;
   readonly bot: ConnectorBotKey | null;
+  readonly sandboxRemoved?: boolean;
   readonly saveMode: "button" | "none";
   readonly onConnectors: (provider: ConnectorProviderId) => void;
 }) {
@@ -40,6 +42,7 @@ export function BotTriggersSection(props: {
         adding={adding}
         onToggle={() => setAdding(!adding)}
       />
+      {props.sandboxRemoved === true ? <SandboxRemovedLine /> : null}
       {controller.loadFailed ? (
         <LoadFailed
           fetching={controller.loadFetching}

@@ -385,11 +385,15 @@ function renderedAnswerRetained(
   return data !== undefined && data.sequence === answer.sequence;
 }
 
+/** Told apart from the server's own `not_readable` answer. */
+export class RetiredConnectorServicesRead extends EnvironmentCloudError {
+  constructor() {
+    super("not_readable", "Could not read connectors.");
+  }
+}
+
 function publishConnectorServicesRefusal(query: Query): void {
-  const refused = new EnvironmentCloudError(
-    "not_readable",
-    "Could not read connectors.",
-  );
+  const refused = new RetiredConnectorServicesRead();
   query.setState({
     ...query.state,
     data: undefined,

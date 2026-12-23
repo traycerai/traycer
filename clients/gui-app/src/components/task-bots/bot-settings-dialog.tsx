@@ -72,6 +72,8 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
 import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
+import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
+import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import {
   useHostSupportsMethod,
@@ -465,6 +467,8 @@ interface BotConnectorForms {
   readonly mentions: BotMentionsForm;
   readonly channels: BotChannelsForm;
   readonly triggers: BotTriggersController;
+  /** The server no longer finds the bot, and its sandbox was destroyed. */
+  readonly sandboxRemoved: boolean;
 }
 
 interface BotSettingsFormProps {
@@ -565,7 +569,7 @@ function ConnectorSections(props: {
     success: () => void,
   ) => void;
 }): ReactNode {
-  const { channels, triggers } = props.connectors;
+  const { channels, triggers, sandboxRemoved } = props.connectors;
   const { visit, connect } = props;
   return (
     <>
@@ -574,6 +578,7 @@ function ConnectorSections(props: {
           mentions={props.connectors.mentions}
           profile={props.name}
           renamed={props.renamed}
+          sandboxRemoved={sandboxRemoved}
           form={channels}
           disabled={props.saving}
           onConnect={connect}
@@ -593,6 +598,7 @@ function ConnectorSections(props: {
             canEdit: triggers.canEdit && !props.saving,
           }}
           bot={channels.bot}
+          sandboxRemoved={sandboxRemoved}
           saveMode="none"
           onConnectors={(provider) =>
             connect(provider, () => triggers.setAdding(true))
@@ -659,10 +665,18 @@ function BotSettingsFormWithConnectors(
     newId: () => crypto.randomUUID(),
     canEdit,
   });
+  // Only the task's own record proves a destroyed sandbox: a host list that is
+  // still loading, or that lost another kind of computer, reads the same.
+  const host = useTaskSandboxHost(props.epicId, props.chat.hostId);
+  const sandboxRemoved =
+    props.chat.ownedByViewer &&
+    host.kind === "ended" &&
+    mentions.notFound &&
+    isBotConnectorNotFound(channels.channels.error);
   return (
     <BotSettingsForm
       {...formProps}
-      connectors={{ channels, triggers, mentions }}
+      connectors={{ channels, triggers, mentions, sandboxRemoved }}
     />
   );
 }

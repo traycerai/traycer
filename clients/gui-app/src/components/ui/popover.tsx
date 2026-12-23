@@ -57,7 +57,7 @@ const POPOVER_CONTENT_LAYOUTS = {
   panel: "gap-0 overflow-hidden rounded-xl p-0",
   strip:
     "w-fit max-w-(--radix-popover-content-available-width) flex-row gap-0.5 rounded-2xl p-1",
-  pill: "w-fit max-w-(--radix-popover-content-available-width) flex-row items-center gap-0.5 rounded-full px-1 py-0.5 shadow-lg",
+  pill: "w-fit max-w-(--radix-popover-content-available-width) flex-row items-center gap-0.5 rounded-full px-1 py-0.5 shadow-lg pointer-coarse:touch-chrome",
 } as const;
 
 type PopoverContentProps = React.ComponentProps<
@@ -138,7 +138,7 @@ function PopoverContent({
           appearance === "tooltip" &&
             "rounded-md bg-foreground text-background shadow-sm ring-0",
           appearance === "callout" &&
-            "rounded-full bg-popover/95 text-popover-foreground shadow-lg ring-1 ring-foreground/10 supports-backdrop-filter:backdrop-blur-md dark:ring-foreground/15",
+            "pointer-coarse:touch-chrome rounded-full bg-popover/95 text-popover-foreground shadow-lg ring-1 ring-foreground/10 supports-backdrop-filter:backdrop-blur-md dark:ring-foreground/15",
           className,
         )}
         onOpenAutoFocus={declineListSearchAutoFocus}

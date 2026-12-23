@@ -1,4 +1,5 @@
-import { Bot, CornerDownRight } from "lucide-react";
+import { InlineThreadMove } from "./inline-thread-move";
+import { Bot, FolderInput } from "lucide-react";
 import { useThreadPlacementSupported } from "@/hooks/epic/use-epic-chat-mutations";
 import { ThreadPlacementDialog } from "./thread-placement-dialog";
 import { useState, use, useCallback, useRef, type ReactNode } from "react";
@@ -71,9 +72,18 @@ export function ManagedThreadRow(props: {
   const hold = use(OverlayAnchorHoldContext);
   const row = useRef<HTMLDivElement | null>(null);
   const deleteHold = useRef<(() => void) | null>(null);
+  const focusAfterCancel = useRef(false);
   const bindRow = useCallback((element: HTMLDivElement | null) => {
     row.current = element;
-    if (element !== null) return;
+    if (element !== null) {
+      if (focusAfterCancel.current) {
+        focusAfterCancel.current = false;
+        element
+          .querySelector<HTMLButtonElement>("[data-row-menu-trigger]")
+          ?.focus({ preventScroll: true });
+      }
+      return;
+    }
     deleteHold.current?.();
     deleteHold.current = null;
   }, []);
@@ -99,10 +109,22 @@ export function ManagedThreadRow(props: {
     onKeyDown: onRenameKeyDown,
   } = manage.rename;
   const [action, setAction] = useState<"move" | "promote" | null>(null);
-  if (!canMutate && action !== null) setAction(null);
+  if (action && !canMutate) setAction(null);
   useOverlayAnchorHold(
     action !== null || isRenaming || deletion.open || deletion.pending,
   );
+  if (action === "move")
+    return (
+      <InlineThreadMove
+        epicId={epicId}
+        chatId={chatId}
+        cancel={() => {
+          focusAfterCancel.current = true;
+          setAction(null);
+        }}
+        close={() => setAction(null)}
+      />
+    );
   return (
     <>
       <SidebarRowMenuHost
@@ -112,7 +134,7 @@ export function ManagedThreadRow(props: {
         contextMenu={
           isRenaming ? null : (
             <ThreadRowMenuContent
-              onAction={setAction}
+              onPlacement={setAction}
               epicId={epicId}
               chatId={chatId}
               canMutate={canMutate}
@@ -155,7 +177,7 @@ export function ManagedThreadRow(props: {
         )}
         {isRenaming ? null : (
           <ThreadRowMenuContent
-            onAction={setAction}
+            onPlacement={setAction}
             epicId={epicId}
             chatId={chatId}
             canMutate={canMutate}
@@ -183,15 +205,14 @@ export function ManagedThreadRow(props: {
           />
         )}
       </SidebarRowMenuHost>
-      {action !== null && (
+      {action === "promote" ? (
         <ThreadPlacementDialog
           epicId={epicId}
           chatId={chatId}
           title={displayTitle}
-          action={action}
           close={() => setAction(null)}
         />
-      )}
+      ) : null}
       <AgentDeleteConfirmDialog
         nodeId={chatId}
         blockedReason={manage.botDeleteReason}
@@ -238,7 +259,7 @@ export function ManagedThreadRow(props: {
  * offers no archive entry at all.
  */
 function ThreadRowMenuContent(props: {
-  readonly onAction: (action: "move" | "promote") => void;
+  readonly onPlacement: (action: "move" | "promote") => void;
   readonly epicId: string;
   readonly chatId: string;
   readonly canMutate: boolean;
@@ -296,28 +317,38 @@ function ThreadRowMenuContent(props: {
         first: [],
         beforeDelete:
           movable && supported
-            ? (["move", "promote"] as const).map(
-                (action): SidebarRowMenuEntry => ({
+            ? [
+                {
                   kind: "item",
-                  id: action,
-                  label: action === "move" ? "Move thread…" : "Make bot…",
-                  icon:
-                    action === "move" ? (
-                      <CornerDownRight className="size-3.5" />
-                    ) : (
-                      <Bot className="size-3.5" />
-                    ),
+                  id: "move",
+                  label: "Move thread…",
+                  icon: <FolderInput className="size-3.5" />,
                   disabled:
                     !canMutate || manage.writeRoutes.rename !== "registry-rpc",
                   disabledTooltip: null,
                   variant: "default",
                   testIds: {
-                    dropdown: `thread-${action}-${chatId}`,
-                    context: `thread-context-${action}-${chatId}`,
+                    dropdown: `thread-move-${chatId}`,
+                    context: `thread-context-move-${chatId}`,
                   },
-                  onSelect: () => props.onAction(action),
-                }),
-              )
+                  onSelect: () => props.onPlacement("move"),
+                },
+                {
+                  kind: "item",
+                  id: "promote",
+                  label: "Make bot…",
+                  icon: <Bot className="size-3.5" />,
+                  disabled:
+                    !canMutate || manage.writeRoutes.rename !== "registry-rpc",
+                  disabledTooltip: null,
+                  variant: "default",
+                  testIds: {
+                    dropdown: `thread-promote-${chatId}`,
+                    context: `thread-context-promote-${chatId}`,
+                  },
+                  onSelect: () => props.onPlacement("promote"),
+                },
+              ]
             : [],
       },
     ),

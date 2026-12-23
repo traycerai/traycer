@@ -53,7 +53,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: () => ({ data: undefined }),
 }));
 
-// `useFallbackModelLabels` alone, as a slug passthrough - the degradation the
+// The model catalogues alone, as a slug passthrough - the degradation the
 // resolver falls back to with no catalogue. This suite pins which card state
 // renders and that nothing hides it, not model naming (`routing-card.test.tsx`
 // and `fallback-model-labels.test.tsx` own that).
@@ -66,8 +66,11 @@ vi.mock(
       >();
     return {
       ...actual,
-      useFallbackModelLabels: () => (_harnessId: string, model: string) =>
-        model,
+      useFallbackModelCatalogues: () => ({
+        labelFor: (_harnessId: string, model: string) => model,
+        effortLabelFor: (_harnessId: string, _model: string, effort: string) =>
+          effort,
+      }),
     };
   },
 );

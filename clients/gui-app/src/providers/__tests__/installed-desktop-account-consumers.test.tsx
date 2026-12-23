@@ -121,6 +121,7 @@ function FolderSeed({
     { surface: "landing", hostId: "saved-host", draftId },
     null,
     "saved-host",
+    null,
   );
   const hasFolder = workspace.folders.includes(workspacePath);
   useEffect(() => {

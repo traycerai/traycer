@@ -8,7 +8,6 @@ import {
 } from "react";
 /* oxlint-disable react/only-export-components -- Browser fixture keeps its components with the probe that drives them. */
 import { useDroppable } from "@dnd-kit/core";
-import { QueryClient } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -46,6 +45,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   EpicSessionContext,
+  EpicSessionHostClientContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import {
@@ -60,6 +60,7 @@ import { createComposerPickerStore as makePickerStore } from "@/components/chat/
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const EPIC_ID = "bot-reorder-task";
 const HOST_ID = mockLocalHostEntry.hostId;
@@ -94,6 +95,7 @@ interface SaveRecord {
 
 interface TaskPanelBotReorderProbe {
   readonly ready: true;
+  readonly moves: () => readonly unknown[];
   readonly saves: () => ReadonlyArray<SaveRecord>;
   readonly pushServedOrder: (
     entries: ReadonlyArray<string>,
@@ -237,6 +239,7 @@ function projection(chat: TaskChatRow): ChatProjection {
     id: chat.id,
     title: chat.title,
     parentId: chat.parentId,
+    originThreadId: chat.originThreadId,
     ...(chat.threadOf === null ? {} : { threadOf: chat.threadOf }),
     ...(chat.chatKind === null ? {} : { chatKind: chat.chatKind }),
     createdAt: chat.createdAt,
@@ -315,9 +318,7 @@ function makeMeta(): EarlyMetaEpic {
   };
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 let measuringListRenders = false;
 const listRenderCounts = new Map<string, number>();
 const listRenderSamples: number[][] = [];
@@ -331,13 +332,20 @@ const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-bot-reorder",
   extra: {},
 });
+const moves: unknown[] = [];
 const organizationClient = createFixtureSessionHostClient({
   queryClient,
   requestId: () => "task-panel-bot-reorder-org",
   bearerToken: "bot-reorder-fixture-token",
-  handlers: {},
+  handlers: {
+    "epic.reparentChat": (request) => {
+      moves.push(request);
+      return { updated: true };
+    },
+  },
 });
 recordNegotiatedHostManifest(HOST_ID, {
+  "epic.reparentChat": { major: 1, minor: 1 },
   "organization.read": { major: 1, minor: 2 },
   "organization.refresh": { major: 1, minor: 2 },
   "organization.command": { major: 1, minor: 1 },
@@ -490,6 +498,7 @@ function buildProbe(
 ): TaskPanelBotReorderProbe {
   return {
     ready: true,
+    moves: () => moves,
     saves: () =>
       savedOrders.map((save) => ({ ...save, entries: [...save.entries] })),
     pushServedOrder: (entries, version) =>
@@ -524,7 +533,12 @@ function buildProbe(
       if (heldSave !== null) finishSave(heldSave);
     },
     setTwoLists,
-    setEditsContext,
+    setEditsContext: (enabled) => {
+      // Removing the provider remounts the sensors. Start both measurements
+      // with fresh sensors even when the provider was already present.
+      setEditsContext(enabled);
+      replacePanel?.();
+    },
     bumpUnrelated: () => setUnrelated((current) => current + 1),
     startRenderMeasure: () => {
       listRenderCounts.clear();
@@ -553,6 +567,7 @@ function buildProbe(
       listRenderSamples.length = 0;
       nextCommand = 0;
       savedOrders.length = 0;
+      moves.length = 0;
       edits.reset();
       publishView(
         makeView(
@@ -738,15 +753,17 @@ function FixtureApp(): ReactNode {
       runnerHost={runnerHost}
       messengerFactory={messengerFactory}
     >
-      <EpicSessionContext value={SESSION}>
-        <SnapshotLoadingProvider
-          value={{ snapshotLoaded: true, snapshotFetchError: null }}
-        >
-          <OrganizationContext value={organizationValue}>
-            {panelWithEdits}
-          </OrganizationContext>
-        </SnapshotLoadingProvider>
-      </EpicSessionContext>
+      <EpicSessionHostClientContext value={organizationClient}>
+        <EpicSessionContext value={SESSION}>
+          <SnapshotLoadingProvider
+            value={{ snapshotLoaded: true, snapshotFetchError: null }}
+          >
+            <OrganizationContext value={organizationValue}>
+              {panelWithEdits}
+            </OrganizationContext>
+          </SnapshotLoadingProvider>
+        </EpicSessionContext>
+      </EpicSessionHostClientContext>
     </FixtureProviders>
   );
 }

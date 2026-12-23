@@ -46,7 +46,7 @@ import {
   fallbackTupleIdentity,
   pendingFallbackHarnessSubjects,
   pendingFallbackOffersSignIn,
-  useFallbackModelLabels,
+  useFallbackModelCatalogues,
   useFallbackProfileLabels,
   type FallbackIdentityResolvers,
   type FallbackTupleIdentity,
@@ -199,12 +199,17 @@ function CountdownRoutingCard({
   // Every tuple this card can name - the failed one, the committed target and
   // the PLANNED one, which is the only destination there is during the window
   // the user can act in.
-  const modelLabelFor = useFallbackModelLabels(
+  const models = useFallbackModelCatalogues(
     client,
     pendingFallbackHarnessSubjects(pending),
     true,
   );
-  const resolvers: FallbackIdentityResolvers = { labelFor, modelLabelFor };
+  const modelLabelFor = models.labelFor;
+  const resolvers: FallbackIdentityResolvers = {
+    labelFor,
+    modelLabelFor,
+    effortLabelFor: models.effortLabelFor,
+  };
   const plan = routingCountdownPlan(pending);
   // Which countdown this is: the host's plan id changes exactly when the
   // planned step does, and `"none"` is its own window.
@@ -759,11 +764,12 @@ function WaitingRoutingCard({
 }) {
   const labelFor = useFallbackProfileLabels(client, true);
   // One tuple: a wait parks on the account that failed and resumes there.
-  const modelLabelFor = useFallbackModelLabels(
+  const models = useFallbackModelCatalogues(
     client,
     [pending.failedTuple.harnessId],
     true,
   );
+  const modelLabelFor = models.labelFor;
   // Nothing to do with the outcome: "Stop waiting" has no follow-on
   // navigation, and the shared toast already reports a refusal.
   const cancel = useFallbackCancel(
@@ -778,7 +784,11 @@ function WaitingRoutingCard({
     labelFor,
     modelLabelFor,
   );
-  const tuple = routeTupleOf(pending.failedTuple, { labelFor, modelLabelFor });
+  const tuple = routeTupleOf(pending.failedTuple, {
+    labelFor,
+    modelLabelFor,
+    effortLabelFor: models.effortLabelFor,
+  });
   const onStopWaiting = useCallback(() => {
     cancel.mutate({
       epicId,
@@ -909,11 +919,12 @@ function ReturnRoutingCard({
   readonly canAct: boolean;
 }) {
   const labelFor = useFallbackProfileLabels(client, true);
-  const modelLabelFor = useFallbackModelLabels(
+  const models = useFallbackModelCatalogues(
     client,
     [offer.preferredTuple.harnessId, offer.fallbackTuple.harnessId],
     true,
   );
+  const modelLabelFor = models.labelFor;
   const returnToPreferred = useFallbackReturnToPreferred(
     client,
     epicId,
@@ -929,7 +940,11 @@ function ReturnRoutingCard({
     labelFor,
     modelLabelFor,
   );
-  const resolvers: FallbackIdentityResolvers = { labelFor, modelLabelFor };
+  const resolvers: FallbackIdentityResolvers = {
+    labelFor,
+    modelLabelFor,
+    effortLabelFor: models.effortLabelFor,
+  };
   const from = routeTupleOf(offer.fallbackTuple, resolvers);
   const to = routeTupleOf(offer.preferredTuple, resolvers);
   const answer = useCallback(

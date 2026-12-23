@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type {
@@ -21,6 +21,7 @@ import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-ad
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The real `HtmlArtifactFrame` filling a fixed-height tile with a one-page
@@ -195,7 +196,7 @@ const runnerHost: IRunnerHost = Object.assign(
   { sandboxArtifacts: artifactBridge },
 );
 
-const queryClient = new QueryClient();
+const queryClient = createPageQueryClient();
 
 const container = document.getElementById("root");
 if (container === null) throw new Error("fixture root missing");

@@ -4,6 +4,13 @@ import type {
   BrowserSessionInfo,
   BrowserTabInfo,
 } from "@traycer/protocol/host/browser/contracts";
+import { useMemo } from "react";
+import {
+  BROWSER_TILE_DND_TYPE,
+  type EpicCanvasBrowserTileDragData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { usePointerDragSource } from "@/components/epic-canvas/dnd/use-pointer-drag-source";
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { Button } from "@/components/ui/button";
 import { useBrowserSessionsForHost } from "@/components/epic-canvas/renderers/use-browser-sessions";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -120,6 +127,23 @@ export function BrowserSessionRow({
     inventory,
     hostStatus: host.status,
   });
+  const viewTabId = useEpicViewTabId();
+  const { hostId, sessionId } = session;
+  const tabId = tab?.tabId;
+  const dragData = useMemo<EpicCanvasBrowserTileDragData | null>(
+    () =>
+      containerId === null || viewTabId === null || tabId === undefined
+        ? null
+        : {
+            kind: BROWSER_TILE_DND_TYPE,
+            epicId: containerId,
+            viewTabId,
+            tile: makeBrowserSessionTileRef({ hostId, sessionId, tabId }),
+          },
+    [containerId, hostId, sessionId, tabId, viewTabId],
+  );
+  const { setNodeRef, onPointerDown, cursorClass } =
+    usePointerDragSource(dragData);
 
   return (
     <div
@@ -142,9 +166,12 @@ export function BrowserSessionRow({
       </div>
       {inEpicSession && containerId !== null ? (
         <Button
+          ref={setNodeRef}
+          onPointerDown={onPointerDown}
           type="button"
           variant="ghost"
           size="sm"
+          className={cursorClass ?? undefined}
           disabled={tab === undefined}
           onClick={() => {
             if (tab === undefined) return;

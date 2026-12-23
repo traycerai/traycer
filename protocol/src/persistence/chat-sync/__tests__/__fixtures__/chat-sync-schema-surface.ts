@@ -2477,6 +2477,14 @@ export const chatSyncSchemaSurfaceBaseline = {
                                       "provider": {
                                         "type": "string",
                                         "minLength": 1
+                                      },
+                                      "standing": {
+                                        "type": "string",
+                                        "enum": [
+                                          "member",
+                                          "outside",
+                                          "app"
+                                        ]
                                       }
                                     },
                                     "required": [
@@ -2497,6 +2505,33 @@ export const chatSyncSchemaSurfaceBaseline = {
                                   "fromCreator": {
                                     "type": "boolean",
                                     "const": true
+                                  },
+                                  "textAuthor": {
+                                    "type": "object",
+                                    "properties": {
+                                      "displayName": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "standing": {
+                                        "type": "string",
+                                        "enum": [
+                                          "member",
+                                          "outside",
+                                          "app"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "displayName"
+                                    ],
+                                    "additionalProperties": false
                                   }
                                 },
                                 "required": [

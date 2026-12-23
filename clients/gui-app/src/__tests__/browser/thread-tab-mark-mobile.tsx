@@ -1,5 +1,4 @@
 import { useEffect, type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { MobileCurrentTileBar } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
 import { MobileFrontTabInHeader } from "@/components/epic-canvas/mobile/mobile-front-tab-header";
@@ -35,6 +34,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE THREAD MARK ON A PHONE'S TABS, in real Chrome at phone width.
@@ -179,9 +179,7 @@ const TILES: ReadonlyArray<EpicCanvasTileRef> = [
   PUBLISHED,
 ];
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 // The task's computer is a known host, so a request aimed at it reaches the
 // messenger's handlers below.
 const runnerHost = new MockRunnerHost({
