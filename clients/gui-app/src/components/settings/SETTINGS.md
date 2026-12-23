@@ -85,7 +85,7 @@ content, not by taste.
   rows down one scroll, everything on the page visible at once. General,
   Browser, Alerts, Opening behavior and most others.
 - **The rail** (`settings-master-detail.tsx`) is for a page that is a
-  collection of like things (Providers) or too long to scan in one scroll
+  collection of like things (Providers, Model routing) or too long to scan in one scroll
   (Layout, Appearance). It shows one area at a time, so it costs a click per
   area and a third column beside the settings sidebar. On a short page that is
   all cost: General on a rail would be a rail entry per row.
@@ -5365,6 +5365,12 @@ min`): "The judge didn't finish in time, so it's asking you instead."
     `fallback_policy` configuration item, or a computer's own policy
     (`providers.fallbackPolicy.get` / `.set`). Mount it once per environment or
     computer, never per revision.
+  - **Its layout is Providers'.** `routing-shell.tsx` fills the pane
+    (`fillHeight`) from `md` up, so only the tier list and the picked tier
+    scroll and every other control stays on screen. Tiers are a
+    `SettingsMasterDetail` rail, the two tabs a `line` strip, loading is
+    `SettingsPageLoading`, and Undo is a toast. A phone shows the list, then
+    one tier with a way back.
   - **Every control saves by itself.** Text saves on blur or Enter, and when the
     page closes. `routing-save-queue.ts` has one write out at a time with only
     the latest policy waiting, sent against the revision the write before it

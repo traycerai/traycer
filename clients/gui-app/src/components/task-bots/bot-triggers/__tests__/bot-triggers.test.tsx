@@ -1,11 +1,11 @@
 /**
  * The Triggers section of the Edit bot dialog: what it draws while closed, a
- * row's origin and pause state, the reads it asks for, its services and a
- * reconnect. Over a fake connector client (`bot-triggers-test-support.tsx`).
+ * row's origin and pause state, the reads it asks for, its services, "Add by
+ * hand" and a reconnect. Over a fake connector client
+ * (`bot-triggers-test-support.tsx`).
  */
 import {
   act,
-  cleanup,
   fireEvent,
   screen,
   waitFor,
@@ -57,7 +57,11 @@ import {
   isChecked,
   branchValue,
   controlDisabled,
+  saveGateText,
+  showServices,
+  openService,
   scopeLoaded,
+  deferred,
   startTriggersTest,
   endTriggersTest,
 } from "./bot-triggers-test-support";
@@ -134,7 +138,6 @@ describe("trigger row origin and pause state", () => {
     mount(server, {
       ...BASE,
       services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
-      expandAddByHand: false,
       editStoredRows: false,
     });
     const service = await screen.findByTestId("bot-trigger-service-linear");
@@ -180,7 +183,6 @@ describe("trigger row origin and pause state", () => {
     mount(server, {
       ...BASE,
       services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
-      expandAddByHand: false,
       editStoredRows: false,
     });
     const service = await screen.findByTestId("bot-trigger-service-linear");
@@ -229,7 +231,6 @@ describe("trigger row origin and pause state", () => {
     mount(server, {
       ...BASE,
       services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
-      expandAddByHand: false,
       editStoredRows: false,
     });
     const service = await screen.findByTestId("bot-trigger-service-linear");
@@ -267,7 +268,6 @@ describe("trigger row origin and pause state", () => {
     mount(server, {
       ...BASE,
       services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
-      expandAddByHand: false,
       editStoredRows: false,
     });
     const service = await screen.findByTestId("bot-trigger-service-linear");
@@ -312,14 +312,14 @@ describe("trigger row origin and pause state", () => {
     });
     const server = createServer({ bindings: [manualRule, chatRule] });
     const user = userEvent.setup();
-    mount(server, { ...BASE, expandAddByHand: false });
+    mount(server, BASE);
 
     const service = await screen.findByTestId("bot-trigger-service-linear");
     expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
     expect(within(service).getByText("By hand · Priya Shah")).not.toBeNull();
     expect(within(service).getByText("From chat · Priya Shah")).not.toBeNull();
-    await user.click(screen.getByRole("button", { name: "Add by hand" }));
-    await screen.findByRole("combobox", { name: "Scope" });
+    expect(screen.queryByRole("list", { name: "Services" })).toBeNull();
+    await scopeLoaded("Linear");
 
     const pause = within(service).getByRole("switch", {
       name: "Pause Repo Two",
@@ -365,7 +365,7 @@ describe("Triggers reads", () => {
     const server = createServer({});
     mount(server, BASE);
 
-    await scopeLoaded();
+    await scopeLoaded("Linear");
 
     const asked = single(only(server, "options.list"));
     expect(asked.query).toStrictEqual({
@@ -383,7 +383,7 @@ describe("Triggers reads", () => {
     const server = createServer({ bindings: [MULTI, SLACK_ROW] });
     const queryClient = mount(server, BASE);
 
-    await scopeLoaded();
+    await scopeLoaded("Linear");
 
     expect(queryClient.getQueryData(bindingsKey(server))).toStrictEqual({
       op: "bindings.list",
@@ -395,14 +395,18 @@ describe("Triggers reads", () => {
     expect(screen.getAllByRole("checkbox", { name: "Push" })).toHaveLength(2);
   });
 
-  it("offers GitHub and Sentry beside Linear and reads each one's scope options", async () => {
+  it("offers GitHub and Sentry beside Linear, without Webhook, and reads each one's scope options", async () => {
     const server = createServer({});
-    mount(server, { ...BASE, services: [GITHUB, SENTRY, LINEAR] });
+    mount(server, { ...BASE, services: [GITHUB, SENTRY, LINEAR, WEBHOOK] });
 
-    await screen.findByText("GitHub");
-    expect(screen.getByText("acme-org")).toBeTruthy();
-    await screen.findByText("Sentry");
-    await screen.findByText("Linear");
+    const list = await showServices();
+    expect(
+      within(list)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["GitHub (acme-org)", "Sentry", "Linear"]);
+    expect(within(list).queryByText("Webhook")).toBeNull();
+    expect(within(list).getByText("acme-org")).toBeTruthy();
     expect(screen.queryByText("linear-workspace")).toBeNull();
 
     await waitFor(() => {
@@ -424,12 +428,12 @@ describe("Triggers reads", () => {
     { label: "Inbox", key: "project:123", later: false },
     { label: "Project 456", key: "project:456", later: true },
   ])(
-    "Sentry saves $label with its advertised scope key",
+    "Sentry saves $label with its advertised scope key, then starts over on All",
     async ({ label, key, later }) => {
       const server = createServer({
         options: [
-          { key: "all", label: "All projects" },
           { key: "project:123", label: "Inbox" },
+          { key: "all", label: "All projects" },
         ],
         optionsCursor: "next",
         laterOptions: [{ key: "project:456", label: "Project 456" }],
@@ -439,9 +443,9 @@ describe("Triggers reads", () => {
         ...BASE,
         services: [{ ...SENTRY, descriptor: SENTRY_PROJECT_DESCRIPTOR }],
       });
-      await scopeLoaded();
-
-      expect(screen.queryByRole("combobox", { name: "Scope kind" })).toBeNull();
+      const scope = await scopeLoaded("Sentry");
+      expect(scope.textContent).toContain("All projects");
+      await screen.findByTestId("bot-trigger-more-sentry");
       expect(single(only(server, "options.list")).query).toMatchObject({
         provider: "sentry",
         scopeKind: "project",
@@ -453,6 +457,12 @@ describe("Triggers reads", () => {
         });
       }
       openCombobox("Scope");
+      expect(
+        screen
+          .getAllByRole("option")
+          .slice(0, 2)
+          .map((option) => option.textContent),
+      ).toEqual(["All projects", "Inbox"]);
       chooseOption(label);
       await user.click(
         screen.getByRole("checkbox", { name: "Issue resolved" }),
@@ -467,6 +477,17 @@ describe("Triggers reads", () => {
         scopeKey: key,
         triggers: [{ kind: "issue.resolved", parameters: {} }],
       });
+      await waitFor(() => {
+        expect(
+          isChecked(
+            screen.getByTestId("bot-trigger-kind-new-sentry-issue.resolved"),
+          ),
+        ).toBe(false);
+      });
+      expect(
+        screen.getByRole("combobox", { name: "Scope" }).textContent,
+      ).toContain("All projects");
+      expect(saveButton().disabled).toBe(true);
     },
   );
 
@@ -556,26 +577,24 @@ describe("Triggers reads", () => {
     ).toBe(true);
   });
 
-  it("asks for a scope kind only when the descriptor lists more than one", async () => {
+  it("draws one place control and lists places by the first scope kind that is not all", async () => {
     const server = createServer({});
-    mount(server, BASE);
-    await scopeLoaded();
-    expect(screen.queryByRole("combobox", { name: "Scope kind" })).toBeNull();
-    cleanup();
-
     mount(server, {
       ...BASE,
       services: [
         {
           ...LINEAR,
-          descriptor: { ...PUSH_DESCRIPTOR, scopeKinds: ["repo", "org"] },
+          descriptor: {
+            ...PUSH_DESCRIPTOR,
+            scopeKinds: ["all", "org", "repo"],
+          },
         },
       ],
     });
+    await scopeLoaded("Linear");
 
-    expect(
-      await screen.findByRole("combobox", { name: "Scope kind" }),
-    ).toBeTruthy();
+    expect(screen.getAllByRole("combobox")).toHaveLength(1);
+    expect(single(only(server, "options.list")).query.scopeKind).toBe("org");
   });
 
   it("pages More through consecutive empty pages with distinct cursors before finding a repository", async () => {
@@ -592,6 +611,7 @@ describe("Triggers reads", () => {
     const user = userEvent.setup();
     mount(server, { ...BASE, services: [GITHUB] });
 
+    await openService("GitHub (acme-org)");
     await screen.findByTestId("bot-trigger-more-github");
     expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
     expect(
@@ -624,14 +644,15 @@ describe("Triggers reads", () => {
     );
 
     await user.click(screen.getByTestId("bot-trigger-more-github"));
-    await scopeLoaded();
+    const scope = await screen.findByRole("combobox", { name: "Scope" });
     expect(screen.queryByTestId("bot-trigger-more-github")).toBeNull();
     expect(
       only(server, "options.list").map((request) => request.query.cursor),
     ).toEqual([undefined, "page-2", "page-3"]);
 
-    openCombobox("Scope");
-    chooseOption("Repo Eleven");
+    await waitFor(() => {
+      expect(scope.textContent).toContain("Repo Eleven");
+    });
     expect(
       isChecked(screen.getByTestId("bot-trigger-kind-new-github-push")),
     ).toBe(true);
@@ -663,6 +684,7 @@ describe("Triggers reads", () => {
     const user = userEvent.setup();
     mount(server, { ...BASE, services: [GITHUB] });
 
+    await openService("GitHub (acme-org)");
     await screen.findByTestId("bot-trigger-more-github");
     await screen.findByTestId("bot-trigger-kind-g1-push");
     expect(
@@ -712,7 +734,7 @@ describe("Triggers services", () => {
     expect(only(server, "options.list")).toHaveLength(0);
   });
 
-  it("links a service that is not connected to Connectors", async () => {
+  it("offers a service that is not connected only in the list, with Connect", async () => {
     const onConnectors = vi.fn();
     const server = createServer({});
     const user = userEvent.setup();
@@ -722,13 +744,15 @@ describe("Triggers services", () => {
       onConnectors,
     });
 
+    await screen.findByRole("button", { name: "Add by hand" });
+    expect(screen.queryByTestId("bot-trigger-service-linear")).toBeNull();
+    const list = await showServices();
+    expect(within(list).queryByRole("button", { name: "Linear" })).toBeNull();
     await user.click(
-      await screen.findByRole("button", {
-        name: "Connect Linear",
-      }),
+      within(list).getByRole("button", { name: "Connect Linear" }),
     );
 
-    expect(onConnectors).toHaveBeenCalledTimes(1);
+    expect(onConnectors).toHaveBeenCalledExactlyOnceWith("linear");
     expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
     expect(only(server, "options.list")).toHaveLength(0);
   });
@@ -754,13 +778,302 @@ describe("Triggers services", () => {
     const server = createServer({});
     mount(server, { ...BASE, services: [LINEAR_NO_INSTALL] });
 
-    await screen.findByText("Linear");
+    const list = await showServices();
+    fireEvent.click(within(list).getByRole("button", { name: "Linear" }));
+    const card = await screen.findByRole("group", { name: "Linear" });
 
     expect(
-      screen.queryByRole("button", { name: /Open Connectors/ }),
+      within(card).queryByRole("button", { name: "Connect Linear" }),
     ).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
     expect(only(server, "options.list")).toHaveLength(0);
+  });
+});
+
+/** A service that offers "All" and needs nothing but a ticked event. */
+const TEAM_OR_ALL_DESCRIPTOR: ConnectorBindingSchema = {
+  scopeKinds: ["team", "all"],
+  triggers: SENTRY_PROJECT_DESCRIPTOR.triggers,
+};
+const LINEAR_ALL: BotTriggerServiceAdvertisement = {
+  ...LINEAR,
+  descriptor: TEAM_OR_ALL_DESCRIPTOR,
+};
+const TEAMS = [
+  { key: "team:1", label: "Core" },
+  { key: "team:2", label: "Web" },
+];
+
+describe("Add by hand", () => {
+  it("opens one service at a time, keeps a ticked one, and writes both drafts on one Save", async () => {
+    const server = createServer({});
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [GITHUB, GITHUB_G2, LINEAR] });
+    const add = await screen.findByRole("button", { name: "Add by hand" });
+
+    const linear = await openService("Linear");
+    expect(document.activeElement).toBe(linear);
+    expect(add.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("list", { name: "Services" })).toBeNull();
+    expect(screen.queryAllByRole("group", { name: /^New / })).toHaveLength(1);
+    expect(screen.getAllByRole("checkbox", { name: "Push" })).toHaveLength(1);
+    await user.click(add);
+    expect(add.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByRole("group", { name: /^New / })).toBeNull();
+
+    const github = await openService("GitHub (octo-org)");
+    expect(document.activeElement).toBe(github);
+    await within(github).findByRole("combobox", { name: "Scope" });
+    openCombobox("Scope");
+    chooseOption("Repo Two");
+    await user.click(within(github).getByRole("checkbox", { name: "Push" }));
+    fireEvent.change(branchInput(), { target: { value: "g2-branch" } });
+    const second = await openService("Linear");
+    expect(document.activeElement).toBe(second);
+    expect(screen.getAllByRole("group", { name: /^New / })).toHaveLength(2);
+    fireEvent.keyDown(within(second).getByRole("combobox", { name: "Scope" }), {
+      key: "ArrowDown",
+    });
+    chooseOption("Repo One");
+    await user.click(within(second).getByRole("checkbox", { name: "Push" }));
+    fireEvent.change(within(second).getByRole("textbox", { name: "Branch" }), {
+      target: { value: "main" },
+    });
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.create")).toHaveLength(2);
+      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+    });
+    expect(
+      only(server, "bindings.create").map(({ binding }) => ({
+        provider: binding.provider,
+        installKey: binding.installKey,
+        scopeKey: binding.scopeKey,
+      })),
+    ).toEqual(
+      expect.arrayContaining([
+        { provider: "github", installKey: "G2", scopeKey: "repo:2" },
+        { provider: "linear", installKey: "L1", scopeKey: "repo:1" },
+      ]),
+    );
+  });
+
+  it("keeps a service open when its last event is unticked after another was opened", async () => {
+    const server = createServer({});
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [GITHUB, LINEAR] });
+    const github = await openService("GitHub (acme-org)");
+    const push = within(github).getByRole("checkbox", { name: "Push" });
+    await user.click(push);
+    await openService("Linear");
+
+    await user.click(push);
+
+    expect(isChecked(push)).toBe(false);
+    expect(screen.getAllByRole("group", { name: /^New / })).toEqual([github]);
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it.each([
+    {
+      name: "the options answer",
+      options: [...TEAMS, { key: "all", label: "Every team" }],
+      descriptor: TEAM_OR_ALL_DESCRIPTOR,
+      label: "Every team",
+    },
+    {
+      name: "the service's mention scope",
+      options: TEAMS,
+      descriptor: {
+        ...TEAM_OR_ALL_DESCRIPTOR,
+        mentionScope: {
+          key: "all" as const,
+          label: "Whole workspace",
+          narrowKind: "team" as const,
+        },
+      },
+      label: "Whole workspace",
+    },
+    {
+      name: "the place kind",
+      options: TEAMS,
+      descriptor: TEAM_OR_ALL_DESCRIPTOR,
+      label: "All teams",
+    },
+  ])(
+    "starts on All, named by $name, and saves it with one tick",
+    async ({ options, descriptor, label }) => {
+      const server = createServer({ options });
+      const user = userEvent.setup();
+      mount(server, { ...BASE, services: [{ ...LINEAR, descriptor }] });
+      const scope = await scopeLoaded("Linear");
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("bot-trigger-scope-loading-linear"),
+        ).toBeNull();
+      });
+      expect(scope.textContent).toBe(label);
+      expect(single(only(server, "options.list")).query.scopeKind).toBe("team");
+      openCombobox("Scope");
+      expect(
+        screen.getAllByRole("option").map((option) => option.textContent),
+      ).toEqual([label, "Core", "Web"]);
+      chooseOption(label);
+
+      await user.click(
+        screen.getByRole("checkbox", { name: "Issue resolved" }),
+      );
+      await user.click(saveButton());
+
+      await waitFor(() => {
+        expect(only(server, "bindings.create")).toHaveLength(1);
+      });
+      expect(single(only(server, "bindings.create")).binding.scopeKey).toBe(
+        "all",
+      );
+    },
+  );
+
+  it.each(["loading", "unavailable"] as const)(
+    "keeps All savable while the places are %s",
+    async (read) => {
+      const hold = deferred();
+      const server = createServer(
+        read === "loading"
+          ? { optionsHold: hold.promise }
+          : { optionsFailure: { kind: "unavailable" } },
+      );
+      const user = userEvent.setup();
+      mount(server, { ...BASE, services: [LINEAR_ALL] });
+      const scope = await scopeLoaded("Linear");
+      if (read === "loading") {
+        expect(
+          screen.getByTestId("bot-trigger-scope-loading-linear"),
+        ).toBeTruthy();
+      } else {
+        await screen.findByText("Couldn't load teams.");
+      }
+      expect(scope.textContent).toBe("All teams");
+
+      await user.click(
+        screen.getByRole("checkbox", { name: "Issue resolved" }),
+      );
+      expect(saveGateText()).toBe("open");
+      await user.click(saveButton());
+
+      await waitFor(() => {
+        expect(only(server, "bindings.create")).toHaveLength(1);
+      });
+      expect(single(only(server, "bindings.create")).binding.scopeKey).toBe(
+        "all",
+      );
+      hold.resolve();
+    },
+  );
+
+  it("says there is nothing to watch when the finished list is empty, and keeps Save off", async () => {
+    const server = createServer({ options: [] });
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [LINEAR_ALL] });
+    const trigger = await openService("Linear");
+    await screen.findByText("No teams available. Check your access.");
+    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
+
+    const event = within(trigger).getByRole("checkbox", {
+      name: "Issue resolved",
+    });
+    await user.click(event);
+    expect(saveGateText()).toBe("blocked");
+    expect(saveButton().disabled).toBe(true);
+
+    await user.click(event);
+    expect(saveGateText()).toBe("open");
+    expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it.each([
+    {
+      name: "ends up empty",
+      change: { options: [] },
+      status: "No teams available. Check your access.",
+      picker: undefined,
+    },
+    {
+      name: "fails to load",
+      change: { optionsFailure: { kind: "unavailable" } },
+      status: "Couldn't load teams.",
+      picker: "Choose a team",
+    },
+  ] as const)(
+    "keeps Save off for a chosen place when the list then $name",
+    async ({ change, status, picker }) => {
+      const server = createServer({ options: TEAMS });
+      const user = userEvent.setup();
+      const queryClient = mount(server, { ...BASE, services: [LINEAR_ALL] });
+      await scopeLoaded("Linear");
+      await waitFor(() => {
+        openCombobox("Scope");
+        chooseOption("Core");
+      });
+      await user.click(
+        screen.getByRole("checkbox", { name: "Issue resolved" }),
+      );
+      expect(saveButton().disabled).toBe(false);
+
+      Object.assign(server.state, change);
+      await act(async () => {
+        await queryClient.invalidateQueries({
+          queryKey: ["bot-connector-settings", "options"],
+        });
+      });
+
+      await screen.findByText(status);
+      expect(
+        screen.queryByRole("combobox", { name: "Scope" })?.textContent,
+      ).toBe(picker);
+      expect(saveGateText()).toBe("blocked");
+      expect(saveButton().disabled).toBe(true);
+    },
+  );
+
+  it.each([
+    {
+      name: "chooses the only place of a finished list",
+      optionsCursor: null,
+      shown: "Repo One",
+    },
+    {
+      name: "leaves the choice to the person while More could add places",
+      optionsCursor: "next",
+      shown: "Choose a repository",
+    },
+  ])("$name", async ({ optionsCursor, shown }) => {
+    const server = createServer({
+      options: [{ key: "repo:1", label: "Repo One" }],
+      optionsCursor,
+    });
+    mount(server, BASE);
+
+    const scope = await scopeLoaded("Linear");
+
+    await waitFor(() => expect(scope.textContent).toBe(shown));
+    expect(saveGateText()).toBe("open");
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("names a stored All trigger that the options answer does not list", async () => {
+    const server = createServer({
+      bindings: [{ ...MAIN_ONLY, scopeKey: "all" }],
+      options: TEAMS,
+    });
+    mount(server, { ...BASE, services: [LINEAR_ALL] });
+
+    const card = await screen.findByTestId("bot-trigger-service-linear");
+
+    expect(within(card).getByText("All teams")).toBeTruthy();
+    expect(within(card).queryByText("all")).toBeNull();
   });
 });
 
@@ -827,9 +1140,13 @@ describe("Triggers reconnect", () => {
     });
 
     await waitFor(() => {
-      expect(screen.queryByTestId("bot-trigger-kind-b1-push")).toBeNull();
+      expect(screen.queryByTestId("bot-trigger-service-linear")).toBeNull();
     });
-    expect(screen.getByRole("button", { name: "Connect Linear" })).toBeTruthy();
+    expect(screen.queryByTestId("bot-trigger-kind-b1-push")).toBeNull();
+    const list = await showServices();
+    expect(
+      within(list).getByRole("button", { name: "Connect Linear" }),
+    ).toBeTruthy();
     expect(
       screen.queryByText("Couldn't save Triggers. Save again to retry."),
     ).toBeNull();
@@ -842,18 +1159,22 @@ describe("Triggers reconnect", () => {
     readonly service: BotTriggerServiceAdvertisement;
     readonly binding: ConnectorBindingDetails;
     readonly visible: boolean;
+    /** The row of the list pressed to draw the card; null presses none. */
+    readonly opens: string | null;
   }>([
     {
       name: "a Sentry row from S1 is hidden under connected S2",
       service: { ...SENTRY, installKey: "S2" },
       binding: SENTRY_ROW,
       visible: false,
+      opens: "Sentry",
     },
     {
       name: "a server-returned Sentry row stays disabled on its disconnected card",
       service: { ...SENTRY, installKey: null, connected: false },
       binding: SENTRY_ROW,
       visible: true,
+      opens: null,
     },
     {
       name: "an old GitHub row stays hidden on its disconnected card",
@@ -865,26 +1186,44 @@ describe("Triggers reconnect", () => {
       },
       binding: GITHUB_ROW,
       visible: false,
+      opens: null,
     },
-  ])("$name", async ({ service, binding, visible }) => {
+  ])("$name", async ({ service, binding, visible, opens }) => {
     const server = createServer({ bindings: [binding] });
     mount(server, { ...BASE, services: [service] });
 
-    await screen.findByTestId(`bot-trigger-service-${service.provider}`);
+    const list = await showServices();
+    if (opens !== null) {
+      fireEvent.click(within(list).getByRole("button", { name: opens }));
+    }
+    const card = screen.queryByTestId(
+      `bot-trigger-service-${service.provider}`,
+    );
     const row = screen.queryByTestId(`bot-trigger-kind-${binding.id}-push`);
     if (!visible) {
+      expect(card === null).toBe(opens === null);
       expect(row).toBeNull();
       return;
     }
-    const serviceCard = screen.getByTestId(
-      `bot-trigger-service-${service.provider}`,
-    );
-    expect(within(serviceCard).getByText("Push")).not.toBeNull();
+    if (card === null) throw new Error("expected the stored row's card");
+    expect(within(card).getByText("Push")).not.toBeNull();
     expect(
-      controlDisabled(
-        within(serviceCard).getByRole("button", { name: "Edit" }),
-      ),
+      controlDisabled(within(card).getByRole("button", { name: "Edit" })),
     ).toBe(true);
+  });
+
+  it("keeps the opened service on screen with Connect when it loses its install", async () => {
+    const server = createServer({});
+    const { rerender } = renderTriggers(server, BASE);
+    await scopeLoaded("Linear");
+
+    rerender({ ...BASE, services: [LINEAR_DISCONNECTED] });
+
+    const card = screen.getByRole("group", { name: "Linear" });
+    expect(
+      within(card).getByRole("button", { name: "Connect Linear" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
   });
 
   it("refetches triggers and marks Channels stale when the service disconnects, keeping the edit", async () => {
@@ -1018,7 +1357,7 @@ describe("Triggers reconnect", () => {
     const server = createServer({});
     const user = userEvent.setup();
     const { rerender } = renderTriggers(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     openCombobox("Scope");
     chooseOption("Repo One");
     expect(saveButton().disabled).toBe(true);
@@ -1028,7 +1367,8 @@ describe("Triggers reconnect", () => {
 
     rerender({ ...BASE, services: [LINEAR_L2] });
 
-    await scopeLoaded();
+    expect(saveGateText()).toBe("open");
+    await scopeLoaded("Linear");
     expect(saveButton().disabled).toBe(true);
     openCombobox("Scope");
     chooseOption("Repo One");
@@ -1176,13 +1516,15 @@ describe("Triggers parameter labels", () => {
       "Done",
     );
 
-    await user.click(
-      await screen.findByRole("checkbox", { name: "Issue updated" }),
-    );
-    await user.click(
-      screen.getByRole("checkbox", { name: "Incident triggered" }),
-    );
-    await user.click(screen.getByRole("checkbox", { name: "Issue created" }));
+    // A ticked event keeps its service on screen while the next one is opened.
+    for (const [service, event] of [
+      ["Linear", "Issue updated"],
+      ["PagerDuty", "Incident triggered"],
+      ["Sentry", "Issue created"],
+    ]) {
+      const trigger = await openService(service);
+      await user.click(within(trigger).getByRole("checkbox", { name: event }));
+    }
 
     for (const label of ["State type", "Urgency", "Level", "Rule", "Emoji"]) {
       expect(screen.getByRole("textbox", { name: label })).toBeTruthy();
@@ -1211,7 +1553,7 @@ describe("Triggers parameter labels", () => {
         },
       ],
     });
-    await scopeLoaded();
+    await scopeLoaded("Linear");
 
     await user.click(screen.getByRole("checkbox", { name: "Custom event" }));
 

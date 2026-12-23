@@ -602,7 +602,9 @@ function ConnectorSections(props: {
           sandboxRemoved={sandboxRemoved}
           saveMode="none"
           onConnectors={(provider) =>
-            connect(provider, () => triggers.setAdding(true))
+            connect(provider, () =>
+              triggers.setAdding({ provider, installKey: null }),
+            )
           }
         />
       </TabsContent>

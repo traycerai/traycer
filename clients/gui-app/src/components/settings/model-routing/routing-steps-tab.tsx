@@ -44,13 +44,13 @@ export function RoutingStepsTab(props: {
   // Only a step that is on has a place of its own to move.
   const on = draft.steps.filter((step) => step.on).map((step) => step.kind);
   return (
-    <div className="flex flex-col gap-4.5 p-4 sm:p-5">
+    <div className="flex flex-col gap-4.5 p-5">
       <section className="flex flex-col gap-3">
         <div>
           <h3 className="text-ui-base font-semibold">Try these in order</h3>
           <p className="mt-0.5 text-ui-sm text-muted-foreground">
-            Steps that can’t fix the problem are skipped. A switch uses the
-            other account’s plan or credits.
+            Steps that can’t fix the problem are skipped. A switch uses the plan
+            or credits of the account it moves to.
           </p>
         </div>
         <ol className="divide-y divide-border rounded-lg border border-border">
@@ -193,7 +193,7 @@ export function RoutingStepsTab(props: {
             <Button
               type="button"
               variant="link"
-              size="sm"
+              size="inline"
               onClick={() => setConfirmingReset(true)}
             >
               Reset model routing
