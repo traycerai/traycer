@@ -83,7 +83,9 @@ const scheme = lazySchema(() =>
  * The provider of the second approval, for a service whose tools and events are
  * approved apart. Null for every other service.
  */
-export function continuesToEventsProvider(catalogueId: string | null) {
+export function continuesToEventsProvider(
+  catalogueId: string | null,
+): "linear" | "gitlab" | "sentry" | "jira" | null {
   switch (catalogueId) {
     case "linear":
     case "gitlab":
