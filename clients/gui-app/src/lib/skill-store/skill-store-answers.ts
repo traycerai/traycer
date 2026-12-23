@@ -650,6 +650,8 @@ const skillRepositorySchema = z.object({
   follow: z.object({}).nullable(),
   /** Whether Traycer may raise pull requests in it. A server from before it was sent leaves it out. */
   mayPropose: z.boolean().default(false),
+  /** Null while it is not known. */
+  isPublic: z.boolean().nullable().default(null),
   skills: z.array(z.object({ skillId: z.string() })),
 });
 export type SkillRepository = z.infer<typeof skillRepositorySchema>;
