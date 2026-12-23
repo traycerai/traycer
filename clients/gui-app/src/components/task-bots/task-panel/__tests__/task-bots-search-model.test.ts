@@ -70,6 +70,7 @@ function cloudChat(input: {
   readonly title: string | null;
   readonly kind: CloudChatSummaryV13["chatKind"];
   readonly threadOf?: string;
+  readonly ownedByViewer?: boolean;
 }): CloudChatSummaryV13 {
   return {
     identity: {
@@ -89,7 +90,7 @@ function cloudChat(input: {
     headSha256: null,
     publishedAt: null,
     throughRecordSeq: null,
-    isOwnedByViewer: false,
+    isOwnedByViewer: input.ownedByViewer ?? false,
     ...(input.kind === undefined ? {} : { chatKind: input.kind }),
     ...(input.threadOf === undefined ? {} : { threadOf: input.threadOf }),
   };
@@ -538,6 +539,40 @@ describe("taskSearchResults", () => {
       ["thread", "thread", "own-words"],
     ]);
     expect(result.other).toEqual([]);
+  });
+
+  it("finds the person's own thread under a teammate's bot once, before and after its record arrives", () => {
+    const theirs: TeammateTaskBot = {
+      ...teammateBot(),
+      threads: [
+        cloudChat({
+          chatId: "own-thread",
+          title: "Release notes",
+          kind: "thread",
+          threadOf: "teammate-bot",
+          ownedByViewer: true,
+        }),
+      ],
+    };
+    const found = (chats: TaskChatRow[]) => {
+      const result = setup(
+        chats,
+        [],
+        [theirs],
+        null,
+      )("release", titlesOnly(false));
+      return [...result.inBots, ...result.other].map(({ key, subject }) => [
+        key,
+        subject.kind,
+      ]);
+    };
+
+    expect(found([])).toEqual([
+      ["task-search:teammate:teammate-bot:own-thread", "teammate-thread"],
+    ]);
+    expect(
+      found([thread("own-thread", "teammate-bot", { title: "Release notes" })]),
+    ).toEqual([["own-thread", "other"]]);
   });
 
   it("classifies each chat once when the index is built, not per search", () => {

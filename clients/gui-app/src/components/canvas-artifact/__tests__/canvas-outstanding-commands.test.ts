@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { canvasSubscribeClientFrameSchemaV11 } from "@traycer/protocol/host/epic/canvas-subscribe";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
+import { CanvasOutstandingCommands } from "../canvas-outstanding-commands";
 import { RecordsCanvasLayoutStore } from "../records-canvas-layout-store";
 import {
   BOARD,
@@ -176,6 +177,58 @@ describe("RecordsCanvasLayoutStore", () => {
       expect(edits).toEqual([
         expect.objectContaining({ patch: { text: "mine" } }),
         expect.objectContaining({ kind: "moveItems", editSeq: 2 }),
+      ]);
+    });
+
+    it("does not clear a note's field that someone else has set since", () => {
+      const colored = (color: string) =>
+        layout({ n: { ...NOTE.n, text: "mine", color } }, BOARD);
+      const { store, edits } = resent(
+        layout(NOTE, BOARD),
+        colored("#ff0000"),
+        (next) => {
+          next.updateNote("n", { text: "mine", color: "#00ff00" }, false);
+          next.undo();
+        },
+      );
+      expect(edits).toEqual([
+        expect.objectContaining({ kind: "updateNote", patch: { text: "old" } }),
+      ]);
+      expect(edits[0].clear).toBeUndefined();
+      expect(store.getSnapshot().layout.notes.n.color).toBe("#ff0000");
+    });
+
+    it("clears only the fields of a board that nobody else has set since", () => {
+      const board = (fields: { title?: string; page?: string }) =>
+        layout(NOTE, { "a.html": { ...BOARD["a.html"], ...fields } });
+      const start = board({ title: "Old", page: "p" });
+      const clearsOn = (now: CanvasLayoutSnapshot) => {
+        const commands = new CanvasOutstandingCommands();
+        commands.add(
+          {
+            editSeq: 1,
+            stamp: { editedAt: 1, basePosition: 10 },
+            frame: {
+              kind: "setBoardMetadata",
+              hasBinaryPayload: false,
+              boardPath: "a.html",
+              patch: { x: 5, y: 5 },
+              clear: ["title", "page"],
+            },
+          },
+          [start],
+        );
+        commands.endOpen();
+        return commands
+          .startOpen("computer", now, () => 1)
+          .map(({ frame }) => ("clear" in frame ? frame.clear : undefined));
+      };
+      expect(clearsOn(start)).toEqual([["title", "page"]]);
+      expect(clearsOn(board({ title: "Theirs", page: "p" }))).toEqual([
+        ["page"],
+      ]);
+      expect(clearsOn(board({ title: "Theirs", page: "q" }))).toEqual([
+        undefined,
       ]);
     });
 

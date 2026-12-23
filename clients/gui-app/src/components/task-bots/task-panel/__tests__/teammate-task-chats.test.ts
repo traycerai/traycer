@@ -566,34 +566,45 @@ describe("teammateTaskBots", () => {
     });
 
     it("gives no archived thread and none known never written in", () => {
+      const myBot = row({
+        ...team,
+        chatId: "my-bot",
+        kind: "bot",
+        ownedByViewer: true,
+      });
+      const underMine = teammateThreadsOfOwnBots(
+        [
+          myBot,
+          row({
+            ...team,
+            chatId: "archived",
+            kind: "thread",
+            threadOf: "my-bot",
+            archived: true,
+          }),
+          row({
+            ...team,
+            chatId: "unwritten",
+            kind: "thread",
+            threadOf: "my-bot",
+            firstMessageAt: null,
+            anchorMessageId: null,
+          }),
+          row({
+            ...team,
+            chatId: "written",
+            kind: "thread",
+            threadOf: "my-bot",
+            firstMessageAt: 150,
+          }),
+        ],
+        new Set([cloudChatRowKey(myBot.identity)]),
+      );
+
+      expect([...underMine.keys()]).toEqual(["my-bot"]);
       expect(
-        teammateThreadsOfOwnBots(
-          [
-            row({
-              ...team,
-              chatId: "my-bot",
-              kind: "bot",
-              ownedByViewer: true,
-            }),
-            row({
-              ...team,
-              chatId: "archived",
-              kind: "thread",
-              threadOf: "my-bot",
-              archived: true,
-            }),
-            row({
-              ...team,
-              chatId: "unwritten",
-              kind: "thread",
-              threadOf: "my-bot",
-              firstMessageAt: null,
-              anchorMessageId: null,
-            }),
-          ],
-          new Set(),
-        ).size,
-      ).toBe(0);
+        underMine.get("my-bot")?.map((thread) => thread.identity.chatId),
+      ).toEqual(["written"]);
     });
   });
 

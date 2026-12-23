@@ -134,6 +134,46 @@ describe("selectEpicMigrationState", () => {
     expect(selectEpicMigrationState(state({ migration: failed }))).toBe(failed);
   });
 
+  it.each([
+    ["the snapshot has loaded", { snapshotLoaded: true }],
+    ["access is lost", { accessLost: true }],
+    [
+      "the task is deleted",
+      {
+        epicDeleted: {
+          deletedByTraycerUserId: null,
+          deletedByDisplayName: null,
+        },
+      },
+    ],
+    [
+      "opening failed for good",
+      {
+        snapshotFetchError: {
+          code: "INCOMPATIBLE",
+          message: "Update required",
+          upgradeGuidance: null,
+        },
+      },
+    ],
+  ] satisfies ReadonlyArray<[string, Partial<EpicMigrationSelectionState>]>)(
+    "adds no connection wait to a running migration once %s",
+    (_title, ended) => {
+      const migration = {
+        status: "running",
+        phase: "prepare",
+        chunksDone: 0,
+        chunksTotal: 1,
+      } as const;
+      expect(
+        selectEpicMigrationState(state({ migration })).waitingForConnection,
+      ).toBe(true);
+      expect(selectEpicMigrationState(state({ migration, ...ended }))).toBe(
+        migration,
+      );
+    },
+  );
+
   it("does not replace an access loss or terminal open error with a connection wait", () => {
     expect(selectEpicMigrationState(state({ accessLost: true }))).toBe(
       IDLE_MIGRATION_SLICE,
