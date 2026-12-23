@@ -265,6 +265,10 @@ export function useBrowserViewport(
     lastShapeReportRef.current = null;
   }, [viewerId, input.hostId, input.sessionId, input.tabId]);
 
+  // The agent's size only qualifies an activation: a change of it is not one.
+  const holdBackActivation = useEffectEvent(() => {
+    if (input.native && agentHoldsSize) holdBackOpening();
+  });
   useEffect(() => {
     // Activation can precede the first nonzero measurement. Keep it pending
     // across geometry changes without treating those changes as new activity.
@@ -284,6 +288,7 @@ export function useBrowserViewport(
           shouldYieldPaneActivationRouteFocus(area)
         ),
     );
+    holdBackActivation();
   }, [
     setOpening,
     input.visible,
