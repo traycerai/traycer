@@ -689,15 +689,22 @@ function typedTextLanded(
   return holds ? typed : false;
 }
 
-/** The letters an edit typed, or took back, at one place, as that `place` in
- * the text `without` them. `null` for any other edit. */
+/** The letters an edit typed, or took back, at one place: that `place` in the
+ * text `without` them, and where the `removed` ones stood. `null` for any other
+ * edit. */
 function letterEdit(before: readonly string[], ours: readonly string[]) {
   const changes = textChanges(before, ours);
   if (changes.length !== 1) return null;
   const [{ baseFrom, baseTo, from, to }] = changes;
   if (baseFrom === baseTo)
-    return { typed: true, without: before, place: baseFrom };
-  return from === to ? { typed: false, without: ours, place: from } : null;
+    return { removed: null, without: before, place: baseFrom };
+  return from === to
+    ? {
+        removed: { from: baseFrom, to: baseTo },
+        without: ours,
+        place: from,
+      }
+    : null;
 }
 
 /**
@@ -719,13 +726,15 @@ function correctionLanded(
     return false;
   const edit = letterEdit(before, ours);
   if (edit === null) return false;
+  if (edit.removed && placeOfAll(theirs, before, edit.removed) !== null)
+    return false;
   const rest = Array.from(textOfKey(last));
   const final = textChanges(edit.without, rest).find(
     ({ baseFrom, baseTo }) => baseFrom <= edit.place && edit.place <= baseTo,
   );
   if (!final || final.from === final.to) return false;
   // Letters that are still there in the end are `typedTextLanded`'s to find.
-  if (edit.typed && final.baseFrom === final.baseTo) return false;
+  if (!edit.removed && final.baseFrom === final.baseTo) return false;
   const enough =
     previous === "peer-match" ||
     letterCount(rest.slice(final.from, final.to)) >= LANDED_LETTERS;
