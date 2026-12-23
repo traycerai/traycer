@@ -13216,6 +13216,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(resumed.attachment).not.toBe(moved.sourceTarget.attachment);
     });
     expect(moved.renewed.updates).toHaveLength(0);
+    const shown = moved.rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(moved.artifactId);
+    assertTestFixture(shown, "expected the installed moved body");
+    expect(shown.toJSON()).toContain(" W1");
+    expect(shown.toJSON()).not.toContain("widget");
   }
 
   // The before-chain row with a node no contract declares in the body from

@@ -2,10 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
-import {
-  artifactSubscribeClientFrameSchemaV17,
-  artifactSubscribeServerFrameSchemaV17,
-} from "@traycer/protocol/host/epic/artifact-subscribe";
+import { artifactSubscribeClientFrameSchemaV17 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   ArtifactStreamClient,
@@ -141,10 +138,7 @@ describe("ArtifactStreamClient - session records", () => {
       hasBinaryPayload: false,
     };
     for (const artifactId of ["another artifact", ARTIFACT_ID])
-      handlers.frame(
-        artifactSubscribeServerFrameSchemaV17.parse({ ...answer, artifactId }),
-        null,
-      );
+      handlers.frame({ ...answer, artifactId }, null);
 
     expect(answers.map(({ records }) => records)).toEqual([
       [

@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { containsDeleteRanges } from "../body-update-coverage";
 
 /** The server copy this pass places onto, and the candidate as the pass found it. */
 export interface HeldBodyHead {
@@ -10,9 +11,10 @@ function holdsItem(snapshot: Y.Snapshot, id: Y.ID, length: number): boolean {
   return id.clock + length <= (snapshot.sv.get(id.client) ?? 0);
 }
 
-function deletedIn(snapshot: Y.Snapshot, item: Y.Item): boolean {
-  const last = Y.createID(item.id.client, item.id.clock + item.length - 1);
-  return Y.isDeleted(snapshot.ds, item.id) && Y.isDeleted(snapshot.ds, last);
+function deletedIn(snapshot: Y.Snapshot, { id, length }: Y.Item): boolean {
+  return containsDeleteRanges(snapshot.ds, {
+    clients: new Map([[id.client, [{ clock: id.clock, len: length }]]]),
+  });
 }
 
 /** The items of a Yjs type: its children in order, and its attributes. */

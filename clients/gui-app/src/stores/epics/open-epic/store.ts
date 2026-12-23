@@ -4111,7 +4111,7 @@ export function createOpenEpicStore(
         kept.binding !== binding ||
         kept.docGuid !== docGuid ||
         !extendsCarries(kept.carries, carries) ||
-        !kept.batch.extends(carries[kept.carries.length]) ||
+        !kept.batch.extends(carries.slice(kept.carries.length)) ||
         !Y.equalSnapshots(
           Y.snapshot(resident),
           Y.decodeSnapshot(kept.batch.seedSnapshot),

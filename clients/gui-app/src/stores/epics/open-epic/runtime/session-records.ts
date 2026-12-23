@@ -95,6 +95,13 @@ function broughtIn(update: Uint8Array): Map<number, ClockRange[]> {
   return content;
 }
 
+/** What an edit typed, as the ranges its deletions are written in. */
+function asClockRanges(
+  typed: readonly { readonly clock: number; readonly end: number }[],
+): ClockRange[] {
+  return typed.map(({ clock, end }) => ({ clock, len: end - clock }));
+}
+
 /** Which of a pass's held edits the document it places them in already has. */
 export class ArrivedEdits {
   /** What the held edits themselves hold, by the document they are of. */
@@ -132,8 +139,7 @@ export class ArrivedEdits {
     const takenBack = Y.createDeleteSet();
     for (const [client, ranges] of deleted.clients) {
       const typed = held
-        .flatMap(({ structs }) => structs.get(client) ?? [])
-        .map(({ clock, end }) => ({ clock, len: end - clock }))
+        .flatMap(({ structs }) => asClockRanges(structs.get(client) ?? []))
         .toSorted((left, right) => left.clock - right.clock);
       const both = intersectRanges(typed, ranges);
       if (both.length > 0) takenBack.clients.set(client, both);
@@ -162,6 +168,25 @@ export class ArrivedEdits {
       (record) =>
         snapshotContainsBodyProof(record, edit) &&
         this.keepsContent(docGuid, record, update()),
+    );
+  }
+
+  /**
+   * Whether an edit deletes what an earlier held one typed, and the server does
+   * not say whether that arrived. The earlier one is then placed without it.
+   */
+  takesBack(docGuid: string, read: () => BodyBatchProof): boolean {
+    if (this.knows(docGuid)) return false;
+    const { clients } = read().deletes;
+    return (
+      clients.size > 0 &&
+      this.heldEdits(docGuid).some(({ structs }) =>
+        [...structs].some(
+          ([client, typed]) =>
+            intersectRanges(asClockRanges(typed), clients.get(client) ?? [])
+              .length > 0,
+        ),
+      )
     );
   }
 

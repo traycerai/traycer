@@ -150,6 +150,20 @@ describe("createArtifactLaneAdapter - session records", () => {
       },
     ],
     [
+      "the host cannot serve the document for now",
+      ({ callbacks }) => {
+        callbacks.onUnavailable({
+          kind: "unavailable",
+          authorityEpoch: EPOCH,
+          artifactId: ARTIFACT_ID,
+          code: "artifactNotFound",
+          reason: "not here yet",
+          terminal: false,
+          hasBinaryPayload: false,
+        });
+      },
+    ],
+    [
       "the lane closes",
       ({ adapter }) => {
         adapter.closeTransport();

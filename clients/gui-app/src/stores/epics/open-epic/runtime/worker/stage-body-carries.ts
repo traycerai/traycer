@@ -2,7 +2,10 @@ import {
   inspectBodyCarrySources,
   type BodyCarryIntervals,
 } from "./body-carry-source-reader";
-import { readBodyBatchProof } from "../body-update-coverage";
+import {
+  readBodyBatchProof,
+  type BodyBatchProof,
+} from "../body-update-coverage";
 import {
   authoredUpdate,
   BodyCarryStaging,
@@ -60,6 +63,10 @@ function carriedUpdate({
     : (authored?.capture()?.rawUpdate ?? source.workerUpdate);
 }
 
+function editOf(carry: BodyCarryPlacement): BodyBatchProof {
+  return readBodyBatchProof(authoredUpdate(carry.source, carriedUpdate(carry)));
+}
+
 /**
  * How a run of one chain of renderer cuts was placed, as one stage of every
  * carry would place it: still seeking the first write, one translated run, one
@@ -110,14 +117,17 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
     );
   }
 
-  /** Whether staging `next` after this batch places it as one stage would. */
-  extends(next: Placement | undefined): boolean {
+  /** Whether staging `added` after this batch places them as one stage would. */
+  extends(added: readonly Placement[]): boolean {
     const tail = this.tail;
-    return (
-      next === undefined ||
-      tail === null ||
-      tail.phase !== "closed" ||
-      nativeSequence([tail.last, next], 0).length < 2
+    if (
+      added.length > 0 &&
+      tail?.phase === "closed" &&
+      nativeSequence([tail.last, added[0]], 0).length > 1
+    )
+      return false;
+    return !added.some((carry) =>
+      this.arrived.takesBack(carry.source.sourceDocGuid, () => editOf(carry)),
     );
   }
 
@@ -153,9 +163,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
 
   private holdEdits(offered: readonly Placement[]): void {
     for (const carry of offered)
-      this.arrived.hold(carry.source.sourceDocGuid, () =>
-        readBodyBatchProof(authoredUpdate(carry.source, carriedUpdate(carry))),
-      );
+      this.arrived.hold(carry.source.sourceDocGuid, () => editOf(carry));
     for (const work of new Set(offered.map((carry) => carry.work)))
       work.holdPlaced(this.arrived);
   }
@@ -440,7 +448,7 @@ export function extendBodyCarryBatch<Placement extends BodyCarryPlacement>(
   held: readonly Placement[],
   tail: readonly Placement[],
 ): StagedBodyCarryBatch<Placement> | "refused" | "partial" {
-  if (!batch.extends(tail[0])) return "refused";
+  if (!batch.extends(tail)) return "refused";
   const staged = stageBodyCarries(artifactId, { batch }, tail);
   return staged.placedCarries.length === held.length + tail.length
     ? staged
