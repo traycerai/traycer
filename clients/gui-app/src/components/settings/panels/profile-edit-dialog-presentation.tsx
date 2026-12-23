@@ -4,6 +4,10 @@ import type {
   ProviderProfile,
   ProviderProfileAccentColor,
 } from "@traycer/protocol/host/provider-schemas";
+import {
+  PROFILE_SIGN_IN_DIALOG_DESCRIPTION,
+  profileSignInTitle,
+} from "@/components/providers/profile-sync-copy";
 import { ProviderProfileCard } from "@/components/providers/provider-profile-card";
 import { profileDisplayLabel } from "@/components/providers/provider-profile-model";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -17,7 +21,63 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { focusDialogItself } from "@/lib/focus-dialog-itself";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+
+const PROFILE_DIALOG_CLASS =
+  "flex max-h-[min(85dvh,40rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,30rem)] flex-col overflow-hidden sm:max-w-none";
+const PROFILE_DIALOG_BODY_CLASS =
+  "flex min-h-0 flex-col gap-5 overflow-y-auto p-5";
+const NO_OTHER_PROFILES: readonly ProviderProfile[] = [];
+
+function ignoreEdit(): void {}
+
+/**
+ * The profile dialog opened to sign its profile in: the same form, held, with
+ * the sign-in running below it. Until the sign-in settles, only its own Cancel
+ * closes the dialog.
+ */
+export function ProfileSignInDialog(props: {
+  readonly profile: ProviderProfile;
+  readonly settled: boolean;
+  readonly onClose: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && props.settled) props.onClose();
+      }}
+    >
+      <DialogContent
+        layout="banded"
+        className={PROFILE_DIALOG_CLASS}
+        showCloseButton={props.settled}
+        onOpenAutoFocus={focusDialogItself}
+      >
+        <DialogHeader className="gap-1.5">
+          <DialogTitle>{profileSignInTitle(props.profile)}</DialogTitle>
+          <DialogDescription>
+            {PROFILE_SIGN_IN_DIALOG_DESCRIPTION}
+          </DialogDescription>
+        </DialogHeader>
+        <div className={PROFILE_DIALOG_BODY_CLASS}>
+          <ProviderProfileCard
+            profile={props.profile}
+            profiles={NO_OTHER_PROFILES}
+            label={props.profile.label}
+            onLabelChange={ignoreEdit}
+            selectedColor={props.profile.accentColor}
+            onSelectColor={ignoreEdit}
+            disabled
+          />
+          {props.children}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 /** Shared form and removal flow; each scope supplies its own writes and optional account controls. */
 export function ProfileEditDialogPresentation(props: {
@@ -65,15 +125,18 @@ export function ProfileEditDialogPresentation(props: {
       >
         <DialogContent
           layout="banded"
-          className="flex max-h-[min(85dvh,40rem)] w-[min(92vw,30rem)] flex-col overflow-hidden sm:max-w-none"
+          className={PROFILE_DIALOG_CLASS}
           showCloseButton={!props.switchingAccount || props.signInSettled}
+          onOpenAutoFocus={
+            props.switchingAccount ? focusDialogItself : undefined
+          }
         >
           <DialogHeader className="gap-1.5">
             <DialogTitle>{props.title}</DialogTitle>
             <DialogDescription>{props.description}</DialogDescription>
           </DialogHeader>
 
-          <div className="flex min-h-0 flex-col gap-5 overflow-y-auto px-5 pb-5">
+          <div className={PROFILE_DIALOG_BODY_CLASS}>
             <ProviderProfileCard
               key={props.profile.profileId}
               profile={props.profile}
