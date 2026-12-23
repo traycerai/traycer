@@ -300,6 +300,25 @@ describe("the task menu in the desktop column's header", () => {
     await screen.findByTestId("write-commands-dialog");
   });
 
+  it("counts a change that was refused later among the pending changes", async () => {
+    const handle = ensureSessionHandle();
+    handle.store.setState({
+      refusedChanges: [
+        { id: "refused-1", name: "Auth Spec", commentText: null },
+      ],
+    });
+    renderMenu(false);
+    await openMenu();
+    const entry = () => screen.getByTestId("epic-write-commands-menu-item");
+    expect(entry().textContent).toBe("1 pending change");
+    cleanup();
+
+    state.commands = [{ id: "write-1" }];
+    renderMenu(false);
+    await openMenu();
+    expect(entry().textContent).toBe("2 pending changes");
+  });
+
   it("exports the markdown artifacts from the paused Export entry", async () => {
     state.paused = true;
     renderMenu(false);

@@ -52,6 +52,7 @@ import type {
   EpicDurabilityStatusV15,
   EpicLocalProtection,
 } from "@traycer/protocol/host/epic/subscribe";
+import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { EpicWriteCommandRow } from "@/lib/epic-write-command-copy";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -640,6 +641,7 @@ function selectEpicSyncPillState(
     cloudFreshness: s.cloudFreshness ?? undefined,
     artifactSync: s.artifactSync ?? undefined,
     outboundSyncBlocked: s.outboundSyncBlocked,
+    hasRefusedChanges: s.refusedChanges.length > 0,
   });
 }
 
@@ -661,6 +663,11 @@ export function useEpicLiveUpdatesDelayed(): boolean {
 /** Whether outbound sync for the open epic is blocked by a refusal. */
 export function useEpicOutboundSyncBlocked(): boolean {
   return useEpicStore((s) => s.outboundSyncBlocked);
+}
+
+/** The reader's changes to the open epic that were refused after the fact. */
+export function useEpicRefusedChanges(): readonly RefusedChange[] {
+  return useEpicStore((s) => s.refusedChanges);
 }
 
 /**

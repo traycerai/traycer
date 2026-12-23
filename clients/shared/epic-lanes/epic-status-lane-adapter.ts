@@ -89,7 +89,10 @@ function durabilityLegsOf(
   frame: EpicStatusDurabilityLegs &
     Pick<
       EpicStatusSnapshotFrame,
-      "artifactSync" | "liveUpdatesDelayed" | "outboundSyncBlocked"
+      | "artifactSync"
+      | "liveUpdatesDelayed"
+      | "outboundSyncBlocked"
+      | "refusedChanges"
     >,
   peerServesDurabilityLegs: boolean,
 ): EpicCloudSyncDurability {
@@ -103,6 +106,7 @@ function durabilityLegsOf(
     artifactSync: frame.artifactSync,
     liveUpdatesDelayed: frame.liveUpdatesDelayed,
     outboundSyncBlocked: frame.outboundSyncBlocked,
+    refusedChanges: frame.refusedChanges,
   };
 }
 

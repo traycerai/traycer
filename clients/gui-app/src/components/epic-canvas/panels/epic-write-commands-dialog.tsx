@@ -7,7 +7,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useEpicWriteCommands } from "@/lib/epic-selectors";
+import { EpicRefusedChangeRow } from "@/components/epic-canvas/panels/epic-refused-change-row";
+import {
+  useEpicRefusedChanges,
+  useEpicWriteCommands,
+} from "@/lib/epic-selectors";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
@@ -39,6 +43,7 @@ export interface EpicWriteCommandsDialogProps {
  */
 export function EpicWriteCommandsDialog(props: EpicWriteCommandsDialogProps) {
   const commands = useEpicWriteCommands();
+  const refusedChanges = useEpicRefusedChanges();
   const retryWriteCommand = useEpicStore((s) => s.retryWriteCommand);
   const discardWriteCommand = useEpicStore((s) => s.discardWriteCommand);
   const sessionHostId = useEpicSessionHostId();
@@ -61,8 +66,11 @@ export function EpicWriteCommandsDialog(props: EpicWriteCommandsDialogProps) {
         <DialogDescription className="shrink-0">
           Changes this window has issued that the host has not finished
           answering, and the ones it answered but nobody has acknowledged yet.
+          {refusedChanges.length === 0
+            ? null
+            : " Changes of yours that were refused later stay here until you dismiss them."}
         </DialogDescription>
-        {commands.length === 0 ? (
+        {commands.length === 0 && refusedChanges.length === 0 ? (
           <p
             className="text-ui-sm text-muted-foreground"
             data-testid="epic-write-commands-empty"
@@ -71,6 +79,11 @@ export function EpicWriteCommandsDialog(props: EpicWriteCommandsDialogProps) {
           </p>
         ) : (
           <ul className="flex min-h-0 min-w-0 w-full flex-col gap-2 overflow-y-auto">
+            {refusedChanges.map((change) => (
+              <li key={change.id}>
+                <EpicRefusedChangeRow change={change} />
+              </li>
+            ))}
             {commands.map((command) => (
               <li key={command.commandId}>
                 <WriteCommandRow

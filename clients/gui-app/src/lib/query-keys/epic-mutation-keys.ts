@@ -19,6 +19,7 @@ export const epicMutationKeys = {
   updateChatProfile: () => ["epic.updateChatProfile"] as const,
   setChatArchived: () => ["epic.setChatArchived"] as const,
   setChatAppearance: () => ["epic.setChatAppearance"] as const,
+  dismissRefusedChanges: () => ["epic.refusedChanges.dismiss"] as const,
   setChatDescription: () => ["epic.setChatDescription"] as const,
   setCloudChatVisibility: () => ["epic.setCloudChatVisibility"] as const,
   setChatSharingDefault: () => ["epic.setChatSharingDefault"] as const,
