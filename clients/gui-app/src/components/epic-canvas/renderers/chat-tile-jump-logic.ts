@@ -1,4 +1,4 @@
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
@@ -191,15 +191,10 @@ function personReplyAnchor(
     readonly text: string;
   }> = [];
   const visit = (rowId: string, node: SegmentBlockNode): void => {
-    if (
-      "kind" in node &&
-      node.kind === "tool" &&
-      node.agentMessageSend !== null &&
-      node.agentMessageSend.receiverAgentId === COURIER_PERSON_RECIPIENT &&
-      node.status === "completed" &&
-      node.error === null
-    ) {
-      const text = node.agentMessageSend.message.trim();
+    const message =
+      "kind" in node && node.kind === "tool" ? personMessageOf(node) : null;
+    if (message !== null && message.reached) {
+      const text = message.text.trim();
       if (text.length > 0) {
         sends.push({ messageId: rowId, blockId: node.id, text });
       }
