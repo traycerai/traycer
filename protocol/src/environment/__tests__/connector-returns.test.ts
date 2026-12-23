@@ -586,7 +586,18 @@ describe("connector return with a second approval", () => {
     expect(connectorReturnEnvelopeSchema.parse(answer)).toEqual(answer);
     expect(
       connectorReturnEnvelopeReaderSchema.parse(
-        envelope({ ...connected, next: { ...next, receipt: PROOF } }),
+        envelope({
+          ...connected,
+          next: {
+            ...next,
+            receipt: PROOF,
+            selection: {
+              ...next.selection,
+              later: true,
+              offer: { ...next.selection.offer, later: true },
+            },
+          },
+        }),
       ),
     ).toEqual(answer);
     expect(connectorReturnEnvelopeSchema.parse(envelope(connected))).toEqual(
@@ -600,6 +611,7 @@ describe("connector return with a second approval", () => {
       { ...next, provider: "slack" },
       { ...next, provider: "linear" },
       { ...next, selection: toolsSelection },
+      { ...next, selection: { ...next.selection, serverId: SERVER_ID } },
       null,
     ]) {
       const answer = envelope({ ...connected, next: malformed });

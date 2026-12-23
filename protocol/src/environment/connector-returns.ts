@@ -150,6 +150,14 @@ export type ConnectorReturnSelection = z.infer<
   typeof connectorReturnSelectionSchema
 >;
 
+// A later server's field must not cost the app its second approval.
+const connectorReturnSelectionReaderSchema = lazySchema(() =>
+  connectorReturnSelectionSchema.strip().safeExtend({
+    offer: connectorReturnSelectionSchema.shape.offer.strip(),
+    actionSnapshot: connectorServiceActionSnapshotReaderSchema,
+  }),
+);
+
 /**
  * Whether tools sign-in may ask for the events approval in the same trip. An
  * abandoned trip leaves events awaiting approval. Sentry's own approval looks
@@ -311,7 +319,9 @@ function nextSchema(reader: boolean) {
   const shape = {
     attemptId: connectorReturnAttemptIdSchema,
     provider: z.enum(["linear", "gitlab", "jira", "sentry"]),
-    selection: connectorReturnSelectionSchema,
+    selection: reader
+      ? connectorReturnSelectionReaderSchema
+      : connectorReturnSelectionSchema,
   };
   return (reader ? z.object(shape) : z.strictObject(shape)).refine(
     ({ provider, selection }) =>

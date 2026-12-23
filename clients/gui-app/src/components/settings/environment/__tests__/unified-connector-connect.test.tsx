@@ -133,7 +133,6 @@ interface HarnessOptions {
   readonly startResult: unknown;
   /** What a start answers for one provider, ahead of `startResult`. */
   readonly startResults: ReadonlyMap<string, unknown>;
-  readonly startExpiresAtMs: number;
   readonly statusResult: unknown;
   /** What a status answers for one attempt id, ahead of `statusResult`. */
   readonly statusResults: ReadonlyMap<string, unknown>;
@@ -230,16 +229,12 @@ function envelope(
   result: unknown,
   phaseId: string,
 ): WireAnswer {
-  return envelopeUntil(state, result, phaseId, expiry());
-}
-
-function envelopeUntil(
-  state: WireState,
-  result: unknown,
-  phaseId: string,
-  expiresAtMs: number,
-): WireAnswer {
-  return answer({ attemptId: state.attemptId, phaseId, expiresAtMs, result });
+  return answer({
+    attemptId: state.attemptId,
+    phaseId,
+    expiresAtMs: expiry(),
+    result,
+  });
 }
 
 function bodyField(body: unknown, field: string): string | null {
@@ -419,13 +414,12 @@ const routeStart: WireRoute = ({ path }, state) => {
   if (unreadable)
     return { status: unreadable.status, text: JSON.stringify(unreadable.body) };
   const provider = path.split("/").at(-2) ?? "";
-  return envelopeUntil(
+  return envelope(
     state,
     state.options.startResults?.get(provider) ??
       state.options.startResult ??
       authorizeFor(provider),
     state.phaseId,
-    state.options.startExpiresAtMs ?? expiry(),
   );
 };
 
@@ -658,6 +652,7 @@ afterEach(() => {
   for (const live of liveStates) live.value = false;
   retireSignedOutConnections();
   liveStates.length = 0;
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -2104,6 +2099,98 @@ describe("unified connector return broker", () => {
       expect(screen.queryByText(hint)).toBeNull();
     });
 
+    describe("when the second claim never reaches the server", () => {
+      async function loseSecondClaim() {
+        const lost = Promise.withResolvers<unknown>();
+        const redeemResults = new Map([[NEXT_ID, lost.promise]]);
+        const statusResults = new Map<string, unknown>();
+        const test = trip(
+          { readbackRow: complete, second: lost.promise },
+          { redeemResults, statusResults },
+        );
+        const { attemptId } = await returnFromBrowser(test, () => undefined);
+        await vi.waitFor(() => expect(redemptions(test)).toHaveLength(2));
+        const settle = async (kind: "waiting" | "pending") => {
+          statusResults.set(NEXT_ID, { kind });
+          lost.reject(new Error("The transport did not answer."));
+          await vi.waitFor(() =>
+            expect(returnView(jiraKey)).toMatchObject({
+              state: { kind },
+              busy: false,
+            }),
+          );
+          redeemResults.set(
+            NEXT_ID,
+            Promise.resolve({
+              kind: "connected",
+              actionSnapshot: complete.actionSnapshot,
+              githubLink: null,
+            }),
+          );
+        };
+        const focus = async () => {
+          const reads = () =>
+            test.requests.filter(({ path }) => path.endsWith("/status")).length;
+          const before = reads();
+          await act(async () => {
+            refreshConnectorReturns();
+            await vi.waitFor(() => expect(reads()).toBe(before + 1));
+          });
+          await vi.waitFor(() =>
+            expect(test.runtime.client.isMutating()).toBe(0),
+          );
+        };
+        const reopenLink = () =>
+          deliverConnectorReturn({ attemptId, receipt: RECEIPT_PROOF });
+        return { test, statusResults, settle, focus, reopenLink };
+      }
+
+      it("sends it again from the return link, and never by itself", async () => {
+        const { test, settle, focus, reopenLink } = await loseSecondClaim();
+        await settle("waiting");
+        await focus();
+        expect(redemptions(test)).toHaveLength(2);
+
+        expect(reopenLink()).toBe(true);
+        await vi.waitFor(() => expect(returnView(jiraKey)).toBeNull());
+        const [, second, third, ...rest] = redemptions(test);
+        expect(third).toEqual(second);
+        expect(rest).toEqual([]);
+      });
+
+      it("sends it again from Refresh", async () => {
+        const { test, statusResults, settle, focus } = await loseSecondClaim();
+        await settle("pending");
+        render(<ReturnPanel catalogueId="atlassian" />);
+        await focus();
+        expect(redemptions(test)).toHaveLength(2);
+
+        statusResults.set(NEXT_ID, { kind: "waiting" });
+        fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+        await waitFor(() => expect(returnView(jiraKey)).toBeNull());
+        const [, second, third, ...rest] = redemptions(test);
+        expect(third).toEqual(second);
+        expect(rest).toEqual([]);
+      });
+
+      it("forgets it once the person cancels, even if the cancel is lost", async () => {
+        const { test, settle, focus, reopenLink } = await loseSecondClaim();
+        await settle("waiting");
+        render(<ReturnPanel catalogueId="atlassian" />);
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await waitFor(() =>
+          expect(returnView(jiraKey)).toMatchObject({
+            state: { kind: "waiting" },
+            busy: false,
+          }),
+        );
+        await focus();
+
+        expect(reopenLink()).toBe(false);
+        expect(redemptions(test)).toHaveLength(2);
+      });
+    });
+
     it("leaves the second approval alone after a restart that lost the proof", async () => {
       const started = trip({ readbackRow: toolsOnly, second: null }, {});
       await beginConnector(started.press, started.runtime);
@@ -2217,15 +2304,12 @@ describe("unified connector return broker", () => {
             githubLink: null,
           }),
         },
-        { startExpiresAtMs: Date.now() + 1_000 },
+        {},
       );
       await beginConnector(test.press, test.runtime);
       const first = [...test.store.records.values()].at(0);
       if (first === undefined) throw new Error("attempt was not saved");
-      await vi.waitFor(
-        () => expect(Date.now()).toBeGreaterThan(first.expiresAtMs),
-        { timeout: 3_000 },
-      );
+      vi.useFakeTimers({ now: first.expiresAtMs + 1, toFake: ["Date"] });
       deliverConnectorReturn({
         attemptId: first.attemptId,
         receipt: RECEIPT_PROOF,

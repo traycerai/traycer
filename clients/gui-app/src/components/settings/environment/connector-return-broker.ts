@@ -346,8 +346,7 @@ export function deliverConnectorReturn(
   delivery: ConnectorReturnDelivery,
 ): boolean {
   for (const owner of owners.values()) {
-    if (owner.attempt?.attemptId !== delivery.attemptId || !owner.live())
-      continue;
+    if (!owner.answersTo(delivery.attemptId) || !owner.live()) continue;
     owner.deliver(delivery.receipt);
     return true;
   }
@@ -578,6 +577,16 @@ function claimAllowed(
   return action.kind !== "copy" || copies < 5;
 }
 
+/** Whether a refusal settles the claim, rather than asking for it later. */
+function claimDecided(action: Claim, error: unknown): boolean {
+  return (
+    action.kind !== "copy" &&
+    error instanceof ConnectorReturnRefusal &&
+    error.kind !== "unavailable" &&
+    error.code !== "connector_return_limited"
+  );
+}
+
 function nonFinalReturnResult(result: ConnectorReturnResult): boolean {
   return (
     result.kind === "authorize" ||
@@ -623,8 +632,10 @@ class Connection {
   private askedForEvents = false;
   /** What claimed this tools attempt. The second approval of its trip takes the same. */
   private proof: Proof | null = null;
-  /** The first approval's proof, until this attempt has spent it. */
-  private inherited: Proof | null = null;
+  /** The first approval's proof, until the server decides its claim on this one. */
+  private inherited: InheritedProof | null = null;
+  /** The person asked for a status read that may send a lost claim again. */
+  private resend = false;
   private readonly cloud: EnvironmentCloud;
   readonly environmentId: string;
 
@@ -651,6 +662,13 @@ class Connection {
       asksForEvents: false,
       relink: false,
     };
+  }
+  /** The trip's return link always names its first attempt. */
+  answersTo(attemptId: string): boolean {
+    return (
+      this.attempt?.attemptId === attemptId ||
+      this.inherited?.firstAttemptId === attemptId
+    );
   }
   live(): boolean {
     return (
@@ -1003,12 +1021,16 @@ class Connection {
     this.forget();
     this.queuedReceipt = null;
     this.retain(attempt);
-    this.inherited = proof;
+    this.inherited = {
+      proof,
+      firstAttemptId: first.attemptId,
+      sent: false,
+    };
     this.askedForEvents = false;
     this.epoch++;
     this.view = { ...this.view, phase: ++sequence };
     this.update({ kind: "pending" }, true, null);
-    // The status read names the phase, then `drainReceipt` spends the proof.
+    // The status read names the phase, then `drainReceipt` sends the proof.
     await this.reconcile(attempt);
     return true;
   }
@@ -1020,6 +1042,7 @@ class Connection {
       () => true,
       (result) => {
         if (result.kind !== "verified") {
+          if (result.kind === "wrong_code") this.inherited = null;
           this.update(this.view.state, false, result.line);
           return;
         }
@@ -1376,8 +1399,17 @@ class Connection {
         this.update({ kind: "pending" }, false, null);
       }
     } finally {
-      if (this.checking === epoch) this.checking = null;
+      if (this.checking === epoch) {
+        this.checking = null;
+        this.resend = false;
+      }
     }
+  }
+
+  /** The person's own Refresh. An automatic read never sends a claim again. */
+  retry(): void {
+    this.resend = true;
+    this.refresh();
   }
 
   refresh(): void {
@@ -1435,10 +1467,13 @@ class Connection {
 
   private drainReceipt(): void {
     const { inherited } = this;
-    this.inherited = null;
-    if (inherited) {
-      if (inherited.kind === "code") this.claimCode(inherited.code);
-      else this.submit(inherited);
+    if (inherited && (!inherited.sent || this.resend)) {
+      const { proof } = inherited;
+      this.inherited = { ...inherited, sent: true };
+      this.resend = false;
+      this.queuedReceipt = null;
+      if (proof.kind === "code") this.claimCode(proof.code);
+      else this.submit(proof);
       return;
     }
     const receipt = this.queuedReceipt;
@@ -1582,6 +1617,7 @@ class Connection {
 
   private exhaust(): void {
     this.proof = null;
+    this.inherited = null;
     this.view = { ...this.view, exhausted: true };
     this.update({ kind: "waiting", copied: false }, false, EXHAUSTED);
   }
@@ -1671,9 +1707,12 @@ class Connection {
       try {
         if (!current()) return;
         const answer = await this.dispatchClaim(attempt, phaseId, action);
-        if (current()) await this.accept(attempt, answer, copy ?? "claim");
+        if (!current()) return;
+        this.inherited = null;
+        await this.accept(attempt, answer, copy ?? "claim");
       } catch (error) {
         if (!current()) return;
+        if (claimDecided(action, error)) this.inherited = null;
         if (error instanceof ConnectorReturnRefusal) {
           if (
             error.code === "connector_app_update_required" ||
@@ -1729,6 +1768,12 @@ type Proof =
   | { kind: "receipt"; receipt: string }
   | { kind: "code"; code: string };
 
+interface InheritedProof {
+  readonly proof: Proof;
+  readonly firstAttemptId: string;
+  readonly sent: boolean;
+}
+
 type Claim =
   | Proof
   | { kind: "copy" }
@@ -1743,7 +1788,7 @@ export function returnActions(view: ReturnView) {
   };
   return {
     cancel: () => current()?.cancel(),
-    refresh: () => current()?.refresh(),
+    refresh: () => current()?.retry(),
     submit: (action: Exclude<Claim, { kind: "receipt" }>) =>
       current()?.submit(action),
     preview: (
