@@ -163,7 +163,10 @@ import {
 } from "@/components/chat/chat-turn-minimap-logic";
 import { useStopReadingOnNewReply } from "@/hooks/ui/use-read-aloud";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
+import {
+  buildChatActivityTimeline,
+  type ChatActivityTimelineItem,
+} from "@/components/chat/chat-activity-groups";
 import { resolveScrollToEndPillState } from "@/components/chat/chat-scroll-to-end-pill-state";
 import { ScrollToEndPill } from "@/components/chat/scroll-to-end-pill";
 import {
@@ -244,7 +247,6 @@ import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-hos
 import {
   type ChatMessage as ChatMessageModel,
   isUnstoredLocalSend,
-  type MessageSegment,
 } from "@/stores/composer/chat-store";
 import {
   createFallbackAnnouncementObserver,
@@ -340,6 +342,7 @@ import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { movedAssistantTurnPartKey } from "@/stores/chats/assistant-turn-parts";
+import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
 import {
   assistantRowId,
   assistantRowTurnKey,
@@ -1852,44 +1855,67 @@ function applyChatKeyboardScroll(
   );
 }
 
-function segmentContainsBlockId(
-  segment: MessageSegment,
-  blockId: string,
-): boolean {
-  if (segment.id === blockId) return true;
-  if (segment.kind === "subagent") {
-    return segment.children.some((child) => child.id === blockId);
-  }
-  if (segment.kind === "file_change_group") {
-    return segment.files.some((file) => file.id === blockId);
-  }
-  return false;
+/** A collapsible drawn around a block, by the id its open state is kept under. */
+interface BlockContainer {
+  readonly kind: "activity_group" | "subagent";
+  readonly id: string;
 }
 
-function activityGroupIdForBlock(
+/**
+ * Every collapsible to open before `blockId` is drawn, outermost first. A
+ * subagent's own card is not one of its containers: it is drawn while closed.
+ */
+function containersOfBlock(
   messages: ReadonlyArray<ChatMessageModel>,
   messageId: string,
-  blockId: string,
+  blockId: string | null,
   promotedToolBlockIds: ReadonlySet<string>,
-): string | null {
+): ReadonlyArray<BlockContainer> {
+  if (blockId === null) return [];
   const message = messages.find((candidate) => candidate.id === messageId);
-  if (message === undefined) return null;
-  const timeline = buildChatActivityTimeline(message.segments, {
-    turnState: message.completedAt === null ? "active" : "complete",
-    promotedToolBlockIds,
-    hideReasoning: !isThinkingShown(),
-  });
+  if (message === undefined) return [];
+  return containersInTimeline(
+    buildChatActivityTimeline(message.segments, {
+      turnState: message.completedAt === null ? "active" : "complete",
+      promotedToolBlockIds,
+      hideReasoning: !isThinkingShown(),
+    }),
+    blockId,
+    false,
+  );
+}
+
+function containersInTimeline(
+  timeline: ReadonlyArray<ChatActivityTimelineItem>,
+  blockId: string,
+  inSubagent: boolean,
+): ReadonlyArray<BlockContainer> {
   for (const item of timeline) {
-    if (item.kind !== "activity_group") continue;
-    if (
-      item.group.segments.some((segment) =>
-        segmentContainsBlockId(segment, blockId),
-      )
-    ) {
-      return item.group.id;
+    if (item.kind === "activity_group") {
+      if (segmentContainsBlockId(item, blockId))
+        return [{ kind: "activity_group", id: item.id }];
+      continue;
     }
+    if (item.kind !== "promoted_subagent") continue;
+    const { segment } = item;
+    if (segment.id === blockId) return [];
+    if (!segmentContainsBlockId(segment, blockId)) continue;
+    return [
+      // A turn draws its subagent under the item's id; a subagent's own
+      // conversation draws a nested one under its block id.
+      { kind: "subagent", id: inSubagent ? segment.id : item.id },
+      ...containersInTimeline(
+        buildChatActivityTimeline(segment.children, {
+          turnState: segment.isStreaming ? "active" : "complete",
+          promotedToolBlockIds: EMPTY_BACKGROUND_TOOL_BLOCK_IDS,
+          hideReasoning: !isThinkingShown(),
+        }),
+        blockId,
+        true,
+      ),
+    ];
   }
-  return null;
+  return [];
 }
 
 /**
@@ -8785,16 +8811,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const messageId =
       request.kind === "boundary" ? request.rowId : request.messageId;
     const blockId = request.kind === "boundary" ? null : request.blockId;
-    const activityGroupId =
-      blockId === null
-        ? null
-        : activityGroupIdForBlock(
-            renderedMessagesRef.current,
-            messageId,
-            blockId,
-            backgroundToolBlockIdsRef.current,
-          );
-    if (activityGroupId !== null) {
+    const containers = containersOfBlock(
+      renderedMessagesRef.current,
+      messageId,
+      blockId,
+      backgroundToolBlockIdsRef.current,
+    );
+    for (const container of containers) {
       // NOT routed through requestMeasuredItemChange: this effect always
       // runs from a layout effect, and flushSync is a documented no-op (with
       // a console warning - "React cannot flush when React is already
@@ -8806,7 +8829,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // scrollToIndex can race a still-collapsed measurement on the first
       // frame. Same tradeoff this call already had; wrapping
       // it added a warning without actually closing the race.
-      activityGroupOpenStore.getState().setOpen(activityGroupId, true);
+      if (container.kind === "subagent")
+        useSubagentOpenStore.getState().setOpen(instanceId, container.id, true);
+      else activityGroupOpenStore.getState().setOpen(container.id, true);
     }
     // A row a closed old-history fold holds is not listed: open the fold, and
     // the landing below lands once its rows are.
@@ -8848,6 +8873,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     closeSubagentDrillIn,
     clearNavigationHighlight,
     courierSkin,
+    instanceId,
     releaseForExplicitNavigation,
     reportScrollRequestCancelled,
     scrollRequest?.requestId,
