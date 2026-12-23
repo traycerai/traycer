@@ -611,7 +611,7 @@ describe("the task panel's More menu, its groups", () => {
     expect(
       screen.queryByRole("textbox", { name: "Filter work by label" }),
     ).toBeNull();
-    await user.click(screen.getByRole("tab", { name: "Dashboard" }));
+    await user.click(screen.getByRole("tab", { name: "Work" }));
     expect(screen.getByText("area=alerts")).toBeDefined();
   });
 
@@ -623,11 +623,11 @@ describe("the task panel's More menu, its groups", () => {
     await switchTo("Usage");
     act(() => openSandboxUsage(EPIC_ID, "sandbox-2", "Second box"));
     await screen.findByRole("heading", { name: "Second box" });
-    await switchTo("Dashboard");
+    await switchTo("Work");
     expect(usageDialogs()).toHaveLength(0);
     await switchTo("Usage");
     await screen.findByRole("heading", { name: "Second box" });
-    await switchTo("Dashboard");
+    await switchTo("Work");
     act(() => openSandboxUsageFromCard(EPIC_ID, "sandbox-3", "Third box"));
     await waitFor(() => expect(usageDialogs()).toHaveLength(1));
     expect(useSandboxUsageNavigation.getState().request?.sandboxId).toBe(

@@ -3351,7 +3351,7 @@ describe("<EpicUsageDialog />", () => {
       await screen.findByTestId("usage-cost-figure");
       fireEvent.mouseDown(screen.getByTestId("usage-metric-tokens"));
       fireEvent.mouseDown(screen.getByTestId("usage-chart-groupby-model"));
-      fireEvent.mouseDown(screen.getByRole("tab", { name: "Dashboard" }));
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Work" }));
       expect(screen.queryByTestId("usage-cost-figure")).toBeNull();
       fireEvent.mouseDown(screen.getByRole("tab", { name: "Usage" }));
       await screen.findByTestId("usage-cost-figure");

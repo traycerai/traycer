@@ -260,7 +260,7 @@ function DashboardSurface({
         )}
       >
         <TabsList aria-label="Task reports">
-          <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
+          <TabsTrigger value="dashboard">Work</TabsTrigger>
           <TabsTrigger value="usage">Usage</TabsTrigger>
         </TabsList>
 
