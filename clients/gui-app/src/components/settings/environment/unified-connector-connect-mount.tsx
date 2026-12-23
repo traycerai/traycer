@@ -209,6 +209,9 @@ function subscribeConnectorWindow(
   const stop = subscribeReturns(sync);
   const unsubscribe = auth ? subscribeSignInLifetime(auth, hydrate) : null;
   window.addEventListener("focus", refreshConnectorReturns);
+  const resumed = runner.onSystemResumed((event) => {
+    if (!event.screenLocked) refreshConnectorReturns();
+  });
   const unbind = bindUnifiedConnectorConnectRuntime(() =>
     ready ? runtime() : null,
   );
@@ -217,6 +220,7 @@ function subscribeConnectorWindow(
     disposed = true;
     unregister?.();
     unbind();
+    resumed.dispose();
     window.removeEventListener("focus", refreshConnectorReturns);
     stop();
     unsubscribe?.();
