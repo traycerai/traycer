@@ -5045,6 +5045,26 @@ describe("<ChatTile />", () => {
     ).toBe("false");
   });
 
+  it("opens a restored chat of this computer as soon as the first record list arrives", async () => {
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.install("owner", []);
+    renderChatTile();
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(0);
+
+    act(() => {
+      __getOpenEpicRegistryForTests()
+        .peek(EPIC_ID)
+        ?.store.getState()
+        .applyChatRecords([chatStarterRecord(null)], null);
+    });
+    await advanceLegendListTime(0);
+
+    expect(chatHarness.streamCreations()).toBe(1);
+  });
+
   it("holds a pending tile without a session or fork surfaces, then becomes live in the same tab", async () => {
     pendingTabShellMounts = 0;
     const queryClient = new QueryClient({

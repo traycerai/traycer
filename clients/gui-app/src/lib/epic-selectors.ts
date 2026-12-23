@@ -1038,6 +1038,15 @@ export function selectEpicMigrationState(
 }
 
 /**
+ * Whether the task is being converted, or its conversion failed. Its host
+ * refuses reads of the task's chats until the conversion is done. `false` with
+ * no session above, or before the host has said anything about a conversion.
+ */
+export function useEpicAwaitsConversion(): boolean {
+  return useMaybeEpicStore((s) => s.migration.status !== "idle", false);
+}
+
+/**
  * Reactive view of the per-epic major-migration slice. The modal subscribes
  * here to decide between idle (don't render), running (show step list), and
  * error (show retry/close) states. Identity-stable across snapshots that
