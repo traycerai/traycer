@@ -11,6 +11,7 @@ import {
   parseNotificationPayload,
 } from "@/lib/notifications";
 import { appLocalNotificationsKey, basePersistOptions } from "@/lib/persist";
+import { setMovedChatStreamFailureCleaner } from "@/lib/chats/chat-live-move-state";
 import { taskVerdictCopy } from "@/lib/chats/fatal-close-copy";
 import { quotedHostReference } from "@/hooks/agent/use-host-reachability";
 import type { HostNotificationsEntityRef } from "@traycer/protocol/host/notifications/contracts";
@@ -1023,3 +1024,7 @@ export function __resetAppLocalNotificationsStoreForTests(): void {
   });
   useAppLocalNotificationsStore.getState().resetForTests();
 }
+
+setMovedChatStreamFailureCleaner((input) => {
+  useAppLocalNotificationsStore.getState().removeChatStreamFailures(input);
+});

@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import type { TierCandidate } from "@traycer/protocol/host/fallback-policy";
 import type { GuiHarnessId } from "@traycer/protocol/host/agent/shared";
 import { ConfigurationConflict } from "@/components/settings/environment/configuration-conflict";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -35,22 +36,10 @@ interface RoutingPageProps {
 }
 
 const UNDO_SHOWN_MS = 8_000;
+const UNDO_TOAST_ID = "model-routing-undo";
 const SAVED_SHOWN_MS = 2_000;
 
 type RoutingTab = "tiers" | "steps";
-
-export function RoutingPageSkeleton(): ReactNode {
-  return (
-    <div className="flex items-center gap-2 px-5 py-6 text-ui-sm text-muted-foreground">
-      <AgentSpinningDots
-        className={undefined}
-        testId={undefined}
-        variant="orbit"
-      />
-      Loading model routing…
-    </div>
-  );
-}
 
 /** Why the page can't be changed, or what is still running with routing off. */
 function pageNote(args: {
@@ -71,7 +60,9 @@ function pageNote(args: {
 function PageNote(props: { readonly text: string | null }): ReactNode {
   if (props.text === null) return null;
   return (
-    <p className="px-4 pt-3 text-ui-sm text-muted-foreground">{props.text}</p>
+    <p className="shrink-0 px-5 pt-3 text-ui-sm text-muted-foreground">
+      {props.text}
+    </p>
   );
 }
 
@@ -123,13 +114,6 @@ function ReadyRoutingPage(
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [testPick, setTestPick] = useState<TierCandidate | null>(null);
-  const [undo, setUndo] = useState<RoutingUndo | null>(null);
-  const [seenStatus, setSeenStatus] = useState(status);
-  if (seenStatus !== status) {
-    setSeenStatus(status);
-    // A failed or lost save already put the deleted thing back.
-    if (status.kind === "failed" || status.kind === "conflict") setUndo(null);
-  }
   const testId = useId();
   const testButton = useRef<HTMLButtonElement | null>(null);
 
@@ -139,10 +123,12 @@ function ReadyRoutingPage(
     return () => window.clearTimeout(timer);
   }, [settle, status]);
   useEffect(() => {
-    if (undo === null) return;
-    const timer = window.setTimeout(() => setUndo(null), UNDO_SHOWN_MS);
-    return () => window.clearTimeout(timer);
-  }, [undo]);
+    // A failed or lost save already put the deleted thing back.
+    if (status.kind === "failed" || status.kind === "conflict")
+      toast.dismiss(UNDO_TOAST_ID);
+  }, [status]);
+  // The undo edits this page's draft, so it goes when the page does.
+  useEffect(() => () => void toast.dismiss(UNDO_TOAST_ID), []);
 
   const harnessIds = [
     ...new Set(
@@ -163,118 +149,127 @@ function ReadyRoutingPage(
       hostId={computer.hostId}
       harnessIds={harnessIds}
     >
-      {props.unreadable === null ? null : (
-        <div
-          role="alert"
-          className="border-b border-warning/30 bg-warning/10 px-4 py-3"
-        >
-          <p className="text-ui-sm font-medium text-warning-foreground">
-            {props.unreadable.title}
-          </p>
-          <p className="text-ui-sm text-muted-foreground">
-            {props.unreadable.body}
-          </p>
-        </div>
-      )}
-      <div className="flex items-start gap-3 border-b border-border px-4 py-4">
-        <p className="min-w-0 flex-1 text-ui-sm text-muted-foreground">
-          {routingSummary(draft)}
-        </p>
-        <Switch
-          aria-label="Model routing"
-          checked={draft.enabled}
-          disabled={readOnly}
-          onCheckedChange={(enabled) =>
-            edit((current) => ({ ...current, enabled }))
-          }
-        />
-      </div>
-      <PageNote
-        text={pageNote({
-          readOnly,
-          readOnlyNote: props.readOnlyNote,
-          enabled: draft.enabled,
-          inFlightCount: props.inFlightCount,
-          computer: computer.hostLabel ?? "this computer",
-        })}
-      />
-      <Tabs
-        value={tab}
-        onValueChange={(value) => setTab(value === "steps" ? "steps" : "tiers")}
-      >
-        <div className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-2">
-          <TabsList>
-            <TabsTrigger value="tiers">Tiers</TabsTrigger>
-            <TabsTrigger value="steps">When to switch</TabsTrigger>
-          </TabsList>
-          <span className="flex-1" />
-          <SaveStatus status={status} onCheckAgain={checkAgain} />
-          {computer.client !== null && !computer.canSimulate ? null : (
-            <Button
-              ref={testButton}
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={computer.client === null}
-              aria-expanded={testShown}
-              aria-controls={testShown ? testId : undefined}
-              onClick={() => setTesting(!testing)}
-            >
-              Test a model
-            </Button>
-          )}
-        </div>
-        {testShown ? (
-          <RoutingTestPanel
-            id={testId}
-            client={computer.client}
-            draft={draft}
-            providerNotice={providerNotice}
-            picked={testPick}
-            onPick={setTestPick}
-            onClose={() => {
-              setTesting(false);
-              testButton.current?.focus();
-            }}
-          />
-        ) : null}
-        <TabsContent value="tiers">
-          <RoutingTiersTab
-            client={computer.client}
-            draft={draft}
-            readOnly={readOnly}
-            providerNotice={providerNotice}
-            selectedKey={selectedKey}
-            onSelect={setSelectedKey}
-            onEdit={edit}
-            onUndoable={setUndo}
-            onShowSteps={() => setTab("steps")}
-          />
-        </TabsContent>
-        <TabsContent value="steps">
-          <RoutingStepsTab draft={draft} readOnly={readOnly} onEdit={edit} />
-        </TabsContent>
-      </Tabs>
-      <div role="status" className="sticky bottom-3 flex justify-end px-3">
-        {undo === null ? null : (
-          <div className="mb-3 flex items-center gap-3 rounded-lg bg-foreground px-3 py-1.5 text-ui-sm text-background">
-            {undo.text}
-            <Button
-              type="button"
-              variant="on-fill"
-              size="sm"
-              onClick={() => {
-                undo.undo();
-                setUndo(null);
-              }}
-            >
-              Undo
-            </Button>
+      {/* From `md` up the card fills the pane and only the lists inside it
+          scroll, so every control stays on screen. */}
+      <div className="flex flex-col md:h-full md:min-h-0">
+        {props.unreadable === null ? null : (
+          <div
+            role="alert"
+            className="shrink-0 border-b border-warning/30 bg-warning/10 px-5 py-3"
+          >
+            <p className="text-ui-sm font-medium text-warning-foreground">
+              {props.unreadable.title}
+            </p>
+            <p className="text-ui-sm text-muted-foreground">
+              {props.unreadable.body}
+            </p>
           </div>
         )}
+        <div className="flex shrink-0 items-start gap-3 border-b border-border/60 px-5 py-4">
+          <p className="min-w-0 flex-1 text-ui-sm text-muted-foreground">
+            {routingSummary(draft)}
+          </p>
+          <Switch
+            aria-label="Model routing"
+            checked={draft.enabled}
+            disabled={readOnly}
+            onCheckedChange={(enabled) =>
+              edit((current) => ({ ...current, enabled }))
+            }
+          />
+        </div>
+        <PageNote
+          text={pageNote({
+            readOnly,
+            readOnlyNote: props.readOnlyNote,
+            enabled: draft.enabled,
+            inFlightCount: props.inFlightCount,
+            computer: computer.hostLabel ?? "this computer",
+          })}
+        />
+        <Tabs
+          value={tab}
+          onValueChange={(value) =>
+            setTab(value === "steps" ? "steps" : "tiers")
+          }
+          className="gap-0 md:min-h-0 md:flex-1"
+        >
+          {/* The strip rules only its own width, so what is beside it carries
+              the rule on to the card's edges. */}
+          <div className="flex shrink-0 items-end pt-2">
+            <div className="w-5 shrink-0 self-stretch border-b border-border/60" />
+            <TabsList variant="line" className="shrink-0">
+              <TabsTrigger value="tiers">Tiers</TabsTrigger>
+              <TabsTrigger value="steps">When to switch</TabsTrigger>
+            </TabsList>
+            <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-3 self-stretch border-b border-border/60 pr-5 pb-2 pl-3">
+              <SaveStatus status={status} onCheckAgain={checkAgain} />
+              {computer.client !== null && !computer.canSimulate ? null : (
+                <Button
+                  ref={testButton}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={computer.client === null}
+                  aria-expanded={testShown}
+                  aria-controls={testShown ? testId : undefined}
+                  onClick={() => setTesting(!testing)}
+                >
+                  Test a model
+                </Button>
+              )}
+            </div>
+          </div>
+          {testShown ? (
+            <RoutingTestPanel
+              id={testId}
+              client={computer.client}
+              draft={draft}
+              providerNotice={providerNotice}
+              picked={testPick}
+              onPick={setTestPick}
+              onClose={() => {
+                setTesting(false);
+                testButton.current?.focus();
+              }}
+            />
+          ) : null}
+          <TabsContent value="tiers" className="md:min-h-0">
+            <RoutingTiersTab
+              client={computer.client}
+              draft={draft}
+              readOnly={readOnly}
+              providerNotice={providerNotice}
+              selectedKey={selectedKey}
+              onSelect={setSelectedKey}
+              onEdit={edit}
+              onUndoable={offerUndo}
+              onShowSteps={() => setTab("steps")}
+            />
+          </TabsContent>
+          <TabsContent value="steps" className="md:min-h-0 md:overflow-y-auto">
+            <RoutingStepsTab draft={draft} readOnly={readOnly} onEdit={edit} />
+          </TabsContent>
+        </Tabs>
       </div>
     </RoutingCatalogsProvider>
   );
+}
+
+function offerUndo(undo: RoutingUndo): void {
+  toast(undo.text, {
+    id: UNDO_TOAST_ID,
+    duration: UNDO_SHOWN_MS,
+    action: {
+      label: "Undo",
+      onClick: (event) => {
+        // A toast hands focus back as it loses it, so it does that before the
+        // undo moves focus to what came back.
+        event.currentTarget.blur();
+        undo.undo();
+      },
+    },
+  });
 }
 
 /**
@@ -283,7 +278,7 @@ function ReadyRoutingPage(
  */
 export function RoutingPage(props: RoutingPageProps): ReactNode {
   const read = props.store.read;
-  if (read.kind === "loading") return <RoutingPageSkeleton />;
+  if (read.kind === "loading") return <SettingsPageLoading />;
   if (read.kind === "failed")
     return (
       <div className="p-5">

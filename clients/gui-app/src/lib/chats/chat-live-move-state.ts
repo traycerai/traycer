@@ -3,7 +3,34 @@ import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rp
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
-import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+
+export interface ChatStreamFailureRemovalInput {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly originHostId: string | null;
+  readonly excludeHostId: string | null;
+}
+
+let clearChatStreamFailuresHook: (
+  input: ChatStreamFailureRemovalInput,
+) => void = () => undefined;
+
+/**
+ * Wired by `app-local-notifications-store.ts` at module load so leaf chat-move
+ * and tab-ownership helpers never statically import the notifications store
+ * (which transitively imports host reachability and tab navigation).
+ */
+export function setMovedChatStreamFailureCleaner(
+  cleaner: (input: ChatStreamFailureRemovalInput) => void,
+): void {
+  clearChatStreamFailuresHook = cleaner;
+}
+
+export function clearMovedChatStreamFailures(
+  input: ChatStreamFailureRemovalInput,
+): void {
+  clearChatStreamFailuresHook(input);
+}
 
 /**
  * In-flight state of a live bot move between hosts (`chat.continueHere`).
@@ -87,7 +114,7 @@ export function beginChatLiveMove(input: {
   const key = keyOf(input.epicId, input.chatId);
   const prior = entries.get(key);
   prior?.releaseHostHold?.();
-  useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+  clearMovedChatStreamFailures({
     epicId: input.epicId,
     chatId: input.chatId,
     originHostId: input.sourceHostId,
@@ -160,7 +187,7 @@ export function completeChatLiveMoveRequest(input: {
   const existing = entries.get(key);
   if (!matchesOperation(existing, input.operationId)) return;
   settledOwners.set(key, input.ownerHostId);
-  useAppLocalNotificationsStore.getState().removeChatStreamFailures({
+  clearMovedChatStreamFailures({
     epicId: input.epicId,
     chatId: input.chatId,
     originHostId: input.sourceHostId,
