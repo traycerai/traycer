@@ -1712,6 +1712,9 @@ export type GetChatRunSettingsBatchResponseV22 = z.infer<
  */
 export const CHAT_RECORD_SELECT_LIST_MINOR = 13;
 
+/** The first list minor that accepts a coverage preference. */
+export const CHAT_RECORD_PREFER_UNARCHIVED_LIST_MINOR = 14;
+
 /**
  * Ids one `ids` select may name: {@link GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS},
  * the number this method family's chat-id batches share with
@@ -1938,6 +1941,51 @@ export const listChatRecordsRequestV113Schema = lazySchema(() =>
 );
 export type ListChatRecordsRequestV113 = z.infer<
   typeof listChatRecordsRequestV113Schema
+>;
+
+/**
+ * The `@1.14` opt-in carries the caller's held cut in the preference, tagged
+ * with its coverage. The server chooses coverage before comparing the stamp.
+ * A different scope requires a snapshot even when the revision numbers match.
+ * The sent stamp names the held membership. The reply may advance the touch
+ * revision through its recency patches.
+ *
+ * Whole reads and the fixed selects keep their `@1.13` meanings. Only the
+ * preference can be answered with either whole or unarchived coverage.
+ */
+export const listChatRecordsRequestV114Schema = lazySchema(() =>
+  listChatRecordsRequestV13Schema
+    .extend({
+      knownRevision: recordListStampSchema.strict().nullable(),
+      select: z
+        .discriminatedUnion("kind", [
+          ...listChatRecordsSelectSchema.options,
+          z.strictObject({
+            kind: z.literal("preferUnarchived"),
+            knownRevision: z
+              .discriminatedUnion("scope", [
+                unarchivedRecordListStampSchema,
+                z.strictObject({
+                  scope: z.literal("whole"),
+                  cutAt: recordListStampSchema.strict(),
+                }),
+              ])
+              .nullable(),
+          }),
+        ])
+        .optional(),
+    })
+    .refine(
+      (request) =>
+        request.select === undefined || request.knownRevision === null,
+      {
+        path: ["knownRevision"],
+        message: "A request with `select` carries `knownRevision: null`.",
+      },
+    ),
+);
+export type ListChatRecordsRequestV114 = z.infer<
+  typeof listChatRecordsRequestV114Schema
 >;
 
 function refineDistinctChatIds(
