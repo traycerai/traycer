@@ -170,7 +170,12 @@ describe("how many projects GitLab's row says are on", () => {
   ])("shows an editor a button saying $label", async ({ count, label }) => {
     openPage(mountGitlab(EVENTS_ONLY, count), "editor");
 
-    expect(await screen.findByRole("button", { name: label })).toBeTruthy();
+    // GitLab's row holds one count, so its button needs no words saying whose.
+    expect(
+      (await screen.findByRole("button", { name: label })).hasAttribute(
+        "aria-describedby",
+      ),
+    ).toBe(false);
   });
 
   it("shows it beside a GitLab that has a tools server too", async () => {

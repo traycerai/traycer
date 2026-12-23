@@ -57,6 +57,11 @@ import {
   rowActions,
 } from "./environment-connectors-plain-row-support";
 
+/** The account's name and whatever the row says after it, apart from its buttons. */
+function accountLine(row: HTMLElement, login: string): string | undefined {
+  return within(row).getByText(login).parentElement?.textContent;
+}
+
 describe("GitHub accounts on the Connectors page", () => {
   it("shows every account's login and its own status, mixed", async () => {
     const world = newWorld([
@@ -87,7 +92,15 @@ describe("GitHub accounts on the Connectors page", () => {
 
     // An unapproved wait can only be cancelled; Connect is for an approved account or one being re-proved.
     const waiting = accountItem(github, "octo-2");
-    expect(waiting.textContent).toContain("Waiting for a GitHub owner");
+    // Only a connected account's repositories can be changed, so any other says its state in the line.
+    expect(accountLine(waiting, "octo-2")).toBe(
+      "octo-2 · Waiting for a GitHub owner",
+    );
+    expect(
+      within(waiting).queryByRole("button", {
+        name: "Waiting for a GitHub owner",
+      }),
+    ).toBeNull();
     expect(
       within(waiting).getByRole("button", {
         name: "Cancel request for octo-2",
@@ -106,7 +119,10 @@ describe("GitHub accounts on the Connectors page", () => {
     ).toBeTruthy();
 
     const disconnected = accountItem(github, "octo-4");
-    expect(disconnected.textContent).toContain("Not connected");
+    expect(accountLine(disconnected, "octo-4")).toBe("octo-4 · Not connected");
+    expect(
+      within(disconnected).queryByRole("button", { name: "Not connected" }),
+    ).toBeNull();
     expect(
       within(disconnected).getByRole("button", { name: "Connect" }),
     ).toBeTruthy();
@@ -264,7 +280,7 @@ describe("GitHub accounts on the Connectors page", () => {
     ).toBeTruthy();
   });
 
-  it("shows zero, one, many, all and unavailable repository counts, and links them to GitHub", async () => {
+  it("says zero, one, many, all and unavailable repository counts on each account's own button, which opens them at GitHub", async () => {
     const world = newWorld([
       githubAccount(1, { repositoryCount: 0 }),
       githubAccount(2, { repositoryCount: 1 }),
@@ -272,6 +288,7 @@ describe("GitHub accounts on the Connectors page", () => {
       githubAccount(4, { repositorySelection: "all", repositoryCount: null }),
       githubAccount(5, { repositoryCount: null }),
       githubAccount(6, { repositoryCount: null, manageUrl: null }),
+      githubAccount(7, { manageUrl: null }),
     ]);
     renderPage(mountGithub(world, "editor", [], []));
     const github = await githubItem();
@@ -283,13 +300,17 @@ describe("GitHub accounts on the Connectors page", () => {
       [4, "All repositories"],
       [5, "Manage repositories"],
     ] as const) {
-      const link = within(accountItem(github, `octo-${n}`)).getByRole(
+      const button = within(accountItem(github, `octo-${n}`)).getByRole(
         "button",
         {
           name: label,
         },
       );
-      fireEvent.click(link);
+      expect(
+        document.getElementById(button.getAttribute("aria-describedby") ?? "")
+          ?.textContent,
+      ).toBe(`octo-${n}`);
+      fireEvent.click(button);
       await waitFor(() =>
         expect(openConnectorAuthorization).toHaveBeenLastCalledWith(
           `https://github.com/settings/installations/${n}`,
@@ -302,11 +323,17 @@ describe("GitHub accounts on the Connectors page", () => {
     const unavailable = accountItem(github, "octo-6");
     expect(unavailable.textContent).not.toMatch(/·|unavailable/iu);
     // The login and the screen-reader status stay, with no separator between.
-    expect(
-      within(unavailable).getByText("octo-6").parentElement?.textContent,
-    ).toBe("octo-6Connected");
+    expect(accountLine(unavailable, "octo-6")).toBe("octo-6Connected");
     expect(
       within(unavailable).queryByRole("button", { name: /repositor/iu }),
+    ).toBeNull();
+    // A count GitHub gave no page for stays words in the line.
+    const counted = accountItem(github, "octo-7");
+    expect(accountLine(counted, "octo-7")).toBe(
+      "octo-7 · 3 repositoriesConnected",
+    );
+    expect(
+      within(counted).queryByRole("button", { name: "3 repositories" }),
     ).toBeNull();
   });
 
@@ -394,13 +421,16 @@ describe("GitHub accounts on the Connectors page", () => {
     },
   );
 
-  it("gives a viewer only the person link, never an account action", async () => {
+  it("gives a viewer the person link and an account's repositories, never an account action", async () => {
     const world = newWorld([githubAccount(1, {})]);
     renderPage(mountGithub(world, "viewer", [], []));
     const github = await githubItem();
 
     expect(
       within(github).getByRole("button", { name: "Link my account" }),
+    ).toBeTruthy();
+    expect(
+      within(github).getByRole("button", { name: "3 repositories" }),
     ).toBeTruthy();
     expect(
       within(github).queryByRole("button", { name: "Connect another account" }),

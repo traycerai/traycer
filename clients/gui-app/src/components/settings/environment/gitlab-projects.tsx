@@ -92,6 +92,7 @@ function ConnectedGitlabProjects(props: {
         label={countLabel(count)}
         onPress={props.canEdit ? setOpener : null}
         disabled={props.held}
+        describedBy={undefined}
       />
       {open && opener !== null ? (
         <GitlabProjectsDialog
