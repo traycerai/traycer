@@ -6,7 +6,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
-  useSurfaceHostPin,
+  useSurfaceHostPinByRule,
   type SurfaceHostPin,
   type SurfacePinRule,
 } from "@/hooks/host/use-surface-host-pin";
@@ -109,5 +109,5 @@ export function useComposerSurfaceHostPin(): SurfaceHostPin {
     (pinnedHostId, fleet) => composerHonorsPin(surfaceKey, pinnedHostId, fleet),
     [surfaceKey],
   );
-  return useSurfaceHostPin(surfaceKey, honors);
+  return useSurfaceHostPinByRule(surfaceKey, honors);
 }

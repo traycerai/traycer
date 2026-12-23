@@ -110,17 +110,20 @@ export interface SurfaceHostPinWithDefault extends SurfaceHostPin {
  *
  * A pinned surface follows its defaults while its host is down and
  * returns to the pin when the lease recovers. See {@link isSurfacePinDeposed}.
- * The composer passes its own rule (`composerHonorsPin`).
  */
-export function useSurfaceHostPin(
+export function useSurfaceHostPin(surfaceKey: string): SurfaceHostPin {
+  return useSurfaceHostPinResolved(surfaceKey, null, honorsWhileServing);
+}
+
+/**
+ * The same pin for a surface with its own rule for when the pin is in force:
+ * the composer's is `composerHonorsPin`.
+ */
+export function useSurfaceHostPinByRule(
   surfaceKey: string,
-  honors?: SurfacePinRule,
+  honors: SurfacePinRule,
 ): SurfaceHostPin {
-  return useSurfaceHostPinResolved(
-    surfaceKey,
-    null,
-    honors ?? honorsWhileServing,
-  );
+  return useSurfaceHostPinResolved(surfaceKey, null, honors);
 }
 
 /**
