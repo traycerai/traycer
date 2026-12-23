@@ -104,13 +104,15 @@ function unreadableRepositoryMessage(
  */
 export function AddSkillDialog(props: {
   readonly environment: SkillsPickEnvironment;
-  /** A skill added here is in use, and in the list. */
-  readonly onAdded: () => void;
+  /** The repository its box starts with (`owner/repo`); null for an empty one. */
+  readonly repository: string | null;
+  /** What was added shows on this tab: in the list once it is in use, in Activity while it is a pull request. */
+  readonly onAdded: (shownOn: "skills" | "activity") => void;
   readonly onClose: () => void;
 }): ReactNode {
   const { environment } = props;
   const [drop, setDrop] = useState<SkillDrop | null>(null);
-  const [repoInput, setRepoInput] = useState("");
+  const [repoInput, setRepoInput] = useState(props.repository ?? "");
   const [scanResult, setScanResult] =
     useState<SkillRepositoryScanAnswer | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -210,7 +212,7 @@ export function AddSkillDialog(props: {
           const { answer } = result;
           if (answer.outcome === "live" || answer.outcome === "live_here") {
             mark(answer.skillId);
-            props.onAdded();
+            props.onAdded("skills");
           }
           props.onClose();
         },
@@ -248,7 +250,7 @@ export function AddSkillDialog(props: {
             .map((item) => item.skillId);
           if (liveIds.length > 0) {
             markMany(liveIds);
-            props.onAdded();
+            props.onAdded("skills");
           }
           props.onClose();
         },

@@ -623,8 +623,8 @@ export function orderedWaitingChanges(
 }
 
 /**
- * One row of Needs approval: one per skill with waiting changes in the current
- * pick, matching backend reconciliation where one decision settles the skill.
+ * One row of Needs approval: one per skill with waiting changes, matching
+ * backend reconciliation where one decision settles the skill.
  */
 export interface WaitingRow {
   readonly skill: ListedSkill;

@@ -37,6 +37,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -204,9 +205,7 @@ describe("what Remove tells a member, and what the store's answer says afterward
         expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
       });
       expect(await findListRow("notes")).toBeTruthy();
-      const strip = await screen.findByRole("region", {
-        name: "Needs approval",
-      });
+      const strip = await openNeedsApproval();
       expect(within(strip).queryAllByRole("checkbox")).toEqual([]);
       expect(
         within(strip).queryByRole("button", { name: "Accept" }),
@@ -281,7 +280,7 @@ describe("what Remove tells a member, and what the store's answer says afterward
     expect(noticeIsShown("Removed")).toBe(false);
     expect(noticeIsShown("Sent for approval")).toBe(false);
     expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     expect(needsApprovalRowButton(strip, "notes", false)).toBeTruthy();
     expect(
       within(strip).getByRole("button", { name: "An admin decides." }),
@@ -456,7 +455,7 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
     ).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(await findListRow("notes")).toBeTruthy();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     expect(needsApprovalRowButton(strip, "notes", false)).toBeTruthy();
   });
 });

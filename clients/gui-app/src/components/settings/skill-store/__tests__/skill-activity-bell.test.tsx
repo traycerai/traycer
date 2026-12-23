@@ -66,6 +66,7 @@ import {
   needsApprovalRowButton,
   unmountSkillsPage,
   waitingChange,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 let hasFocus: MockInstance<typeof document.hasFocus> | null = null;
@@ -1063,9 +1064,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     expect(
       await screen.findByRole("tab", { name: /^Skills/, selected: true }),
     ).toBeTruthy();
-    expect(
-      await screen.findByRole("region", { name: "Needs approval" }),
-    ).toBeTruthy();
+    expect(await openNeedsApproval()).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -1102,7 +1101,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
   it("closes a skill open over Skills when the row is pressed, and leaves Skills selected", async () => {
     mountWaitingInTeamAndPersonal();
     const user = userEvent.setup({ pointerEventsCheck: 0 });
-    const list = await screen.findByRole("region", { name: "Needs approval" });
+    const list = await openNeedsApproval();
     await user.click(needsApprovalRowButton(list, "gamma", false));
     await screen.findByRole("dialog");
 
@@ -1165,9 +1164,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     act(() => {
       useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
     });
-    const personalList = await screen.findByRole("region", {
-      name: "Needs approval",
-    });
+    const personalList = await openNeedsApproval();
     expect(within(personalList).getByText("journal")).toBeTruthy();
 
     const group = await screen.findByTestId("skill-review-environment-item");
@@ -1291,9 +1288,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
 
     await user.click(await waitingRowIn("unread", ENVIRONMENT_ROW));
 
-    expect(
-      await screen.findByRole("region", { name: "Needs approval" }),
-    ).toBeTruthy();
+    expect(await openNeedsApproval()).toBeTruthy();
     await waitFor(() =>
       expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(10)]),
     );

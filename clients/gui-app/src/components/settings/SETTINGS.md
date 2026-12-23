@@ -1206,8 +1206,10 @@ The Skills page (`skill-store/skills-settings-page.tsx` picks the environment,
 approval, Activity, Deleted and Settings. All are read from the environment's
 skill store through the shell's `skillsRequest`, so none needs a computer. The
 page holds what the person set on the list (`skill-list-view.ts`), so a visit
-to another tab keeps it, and `showList` opens the list from elsewhere on the
-page with given ticks.
+to another tab keeps it, and what Add skill is open on. From elsewhere on the
+page, `showList` opens the list with given ticks, `openAddSkill` opens Add
+skill on a repository, and `moveToTab` shows another tab with the keyboard on
+its button.
 
 Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing that
 happened in the period, a change to a skill or a pull request raised, merged or

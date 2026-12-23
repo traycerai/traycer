@@ -20,6 +20,7 @@ import {
   type ListedSkill,
   type Place,
   type WaitingChange,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -92,7 +93,7 @@ function shellWaiting(
 
 async function openReview(user: UserEvent): Promise<HTMLElement> {
   // The longest-waiting skill row is on top of Needs approval.
-  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  const strip = await openNeedsApproval();
   await user.click(needsApprovalRowButtons(strip, false)[0]);
   return screen.findByRole("dialog");
 }
@@ -1049,7 +1050,7 @@ describe("an update from the repository a skill was imported from", () => {
     );
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     expect(strip.textContent).toMatch(/acme\/skills\s·\s/);
 
     await user.click(needsApprovalRowButtons(strip, false)[0]);

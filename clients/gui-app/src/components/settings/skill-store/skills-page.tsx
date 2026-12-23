@@ -31,7 +31,8 @@ import {
 } from "@/stores/tabs/settings-open-intent-store";
 import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-reveal";
 import { ActivityTab, ActivityTabDot } from "./activity-tab";
-import { AddSkill } from "./add-skill";
+import { AddSkillButton } from "./add-skill-button";
+import { AddSkillDialog } from "./add-skill-dialog";
 import { ReviewHistoryEntry } from "./review-history-entry";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
 import { NeedsApproval } from "./needs-approval";
@@ -73,9 +74,8 @@ import {
 } from "@/lib/skill-store/skills-pick";
 import type {
   DeletedSkill,
-  NewSkillsMode,
-  SkillList,
   SkillDerivation,
+  SkillList,
   SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
 import {
@@ -139,23 +139,33 @@ export function SkillsPage(props: {
     setTab(shownTab);
     selection.clear();
   };
-  /** Opens the list from elsewhere on the page, with these ticks and nothing searched. */
-  const showList = (ticks: SkillTicks) => {
-    setView((current) => ({ ...current, search: "", ticks }));
-    showTab("skills");
-  };
+  const addSkill = useAddSkillOpen(props.canAdd);
   const pageOpen = useAskedPage(environmentId, (asked) =>
     showTab(asked.opens === "activity" ? "activity" : "needs-approval"),
   );
   const page = useNeedsApprovalFromTop(pageOpen);
+  /**
+   * Shows a tab from inside another one. The pressed control goes with its own
+   * tab, so the keyboard goes on from the button of the one shown.
+   */
+  const moveToTab = (shownTab: SkillsPageTab) => {
+    showTab(shownTab);
+    page.current
+      ?.querySelectorAll<HTMLElement>('[role="tab"]')
+      .item(TABS.indexOf(shownTab))
+      .focus();
+  };
+  /** Opens the list from elsewhere on the page, with these ticks and nothing searched. */
+  const showList = (ticks: SkillTicks) => {
+    setView((current) => ({ ...current, search: "", ticks }));
+    moveToTab("skills");
+  };
   return (
     <SkillsPageShell
       description={reachLine}
       actions={
-        <AddSkill
-          environment={environment}
-          canAdd={props.canAdd}
-          onAdded={() => showList(NO_TICKS)}
+        <AddSkillButton
+          onAdd={props.canAdd ? () => addSkill.openAddSkill(null) : null}
         />
       }
     >
@@ -205,9 +215,9 @@ export function SkillsPage(props: {
               <NeedsApproval
                 environment={environment}
                 rows={read.waiting}
-                newSkillsMode={read.newSkillsMode}
-                newSkillsIn={read.newSkillsIn}
-                onChangeNewSkills={() => showTab("settings")}
+                newSkillsMode={read.list.newSkillsMode}
+                newSkillsIn={read.list.newSkillsIn}
+                onChangeNewSkills={() => moveToTab("settings")}
                 onOpenReview={(row) =>
                   openManually({
                     kind: "review",
@@ -253,14 +263,43 @@ export function SkillsPage(props: {
           selection={selection}
         />
       )}
+      {addSkill.open === null ? null : (
+        <AddSkillDialog
+          environment={environment}
+          repository={addSkill.open.repository}
+          onAdded={(shownOn) =>
+            shownOn === "skills" ? showList(NO_TICKS) : moveToTab(shownOn)
+          }
+          onClose={addSkill.closeAddSkill}
+        />
+      )}
     </SkillsPageShell>
   );
 }
 
-/** The list as last read. */
+/**
+ * What Add skill is open on: null while it is closed, and `repository` null
+ * where nothing is chosen yet. It closes when the person may no longer add.
+ */
+function useAddSkillOpen(canAdd: boolean): {
+  readonly open: { readonly repository: string | null } | null;
+  readonly openAddSkill: (repository: string | null) => void;
+  readonly closeAddSkill: () => void;
+} {
+  const [open, setOpen] = useState<{
+    readonly repository: string | null;
+  } | null>(null);
+  if (open !== null && !canAdd) setOpen(null);
+  return {
+    open,
+    openAddSkill: (repository) => setOpen({ repository }),
+    closeAddSkill: () => setOpen(null),
+  };
+}
+
+/** The list as last read, with what the tabs draw from it. */
 interface ReadList {
-  readonly newSkillsMode: NewSkillsMode;
-  readonly newSkillsIn: SkillList["newSkillsIn"];
+  readonly list: SkillList;
   readonly rows: readonly ListRow[];
   /** What Needs approval lists. */
   readonly waiting: readonly WaitingRow[];
@@ -291,8 +330,7 @@ function useSkillLists(environment: SkillsPickEnvironment) {
     answer === null
       ? null
       : {
-          newSkillsMode: answer.newSkillsMode,
-          newSkillsIn: answer.newSkillsIn,
+          list: answer,
           rows: listRows(environment, answer),
           waiting: waitingRows(environment, answer.skills),
         };
@@ -364,7 +402,7 @@ function OpenedOverTabs(props: {
             environmentId={environmentId}
             skill={shown.skill}
             change={shown.change}
-            newSkillsMode={read.newSkillsMode}
+            newSkillsMode={read.list.newSkillsMode}
             steps={steps}
             onStep={openManually}
             onDecided={() => onDecided(shown)}
