@@ -123,46 +123,45 @@ function patchedTable(last: Table, patch: TablePatch): Table {
   );
 }
 
-export interface EncodedProjection {
-  readonly value: object;
-  /**
-   * Call once the message has left. Until then the next publication is still
-   * made against the tables main holds.
-   */
-  readonly sent: () => void;
+export interface ProjectionTableEncoder {
+  /** The message for `value`: a table posted before goes out as a patch. */
+  readonly encode: (value: object) => object;
+  /** The message did not leave, so what main holds is unknown: post whole. */
+  readonly forget: () => void;
 }
 
-/** The worker's half: a table posted before goes out as a patch. */
-export function createProjectionTableEncoder(): (
-  value: object,
-) => EncodedProjection {
+/**
+ * The worker's half. A table counts as posted from its encoding on, not from
+ * the end of the emit: a publication made while main handles this one must
+ * patch this one's tables.
+ */
+export function createProjectionTableEncoder(): ProjectionTableEncoder {
   const posted = new Map<string, Table>();
-  return (value) => {
-    const tables = new Map<string, Table>();
-    for (const key of TABLE_KEYS) {
-      const table: unknown = Reflect.get(value, key);
-      if (isTable(table)) tables.set(key, table);
-    }
-    const encoded: Record<string, unknown> = { ...value };
-    const patches = new Map<Table, TablePatch>();
-    for (const [key, table] of tables) {
-      const last = posted.get(key);
-      // Keys that hold one table must arrive holding one table, so they share
-      // one patch, or go whole when they did not hold one table before.
-      const shareLast = [...tables].every(
-        ([other, held]) => held !== table || posted.get(other) === last,
-      );
-      if (last === undefined || !shareLast) continue;
-      const patch = patches.get(table) ?? tablePatch(last, table);
-      patches.set(table, patch);
-      encoded[key] = patch;
-    }
-    return {
-      value: encoded,
-      sent: () => {
-        for (const [key, table] of tables) posted.set(key, table);
-      },
-    };
+  return {
+    encode: (value) => {
+      const tables = new Map<string, Table>();
+      for (const key of TABLE_KEYS) {
+        const table: unknown = Reflect.get(value, key);
+        if (isTable(table)) tables.set(key, table);
+      }
+      const encoded: Record<string, unknown> = { ...value };
+      const patches = new Map<Table, TablePatch>();
+      for (const [key, table] of tables) {
+        const last = posted.get(key);
+        // Keys that hold one table must arrive holding one table, so they share
+        // one patch, or go whole when they did not hold one table before.
+        const shareLast = [...tables].every(
+          ([other, held]) => held !== table || posted.get(other) === last,
+        );
+        if (last === undefined || !shareLast) continue;
+        const patch = patches.get(table) ?? tablePatch(last, table);
+        patches.set(table, patch);
+        encoded[key] = patch;
+      }
+      for (const [key, table] of tables) posted.set(key, table);
+      return encoded;
+    },
+    forget: () => posted.clear(),
   };
 }
 
