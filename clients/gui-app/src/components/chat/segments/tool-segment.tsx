@@ -1,7 +1,7 @@
 import type { AgentMessagePeerOrigin } from "@traycer/protocol/host/agent/message-peer";
 import { CourierPersonReactionLines } from "@/components/courier/courier-reaction-marks";
 import { useCourierSendReactions } from "@/components/courier/courier-reactions-context";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { isSendToPerson } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { Globe2, Wrench } from "lucide-react";
 import { useCallback, useMemo } from "react";
 import type { ReactNode } from "react";
@@ -951,7 +951,7 @@ function A2ASendToolSegment(
         {externalReplySrLabel(props.externalReply, delivery.srLabel)}
       </span>
       <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-sm">
-        {send.receiverAgentId === COURIER_PERSON_RECIPIENT ? (
+        {isSendToPerson(send) ? (
           <span className="min-w-0 truncate">Message to you</span>
         ) : (
           <>
@@ -1063,7 +1063,7 @@ function isMessageToPersonText(
   send: AgentMessageSend,
   variant: ToolSegmentProps["variant"],
 ): boolean {
-  return send.receiverAgentId === COURIER_PERSON_RECIPIENT && variant !== "row";
+  return isSendToPerson(send) && variant !== "row";
 }
 
 /**

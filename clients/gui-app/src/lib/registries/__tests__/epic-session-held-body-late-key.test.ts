@@ -436,6 +436,10 @@ it.each([
       minors: { pool: 5, computer: 5 },
     });
     const servers = rig.servers;
+    const expectWordsOnce = (suffixes: readonly string[]): Promise<void> =>
+      answerAll
+        ? rig.reaches([`published words vn2a vn2b ${suffixes.join(" ")}`])
+        : expectUnansweredWordsOnce(rig, suffixes);
     servers.otherWindowTypesOnPool("vn2a");
     const lagging = servers.poolSavedUpdate();
     await rig.clickInto(0, rig.text()[0]?.length ?? 0);
@@ -446,6 +450,7 @@ it.each([
       inFlight: !answerAll,
       owed: !answerAll,
     });
+    if (!answerAll) servers.serversRecordWhatArrived("answered");
     await servers.poolLeaves();
     const prepare = holdNextPrepareResult();
     await servers.computerSeeds({
@@ -480,20 +485,12 @@ it.each([
       prepare.release();
     }
     await servers.drive();
-    if (answerAll) {
-      await rig.reaches(["published words vn2a vn2b vn2c vn2d"]);
-    } else {
-      await expectUnansweredWordsOnce(rig, ["vn2c", "vn2d"]);
-    }
+    await expectWordsOnce(["vn2c", "vn2d"]);
     expect(rig.editorRoot()).toBe(root);
     expect(servers.snapshot().computerWrites).toBe(1);
     await rig.typeKeys(" vn2e");
     await servers.send();
-    if (answerAll) {
-      await rig.reaches(["published words vn2a vn2b vn2c vn2d vn2e"]);
-    } else {
-      await expectUnansweredWordsOnce(rig, ["vn2c", "vn2d", "vn2e"]);
-    }
+    await expectWordsOnce(["vn2c", "vn2d", "vn2e"]);
     expect(rig.editorRoot()).toBe(root);
   },
   20_000,

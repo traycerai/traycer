@@ -138,6 +138,7 @@ async function openPeerCarry(name: string, peerDelivery: "hold" | "forward") {
   });
   await rig.send();
   await rig.poolAnswers(72, 0);
+  rig.serversRecordWhatArrived("answered");
 
   const bridge = interceptCarry(rig.artifactId, peerDelivery);
   let successor: OpenEpicStoreHandle | undefined;
@@ -333,9 +334,13 @@ it.each(acknowledgedPrefixCases())(
       await rig.reaches({ text: authored, order: "exact" });
       await rig.computerEdits(peerEdit, 73, "now");
     }
-    const expected = authored.map((text, index) =>
-      index === peerIndex ? `PEER ${text}` : text,
-    );
+    // No server says what arrived, so a line the peer changed first is left
+    // alone and the writer's own line stands below it.
+    const ownLine = order === "peer first" && localIndex === peerIndex;
+    const expected = authored.flatMap((text, index) => {
+      if (index !== peerIndex) return [text];
+      return ownLine ? [`PEER ${saved[index]}`, text] : [`PEER ${text}`];
+    });
     await rig.reaches({ text: expected, order: "exact" });
     expect(bridge.commits).toHaveLength(1);
   },

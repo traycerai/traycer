@@ -18,6 +18,8 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
+import { artifactTreePath } from "@/lib/artifacts/artifact-object-paths";
+import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { useArtifactFolderChain } from "@/lib/epic-selectors";
 import { fetchResolveArtifactByPath } from "@/lib/host/resolve-artifact-by-path";
 import { fetchWorkspaceFileExists } from "@/lib/host/probe-workspace-file-exists";
@@ -39,9 +41,8 @@ export interface ArtifactLinkOpener {
 
 /**
  * Races the ARTIFACT-FOLDER interpretation of a relative href (resolved
- * against the folder chain it was written in - a markdown artifact's own
- * folder, or an html page's folder - confirmed via the read-only
- * `epic.resolveArtifactByPath` RPC) against its plain WORKSPACE-FILE
+ * against the markdown artifact's own folder chain, confirmed via the
+ * read-only `epic.resolveArtifactByPath` RPC) against its plain WORKSPACE-FILE
  * interpretation (resolved against the chat's bound roots, existence-probed
  * the same way a chat link is) - whichever resolves first, BY PRIORITY,
  * wins. The own-directory ARTIFACT candidate takes priority (listed FIRST in
@@ -82,8 +83,6 @@ function resolveAndOpenArtifactRelativeHref(
   context: {
     readonly epicId: string;
     readonly selfFolderChain: readonly string[] | null;
-    /** `false` races the folder candidate alone, for a link that may name only the artifacts tree. */
-    readonly workspaceFiles: boolean;
   },
 ): Promise<void> {
   const { epicId, selfFolderChain } = context;
@@ -96,13 +95,12 @@ function resolveAndOpenArtifactRelativeHref(
   }
   const hostId = deps.hostId;
   const workspaceClient = deps.workspaceClient;
-  const fileCandidates = context.workspaceFiles
-    ? (candidateWorkspaceFileRefsForRelativeLinkPath(
-        hostId,
-        deps.workspaceRoots,
-        link.path,
-      ) ?? [])
-    : [];
+  const fileCandidates =
+    candidateWorkspaceFileRefsForRelativeLinkPath(
+      hostId,
+      deps.workspaceRoots,
+      link.path,
+    ) ?? [];
   const fileProbes = fileCandidates.map((ref) =>
     fetchWorkspaceFileExists({
       queryClient: deps.queryClient,
@@ -167,6 +165,83 @@ function resolveAndOpenArtifactRelativeHref(
   });
 }
 
+/** A path to an artifact, by its folder or its index, and not to a file in one. */
+const NAMES_ARTIFACT = /(?:^|\/)(?:index\.md|[^./]*)$/u;
+
+/** A link on an html artifact's page to a place in the artifacts tree. */
+interface ArtifactPageLink {
+  readonly path: string;
+  /** The folder `path` is read from. */
+  readonly folderChain: readonly string[];
+  /** The artifact the page belongs to. */
+  readonly pageArtifactId: string;
+}
+
+/**
+ * Opens the artifact a page's link names, or says that it doesn't exist.
+ *
+ * The host answers a path inside an html or canvas artifact's folder that
+ * nothing else claims with that enclosing artifact. For a link to an artifact
+ * nested there, that answer means the nested one is gone.
+ */
+function resolveAndOpenPageLink(
+  deps: ChatLinkPolicyDeps,
+  lifecycle: ChatLinkLifecycle,
+  epicId: string,
+  link: ArtifactPageLink,
+): void {
+  const clickToken = lifecycle.beginClick();
+  const resolveHostId = deps.activeHostId;
+  const filePath = resolveArtifactRelativeLinkPath(
+    epicId,
+    link.folderChain,
+    link.path,
+  );
+  if (resolveHostId === null || filePath === null) {
+    lifecycle.onAsyncFailure();
+    return;
+  }
+  const isLinkTarget = (artifactId: string): boolean => {
+    const { artifacts } = deps.epicHandle.store.getState();
+    const treePath = artifactTreePath(artifacts, artifactId);
+    // An artifact the app has not heard of yet: the open waits for it.
+    if (treePath === null) return true;
+    if (resolveArtifactRelativeLinkPath(epicId, [], treePath) === filePath)
+      return true;
+    return (
+      !NAMES_ARTIFACT.test(link.path) && artifactId !== link.pageArtifactId
+    );
+  };
+  fetchResolveArtifactByPath({
+    queryClient: deps.queryClient,
+    client: deps.client,
+    hostId: resolveHostId,
+    epicId,
+    filePath,
+  }).then(
+    (artifact) => {
+      if (lifecycle.isDisposed() || !lifecycle.isCurrent(clickToken)) return;
+      if (artifact !== null && isLinkTarget(artifact.artifactId)) {
+        openResolvedArtifact(deps, lifecycle, {
+          artifact,
+          target: { artifactEpicId: epicId, resolveHostId, clickToken },
+        });
+      } else if (
+        NAMES_ARTIFACT.test(link.path) ||
+        /\.html?$/iu.test(link.path)
+      ) {
+        toast("This artifact doesn't exist");
+      } else {
+        lifecycle.onAsyncFailure();
+      }
+    },
+    () => {
+      if (lifecycle.isDisposed() || !lifecycle.isCurrent(clickToken)) return;
+      lifecycle.onAsyncFailure();
+    },
+  );
+}
+
 /**
  * Opens a link authored somewhere in the artifacts tree. A relative href
  * resolves against `folderChain`, the root-to-leaf folder names of the place
@@ -177,15 +252,6 @@ type ArtifactTreeLinkOpener = (
   link: OpenableArtifactLink,
   event: LinkClickEvent,
   folderChain: readonly string[] | null,
-) => void;
-
-/**
- * Opens what `path`, read from `folderChain`, names in the artifacts tree, and
- * nothing outside it: no workspace or disk file, no other Epic.
- */
-type ArtifactTreeOnlyOpener = (
-  path: string,
-  folderChain: readonly string[],
 ) => void;
 
 /** A markdown artifact's links, which are relative to its own folder. */
@@ -299,7 +365,17 @@ function useTreeLinkRuntime(args: {
       // An artifact page's links are in no chat, so no chat's computer applies.
       computerOutOfReach: false,
       navigate,
-      openTile,
+      // An artifact gets a tab of its own. A single click's preview would
+      // take the place of the pane's preview tab, which is often the very
+      // artifact the link is on.
+      openTile: (intent, provenance) => {
+        openTile(
+          isEpicArtifactKind(intent.node.type)
+            ? { ...intent, gesture: "explicit" }
+            : intent,
+          provenance,
+        );
+      },
       peek: false,
     };
   }, [
@@ -399,7 +475,6 @@ function useArtifactTreeLinkOpener(args: {
       void resolveAndOpenArtifactRelativeHref(chatDeps, lifecycle, fileLink, {
         epicId: args.epicId,
         selfFolderChain: folderChain,
-        workspaceFiles: true,
       });
     },
     [
@@ -424,26 +499,17 @@ function useArtifactTreeLinkOpener(args: {
 export function useArtifactTreeOnlyOpener(args: {
   readonly epicId: string;
   readonly viewTabId: string;
-}): ArtifactTreeOnlyOpener {
+}): (link: ArtifactPageLink) => void {
   const { chatDeps, unavailableMessage, supersedePending, newLifecycle } =
     useTreeLinkRuntime({ ...args, workspaceFiles: false });
   return useCallback(
-    (path: string, folderChain: readonly string[]): void => {
+    (link: ArtifactPageLink): void => {
       if (chatDeps === null) {
         supersedePending();
         toast(unavailableMessage);
         return;
       }
-      void resolveAndOpenArtifactRelativeHref(
-        chatDeps,
-        newLifecycle(),
-        { path, line: null, col: null, isDirectory: false, mustExist: false },
-        {
-          epicId: args.epicId,
-          selfFolderChain: folderChain,
-          workspaceFiles: false,
-        },
-      );
+      resolveAndOpenPageLink(chatDeps, newLifecycle(), args.epicId, link);
     },
     [args.epicId, chatDeps, newLifecycle, supersedePending, unavailableMessage],
   );

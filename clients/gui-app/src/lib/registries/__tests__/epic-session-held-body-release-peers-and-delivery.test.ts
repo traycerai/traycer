@@ -59,6 +59,7 @@ describe("another person changed the paragraph the typing is in", () => {
       rig.poolSavedUpdate(),
       Y.encodeStateVectorFromUpdate(beforeVda),
     );
+    rig.serversRecordWhatArrived("answered");
     if (sending === "sent-not-answered") await rig.type(typed);
     await rig.poolLeaves();
     if (sending === "never-sent") rig.typeWithoutSending(typed);
@@ -177,6 +178,7 @@ describe("the pool never answered the window's last typing", () => {
 
   it("the computer's copy has the word and another person's: the window takes it, and what it typed since goes out", async () => {
     const rig = await sentAndLeft(edits.append(0, B));
+    rig.serversRecordWhatArrived("sent");
     rig.typeWithoutSending(edits.append(0, C));
     await rig.computerSeeds({ paragraphs: line(B, A), position: 72 });
 
@@ -185,6 +187,7 @@ describe("the pool never answered the window's last typing", () => {
 
   it("the pool saves the word after the window took the copy without it: the word is there twice, not more", async () => {
     const rig = await sentAndLeft(edits.append(0, B));
+    rig.serversRecordWhatArrived("answered");
     await rig.computerSeeds({ paragraphs: line(A), position: 71 });
     await rig.reaches({ text: line(A, B), order: "exact" });
     await rig.computerEdits(edits.append(0, B), 72, "now");
@@ -232,6 +235,7 @@ describe("the pool never answered the window's last typing", () => {
 
   it("places an unanswered edit on the first writable seed and keeps a later peer edit", async () => {
     const rig = await sentAndLeft(edits.append(0, B));
+    rig.serversRecordWhatArrived("answered");
     await rig.computerSeeds({ paragraphs: ["published"], position: 69 });
     await rig.drive();
     await rig.reaches({ text: [`published ${B}`], order: "exact" });
@@ -249,6 +253,7 @@ describe("the pool never answered the window's last typing", () => {
         minors: CURRENT_MINORS,
         staysOnComputer: false,
       });
+      rig.serversRecordWhatArrived("answered");
       await rig.type(edits.append(0, B));
       await rig.poolAnswers(undefined, undefined);
       await rig.type(edits.append(0, C));
@@ -275,6 +280,7 @@ describe("a held duplicate paragraph deletion reaches a newer independent succes
         minors: CURRENT_MINORS,
         staysOnComputer: false,
       });
+      rig.serversRecordWhatArrived("answered");
       await rig.poolLeaves();
       await rig.type(edits.removeParagraph(index));
       await rig.computerSeeds({
@@ -307,6 +313,7 @@ it("puts what was typed after Alpha into Alpha peer when peer edits in the succe
   });
   await rig.type(edits.append(2, "confirmed"));
   await rig.poolAnswers(72, undefined);
+  rig.serversRecordWhatArrived("answered");
   rig.typeWithoutSending(edits.append(0, "local"));
   await rig.poolLeaves();
   await rig.computerSeeds({
@@ -329,6 +336,7 @@ it("puts a held Status continuation into the peer-edited Status paragraph", asyn
   await rig.type(edits.remove(1, "draft"));
   await rig.poolAnswers(72, undefined);
   expect(rig.snapshot().pool).toEqual(["Heading", "Status approved", "Footer"]);
+  rig.serversRecordWhatArrived("answered");
   await rig.poolLeaves();
   await rig.type(edits.append(1, "today"));
   await rig.computerSeeds({

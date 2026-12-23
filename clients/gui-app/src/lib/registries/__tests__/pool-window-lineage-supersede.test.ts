@@ -139,6 +139,7 @@ describe("a window's connections to the server pool", () => {
         onDocAck: () => undefined,
         onAwareness: () => undefined,
         onUnavailable: () => undefined,
+        onSessionRecords: () => {},
         onBodySync: () => undefined,
         onConnectionStatus: () => undefined,
       },

@@ -1,3 +1,4 @@
+import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import {
   buildChatActivityTimeline,
   type ChatActivityTimelineItem,
@@ -2272,11 +2273,12 @@ export function AssistantSegment({
           />
         );
       // The bot's reaction to the person's message: a plain line, never a card.
-      if (segment.personReaction !== undefined)
+      const reaction = personReactionOf(segment);
+      if (reaction !== null)
         return (
           <CourierBotReactionCallLine
-            messageId={segment.personReaction.messageId}
-            emoji={segment.personReaction.emoji}
+            messageId={reaction.messageId}
+            emoji={reaction.emoji}
           />
         );
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);

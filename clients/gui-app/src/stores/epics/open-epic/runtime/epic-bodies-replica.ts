@@ -108,6 +108,14 @@ export interface EpicBodiesReplica extends Replica<
     artifactId: string,
     cursor: number | null | "release",
   ): Promise<ArtifactBodyTakeoverSeed | null>;
+  /**
+   * What the seed frame of the body served now says it holds of an earlier
+   * document: the same list for one opening. Null when `docGuid` is not it.
+   */
+  seedReceipts(
+    artifactId: string,
+    docGuid: string,
+  ): readonly ArtifactSeedCoverage[] | null;
   cancelTakeoverSeedReads(): void;
   /**
    * Re-derive and publish the artifact-keyed slice without any room frame.
@@ -132,6 +140,12 @@ export interface EpicBodiesReplica extends Replica<
    * invalidate bindings that do not exist.
    */
   dropAllOnViewerDowngrade(): boolean;
+}
+
+function receiptsIn(
+  coverage: ArtifactSeedCoverage | undefined,
+): readonly ArtifactSeedCoverage[] {
+  return coverage === undefined ? [] : [coverage];
 }
 
 export function createEpicBodiesReplica(
@@ -167,6 +181,7 @@ export function createEpicBodiesReplica(
       readonly docGuid: string;
       readonly attachment: AttachmentId;
       readonly receipt: ArtifactSeedCoverage | undefined;
+      readonly receipts: readonly ArtifactSeedCoverage[];
       readonly servedMinor: number | undefined;
       /**
        * The seed's chain position, raised (never lowered) by a refresh on
@@ -586,6 +601,7 @@ export function createEpicBodiesReplica(
         attachment,
         docGuid: event.docGuid,
         receipt: event.seedCoverage,
+        receipts: receiptsIn(event.seedCoverage),
         servedMinor: event.servedMinor,
         publishedSeq: event.publishedSeq,
       });
@@ -843,6 +859,10 @@ export function createEpicBodiesReplica(
 
     invalidateBindings,
     readTakeoverSeed,
+    seedReceipts(artifactId, docGuid) {
+      const proof = currentProof(artifactId);
+      return proof?.docGuid === docGuid ? proof.receipts : null;
+    },
     cancelTakeoverSeedReads,
     isOnChain: (artifactRoomId) => roomsOnChain.has(artifactRoomId),
     noteBodyMoved: noteOnChain,

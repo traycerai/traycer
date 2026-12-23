@@ -611,8 +611,12 @@ describe("useArtifactLinkOpener", () => {
       name: "Sub ticket",
       hostId: "tab-host",
     });
+    // A tab of its own: a preview would take the linking artifact's place.
     expect(mocks.openTile).toHaveBeenCalledWith(
-      expect.objectContaining({ target: { tabId: "tab-1" } }),
+      expect.objectContaining({
+        target: { tabId: "tab-1" },
+        gesture: "explicit",
+      }),
       "user",
     );
   });

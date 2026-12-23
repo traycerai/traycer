@@ -268,7 +268,6 @@ import {
   classifySendRefusal,
   toastFromHostError,
   toastSendRefusal,
-  type SendRefusal,
 } from "@/lib/host-error-toast";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -3588,9 +3587,7 @@ export function useLandingComposerActions(
         // here is theirs to hear about.
         if (!sameAccount() || !handed.isCurrent()) return;
         const returned = giveBack();
-        const line =
-          stagedTeamPlanRefusalLine(error) ??
-          landingAttachRefusalLine(classifySendRefusal(error), returned);
+        const line = landingAttachRefusalLine(error, returned);
         if (line !== null) toastSendRefusal(error, line);
         if (returned === null || !isAttachPromotionPending(error)) return;
         void discardCreatedIfEmpty({ epicId, hostId }).then((discarded) => {
@@ -3639,7 +3636,14 @@ export function useLandingComposerActions(
             });
           else toastSavedInDrafts(draftId);
         }
-        toastSendRefusal(error, stagedAttachRefusalLine(error));
+        // While the message isn't back, no line may offer another Send of it.
+        // The FORBIDDEN lines do; the one for an old host doesn't.
+        toastSendRefusal(
+          error,
+          draftId === null && error.code === "FORBIDDEN"
+            ? "Couldn't send your message."
+            : stagedAttachRefusalLine(error),
+        );
       };
       const landDesktopCreate = (): void => {
         if (!currentDesktopIssue()) return;
@@ -4058,9 +4062,14 @@ export function useLandingComposerActions(
  * back, or offer another Send of it.
  */
 function landingAttachRefusalLine(
-  refusal: SendRefusal,
+  error: unknown,
   returned: LandingGiveBack | null,
 ): string | null {
+  const planLine = stagedTeamPlanRefusalLine(error);
+  if (planLine !== null) {
+    return returned === null ? "Couldn't send your message." : planLine;
+  }
+  const refusal = classifySendRefusal(error);
   switch (refusal.kind) {
     case "silent":
       return null;

@@ -882,6 +882,7 @@ describe("ArtifactStreamClient (real, over a stub IStreamSession)", () => {
         awarenessCalls += 1;
       },
       onUnavailable: () => {},
+      onSessionRecords: () => {},
       onBodySync: () => {},
       onConnectionStatus: () => {},
     };

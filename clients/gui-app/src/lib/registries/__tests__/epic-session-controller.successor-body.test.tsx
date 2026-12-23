@@ -340,7 +340,7 @@ describe("the successor holds what the old server confirmed", () => {
       await scenario.settle();
 
       expect(scenario.shownBy()).toBe(POOL_HOST_ID);
-      expect(scenario.shown()).toEqual([`${SEED} vq vb vc`]);
+      expect(scenario.shown()).toEqual([`${SEED} vq`, `${SEED} vb vc`]);
       expect(textOf(next.doc, artifactId)).toEqual(scenario.shown());
       expect(next.received()).toHaveLength(1);
       expect(scenario.unsynced()).toBe(false);
@@ -501,7 +501,7 @@ describe("the successor holds what the old server confirmed", () => {
       });
 
       it.each(["named", "not named"] as const)(
-        "tells a deletion that was %s from one another writer's change lists",
+        "repeats no deletion that was %s where the pool does not say what arrived",
         async (answer) => {
           const scenario = await open(
             `named-delete-${answer === "named"}`,
@@ -526,9 +526,8 @@ describe("the successor holds what the old server confirmed", () => {
             seedPosition: 12,
           });
           await scenario.settle();
-          if (answer === "named")
-            expect(scenario.shown()).toEqual(["published words vz"]);
-          expect(next.received()).toHaveLength(answer === "named" ? 0 : 1);
+          expect(scenario.shown()).toEqual(["published words vz"]);
+          expect(next.received()).toHaveLength(0);
         },
       );
     });
@@ -920,6 +919,7 @@ describe("the successor holds what the old server confirmed", () => {
       const next = await scenario.moveToNext({
         seed: bodyDoc(artifactId, [`${SEED} vb`], 7011),
         seedPosition: 20,
+        receiptFrom: scenario.first,
       });
       await scenario.settle();
 
@@ -930,7 +930,7 @@ describe("the successor holds what the old server confirmed", () => {
     });
 
     it("keeps the peer’s marked paragraph alone when it holds the plain authored paragraph’s words", async () => {
-      const scenario = await open("marks", [pool(1), computer(1)], undefined);
+      const scenario = await open("marks", [pool(5), computer(5)], undefined);
       const { artifactId } = scenario;
       await confirmWords(scenario, scenario.first, [
         { word: "vb", position: undefined },
@@ -945,6 +945,7 @@ describe("the successor holds what the old server confirmed", () => {
       const next = await scenario.moveToNext({
         seed: marked,
         seedPosition: undefined,
+        receiptFrom: scenario.first,
       });
       await scenario.settle();
 
@@ -1003,12 +1004,19 @@ describe("the successor holds what the old server confirmed", () => {
      * The document is on the chain: the first computer's seed states a position.
      * It confirms `vw` with no position and dies. Another person writes
      * `vu` on the pool, which never had `vw`. The computer in `returning` serves
-     * `copy`, with no receipt and no position.
+     * `copy`, with no position. Its receipt names what the first computer had
+     * when `holdsConfirmed`.
      */
     async function returnWithCopy(
       returning: ProofHost,
       copy: readonly string[],
-      holdSuccessorAck: boolean,
+      {
+        holdSuccessorAck,
+        holdsConfirmed,
+      }: {
+        readonly holdSuccessorAck: boolean;
+        readonly holdsConfirmed: boolean;
+      },
     ) {
       const scenario = await open(
         `returns-${returning.hostId}`,
@@ -1039,6 +1047,7 @@ describe("the successor holds what the old server confirmed", () => {
       const back = await scenario.moveToNext({
         seed: bodyDoc(artifactId, copy, 7016),
         seedPosition: undefined,
+        receiptFrom: holdsConfirmed ? scenario.first : undefined,
         sameAs:
           returning.hostId === COMPUTER_HOST_ID ? scenario.first : undefined,
       });
@@ -1058,7 +1067,10 @@ describe("the successor holds what the old server confirmed", () => {
     it("keeps an independent merged copy that holds the acknowledged word alone, with nothing written", async () => {
       const copy = [`${SEED} vw vu`];
       const { scenario, poolServer, back, artifactId, epicId, sourceHandle } =
-        await returnWithCopy(computer(5), copy, true);
+        await returnWithCopy(computer(5), copy, {
+          holdSuccessorAck: true,
+          holdsConfirmed: true,
+        });
 
       expect(scenario.shown()).toEqual(copy);
       expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
@@ -1082,7 +1094,10 @@ describe("the successor holds what the old server confirmed", () => {
         epicId,
         sourceHandle,
         confirmed,
-      } = await returnWithCopy(computer(5), copy, true);
+      } = await returnWithCopy(computer(5), copy, {
+        holdSuccessorAck: true,
+        holdsConfirmed: false,
+      });
 
       expect(scenario.shown()).toEqual(expected);
       expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
@@ -1113,7 +1128,7 @@ describe("the successor holds what the old server confirmed", () => {
       const { scenario, back } = await returnWithCopy(
         otherComputer(5),
         [`${SEED} vw vu`],
-        false,
+        { holdSuccessorAck: false, holdsConfirmed: true },
       );
 
       expect(scenario.shownBy()).toBe(OTHER_COMPUTER_HOST_ID);

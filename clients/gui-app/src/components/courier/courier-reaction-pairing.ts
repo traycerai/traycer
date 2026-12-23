@@ -3,7 +3,11 @@ import {
   type PersonReaction,
   type PersonReactionEmoji,
 } from "@traycer/protocol/host/courier/person-reaction";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import {
+  personMessageOf,
+  personReactionOf,
+} from "@traycer/protocol/persistence/chat-transcript/person-message";
+import type { ToolCallPersonReaction } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   segmentBlockChildren,
   type SegmentBlockNode,
@@ -178,27 +182,22 @@ function nameOfRow(message: ChatMessageModel): string | null {
   return label === null || label.length === 0 ? null : label;
 }
 
-/** One accepted `traycer_react` call's stamp, as a row holds it. */
-interface BotStamp {
-  readonly messageId: string;
-  readonly emoji: string | null;
-}
-
 /**
  * What one row holds for pairing, read once per row object: rows a streamed
  * token leaves unchanged keep their identity, so only the changed row is
  * walked again.
  *
- * - `botStamps`: the bot's stamped `traycer_react` calls, nested ones (a
- *   subagent's card) included, in the order the calls started, which the
- *   nesting does not keep.
+ * - `botStamps`: the bot's reactions, those made inside a card included, in
+ *   saved block order: never by clock, which can go backwards between two.
+ *   The row's own order is the saved one unless it says otherwise
+ *   (`ChatMessage.savedReactions`).
  * - `personReaction`: the person's reaction the row is, or `null`.
  * - `sendKeys`: the row's sends to the person that reached them (a completed
  *   call with no error, as the conversation draws them; a refused or running
  *   send takes no reaction), nested ones included.
  */
 interface RowReactionFacts {
-  readonly botStamps: ReadonlyArray<BotStamp>;
+  readonly botStamps: ReadonlyArray<ToolCallPersonReaction>;
   readonly personReaction: PersonReaction | null;
   readonly sendKeys: ReadonlyArray<string>;
 }
@@ -226,24 +225,13 @@ function readRowReactionFacts(message: ChatMessageModel): RowReactionFacts {
       ? NO_ROW_REACTION_FACTS
       : { ...NO_ROW_REACTION_FACTS, personReaction };
   }
-  const stamps: { readonly stamp: BotStamp; readonly startedAt: number }[] = [];
+  const drawn: ToolCallPersonReaction[] = [];
   const sendKeys: string[] = [];
   const visit = (node: SegmentBlockNode): void => {
     if ("kind" in node && node.kind === "tool") {
-      if (node.personReaction !== undefined) {
-        stamps.push({
-          stamp: {
-            messageId: node.personReaction.messageId,
-            emoji: node.personReaction.emoji,
-          },
-          startedAt: node.startedAt,
-        });
-      }
-      if (
-        node.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT &&
-        node.status === "completed" &&
-        node.error === null
-      ) {
+      const reaction = personReactionOf(node);
+      if (reaction !== null) drawn.push(reaction);
+      if (personMessageOf(node)?.reached === true) {
         const record = sendRecordIdOf(
           message.persistentMessageId,
           message.sendRecordIds,
@@ -255,16 +243,11 @@ function readRowReactionFacts(message: ChatMessageModel): RowReactionFacts {
     for (const child of segmentBlockChildren(node)) visit(child);
   };
   for (const segment of message.segments) visit(segment);
-  if (stamps.length === 0 && sendKeys.length === 0) {
+  const botStamps = message.savedReactions ?? drawn;
+  if (botStamps.length === 0 && sendKeys.length === 0) {
     return NO_ROW_REACTION_FACTS;
   }
-  // Stable: calls that started together keep the order they were met in.
-  stamps.sort((a, b) => a.startedAt - b.startedAt);
-  return {
-    botStamps: stamps.map(({ stamp }) => stamp),
-    personReaction: null,
-    sendKeys,
-  };
+  return { botStamps, personReaction: null, sendKeys };
 }
 
 /** The bot's latest reaction on each person message: the last call wins. */
