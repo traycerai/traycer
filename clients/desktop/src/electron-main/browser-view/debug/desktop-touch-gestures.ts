@@ -265,7 +265,7 @@ function desktopTouchGestureSource(): string {
     return context.measureText(text).width;
   };
   // Right-to-left letters, and the marks that turn text right to left.
-  const RIGHT_TO_LEFT = /[\u0590-\u08FF\u200F\u202B\u202E\u2067\uD802\uD803\uD83A\uD83B\uFB1D-\uFDFF\uFE70-\uFEFF]/;
+  const RIGHT_TO_LEFT = /[\u0590-\u08FF\u200F\u202B\u202E\u2067\uD802\uD803\uD83A\uD83B\uFB1D-\uFDFF\uFE70-\uFEFC]/;
   // The row of a wrapped textarea that has the caret, as the page drew it, from
   // the first offset of each: Chromium alone knows where the text broke. Null
   // when something covers the rows. A caret at a break is on the lower row for

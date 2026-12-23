@@ -2906,6 +2906,24 @@ describe("DesktopTouchGestures", () => {
       expect(selections(harness).at(-1)).toEqual(handles(100, 100, 124, 100));
       release();
     });
+
+    it("reads the drawn rows of left-to-right text that holds a byte order mark", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["abcdefghij", "klm\n", "\uFEFF"],
+        width: 80,
+        height: 60,
+      });
+
+      const release = await pressSelection(harness, [10, 13], {
+        x: 28,
+        y: 130,
+      });
+
+      expect(selections(harness).at(-1)).toEqual(handles(20, 120, 44, 120));
+      release();
+    });
   });
 
   // Selected from "charlie", ending the upper row, to "delta", starting the lower.
