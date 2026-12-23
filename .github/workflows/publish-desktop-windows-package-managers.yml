@@ -88,12 +88,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! gh release view "desktop-v${VERSION}" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
-            echo "::error::Release 'desktop-v${VERSION}' does not exist on ${RELEASE_REPO}."
+          if ! node scripts/with-gh-retry.cjs --release-must-exist gh release view "desktop-v${VERSION}" --repo "$RELEASE_REPO" >/dev/null; then
+            echo "::error::Release 'desktop-v${VERSION}' could not be read from ${RELEASE_REPO}."
             exit 1
           fi
           mkdir -p desktop-artifacts
-          gh release download "desktop-v${VERSION}" \
+          node scripts/with-gh-retry.cjs --release-must-exist gh release download "desktop-v${VERSION}" \
             --repo "$RELEASE_REPO" \
             --pattern "traycer-desktop-windows-x64.exe" \
             --dir desktop-artifacts \
@@ -347,6 +347,12 @@ jobs:
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        if: ${{ steps.gate.outputs.enabled == 'true' }}
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/with-gh-retry.cjs
+          sparse-checkout-cone-mode: false
       - if: ${{ steps.gate.outputs.enabled == 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -377,7 +383,7 @@ jobs:
           fi
           git commit -m "traycer-desktop ${VERSION}"
           git push --force origin "$branch"
-          existing="$(gh pr list --repo "$BUCKET_REPO" --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          existing="$(node ../scripts/with-gh-retry.cjs gh pr list --repo "$BUCKET_REPO" --head "$branch" --state open --json number --jq '.[0].number // empty')"
           if [ -n "$existing" ]; then
             echo "::notice::PR #${existing} already open for ${branch}; updated its branch."
           else

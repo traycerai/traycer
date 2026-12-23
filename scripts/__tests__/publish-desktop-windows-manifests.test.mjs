@@ -279,6 +279,8 @@ function runInstallScoop(answers) {
   writeFileSync(
     script,
     `$ErrorActionPreference = 'Stop'
+# Loads HttpResponseException, which only a real web request would load.
+Import-Module Microsoft.PowerShell.Utility
 $answers = @(${answers.map((answer) => `'${answer}'`).join(", ")})
 $calls = '${calls}'
 $script:reads = 0

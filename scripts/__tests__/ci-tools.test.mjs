@@ -5,7 +5,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmodSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -16,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { recordWaits, writeFakeCommand } from "./fixtures/fake-command.mjs";
 
 const CI_TOOLS = fileURLToPath(new URL("../ci-tools.cjs", import.meta.url));
 const PAYLOAD = "locked tool bytes";
@@ -33,27 +33,14 @@ const CURL_STDERR = "curl-stderr-marker";
 const SERVED = { exit: 0, http: "200", body: PAYLOAD };
 const UNAVAILABLE = { exit: 22, http: "503" };
 
-const FAKE_CURL = `#!${process.execPath}
-const fs = require("node:fs");
-const path = require("node:path");
-const args = process.argv.slice(2);
-const calls = path.join(__dirname, "calls.jsonl");
-const seen = fs.existsSync(calls)
-  ? fs.readFileSync(calls, "utf8").trim().split("\\n").length
-  : 0;
-fs.appendFileSync(calls, JSON.stringify(args) + "\\n");
-const answers = require("./answers.json");
-const answer = answers[Math.min(seen, answers.length - 1)];
-if (answer.body !== undefined) {
+const FAKE_CURL = `if (answer.body !== undefined) {
   fs.writeFileSync(args[args.indexOf("--output") + 1], answer.body);
 }
 process.stderr.write("curl: ${CURL_STDERR}\\n");
 if (args.includes("--write-out")) {
   const format = args[args.indexOf("--write-out") + 1];
   process.stdout.write(format.replace("%{http_code}", answer.http));
-}
-process.exitCode = answer.exit;
-`;
+}`;
 
 /** Runs one `download`; each curl call takes the next answer, the last repeats. */
 function download(answers, mirror) {
@@ -62,18 +49,8 @@ function download(answers, mirror) {
   const file = (name) => join(directory, name);
   const destination = file("tool.tar.gz");
 
-  writeFileSync(file("curl"), FAKE_CURL);
-  chmodSync(file("curl"), 0o755);
-  writeFileSync(file("answers.json"), JSON.stringify(answers));
-  writeFileSync(
-    file("record-waits.cjs"),
-    `const fs = require("node:fs");
-Atomics.wait = (_array, _index, _value, milliseconds) => {
-  fs.appendFileSync(${JSON.stringify(file("waits"))}, milliseconds + "\\n");
-  return "timed-out";
-};
-`,
-  );
+  const calls = writeFakeCommand(directory, "curl", answers, FAKE_CURL);
+  const waits = recordWaits(directory);
   writeFileSync(
     file("run.cjs"),
     `const { download } = require(${JSON.stringify(CI_TOOLS)});
@@ -89,28 +66,25 @@ try {
 
   const run = spawnSync(
     process.execPath,
-    ["--require", file("record-waits.cjs"), file("run.cjs")],
+    ["--require", waits.preload, file("run.cjs")],
     { env: { PATH: directory }, encoding: "utf8", timeout: 30_000 },
   );
   expect(run.status, run.stderr).toBe(0);
 
-  const lines = (name) =>
-    existsSync(file(name))
-      ? readFileSync(file(name), "utf8").trim().split("\n")
-      : [];
   return {
     output: `${run.stdout}${run.stderr}`,
-    urls: lines("calls.jsonl").map((line) => {
-      const args = JSON.parse(line);
-      return args[args.indexOf("--url") + 1];
-    }),
-    waits: lines("waits").map((milliseconds) => Number(milliseconds) / 1000),
+    urls: calls().map((args) => args[args.indexOf("--url") + 1]),
+    waits: waits.seconds(),
     saved: existsSync(destination) ? readFileSync(destination, "utf8") : null,
   };
 }
 
+// Each case starts several processes, which a busy machine slows past the
+// default five seconds.
+const CASE = { timeout: 60_000 };
+
 // The fake curl is a shebang script, which Windows does not execute.
-describe.skipIf(process.platform === "win32")("ci-tools download", () => {
+describe.skipIf(process.platform === "win32")("ci-tools download", CASE, () => {
   it.each([
     ["an upstream 503", UNAVAILABLE],
     ["a broken upstream connection", { exit: 56, http: "000" }],

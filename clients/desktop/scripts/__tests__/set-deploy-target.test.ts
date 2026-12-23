@@ -731,6 +731,12 @@ describe.skipIf(process.platform === "win32")(
       roots.push(root);
       const source = join(root, "release-provenance.json");
       writeFileSync(source, JSON.stringify(release), "utf8");
+      // The step runs `gh` through this helper, from the checkout.
+      mkdirSync(join(root, "scripts"));
+      cpSync(
+        join(clientsRoot, "..", "scripts", "with-gh-retry.cjs"),
+        join(root, "scripts", "with-gh-retry.cjs"),
+      );
       const bin = join(root, "bin");
       mkdirSync(bin);
       writeFileSync(
