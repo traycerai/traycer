@@ -1728,7 +1728,9 @@ export interface MarkedPendingReturn {
 export function returnUnissuedLandingSandboxSend(
   request: UnissuedLandingReturn,
 ): Promise<boolean> {
-  return returnLandingSandboxSend({ ...request, marked: null });
+  return returnLandingSandboxSend({ ...request, marked: null }).then(
+    (end) => end === "returned",
+  );
 }
 
 /**
@@ -1772,11 +1774,17 @@ interface LandingReturnRequest {
 /** An unissued create's give-back: never marked. */
 export type UnissuedLandingReturn = Omit<LandingReturnRequest, "marked">;
 
+/**
+ * How a give-back ended: the draft holds the message; main recorded the
+ * return and the return driver finishes it; or nothing was recorded.
+ */
+export type LandingReturnEnd = "returned" | "recorded" | "held";
+
 function returnLandingSandboxSend(
   request: LandingReturnRequest,
-): Promise<boolean> {
+): Promise<LandingReturnEnd> {
   const { id } = request;
-  if (messageReturnsInFlight.has(id)) return Promise.resolve(false);
+  if (messageReturnsInFlight.has(id)) return Promise.resolve("held");
   // Install the same claim the reload driver uses before publishing its
   // return intent: that publication can wake the driver synchronously.
   const settlement = { reload: false };
@@ -1803,7 +1811,27 @@ function returnLandingSandboxSend(
         );
     })
     .catch(() => undefined);
-  return returning.then(({ result }) => result.kind === "landing-draft");
+  return returning.then(({ result }) => {
+    if (result.kind === "landing-draft") return "returned";
+    return landingReturnRecorded(request) ? "recorded" : "held";
+  });
+}
+
+/** Whether main's record of the send asks for its return, whatever this window shows yet. */
+function landingReturnRecorded(request: LandingReturnRequest): boolean {
+  const { id, accountId } = request;
+  if (accountId === null || !desktopUndeliveredSends()) return false;
+  try {
+    const { value } = readUndeliveredSendAt(
+      recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id),
+    );
+    return (
+      value !== null &&
+      pendingLandingReturnRecord(value, id, accountId) !== null
+    );
+  } catch {
+    return false;
+  }
 }
 
 async function finishUnissuedLandingSandboxSend(
@@ -2360,15 +2388,26 @@ export function holdMarkedPendingStop(id: string): boolean {
 }
 
 /**
- * Give a confirmed marked send back to its Start-page draft: the person's
- * Cancel or an automatic return of an unclaimed one, or a claimed one whose
- * sandbox ended. Resolves whether the draft holds it now.
+ * Give a marked send back to its Start-page draft: the person's Cancel or an
+ * automatic return of an unclaimed one, or a claimed one whose sandbox ended.
+ * Resolves whether the draft holds it now.
  */
 export function returnMarkedPendingSandboxSend(
   id: string,
   marked: MarkedPendingReturn,
   current: () => boolean,
 ): Promise<boolean> {
+  return endMarkedPendingSandboxSend(id, marked, current).then(
+    (end) => end === "returned",
+  );
+}
+
+/** {@link returnMarkedPendingSandboxSend}, telling a return main recorded from one that did not happen. */
+export function endMarkedPendingSandboxSend(
+  id: string,
+  marked: MarkedPendingReturn,
+  current: () => boolean,
+): Promise<LandingReturnEnd> {
   try {
     const send = readPendingSandboxSend(id);
     if (
@@ -2376,11 +2415,11 @@ export function returnMarkedPendingSandboxSend(
       send.userId === null ||
       !Object.hasOwn(send, "landingSource")
     )
-      return Promise.resolve(false);
+      return Promise.resolve("held");
     const before = readUndeliveredSendAt(
       recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id),
     );
-    if (before.value === null) return Promise.resolve(false);
+    if (before.value === null) return Promise.resolve("held");
     // Before its task is confirmed, a marked send goes back by the landing's
     // own unissued return, to the destination its action names.
     const unconfirmed: MarkedPendingReturn =
@@ -2397,7 +2436,7 @@ export function returnMarkedPendingSandboxSend(
       marked: send.epicConfirmed ? marked : unconfirmed,
     });
   } catch {
-    return Promise.resolve(false);
+    return Promise.resolve("held");
   }
 }
 

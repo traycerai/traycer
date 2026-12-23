@@ -25,6 +25,8 @@ import {
   installDesktopUndeliveredSends,
   resetUndeliveredSendsForTests,
 } from "@/lib/persist/undelivered-sends-port";
+import { TEAM_PLAN_STAGED_SEND_COPY } from "@/hooks/epic/use-epic-attach-environment-mutation";
+import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -37,7 +39,6 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const SOURCE_DRAFT_ID = "draft-source";
 const RETURNED_DRAFT_ID = "draft-returned";
-const REFUSAL_LINE = "This team needs the Sync plan before it can share tasks.";
 
 function teamPlanRequiredRefusal(): HostRpcError {
   return new HostRpcError({
@@ -161,12 +162,16 @@ async function sendToTeamSandbox(
     });
   });
   await attachAsked.promise;
+  const settle = (error: HostRpcError): Promise<void> =>
+    act(async () => {
+      attach.reject(error);
+      await pressed.result;
+    });
   return {
-    refuse: () =>
-      act(async () => {
-        attach.reject(teamPlanRequiredRefusal());
-        await pressed.result;
-      }),
+    refuse: () => settle(teamPlanRequiredRefusal()),
+    /** The attachment ends without an answer from the team. */
+    leaveUnanswered: () =>
+      settle(hostClientUnavailableError("epic.attachEnvironment")),
   };
 }
 
@@ -187,7 +192,7 @@ describe("a desktop Send its team refuses", () => {
     expect(desktop.confirmAccepted).not.toHaveBeenCalled();
     expect(desktop.finishConfirmation).toHaveBeenCalledTimes(1);
     expect(vi.mocked(toast.error).mock.calls.map(([line]) => line)).toEqual([
-      REFUSAL_LINE,
+      TEAM_PLAN_STAGED_SEND_COPY,
     ]);
 
     landingMocks.navigate.mockClear();
@@ -215,14 +220,14 @@ describe("a desktop Send its team refuses", () => {
       tabItemId({ kind: "draft", id: "draft-typing" }),
     );
     expect(toast).toHaveBeenCalledExactlyOnceWith(
-      "Your message wasn't sent; it's saved in your drafts.",
+      "Your message wasn't sent. It's saved in your drafts.",
       expect.anything(),
     );
     expect(vi.mocked(toast).mock.calls[0]?.[1]?.action).toMatchObject({
       label: "Open draft",
     });
     expect(vi.mocked(toast.error).mock.calls.map(([line]) => line)).toEqual([
-      REFUSAL_LINE,
+      TEAM_PLAN_STAGED_SEND_COPY,
     ]);
   });
 
@@ -241,8 +246,35 @@ describe("a desktop Send its team refuses", () => {
 
     expect(landingMocks.navigate).not.toHaveBeenCalled();
     expect(toast).toHaveBeenCalledExactlyOnceWith(
-      "Your message wasn't sent; it's saved in your drafts.",
+      "Your message wasn't sent. It's saved in your drafts.",
       expect.anything(),
     );
+  });
+
+  it("still says why when main can't give the message back yet", async ({
+    signal,
+  }) => {
+    const { refuse } = await sendToTeamSandbox(signal, desktopHandoff(null));
+    landingMocks.navigate.mockClear();
+    await refuse();
+
+    expect(vi.mocked(toast.error).mock.calls.map(([line]) => line)).toEqual([
+      TEAM_PLAN_STAGED_SEND_COPY,
+    ]);
+    expect(landingMocks.navigate).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("leaves a message whose attachment got no answer to its driver, unconfirmed", async ({
+    signal,
+  }) => {
+    const desktop = desktopHandoff(RETURNED_DRAFT_ID);
+    const { leaveUnanswered } = await sendToTeamSandbox(signal, desktop);
+    await leaveUnanswered();
+
+    expect(desktop.recoverUnissued).not.toHaveBeenCalled();
+    expect(desktop.confirmAccepted).not.toHaveBeenCalled();
+    expect(desktop.finishConfirmation).toHaveBeenCalledTimes(1);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });
