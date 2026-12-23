@@ -21535,6 +21535,51 @@ describe("manual Update now selects the carried archive", () => {
     });
   });
 
+  it("tries the start's own update again as the start does, never with the carried archive", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      writeInstallRecord("production", {
+        version: "1.5.4",
+        runtimeVersion: "1.5.4",
+      });
+      writeStagedRecord("production", "1.6.0", "1.6.0");
+      writePidMetadata("production", { version: "1.5.4", pid: process.pid });
+      writeCarriedDescriptor("1.7.0");
+      vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+        availableSnapshotFixture("1.6.0", ["1.6.0"]),
+      );
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async (opts) => {
+          if (opts.args[1] === "download") return { data: {} };
+          // A version the person chose to keep.
+          return { data: { outcome: "no-op", installedVersion: "1.5.4" } };
+        },
+      );
+      const controller = newController("production");
+      controller.followLaunchUpdate({
+        kind: "busy",
+        continuation: "retry-with-force",
+        message: "busy",
+      });
+      await vi.waitFor(async () => {
+        expect((await controller.getStatus()).olderHostUpdate?.kind).toBe(
+          "host-busy",
+        );
+      });
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(async () => {
+        expect((await controller.getStatus()).olderHostUpdate).toBeNull();
+      });
+
+      expect(commands("ensure")).toHaveLength(0);
+      expect(commands("apply")).toHaveLength(1);
+      expect(commands("apply")[0]?.[0].args).toContain("--respect-hold");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("forces the restart onto an update that is installed while the old host still runs", async () => {
     writeInstallRecord("production", {
       version: MINIMUM_HOST_VERSION,

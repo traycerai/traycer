@@ -3061,9 +3061,9 @@ export interface HostControllerStatus {
    */
   readonly updateDeferral: HostUpdateDeferral | null;
   /**
-   * What became of an update a person asked for while the host running here is
-   * too old for this app, or `null`. In every state but `failed` desktop main
-   * keeps trying by itself.
+   * What became of the last update while the host running here is too old for
+   * this app, or `null`. In every state but `failed` desktop main keeps trying
+   * by itself.
    */
   readonly olderHostUpdate?: OlderHostUpdateState | null;
 }

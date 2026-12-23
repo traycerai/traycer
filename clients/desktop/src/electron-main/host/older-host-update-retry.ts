@@ -1,15 +1,24 @@
 import type { OlderHostUpdateState } from "@traycer-clients/shared/platform/runner-host";
 import { log } from "../app/logger";
-import type { ApplyStagedOk, MutationOutcome } from "./host-controller-types";
+import type {
+  ApplyStagedOk,
+  ApplyStagedTrigger,
+  GuardedMutationOutcome,
+  MutationOutcome,
+} from "./host-controller-types";
 import type { HostBusyVerdict } from "./host-state";
 
 const HOST_BUSY_RETRY_MS = 30_000;
 // Each of these asks the release list over the network.
 const UPDATE_CHECK_RETRY_MS = 5 * 60_000;
+// Attempts in a row that something other than running work turned away.
+const MAX_DEFERRALS = 3;
 
 export interface OlderHostUpdateRetryDeps {
-  /** A person's update without force, not yet followed by this retry. */
-  readonly apply: () => Promise<MutationOutcome<ApplyStagedOk>>;
+  /** The update without force, not yet followed by this retry. */
+  readonly apply: (
+    trigger: ApplyStagedTrigger,
+  ) => Promise<MutationOutcome<ApplyStagedOk>>;
   /** Whether the host still running here is too old for this app. */
   readonly runsOlderHost: () => Promise<boolean>;
   readonly probeHostBusy: () => Promise<HostBusyVerdict>;
@@ -19,16 +28,18 @@ export interface OlderHostUpdateRetryDeps {
 }
 
 /**
- * Keeps an asked-for update of a host this app cannot use going until it lands.
- * Nothing else would: such a host serves no window, so a person whose agents
- * are working on it could neither reach them nor learn that they finished.
- *
- * It lives in memory. After an app restart the person asks again.
+ * Keeps the update of a host this app cannot use going until it lands, whether
+ * a person asked for it or this app's start did. Nothing else would: such a
+ * host serves no window, so a person whose agents are working on it could
+ * neither reach them nor learn that they finished.
  */
 export class OlderHostUpdateRetry {
   private state: OlderHostUpdateState | null = null;
   private timer: NodeJS.Timeout | null = null;
   private applying = 0;
+  private deferrals = 0;
+  // The start's own attempts leave a version alone that a person chose to keep.
+  private trigger: ApplyStagedTrigger = "manual";
 
   constructor(private readonly deps: OlderHostUpdateRetryDeps) {}
 
@@ -38,8 +49,18 @@ export class OlderHostUpdateRetry {
 
   /** Follows an update a person asked for, on whichever surface. */
   async follow(apply: Promise<MutationOutcome<ApplyStagedOk>>): Promise<void> {
+    this.trigger = "manual";
     if (this.state?.kind === "failed") this.set(null);
     await this.run(apply, false);
+  }
+
+  /** Goes on with an update this app's start found the host too busy for. */
+  async followLaunch(outcome: GuardedMutationOutcome<unknown>): Promise<void> {
+    if (outcome.kind !== "busy" && outcome.kind !== "deferred") return;
+    // A person asked meanwhile.
+    if (this.applying > 0 || this.state !== null) return;
+    this.trigger = "launch";
+    await this.run(Promise.resolve(outcome), false);
   }
 
   private async run(
@@ -49,7 +70,10 @@ export class OlderHostUpdateRetry {
     this.applying += 1;
     this.stopTimer();
     try {
-      this.set(await this.stateAfter(await apply, automatic));
+      const outcome = await apply;
+      this.deferrals =
+        automatic && outcome.kind === "deferred" ? this.deferrals + 1 : 0;
+      this.set(await this.stateAfter(outcome, automatic));
     } catch (err) {
       log.warn("[older-host-update-retry] attempt failed", { err });
     } finally {
@@ -68,7 +92,12 @@ export class OlderHostUpdateRetry {
           ? { kind: "host-busy", message: outcome.message }
           : null;
       case "ok":
-        if (outcome.value.applied || !(await this.deps.runsOlderHost()))
+        // The start changes nothing for a version a person chose to keep.
+        if (
+          outcome.value.applied ||
+          this.trigger === "launch" ||
+          !(await this.deps.runsOlderHost())
+        )
           return null;
         return {
           kind: this.deps.updateCheckFailed(outcome.value.appliedVersion)
@@ -77,13 +106,19 @@ export class OlderHostUpdateRetry {
         };
       case "deferred":
       case "stage-fingerprint-mismatch":
-        // Something else was in the way: a retry already under way goes on.
         // Work that began during the attempt can be what kept the host up.
-        return this.state === null &&
+        if (
           (await this.deps.runsOlderHost()) &&
           (await this.deps.probeHostBusy()) === "busy"
-          ? { kind: "host-busy", message: outcome.message }
-          : this.state;
+        ) {
+          this.deferrals = 0;
+          return { kind: "host-busy", message: outcome.message };
+        }
+        // Something else was in the way: a retry already under way goes on,
+        // but not for ever, since the card would go on naming running work.
+        return this.deferrals < MAX_DEFERRALS
+          ? this.state
+          : { kind: "failed", message: outcome.message, errorCode: null };
       case "installed-not-converged":
       case "failed":
         // The person's own request shows its failure where it was asked.
@@ -107,7 +142,7 @@ export class OlderHostUpdateRetry {
     if (verdict === "no-host" || (waitsForWork && verdict === "busy")) {
       this.schedule();
     } else if (olderHost) {
-      await this.run(this.deps.apply(), true);
+      await this.run(this.deps.apply(this.trigger), true);
     } else {
       this.set(null);
     }

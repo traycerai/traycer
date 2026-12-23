@@ -1483,7 +1483,7 @@ export class HostController {
   private updateCheckFailed = false;
 
   private readonly olderHostUpdate = new OlderHostUpdateRetry({
-    apply: () => this.runApplyStaged("manual", false),
+    apply: (trigger) => this.runApplyStaged(trigger, false),
     runsOlderHost: () => this.hasPublishedBelowFloorHost(),
     probeHostBusy: () => probeHostBusyVerdict(this.layout),
     updateCheckFailed: (installedVersion) =>
@@ -5686,6 +5686,10 @@ export class HostController {
     return applying;
   }
 
+  followLaunchUpdate(outcome: GuardedMutationOutcome<unknown>): void {
+    void this.olderHostUpdate.followLaunch(outcome);
+  }
+
   private runApplyStaged(
     trigger: ApplyStagedTrigger,
     force: boolean,
@@ -5769,7 +5773,6 @@ export class HostController {
           if (eligibleStage === null) {
             if (staged === null) {
               if (
-                trigger === "manual" &&
                 installed !== null &&
                 !isHostVersionBelow(installed.version, MINIMUM_HOST_VERSION) &&
                 (await this.isPackagedMacOwned()) &&

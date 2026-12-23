@@ -671,6 +671,7 @@ export async function runLaunchHostConvergeReconcile(
     return;
   }
 
+  hostController.followLaunchUpdate?.(effectiveOutcome);
   log.info("[host-controller] launch converge reconcile complete", {
     updateReady: status.updateReady,
     kind: effectiveOutcome.kind,

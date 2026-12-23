@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OlderHostUpdateRetry } from "../older-host-update-retry";
-import type { ApplyStagedOk, MutationOutcome } from "../host-controller-types";
+import type {
+  ApplyStagedOk,
+  ApplyStagedTrigger,
+  MutationOutcome,
+} from "../host-controller-types";
 import type { HostBusyVerdict } from "../host-state";
 
 vi.mock("../../app/logger", () => ({
@@ -29,7 +33,7 @@ const WAITS = { kind: "host-busy", message: "The host has work in progress." };
 let verdict: HostBusyVerdict;
 let olderHost: boolean;
 let checkFailed: boolean;
-const apply = vi.fn<() => Promise<Outcome>>();
+const apply = vi.fn<(trigger: ApplyStagedTrigger) => Promise<Outcome>>();
 const onChange = vi.fn();
 
 function newRetry(): OlderHostUpdateRetry {
@@ -72,10 +76,61 @@ describe("OlderHostUpdateRetry", () => {
     verdict = "idle";
     apply.mockResolvedValue(UPDATED);
     await vi.advanceTimersByTimeAsync(WHILE_BUSY_MS);
-    expect(apply).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledExactlyOnceWith("manual");
     expect(retry.current).toBeNull();
     await vi.advanceTimersByTimeAsync(CHECK_MS);
     expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([BUSY, { kind: "deferred", message: "Not ready." } as const])(
+    "goes on with the update of the app's start ($kind)",
+    async (outcome) => {
+      const retry = newRetry();
+      await retry.followLaunch(outcome);
+      expect(retry.current).toEqual({
+        kind: "host-busy",
+        message: outcome.message,
+      });
+
+      // The version was kept on purpose meanwhile: nothing to say or do.
+      verdict = "idle";
+      apply.mockResolvedValue(NOTHING_NEWER);
+      await vi.advanceTimersByTimeAsync(WHILE_BUSY_MS);
+      expect(apply).toHaveBeenCalledExactlyOnceWith("launch");
+      expect(retry.current).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("leaves a finished start alone, and a person's request first", async () => {
+    const retry = newRetry();
+    await retry.followLaunch(UPDATED);
+    await retry.followLaunch({ kind: "failed", message: "", errorCode: null });
+    expect(retry.current).toBeNull();
+
+    await retry.follow(Promise.resolve(BUSY));
+    await retry.followLaunch({ kind: "deferred", message: "Not ready." });
+    verdict = "idle";
+    apply.mockResolvedValue(UPDATED);
+    await vi.advanceTimersByTimeAsync(WHILE_BUSY_MS);
+    expect(apply).toHaveBeenCalledExactlyOnceWith("manual");
+  });
+
+  it("stops naming running work when something else keeps turning it away", async () => {
+    const retry = newRetry();
+    await retry.follow(Promise.resolve(BUSY));
+    verdict = "idle";
+    apply.mockResolvedValue({ kind: "deferred", message: "Switched off." });
+    await vi.advanceTimersByTimeAsync(2 * WHILE_BUSY_MS);
+    expect(retry.current).toEqual(WAITS);
+    await vi.advanceTimersByTimeAsync(WHILE_BUSY_MS);
+    expect(retry.current).toEqual({
+      kind: "failed",
+      message: "Switched off.",
+      errorCode: null,
+    });
+    await vi.advanceTimersByTimeAsync(CHECK_MS);
+    expect(apply).toHaveBeenCalledTimes(3);
   });
 
   it("goes on when new work, or another change, gets in first", async () => {
