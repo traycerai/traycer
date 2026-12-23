@@ -18,6 +18,7 @@ import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 export function BotWebhookEndpoint(props: {
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
+  readonly canCreate: boolean;
   readonly pending: boolean;
   readonly setAwaitingDisplay: (waiting: boolean) => void;
   readonly installKey: string | null;
@@ -105,7 +106,7 @@ export function BotWebhookEndpoint(props: {
           <CopyField label="Key" value={key} testId="bot-webhook-key" />
         </div>
       )}
-      {props.canEdit ? (
+      {props.canEdit && (webhook !== null || props.canCreate) ? (
         <div className="flex flex-col items-start gap-1.5">
           <p id={actionHintId} className="text-ui-xs text-muted-foreground">
             {action.hint}

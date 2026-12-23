@@ -36,8 +36,9 @@ function readOf(read: { isSuccess: boolean; isError: boolean }): string {
 /** What the bot settings dialog does around the section: Save runs the writes. */
 function Harness(props: HarnessOptions): ReactNode {
   const [saved, setSaved] = useState("");
-  const mentions = useBotMentions(props.bot, props.canEdit);
+  const mentions = useBotMentions(props.bot, props.canEdit, false);
   const form = useBotChannelsForm({
+    removalsOnly: false,
     bot: props.bot,
     botName: props.botName,
     teamBot: props.teamBot,
