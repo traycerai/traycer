@@ -28,6 +28,7 @@ import {
   useComposerSurfaceHostKey,
   useComposerSurfaceHostPin,
 } from "@/hooks/host/use-composer-surface-host-pin";
+import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useSurfaceHostPinWithDefault } from "@/hooks/host/use-surface-host-pin";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
@@ -901,7 +902,22 @@ function settleLeftMarkedSend(input: {
   // Its sandbox starts once it is confirmed, and a team's sandbox can open
   // the task only after this attachment.
   const attachThenConfirm = (attach: () => Promise<unknown>): void => {
-    void attach().then(
+    const left = send.createdAt + HELD_LANDING_SEND_DEADLINE_MS - Date.now();
+    const unanswered = hostClientUnavailableError("epic.attachEnvironment");
+    let limit: number | null = null;
+    // At the deadline the send goes back even if the attachment is still out,
+    // and a later answer changes nothing. One asked past it, as after a
+    // restart, still gets a while to answer.
+    const outOfTime = new Promise<never>((_resolve, reject) => {
+      limit = window.setTimeout(
+        () => reject(unanswered),
+        left > 0 ? left : UNCONFIRMED_LOOKUP_RETRY_MS,
+      );
+    });
+    const answered = Promise.race([attach(), outOfTime]).finally(() => {
+      if (limit !== null) window.clearTimeout(limit);
+    });
+    void answered.then(
       () => {
         if (isCurrent()) confirm();
       },
@@ -917,6 +933,11 @@ function settleLeftMarkedSend(input: {
           giveBack("attach-refused", {
             error,
             line: stagedAttachRefusalLine(error),
+          });
+        else if (error === unanswered)
+          giveBack("attach-unanswered", {
+            error: unanswered,
+            line: STAGED_ATTACH_UNANSWERED_COPY,
           });
         else
           undecided(

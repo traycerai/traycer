@@ -411,6 +411,44 @@ describe("a marked send its landing left behind, on a team's new sandbox", () =>
     });
   });
 
+  it.each([
+    ["at the deadline", 0, HELD_LANDING_SEND_DEADLINE_MS],
+    ["a while after a restart past the deadline", 60 * 60_000, RETRY_MS],
+  ])(
+    "goes back to Drafts %s while the attachment is still out, whatever that answers later",
+    async (_name, age, wait) => {
+      const late = deferred<TaskEnvironmentAttachmentResult>();
+      mocks.attachTask.mockReturnValue(late.promise);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const { row, said } = await leftOnTeamSandbox(Date.now() - age);
+      while (mocks.attachTask.mock.calls.length === 0)
+        await act(() => vi.advanceTimersByTimeAsync(1));
+      await act(() => vi.advanceTimersByTimeAsync(wait - 1_000));
+      expect(mocks.attachTask).toHaveBeenCalledTimes(1);
+      expect(main.commits).toBe(0);
+
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      await act(async () => {
+        late.resolve({ kind: "ok" });
+        await late.promise;
+      });
+      await vi.waitFor(() => {
+        expect(main.commits).toBe(1);
+      });
+
+      expect([...main.drafts.keys()]).toEqual([recoveryDraftIdOf(row.id)]);
+      expect(main.raw(row.pendingKey)).toBe("null");
+      await vi.waitFor(() => {
+        expect(said.mock.calls.map(([message]) => message)).toEqual([
+          STAGED_ATTACH_UNANSWERED_COPY,
+        ]);
+      });
+    },
+  );
+
   it("goes back to Drafts when its task exists but nothing names its sandbox", async () => {
     mocks.taskLookup = "found";
     const row = await seedUnconfirmedMarkedAt(Date.now(), TEAM_TARGET);
