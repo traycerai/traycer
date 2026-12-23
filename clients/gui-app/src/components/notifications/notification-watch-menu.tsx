@@ -1,3 +1,4 @@
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { Bell, BellOff } from "lucide-react";
 import type { NotificationWatchMode } from "@traycer/protocol/host/notifications/contracts";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -74,15 +75,14 @@ function WatchSurface({
       staleTime: surface === "indicator" ? 60000 : 0,
     },
   });
+  const saving =
+    useIsMutatingOf({
+      mutationKey: notificationsMutationKeys.watch(hostId, epicId, chatId),
+      exact: true,
+    }) > 0;
   if (client === null) return null;
   if (surface === "indicator")
-    return current.data?.mode === "mute" ? (
-      <BellOff
-        className="size-3.5 shrink-0 text-muted-foreground"
-        role="img"
-        aria-label="Notifications muted"
-      />
-    ) : null;
+    return <WatchIndicator saving={saving} mode={current.data?.mode} />;
   const dropdown = surface === "dropdown";
   const Sub = dropdown ? DropdownMenuSub : ContextMenuSub;
   const Trigger = dropdown ? DropdownMenuSubTrigger : ContextMenuSubTrigger;
@@ -92,7 +92,14 @@ function WatchSurface({
     <Sub>
       <Trigger>
         <Bell className="size-3.5" />
-        Notifications
+        Notifications{" "}
+        {saving ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
       </Trigger>
       <Content>
         {current.isError ? (
@@ -111,6 +118,7 @@ function WatchSurface({
             hostId={hostId}
             chatId={chatId}
             dropdown={dropdown}
+            saving={saving}
             mode={current.data.mode}
             refresh={async () => {
               await current.refetch();
@@ -137,10 +145,13 @@ function WatchChoices({
   hostId,
   chatId,
   dropdown,
+  saving,
   mode,
   refresh,
 }: WatchTarget & {
   readonly dropdown: boolean;
+  readonly saving: boolean;
+  readonly hostId: string;
   readonly mode: NotificationWatchMode;
   readonly refresh: () => Promise<void>;
 }) {
@@ -155,7 +166,7 @@ function WatchChoices({
     method,
     mapVariables: (next) => ({ epicId, chatId, mode: next }),
     options: {
-      mutationKey: notificationsMutationKeys.watch(),
+      mutationKey: notificationsMutationKeys.watch(hostId, epicId, chatId),
       scope: { id: JSON.stringify([method, hostId, epicId, chatId]) },
       onSuccess: refresh,
       onError: (error) =>
@@ -179,10 +190,36 @@ function WatchChoices({
       }}
     >
       {Object.entries(choices).map(([value, label]) => (
-        <Radio key={value} value={value} disabled={save.isPending}>
+        <Radio key={value} value={value} disabled={saving || save.isPending}>
           {label}
         </Radio>
       ))}
     </Group>
   );
+}
+
+function WatchIndicator({
+  saving,
+  mode,
+}: {
+  readonly saving: boolean;
+  readonly mode: NotificationWatchMode | undefined;
+}) {
+  if (saving)
+    return (
+      <span role="status" aria-label="Saving notification settings">
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      </span>
+    );
+  return mode === "mute" ? (
+    <BellOff
+      className="size-3.5 shrink-0 text-muted-foreground"
+      role="img"
+      aria-label="Notifications muted"
+    />
+  ) : null;
 }

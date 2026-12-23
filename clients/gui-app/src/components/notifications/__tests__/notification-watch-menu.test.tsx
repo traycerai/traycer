@@ -38,12 +38,14 @@ it("saves task and thread overrides on their respective hosts", async () => {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const modes = new Map<string | null, NotificationWatchMode>();
+  const mute = Promise.withResolvers<void>();
   let requestId = 0;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => String(++requestId),
     handlers: {
-      [method]: (request) => {
+      [method]: async (request) => {
+        if (request.mode === "mute") await mute.promise;
         if (request.mode !== undefined) modes.set(request.chatId, request.mode);
         return { mode: modes.get(request.chatId) ?? "automatic" };
       },
@@ -115,6 +117,8 @@ it("saves task and thread overrides on their respective hosts", async () => {
   }
   await choose("Task", "Watch");
   await choose("Thread", "Mute");
+  await screen.findByRole("status", { name: "Saving notification settings" });
+  mute.resolve();
   await screen.findByRole("img", { name: "Notifications muted" });
   await choose("Thread", "Automatic");
   await waitFor(() =>
