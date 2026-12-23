@@ -453,10 +453,14 @@ export interface ChatPreContentView {
 const KEEPS_RETRYING = "This keeps retrying on its own.";
 
 /** The host is up and retrying, but nobody answers where the chat's text is. */
-const CLOUD_UNREACHABLE = `This device can't reach the cloud right now. ${KEEPS_RETRYING}`;
-
-function cloudIsUnreachable(session: ChatPreContentSession | null): boolean {
-  return session?.retries?.code === "CHAT_EVICTED_UNREACHABLE";
+function cloudUnreachableDetail(
+  input: ChatPreContentInput,
+  host: string,
+): string | null {
+  if (input.session?.retries?.code !== "CHAT_EVICTED_UNREACHABLE") return null;
+  const device =
+    input.hostKind === "local" ? "This device" : sentenceCase(host);
+  return `${device} can't reach the cloud right now. ${KEEPS_RETRYING}`;
 }
 
 export function describeChatPreContent(
@@ -502,7 +506,8 @@ export function describeChatPreContent(
         detail:
           axes.elapsed === "early"
             ? null
-            : loadingDetail(axes.evidence, input.session, host),
+            : (cloudUnreachableDetail(input, host) ??
+              loadingDetail(axes.evidence, host)),
         settled: false,
         spinner: true,
         layout: "plain",
@@ -748,7 +753,10 @@ function takingTooLongDetail(
   if (axes.host === "starting" || axes.host === "unknown") {
     return `${Host} hasn't answered yet. ${KEEPS_RETRYING}`;
   }
-  return liveHostDetail(evidence, input.session, host);
+  return (
+    cloudUnreachableDetail(input, host) ??
+    liveHostDetail(evidence, input.session, host)
+  );
 }
 
 /** Arm 4's second line while the host is up, by what the stream has shown. */
@@ -757,7 +765,6 @@ function liveHostDetail(
   session: ChatPreContentSession | null,
   host: string,
 ): string {
-  if (cloudIsUnreachable(session)) return CLOUD_UNREACHABLE;
   const Host = sentenceCase(host);
   switch (evidence) {
     case "refused":
@@ -774,12 +781,7 @@ function liveHostDetail(
 }
 
 /** Arm 6's second line from 20s, by what the stream has shown. */
-function loadingDetail(
-  evidence: ChatPreContentEvidence,
-  session: ChatPreContentSession | null,
-  host: string,
-): string {
-  if (cloudIsUnreachable(session)) return CLOUD_UNREACHABLE;
+function loadingDetail(evidence: ChatPreContentEvidence, host: string): string {
   switch (evidence) {
     case "silent":
       return `Taking longer than usual. It will appear here as soon as ${host} sends it.`;

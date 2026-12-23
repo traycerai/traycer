@@ -963,12 +963,13 @@ describe("arm 4: taking too long", () => {
         },
       };
       for (const elapsed of ["slow", "overdue"] as const) {
-        expect(
-          describeChatPreContent(input({ session: unreachable, elapsed }))
-            .detail,
-        ).toBe(
+        const waiting = input({ session: unreachable, elapsed });
+        expect(describeChatPreContent(waiting).detail).toBe(
           `This device can't reach the cloud right now. ${KEEPS_RETRYING}`,
         );
+        expect(
+          describeChatPreContent({ ...waiting, hostKind: "remote" }).detail,
+        ).toBe(`"${LABEL}" can't reach the cloud right now. ${KEEPS_RETRYING}`);
       }
       expect(
         describeChatPreContent(
