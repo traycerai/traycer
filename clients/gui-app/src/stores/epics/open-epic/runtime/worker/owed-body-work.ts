@@ -940,7 +940,7 @@ function showsArrivals(
   arrived: ArrivedEdits,
 ): boolean {
   return places.every(
-    ({ docGuid, as }) => as !== "announced" && arrived.knows(docGuid),
+    ({ docGuid, as }) => as !== "announced" && arrived.showsAll(docGuid),
   );
 }
 

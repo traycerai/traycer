@@ -290,6 +290,8 @@ export interface PoolTaskTransportSpy {
    * that has no entry here is one that keeps no record at all.
    */
   readonly sessionRecords: Map<string, Y.Snapshot>;
+  /** Hands the app a server's answer on what it took in; at once by default. */
+  deliverSessionRecords: (deliver: () => void) => void;
   /** Answers the migration screen's Retry; it rejects until a suite sets it. */
   retryMigration: () => Promise<void>;
   waitForSession(index: number): Promise<CapturedPoolTaskSession>;
@@ -352,6 +354,7 @@ export function installPoolTaskTransportSpy(
     sessions: [],
     workers: [],
     sessionRecords: new Map(),
+    deliverSessionRecords: queueMicrotask,
     retryMigration: () => absentLaneUnaries().retryMigration(),
     waitForSession: (index) => {
       const session = spy.sessions.at(index);
@@ -513,7 +516,9 @@ export function installPoolTaskTransportSpy(
             });
             if (frame.kind !== "sessionRecords")
               throw new Error("expected session records");
-            queueMicrotask(() => lane.callbacks.onSessionRecords(frame));
+            spy.deliverSessionRecords(() =>
+              lane.callbacks.onSessionRecords(frame),
+            );
             return true;
           },
           close: () => {

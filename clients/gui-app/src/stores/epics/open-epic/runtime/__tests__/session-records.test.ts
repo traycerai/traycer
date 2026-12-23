@@ -5,6 +5,7 @@ import { MAX_ARTIFACT_SESSION_RECORDS } from "@traycer/protocol/host/epic/artifa
 import {
   ArrivedEdits,
   askedDocuments,
+  outdatedRecords,
   readSessionRecords,
 } from "../session-records";
 
@@ -143,6 +144,29 @@ describe("an edit has arrived", () => {
     const has = (update: Uint8Array): boolean =>
       arrived.has(TYPED, readBodyBatchProof(update), () => update);
     expect([first, second].map(has)).toEqual([true, false]);
+  });
+});
+
+it("says nothing of an edit it does not name once the document has changed", () => {
+  const { text, edit } = writer();
+  const [first, second] = ["a", "b"].map((key) =>
+    edit(() => text.insert(text.length, key)),
+  );
+  const records = readSessionRecords([recordOf([first], null)]);
+  const read = (known: typeof records) => {
+    const arrived = new ArrivedEdits(known, null);
+    return {
+      arrived: [first, second].map((update) =>
+        arrived.has(TYPED, readBodyBatchProof(update), () => update),
+      ),
+      showsAll: arrived.showsAll(TYPED),
+    };
+  };
+
+  expect(read(records)).toEqual({ arrived: [true, false], showsAll: true });
+  expect(read(outdatedRecords(records))).toEqual({
+    arrived: [true, false],
+    showsAll: false,
   });
 });
 
