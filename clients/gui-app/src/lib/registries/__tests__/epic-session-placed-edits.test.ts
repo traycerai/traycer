@@ -140,6 +140,19 @@ describe("what the window states with the edits it places again", () => {
     expect(placingsOf(rig.computerBodyLanes())).toEqual([]);
   }, 30_000);
 
+  it("asks again when a newer version arrives before the answer, and names its position", async () => {
+    const { rig } = await leavesPoolWithCat();
+    const askedAt = rig.computerMergesBeforeItAnswers(
+      edits.after(0, "Doc B", "really"),
+    );
+    await rig.computerSeeds({ paragraphs: [START], position: 71 });
+    await rig.reaches({ text: ["Doc B really start. cat"], order: "exact" });
+    const [placed, ...more] = placingsOf(rig.computerBodyLanes());
+    expect(more).toEqual([]);
+    expect(askedAt).toEqual([71, 72]);
+    expect(placed.onPublishedSeq).toBe(72);
+  }, 30_000);
+
   it("names a deletion the window made in both documents", async () => {
     const { rig } = await leavesPool({
       paragraph: `${START} one`,
@@ -216,6 +229,24 @@ describe("a placing the server refuses", () => {
     await rig.computerSeeds({ paragraphs: [START], position: 71 });
     await rig.reaches({
       text: ["Doc B truly really start. cat"],
+      order: "exact",
+    });
+    expect(placingsOf(rig.computerBodyLanes())).toHaveLength(3);
+  }, 30_000);
+
+  it("keeps the letters typed before each of two refusals", async () => {
+    const { rig } = await leavesPoolWithCat();
+    rig.computerRefusesNextPlacing(newerVersion, {
+      edit: edits.suffix(0, "s"),
+      reachesWorker: "after",
+    });
+    rig.computerRefusesNextPlacing(edits.after(0, "Doc B", "truly"), {
+      edit: edits.suffix(0, "!"),
+      reachesWorker: "before",
+    });
+    await rig.computerSeeds({ paragraphs: [START], position: 71 });
+    await rig.reaches({
+      text: ["Doc B truly really start. cats!"],
       order: "exact",
     });
     expect(placingsOf(rig.computerBodyLanes())).toHaveLength(3);

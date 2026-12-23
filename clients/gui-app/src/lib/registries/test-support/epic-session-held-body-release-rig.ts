@@ -410,6 +410,12 @@ export interface ReleaseRig {
     edit: BodyEdit,
     typed: PlacingTyping | null,
   ) => void;
+  /**
+   * Asked for its records, the computer first takes in another server's
+   * version, `edit`, and only then answers. Returns its position at each
+   * question.
+   */
+  readonly computerMergesBeforeItAnswers: (edit: BodyEdit) => readonly number[];
   /** That computer's lane drops. */
   readonly computerAway: () => void;
   /** The same computer's lane comes back, with what it saved; it answers again. */
@@ -1374,6 +1380,26 @@ export async function openReleaseRig(
     },
     computerRefusesNextPlacing: (edit, typed) => {
       computerRef.newerVersions.push({ edit, typed });
+    },
+    computerMergesBeforeItAnswers: (edit) => {
+      const askedAt: number[] = [];
+      spy.beforeRecordsAnswer = (lane) => {
+        const { doc, guid, position } = computerRef;
+        if (lane !== computerRef.lane || doc === null || position === undefined)
+          return;
+        askedAt.push(position);
+        if (askedAt.length > 1) return;
+        const before = Y.encodeStateVector(doc);
+        edit(bodyOf(doc));
+        computerRef.position = position + 1;
+        sendUpdate(
+          lane,
+          guid,
+          Y.encodeStateAsUpdate(doc, before),
+          computerRef.position,
+        );
+      };
+      return askedAt;
     },
     computerAway: () => {
       const { lane } = computerRef;
