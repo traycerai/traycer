@@ -76,23 +76,26 @@ export function MobileNotificationsButton(): ReactNode {
       className={cn("relative shrink-0", sizeClass)}
       onClick={handleOpen}
     >
-      <Bell className="size-4" aria-hidden />
-      <AnimatePresence initial={false}>
-        {bellState.kind === "attention" ? (
-          <MobileCountBadge
-            key="attention"
-            count={bellState.count}
-            motionEnabled={motionEnabled}
+      {/* As the desktop bell's: by the glyph, whatever size the button is. */}
+      <span className="relative flex size-6.5 shrink-0 items-center justify-center">
+        <Bell className="size-4" aria-hidden />
+        <AnimatePresence initial={false}>
+          {bellState.kind === "attention" ? (
+            <MobileCountBadge
+              key="attention"
+              count={bellState.count}
+              motionEnabled={motionEnabled}
+            />
+          ) : null}
+        </AnimatePresence>
+        {bellState.kind === "quietDot" && (
+          <span
+            data-testid="mobile-notifications-quiet-dot"
+            aria-hidden
+            className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-primary ring-2 ring-background"
           />
-        ) : null}
-      </AnimatePresence>
-      {bellState.kind === "quietDot" && (
-        <span
-          data-testid="mobile-notifications-quiet-dot"
-          aria-hidden
-          className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-primary ring-2 ring-background"
-        />
-      )}
+        )}
+      </span>
     </Button>
   );
 }

@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
 import { useStatusColumn } from "@/lib/layout/status-column";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
@@ -11,15 +10,9 @@ export function MobileHeaderControls(props: {
 }): ReactNode {
   const column = useStatusColumn();
   const keyboard = useNativeKeyboardOpen();
-  const setNotificationSlot = useMobileHeaderStore(
-    (state) => state.setNotificationSlot,
-  );
   const setNewTaskSlot = useMobileHeaderStore((state) => state.setNewTaskSlot);
   const setSlot = useMobileHeaderStore((state) => state.setRailSlot);
   const rail = column && !keyboard;
-  // A hidden sidebar's own bell is off screen, so its bell stays in the header
-  // row while the keyboard takes the rail away.
-  const bellHere = useMobileStripForm() === "hidden" || rail;
   return (
     <div
       data-mobile-status-rail={rail ? "" : undefined}
@@ -30,7 +23,6 @@ export function MobileHeaderControls(props: {
       }
     >
       {props.children}
-      {bellHere ? <div ref={setNotificationSlot} className="contents" /> : null}
       {rail && props.tabId !== null ? (
         <div
           key={props.tabId}

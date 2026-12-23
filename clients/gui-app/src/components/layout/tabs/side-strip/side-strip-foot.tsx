@@ -31,7 +31,6 @@ import { cn } from "@/lib/utils";
 import { showsAccountMenu, useAuthStore } from "@/stores/auth/auth-store";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import type { SideTabRowVariant } from "./side-tab-row";
-import { NavRowButton } from "./side-strip-nav-rows";
 import {
   hostHealthOf,
   useMessagesPausedForLong,
@@ -42,6 +41,7 @@ import {
   SIDE_STRIP_FOOT_CLASS,
   SIDE_STRIP_HOST_DOT_CLASS,
   SIDE_STRIP_NAV_TILE_CLASS,
+  SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_HOVER_CLASS,
   SIDE_TAB_LEADING_CLASS,
 } from "./side-strip-tokens";
@@ -49,8 +49,7 @@ import {
 /**
  * What trails in the header, in the strip: the update row while an
  * update is pending, the header-hosted readings (left cluster, then right),
- * and the account row that opens the user menu. Notifications and All tasks moved to
- * the top block. Only one of the desktop header and the strip is ever mounted,
+ * and the account row that opens the user menu. Only one of the desktop header and the strip is ever mounted,
  * so each region's canvas node and each action registration stays single. The
  * phone shell mounts its own header beside the strip and that header keeps the
  * readings, so the strip draws none there. Collapsed, one centred column with
@@ -237,17 +236,24 @@ function RailSignIn(): ReactNode {
         align={placement?.align}
       >
         <PopoverTrigger asChild>
-          <NavRowButton
-            variant="collapsed"
-            active={open}
+          <button
+            type="button"
+            data-layout-passive
+            data-active={open}
             aria-label="Sign in"
             data-testid="side-strip-sign-in-tile"
             onClick={() => {
               if (!signingIn && !signIn.isPending) signIn.mutate();
             }}
+            className={cn(
+              "relative flex shrink-0 items-center justify-center self-center text-muted-foreground outline-none select-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:text-foreground [-webkit-app-region:no-drag]",
+              SIDE_STRIP_NAV_TILE_CLASS,
+              SIDE_TAB_HOVER_CLASS,
+              open && cn(SIDE_TAB_ACTIVE_CLASS, "text-foreground"),
+            )}
           >
             <LogIn className={cn(SIDE_TAB_LEADING_CLASS, "me-0 shrink-0")} />
-          </NavRowButton>
+          </button>
         </PopoverTrigger>
       </TooltipWrapper>
       <PopoverContent
