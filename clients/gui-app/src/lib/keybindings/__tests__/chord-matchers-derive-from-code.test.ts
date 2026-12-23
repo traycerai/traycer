@@ -249,6 +249,10 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Save and next on the Hosts page is Alt+ArrowDown: a named non-printable
   // key, not registered shortcut identity.
   "gui-app/src/components/settings/hosts/save-and-next.tsx": 1,
+  // Alt with an arrow moves a tier or model in its list, and Enter saves a
+  // tier's name: named non-printable keys, not registered shortcut identity.
+  "gui-app/src/components/settings/model-routing/routing-sort-row.ts": 3,
+  "gui-app/src/components/settings/model-routing/routing-tier-detail.tsx": 1,
   // Enter repeats are ignored in the open form and Escape dismisses it;
   // both are named non-printable keys, not registered shortcut identity.
   "gui-app/src/components/settings/secrets/use-secret-value-draft.ts": 2,

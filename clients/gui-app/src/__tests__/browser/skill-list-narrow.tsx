@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from "react";
-import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   listRows,
   pickList,
@@ -21,6 +21,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE SKILLS LIST AT A NARROW WIDTH, in real Chrome.
@@ -259,9 +260,7 @@ export function SkillListPage(): ReactNode {
   );
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "skill-list-narrow",

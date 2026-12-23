@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -31,6 +30,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 declare global {
   interface Window {
@@ -281,9 +281,7 @@ const OFFICE_VIEW: CommGraphTileViewState = {
   officeCamera: null,
 };
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",

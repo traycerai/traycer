@@ -267,14 +267,15 @@ function patchOf<Patch extends object, Field extends string>(
     clear,
   }: { readonly patch: Patch; readonly clear?: Field[] | undefined },
   kept: CanvasFields,
-): { patch: Patch; clear?: Field[] } {
+): { patch: Patch; clear: Field[] | undefined } {
   const isKept = (field: string): boolean => Object.hasOwn(kept, field);
   const rest = Object.entries(patch).filter(([field]) => isKept(field));
   const cleared = (clear ?? []).filter(isKept);
   return {
     // Every field of a patch is optional, so a part of one is a patch too.
     patch: Object.fromEntries(rest) as Patch,
-    ...(cleared.length === 0 ? {} : { clear: cleared }),
+    // Named also when nothing of it is left, to replace the frame's own.
+    clear: cleared.length === 0 ? undefined : cleared,
   };
 }
 

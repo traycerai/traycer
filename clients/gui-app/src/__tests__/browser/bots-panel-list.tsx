@@ -9,7 +9,6 @@ import {
   CHAT_ARCHIVE_VISIBILITY,
   type ChatArchiveVisibility,
 } from "@/stores/epics/left-panel-store";
-import { QueryClient } from "@tanstack/react-query";
 import {
   createNotificationIndicatorsStore,
   NotificationIndicatorsContext,
@@ -63,6 +62,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE BOTS PANEL, in real Chrome: the real `EpicSidebarColumn` on its Bots
@@ -98,9 +98,7 @@ const HOST_ID = "bots-panel-host";
 const VIEWER_ID = "bots-panel-viewer";
 const NOW = Date.now();
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 // The host serves the legacy terminal list: its rows rename through
 // `terminal.rename`.

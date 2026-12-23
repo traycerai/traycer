@@ -51,6 +51,10 @@ import {
 } from "@/lib/history-search";
 import * as cloudEpicTasksCache from "@/lib/cloud-epic-tasks-query/cache";
 import { removeDeletedEpicsFromCloudTaskCaches } from "@/lib/cloud-epic-tasks-query/cache";
+import {
+  historyReplicaAddress,
+  historyReplicaService,
+} from "@/lib/view-replica/history-replica";
 import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
 import {
   type ComputerLocalHomeHistoryRow,
@@ -323,6 +327,50 @@ describe("useCloudEpicTasksQuery", () => {
       "second",
       "third",
     ]);
+  });
+
+  it("selects the cached rows with first-sync work that History shows while the cloud page is missing", async () => {
+    const taskId = "cached-pending";
+    const address = historyReplicaAddress(
+      USER_ID,
+      HOST_ID,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    if (address === null) throw new Error("Expected a replica address");
+    await viewReplicaStore.warm(USER_ID);
+    viewReplicaStore.write(
+      historyReplicaService,
+      address,
+      settledComputerCloudPageAt16(
+        [{ ...taskLight(taskId, "Cached task"), home: "cloud" as const }],
+        { hasMore: false, nextCursor: undefined },
+        USER_ID,
+      ),
+      { observedAt: 100, sourceGeneration: null },
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData<ListTasksResponse>(
+      cloudEpicTasksQueryKey(HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
+      {
+        ...unavailableComputerPageAt16([localTaskLight("local", "Local", 1)]),
+        syncPendingTaskIds: [taskId],
+      },
+    );
+    const { result } = renderHook(
+      () => useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, { enabled: true }),
+      { wrapper: makeWrapper(queryClient) },
+    );
+    await waitFor(() =>
+      expect(taskLightIds(result.current.tasks)).toEqual(["local", taskId]),
+    );
+    await act(async () => {
+      const selected = await result.current.fetchAllPages(
+        new AbortController().signal,
+      );
+      expect(taskLightIds(selected ?? [])).toEqual(["local", taskId]);
+    });
   });
 
   it.each(["repeated cursor", "missing cursor", "request error"] as const)(

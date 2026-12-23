@@ -201,7 +201,7 @@ function writeJoinedText(
     local,
     leaves: seed,
     landed,
-  }: Extract<ChildPlacement, { kind: "joined-run" }>,
+  }: Omit<Extract<ChildPlacement, { kind: "joined-run" }>, "kind" | "seed">,
 ): void {
   const noMarks: CharacterMarks = new Map();
   const ours = markedCharacters(schema, local);
@@ -340,7 +340,7 @@ export function writeBodyChildren(
   translated: Map<string, BodyBlockTarget> | undefined,
 ): void {
   const retained = new Set(
-    plan.flatMap((part) => (part.kind === "insert" ? [] : [part.seed])),
+    plan.flatMap((part) => ("seed" in part ? [part.seed] : [])),
   );
   const old = parent.toArray();
   for (let index = old.length - 1; index >= 0; index--) {
@@ -376,6 +376,12 @@ export function writeBodyChildren(
       case "joined-run":
         writeJoinedText(schema, part);
         break;
+      case "typed-run": {
+        const leaf = new Y.XmlText();
+        parent.insert(index, [leaf]);
+        writeJoinedText(schema, { ...part, leaves: [leaf], landed: null });
+        break;
+      }
       case "keep":
         recordPeerMatch(part, translated);
         break;

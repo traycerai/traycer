@@ -1,6 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserTouchLayer } from "@/components/browser-tile/browser-touch-selection";
+import { BrowserViewportHandles } from "@/components/browser-tile/browser-viewport-handles";
+import { BrowserTileToolbarCompact } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import type { TileController } from "@/components/epic-canvas/renderers/tile-controller";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import type { TouchUiPlatform } from "@/components/browser-tile/browser-touch-labels";
 import type {
   ScreencastClientPoint,
@@ -10,6 +14,7 @@ import type {
 import type { FrameRegion } from "@/lib/browser-view/tiles/frame-region-crop";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { TILE, VIEWPORT } from "./browser-controller-stubs";
 
 /**
  * The page in view, in frame coordinates: 520 by 800 fills the 390 by 600
@@ -17,6 +22,19 @@ import "@/index.css";
  * from the tile's corner.
  */
 const FRAME = { width: 520, height: 800 } as const;
+
+/** A viewport opened for resizing, which is when its five handles show. */
+const RESIZABLE_VIEWPORT = {
+  ...VIEWPORT,
+  expanded: true,
+  size: { width: 390, height: 600 },
+};
+
+/** A tab this viewer cannot steer shows its address as text, not a field. */
+const READ_ONLY_TILE = {
+  ...TILE,
+  capabilities: { ...TILE.capabilities, navigate: false },
+};
 
 /** One long press's touch UI, as the tile would hand it to the layer. */
 interface TouchBarScene {
@@ -38,6 +56,12 @@ declare global {
     __touchBarScene?: (scene: TouchBarScene | null) => void;
     /** Updates `scene` in place without remounting the layer. */
     __touchBarUpdate?: (scene: TouchBarScene | null) => void;
+    /** Draws the tile's viewport resize handles. */
+    __touchBarResizeHandles?: () => void;
+    /** Draws the tile's compact toolbar. */
+    __touchBarCompactToolbar?: () => void;
+    /** As `__touchBarCompactToolbar`, with the address read-only. */
+    __touchBarReadOnlyToolbar?: () => void;
     /** Recorded `onBeginHandle` calls for the active scene. */
     __touchBarHandleBegins?: HandleBeginRecord[];
   }
@@ -50,6 +74,9 @@ export function TouchBarFixture() {
     readonly epoch: number;
     readonly scene: TouchBarScene | null;
   }>({ epoch: 0, scene: null });
+  const [resizing, setResizing] = useState(false);
+  const [toolbar, setToolbar] = useState<TileController | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     window.__touchBarHandleBegins = [];
     window.__touchBarScene = (next) => {
@@ -59,7 +86,19 @@ export function TouchBarFixture() {
     window.__touchBarUpdate = (next) => {
       setState((prev) => ({ epoch: prev.epoch, scene: next }));
     };
+    window.__touchBarResizeHandles = () => {
+      setResizing(true);
+    };
+    window.__touchBarCompactToolbar = () => {
+      setToolbar(TILE);
+    };
+    window.__touchBarReadOnlyToolbar = () => {
+      setToolbar(READ_ONLY_TILE);
+    };
     return () => {
+      window.__touchBarCompactToolbar = undefined;
+      window.__touchBarReadOnlyToolbar = undefined;
+      window.__touchBarResizeHandles = undefined;
       window.__touchBarScene = undefined;
       window.__touchBarUpdate = undefined;
       window.__touchBarHandleBegins = undefined;
@@ -72,6 +111,24 @@ export function TouchBarFixture() {
       className="relative overflow-hidden bg-canvas text-foreground"
       style={{ width: 390, height: 600 }}
     >
+      {toolbar === null ? null : (
+        <TooltipProvider>
+          <BrowserTileToolbarCompact
+            controller={toolbar}
+            loading={false}
+            openOnPhone={null}
+          />
+        </TooltipProvider>
+      )}
+      {resizing ? (
+        // Inset, so the handles that hang outside the frame stay in the tile.
+        <div ref={scrollRef} className="absolute inset-12">
+          <BrowserViewportHandles
+            controller={RESIZABLE_VIEWPORT}
+            scrollRef={scrollRef}
+          />
+        </div>
+      ) : null}
       {scene === null ? null : (
         <BrowserTouchLayer
           key={epoch}

@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { LazyMotion, domMax } from "motion/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   hostRpcRegistry,
@@ -20,6 +20,7 @@ import { useTileMinimapStore } from "@/stores/tile-minimap";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE LEVEL-2 MENU TRIGGER WITH A VERY LONG NAME.
@@ -121,9 +122,7 @@ const epicHandle = openStoreForTest({
   writeCommand: null,
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const container = document.querySelector("#root");
 if (container === null) throw new Error("fixture root missing");

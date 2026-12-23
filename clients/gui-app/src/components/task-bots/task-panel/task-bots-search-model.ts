@@ -264,8 +264,9 @@ function titleCandidates(
   for (const bot of input.teammates) {
     candidates.set(bot.key, { kind: "teammate-bot", chat: bot.chat });
     for (const thread of bot.threads) {
-      // The person's own is among `chats` above.
-      if (thread.isOwnedByViewer) continue;
+      // The person's own is among `chats` above once its record has arrived.
+      if (thread.isOwnedByViewer && subjects.has(thread.identity.chatId))
+        continue;
       candidates.set(`${bot.key}:${thread.identity.chatId}`, {
         kind: "teammate-thread",
         chat: thread,
