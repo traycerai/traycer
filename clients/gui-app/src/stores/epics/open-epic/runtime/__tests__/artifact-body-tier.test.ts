@@ -3005,6 +3005,43 @@ describe("edits of an earlier document placed again", () => {
     await covered;
   });
 
+  it("are not stated when the document did not take them", async () => {
+    const { tier, server, covered, writes } = placeAgain();
+    Y.applyUpdate(server, writes()[0].update);
+    tier.applyCoverage(
+      ROOM,
+      encodeDocStateVectorBase64(server),
+      DOC_GUID,
+      undefined,
+    );
+    expect(await covered).toBe(true);
+
+    const attachment = tier.statedAttachment(ROOM);
+    if (attachment === null) throw new Error("expected the serving attachment");
+    const writer = new Y.Doc();
+    onTestFinished(() => writer.destroy());
+    writer.getText("body").insert(0, "never sent");
+    const before = Y.encodeStateVector(writer);
+    writer.getText("body").insert(5, "later");
+    expect(
+      tier.admitReplay(
+        ROOM,
+        {
+          id: "incomplete",
+          target: { docGuid: DOC_GUID, attachment, hold: "held-editor" },
+          sources: [],
+          rendererSequences: [],
+          placement: { kind: "write" },
+          placed: { ...PLACED, placedId: "placing-2" },
+        },
+        Y.encodeStateAsUpdate(writer, before),
+        undefined,
+      ),
+    ).toBe("refused");
+    requireHotEntry(tier, ROOM).doc.getText("body").insert(0, "typed ");
+    expect(writes().map(({ placed }) => placed)).toEqual([PLACED, null]);
+  });
+
   it("start over when the server refuses the batch in flight, and only then", async () => {
     const { tier, refusedPlacings, covered, server } = placeAgain();
     tier.startOverAfterRefusal(ROOM, DOC_GUID, "another placing");

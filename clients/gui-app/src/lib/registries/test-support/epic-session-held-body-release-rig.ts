@@ -457,6 +457,14 @@ export interface ReleaseRig {
     position: number | undefined,
   ) => Promise<void>;
   readonly holdSecondPoolAnswer: () => void;
+  /**
+   * Keeps the computer's document, with all it takes in from here on, for
+   * `serveAgain`: the pool that serves then is gone, and the computer serves
+   * that same document on a new session.
+   */
+  readonly keepComputerDocument: () => {
+    readonly serveAgain: (position: number) => Promise<void>;
+  };
   readonly answerCurrentServer: () => Promise<void>;
   /** The computer takes in the pool's saved revision of w2's word. */
   readonly computerEdits: (
@@ -1092,6 +1100,34 @@ export async function openReleaseRig(
     }
   };
 
+  /** The pool's lanes drop and its session fails. */
+  const failPool = async (
+    session: CapturedPoolTaskSession,
+    lane: CapturedPoolBodyLane,
+  ) => {
+    assertPoolTaskLanes(session, "expected the pool's task lanes");
+    act(() => {
+      lane.callbacks.onConnectionStatus("reconnecting", null, null, null);
+      session.state.onConnectionStatus("reconnecting", null, null, null);
+      session.status.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "UNAUTHORIZED",
+            reason: "test host refusal",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      );
+    });
+    await flushAll();
+  };
+
   const seedSecondPool = async (
     next: {
       readonly lane: CapturedPoolBodyLane;
@@ -1513,6 +1549,37 @@ export async function openReleaseRig(
       );
       await seedSecondPool(next, paragraphs, position);
     },
+    keepComputerDocument: () => {
+      const { doc, guid } = computerRef;
+      assertTestFixture(doc, "the computer has not seeded yet");
+      return {
+        serveAgain: async (position) => {
+          const index = spy.sessions.length;
+          const session = spy.sessions.at(-1);
+          const { lane } = computerRef;
+          assertTestFixture(session, "expected the pool's session");
+          assertTestFixture(lane, "expected the pool's lane");
+          await failPool(session, lane);
+          const next = await openHost("host-a", index, `${name}-again`);
+          computerSession = next.session;
+          Object.assign(computerRef, {
+            doc,
+            guid,
+            lane: next.lane,
+            worker: next.worker,
+            epoch: next.epoch,
+            taken: 0,
+            answers: true,
+            position,
+          });
+          await act(async () => {
+            sendDoc(next.lane, guid, doc, { position, receipt: undefined });
+            await next.worker.flush();
+          });
+          await serveComputer();
+        },
+      };
+    },
     holdSecondPoolAnswer: () => {
       secondPoolAnswers = false;
     },
@@ -1660,27 +1727,7 @@ export async function openReleaseRig(
     },
     poolLeaves: async () => {
       const { session, lane, handle } = pool();
-      assertPoolTaskLanes(session, "expected the pool's task lanes");
-      act(() => {
-        lane.callbacks.onConnectionStatus("reconnecting", null, null, null);
-        session.state.onConnectionStatus("reconnecting", null, null, null);
-        session.status.onConnectionStatus(
-          "closed",
-          {
-            kind: "fatalError",
-            signInVerdict: null,
-            details: {
-              code: "UNAUTHORIZED",
-              reason: "test host refusal",
-              incompatibleMethods: null,
-              upgradeGuidance: null,
-            },
-          },
-          null,
-          null,
-        );
-      });
-      await flushAll();
+      await failPool(session, lane);
       expect(handle.store.getState().poolTaskStatus).toBe("failed");
     },
     beginComputerReturn: async () => {

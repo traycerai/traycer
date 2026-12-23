@@ -187,18 +187,28 @@ function gaplessEnd(saved: number, ranges: readonly OwnedRange[]): number {
 
 /**
  * What this window made in one earlier document and the target now holds: its
- * own Yjs clients only, each from 0 without a gap, and its own deletions.
+ * own Yjs clients only, each from 0 without a gap, and its own deletions. It
+ * ends before the first of the `lost` edits, also where a record goes further.
  * Null where that says no more than the server's own record.
  */
 function sessionSnapshot(
   copies: readonly { copy: OwnEditCopy; deletions: boolean }[],
+  lost: readonly OwnEditCopy[],
   records: readonly Y.Snapshot[],
 ): Y.Snapshot | null {
   const ranges = rangesOf(copies.map(({ copy }) => copy));
+  const lostRanges = rangesOf(lost);
   const clocks = new Map<number, number>();
   let addsLetters = false;
   for (const [client, own] of ranges) {
-    const saved = Math.max(0, ...records.map(({ sv }) => sv.get(client) ?? 0));
+    const recordedEnd = Math.max(
+      0,
+      ...records.map(({ sv }) => sv.get(client) ?? 0),
+    );
+    const saved = Math.min(
+      recordedEnd,
+      ...(lostRanges.get(client) ?? []).map(({ clock }) => clock),
+    );
     const end = gaplessEnd(saved, own);
     if (end > 0) clocks.set(client, end);
     addsLetters ||= end > saved;
@@ -275,6 +285,7 @@ export class OwnBodyEdits {
   /**
    * For each earlier document, what this window made there that `target`
    * holds now: placed by this window, or named by the server's records.
+   * An edit somebody else has deleted since is not named again.
    * `reserved` are the placements this pass has not offered yet.
    */
   readPlaced(
@@ -306,26 +317,50 @@ export class OwnBodyEdits {
     );
     const arrived = new ArrivedEdits(records, null);
     for (const copy of edits.flat())
-      if (records.has(copy.docGuid))
+      if (copy.docGuid === docGuid || records.has(copy.docGuid))
         arrived.hold({ sourceDocGuid: copy.docGuid }, () => copy.proof);
     const allHeld = holdsAll(
       holds,
       edits.flat().filter((copy) => copy.docGuid === docGuid),
     );
-    const isHere = (copy: OwnEditCopy): boolean =>
-      addsAnything(copy.proof) &&
-      (copy.docGuid === docGuid
-        ? allHeld || snapshotContainsBodyProof(holds, copy.proof)
-        : arrived.has(copy.docGuid, copy.proof, () => copy.update));
+    // Undefined where neither the target nor a record names the copy.
+    const isKept = (copy: OwnEditCopy): boolean | undefined => {
+      if (!addsAnything(copy.proof)) return undefined;
+      const served =
+        copy.docGuid === docGuid ? [holds] : (records.get(copy.docGuid) ?? []);
+      const naming = served.filter(
+        (snapshot) =>
+          (allHeld && snapshot === holds) ||
+          snapshotContainsBodyProof(snapshot, copy.proof),
+      );
+      return naming.length === 0
+        ? undefined
+        : naming.some((snapshot) =>
+            arrived.keepsContent(copy.docGuid, snapshot, copy.update),
+          );
+    };
 
     const bySession = new Map<
       string,
       { copy: OwnEditCopy; deletions: boolean }[]
     >();
+    const lost: OwnEditCopy[] = [];
     for (const copies of edits) {
-      const here = copies.filter(isHere);
-      if (here.length === 0) continue;
-      const deleted = here.some(({ sameDeletions }) => sameDeletions);
+      const named = copies.flatMap((copy) => {
+        const kept = isKept(copy);
+        return kept === undefined ? [] : [{ copy, kept }];
+      });
+      // Where the edit went last says whether it is still there.
+      const last =
+        named.find(({ copy }) => copy.docGuid === docGuid) ?? named.at(-1);
+      if (last === undefined) continue;
+      if (!last.kept) {
+        lost.push(...copies);
+        continue;
+      }
+      const deleted = named.some(
+        ({ copy, kept }) => kept && copy.sameDeletions,
+      );
       for (const copy of copies) {
         if (copy.docGuid === docGuid) continue;
         const session = bySession.get(copy.docGuid) ?? [];
@@ -334,7 +369,11 @@ export class OwnBodyEdits {
       }
     }
     return [...bySession].flatMap(([session, copies]) => {
-      const snapshot = sessionSnapshot(copies, records.get(session) ?? []);
+      const snapshot = sessionSnapshot(
+        copies,
+        lost.filter((copy) => copy.docGuid === session),
+        records.get(session) ?? [],
+      );
       if (snapshot === null) return [];
       const snapshotBase64 = encodeBase64(Y.encodeSnapshot(snapshot));
       return snapshotBase64.length > MAX_ARTIFACT_PLACED_SNAPSHOT_BASE64_CHARS

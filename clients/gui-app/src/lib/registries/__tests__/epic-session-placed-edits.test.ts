@@ -207,6 +207,29 @@ describe("what the window states with the edits it places again", () => {
   }, 30_000);
 });
 
+it("names nothing again that a merge has deleted in the document since", async () => {
+  const { rig, poolGuid } = await leavesPoolWithCat();
+  await rig.computerSeeds({ paragraphs: [START], position: 71 });
+  await rig.drive();
+  const [first] = placingsOf(rig.computerBodyLanes());
+  expect(first.sessions.map(({ docGuid }) => docGuid)).toEqual([poolGuid]);
+  const { serveAgain } = rig.keepComputerDocument();
+  await rig.computerEdits(edits.remove(0, "cat"), 72, "now");
+
+  // Typed on the next pool, which leaves before it answers.
+  rig.holdSecondPoolAnswer();
+  await rig.secondPoolSeeds([START], 72);
+  await rig.type(edits.suffix(0, " dog"));
+  await serveAgain(73);
+  await rig.drive();
+  expect(rig.computerSaved()).toEqual([`${START} dog`]);
+
+  const placings = placingsOf(rig.computerBodyLanes());
+  expect(placings).toHaveLength(1);
+  expect(placings[0].sessions).toHaveLength(1);
+  expect(placings[0].sessions[0].docGuid).not.toBe(poolGuid);
+}, 30_000);
+
 describe("a placing the server refuses", () => {
   const newerVersion = edits.after(0, "Doc B", "really");
 

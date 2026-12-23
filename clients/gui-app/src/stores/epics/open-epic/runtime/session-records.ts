@@ -212,7 +212,11 @@ export class ArrivedEdits {
     return (this.held.get(docGuid) ?? []).map((read) => read());
   }
 
-  private keepsContent(
+  /**
+   * Whether `record` still has every letter of an edit made in `docGuid`, but
+   * for those the held edits deleted themselves.
+   */
+  keepsContent(
     docGuid: string,
     record: Y.Snapshot,
     update: Uint8Array,

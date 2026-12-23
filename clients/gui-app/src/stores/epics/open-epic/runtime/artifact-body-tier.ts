@@ -271,8 +271,8 @@ interface BodyPlacing {
 }
 
 /**
- * Two placings that go out in one batch. The later statement covers what the
- * earlier one names of a document. The position is that of the older copy.
+ * Two placings that go out in one batch. The later statement of a document
+ * replaces the earlier one. The position is that of the older copy.
  */
 function joinPlacings(
   earlier: BodyPlacing | null,
@@ -3779,12 +3779,16 @@ export function createArtifactBodyTier(
       if (installTails === null) return "refused";
       const previousBatch = target.inFlightUpdate;
       const coverage = replayCoverage(completion, update);
+      const unsentPlacing = target.placing;
       notePlacing(target, completion.placed, update);
       const result =
         coverage.kind === "update"
           ? applyNamedLocalUpdate(target, coverage.update)
           : admissionForReplayCoverage(target, coverage);
-      if (result === "refused") return result;
+      if (result === "refused") {
+        target.placing = unsentPlacing;
+        return result;
+      }
       if (result === "authority-covered") {
         if (binding !== undefined) {
           settleSourceOwners({
