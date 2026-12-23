@@ -2080,6 +2080,31 @@ describe("CanvasArtifactEditor wheel settling", () => {
     expect(sourceForBoard).toHaveBeenCalledWith(FAR);
   });
 
+  it("ignores a lagging {sync: true} echo carrying an older viewport", () => {
+    mountWheelEditor();
+    const opening = flow.viewport;
+    if (opening === null) throw new Error("the canvas never opened");
+
+    fireEvent.wheel(stageElement(), { deltaX: 4000, deltaY: 0 });
+    applyWheelFrame();
+    const panned = flow.viewport;
+    if (panned === null) throw new Error("the canvas never panned");
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    const onMove = flow.onMove;
+    const onMoveEnd = flow.onMoveEnd;
+    if (onMove === null || onMoveEnd === null)
+      throw new Error("the canvas never wired its move handlers");
+    act(() => {
+      Reflect.apply(onMove, undefined, [{ sync: true }, opening]);
+      Reflect.apply(onMoveEnd, undefined, [{ sync: true }, opening]);
+    });
+
+    expect(flow.viewport).toEqual(panned);
+  });
+
   it("hands React Flow a queued pan when the settle comes before any animation frame", () => {
     // A hidden window or a compositor waiting on the GPU delivers no frame
     // while timers keep running.
