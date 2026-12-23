@@ -1193,6 +1193,77 @@ describe("DesktopTouchGestures", () => {
     release();
   });
 
+  it("ends a pinch joined to a long press, so that a later pan is not pulled back", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const scales: Array<{ readonly ended: boolean }> = [];
+    harness.session.subscribeTouchZoom({
+      pageScale: (_factor, ended) => scales.push({ ended }),
+      tapSettled: () => undefined,
+    });
+    /** Where the page says its view has settled; null while it does not say. */
+    let settled: {
+      readonly ox: number;
+      readonly oy: number;
+      readonly scale: number;
+    } | null = null;
+    const answer = harness.webContents.debugger.sendCommand.bind(
+      harness.webContents.debugger,
+    );
+    harness.webContents.debugger.sendCommand = async (
+      method,
+      params,
+      sessionId,
+    ) => {
+      const sent = await answer(method, params, sessionId);
+      const expression = String(params["expression"]);
+      if (expression.includes("?.pinchPolicy(")) {
+        return {
+          result: { value: { allowed: true, minScale: 1, maxScale: 5 } },
+        };
+      }
+      return expression.includes("?.settledVisualOffset()")
+        ? { result: { value: settled } }
+        : sent;
+    };
+    const release = await harness.ready();
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(501);
+    expect(harness.contextMenuClicks).toHaveLength(1);
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+      { id: 2, x: 240, y: 170 },
+    ]);
+    await dispatchTouch(harness.session, "touchMove", [
+      { id: 1, x: 20, y: 170 },
+      { id: 2, x: 300, y: 170 },
+    ]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    expect(scales.at(-1)).toEqual({ ended: true });
+
+    // The page's view is elsewhere than the pinch left it, as after a pan.
+    settled = { ox: 40, oy: 60, scale: 1.4 };
+    harness.webContents.debugger.commands.length = 0;
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 3, x: 100, y: 400 },
+    ]);
+    await dispatchTouch(harness.session, "touchMove", [
+      { id: 3, x: 100, y: 340 },
+    ]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    expect(
+      harness.webContents.debugger.commands.filter(
+        (command) => command.method === "Input.dispatchMouseEvent",
+      ),
+    ).toEqual([]);
+    release();
+  });
+
   it.each([
     { name: "no selection", selected: null },
     { name: "a paragraph selection", selected: { start: 0, end: 5 } },

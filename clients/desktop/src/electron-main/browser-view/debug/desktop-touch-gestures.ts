@@ -1087,6 +1087,8 @@ export class DesktopTouchGestures {
       }
       if (plan.nextContactCount >= 2) {
         this.cancelLongPressHold();
+        // It is a pinch now, which needs its last lift.
+        this.longPressConsumedHold = false;
       }
       return { effectiveInput: input, consumedByLongPress: false };
     }

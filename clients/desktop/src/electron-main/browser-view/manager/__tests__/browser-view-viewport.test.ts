@@ -8663,6 +8663,55 @@ describe("BrowserViewViewport phone density", () => {
           },
         );
 
+        it("drops a press reported after a later one was held and sent into the embedded page", async () => {
+          vi.useFakeTimers();
+          const tab = await reportingTab();
+          const firstAt = Date.now();
+          tab.stray("mouseDown", INSIDE, "page", 1);
+          tab.stray("mouseUp", INSIDE, "page", 1);
+          await vi.advanceTimersByTimeAsync(100);
+          // This one waits for a size change, and is aimed from here.
+          const end = await tab.change();
+          tab.act("mouseDown", INSIDE);
+          tab.act("mouseUp", INSIDE);
+          await end();
+          const second = [
+            inChild("mousePressed", INSIDE, 1),
+            inChild("mouseReleased", INSIDE, 1),
+          ];
+          expect(tab.dispatched).toEqual(second);
+
+          tab.reportPress(INSIDE, "left", firstAt);
+          await sending();
+
+          expect(tab.dispatched).toEqual(second);
+        });
+
+        it("sends two reported presses in turn when the second report comes after the first was sent", async () => {
+          vi.useFakeTimers();
+          const tab = await reportingTab();
+          const firstAt = Date.now();
+          tab.stray("mouseDown", INSIDE, "page", 1);
+          tab.stray("mouseUp", INSIDE, "page", 1);
+          await vi.advanceTimersByTimeAsync(100);
+          const secondAt = Date.now();
+          tab.stray("mouseDown", beside(30), "page", 1);
+          tab.stray("mouseUp", beside(30), "page", 1);
+          await vi.advanceTimersByTimeAsync(100);
+
+          tab.reportPress(INSIDE, "left", firstAt);
+          await sending();
+          tab.reportPress(beside(30), "left", secondAt);
+          await sending();
+
+          expect(tab.dispatched).toEqual([
+            inChild("mousePressed", INSIDE, 1),
+            inChild("mouseReleased", INSIDE, 1),
+            inChild("mousePressed", beside(30), 1),
+            inChild("mouseReleased", beside(30), 1),
+          ]);
+        });
+
         it("sends the press reported, not an older click at its point that no report was made about", async () => {
           vi.useFakeTimers();
           const tab = await reportingTab();

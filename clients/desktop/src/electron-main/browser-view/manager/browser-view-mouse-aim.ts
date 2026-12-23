@@ -24,6 +24,7 @@ type PressOutcome = "passed" | "asked" | "held" | "sent" | "dropped";
 /** One press of the person's, until its release. */
 interface Press {
   outcome: PressOutcome;
+  readonly heardAt: number;
   /** Where it is on the page, in the page's own pixels; null when not known. */
   point: Point | null;
   /** A page embedded in the tab's has it or is to get it, in its own process. */
@@ -112,7 +113,7 @@ export class BrowserViewMouseAim {
   private readonly presses = new Map<MouseButton, Press>();
   /** The latest ones, which the page may still say were an embedded page's. */
   private passed: PassedPress[] = [];
-  /** When a press of each button last went straight to an embedded page. */
+  /** When the last press of each button that an embedded page got was heard. */
   private readonly framePressedAt = new Map<MouseButton, number>();
   /** The buttons someone else has down, and whether that is known or guessed. */
   private readonly othersButtons = new Map<MouseButton, "known" | "guessed">();
@@ -305,6 +306,7 @@ export class BrowserViewMouseAim {
     const at = pointIn(this.placed, mouse);
     const press: Press = {
       outcome: isHeld ? "held" : "passed",
+      heardAt: Date.now(),
       point: this.pagePoint(mouse),
       // An event over an embedded page counts from that page's corner.
       isInFrame: !isHeld && at !== null && !isNear(at, mouse),
@@ -313,19 +315,19 @@ export class BrowserViewMouseAim {
     this.presses.set(buttonOf(mouse), press);
     if (isHeld) this.hold({ mouse, press });
     else if (press.isInFrame)
-      this.framePressedAt.set(buttonOf(mouse), Date.now());
+      this.framePressedAt.set(buttonOf(mouse), press.heardAt);
     else this.notePassed(mouse, press);
     return isHeld;
   }
 
   private notePassed(mouse: MouseInputEvent, press: Press): void {
-    const now = Date.now();
+    const { heardAt } = press;
     this.passed = this.passed.filter(
-      ({ heardAt }) => now - heardAt < REPORT_LIMIT_MS,
+      (one) => heardAt - one.heardAt < REPORT_LIMIT_MS,
     );
     const { scale } = this.placed;
     const point = { x: mouse.x / scale, y: mouse.y / scale };
-    this.passed.push({ mouse, press, heardAt: now, point, release: null });
+    this.passed.push({ mouse, press, heardAt, point, release: null });
   }
 
   /**
@@ -373,6 +375,7 @@ export class BrowserViewMouseAim {
     if (!this.isOnPage(mouse)) return;
     const press: Press = {
       outcome: "asked",
+      heardAt: Date.now(),
       point: this.pagePoint(mouse),
       isInFrame: false,
       answered: ask().then((isMeant) => {
@@ -504,6 +507,7 @@ export class BrowserViewMouseAim {
         if (!isPress || press === null) return;
         press.outcome = "sent";
         press.isInFrame = isInFrame;
+        if (isInFrame) this.framePressedAt.set(buttonOf(mouse), press.heardAt);
       },
     });
     try {

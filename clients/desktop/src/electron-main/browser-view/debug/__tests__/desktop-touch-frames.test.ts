@@ -1141,7 +1141,7 @@ describe("DesktopTouchFrames", () => {
         touchPoints: TWO_FINGERS.slice(0, 1),
       })
     ).commit();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(350);
     expect(lifted).toBe(false);
 
     await end(frames, page);

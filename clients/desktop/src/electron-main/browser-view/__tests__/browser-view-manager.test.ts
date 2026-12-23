@@ -2761,6 +2761,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       let answer = (): void => undefined;
       let scale = 1;
       const preparedPresses: string[] = [];
+      const prepared = Promise.withResolvers<void>();
       const sendCommand = view.debugger.sendCommand.bind(view.debugger);
       vi.spyOn(view.debugger, "sendCommand").mockImplementation(
         async (method, params, sessionId) => {
@@ -2783,6 +2784,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
           }
           if (expression.includes("?.prepareLongPress(")) {
             preparedPresses.push(expression);
+            prepared.resolve();
             return {
               result: { value: { allowed: true, clientX: 40, clientY: 55 } },
             };
@@ -2815,6 +2817,8 @@ describe("BrowserViewManager native tab lifecycle", () => {
       const nextUrl = "https://example.com/next";
       return {
         preparedPresses,
+        /** Resolves once the page was asked about a press. */
+        pressPrepared: prepared.promise,
         /** The guest starts loading another page, the old one still up. */
         startNavigation: (): void => {
           view.emit("did-start-navigation", {}, nextUrl, false, true);
@@ -2974,7 +2978,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         } else {
           // The page answers about the press, then stops.
           vi.advanceTimersByTime(500);
-          while (tab.preparedPresses.length === 0) await Promise.resolve();
+          await tab.pressPrepared;
           tab.blockPage();
           await vi.advanceTimersByTimeAsync(0);
         }
