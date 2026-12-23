@@ -53,6 +53,7 @@ import {
   SOCKET_KEEPALIVE_PONG,
 } from "@traycer/protocol/framework/ws-protocol";
 import {
+  ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
   artifactSubscribeServerFrameSchemaV17,
   type ArtifactPlacing,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
@@ -277,6 +278,8 @@ export interface CapturedPoolTaskSession {
   status: EpicStatusStreamCallbacks | null;
   state: EpicStateStreamCallbacks | null;
   readonly bodyLanes: CapturedPoolBodyLane[];
+  /** What the app agreed with the server for `artifact.subscribe`. */
+  artifactMinor: number;
   statusClosed: boolean;
   stateClosed: boolean;
 }
@@ -291,6 +294,8 @@ export interface PoolTaskTransportSpy {
   readonly sessionRecords: Map<string, Y.Snapshot>;
   /** Runs once a server was asked for its records, before it answers. */
   beforeRecordsAnswer: ((asked: CapturedPoolBodyLane) => void) | null;
+  /** Hands the app a server's answer on what it took in; at once by default. */
+  deliverSessionRecords: (deliver: () => void) => void;
   /** Answers the migration screen's Retry; it rejects until a suite sets it. */
   retryMigration: () => Promise<void>;
   waitForSession(index: number): Promise<CapturedPoolTaskSession>;
@@ -354,6 +359,7 @@ export function installPoolTaskTransportSpy(
     workers: [],
     sessionRecords: new Map(),
     beforeRecordsAnswer: null,
+    deliverSessionRecords: queueMicrotask,
     retryMigration: () => absentLaneUnaries().retryMigration(),
     waitForSession: (index) => {
       const session = spy.sessions.at(index);
@@ -424,6 +430,7 @@ export function installPoolTaskTransportSpy(
         status: null,
         state: null,
         bodyLanes: [],
+        artifactMinor: ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
         statusClosed: false,
         stateClosed: false,
       };
@@ -487,7 +494,11 @@ export function installPoolTaskTransportSpy(
           },
           awareness: () => undefined,
           needSessionRecords: (docGuid, requestId, sessions) => {
-            if (spy.sessionRecords.size === 0) return false;
+            if (
+              spy.sessionRecords.size === 0 ||
+              session.artifactMinor < ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR
+            )
+              return false;
             const frame = artifactSubscribeServerFrameSchemaV17.parse({
               kind: "sessionRecords",
               hasBinaryPayload: false,
@@ -510,7 +521,7 @@ export function installPoolTaskTransportSpy(
             });
             if (frame.kind !== "sessionRecords")
               throw new Error("expected session records");
-            queueMicrotask(() => {
+            spy.deliverSessionRecords(() => {
               spy.beforeRecordsAnswer?.(lane);
               lane.callbacks.onSessionRecords(frame);
             });

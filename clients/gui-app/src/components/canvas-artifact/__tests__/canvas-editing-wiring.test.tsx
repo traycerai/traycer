@@ -33,11 +33,14 @@ import {
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "../canvas-selection-store";
+import type { CanvasFrameRegistry } from "../canvas-frame-registry";
+import { useCanvasBoardDocument } from "../use-canvas-board-document";
 import { ARTIFACT_ID, storeFromFixture } from "./canvas-fixtures";
 import {
   canvasElement,
   disposeBridges,
   failSave,
+  loseAnswer,
   pendingSaves,
   realBridge,
   settleSave,
@@ -66,7 +69,7 @@ vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
 }));
 vi.mock("../canvas-comments", () => ({
   CanvasCommentAction: () => null,
-  CanvasCommentIndex: () => null,
+  CanvasCommentIndex: BoardRead,
   CanvasCommentPins: () => null,
   CanvasCommentPointPins: () => null,
 }));
@@ -79,6 +82,15 @@ vi.mock("@/components/comments/anchored-draft-popover", () => ({
 vi.mock("@/components/ui/agent-spinning-dots", () => ({
   AgentSpinningDots: () => null,
 }));
+
+/**
+ * Names the board's file the text fields draw with. It reads nothing itself:
+ * it shows what they asked for, in the same render as they do.
+ */
+function BoardRead({ registry }: { readonly registry: CanvasFrameRegistry }) {
+  const { data } = useCanvasBoardDocument(ARTIFACT_ID, HOME, registry, false);
+  return <span data-testid="board-read">{data?.sha256}</span>;
+}
 
 interface MockFlowProps {
   readonly nodes: CanvasFlowNode[];
@@ -198,10 +210,13 @@ function selectionOf(element: CanvasElement): CanvasSelection {
   };
 }
 
-const readSpan = vi.fn<ArtifactReadSpan>((_hash, offset, length, signal) => {
+/** The board's file at another revision, where it differs from `HTML`. */
+const boardAt = new Map<string, string>();
+const readSpan = vi.fn<ArtifactReadSpan>((hash, offset, length, signal) => {
   signal.throwIfAborted();
+  const bytes = new TextEncoder().encode(boardAt.get(hash) ?? HTML);
   return Promise.resolve({
-    bytes: BYTES.slice(offset, offset + length),
+    bytes: bytes.slice(offset, offset + length),
     totalBytes: BYTES.length,
     mediaType: "text/html",
   });
@@ -346,6 +361,7 @@ beforeEach(() => {
   pendingSaves.length = 0;
   frames.clear();
   readSpan.mockClear();
+  boardAt.clear();
   useCanvasSelectionStore.getState().clear();
   // The Layers list is virtualised; jsdom would give it a 0 by 0 viewport.
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(360);
@@ -727,6 +743,134 @@ describe("the editing stack over a real canvas document", () => {
         );
       },
     );
+
+    it.each(["saved", "not answered"] as const)(
+      "takes no typing from the moment it is sent, before it looks so, and is %s",
+      async (outcome) => {
+        const { field } = await opened();
+        fireEvent.change(field, { target: { value: "Hello there" } });
+        await act(async () => {
+          fireEvent.keyDown(field, { code: "Enter" });
+          while (pendingSaves.length === 0) await Promise.resolve();
+          // The field is drawn as read-only only after this.
+          expect(field.readOnly).toBe(false);
+          fireEvent.change(field, { target: { value: "Hello there, you" } });
+        });
+        expect(field.readOnly).toBe(true);
+        expect(texts()).toEqual(["Hello there"]);
+
+        if (outcome === "saved") await settleSave(0, savedAs(NEXT));
+        else await loseAnswer(0);
+        expect(texts()).toEqual(["Hello there"]);
+        // Without an answer, the person can type on.
+        expect(field.readOnly).toBe(outcome === "saved");
+        fireEvent.change(field, { target: { value: "Hello again" } });
+        expect(texts()).toEqual([
+          outcome === "saved" ? "Hello there" : "Hello again",
+        ]);
+      },
+    );
+
+    describe("sent, and never answered", () => {
+      const MAY_BE_SAVED =
+        "The change may have been saved. Check the page before making another edit.";
+      // As long as the headline it replaces, so the file keeps its length.
+      const TEXT = "Hello, world";
+      const reads = (): readonly string[] =>
+        readSpan.mock.calls.map(([sha256]) => sha256);
+      /** The app has read the board's file at `sha256` and drawn with it. */
+      const boardIsRead = (sha256: string): Promise<void> =>
+        waitFor(() =>
+          expect(screen.getByTestId("board-read").textContent).toBe(sha256),
+        );
+      const unanswered = async (
+        how: "no answer" | "the pool's word",
+        element: CanvasElement,
+        text: string,
+      ) => {
+        const view = mountEditing();
+        await loadPage(view.bridge);
+        const field = await openField(element);
+        await sends(field, text, "click elsewhere");
+        if (how === "no answer") await loseAnswer(0);
+        else
+          await settleSave(0, {
+            ok: false,
+            reason: "outcome-unknown",
+            detail: MAY_BE_SAVED,
+          });
+        expect(screen.getByText(MAY_BE_SAVED)).toBeDefined();
+        expect(texts()).toEqual([text]);
+        return { view, field };
+      };
+
+      it.each(["no answer", "the pool's word"] as const)(
+        "goes once the board has the text, after %s",
+        async (how) => {
+          const { view } = await unanswered(how, headline(), TEXT);
+          boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
+          await view.replaceBoard(NEXT);
+          await waitFor(() => expect(texts()).toEqual([]));
+        },
+      );
+
+      it("goes once the board has no text left, when it was emptied", async () => {
+        const { view } = await unanswered("no answer", headline(), "");
+        // Spaces after the element keep the file's length.
+        boardAt.set(
+          NEXT,
+          HTML.replace("Welcome home</h1>", `</h1>${" ".repeat(12)}`),
+        );
+        await view.replaceBoard(NEXT);
+        await waitFor(() => expect(texts()).toEqual([]));
+      });
+
+      it("still goes once the board has the text, after sending it again was refused", async () => {
+        const { view, field } = await unanswered("no answer", headline(), TEXT);
+        fireEvent.keyDown(field, { code: "Enter" });
+        await waitFor(() => expect(pendingSaves).toHaveLength(2));
+        await settleSave(1, { ok: false, reason: "stale", detail: REFUSAL });
+        expect(texts()).toEqual([TEXT]);
+
+        boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
+        await view.replaceBoard(NEXT);
+        await waitFor(() => expect(texts()).toEqual([]));
+      });
+
+      it("stays for an element without an id, whose place can hold another one by now", async () => {
+        const { view } = await unanswered(
+          "no answer",
+          paragraph(),
+          "Plain mixed word",
+        );
+        boardAt.set(NEXT, HTML.replace("</b> text", "</b> word"));
+        await view.replaceBoard(NEXT);
+        await boardIsRead(NEXT);
+        expect(texts()).toEqual(["Plain mixed word"]);
+      });
+
+      it("stays with its message on a board without the text, and can be sent again", async () => {
+        const { view, field } = await unanswered("no answer", headline(), TEXT);
+        boardAt.set(OTHER, HTML.replace("Welcome home", "Someone else"));
+        await view.replaceBoard(OTHER);
+        await boardIsRead(OTHER);
+        expect(texts()).toEqual([TEXT]);
+        expect(screen.getByText(MAY_BE_SAVED)).toBeDefined();
+
+        await sends(field, TEXT, "Enter");
+        expect(pendingSaves).toHaveLength(2);
+      });
+
+      it("stays when the person has typed on by then", async () => {
+        const { view, field } = await unanswered("no answer", headline(), TEXT);
+        fireEvent.change(field, { target: { value: `${TEXT}, and more` } });
+        boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
+        await view.replaceBoard(NEXT);
+        // Nothing is left to look for in the board.
+        expect(reads()).not.toContain(NEXT);
+        expect(texts()).toEqual([`${TEXT}, and more`]);
+      });
+    });
 
     it("waits as long as it takes for a saved text's board, and then goes", async () => {
       const { view, field } = await opened();

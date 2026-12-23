@@ -28,7 +28,9 @@ import type {
 import type { BrowserViewEntry, BrowserViewSend } from "./browser-view-entry";
 import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
+import type { MouseSender } from "./browser-view-mouse-aim";
 import { heldKeyEvents } from "./held-key-events";
+import { cdpCommandDrivesGuest } from "./browser-view-user-activation";
 import { noteAppKeyHolder } from "../../app/held-guest-focus";
 import { recordTabReloadKey } from "../../menu/tab-reload-key";
 import {
@@ -53,6 +55,7 @@ export type BrowserCdpInputCommand = Extract<
       | "cdpDispatchMouseEvent"
       | "cdpDispatchPointerEvent"
       | "cdpDispatchTouchEvent"
+      | "cdpTouchMenuAction"
       | "cdpApplyTextEdit"
       | "cdpDispatchKeyEvent"
       | "cdpDispatchNativeKeyEvent"
@@ -68,6 +71,7 @@ export function isBrowserCdpInputCommand(
     command.kind === "cdpDispatchMouseEvent" ||
     command.kind === "cdpDispatchPointerEvent" ||
     command.kind === "cdpDispatchTouchEvent" ||
+    (command.kind === "cdpTouchMenuAction" && cdpCommandDrivesGuest(command)) ||
     command.kind === "cdpApplyTextEdit" ||
     command.kind === "cdpDispatchKeyEvent" ||
     command.kind === "cdpDispatchNativeKeyEvent" ||
@@ -91,6 +95,10 @@ export interface BrowserViewFocusHostWebContents {
   isDestroyed(): boolean;
   /** Whether a key the page leaves runs the window's menu items: Electron's. */
   setIgnoreMenuShortcuts(ignore: boolean): void;
+  setVisualZoomLevelLimits(
+    minimumLevel: number,
+    maximumLevel: number,
+  ): Promise<void>;
   on: NodeJS.EventEmitter["on"];
   off: NodeJS.EventEmitter["off"];
 }
@@ -314,7 +322,7 @@ interface WindowFocus {
   readonly removeListeners: () => void;
 }
 
-/** Scale for this input (1 without a guard), or no permission to send it. */
+/** Scale for this input (1 / densityScale without a guard), or no permission to send it. */
 type BeginOutcome = number | "abandoned";
 
 interface PendingBegin {
@@ -521,7 +529,7 @@ export class BrowserViewAgentFocus {
         target,
         command,
         issuedAt,
-        (send) => send(1),
+        (send) => send(session.currentGuestScale()),
         refusal,
       );
     }
@@ -835,32 +843,35 @@ export class BrowserViewAgentFocus {
   }
 
   /**
-   * {@link takeInjectedPress}, and whether the press is the person's by an
-   * exact reading of this one event. That holds only while the window runs
-   * the guard, where every press sent from here is marked; anywhere else
-   * the press is not the person's for certain, whatever takeover makes of
-   * it. Asked once for each press, after `handleGuestMouse`.
+   * {@link takeInjectedPress}, and who sent the press by an exact reading of
+   * this one event, or null. A marked press is an agent's. Any other is the
+   * person's only while the window runs the guard, where every press sent from
+   * here is marked, and no DevTools port is open.
    */
   takePress(entry: BrowserViewEntry): {
     readonly injected: boolean;
-    readonly person: boolean;
+    readonly sender: MouseSender | null;
   } {
     const guarded =
       this.guards.get(entry.identity.lifecycleWindowId) === "running";
     const injected = this.takeInjectedPress(entry);
-    return { injected, person: guarded && !injected };
+    if (this.isAgentPress(entry)) return { injected, sender: "other" };
+    return { injected, sender: guarded && !injected ? "person" : null };
   }
 
   /**
    * Whether the press a guest's `before-mouse-event` reports may have been
-   * injected, whoever sent it. Asked once for each press, after
-   * `handleGuestMouse`. Main sends a press only behind the guard's marker,
-   * so with no DevTools port or pipe open any other press is the person's.
-   * With one open, a tool there can send a press with no marker, and no
-   * press is the person's.
+   * injected, whoever sent it. Main sends a press only behind the guard's
+   * marker, so with no DevTools port or pipe open any other press is the
+   * person's. With one open, a tool there can send a press with no marker, and
+   * no press is the person's.
    */
   takeInjectedPress(entry: BrowserViewEntry): boolean {
-    if (this.isRemoteDebuggingOn()) return true;
+    return this.isRemoteDebuggingOn() || this.isAgentPress(entry);
+  }
+
+  /** Whether the press now arriving in `entry` is one main sent for an agent. */
+  private isAgentPress(entry: BrowserViewEntry): boolean {
     return (
       this.windows.get(entry.identity.lifecycleWindowId)?.agentPressIn === entry
     );
@@ -1471,7 +1482,8 @@ export class BrowserViewAgentFocus {
       agentRegistrationIds: this.agentRegistrationIds(window),
     });
     const guard = this.guards.get(window.windowId);
-    if (guard === undefined) finish(1);
+    if (guard === undefined)
+      finish(entry.debugSession?.currentGuestScale() ?? 1);
     else if (guard === "replaced" || !sent) finish("abandoned");
     return promise;
   }
@@ -2788,7 +2800,11 @@ export class BrowserViewAgentFocus {
 }
 
 function inputKind(command: BrowserCdpInputCommand): InputKind {
-  if (command.kind === "cdpApplyTextEdit") return "field";
+  if (
+    command.kind === "cdpApplyTextEdit" ||
+    command.kind === "cdpTouchMenuAction"
+  )
+    return "field";
   if (command.kind === "cdpDispatchTouchEvent") {
     return command.type === "touchStart" ? "press" : "pointer";
   }

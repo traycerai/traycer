@@ -1,5 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  createEvent,
+  fireEvent,
+  screen,
+} from "@testing-library/react";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +24,7 @@ import {
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
 import {
+  BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
   BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
   browserScreencastClientFrameSchema,
   type BrowserScreencastServerFrame,
@@ -1328,6 +1335,60 @@ describe("BrowserPeekTile touch translation", () => {
         second,
       ]);
       expect(pointerFrames(stream, "wheel")).toEqual([]);
+    },
+  );
+
+  it.each([
+    {
+      host: "a current host, the first marked",
+      line: CURRENT_SCREENCAST_LINE,
+      marks: [true, undefined],
+    },
+    {
+      host: "a 2.9 host, unmarked",
+      line: { major: 2, minor: BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR },
+      marks: [undefined, undefined],
+    },
+  ])(
+    "sends two fingers' moves at the touchmove to $host",
+    ({ line, marks }) => {
+      const stream = renderNativeTouchTile(line, {});
+      const overlay = overlayButton();
+      const first = {
+        ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
+        pointerId: 10,
+        isPrimary: true,
+      };
+      const second = {
+        ...touchInit({ clientX: 500, clientY: 300, buttons: 1 }),
+        pointerId: 11,
+        isPrimary: false,
+      };
+      fireEvent.pointerDown(overlay, first);
+      emitArmed(stream);
+      fireEvent.pointerDown(overlay, second);
+      // One browser event: the `pointermove`s, then their `touchmove`.
+      const sameEvent = (event: Event): Event => {
+        Object.defineProperty(event, "timeStamp", { value: 500 });
+        return event;
+      };
+
+      fireEvent(
+        overlay,
+        sameEvent(createEvent.pointerMove(overlay, { ...first, clientX: 320 })),
+      );
+      fireEvent(
+        overlay,
+        sameEvent(
+          createEvent.pointerMove(overlay, { ...second, clientX: 600 }),
+        ),
+      );
+      expect(pointerFrames(stream, "touchMove")).toEqual([]);
+      fireEvent(overlay, sameEvent(createEvent.touchMove(overlay)));
+
+      const moves = pointerFrames(stream, "touchMove");
+      expect(moves.map((frame) => frame.normalizedX)).toEqual([0.4, 0.75]);
+      expect(moves.map((frame) => frame.moreTouches)).toEqual(marks);
     },
   );
 

@@ -171,6 +171,10 @@ export function browserZoomStepForKey(key: string): 1 | -1 | 0 | null {
   return null;
 }
 
+/** Names a guest's registration on the element that holds its `<webview>`. */
+export const BROWSER_GUEST_REGISTRATION_ATTRIBUTE =
+  "data-browser-guest-registration";
+
 /**
  * The person's input at a guest whose input is held, or whether the app page
  * holds keyboard focus for that guest (`focused`, `blurred`).
@@ -287,6 +291,8 @@ export interface BrowserViewGuestViewportRequested {
   readonly intent: BrowserViewportIntent;
   readonly zoom: number;
   readonly remoteHolder: boolean;
+  /** Guest-local surface density factor k > 1 while an active phone holds Fit. */
+  readonly densityScale?: number;
 }
 
 export interface BrowserViewGuestViewportResult {
@@ -294,6 +300,10 @@ export interface BrowserViewGuestViewportResult {
   readonly registrationId: string;
   readonly revision: number;
   readonly applied: boolean;
+  /** How much the tile scales the page down to fit it; 1 at full size. */
+  readonly squeeze: number;
+  /** Where the shown page is drawn, in the window's own CSS pixels. */
+  readonly corner: { readonly x: number; readonly y: number } | null;
 }
 
 export interface BrowserViewElectronViewport extends BrowserViewNativeTabCapability {
@@ -304,6 +314,7 @@ export interface BrowserViewElectronViewport extends BrowserViewNativeTabCapabil
   readonly geometry: BrowserViewportGeometry;
   readonly touch: boolean;
   readonly remoteHolder: boolean;
+  readonly phoneDensity?: boolean;
 }
 
 export interface BrowserViewAttachSurface extends BrowserViewNativeTabCapability {

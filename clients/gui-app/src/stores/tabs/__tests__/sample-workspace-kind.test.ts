@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   tabDuplicate,
-  tabEpicId,
   tabMatchesPath,
-  tabRequiresCloseConfirm,
   tabResolveIntent,
   tabRouteOptions,
   tabSurfaceDescriptor,
@@ -153,12 +151,6 @@ describe("sample-workspace kind - registration and descriptor", () => {
 
   it("tabDuplicate refuses", () => {
     expect(tabDuplicate(sampleWorkspaceTabModule.build(null))).toBeNull();
-  });
-
-  it("tabRequiresCloseConfirm is false and tabEpicId is null", () => {
-    const tab = sampleWorkspaceTabModule.build(null);
-    expect(tabRequiresCloseConfirm(tab)).toBe(false);
-    expect(tabEpicId(tab)).toBeNull();
   });
 
   it("resolves its own intent and route", () => {

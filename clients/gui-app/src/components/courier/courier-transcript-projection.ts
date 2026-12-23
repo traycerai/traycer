@@ -1,9 +1,10 @@
-import {
-  COURIER_PERSON_RECIPIENT,
-  isBotGreetingMessageId,
-} from "@traycer/protocol/host/courier/constants";
+import { isBotGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import { focusedSandboxCard } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import {
+  isSendToPerson,
+  personMessageOf,
+} from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -625,9 +626,7 @@ function rowDecisionKey(
  */
 function agentReceiverOf(segment: ToolSegment): string | null {
   const send = segment.agentMessageSend;
-  if (send === null || send.receiverAgentId === COURIER_PERSON_RECIPIENT) {
-    return null;
-  }
+  if (send === null || isSendToPerson(send)) return null;
   return segment.agentMessageReceipt?.receiverAgentId ?? send.receiverAgentId;
 }
 
@@ -665,15 +664,6 @@ function sendOutcome(segment: ToolSegment): "reached" | "failed" | null {
       : "failed";
   }
   return segment.status === "errored" && !segment.stopped ? "failed" : null;
-}
-
-/**
- * Only a completed call with no error reached the person. A refused send ends
- * `errored`, and its error text can be null, so `status` decides, not `error`
- * alone.
- */
-function finishedCleanly(segment: ToolSegment): boolean {
-  return segment.status === "completed" && segment.error === null;
 }
 
 function projectRow(
@@ -926,27 +916,27 @@ function projectToolSegment(
         ]
       : [];
   }
-  const send = segment.agentMessageSend;
-  if (send?.receiverAgentId === COURIER_PERSON_RECIPIENT) {
-    return finishedCleanly(segment)
+  const message = personMessageOf(segment);
+  if (message !== null) {
+    return message.reached
       ? [
           quoting(
             timed(
               {
                 id: segment.id,
                 kind: "text",
-                markdown: send.message,
+                markdown: message.text,
                 isStreaming: false,
-                ...(segment.externalReply === undefined
+                ...(message.externalReply === undefined
                   ? {}
-                  : { externalReply: segment.externalReply }),
-                ...(segment.nextSteps === undefined
+                  : { externalReply: message.externalReply }),
+                ...(message.nextSteps === undefined
                   ? {}
-                  : { nextSteps: segment.nextSteps }),
+                  : { nextSteps: message.nextSteps }),
               },
               segment.startedAt,
             ),
-            segment.quotedPersonMessage,
+            message.quote,
           ),
         ]
       : [];
@@ -1150,7 +1140,7 @@ function nestedKeptCalls(
       return nestedKeptCalls(child.children, cardId);
     }
     if (child.kind !== "tool") return [];
-    if (child.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT) {
+    if (personMessageOf(child) !== null) {
       const sends = projectToolSegment(child, NO_EXCHANGE_PEERS);
       for (const send of sends) liftedSendCards.set(send, cardId);
       return sends;

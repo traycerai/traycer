@@ -21,7 +21,7 @@ import {
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 
 const DOC = "Doc B start.";
-const MINORS = { pool: 5, computer: 5 };
+const MINORS = { pool: 7, computer: 7 };
 
 let restore: (() => void) | null = null;
 let serial = 0;

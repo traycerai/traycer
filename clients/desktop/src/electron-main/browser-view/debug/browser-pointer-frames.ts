@@ -152,6 +152,10 @@ export class BrowserPointerFrames {
     return planFor(resolved.hops, resolved.points, [], () => undefined);
   }
 
+  isPressed(): boolean {
+    return this.pressed !== null;
+  }
+
   /** Rolls back a button press whose CDP dispatch failed after commit. */
   rollbackPress(button: string | null): void {
     const key = pressButtonKey(button);

@@ -329,6 +329,7 @@ export function DevicesSessionsPanel() {
           tabIndex={-1}
           className="flex flex-col outline-none"
         >
+          <GithubPersonSection />
           <div className="flex flex-col gap-3 border-b border-border/60 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 space-y-1">
               <h2 className="text-ui font-medium">Signed-in sessions</h2>
@@ -366,7 +367,6 @@ export function DevicesSessionsPanel() {
             actionError={actionError}
             onRevokeSession={handleRevokeSession}
           />
-          <GithubPersonSection />
         </div>
       </SettingsPanelShell>
       <StepUpChallengeDialog

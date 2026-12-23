@@ -2613,6 +2613,31 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
+  it("waits for the task's bots instead of landing on the artifact it remembers", async () => {
+    await withRealCanvas("Remembered spec", async ({ store, tabId, mount }) => {
+      testState.useRealResolver = true;
+      testState.lastFocusedNodeId = "spec-1";
+      testState.chatRecordListAuthoritative = false;
+      testState.records = [landingRecord("spec-1", "spec")];
+      const hook = mount(routeIntent(tabId, undefined, undefined));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(openedTileIds()).toEqual([]);
+
+      testState.chatRecordListAuthoritative = true;
+      holdTaskChats([settledBotChat("bot-1")]);
+      testState.records = [
+        landingRecord("spec-1", "spec"),
+        landingRecord("bot-1", "chat"),
+      ];
+      hook.rerender(routeIntent(tabId, undefined, undefined));
+
+      expect(botsPaneChatIds(store, tabId)).toEqual(["bot-1"]);
+      expect(openedTileIds()).toEqual([]);
+    });
+  });
+
   it("opens the projected environment-owned team sandbox record with its environment owner key, in the bots pane", async () => {
     await withRealCanvas(
       "Team sandbox record",

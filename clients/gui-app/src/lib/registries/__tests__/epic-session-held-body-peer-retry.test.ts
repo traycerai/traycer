@@ -37,7 +37,7 @@ it("delivers an independent bravo Yjs edit before an admitted carry reply with n
     name: "shifted-peer-before-install",
     paragraphs: ["anchor", "alpha", "bravo"],
     staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
+    minors: { pool: 7, computer: 7 },
   });
   rig.typeWithoutSending((root) => {
     const alpha = paragraphText(root, 1),

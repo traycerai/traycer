@@ -75,26 +75,22 @@ export function isAttachPromotionPending(error: unknown): boolean {
 export const SANDBOX_CANNOT_OPEN_TASK_COPY =
   "This sandbox can't open this task. Choose another sandbox or computer, then send again.";
 
-/**
- * Said when the team's plan refuses the attachment of a new task to the
- * sandbox that starts with it. A sandbox that is already up creates the task
- * itself, which needs no attachment.
- */
-export const TEAM_PLAN_STAGED_SEND_COPY =
-  "This team needs the Sync plan to start a task and its sandbox together. Start the sandbox first, then start the task on it.";
+/** Said when a new task could not be attached to its sandbox in time. */
+export const STAGED_ATTACH_FAILED_COPY =
+  "Traycer couldn't connect this task to the sandbox. Try again.";
 
-/** {@link TEAM_PLAN_STAGED_SEND_COPY} for a plan refusal; `null` for any other failure. */
+/**
+ * {@link STAGED_ATTACH_FAILED_COPY} for a plan refusal; `null` for any other
+ * failure. The cloud asks for the plan only once the task is no longer new, so
+ * a new send goes through without it.
+ */
 export function stagedTeamPlanRefusalLine(error: unknown): string | null {
   return error instanceof HostRpcError &&
     error.code === "FORBIDDEN" &&
     teamPlanRequiredToastMessage(error.message) !== null
-    ? TEAM_PLAN_STAGED_SEND_COPY
+    ? STAGED_ATTACH_FAILED_COPY
     : null;
 }
-
-/** Said when the attachment got no answer before the send was given back. */
-export const STAGED_ATTACH_UNANSWERED_COPY =
-  "Traycer couldn't connect this task to the sandbox. Try again.";
 
 const attachedThisRun = new Set<string>();
 

@@ -1,17 +1,25 @@
 import { useState, useSyncExternalStore } from "react";
 import type { CanvasElementLocator } from "@/lib/sandbox/canvas-bridge";
 import { cn } from "@/lib/utils";
+import {
+  canvasSourceElement,
+  type CanvasBoardDocument,
+} from "./canvas-board-document";
 import type {
   CanvasFrameRegistry,
   CanvasSelectionFrame,
 } from "./canvas-frame-registry";
-import type { CanvasRetypeTarget } from "./canvas-inline-text-edit";
+import {
+  canvasElementHasText,
+  type CanvasRetypeTarget,
+} from "./canvas-inline-text-edit";
 import { CanvasInlineTextEditor } from "./canvas-inline-text-editor";
 import {
   sameCanvasElement,
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "./canvas-selection-store";
+import { useCanvasBoardDocument } from "./use-canvas-board-document";
 
 export type RetypeRequest = NonNullable<CanvasSelectionFrame["retype"]>;
 
@@ -26,6 +34,27 @@ interface KeptField extends RetypeField {
   /** The board's version when the text was last sent; null before that. */
   readonly sentOn: string | null;
   readonly saved: boolean;
+  /** The text sent last, when no answer came and it may be in the file. */
+  readonly unanswered: string | null;
+}
+
+/**
+ * Whether the board has a text that was sent and never answered. Only an id
+ * finds the same element in another version: at the place of one without, there
+ * can be a different element by now, and the typed text would go with the field.
+ */
+function hasUnansweredText(
+  { selection, unanswered }: KeptField,
+  document: CanvasBoardDocument | undefined,
+): boolean {
+  if (
+    unanswered === null ||
+    document === undefined ||
+    selection.element.tid === null
+  )
+    return false;
+  const element = canvasSourceElement(document, selection.element);
+  return element !== null && canvasElementHasText(element, unanswered);
 }
 
 /** The live text of the field's element, or `null` when it cannot be found. */
@@ -61,10 +90,12 @@ async function readRetypeText(
  */
 export function CanvasRetypeFields({
   opened,
+  artifactId,
   boardPath,
   registry,
 }: {
   readonly opened: RetypeField | null;
+  readonly artifactId: string;
   readonly boardPath: string;
   readonly registry: CanvasFrameRegistry;
 }) {
@@ -74,10 +105,18 @@ export function CanvasRetypeFields({
   );
   const capturing = useCanvasSelectionStore((state) => state.capturing);
   const [keptFields, setKeptFields] = useState<readonly KeptField[]>([]);
+  const { data: document } = useCanvasBoardDocument(
+    artifactId,
+    boardPath,
+    registry,
+    keptFields.some(({ unanswered }) => unanswered !== null),
+  );
   // A saved text is in the board's next version, so its field goes with the
-  // version it was sent on.
+  // version it was sent on. Without an answer, the board's file has to say it.
   const current = keptFields.filter(
-    (field) => !field.saved || sha256 === field.sentOn,
+    (field) =>
+      (!field.saved || sha256 === field.sentOn) &&
+      !hasUnansweredText(field, document),
   );
   if (current.length !== keptFields.length) setKeptFields(current);
   const isKept = current.some(
@@ -94,7 +133,7 @@ export function CanvasRetypeFields({
   };
   const keep = (
     field: RetypeField,
-    change: Partial<Pick<KeptField, "sentOn" | "saved">>,
+    change: Partial<Pick<KeptField, "sentOn" | "saved" | "unanswered">>,
   ): void =>
     setKeptFields((kept) =>
       kept.some(({ request }) => request.id === field.request.id)
@@ -103,7 +142,16 @@ export function CanvasRetypeFields({
               ? { ...other, ...change }
               : other,
           )
-        : [...kept, { ...field, sentOn: null, saved: false, ...change }],
+        : [
+            ...kept,
+            {
+              ...field,
+              sentOn: null,
+              saved: false,
+              unanswered: null,
+              ...change,
+            },
+          ],
     );
   return (
     <div
@@ -120,8 +168,9 @@ export function CanvasRetypeFields({
           readText={() => readRetypeText(registry, field)}
           onClose={() => close(field)}
           detached={field.request.id !== opened?.request.id}
-          onKeep={() => keep(field, {})}
+          onKeep={() => keep(field, { unanswered: null })}
           onSend={() => keep(field, { sentOn: registry.get(boardPath).sha256 })}
+          onUnanswered={(unanswered) => keep(field, { unanswered })}
           onSaved={(sha256After) => {
             // An edit that changed nothing brings no version to wait for.
             if (sha256After === registry.get(boardPath).sha256) close(field);

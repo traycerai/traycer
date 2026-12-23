@@ -1177,6 +1177,7 @@ import {
   nativeCaptureOpenV10,
   nativeCaptureOpenV11,
   nativeCaptureOpenV12,
+  nativeCaptureOpenV13,
 } from "@traycer/protocol/host/browser/native-capture";
 import {
   terminalCreateDowngradeV21ToV10,
@@ -1220,6 +1221,7 @@ import {
   browserScreencastV27,
   browserScreencastV28,
   browserScreencastV29,
+  browserScreencastV210,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -1231,6 +1233,7 @@ import {
   browserSessionsV28,
   browserSessionsV29,
   browserSessionsV210,
+  browserSessionsV211,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -16936,7 +16939,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 10,
+      latestMinor: 11,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16985,6 +16988,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
         },
         9: { contract: browserSessionsV29 },
         10: { contract: browserSessionsV210 },
+        11: { contract: browserSessionsV211 },
       },
     },
   },
@@ -17001,7 +17005,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 9,
+      latestMinor: 10,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -17027,6 +17031,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         7: { contract: browserScreencastV27 },
         8: { contract: browserScreencastV28 },
         9: { contract: browserScreencastV29 },
+        10: { contract: browserScreencastV210 },
       },
     },
   },
@@ -17166,7 +17171,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
   // streams. Rationale in `browser/native-capture.ts`'s file-level doc.
   "nativeCapture.open": {
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: nativeCaptureOpenV10,
@@ -17175,6 +17180,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
           contract: nativeCaptureOpenV11,
         },
         2: { contract: nativeCaptureOpenV12 },
+        3: { contract: nativeCaptureOpenV13 },
       },
     },
   },

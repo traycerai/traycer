@@ -25,6 +25,7 @@ import type {
 } from "@/stores/chats/chat-session-store";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 import { collectAssistantReplyText } from "@/lib/chat/collect-assistant-reply-text";
+import { pairCourierReactions } from "@/components/courier/courier-reaction-pairing";
 import {
   transcriptShowsWorkingRow,
   useRenderedMessages,
@@ -8575,6 +8576,7 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
     extra: {
       readonly to?: string;
       readonly reaction?: { messageId: string; emoji: "👍" | "✅" | null };
+      readonly parentBlockId?: string;
     },
   ): RecordBlock {
     const toolName =
@@ -8617,6 +8619,9 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
       ...(extra.reaction === undefined
         ? {}
         : { personReaction: extra.reaction }),
+      ...(extra.parentBlockId === undefined
+        ? {}
+        : { parentBlockId: extra.parentBlockId }),
     };
   }
 
@@ -8629,6 +8634,24 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
       ...assistantMessage("turn-1", timestamp),
       messageId,
       blocks: [...blocks],
+    };
+  }
+
+  function cardBlock(): RecordBlock {
+    return {
+      type: "subagent",
+      blockId: "card-1",
+      name: "worker",
+      task: "Work",
+      agentType: null,
+      progressUpdates: [],
+      result: null,
+      status: "completed",
+      timestamp: 2001,
+      startedAt: 2001,
+      spawnToolCallId: null,
+      stopped: false,
+      workflowMeta: null,
     };
   }
 
@@ -8707,6 +8730,116 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
       { messageId: "m-1", emoji: null },
       undefined,
     ]);
+  });
+
+  it("pairs a top-level 👍 and a nested clear in saved block order", () => {
+    const assistant = record("record-react-turn", 2000, [
+      cardBlock(),
+      toolBlock("top-react", 2002, {
+        reaction: { messageId: "person-1", emoji: "👍" },
+      }),
+      toolBlock("nested-clear", 2003, {
+        reaction: { messageId: "person-1", emoji: null },
+        parentBlockId: "card-1",
+      }),
+    ]);
+    const { result } = renderRenderedMessages({
+      messages: [userMessage("person-1"), assistant],
+    });
+
+    const reactions = pairCourierReactions(result.current);
+    expect(reactions.botReactionByMessageId.size).toBe(0);
+    expect(reactions.reactedMessageSenders.has("person-1")).toBe(true);
+  });
+
+  it("pairs a nested 👍 and a top-level ✅ in saved block order", () => {
+    const assistant = record("record-react-turn", 2000, [
+      cardBlock(),
+      toolBlock("nested-react", 2002, {
+        reaction: { messageId: "person-1", emoji: "👍" },
+        parentBlockId: "card-1",
+      }),
+      toolBlock("top-react", 2003, {
+        reaction: { messageId: "person-1", emoji: "✅" },
+      }),
+    ]);
+    const { result } = renderRenderedMessages({
+      messages: [userMessage("person-1"), assistant],
+    });
+
+    expect(
+      pairCourierReactions(result.current).botReactionByMessageId.get(
+        "person-1",
+      ),
+    ).toBe("✅");
+  });
+
+  it("uses saved order when a clear is drawn in a card row before a steer", () => {
+    const assistant = record("record-first", 2000, [
+      cardBlock(),
+      {
+        type: "steer",
+        blockId: "steer:queue-1",
+        status: "completed",
+        timestamp: 2200,
+        queueItemId: "queue-1",
+        messageId: "steer-message-1",
+        mode: "safe_point",
+        sender: null,
+        content: CONTENT,
+      },
+      toolBlock("top-react", 2401, {
+        reaction: { messageId: "person-1", emoji: "👍" },
+      }),
+      toolBlock("nested-clear", 2402, {
+        reaction: { messageId: "person-1", emoji: null },
+        parentBlockId: "card-1",
+      }),
+    ]);
+    const steerMessage: Message = {
+      ...userMessage("steer-message-1"),
+      message: { kind: "user", content: CONTENT, browserAnnotations: [] },
+      timestamp: 2200,
+    };
+    const { result } = renderRenderedMessages({
+      messages: [userMessage("person-1"), assistant, steerMessage],
+    });
+    const firstAssistantRow = result.current.find(
+      (message) =>
+        message.role === "assistant" &&
+        message.segments.some((segment) => segment.kind === "subagent"),
+    );
+
+    const card = firstAssistantRow?.segments.find(
+      (segment) => segment.kind === "subagent",
+    );
+    expect(card?.kind).toBe("subagent");
+    if (card?.kind === "subagent") {
+      expect(
+        card.children.find((segment) => segment.id === "nested-clear"),
+      ).toMatchObject({
+        kind: "tool",
+        personReaction: { messageId: "person-1", emoji: null },
+      });
+    }
+    const reactions = pairCourierReactions(result.current);
+    expect(reactions.botReactionByMessageId.has("person-1")).toBe(false);
+  });
+
+  it("does not carry savedReactions for a turn with only top-level reactions", () => {
+    const assistant = record("record-top-only", 2000, [
+      toolBlock("top-react", 2001, {
+        reaction: { messageId: "person-1", emoji: "👍" },
+      }),
+    ]);
+    const { result } = renderRenderedMessages({
+      messages: [userMessage("person-1"), assistant],
+    });
+
+    expect(
+      result.current.find((message) => message.role === "assistant")
+        ?.savedReactions,
+    ).toBeUndefined();
   });
 
   it("maps every send of a turn of four records, each with several, to the record that held it", () => {

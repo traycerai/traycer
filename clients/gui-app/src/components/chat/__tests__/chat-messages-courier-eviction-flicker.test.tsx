@@ -256,6 +256,47 @@ describe("bot view eviction stability", () => {
     expect(await greyOrdinals(changed)).toEqual(["2"]);
   });
 
+  it("draws nothing for a hidden last row the voided index no longer names", async () => {
+    const prompt = userRow(0, "When will the 5 land?", DAY + 10_000);
+    const reply = bubbleRow(1, "All eight passed.", DAY + 20_000, false);
+    const hidden = proseRow(2, "Internal pass", DAY + 30_000, false);
+    const rows = [prompt, reply, hidden];
+    const named = [prompt, reply].map((row) =>
+      skeletonForRow(row, 512, `d-${row.id}`),
+    );
+    const spans = [span(0, [prompt.id, reply.id]), span(2, [hidden.id])];
+    const mounted = mount({
+      ...scene(null, rows),
+      transcriptWindow: windowOf({
+        rowCount: rows.length,
+        spans,
+        skeleton: named,
+        skeletonComplete: false,
+        invalidated: false,
+      }),
+    });
+    await settle();
+    act(() => {
+      mounted.update({
+        messages: [prompt, reply],
+        transcriptWindow: windowOf({
+          rowCount: rows.length,
+          spans: [],
+          staleSpans: [spans[0]],
+          skeleton: [],
+          carriedSkeleton: named,
+          skeletonComplete: false,
+          invalidated: true,
+        }),
+      });
+    });
+    await settle();
+    expect(
+      document.querySelector('[data-testid="chat-transcript-placeholder-row"]'),
+    ).toBeNull();
+    expect(screen.getByText("All eight passed.")).toBeTruthy();
+  });
+
   it("extends the reported visible range across contiguous hydrated trailing rows collapsed into the last drawn row", async () => {
     const prompt = userRow(0, "Update the docs", DAY + 10_000);
     const firstDoc = docTurn(1, "doc-a", "Plan A", DAY + 20_000);

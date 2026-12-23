@@ -13,9 +13,11 @@ export interface CanvasRetypeTarget extends CanvasTextDraftTarget {
   }[];
 }
 
-export function canvasRetypeTarget(
-  element: HtmlElement,
-): CanvasRetypeTarget | null {
+/** An element's text and the nodes that hold it, or null when it can't be told. */
+function elementText(element: HtmlElement): {
+  readonly text: string;
+  readonly textNodes: NonNullable<CanvasRetypeTarget["textNodes"]>;
+} | null {
   const textNodes: NonNullable<CanvasRetypeTarget["textNodes"]>[number][] = [];
   let text = "";
   const visit = (node: HtmlElement): boolean => {
@@ -46,9 +48,24 @@ export function canvasRetypeTarget(
     }
     return true;
   };
-  return visit(element) && textNodes.length > 0
-    ? { text, textNodeIndex: null, textNodes }
-    : null;
+  return visit(element) ? { text, textNodes } : null;
+}
+
+export function canvasRetypeTarget(
+  element: HtmlElement,
+): CanvasRetypeTarget | null {
+  const found = elementText(element);
+  return found === null || found.textNodes.length === 0
+    ? null
+    : { ...found, textNodeIndex: null };
+}
+
+/** Whether the element's whole text is `text`; an emptied one has none left. */
+export function canvasElementHasText(
+  element: HtmlElement,
+  text: string,
+): boolean {
+  return elementText(element)?.text === text;
 }
 
 export function canvasRetypeEdit(
