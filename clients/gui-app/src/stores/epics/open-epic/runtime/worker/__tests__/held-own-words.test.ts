@@ -7,7 +7,11 @@ import {
   type CapturedRendererBodyCut,
   type RendererBodyCutRef,
 } from "../renderer-body-cut";
-import { stageBodyObligation } from "../stage-artifact-body-replay";
+import {
+  stageArtifactBodyReplay,
+  stageBodyObligation,
+} from "../stage-artifact-body-replay";
+import type { BodyBlockTarget } from "@/lib/editor/place-uncovered-body-changes";
 import { BodyCarryAttempt, OwedBodyWork } from "../owed-body-work";
 import { stageBodyCarries } from "../stage-body-carries";
 
@@ -1656,6 +1660,34 @@ describe.each(paths)(
   },
 );
 
+it("counts text that reads like the hard break it replaced as written", () => {
+  const writer = writerOf([P("alpha")]);
+  hardBreakAt(writer.doc, [0]);
+  const head = copy(writer.doc, 201);
+  writer.edit(() =>
+    withParagraph(writer.doc, [0], (paragraph) => {
+      paragraph.delete(1, 1);
+      paragraph.insert(1, [new Y.XmlText("<hardBreak></>")]);
+    }),
+  );
+  const translated = new Map<string, BodyBlockTarget>();
+  const staged = stageArtifactBodyReplay(
+    artifactId,
+    head,
+    writer.held[0].capture,
+    {
+      previous: new Map(),
+      translated,
+      later: undefined,
+      last: undefined,
+      served: () => true,
+      client: undefined,
+    },
+  );
+  expect(staged.kind).toBe("placed");
+  expect([...translated.values()].map(({ text }) => text)).toEqual(["write"]);
+});
+
 describe("a carry from an empty document", () => {
   /** The writer's carry onto `head`, with the server's copy known or not. */
   function carryOnto(
@@ -1713,3 +1745,271 @@ describe("a carry from an empty document", () => {
     expect(update).not.toBeNull();
   });
 });
+
+describe.each(paths)(
+  "a block the writer typed in while another person changed what is around it, on the %s path",
+  (path) => {
+    const heading = (text: string): Node => ({ name: "heading", text });
+    const code = (text: string): Node => ({ name: "codeBlock", text });
+    const rows = (...texts: string[]): Node => ({
+      name: "table",
+      children: texts.flatMap((text) => table(text, "end").children ?? []),
+    });
+    /** Each kind of block with a text in it, and the way to that text. */
+    const kinds: readonly (readonly [
+      string,
+      (text: string) => Node,
+      readonly number[],
+    ])[] = [
+      ["paragraph", P, []],
+      ["heading", heading, []],
+      ["code block", code, []],
+      ["list", (text) => list("one", text, "two"), [1, 0]],
+      ["table", (text) => rows("one", text), [1, 0, 0]],
+    ];
+    const others = {
+      "added one like it directly above": (above, own, added) => [
+        above,
+        added,
+        own,
+      ],
+      "added a paragraph directly above": (above, own) => [
+        above,
+        P("a note"),
+        own,
+      ],
+      "added two directly above": (above, own, added) => [
+        above,
+        added,
+        P("a note"),
+        own,
+      ],
+      "deleted the one above": (_, own) => [own],
+    } satisfies Record<
+      string,
+      (above: Node, own: Node, added: Node) => readonly Node[]
+    >;
+    const body = (blocks: readonly Node[]): Node[] => [
+      P("Intro"),
+      ...blocks,
+      P("Last"),
+    ];
+
+    it("keeps the typing in its list where they changed the first and last item and added another list below", () => {
+      const writer = writerOf(body([list("alpha", "bravo", "charlie")]));
+      writer.type([1, 1, 0], " local");
+      const others = list("alarm", "delta", "echo");
+      const head = replica(201, body([list("first", "bravo", "last"), others]));
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after)).toEqual(
+        body([list("first", "bravo local", "last"), others]).map(html),
+      );
+    });
+
+    it("counts an item that stands twice in its list once in another list", () => {
+      const writer = writerOf(body([list("one", "one")]));
+      writer.type([1, 1, 0], " local");
+      const others = list("one", "zzz");
+      const head = replica(201, body([list("two", "two"), others]));
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after).slice(2)).toEqual([html(others), html(P("Last"))]);
+      expect(shape(after)[1]).toContain("one local");
+    });
+
+    it("stays one where a retyped item had arrived and a list like the old one stands below it", () => {
+      const writer = writerOf(body([list("alpha")]));
+      writer.edit(() =>
+        withParagraph(writer.doc, [1, 0, 0], (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.delete(0, leaf.length);
+          leaf.insert(0, "omega");
+        }),
+      );
+      const nodes = body([list("omega"), list("alpha", "other")]);
+      const { after } = stage(
+        path,
+        replica(201, nodes),
+        writer.held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual(nodes.map(html));
+    });
+
+    const single = {
+      paragraph: P,
+      heading,
+      "code block": code,
+      list: (text: string) => list(text),
+    };
+    const changesOfKind: readonly (readonly [
+      keyof typeof single,
+      keyof typeof single,
+    ])[] = [
+      ["paragraph", "heading"],
+      ["paragraph", "code block"],
+      ["paragraph", "list"],
+      ["heading", "paragraph"],
+      ["code block", "paragraph"],
+      ["list", "paragraph"],
+    ];
+    describe.each(changesOfKind)("a %s the writer made a %s", (from, to) => {
+      const change = (keys: string): Writer => {
+        const writer = writerOf(body([single[from]("alpha")]));
+        writer.edit(() => {
+          const fragment = writer.doc.getXmlFragment(bodyName);
+          fragment.delete(1, 1);
+          fragment.insert(1, [build(single[to]("alpha"))]);
+        });
+        writer.type(to === "list" ? [1, 0, 0] : [1], keys);
+        return writer;
+      };
+
+      it.each([
+        ["an empty one", ""],
+        ["a filled one", "other"],
+        ["one that begins alike", "apple"],
+      ])(
+        "stays one where it had arrived and %s of the old kind stands below it",
+        (_name, text) => {
+          for (const keys of ["", " local"]) {
+            const nodes = body([
+              single[to](`alpha${keys}`),
+              single[from](text),
+            ]);
+            const { after } = stage(
+              path,
+              replica(201, nodes),
+              change(keys).held,
+              new OwedBodyWork(),
+            );
+            expect(shape(after)).toEqual(nodes.map(html));
+          }
+        },
+      );
+
+      // A paragraph is matched by its text first, any other block by its place.
+      it.runIf(from === "paragraph")(
+        "is made where it had not arrived and another person has the same one above",
+        () => {
+          const above = single[to]("alpha");
+          const { after } = stage(
+            path,
+            replica(201, body([above, single[from]("alpha")])),
+            change("").held,
+            new OwedBodyWork(),
+          );
+          expect(shape(after)).toEqual(body([above, above]).map(html));
+        },
+      );
+
+      it.runIf(from !== "paragraph")(
+        "stays one where it had arrived and a copy of the old one was pasted below it",
+        () => {
+          const nodes = body([
+            single[to]("alpha local"),
+            single[from]("alpha"),
+          ]);
+          const { after } = stage(
+            path,
+            replica(201, nodes),
+            change(" local").held,
+            new OwedBodyWork(),
+          );
+          expect(shape(after)).toEqual(nodes.map(html));
+        },
+      );
+
+      it("is made where it had not arrived and one of the new kind stands below it", () => {
+        const below = single[to]("apple");
+        const { after } = stage(
+          path,
+          replica(201, body([single[from]("alpha"), below])),
+          change(" local").held,
+          new OwedBodyWork(),
+        );
+        expect(shape(after)).toEqual(
+          body([single[to]("alpha local"), below]).map(html),
+        );
+      });
+    });
+
+    describe.each(kinds)("a %s", (_, block, at) => {
+      const above = block("ship it");
+      const added = block("ask again");
+      const typeIn = (keys: string): Writer => {
+        const writer = writerOf(body([above, block("alpha bravo")]));
+        writer.type([2, ...at], keys);
+        return writer;
+      };
+
+      it.each(Object.entries(others))(
+        "takes the typing and stays one where they %s",
+        (_name, change) => {
+          const writer = typeIn(" local");
+          const head = replica(
+            201,
+            body(change(above, block("alpha bravo"), added)),
+          );
+          const { after } = stage(path, head, writer.held, new OwedBodyWork());
+          expect(shape(after)).toEqual(
+            body(change(above, block("alpha bravo local"), added)).map(html),
+          );
+        },
+      );
+
+      it.each(Object.entries(others))(
+        "stays one where the typing had arrived and they %s",
+        (_name, change) => {
+          const writer = typeIn(" local");
+          const nodes = body(change(above, block("alpha bravo local"), added));
+          const { after } = stage(
+            path,
+            replica(201, nodes),
+            writer.held,
+            new OwedBodyWork(),
+          );
+          expect(shape(after)).toEqual(nodes.map(html));
+        },
+      );
+
+      // A paragraph is matched by its text first, so there the copy takes it.
+      it.runIf(block !== P)(
+        "leaves a copy of its earlier text alone that they pasted directly below",
+        () => {
+          for (const arrived of [" lo", " local"]) {
+            const writer = typeIn(" local");
+            const copied = block("alpha bravo");
+            const { after } = stage(
+              path,
+              replica(
+                201,
+                body([above, block(`alpha bravo${arrived}`), copied]),
+              ),
+              writer.held,
+              new OwedBodyWork(),
+            );
+            expect(shape(after)).toEqual(
+              body([above, block("alpha bravo local"), copied]).map(html),
+            );
+          }
+        },
+      );
+
+      it("leaves a copy of its earlier text alone that they added elsewhere", () => {
+        const writer = typeIn(" local");
+        const nodes = [
+          ...body([above, block("alpha bravo local")]),
+          block("alpha bravo"),
+        ];
+        const { after } = stage(
+          path,
+          replica(201, nodes),
+          writer.held,
+          new OwedBodyWork(),
+        );
+        expect(shape(after)).toEqual(nodes.map(html));
+      });
+    });
+  },
+);

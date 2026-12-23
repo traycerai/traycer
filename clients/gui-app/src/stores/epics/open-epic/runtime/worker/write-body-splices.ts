@@ -333,9 +333,11 @@ function recordPeerMatch(
     });
 }
 
-/** The characters and elements in `node`, without formatting or attributes. */
+/** The characters and elements in `node`, without formatting or attributes.
+ * Characters are escaped: a person can type what reads like an element. */
 function contentOf(node: Y.XmlElement | Y.XmlText): string {
-  if (node instanceof Y.XmlText) return characterText(node);
+  if (node instanceof Y.XmlText)
+    return characterText(node).replaceAll("&", "&amp;").replaceAll("<", "&lt;");
   const inner = node
     .toArray()
     .map((child) =>
