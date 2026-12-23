@@ -1,15 +1,17 @@
 import {
   memo,
   use,
+  useEffect,
   useId,
   useRef,
   type DragEventHandler,
+  type MouseEvent,
   type PointerEvent,
   type ReactNode,
   type RefCallback,
   type RefObject,
 } from "react";
-import { ImageIcon } from "lucide-react";
+import { ImageIcon, Maximize2, Minimize2 } from "lucide-react";
 
 import { FILE_DROP_OVERLAY_CONTENT } from "@/components/home/composer/composer-drop-overlay-content";
 import { ComposerMenu } from "@/components/chat/composer/menu/composer-menu";
@@ -19,19 +21,28 @@ import { ComposerFocusSurfaceContext } from "@/components/home/composer/composer
 import { ComposerTopJoinContext } from "@/components/home/composer/composer-top-join-context";
 import { ComposerNarrowProvider } from "@/components/home/composer/composer-narrow-context";
 import { useComposerNarrowObserver } from "@/components/home/composer/composer-narrow-hooks";
-import { useComposerEditorOverflow } from "@/components/home/composer/use-composer-editor-overflow";
+import {
+  useComposerEditorOverflow,
+  type ComposerScrollFade,
+} from "@/components/home/composer/use-composer-editor-overflow";
 import { useComposerSheetPin } from "@/components/home/composer/use-composer-sheet-pin";
+import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
+import { ShortcutHint } from "@/components/ui/shortcut-hint";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { mentionProviderRegistry } from "@/lib/composer/mentions";
 import type { FileTransferDragOverlayVariant } from "@/lib/files/file-transfer-paths";
+import { isMac } from "@/lib/keybindings/platform";
+import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 
 /**
- * The phone composer's two sizes: in flow under the content, or a sheet over
- * it. The surface that owns the editor owns this too, so it can drop back to
- * the compact size the moment a message is sent.
+ * The composer's two sizes: in flow under the content, or a sheet over it.
+ * The surface that owns the editor owns this too, so it can drop back to the
+ * compact size the moment a message is sent.
  */
 export interface ComposerExpansion {
   readonly expanded: boolean;
@@ -274,6 +285,166 @@ function ComposerExpandButton({
   );
 }
 
+/** Keeps clicking the desktop expand/collapse controls from blurring the editor. */
+function preventFocusLoss(event: MouseEvent<HTMLButtonElement>): void {
+  event.preventDefault();
+}
+
+/**
+ * Whether an inner popover, menu or modal dialog is open above the sheet, so
+ * Escape closes that layer first rather than collapsing the composer under it.
+ */
+function hasOpenFloatingLayer(): boolean {
+  return (
+    document.querySelector(
+      "[data-radix-popper-content-wrapper] [data-state='open']:not([role='tooltip']), [role='dialog'][data-state='open']",
+    ) !== null
+  );
+}
+
+function isDesktopExpandShortcut(event: globalThis.KeyboardEvent): boolean {
+  const modPressed = isMac()
+    ? event.metaKey && !event.ctrlKey
+    : event.ctrlKey && !event.metaKey;
+  return (
+    modPressed &&
+    event.shiftKey &&
+    !event.altKey &&
+    event.key.toLowerCase() === "e"
+  );
+}
+
+function useDesktopComposerExpansionKeys(params: {
+  readonly enabled: boolean;
+  readonly expanded: boolean;
+  readonly overflows: boolean;
+  readonly sheetRef: RefObject<HTMLDivElement | null>;
+  readonly pickerStore: ComposerPickerStore;
+  readonly onExpandedChange: ((expanded: boolean) => void) | null;
+}): void {
+  const {
+    enabled,
+    expanded,
+    overflows,
+    sheetRef,
+    pickerStore,
+    onExpandedChange,
+  } = params;
+  useEffect(() => {
+    if (!enabled || onExpandedChange === null) return;
+    if (!expanded && !overflows) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.defaultPrevented) return;
+      if (event.key === "Escape" && expanded) {
+        if (pickerStore.getState().open || hasOpenFloatingLayer()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onExpandedChange(false);
+        return;
+      }
+      if (!isDesktopExpandShortcut(event)) return;
+      const shell = sheetRef.current;
+      const active = document.activeElement;
+      if (shell === null || active === null || !shell.contains(active)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onExpandedChange(!expanded);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [enabled, expanded, overflows, sheetRef, pickerStore, onExpandedChange]);
+}
+
+/**
+ * Quiet corner trigger shown on desktop only once the draft overflows its
+ * compact cap, keeping short prompts free of extra chrome.
+ */
+function DesktopComposerExpandButton({
+  onExpandedChange,
+}: {
+  readonly onExpandedChange: (expanded: boolean) => void;
+}): ReactNode {
+  return (
+    <TooltipWrapper
+      label={
+        <>
+          <span>Expand composer</span>
+          <ShortcutHint>
+            <Kbd size="xs">{isMac() ? "⇧⌘E" : "Ctrl+Shift+E"}</Kbd>
+          </ShortcutHint>
+        </>
+      }
+      side="left"
+      sideOffset={6}
+      align="center"
+    >
+      <Button
+        type="button"
+        variant="muted"
+        size="icon-xs"
+        data-composer-expand-button=""
+        aria-expanded={false}
+        aria-label="Expand composer"
+        onMouseDown={preventFocusLoss}
+        onClick={() => onExpandedChange(true)}
+        className="absolute right-2 top-2 z-30 group-has-[[data-composer-utility-overlay]:not(:empty)]/composer-shell:top-3.5"
+      >
+        <Maximize2 aria-hidden />
+      </Button>
+    </TooltipWrapper>
+  );
+}
+
+/**
+ * Top bar of the desktop expanded sheet: names the mode and holds the collapse
+ * control so it stays fixed above the scrolling draft.
+ */
+function DesktopComposerSheetHeader({
+  onExpandedChange,
+}: {
+  readonly onExpandedChange: (expanded: boolean) => void;
+}): ReactNode {
+  return (
+    <div
+      data-composer-sheet-header=""
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-4 py-2"
+    >
+      <span className="text-ui-xs text-muted-foreground">Expanded draft</span>
+      <TooltipWrapper
+        label={
+          <>
+            <span>Collapse composer</span>
+            <ShortcutHint>
+              <Kbd size="xs">Esc</Kbd>
+            </ShortcutHint>
+          </>
+        }
+        side="left"
+        sideOffset={6}
+        align="center"
+      >
+        <Button
+          type="button"
+          variant="muted"
+          size="xs"
+          data-composer-expand-button=""
+          aria-expanded
+          aria-label="Collapse composer"
+          onMouseDown={preventFocusLoss}
+          onClick={() => onExpandedChange(false)}
+        >
+          <ShortcutHint>
+            <Kbd size="xs">Esc</Kbd>
+          </ShortcutHint>
+          <Minimize2 aria-hidden />
+        </Button>
+      </TooltipWrapper>
+    </div>
+  );
+}
+
 /**
  * The draft's column: the attachments above the editor, and the editor. On the
  * focus layout's one row it sits beside Send and carries `draftGrabber`; in
@@ -283,20 +454,24 @@ function ComposerEditorFrame(props: {
   readonly ref: RefCallback<HTMLDivElement>;
   readonly focusRow: boolean;
   readonly expanded: boolean;
+  readonly scrollFade: ComposerScrollFade;
+  readonly reserveCornerSpace: boolean;
   readonly attachmentsStrip: ReactNode;
   readonly editor: ReactNode;
   readonly draftGrabber: ReactNode;
 }): ReactNode {
-  const { focusRow, expanded, ref } = props;
+  const { focusRow, expanded, scrollFade, reserveCornerSpace, ref } = props;
   return (
     <div
       ref={ref}
       data-composer-editor-frame=""
+      data-scroll-fade={scrollFade === "none" ? undefined : scrollFade}
       data-layout-passive
       className={cn(
         focusRow
           ? "relative min-w-0 flex-1 px-3 [&_[data-composer-editor]]:max-h-10 [&_[data-composer-editor]]:py-2 [&_[data-composer-editor]]:no-scrollbar"
           : "px-4 pt-4",
+        !focusRow && reserveCornerSpace && "pr-10",
         expanded &&
           "min-h-0 flex-1 overflow-y-auto overscroll-y-contain [&_[data-composer-editor]]:max-h-none",
       )}
@@ -342,19 +517,19 @@ export interface ComposerAreaProps {
   readonly attachmentsStrip: ReactNode;
   readonly editor: ReactNode;
   readonly toolbar: ReactNode | null;
-  /** The phone pull gesture and sheet state; `null` renders the card in flow only. */
+  /** Sheet expansion state for chat and landing composers; `null` renders the card in flow only. */
   readonly expansion: ComposerExpansion | null;
 }
 
 /**
- * Where the open sheet sits. A BROWSER's keyboard (iOS Safari overlays it and
- * leaves `--keyboard-inset` at 0, so the surface still runs under it) lifts
- * the sheet's bottom by the measured cover. The installed app measures the
- * same cover but its shell already subtracts it, so there this stays out of
- * the way. Mounted only while the sheet is open: measuring the cover lays the
- * document out, and a closed composer has no use for it.
+ * Where the open phone sheet sits. A BROWSER's keyboard (iOS Safari overlays it
+ * and leaves `--keyboard-inset` at 0, so the surface still runs under it) lifts
+ * the sheet's bottom by the measured cover. The installed app measures the same
+ * cover but its shell already subtracts it, so there this stays out of the way.
+ * Mounted only while the phone sheet is open: measuring the cover lays the
+ * document out, and a closed or desktop composer has no use for it.
  */
-function ComposerSheetSlot({
+function PhoneComposerSheetSlot({
   slotRef,
 }: {
   readonly slotRef: RefObject<HTMLDivElement | null>;
@@ -369,9 +544,168 @@ function ComposerSheetSlot({
           ? { bottom: `calc(${browserKeyboardInset}px + 1rem)` }
           : undefined
       }
-      className="absolute inset-x-4 top-2 bottom-[calc(max(0px,var(--safe-area-inset-bottom)-var(--keyboard-inset))+1rem)]"
+      className="pointer-events-none absolute inset-x-4 top-2 bottom-[calc(max(0px,var(--safe-area-inset-bottom)-var(--keyboard-inset))+1rem)]"
     />
   );
+}
+
+/**
+ * Where the open desktop sheet sits inside its tile or landing surface: centred
+ * to the reading-width column (or `max-w-4xl` in comfortable mode) so wide
+ * monitors keep a readable measure while split panes stay fluid.
+ */
+function DesktopComposerSheetSlot({
+  slotRef,
+}: {
+  readonly slotRef: RefObject<HTMLDivElement | null>;
+}): ReactNode {
+  const readingWidth = useReadingWidthStyle();
+  return (
+    <div
+      ref={slotRef}
+      data-composer-sheet-slot=""
+      style={{ maxWidth: readingWidth.maxWidth }}
+      className={cn(
+        "pointer-events-none absolute inset-x-4 top-3 bottom-4 mx-auto w-[calc(100%-2rem)]",
+        readingWidth.maxWidth === undefined ? "max-w-4xl" : undefined,
+      )}
+    />
+  );
+}
+
+function ComposerSheetBackdrop({
+  slotRef,
+  phoneLayout,
+  onDismiss,
+}: {
+  readonly slotRef: RefObject<HTMLDivElement | null>;
+  readonly phoneLayout: boolean;
+  readonly onDismiss: (() => void) | null;
+}): ReactNode {
+  return (
+    <div
+      aria-hidden
+      data-composer-sheet-backdrop=""
+      onPointerDown={
+        onDismiss === null
+          ? undefined
+          : (event) => {
+              if (event.target !== event.currentTarget) return;
+              event.preventDefault();
+              onDismiss();
+            }
+      }
+      className={cn(
+        "fixed inset-0 z-40",
+        phoneLayout
+          ? "bg-canvas/60"
+          : "pointer-events-auto bg-canvas/70 backdrop-blur-xs",
+      )}
+    >
+      {phoneLayout ? (
+        <PhoneComposerSheetSlot slotRef={slotRef} />
+      ) : (
+        <DesktopComposerSheetSlot slotRef={slotRef} />
+      )}
+    </div>
+  );
+}
+
+function ComposerExpansionChrome(props: {
+  readonly phoneLayout: boolean;
+  readonly expansion: ComposerExpansion | null;
+  readonly pull: ComposerPull;
+  readonly focusRow: boolean;
+  readonly overflows: boolean;
+}): ReactNode {
+  const { phoneLayout, expansion, pull, focusRow, overflows } = props;
+  if (expansion === null) return null;
+  if (phoneLayout) {
+    return (
+      <>
+        <ComposerGrabber
+          pull={pull}
+          focusRow={focusRow}
+          expanded={expansion.expanded}
+          overflows={overflows}
+        />
+        <ComposerExpandButton {...expansion} />
+      </>
+    );
+  }
+  if (expansion.expanded) {
+    return (
+      <DesktopComposerSheetHeader
+        onExpandedChange={expansion.onExpandedChange}
+      />
+    );
+  }
+  if (!overflows) return null;
+  return (
+    <DesktopComposerExpandButton
+      onExpandedChange={expansion.onExpandedChange}
+    />
+  );
+}
+
+function composerShellClassName(
+  expanded: boolean,
+  focusRow: boolean,
+  topJoin: "frame" | "tab" | null,
+): string {
+  return cn(
+    "group/composer-shell relative rounded-lg bg-foreground/3 ring-1 ring-border ring-inset focus-within:ring-ring/30",
+    // Square where the dock stands on the card; the open sheet lifts away from
+    // it and keeps every corner.
+    !expanded && topJoin === "frame" && "rounded-t-none",
+    !expanded && topJoin === "tab" && "rounded-se-none",
+    focusRow && "flex items-center",
+    // The sheet fills the SURFACE the card sits on, by taking the box of the
+    // slot above (`useComposerSheetPin`). The slot is `fixed`, so it does not
+    // depend on the positioned wrappers between it and that surface, and both
+    // surfaces that mount it are layout roots - the canvas tile host transforms
+    // its tile, the landing surface is `contain-layout` - so "fixed" resolves
+    // against them, under the app header, rather than against the viewport. The
+    // bottom clears the home indicator only while the keyboard is down: with it
+    // up, the surface already ends at the keyboard (the shell's safe-height
+    // tokens subtract it), and the inset dwarfs the indicator's, so the max is
+    // 0. The frame takes the scroll so the toolbar stays put. The top eases to
+    // where a released pull sends it, and keeps up with the finger while the
+    // pull lasts.
+    expanded &&
+      "absolute z-40 flex flex-col bg-card shadow-lg transition-[top] duration-200 data-composer-pulling:transition-none",
+  );
+}
+
+function resolveComposerExpansionMode(params: {
+  readonly phoneLayout: boolean;
+  readonly expansion: ComposerExpansion | null;
+  readonly focusLayout: boolean;
+  readonly overflows: boolean;
+  readonly scrollFade: ComposerScrollFade;
+}): {
+  readonly expanded: boolean;
+  readonly phoneExpandable: boolean;
+  readonly desktopExpandable: boolean;
+  readonly focusRow: boolean;
+  readonly showDesktopExpandCorner: boolean;
+  readonly frameScrollFade: ComposerScrollFade;
+  readonly onExpandedChange: ((expanded: boolean) => void) | null;
+} {
+  const { phoneLayout, expansion, focusLayout, overflows, scrollFade } = params;
+  const expanded = expansion?.expanded === true;
+  const phoneExpandable = phoneLayout && expansion !== null;
+  const desktopExpandable = !phoneLayout && expansion !== null;
+  const focusRow = focusLayout && !expanded;
+  return {
+    expanded,
+    phoneExpandable,
+    desktopExpandable,
+    focusRow,
+    showDesktopExpandCorner: desktopExpandable && !expanded && overflows,
+    frameScrollFade: !expanded && !focusRow ? scrollFade : "none",
+    onExpandedChange: expansion?.onExpandedChange ?? null,
+  };
 }
 
 function ComposerAreaImpl({
@@ -384,23 +718,47 @@ function ComposerAreaImpl({
   expansion,
 }: ComposerAreaProps): ReactNode {
   const composerSurfaceId = useId();
-  const expanded = expansion?.expanded === true;
+  const phoneLayout = useIsMobileViewport();
   // One row, the editor beside Send. A draft pulled open as a sheet keeps the
   // sheet, which is how a long draft gets its room back. The same elements
   // restyle, so the editor keeps its focus.
-  const focusRow = use(ComposerFocusLayoutContext) && !expanded;
+  const focusLayout = use(ComposerFocusLayoutContext);
   const topJoin = use(ComposerTopJoinContext);
-  const { slotRef, sheetRef } = useComposerSheetPin(expanded);
-  const pull = useComposerPull(expansion);
-  const { ref: frameRef, overflows } = useComposerEditorOverflow(
-    expansion !== null,
-  );
+  const {
+    ref: frameRef,
+    overflows,
+    scrollFade,
+  } = useComposerEditorOverflow(expansion !== null);
+  const mode = resolveComposerExpansionMode({
+    phoneLayout,
+    expansion,
+    focusLayout,
+    overflows,
+    scrollFade,
+  });
+  const { slotRef, sheetRef } = useComposerSheetPin(mode.expanded);
+  const pull = useComposerPull(mode.phoneExpandable ? expansion : null);
+
+  useDesktopComposerExpansionKeys({
+    enabled: mode.desktopExpandable,
+    expanded: mode.expanded,
+    overflows,
+    sheetRef,
+    pickerStore,
+    onExpandedChange: mode.onExpandedChange,
+  });
+
+  const dismissDesktopSheet =
+    mode.desktopExpandable && mode.onExpandedChange !== null
+      ? () => mode.onExpandedChange?.(false)
+      : null;
+
   return (
     <ComposerFocusSurfaceContext value={composerSurfaceId}>
       <div className="relative">
         <ComposerMenu
           pickerStore={pickerStore}
-          replyRow={focusRow ? sheetRef : null}
+          replyRow={mode.focusRow ? sheetRef : null}
           menuCopy={mentionProviderRegistry.menuCopy}
           listboxId={null}
         />
@@ -408,77 +766,55 @@ function ComposerAreaImpl({
           pseudo-element: a negative-z child paints above its parent's
           background. Same layer as the sheet, earlier in the DOM, so the
           sheet paints over it. */}
-        {expanded ? (
-          <div
-            aria-hidden
-            data-composer-sheet-backdrop=""
-            className="fixed inset-0 z-40 bg-canvas/60"
-          >
-            <ComposerSheetSlot slotRef={slotRef} />
-          </div>
+        {mode.expanded ? (
+          <ComposerSheetBackdrop
+            slotRef={slotRef}
+            phoneLayout={phoneLayout}
+            onDismiss={dismissDesktopSheet}
+          />
         ) : null}
         <div
           ref={sheetRef}
           data-composer-shell=""
-          data-composer-expanded={expanded ? "" : undefined}
-          data-composer-focus-row={focusRow ? "" : undefined}
-          {...pull.carry}
-          className={cn(
-            "group/composer-shell relative rounded-lg bg-foreground/3 ring-1 ring-border ring-inset focus-within:ring-ring/30",
-            // Square where the dock stands on the card; the open sheet lifts
-            // away from it and keeps every corner.
-            !expanded && topJoin === "frame" && "rounded-t-none",
-            !expanded && topJoin === "tab" && "rounded-se-none",
-            focusRow && "flex items-center",
-            // The sheet fills the SURFACE the card sits on, by taking the box
-            // of the slot above (`useComposerSheetPin`). The slot is `fixed`, so
-            // it does not depend on the positioned wrappers between it and
-            // that surface, and both surfaces that mount it are layout roots -
-            // the canvas tile host transforms its tile, the landing surface is
-            // `contain-layout` - so "fixed" resolves against them, under the
-            // app header, rather than against the viewport. The bottom clears
-            // the home indicator only while the keyboard is down: with it up,
-            // the surface already ends at the keyboard (the shell's
-            // safe-height tokens subtract it), and the inset dwarfs the
-            // indicator's, so the max is 0. The frame takes the scroll so the
-            // toolbar stays put. The top eases to where a released pull sends
-            // it, and keeps up with the finger while the pull lasts.
-            expanded &&
-              "absolute z-40 flex flex-col bg-card shadow-lg transition-[top] duration-200 data-composer-pulling:transition-none",
+          data-composer-expanded={mode.expanded ? "" : undefined}
+          data-composer-focus-row={mode.focusRow ? "" : undefined}
+          {...(mode.phoneExpandable ? pull.carry : undefined)}
+          className={composerShellClassName(
+            mode.expanded,
+            mode.focusRow,
+            topJoin,
           )}
         >
           {overlay}
-          {expansion === null ? null : (
-            <>
-              <ComposerGrabber
-                pull={pull}
-                focusRow={focusRow}
-                expanded={expanded}
-                overflows={overflows}
-              />
-              <ComposerExpandButton {...expansion} />
-            </>
-          )}
+          <ComposerExpansionChrome
+            phoneLayout={phoneLayout}
+            expansion={expansion}
+            pull={pull}
+            focusRow={mode.focusRow}
+            overflows={overflows}
+          />
           <div
             data-composer-utility-overlay=""
             className={cn(
               "absolute right-3 top-0 z-40 -translate-y-1/2 empty:hidden",
-              expanded && "hidden",
+              mode.expanded && "hidden",
             )}
           >
             {utilityRail}
           </div>
           <ComposerEditorFrame
             ref={frameRef}
-            focusRow={focusRow}
-            expanded={expanded}
+            focusRow={mode.focusRow}
+            expanded={mode.expanded}
+            scrollFade={mode.frameScrollFade}
+            reserveCornerSpace={mode.showDesktopExpandCorner}
             attachmentsStrip={attachmentsStrip}
             editor={editor}
             draftGrabber={
-              expansion === null ? null : <ComposerDraftGrabber pull={pull} />
+              mode.phoneExpandable ? <ComposerDraftGrabber pull={pull} /> : null
             }
           />
-          <ComposerFocusLayoutContext value={focusRow}>
+          <ComposerFocusLayoutContext value={mode.focusRow}>
             {toolbar}
           </ComposerFocusLayoutContext>
         </div>
@@ -505,11 +841,9 @@ interface ComposerShellProps {
   /** Slot for the bottom toolbar (model/reasoning/permission/send). */
   readonly toolbar: ReactNode;
   /**
-   * Lets the phone layout open the composer as a sheet over the surface (a
-   * pull on the card's top edge).
-   * Honoured only in the phone layout;
-   * a desktop window has room for the card to grow in place. `null` for a
-   * composer that already sits in an overlay of its own.
+   * Lets chat and landing composers open as a sheet over their surface: a pull
+   * on the top edge on phone, or an overflow expand button + shortcut on
+   * desktop. `null` for a composer that already sits in an overlay of its own.
    */
   readonly expansion: ComposerExpansion | null;
 }
@@ -529,7 +863,6 @@ function ComposerShellImpl(props: ComposerShellProps) {
     expansion,
   } = props;
 
-  const phoneLayout = useIsMobileViewport();
   const { ref: narrowRef, isNarrow } = useComposerNarrowObserver();
   const overlayContent =
     dragOverlayVariant === null
@@ -560,7 +893,7 @@ function ComposerShellImpl(props: ComposerShellProps) {
           attachmentsStrip={attachmentsStrip}
           editor={editor}
           toolbar={toolbar}
-          expansion={phoneLayout ? expansion : null}
+          expansion={expansion}
         />
       </div>
     </ComposerNarrowProvider>
