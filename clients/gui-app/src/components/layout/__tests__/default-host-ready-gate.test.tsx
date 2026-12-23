@@ -1467,7 +1467,7 @@ describe("<HostReadyGate />", () => {
     }
 
     it.each(["inside", "after"] as const)(
-      "the authority clock closes the real remote no-peer presentation on recovery %s its deadline",
+      "over a mounted app the authority clock draws only the offline card, and closes it on remote recovery %s its deadline",
       (recoveryTiming) => {
         const { authority, reporterId, incarnationId, remoteHostId } =
           authorityWithConnectingRemote();
@@ -1489,11 +1489,7 @@ describe("<HostReadyGate />", () => {
             hasBeenReady: true,
             hasLocalHost: false,
           });
-          expect(
-            screen
-              .getByTestId("window-host-startup-card")
-              .getAttribute("data-cause"),
-          ).toBe("cold-start");
+          expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
           expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
           if (recoveryTiming === "inside") {
@@ -1502,7 +1498,7 @@ describe("<HostReadyGate />", () => {
               "connecting",
             );
             syncAuthorityStore(authority);
-            expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
+            expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
           } else {
             authority.clock.advance(HOST_STARTING_BUDGET_MS + 1);
             expect(authority.engine.snapshot().noPeerPresentation).toBe(
@@ -1544,7 +1540,7 @@ describe("<HostReadyGate />", () => {
       },
     );
 
-    it("the real narrator closes the post-service offline card when the pool returns", () => {
+    it("the real narrator draws nothing while reconnecting, then closes the post-service offline card when the pool returns", () => {
       const hostId = "computer-that-served";
       const deadHost: HostLeaseSnapshot = {
         hostId,
@@ -1584,11 +1580,7 @@ describe("<HostReadyGate />", () => {
       };
       publishLostComputer("connecting", 2);
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
-      expect(
-        screen
-          .getByTestId("window-host-startup-card")
-          .getAttribute("data-cause"),
-      ).toBe("cold-start");
+      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
       publishLostComputer("offline", 3);
       expect(
         screen
@@ -1613,7 +1605,7 @@ describe("<HostReadyGate />", () => {
       expect(screen.getByRole("main").textContent).toBe("app");
     });
 
-    it("keeps the real startup card at the original 15-second mark after a late pool restart announcement", () => {
+    it("draws nothing over a mounted app at the original 15-second mark after a late pool restart announcement", () => {
       const { authority, reporterId, incarnationId, computerHostId } =
         authorityWithServingComputer(true);
       try {
@@ -1646,7 +1638,7 @@ describe("<HostReadyGate />", () => {
           "connecting",
         );
         syncAuthorityStore(authority);
-        expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
+        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
 
         const announcementDelayMs = 1_000;
         authority.clock.advance(announcementDelayMs);
@@ -1662,14 +1654,14 @@ describe("<HostReadyGate />", () => {
           "connecting",
         );
         syncAuthorityStore(authority);
-        expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
+        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
 
         authority.clock.advance(HOST_STARTING_BUDGET_MS - announcementDelayMs);
         expect(authority.engine.snapshot().noPeerPresentation).toBe(
           "connecting",
         );
         syncAuthorityStore(authority);
-        expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
+        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
         authority.engine.ingestEvidence(
@@ -1766,7 +1758,7 @@ describe("<HostReadyGate />", () => {
       { recoveryPeer: "pool", deadline: "inside" },
       { recoveryPeer: "pool", deadline: "after" },
     ] as const)(
-      "the authority clock keeps the card until $recoveryPeer recovers $deadline its deadline",
+      "over a mounted app the authority clock draws only the offline card until $recoveryPeer recovers $deadline its deadline",
       ({ recoveryPeer, deadline }) => {
         const { authority, reporterId, incarnationId, computerHostId } =
           authorityWithServingComputer(true);
@@ -1804,11 +1796,7 @@ describe("<HostReadyGate />", () => {
             "connecting",
           );
           syncAuthorityStore(authority);
-          expect(
-            screen
-              .getByTestId("window-host-startup-card")
-              .getAttribute("data-cause"),
-          ).toBe("cold-start");
+          expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
 
           if (deadline === "inside") {
             authority.clock.advance(HOST_STARTING_BUDGET_MS - 1);
@@ -1816,7 +1804,7 @@ describe("<HostReadyGate />", () => {
             expect(authority.engine.snapshot().noPeerPresentation).toBe(
               "connecting",
             );
-            expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
+            expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
             expect(screen.queryByTestId("window-host-modal")).toBeNull();
           } else {
             authority.clock.advance(HOST_STARTING_BUDGET_MS);

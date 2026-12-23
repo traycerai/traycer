@@ -5058,51 +5058,55 @@ describe("<WindowHostModalHost />", () => {
       });
     });
 
-    it("draws the startup card, not the dialog, for a slow start", async () => {
-      connectingLocalHost();
-      renderStartPageHost(
-        { ...COLD_START_PRESENTATION, canManageHost: true, stage: "slow" },
-        false,
-        GATE_BLOCKING,
-      );
-
-      await waitFor(() => {
-        expectCardWithoutDialog();
-      });
-    });
-
-    it("draws the startup card, not the dialog, for a provisioning error", async () => {
-      connectingLocalHost();
-      renderStartPageHost(
-        {
+    it.each([
+      ["a slow start", { stage: "slow" as const }],
+      [
+        "a provisioning error",
+        { provisioningError: new Error("bootstrap exited 1") },
+      ],
+      [
+        "a settled ensure failure",
+        { ensureFailure: { message: "the host task is disabled", code: null } },
+      ],
+    ])(
+      "draws nothing over the open page for %s, while the blocked window still gets the card",
+      async (_label, localStart) => {
+        connectingLocalHost();
+        const presentation = {
           ...COLD_START_PRESENTATION,
           canManageHost: true,
-          provisioningError: new Error("bootstrap exited 1"),
-        },
-        false,
-        GATE_BLOCKING,
-      );
+          ...localStart,
+        };
+        const open = renderStartPageHost(presentation, false, GATE_BLOCKING);
+        expect(narratorSurface()).toBeNull();
+        open.unmount();
 
-      await waitFor(() => {
-        expectCardWithoutDialog();
-      });
-    });
+        renderHostWithController(
+          controllerFor(presentation, GATE_BLOCKING),
+          false,
+          undefined,
+        );
+        await waitFor(() => {
+          expectCardWithoutDialog();
+        });
+        expect(screen.getByTestId("window-host-modal-retry")).toBeTruthy();
+      },
+    );
 
-    it("draws the startup card, not the dialog, for a settled ensure failure", async () => {
+    it("draws nothing over a restored task while its computer is slow to start", () => {
       connectingLocalHost();
-      renderStartPageHost(
+      renderHostWithController(
         {
-          ...COLD_START_PRESENTATION,
-          canManageHost: true,
-          ensureFailure: { message: "the host task is disabled", code: null },
+          ...controllerFor(
+            { ...COLD_START_PRESENTATION, canManageHost: true, stage: "slow" },
+            GATE_BLOCKING,
+          ),
+          restoredEditorAwaitingHost: true,
         },
         false,
-        GATE_BLOCKING,
+        undefined,
       );
-
-      await waitFor(() => {
-        expectCardWithoutDialog();
-      });
+      expect(narratorSurface()).toBeNull();
     });
 
     it("draws the startup card, not the dialog, when no host can serve the window", async () => {
@@ -5160,43 +5164,6 @@ describe("<WindowHostModalHost />", () => {
           .getAttribute("data-cause"),
       ).toBe("no-usable-host");
     });
-
-    it.each([
-      ["slow", { stage: "slow" as const }],
-      [
-        "failed",
-        { ensureFailure: { message: "the host task is disabled", code: null } },
-      ],
-    ])(
-      "draws the startup card with Retry for a %s local start while the pool's connecting wait still runs",
-      async (_label, localStart) => {
-        applySnapshot({
-          attached: true,
-          effectiveHostId: null,
-          targetHostId: LOCAL_HOST_ID,
-          servingPeer: null,
-          noPeerPresentation: "connecting",
-          leases: [
-            lease({ hostId: LOCAL_HOST_ID, status: "connecting", dead: null }),
-          ],
-        });
-        renderStartPageHost(
-          { ...COLD_START_PRESENTATION, canManageHost: true, ...localStart },
-          false,
-          GATE_BLOCKING,
-        );
-
-        await waitFor(() => {
-          expectCardWithoutDialog();
-        });
-        expect(
-          screen
-            .getByTestId("window-host-startup-card")
-            .getAttribute("data-cause"),
-        ).toBe("cold-start");
-        expect(screen.getByTestId("window-host-modal-retry")).toBeTruthy();
-      },
-    );
 
     it("draws the startup card with its update action for a host too old to serve, not the dialog", async () => {
       const fixture = await createModalHostRuntimeFixture(

@@ -27,6 +27,7 @@ function narrationInput(
     targetHostId: null,
     leases: [],
     hasBeenServed: false,
+    servedByComputer: false,
     localHostExpected: true,
     discoveryConcluded: false,
     discoveryFailed: false,

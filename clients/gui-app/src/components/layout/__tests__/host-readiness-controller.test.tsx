@@ -237,7 +237,7 @@ describe("pool readiness", () => {
       hasLocalHost: false,
       hasMobileNoHost: true,
       poolBuild: true,
-      servedByPool: true,
+      servedElsewhere: true,
       hasReadySessionFor: () => false,
       leases: [],
       authorityAttached: true,
@@ -964,6 +964,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
         )}
         data-has-been-ready={String(controller.hasBeenDefaultHostReady)}
         data-stage={controller.defaultHostPresentation.stage}
+        data-readiness={controller.readinessFor("default-host", null).kind}
       />
     );
   }
@@ -1085,6 +1086,8 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     readonly initialRestoredChatShown?: boolean;
     readonly deferRemoval: boolean;
     readonly withLandingComposer: boolean;
+    /** Leaves this machine's host start unanswered for the whole test. */
+    readonly localStartPending?: boolean;
     readonly onCommit:
       | ((awaitingHost: boolean, hasBeenReady: boolean) => void)
       | null;
@@ -1120,6 +1123,13 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       initialIdentityKey: "user-1",
       clock: createFakeAuthorityClock(0),
       poolConfigured: true,
+      ...(options.localStartPending === true
+        ? {
+            localHostEnsure: {
+              ensureReady: () => new Promise<never>(() => undefined),
+            },
+          }
+        : {}),
     });
     const authorityClient = createInProcessSelectionAuthorityClient(
       authority.engine,
@@ -1271,6 +1281,37 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
     }
 
+    function serveRemoteHost(): void {
+      const remoteHostId = "remote-serving-host";
+      authority.fleet.publish(
+        authority.identity.current().generation,
+        LOCAL_HOST_ID,
+        [
+          {
+            hostId: LOCAL_HOST_ID,
+            kind: "local",
+            teamOwned: false,
+            route: "relay",
+          },
+          {
+            hostId: remoteHostId,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay",
+          },
+        ],
+      );
+      authority.engine.ingestEvidence(reporterId, incarnationId, {
+        kind: "session",
+        hostId: remoteHostId,
+        sessionId: "remote-session",
+        transition: "established",
+        hostInstanceId: null,
+        transportKind: "remote-relay",
+        at: authority.clock.now(),
+      });
+    }
+
     function loseLocalHost(): void {
       runnerHost.setLocalHost(null);
       const at = authority.clock.now();
@@ -1306,6 +1347,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       connectPool,
       publishFleetTarget,
       serveLocalHost,
+      serveRemoteHost,
       loseLocalHost,
       setStartPageShown: (startPageShown: boolean) => {
         view.rerender(renderTree(startPageShown, false));
@@ -1364,6 +1406,32 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     expect(screen.getByRole("textbox", { name: "Restored draft" })).toBe(
       editor,
     );
+  });
+
+  it("keeps the app ready when another computer takes over from the pool while this machine's host starts", async () => {
+    const scenario = await mountPoolScenario({
+      initialStartPageShown: false,
+      deferRemoval: false,
+      withLandingComposer: false,
+      localStartPending: true,
+      onCommit: null,
+    });
+    act(() => scenario.connectPool());
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-readiness")).toBe("ready");
+    });
+
+    act(() => scenario.serveRemoteHost());
+    await waitFor(() => {
+      expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "remote-serving-host",
+      });
+    });
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
+      LOCAL_HOST_ID,
+    );
+    expect(scenario.probe().getAttribute("data-readiness")).toBe("ready");
   });
 
   it("Timing A: keeps startPageAwaitingHost armed when pool connects during local boot, clears when local host serves, and never re-arms on disconnect", async () => {

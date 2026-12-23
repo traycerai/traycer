@@ -221,9 +221,9 @@ export interface HostReadinessController {
    * Render-adjusted by its owner, like {@link hasBeenDefaultHostReady}, and for
    * the same reason: the gate's output is a function of it. Set once; cleared
    * once, when the wait ends (`startPageWaitEnded`): this machine's host serves
-   * the window, or - with the server pool serving it meanwhile - that host's
-   * start has failed, been removed or gone slow, and the page falls back to the
-   * pool's composer. The pool serving the window does not end it by itself:
+   * the window, or - with the server pool or another computer serving it
+   * meanwhile - that host's start has failed, been removed or gone slow, and the
+   * page falls back to that peer's composer. Being served does not end it by itself:
    * the page keeps its composer until the computer it is waiting for answers.
    *
    * While set the window is past its cold-start block, so navigating off the
@@ -549,14 +549,14 @@ function defaultHostReadiness(args: {
   readonly hasLocalHost: boolean;
   readonly hasMobileNoHost: boolean;
   readonly poolBuild: boolean;
-  readonly servedByPool: boolean;
+  readonly servedElsewhere: boolean;
   readonly hasReadySessionFor: (hostId: string) => boolean;
   readonly leases: readonly HostLeaseSnapshot[];
   readonly authorityAttached: boolean;
 }): SurfaceReadiness {
-  // The pool serving the app makes it ready: it opens in its normal layout
-  // with no computer, and nothing below is a reason to hold it.
-  if (args.servedByPool && args.requestContextUserId !== null) {
+  // Another peer serving the app makes it ready: it opens in its normal layout
+  // without the effective computer, and nothing below is a reason to hold it.
+  if (args.servedElsewhere && args.requestContextUserId !== null) {
     return READY;
   }
   const activeEntry = args.directoryEntries.find(
@@ -605,8 +605,8 @@ export function resolveSurfaceReadiness(args: {
   readonly hasMobileNoHost: boolean;
   /** Whether this build has a server pool address. */
   readonly poolBuild: boolean;
-  /** Whether the authority's serving peer is the pool. */
-  readonly servedByPool: boolean;
+  /** Whether the pool, or a computer other than the effective one, serves. */
+  readonly servedElsewhere: boolean;
   /**
    * Reactive per-host answer to `hasReadyRemoteSession`, threaded from the
    * provider's `useRemoteSessionsPollReadiness` subscription (see
@@ -830,9 +830,9 @@ export function keepsSplashAfterLatch(kind: SurfaceReadiness["kind"]): boolean {
  * as the readers that hold their own surfaces back from under it (toasts, the
  * share nudge) ask it: a narrator-owned wait over an app that is on screen.
  *
- * A Start page that opened before its host never has the dialog: its waits
- * are drawn as the non-modal startup card or not at all (see
- * `NarratingWindowHostModal`).
+ * A Start page that opened before its host never has the dialog: its wait
+ * draws nothing, and a cover that needs an answer is the non-modal startup
+ * card (see `NarratingWindowHostModal`).
  */
 export function narratorDialogOverApp(args: {
   readonly readiness: SurfaceReadiness;

@@ -48,10 +48,10 @@ import { REMOTE_HOST_UPDATE_DESCRIPTION } from "@/lib/host/version-skew-copy";
  * launch is not an interruption, and the modal form here is what made the
  * update toast - and every other toast - visible but dead for the whole of
  * first-run (measured: `pointer-events: none` computed on toast, action and
- * close behind the Radix modal). Once the gate has latched and a real app is
- * mounted, the ∅ verdict renders as {@link WindowHostModal}, the blocking
- * dialog - there the app behind the surface genuinely cannot answer, which is
- * the one situation a modal tells the truth about.
+ * close behind the Radix modal). Once a real app is mounted, a start in
+ * progress draws nothing, the ∅ verdict keeps this card so the editor keeps its
+ * focus, and a door cover renders as {@link WindowHostModal}, the blocking
+ * dialog.
  *
  * Presentation only, and deliberately so - every decision (visible at all,
  * which presentation, which variant, which recovery is even offered) is made

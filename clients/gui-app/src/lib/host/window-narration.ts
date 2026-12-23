@@ -241,7 +241,7 @@ export type WindowNarrationState =
       readonly kind: "narrating";
       readonly cause: WindowNarrationCause;
       readonly variant: WindowNarrationVariant;
-      readonly keepConnectingCard?: true;
+      readonly noPeerWait?: true;
     };
 
 export interface WindowNarrationInput {
@@ -255,6 +255,12 @@ export interface WindowNarrationInput {
    * unreachable computer included. Absent in a build with no pool address.
    */
   readonly servedByPool?: boolean;
+  /**
+   * Whether the authority's serving peer is a computer whose lease is serving,
+   * the effective one or another. While this machine's host starts, a second
+   * computer can serve the window, and that start is then nothing to report.
+   */
+  readonly servedByComputer: boolean;
   /**
    * The authority's card for a window of a pool build that neither a
    * computer nor the pool can serve (see `NoPeerPresentation`): today's
@@ -655,7 +661,7 @@ function noPeerNarration(
         kind: "narrating",
         cause: "cold-start",
         variant: { kind: "offline" },
-        keepConnectingCard: true,
+        noPeerWait: true,
       }
     : {
         kind: "narrating",
@@ -665,6 +671,27 @@ function noPeerNarration(
             ? { kind: "update-client-for-pool" }
             : verdictVariant(scanned, input.discoveryFailed),
       };
+}
+
+/**
+ * What the serving peer or a door cover settles before the arms of
+ * {@link deriveWindowNarration}, or `null` to leave the window to them.
+ */
+function peerOrCoverNarration(
+  input: WindowNarrationInput,
+): WindowNarrationState | null {
+  const doorCover = doorStateCover(input);
+  const pooled = poolBuildNarration(input, doorCover !== null);
+  if (pooled !== null) return pooled;
+  // A cover that needs a person (a sign-in, a team, an update) stays; an
+  // `offline` one would report a computer the window is not waiting on.
+  if (
+    input.servedByComputer &&
+    (doorCover === null || doorCover.variant.kind === "offline")
+  ) {
+    return { kind: "silent" };
+  }
+  return doorCover === null ? null : { kind: "narrating", ...doorCover };
 }
 
 /**
@@ -679,10 +706,8 @@ export function deriveWindowNarration(
   input: WindowNarrationInput,
 ): WindowNarrationState {
   if (!input.attached) return { kind: "silent" };
-  const doorCover = doorStateCover(input);
-  const pooled = poolBuildNarration(input, doorCover !== null);
-  if (pooled !== null) return pooled;
-  if (doorCover !== null) return { kind: "narrating", ...doorCover };
+  const peerOrCover = peerOrCoverNarration(input);
+  if (peerOrCover !== null) return peerOrCover;
   // NOBODY HAS ASKED YET, so nothing may report a verdict. An ∅ derived from a
   // fleet no attempt has concluded for is indistinguishable from an ∅ derived
   // from an account that owns no hosts - both are an empty lease list - and on
@@ -736,7 +761,8 @@ export function deriveWindowNarration(
     // has no clock: it reads a lease status the outage signal can hold for
     // `LOCAL_EXPECTED_OUTAGE_CEILING_MS` (15 minutes), far past the authority's
     // 20-second hold, so anything it hides it can hide for the whole outage. On
-    // `offline` there is nothing to hide - the startup card carries the same
+    // `offline` there is nothing to hide - over a mounted app the start draws
+    // nothing, and on a blocked window the startup card carries the same
     // recovery, promoting to Retry + Open settings at
     // `LOCAL_HOST_SLOW_START_THRESHOLD_MS` and adding Report issue once the
     // install settles in failure - and "Starting Traycer…" is the truer

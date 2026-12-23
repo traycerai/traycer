@@ -125,7 +125,13 @@ export function HostReadinessControllerProvider(props: {
     (state) => state.targetHostId,
   );
   const shellAdmission = useShellLocalPlaneAdmission();
-  const servedByPool = useServingPeerHostId() === POOL_HOST_ID;
+  const servingPeerHostId = useServingPeerHostId();
+  // The pool, or a computer other than the effective one, serves the window
+  // while the effective computer (usually this machine's own) still starts.
+  const servedElsewhere =
+    servingPeerHostId === POOL_HOST_ID ||
+    (servingPeerHostId !== effectiveHostId &&
+      isServingLease(findLease(leases, servingPeerHostId)));
   // The app-wide client, resolved from that id. It used to be the spine, whose
   // answer came from the active slot; P4.2 deleted the slot, so the id-pinned
   // requester is what reports "the effective host, once its row exists".
@@ -249,7 +255,7 @@ export function HostReadinessControllerProvider(props: {
             binding !== null && binding.directory.getCardinality() === "zero"
           }
           poolBuild={readProcessHostRpcTierPlan().pool !== null}
-          servedByPool={servedByPool}
+          servedElsewhere={servedElsewhere}
           lifecycle={lifecycle}
           compatibility={compatibility}
           targetKind={targetKind}
@@ -287,7 +293,7 @@ function HostReadinessControllerContents(props: {
   readonly hasLocalHost: boolean;
   readonly hasMobileNoHost: boolean;
   readonly poolBuild: boolean;
-  readonly servedByPool: boolean;
+  readonly servedElsewhere: boolean;
   readonly lifecycle: HostProvisioningLifecycle;
   readonly compatibility: HostCompatibility;
   readonly targetKind: HostTargetKind;
@@ -350,15 +356,14 @@ function HostReadinessControllerContents(props: {
         hasLocalHost: props.hasLocalHost,
         hasMobileNoHost: props.hasMobileNoHost,
         poolBuild: props.poolBuild,
-        servedByPool: props.servedByPool,
+        servedElsewhere: props.servedElsewhere,
         leases: props.leases,
         authorityAttached: props.authorityAttached,
       });
-      // The pool serving the app is ready whatever this machine's own host is
-      // doing: a desktop whose host is switched off, removed or failed to
-      // start is served like any app with no computer answering.
+      // The pool or another computer serving the app is ready whatever this
+      // machine's own host is doing: switched off, removed or failed to start.
       return scope === "default-host" &&
-        !(props.servedByPool && readiness.kind === "ready")
+        !(props.servedElsewhere && readiness.kind === "ready")
         ? projectDefaultHostReadiness({
             readiness,
             presentation: defaultHostPresentation,
@@ -379,7 +384,7 @@ function HostReadinessControllerContents(props: {
       props.hasLocalHost,
       props.hasMobileNoHost,
       props.poolBuild,
-      props.servedByPool,
+      props.servedElsewhere,
       props.leases,
       props.authorityAttached,
       props.requestContextUserId,
@@ -398,7 +403,7 @@ function HostReadinessControllerContents(props: {
       hasLocalHost: props.hasLocalHost,
       hasMobileNoHost: props.hasMobileNoHost,
       poolBuild: props.poolBuild,
-      servedByPool: false,
+      servedElsewhere: false,
       leases: props.leases,
       authorityAttached: props.authorityAttached,
     });
@@ -437,17 +442,17 @@ function HostReadinessControllerContents(props: {
   if (defaultHostReadiness.kind === "ready" && !hasBeenDefaultHostReady) {
     setHasBeenDefaultHostReady(true);
   }
-  // Evaluated against this machine's own computer readiness (not `servedByPool`'s
+  // Evaluated against this machine's own computer readiness (not `servedElsewhere`'s
   // immediate `ready`), with its own monotonic settle latch: once the computer
-  // has been ready (or its start wait has ended on the pool),
+  // has been ready (or its start wait has ended on another peer),
   // `startPageWaitSettled` latches so a later host restart or switch never
   // re-enters the cold-start Start page wait.
   //
-  // The pool serving the window opens the gate at once, before `startPageShown`
+  // Another peer serving the window opens the gate at once, before `startPageShown`
   // or `removalChecked` settles, so the Start page can mount under it while
   // this machine's host is still starting. The wait arms on that first
-  // pool-served frame too (`poolAwaitingLocalHost`), or the composer would draw
-  // the pool's actions until those settle. A removal answered meanwhile ends
+  // frame too (`peerAwaitingLocalHost`), or the composer would draw that peer's
+  // actions until those settle. A removal answered meanwhile ends
   // the wait through `presentation.removed`.
   const [startPageWaitSettled, setStartPageWaitSettled] =
     useState<boolean>(false);
@@ -456,7 +461,7 @@ function HostReadinessControllerContents(props: {
   const computerReadiness = resolveComputerReadiness();
   const waitEnded = startPageWaitEnded({
     computerReadiness,
-    servedByPool: props.servedByPool,
+    servedElsewhere: props.servedElsewhere,
     localHostServing: isServingLease(
       findLease(props.leases, props.localHostId),
     ),
@@ -468,8 +473,8 @@ function HostReadinessControllerContents(props: {
     setStartPageWaitSettled(true);
   }
   const requestContextRestored = props.requestContextUserId !== null;
-  const poolAwaitingLocalHost =
-    props.servedByPool &&
+  const peerAwaitingLocalHost =
+    props.servedElsewhere &&
     props.shellAdmitted &&
     requestContextRestored &&
     props.targetsThisMachine &&
@@ -477,7 +482,7 @@ function HostReadinessControllerContents(props: {
   const nextStartPageAwaitingHost = startPageAwaitingHost
     ? !waitEnded
     : !nextStartPageWaitSettled &&
-      (poolAwaitingLocalHost ||
+      (peerAwaitingLocalHost ||
         admitsStartPageBeforeHost({
           startPageShown: props.startPageShown,
           shellAdmitted: props.shellAdmitted,
@@ -624,19 +629,19 @@ function authorityAimsAtThisMachine(args: {
 /**
  * Whether a Start page's wait for this machine's host is over
  * (`HostReadinessController.startPageAwaitingHost`): that host serves the
- * window - the default host is ready and not the server pool, or the pool
- * serves the window and this host's lease serves too - or, with the pool
+ * window - the default host is ready and no other peer serves, or another peer
+ * serves the window and this host's lease serves too - or, with another peer
  * serving, this host's start has failed, been removed or gone slow. The page
- * then falls back to the pool's composer rather than wait on a start nothing
- * narrates while the pool serves.
+ * then falls back to that peer's composer rather than wait on a start nothing
+ * narrates while it serves.
  */
 function startPageWaitEnded(args: {
   readonly computerReadiness: SurfaceReadiness;
-  readonly servedByPool: boolean;
+  readonly servedElsewhere: boolean;
   readonly localHostServing: boolean;
   readonly presentation: DefaultHostReadinessPresentation;
 }): boolean {
-  if (!args.servedByPool) return args.computerReadiness.kind === "ready";
+  if (!args.servedElsewhere) return args.computerReadiness.kind === "ready";
   if (args.localHostServing && args.computerReadiness.kind === "ready") {
     return true;
   }
