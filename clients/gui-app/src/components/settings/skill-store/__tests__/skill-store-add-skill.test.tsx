@@ -138,7 +138,7 @@ describe("Add skill dialog", () => {
     ).toBeTruthy();
   });
 
-  it("starts Applies to from a bot pick and sends create with that bot", async () => {
+  it("starts Applies to on the whole environment though the list is narrowed to a bot, and sends create with what is chosen", async () => {
     const shell = new SkillStoreShell();
     shell.places = [
       environmentRow(ACME_PLACE),
@@ -166,6 +166,16 @@ describe("Add skill dialog", () => {
     const md = skillMarkdown("release-check", "Verify release artifacts.");
     dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(md))]);
 
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Applies to All of Acme",
+      }),
+    );
+    const panel = await screen.findByRole("dialog", { name: "Applies to" });
+    await user.click(
+      await within(panel).findByRole("checkbox", { name: "Release bot" }),
+    );
+    await user.click(within(panel).getByRole("button", { name: "Apply" }));
     expect(
       await within(dialog).findByRole("button", {
         name: "Applies to Only Release bot",
@@ -839,11 +849,13 @@ describe("Add skill, whatever the store answers to Add", () => {
       await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
       expect(await findNotice(told)).toBeTruthy();
-      expect(
-        within(dialog)
-          .getByRole("button", { name: "Add" })
-          .hasAttribute("disabled"),
-      ).toBe(false);
+      await waitFor(() => {
+        expect(
+          within(dialog)
+            .getByRole("button", { name: "Add" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+      });
     },
   );
 });

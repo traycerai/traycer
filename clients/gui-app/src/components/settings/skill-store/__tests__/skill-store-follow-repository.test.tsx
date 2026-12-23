@@ -8,6 +8,7 @@ import {
   poolSource,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { AddSkillDialog } from "@/components/settings/skill-store/add-skill-dialog";
+import type { ScannedRepositorySkill } from "@/lib/skill-store/skill-store-answers";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import {
@@ -50,7 +51,7 @@ const TICK = "New skills become pull requests here";
 function scanned(
   name: string,
   left: { readonly alreadyHere?: boolean; readonly reserved?: boolean },
-) {
+): ScannedRepositorySkill {
   return {
     name,
     description: `Instructions for ${name}.`,
@@ -63,7 +64,7 @@ function scanned(
 
 /** A shell whose scan finds `skills` in acme/skills, where Traycer may propose or may not. */
 function shellFinding(
-  skills: readonly ReturnType<typeof scanned>[],
+  skills: readonly ScannedRepositorySkill[],
   mayPropose: boolean,
 ): SkillStoreShell {
   const shell = new SkillStoreShell();
@@ -97,6 +98,16 @@ function checked(element: HTMLElement): boolean {
 function addButton(dialog: HTMLElement, count: number): HTMLElement {
   return within(dialog).getByRole("button", {
     name: count === 1 ? "Add 1 skill" : `Add ${String(count)} skills`,
+  });
+}
+
+/** The button to add `count` skills, once a write that failed has given it back. */
+async function addButtonReady(
+  dialog: HTMLElement,
+  count: number,
+): Promise<void> {
+  await waitFor(() => {
+    expect(addButton(dialog, count).hasAttribute("disabled")).toBe(false);
   });
 }
 
@@ -308,16 +319,18 @@ describe("Follow or Import", () => {
     async ({ repository, followed }) => {
       const shell = shellFinding([scanned("deploy", {})], true);
       shell.repositories = [repository];
-      mountSkillsPage(shell, "team", "admin");
+      const { harness } = mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
 
       const dialog = await findAcmeSkills(user);
-
       await waitFor(() => {
-        expect(checked(choice(dialog, followed ? "Import" : "Follow"))).toBe(
-          true,
-        );
+        expect(shell.callsTo("repository/list")).not.toEqual([]);
+        expect(harness.queryClient.isFetching()).toBe(0);
       });
+
+      expect(checked(choice(dialog, followed ? "Import" : "Follow"))).toBe(
+        true,
+      );
       expect(within(dialog).queryByText(FOLLOWED_ALREADY) !== null).toBe(
         followed,
       );
@@ -379,7 +392,7 @@ describe("Follow or Import", () => {
       const notice = await findNotice("Couldn't follow acme/skills.");
       expect(within(notice).getByText(cause)).toBeTruthy();
       expect(noticeIsShown("Following acme/skills.")).toBe(false);
-      expect(addButton(dialog, 1).hasAttribute("disabled")).toBe(false);
+      await addButtonReady(dialog, 1);
       expect(useJustAddedSkillStore.getState().skillIds.size).toBe(0);
     },
   );
@@ -397,7 +410,7 @@ describe("Follow or Import", () => {
     await user.click(addButton(dialog, 1));
 
     expect(await findNotice("Couldn't follow acme/skills.")).toBeTruthy();
-    expect(addButton(dialog, 1).hasAttribute("disabled")).toBe(false);
+    await addButtonReady(dialog, 1);
   });
 });
 
@@ -501,6 +514,7 @@ describe("the one setting and who gets the skills", () => {
 
     await user.click(addButton(dialog, 1));
     await findNotice("Couldn't follow acme/skills.");
+    await addButtonReady(dialog, 1);
     await user.click(choice(dialog, "Import"));
     await user.click(addButton(dialog, 1));
     await findNotice("Couldn't import these skills.");
