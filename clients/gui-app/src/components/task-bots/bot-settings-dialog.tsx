@@ -22,6 +22,7 @@ import {
   type BotMentionsForm,
 } from "./bot-channels/use-bot-mentions";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
+import type { BotChannelConnectOptions } from "@/components/task-bots/bot-channels/slack-app-channel";
 import {
   HANDLE_FIELD,
   useBotChannelsForm,
@@ -525,30 +526,47 @@ const ConnectorSettingsVisit = lazy(
 interface EditorVisit {
   readonly intent: ConnectorSettingsIntent;
   readonly sheet: boolean;
+  readonly reconnect: boolean;
   readonly onReturn: (connected: boolean) => void;
 }
 
 function useEditorVisit(props: BotSettingsFormProps) {
   const [visit, setVisit] = useState<EditorVisit | null>(null);
-  const active = useRef<ConnectorSettingsIntent | null>(null);
+  const active = useRef<{
+    readonly intent: ConnectorSettingsIntent;
+    readonly onCancel: (() => void) | undefined;
+  } | null>(null);
+  useLayoutEffect(() => {
+    return () => {
+      const pending = active.current;
+      active.current = null;
+      pending?.onCancel?.();
+    };
+  }, []);
   const connect = (
     provider: ConnectorProviderId,
     success: () => void,
+    options: BotChannelConnectOptions | undefined,
   ): void => {
+    // A later Connect takes the place of the one still open.
+    active.current?.onCancel?.();
     const intent = connectorSettingsIntent(provider, {
       kind: "bot",
       hostId: props.hostId,
       opening: props.opening,
     });
-    active.current = intent;
+    const entry = { intent, onCancel: options?.onCancel };
+    active.current = entry;
     setVisit({
       intent,
       sheet: props.sheet,
+      reconnect: options?.reconnect === true,
       onReturn: (connected) => {
-        if (active.current !== intent) return;
+        if (active.current !== entry) return;
         active.current = null;
         setVisit(null);
         if (connected) success();
+        else entry.onCancel?.();
       },
     });
   };
@@ -567,10 +585,15 @@ function ConnectorSections(props: {
   readonly connect: (
     provider: ConnectorProviderId,
     success: () => void,
+    options: BotChannelConnectOptions | undefined,
   ) => void;
 }): ReactNode {
   const { channels, triggers, sandboxRemoved } = props.connectors;
   const { visit, connect } = props;
+  const visitAllowed = !props.saving && (channels.canEdit || triggers.canEdit);
+  useEffect(() => {
+    if (visit !== null && !visitAllowed) visit.onReturn(false);
+  }, [visit, visitAllowed]);
   return (
     <>
       <TabsContent value="channels" className="min-w-0">
@@ -601,15 +624,15 @@ function ConnectorSections(props: {
           sandboxRemoved={sandboxRemoved}
           saveMode="none"
           onConnectors={(provider) =>
-            connect(provider, () =>
-              triggers.setAdding({ provider, installKey: null }),
+            connect(
+              provider,
+              () => triggers.setAdding({ provider, installKey: null }),
+              undefined,
             )
           }
         />
       </TabsContent>
-      {visit !== null &&
-      !props.saving &&
-      (channels.canEdit || triggers.canEdit) ? (
+      {visit !== null && visitAllowed ? (
         <Suspense
           fallback={
             <AgentSpinningDots
@@ -620,7 +643,9 @@ function ConnectorSections(props: {
           }
         >
           <ConnectorSettingsVisit
+            key={JSON.stringify(visit.intent)}
             intent={visit.intent}
+            reconnect={visit.reconnect}
             onReturn={visit.onReturn}
           />
         </Suspense>

@@ -67,6 +67,10 @@ import { MentionPanel, MentionTokens } from "./mention-panel";
 import type { BotMentionsForm } from "./use-bot-mentions";
 import type { MentionProvider } from "./mention-model";
 import { ChannelSubmenu } from "./channel-submenu";
+import {
+  SlackAppChannel,
+  type BotChannelConnectOptions,
+} from "./slack-app-channel";
 import { TelegramChannel } from "./telegram-channel";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
@@ -700,6 +704,7 @@ interface ChannelSectionProps {
   readonly onConnect: (
     provider: BotChannelProvider | MentionProvider,
     success: () => void,
+    options: BotChannelConnectOptions | undefined,
   ) => void;
 }
 
@@ -724,11 +729,15 @@ function ChannelsReadStatus(props: {
   ) : null;
 }
 
+function offersNothing({ channels, slackApp }: BotChannelsForm): boolean {
+  return !slackApp.own && channels.data?.length === 0;
+}
+
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
-  const { channels } = props.form;
-  const { mentions } = props;
+  const { form, mentions } = props;
+  const { channels } = form;
   useRenamedBotMentionsQuery(
-    props.form.bot,
+    form.bot,
     !props.disabled &&
       mentions !== undefined &&
       mentions.installed.length > 0 &&
@@ -743,14 +752,14 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
       mentions.unavailable ||
       mentions.failed ||
       mentions.pending);
-  if (!mentionPart && (chats === null || chats.length === 0))
+  if (!mentionPart && (chats === null || offersNothing(form)))
     return (
       <div className="flex min-w-0 flex-col gap-3 empty:hidden">
         {props.sandboxRemoved === true ? <SandboxRemovedLine /> : null}
         {chats === null ? (
           <ChannelsReadStatus channels={channels} />
         ) : (
-          <UnavailableChannels form={props.form} disabled={props.disabled} />
+          <UnavailableChannels form={form} disabled={props.disabled} />
         )}
       </div>
     );
@@ -844,8 +853,10 @@ function AddChannelButton(props: {
   readonly locked: boolean;
   readonly setAnchor: (element: HTMLButtonElement | null) => void;
   readonly onPress: () => void;
+  readonly shown: boolean;
 }): ReactNode {
   const { panel } = props.form;
+  if (!props.shown) return null;
   return (
     <Button
       type="button"
@@ -885,6 +896,42 @@ function channelLocks(props: ChannelSectionProps) {
     locked: removeLocked || sandboxRemoved,
   };
 }
+/** After its sandbox is gone, a bot's app can only be removed. */
+function ownSlackShown(
+  { slackApp }: BotChannelsForm,
+  sandboxRemoved: boolean,
+): boolean {
+  if (!slackApp.own || !sandboxRemoved) return slackApp.own;
+  const { data } = slackApp.query;
+  return data === undefined || "installKey" in data;
+}
+function rowless(
+  installed: readonly ConnectedBotChannel[],
+  mentions: BotMentionsForm | undefined,
+): boolean {
+  return installed.length === 0 && !mentions?.installed.length;
+}
+function OwnSlackRow(
+  props: Pick<ChannelSectionProps, "form" | "onConnect"> & {
+    readonly locked: boolean;
+    readonly shown: boolean;
+  },
+): ReactNode {
+  const { form, locked, onConnect } = props;
+  if (!props.shown) return null;
+  return (
+    <div className="flex min-w-0 items-center gap-3 p-3">
+      <ChannelTitle provider="slack" />
+      <SlackAppChannel
+        slackApp={form.slackApp}
+        locked={locked}
+        onConnect={onConnect}
+        onHandle={() => form.setPanel("slack")}
+      />
+    </div>
+  );
+}
+
 function ChannelList(
   props: ChannelSectionProps & {
     readonly channels: readonly BotChannel[];
@@ -918,6 +965,7 @@ function ChannelList(
       locked={locked}
     />
   );
+  const ownSlack = chatsRead && ownSlackShown(form, sandboxRemoved);
   const offers = offersShown(chatsRead, mentions, sandboxRemoved) ? (
     <>
       <h2 className="text-ui-sm font-medium">Reach this bot on</h2>
@@ -936,7 +984,7 @@ function ChannelList(
         locked={removeLocked}
         sandboxRemoved={sandboxRemoved}
       />
-      {installed.length === 0 && !mentions?.installed.length ? (
+      {!ownSlack && rowless(installed, mentions) ? (
         offers
       ) : (
         <>
@@ -947,6 +995,12 @@ function ChannelList(
             profile={mentionProps.profile}
           />
           <div className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60">
+            <OwnSlackRow
+              shown={ownSlack}
+              form={form}
+              locked={removeLocked}
+              onConnect={props.onConnect}
+            />
             {installed.map((entry) => (
               <button
                 key={entry.provider}
@@ -1010,6 +1064,7 @@ function ChannelList(
           </div>
           {canAdd ? (
             <AddChannelButton
+              shown={offersShown(channels.length > 0, mentions, sandboxRemoved)}
               form={form}
               installed={installed}
               locked={locked}
@@ -1444,7 +1499,11 @@ function ChannelPicker(
                   aria-label={`Connect ${name}`}
                   disabled={locked}
                   onClick={() => {
-                    props.onConnect(provider, () => setPanel(provider));
+                    props.onConnect(
+                      provider,
+                      () => setPanel(provider),
+                      undefined,
+                    );
                   }}
                 >
                   {BOT_CHANNELS_COPY.connect}
@@ -1495,8 +1554,10 @@ function ChannelPicker(
               onClick={() => {
                 setPanel(null);
                 if (choice === null)
-                  props.onConnect(provider, () =>
-                    props.mentions?.connected(provider),
+                  props.onConnect(
+                    provider,
+                    () => props.mentions?.connected(provider),
+                    undefined,
                   );
                 else props.mentions?.choose(service, "everywhere", [], null);
               }}

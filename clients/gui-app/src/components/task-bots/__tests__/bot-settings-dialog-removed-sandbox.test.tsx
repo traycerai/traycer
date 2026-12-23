@@ -21,6 +21,7 @@ import {
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import {
   buttonOf,
@@ -93,6 +94,7 @@ function serverOf(
   });
 }
 
+const SLACK_APP_KEY = "22222222-2222-4222-8222-222222222222";
 const TELEGRAM = {
   provider: "telegram",
   state: "connected",
@@ -323,6 +325,67 @@ describe("a bot whose sandbox was removed", () => {
     expect(opsOf(server, "channels.update").map((op) => op.write)).toEqual([
       expect.objectContaining({ provider: "telegram", enabled: false }),
     ]);
+  });
+
+  it.each<SlackAppState>([
+    {
+      state: "connected",
+      installKey: SLACK_APP_KEY,
+      name: "Triage Bot",
+      openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
+    },
+    { state: "waiting", installKey: SLACK_APP_KEY },
+  ])("removes its own Slack app while $state", async (slackApp) => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp,
+      onSlackAppDisconnect: () => ({ state: "unavailable" }),
+    });
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const user = userEvent.setup();
+
+    const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    if (slackApp.state === "connected") {
+      await user.click(
+        await within(channels).findByRole("switch", { name: "Slack" }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "Disconnect" }),
+      );
+    } else {
+      await user.click(
+        await within(channels).findByRole("button", { name: "Cancel" }),
+      );
+    }
+
+    await waitFor(() =>
+      expect(
+        opsOf(server, "slack-app.disconnect").map((op) => op.write.installKey),
+      ).toEqual([SLACK_APP_KEY]),
+    );
+    await waitFor(() =>
+      expect(within(channels).queryByText("Slack")).toBeNull(),
+    );
+    expect(channels.textContent).toContain(REMOVED);
+    expect(within(channels).queryByRole("switch")).toBeNull();
+  });
+
+  it("offers no Slack app to connect", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    const server = createServer({
+      channels: [DISABLED_SLACK, TELEGRAM],
+      slackApp: { state: "none", refusal: null },
+    });
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+
+    const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    await within(channels).findByRole("button", { name: "Telegram" });
+    await waitFor(() =>
+      expect(within(channels).queryByText("Slack")).toBeNull(),
+    );
+    expect(opsOf(server, "slack-app.get")).not.toHaveLength(0);
+    expect(within(channels).queryByRole("switch")).toBeNull();
   });
 
   it("removes the webhook, and offers no new one", async () => {

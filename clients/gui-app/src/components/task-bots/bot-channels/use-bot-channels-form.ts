@@ -24,6 +24,10 @@ import type {
   SlackChannelRefusal,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  useBotSlackApp,
+  type BotSlackApp,
+} from "@/hooks/bot-connectors/use-bot-slack-app";
+import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
   refreshBotConnectorReads,
@@ -171,7 +175,9 @@ export interface BotChannelsForm {
   readonly claimUrl: string | null;
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
+  /** The chat apps, without Slack where the bot has a Slack app of its own. */
   readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
+  readonly slackApp: BotSlackApp;
   /**
    * Telegram's Connect was pressed in this window for this bot and sign-in:
    * the channels read is sent again every few seconds until Telegram reads
@@ -280,6 +286,20 @@ function channelsFormSave(args: {
   return writes;
 }
 
+/** The list names a bot's own Slack app as a handle, for older apps. */
+function withoutOwnSlack(
+  channels: UseQueryResult<ReadonlyArray<BotChannel>>,
+  slackApp: BotSlackApp,
+): UseQueryResult<ReadonlyArray<BotChannel>> {
+  if (!slackApp.own) return channels;
+  const others = (all: ReadonlyArray<BotChannel>) =>
+    all.filter((entry) => entry.provider !== "slack");
+  if (channels.isSuccess) return { ...channels, data: others(channels.data) };
+  if (channels.isRefetchError)
+    return { ...channels, data: others(channels.data) };
+  return channels;
+}
+
 /**
  * The bot's Channels section: available providers, Slack settings and who
  * may message the bot. Server reads use the bot's full key. Edits wait for
@@ -306,14 +326,30 @@ export function useBotChannelsForm(args: {
   const queryClient = useQueryClient();
   const stamp = draftStamp(bot, viewer);
   const claim = useClaimableChannels(bot, stamp, viewer, canEdit);
-  const { channels } = claim;
+  const sendPicture = (
+    saved: SavedBotLook,
+    wanted: () => boolean,
+  ): Promise<void> =>
+    sendBotPicture({ queryClient, viewer, bot, saved, wanted });
+  // Slack is turned on only after this, so the press alone decides that the
+  // picture is wanted.
+  const connectPicture = (): Promise<void> =>
+    sendPicture(args.saved, () => true);
+  const slackApp = useBotSlackApp({
+    bot,
+    stamp,
+    canEdit,
+    channels: claim.channels.data,
+    connectPicture,
+  });
+  const channels = withoutOwnSlack(claim.channels, slackApp);
   const slack = connectedSlack(channels.data);
   const installKey = slack?.installKey ?? null;
   const bindings = useSlackChannelBindingsQuery(bot, installKey);
   const options = useSlackChannelOptionsQuery(bot, installKey);
   const audience = useBotAudienceQuery(
     bot,
-    channelOffered(args.mentionRows, channels.data),
+    channelOffered(args.mentionRows, claim.channels.data),
   );
 
   const {
@@ -322,7 +358,7 @@ export function useBotChannelsForm(args: {
     updateLater,
     discardUnavailable,
   } = useChannelDraft(viewer, stamp, channels, {
-    rows: args.mentionRows === true,
+    rows: [args.mentionRows, slackApp.own].includes(true),
     open: args.mentionOpen,
   });
   const draft = args.removalsOnly ? onlyRemovals(held) : held;
@@ -339,16 +375,7 @@ export function useBotChannelsForm(args: {
   const slackEdit = installs.slack;
   const handle = handleDraft(slack, draft, args.botName);
   const rename = slackEdit === undefined ? handle.rename : null;
-  const sendPicture = (
-    saved: SavedBotLook,
-    wanted: () => boolean,
-  ): Promise<void> =>
-    sendBotPicture({ queryClient, viewer, bot, saved, wanted });
-  // Slack is turned on only after this, so the press alone decides that the
-  // picture is wanted.
-  const installMutation = useBotChannelUpdateMutation(bot, () =>
-    sendPicture(args.saved, () => true),
-  );
+  const installMutation = useBotChannelUpdateMutation(bot, connectPicture);
   const context: WriteContext = {
     viewer,
     queryClient,
@@ -410,6 +437,8 @@ export function useBotChannelsForm(args: {
     bot,
     canEdit,
     ...claim,
+    channels,
+    slackApp,
     unavailable: draft.unavailable,
     discardUnavailable,
     panel:
@@ -1592,7 +1621,7 @@ function channelOffered(
 }
 
 interface MentionPanels {
-  /** Mention rows are listed, so Add channel keeps an anchor. */
+  /** Mention rows, or the bot's own Slack app, anchor Add channel. */
   readonly rows: boolean;
   readonly open: boolean;
 }
