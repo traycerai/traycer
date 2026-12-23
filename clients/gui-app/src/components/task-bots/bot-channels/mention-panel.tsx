@@ -9,6 +9,7 @@ import {
   type BotTriggerScopeOptions,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import { cn } from "@/lib/utils";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import { TypedText } from "./channel-row";
 import { ChannelSubmenu } from "./channel-submenu";
@@ -161,6 +162,7 @@ function Place(props: {
   readonly note?: string;
   readonly select: () => void;
 }) {
+  const noted = props.note !== undefined;
   return (
     <Button
       type="button"
@@ -168,10 +170,14 @@ function Place(props: {
       size="sm"
       aria-pressed={props.checked}
       disabled={props.disabled}
+      // The note says why the place is off, so only the name fades.
+      retainEnabledAppearance={noted}
       className="w-full justify-between"
       onClick={props.select}
     >
-      <span className="truncate">{props.label}</span>
+      <span className={cn("truncate", noted && props.disabled && "opacity-50")}>
+        {props.label}
+      </span>
       <span className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
         {props.note}
         {props.checked ? <Check aria-hidden /> : null}
