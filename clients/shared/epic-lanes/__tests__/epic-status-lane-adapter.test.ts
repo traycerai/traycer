@@ -817,6 +817,68 @@ describe("createEpicStatusLaneAdapter - security epoch fold", () => {
     expect(replacementReasons(log)).toEqual(["security-epoch-changed"]);
   });
 
+  it.each([
+    ["editor", "owner"],
+    ["owner", "editor"],
+    ["owner", "viewer"],
+  ] as const)(
+    "a change from %s to %s requests nothing: both may read and write everything",
+    (from, to) => {
+      const { factory, latest } = createFakeStreamClientFactory();
+      const adapter = createEpicStatusLaneAdapter(
+        createSources(factory, undefined),
+      );
+      const { host, log } = createRecordingHost();
+      adapter.attach(host);
+
+      latest().callbacks.onSnapshot(
+        snapshotFrame({ securityEpoch: 1, permissionRole: from }),
+        true,
+      );
+      latest().callbacks.onTransition(
+        permissionChangedFrame("epoch-1", 2, to),
+        true,
+      );
+      // The same change, heard only from the snapshot after a reconnect.
+      latest().callbacks.onSnapshot(
+        snapshotFrame({ securityEpoch: 3, permissionRole: from }),
+        true,
+      );
+
+      expect(replacementReasons(log)).toEqual([]);
+      expect(
+        emittedEvents(log).filter(({ kind }) => kind === "permission-changed"),
+      ).toHaveLength(3);
+    },
+  );
+
+  it("access that was lost and given back requests a replacement each time", () => {
+    const { factory, latest } = createFakeStreamClientFactory();
+    const adapter = createEpicStatusLaneAdapter(
+      createSources(factory, undefined),
+    );
+    const { host, log } = createRecordingHost();
+    adapter.attach(host);
+
+    latest().callbacks.onSnapshot(
+      snapshotFrame({ securityEpoch: 1, permissionRole: "owner" }),
+      true,
+    );
+    latest().callbacks.onTransition(
+      permissionChangedFrame("epoch-1", 2, null),
+      true,
+    );
+    expect(replacementReasons(log)).toEqual(["security-epoch-changed"]);
+    latest().callbacks.onTransition(
+      permissionChangedFrame("epoch-1", 3, "editor"),
+      true,
+    );
+    expect(replacementReasons(log)).toEqual([
+      "security-epoch-changed",
+      "security-epoch-changed",
+    ]);
+  });
+
   it("an equal or lower securityEpoch requests nothing", () => {
     const { factory, latest } = createFakeStreamClientFactory();
     const adapter = createEpicStatusLaneAdapter(
