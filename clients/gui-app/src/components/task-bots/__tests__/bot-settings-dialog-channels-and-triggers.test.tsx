@@ -396,7 +396,7 @@ describe("the bot settings dialog's Channels section", () => {
     );
     await user.click(within(dialog).getByRole("button", { name: "Slack" }));
     await user.click(await screen.findByRole("button", { name: "Add Slack" }));
-    await screen.findByText("Couldn't load Channels.");
+    await screen.findByText("Couldn't load channels.");
     await user.click(screen.getByRole("button", { name: "Close Slack" }));
     expect(saveButton().disabled).toBe(true);
     expect(opsOf(server, "channels.update")).toEqual([]);
@@ -576,7 +576,7 @@ describe("the bot settings dialog's Channels section", () => {
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Slack" }));
     await user.click(await screen.findByRole("button", { name: "Add Slack" }));
-    await screen.findByText("Couldn't load Channels.");
+    await screen.findByText("Couldn't load channels.");
     expect(opsOf(server, "bindings.update")).toEqual([]);
     expect(opsOf(server, "bindings.remove")).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Close Slack" }));
@@ -653,7 +653,7 @@ describe("the bot settings dialog's Channels section", () => {
     await user.click(screen.getByRole("button", { name: "Close Slack" }));
 
     await user.click(saveButton());
-    await screen.findByText("Couldn't save Channels. Save again to retry.");
+    await screen.findByText("Couldn't save channels. Save again to retry.");
     expect(opsOf(server, "bindings.create")).toHaveLength(2);
     expect(server.state.bindings).toHaveLength(2);
     await act(async () => {
@@ -776,7 +776,7 @@ describe("the bot settings dialog's Channels section", () => {
     server.state.bindingsFailure = null;
     await user.click(within(dialog).getByRole("button", { name: "Slack" }));
     const slackSheet = await screen.findByRole("dialog", { name: "Slack" });
-    await within(slackSheet).findByText("Couldn't load Channels.");
+    await within(slackSheet).findByText("Couldn't load channels.");
     await user.click(within(slackSheet).getByRole("button", { name: "Retry" }));
     await within(slackSheet).findByRole("button", { name: "Add channel" });
     await user.click(screen.getByRole("button", { name: "Close Slack" }));
@@ -826,7 +826,7 @@ describe("the bot settings dialog's Channels section", () => {
     await user.click(screen.getByRole("button", { name: "Close Slack" }));
     await user.click(saveButton());
 
-    await screen.findByText("Couldn't save Channels. Save again to retry.");
+    await screen.findByText("Couldn't save channels. Save again to retry.");
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({
       taskId: EPIC_ID,
       botChatId: BOT_ID,
@@ -1051,7 +1051,7 @@ describe("a Save that lost to another writer in another workspace", () => {
     };
     await user.click(saveButton());
 
-    await screen.findByText("Couldn't save Channels. Save again to retry.");
+    await screen.findByText("Couldn't save channels. Save again to retry.");
     expect(opsOf(server, "channels.list").length).toBeGreaterThan(
       before.channels,
     );
@@ -1385,7 +1385,7 @@ describe("the bot settings dialog's Triggers section", () => {
       expect(
         within(dialog).queryByTestId("bot-trigger-service-linear"),
       ).toBeNull();
-      expect(within(dialog).queryByText("Couldn't load Triggers.")).toBeNull();
+      expect(within(dialog).queryByText("Couldn't load triggers.")).toBeNull();
       expect(
         within(dialog).queryByRole("textbox", { name: "Branch" }),
       ).toBeNull();
@@ -1526,7 +1526,7 @@ describe("the bot settings dialog's Triggers section", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(
-      await within(dialog).findByText("Couldn't load Triggers."),
+      await within(dialog).findByText("Couldn't load triggers."),
     ).toBeTruthy();
     expect(
       within(dialog).queryByRole("textbox", { name: "Branch" }),
@@ -1577,7 +1577,7 @@ describe("the bot settings dialog's Triggers section", () => {
     await user.click(saveButton());
 
     expect(
-      await screen.findByText("Couldn't save Triggers. Save again to retry."),
+      await screen.findByText("Couldn't save triggers. Save again to retry."),
     ).toBeTruthy();
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
@@ -1671,7 +1671,7 @@ describe("the bot settings dialog's Triggers section", () => {
       "fresh",
     );
     expect(
-      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+      screen.queryByText("Couldn't save triggers. Save again to retry."),
     ).toBeNull();
     expect(opsOf(server, "bindings.update")).toHaveLength(1);
   });
@@ -1713,7 +1713,7 @@ describe("the bot settings dialog's Triggers section", () => {
       openBotSettings(EPIC_ID, BOT_ID, null, null);
     });
 
-    expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+    expect(screen.queryByTestId("confirm-action")).toBeNull();
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(host.archived).toEqual([]);
   });
@@ -1783,12 +1783,13 @@ async function saveWithHeldAnswer(
   return { server, held };
 }
 
-/** Presses Archive bot; answers the confirm's action button. */
+/** Presses Archive bot on the Profile tab; answers the confirm's action. */
 async function openArchiveConfirm(user: UserEvent): Promise<HTMLElement> {
+  await user.click(await screen.findByRole("tab", { name: "Profile" }));
   const archiveBot = await screen.findByRole("button", { name: "Archive bot" });
   await waitFor(() => {
     expect(archiveBot).toHaveProperty("disabled", false);
   });
   await user.click(archiveBot);
-  return screen.findByRole("button", { name: "Archive" });
+  return screen.findByTestId("confirm-action");
 }

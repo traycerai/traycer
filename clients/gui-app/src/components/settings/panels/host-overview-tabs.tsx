@@ -97,7 +97,7 @@ export function HostOverviewTabs(props: {
       }}
       className="gap-0 md:min-h-0"
     >
-      <div className="shrink-0 px-5">
+      <div {...fit.pickerProps} className="shrink-0 px-5">
         {showSelect && editor ? (
           <button
             type="button"
@@ -154,7 +154,7 @@ export function HostOverviewTabs(props: {
         )}
       </div>
       <div
-        className="md:min-h-0 md:overflow-y-auto"
+        className="md:flex md:min-h-0 md:flex-col md:overflow-y-auto"
         data-testid="host-overview-tab-body"
       >
         {tabs.map((value) => (
@@ -163,7 +163,14 @@ export function HostOverviewTabs(props: {
             value={value}
             // Radix leaves a force-mounted pane visible, hence the class.
             forceMount={visited.has(value) ? true : undefined}
-            className="data-[state=inactive]:hidden"
+            className={cn(
+              "data-[state=inactive]:hidden",
+              // Its list scrolls on its own, so it gives way to the card. The
+              // card scrolls around it only once the toolbar and a few rows no
+              // longer fit.
+              value === "worktrees" &&
+                "md:data-[state=active]:flex md:min-h-80 md:flex-col",
+            )}
             data-testid={`host-overview-tab-panel-${value}`}
             {...contentLabel(value)}
           >
@@ -213,7 +220,7 @@ export function HostOverviewTabSections(props: {
   return (
     <div
       className={cn(
-        "flex flex-col",
+        "flex min-h-0 flex-col",
         compact ? "gap-3.5 px-5 py-4" : "gap-5 p-5",
       )}
     >

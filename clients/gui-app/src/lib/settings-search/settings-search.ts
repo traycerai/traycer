@@ -12,6 +12,7 @@ import type {
   SettingsSearchEntryKind,
 } from "@/lib/settings-search/settings-definitions";
 import { SETTINGS_SEARCH_ENTRIES } from "@/lib/settings-search/settings-search-entries";
+import { foldSearchText, textSearchTerms } from "@/lib/text-match-segments";
 import {
   SETTINGS_SECTION_GROUPS,
   visibleSettingsSections,
@@ -57,8 +58,6 @@ export interface SettingsSearchResult {
   readonly entry: SettingsSearchEntry;
   /** The page's own name, for the result's breadcrumb. */
   readonly sectionLabel: string;
-  /** "Application" / "Personal" / "Account" / "Host" — which scope the page belongs to. */
-  readonly scopeLabel: string;
 }
 
 /**
@@ -179,8 +178,44 @@ export function searchSettings(
     .map((match) => ({
       entry: match.item.entry,
       sectionLabel: match.item.sectionLabel,
-      scopeLabel: match.item.scopeLabel,
     }));
+}
+
+/** How much of a sentence is said before the word that matched. */
+const PHRASE_LEAD = 24;
+
+/**
+ * The part of a result's description that answers the query, else the related
+ * word that does, or `null` when its name or its page already shows why it is
+ * listed. A page's own result has no
+ * path to show besides its name, so it always says what the page holds.
+ */
+export function matchedDescriptionPhrase(
+  result: SettingsSearchResult,
+  query: string,
+): string | null {
+  const terms = textSearchTerms(query);
+  const { entry, sectionLabel } = result;
+  const holdsTerm = (text: string): boolean => {
+    const folded = foldSearchText(text);
+    return terms.some((term) => folded.includes(term));
+  };
+  if (entry.kind === "section") return entry.description;
+  if ([entry.label, sectionLabel, entry.group ?? ""].some(holdsTerm)) {
+    return null;
+  }
+  const description = entry.description ?? "";
+  const folded = foldSearchText(description);
+  const at = terms
+    .map((term) => folded.indexOf(term))
+    .find((index) => index !== -1);
+  if (at === undefined) {
+    const keyword = entry.keywords.find(holdsTerm);
+    return keyword === undefined ? null : `Related: ${keyword}`;
+  }
+  if (at <= PHRASE_LEAD) return description;
+  const start = description.indexOf(" ", at - PHRASE_LEAD) + 1;
+  return `…${description.slice(start > at ? at : start)}`;
 }
 
 /**

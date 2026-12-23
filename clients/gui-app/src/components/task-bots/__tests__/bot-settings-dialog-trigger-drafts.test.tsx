@@ -119,7 +119,7 @@ describe("bot settings dialog trigger drafts", () => {
       });
       await user.click(saveButton());
       await within(dialog).findByText(
-        "Couldn't save Triggers. Save again to retry.",
+        "Couldn't save triggers. Save again to retry.",
       );
       expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
       const g2Write = {
@@ -213,7 +213,7 @@ describe("bot settings dialog trigger drafts", () => {
     );
     await user.click(saveButton());
     await within(dialog).findByText(
-      "Couldn't save Triggers. Save again to retry.",
+      "Couldn't save triggers. Save again to retry.",
     );
     expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
     expect(saveButton().disabled).toBe(true);
@@ -301,7 +301,7 @@ describe("bot settings dialog trigger drafts", () => {
     expect(saveButton().disabled).toBe(true);
     held.resolve();
     server.state.bindingsGate = null;
-    await within(dialog).findByText("Couldn't load Triggers.");
+    await within(dialog).findByText("Couldn't load triggers.");
     expect(saveButton().disabled).toBe(true);
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);

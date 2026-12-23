@@ -272,7 +272,7 @@ export const MODEL_REGION: LayoutRegion<"model"> = {
       key: "style",
       label: "Style",
       description: null,
-      labelPlacement: "end",
+      labelPlacement: "beside",
       examples: MODEL_EXAMPLES,
       depends: {
         under: null,
@@ -290,7 +290,7 @@ export const MODEL_REGION: LayoutRegion<"model"> = {
       key: "ultracodeStyle",
       label: "Ultracode",
       description: null,
-      labelPlacement: "end",
+      labelPlacement: "beside",
       examples: ULTRACODE_EXAMPLES,
       depends: {
         under: null,
@@ -303,7 +303,7 @@ export const MODEL_REGION: LayoutRegion<"model"> = {
       key: "reasoningControl",
       label: "Reasoning control",
       description: null,
-      labelPlacement: "end",
+      labelPlacement: "beside",
       examples: REASONING_CONTROL_EXAMPLES,
       depends: {
         under: null,

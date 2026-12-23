@@ -95,6 +95,9 @@ function readingCompact(
   );
 }
 
+/** The desktop status bar draws usage as one button, with no readings to set. */
+const USAGE_LOCATION_REASON = `Set Location to ${READING_SPOT_LABELS["tab-strip"]} to use this.`;
+
 /** Why a row Compact ignores is off: it has no percent, timer or metric to show. */
 export const DETAILED_ONLY_REASON = "Set Density to Detailed to use this.";
 
@@ -106,10 +109,7 @@ function detailedOnly(region: BarRegionId): RowRule {
       !context.shell.phoneLayout &&
       readingFormPlacement(context, region) === "status-bar"
     ) {
-      return disabledBy(
-        "The desktop status bar shows Usage. Open it to see readings.",
-        null,
-      );
+      return disabledBy(USAGE_LOCATION_REASON, null);
     }
     return readingCompact(context, region)
       ? disabledBy(DETAILED_ONLY_REASON, null)
@@ -131,10 +131,7 @@ export const USAGE_DENSITY: RowDependency = {
   availability: (context) =>
     !context.shell.phoneLayout &&
     readingFormPlacement(context, "usageLimits") === "status-bar"
-      ? disabledBy(
-          "The desktop status bar shows Usage. Open it to see readings.",
-          null,
-        )
+      ? disabledBy(USAGE_LOCATION_REASON, null)
       : LIVE,
 };
 
@@ -144,7 +141,10 @@ export const USAGE_DENSITY: RowDependency = {
  * form of its own.
  */
 const readingStyleRule: RowRule = (context) => {
-  if (readingFormPlacement(context, "usageLimits") !== "status-bar") {
+  if (
+    !context.shell.phoneLayout ||
+    readingFormPlacement(context, "usageLimits") !== "status-bar"
+  ) {
     return disabledBy(NARROWER_WINDOWS_REASON, null);
   }
   return detailedOnly("usageLimits")(context);
@@ -230,7 +230,7 @@ export function locationDescription(
   const otherName =
     other === "usageLimits" ? "Usage limits" : "Resource monitor";
   const here = barPlacement(arrangement, region);
-  if (here.host !== "header") return "Pick where this reading is drawn.";
+  if (here.host !== "header") return "Where it shows in the window.";
   const spot =
     arrangement.tabStripPlacement === "top"
       ? "before History"

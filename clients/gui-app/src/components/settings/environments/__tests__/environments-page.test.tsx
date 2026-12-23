@@ -1047,8 +1047,8 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     fireEvent.click(screen.getByRole("button", { name: "Switch environment" }));
     const input = await screen.findByPlaceholderText("Find an environment");
     fireEvent.change(input, { target: { value: "BETA" } });
-    const result = await screen.findByRole("option", { name: /Studio · beta/ });
-    expect(screen.queryByRole("option", { name: /Studio · lpha/ })).toBeNull();
+    const result = await screen.findByRole("option", { name: /Studio beta/ });
+    expect(screen.queryByRole("option", { name: /Studio lpha/ })).toBeNull();
     fireEvent.click(result);
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "local",
@@ -1056,6 +1056,45 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       hostName: "Studio",
     });
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("lists the computers it cannot reach last, in one counted group with no line under each", async () => {
+    const [away, near] = ["Attic", "Studio"].map((name) =>
+      makeLocalRow({
+        hostId: `host-${name}`,
+        name,
+        verb: null,
+        defaultsToLocal: true,
+      }),
+    );
+    harnessState.pickerModel = {
+      ...harnessState.pickerModel,
+      picker: {
+        defaultPick: PERSONAL_PICK,
+        localRows: [
+          { ...away, subtitle: "Can't reach Attic from here", away: true },
+          near,
+        ],
+      },
+    };
+    renderWithProviders(
+      <EnvironmentSidebarGroupTop
+        label="Environment"
+        globalScope={harnessState.hostScope}
+        mode={{ kind: "modal", activeSection: "providers", onSelect: vi.fn() }}
+        variant="rail"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Switch environment" }));
+
+    const group = await screen.findByRole("group", { name: "Can't reach (1)" });
+    expect(within(group).getByRole("option").textContent).toBe("Attic");
+    expect(
+      screen
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+        .at(-1),
+    ).toBe("Attic");
   });
 
   it("switches environment on explicit Open click, maps returnSection, and restores This computer via sidebar button", () => {

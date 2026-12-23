@@ -103,9 +103,8 @@ describe("<OpeningBehaviorPanel /> tile placement", () => {
     expect(placement.conversation).toBe("split");
   });
 
-  // Picture in picture is a browser-only placement now (Settings > Browser);
-  // the per-type rows here only offer "In this pane" / "In a new split".
-  it("offers no picture-in-picture option on any row here", () => {
+  // Picture in picture is a browser-only placement: only "Browser tabs" has it.
+  it("offers no picture-in-picture option for new tiles", () => {
     render(<OpeningBehaviorPanel />);
 
     fireEvent.keyDown(
@@ -116,6 +115,52 @@ describe("<OpeningBehaviorPanel /> tile placement", () => {
     expect(
       screen.queryByRole("option", { name: "Picture in picture" }),
     ).toBeNull();
+  });
+
+  it("seeds the other categories from the shared default when browser tabs differ", () => {
+    useSettingsStore.setState({
+      tilePlacement: {
+        default: "split",
+        content: "split",
+        conversation: "split",
+        browser: "split",
+        sideChat: "split",
+      },
+    });
+    render(<OpeningBehaviorPanel />);
+
+    choose("Browser tabs", "Picture in picture");
+
+    expect(useSettingsStore.getState().tilePlacement).toEqual({
+      default: "per-category",
+      browser: "pip",
+      content: "split",
+      conversation: "split",
+      sideChat: "split",
+    });
+  });
+
+  it("writes only the browser field once already per-category", () => {
+    useSettingsStore.setState({
+      tilePlacement: {
+        default: "per-category",
+        content: "tab",
+        conversation: "split",
+        browser: "tab",
+        sideChat: "split",
+      },
+    });
+    render(<OpeningBehaviorPanel />);
+
+    choose("Browser tabs", "In a new split");
+
+    expect(useSettingsStore.getState().tilePlacement).toEqual({
+      default: "per-category",
+      content: "tab",
+      conversation: "split",
+      browser: "split",
+      sideChat: "split",
+    });
   });
 
   it("says why the choice is moot on a single-tile viewport", () => {
@@ -179,14 +224,17 @@ describe("<OpeningBehaviorPanel /> side chats", () => {
 });
 
 describe("<OpeningBehaviorPanel /> modifier legend", () => {
-  it("states the four unconfigurable modifiers once, platform-aware", () => {
+  it("lists the four unconfigurable modifiers once, platform-aware", () => {
     render(<OpeningBehaviorPanel />);
 
-    expect(
-      screen.getByText(
-        `${modLabel()}-click opens a link in your default browser · ${altLabel()}-click flips the choice · ${shiftLabel()}-click opens a tile in a split · middle-click opens it in the background`,
-      ),
-    ).not.toBeNull();
+    expect(screen.getAllByRole("term").map((term) => term.textContent)).toEqual(
+      [
+        `${modLabel()}-click a link`,
+        `${altLabel()}-click a link`,
+        `${shiftLabel()}-click a tile`,
+        "Middle-click a tile",
+      ],
+    );
   });
 });
 
@@ -223,6 +271,6 @@ describe("<OpeningBehaviorPanel /> search targets", () => {
     expect(
       screen.getByRole("combobox", { name: "Open new tiles" }),
     ).toBeDefined();
-    expect(screen.queryByText(/flips the choice/)).toBeNull();
+    expect(screen.queryByRole("term")).toBeNull();
   });
 });

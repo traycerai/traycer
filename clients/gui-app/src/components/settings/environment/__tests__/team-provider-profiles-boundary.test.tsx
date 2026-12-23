@@ -31,9 +31,9 @@ import {
   claudeLoginProviderRow,
   cursorProviderWithTeamRecordKey,
   teamProviderEnvironmentStatus,
-  railButton,
   teamProviderProfile,
 } from "./team-providers-test-support";
+import { pickProvider } from "@/components/settings/panels/__tests__/provider-switcher-test-support";
 
 describe("Team Providers boundary and sign-in", () => {
   it.each([
@@ -377,7 +377,7 @@ describe("Team Providers boundary and sign-in", () => {
       }),
     ).toBeTruthy();
     expect(screen.getByText("Needs a sign-in")).toBeTruthy();
-    await userEvent.click(railButton("Cursor"));
+    pickProvider("Cursor");
     expect(screen.getByLabelText("API key")).toHaveProperty("disabled", true);
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add a profile" })).toBeNull();

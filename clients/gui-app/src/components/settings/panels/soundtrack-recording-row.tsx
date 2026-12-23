@@ -130,7 +130,7 @@ function recordingStatus(
 ): ReactNode {
   switch (recording.kind) {
     case "off":
-      if (!music.on) return "Turn on Music to record.";
+      if (!music.on) return "Turn on Play music to record.";
       if (music.waitingForLock) {
         return "Another window is playing the music. Record from that window.";
       }

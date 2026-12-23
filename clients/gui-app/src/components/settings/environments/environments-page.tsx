@@ -930,7 +930,7 @@ function EnvironmentsListPane(props: {
             aria-label="Find an environment or host"
             data-testid="environments-search-input"
             autoComplete="off"
-            className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent text-ellipsis text-ui-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
         </label>
       </div>
@@ -1598,14 +1598,11 @@ function EnvironmentListRow(props: {
             )}
           </span>
           <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
-            {props.subtitle}
+            {props.isThisMac
+              ? `This computer · ${props.subtitle}`
+              : props.subtitle}
           </span>
         </span>
-        {props.isThisMac ? (
-          <Badge variant="secondary" size="xs" className="shrink-0">
-            This computer
-          </Badge>
-        ) : null}
         {props.isActiveEnv ? (
           <span
             aria-label="Current environment"

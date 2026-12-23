@@ -9,8 +9,8 @@ import {
 } from "@/components/ui/select";
 
 /**
- * The master-detail body a settings panel draws inside its shell:
- * Settings ▸ Providers' layout, shared with Settings ▸ Layout (H2).
+ * The master-detail body a settings panel draws inside its shell, for a page
+ * whose list is the person's own things: Environments and Model routing.
  *
  * From `md` up a rail column sits beside the detail column, both filling the
  * card, so switching the selection never resizes the box and the detail - not
@@ -67,12 +67,13 @@ export function SettingsMasterDetail(props: {
 }
 
 /**
- * The detail column's head: what is selected, one line on what it is, and an
- * action for it at the trailing edge. Pinned from `md` up, above whatever the
- * detail scrolls.
+ * The detail's head: what is selected, one line on what it is, and an action
+ * for it at the trailing edge. Pinned from `md` up, above whatever the detail
+ * scrolls.
  */
 export function SettingsDetailHeader(props: {
-  readonly title: string;
+  /** `null` where a control above already names it: the line starts the head. */
+  readonly title: string | null;
   /** A live badge beside the title, or `null`. */
   readonly badge: ReactNode;
   readonly description: string;
@@ -80,16 +81,23 @@ export function SettingsDetailHeader(props: {
   readonly footer: ReactNode;
   readonly action: ReactNode;
 }): ReactNode {
+  const description = (
+    <p className="text-ui-sm text-muted-foreground">{props.description}</p>
+  );
   return (
     <div className="min-w-0 shrink-0">
       <div className="flex items-start justify-between gap-4">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <div className="font-medium text-foreground">{props.title}</div>
+          {props.title === null ? (
+            description
+          ) : (
+            <div className="font-medium text-foreground">{props.title}</div>
+          )}
           {props.badge}
         </div>
         {props.action}
       </div>
-      <p className="text-ui-sm text-muted-foreground">{props.description}</p>
+      {props.title === null ? null : description}
       {props.footer}
     </div>
   );

@@ -31,7 +31,7 @@ export function RelayRow(props: RelayRowProps): ReactNode {
       <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-success" />
       <span className="min-w-0 flex-1">An agent is waiting for you</span>
       <Button type="button" variant="muted" size="sm" onClick={props.onDone}>
-        Done
+        Finish and view
       </Button>
     </div>
   );

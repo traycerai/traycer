@@ -3,8 +3,23 @@ import { useMutation } from "@tanstack/react-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useWritePress, type WritePress } from "@/hooks/use-write-press";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
-import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Copy, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import {
+  ArrowLeft,
+  Copy,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from "lucide-react";
 import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import type {
   LabelDefinition,
@@ -20,6 +35,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -67,6 +83,8 @@ export function OrganizationDialogHost(props: {
 }) {
   const { dialog, onClose } = props;
   const openerRef = useRef<HTMLElement | null>(null);
+  // The way back from a step inside the dialog, while it shows one.
+  const stepBackRef = useRef<(() => void) | null>(null);
   if (dialog === null) return null;
   if (dialog.kind === "task-labels-sheet")
     return (
@@ -85,6 +103,11 @@ export function OrganizationDialogHost(props: {
     >
       <DialogContent
         className="sm:max-w-md"
+        onEscapeKeyDown={(event) => {
+          if (stepBackRef.current === null) return;
+          event.preventDefault();
+          stepBackRef.current();
+        }}
         onOpenAutoFocus={() => {
           openerRef.current =
             props.returnFocusTo ?? captureOrganizationDialogOpener();
@@ -98,18 +121,26 @@ export function OrganizationDialogHost(props: {
           opener.focus({ preventScroll: true });
         }}
       >
-        <OrganizationDialogBody dialog={dialog} onClose={onClose} />
+        <OrganizationDialogBody
+          dialog={dialog}
+          onClose={onClose}
+          stepBackRef={stepBackRef}
+        />
       </DialogContent>
     </Dialog>
   );
 }
 
+type StepBackRef = RefObject<(() => void) | null>;
+
 function OrganizationDialogBody({
   dialog,
   onClose,
+  stepBackRef,
 }: {
   readonly dialog: Exclude<OrganizationDialog, { kind: "task-labels-sheet" }>;
   readonly onClose: () => void;
+  readonly stepBackRef: StepBackRef;
 }) {
   switch (dialog.kind) {
     case "labels":
@@ -118,16 +149,18 @@ function OrganizationDialogBody({
           key={dialog.taskId}
           taskId={dialog.taskId}
           canEdit={dialog.canEdit}
+          stepBackRef={stepBackRef}
         />
       );
     case "manage-labels":
-      return <ManageLabels />;
+      return <ManageLabels stepBackRef={stepBackRef} />;
     case "copy-label":
       return (
         <LabelEditor
           key={`${dialog.label.ownerId}:${dialog.label.labelId}`}
           editor={{ kind: "copy", label: dialog.label, taskId: dialog.taskId }}
           applyTaskId={dialog.taskId}
+          step={false}
           onClose={onClose}
         />
       );
@@ -142,19 +175,34 @@ function NameColorFields(props: {
   readonly colorReadOnly?: boolean;
 }) {
   const id = useId();
+  const nameRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    nameRef.current?.focus();
+  }, []);
   return (
     <div className="space-y-3">
       <div className="space-y-1.5">
         <Label htmlFor={id}>Name</Label>
         <Input
           id={id}
+          ref={nameRef}
           maxLength={80}
           value={props.name}
           onChange={(e) => props.onName(e.target.value)}
         />
       </div>
       <div className="space-y-1.5">
-        <Label>Color</Label>
+        <div className="flex min-w-0 items-center justify-between gap-3">
+          <Label>Color</Label>
+          {/* How the label reads on a task, with the name and color so far. */}
+          <span
+            aria-hidden
+            className="flex min-w-0 items-center gap-1 rounded border border-border px-1.5 py-0.5 text-ui-xs text-muted-foreground"
+          >
+            <OrganizationDot color={props.color} />
+            <span className="truncate">{props.name.trim() || "Label"}</span>
+          </span>
+        </div>
         {props.colorReadOnly ? (
           <OrganizationDot color={props.color} />
         ) : (
@@ -199,21 +247,63 @@ type LabelDialogState =
 function labelEditorDescription(
   kind: LabelEditorState["kind"],
   taskId: string | null,
-): string {
+): string | null {
   if (kind === "edit") return "Changes apply to every task using this label.";
   if (kind === "copy")
-    return "Create an independent label in your catalog. The task's labels stay the same.";
-  return taskId === null
-    ? "Add a label to your catalog."
-    : "Create a label and apply it to this task.";
+    return "Makes your own copy of this label. The task's labels stay the same.";
+  return taskId === null ? null : "The new label is added to this task.";
+}
+
+function LabelEditorHeader(props: {
+  readonly kind: LabelEditorState["kind"];
+  readonly description: string | null;
+  readonly step: boolean;
+  readonly onClose: () => void;
+}) {
+  return (
+    <DialogHeader>
+      <DialogTitle className="flex items-center gap-1">
+        {props.step ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="-ml-2"
+            aria-label="Back to labels"
+            onClick={props.onClose}
+          >
+            <ArrowLeft />
+          </Button>
+        ) : null}
+        {
+          {
+            copy: "Copy to my labels",
+            edit: "Edit label everywhere",
+            create: "Create label",
+          }[props.kind]
+        }
+      </DialogTitle>
+      <DialogDescription
+        className={cn(props.description === null && "sr-only")}
+      >
+        {props.description ?? "Name it and pick a color."}
+      </DialogDescription>
+    </DialogHeader>
+  );
 }
 
 function LabelEditor(props: {
   readonly editor: LabelEditorState;
   readonly applyTaskId: string | null;
+  /** Shown in place of the label list, which closing goes back to. */
+  readonly step: boolean;
   readonly onClose: () => void;
 }) {
   const organization = useOrganization();
+  const description = labelEditorDescription(
+    props.editor.kind,
+    props.applyTaskId,
+  );
   const source = props.editor.kind === "create" ? null : props.editor.label;
   const [name, setName] = useState(source?.name ?? "");
   const [color, setColor] = useState(source?.color ?? LABEL_COLORS[1].value);
@@ -295,20 +385,12 @@ function LabelEditor(props: {
         void save(false);
       }}
     >
-      <DialogHeader>
-        <DialogTitle>
-          {
-            {
-              copy: "Copy to my labels",
-              edit: "Edit label everywhere",
-              create: "Create label",
-            }[props.editor.kind]
-          }
-        </DialogTitle>
-        <DialogDescription>
-          {labelEditorDescription(props.editor.kind, props.applyTaskId)}
-        </DialogDescription>
-      </DialogHeader>
+      <LabelEditorHeader
+        kind={props.editor.kind}
+        description={description}
+        step={props.step}
+        onClose={props.onClose}
+      />
       <NameColorFields
         name={name}
         color={color}
@@ -365,6 +447,7 @@ function LabelEditor(props: {
 function TaskLabelsEditor(props: {
   readonly taskId: string;
   readonly canEdit: boolean;
+  readonly stepBackRef: StepBackRef;
 }) {
   const taskLabels = useOrganizationView(
     (view) => view?.taskLabels[props.taskId]?.labels,
@@ -378,45 +461,39 @@ function TaskLabelsEditor(props: {
     staleTime: 30000,
   });
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>Task organization</DialogTitle>
-        <DialogDescription>
-          {props.canEdit
-            ? "Labels are visible to everyone with access to this task."
-            : "You can inspect labels and copy them to your catalog."}
-        </DialogDescription>
-      </DialogHeader>
-      <LabelCatalogList
-        task={{
-          taskId: props.taskId,
-          canEdit: props.canEdit,
-          labels: taskLabels,
-        }}
-        ownerNames={
-          new Map(
-            collaborators.data?.flatRows.flatMap((row) =>
-              row.userId === null ? [] : [[row.userId, row.displayName]],
-            ),
-          )
-        }
-      />
-    </>
+    <LabelCatalogList
+      title="Task labels"
+      description={
+        props.canEdit
+          ? "Everyone with access to this task sees its labels."
+          : "You can see this task's labels and copy them to your own."
+      }
+      stepBackRef={props.stepBackRef}
+      task={{
+        taskId: props.taskId,
+        canEdit: props.canEdit,
+        labels: taskLabels,
+      }}
+      ownerNames={
+        new Map(
+          collaborators.data?.flatRows.flatMap((row) =>
+            row.userId === null ? [] : [[row.userId, row.displayName]],
+          ),
+        )
+      }
+    />
   );
 }
 
-function ManageLabels() {
+function ManageLabels(props: { readonly stepBackRef: StepBackRef }) {
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>Manage labels</DialogTitle>
-        <DialogDescription>
-          Edits apply everywhere your labels are used. Deleting a label removes
-          it from every task.
-        </DialogDescription>
-      </DialogHeader>
-      <LabelCatalogList task={null} ownerNames={new Map()} />
-    </>
+    <LabelCatalogList
+      title="Manage labels"
+      description="A change to a label shows on every task that uses it."
+      stepBackRef={props.stepBackRef}
+      task={null}
+      ownerNames={new Map()}
+    />
   );
 }
 
@@ -430,29 +507,87 @@ function labelKey(label: LabelDefinition): string {
   return `${label.ownerId}:${label.labelId}`;
 }
 
-/** Both entry points keep their list mounted while a focused child dialog is open. */
+/**
+ * What was opened from the label list, and the way back to it: an editor takes
+ * the list's place, and closing it gives the list its scroll and its focus back.
+ */
+function useLabelListStep(args: {
+  readonly listRef: RefObject<HTMLElement | null>;
+  readonly searchRef: RefObject<HTMLInputElement | null>;
+  readonly stepBackRef: StepBackRef;
+}) {
+  const { listRef, searchRef, stepBackRef } = args;
+  const [child, setChild] = useState<{
+    editor: LabelDialogState;
+    opener: HTMLElement | null;
+  } | null>(null);
+  // What to give back once the list is drawn again; `null` with no editor open.
+  // Hiding the list resets how far it was scrolled.
+  const returnRef = useRef<{
+    scrollTop: number;
+    opener: HTMLElement | null;
+  } | null>(null);
+  const step =
+    child !== null && child.editor.kind !== "delete" ? child.editor : null;
+  const stepping = step !== null;
+  useEffect(() => {
+    if (stepping) {
+      stepBackRef.current = () => setChild(null);
+      return () => {
+        stepBackRef.current = null;
+      };
+    }
+    const back = returnRef.current;
+    if (back === null) return;
+    returnRef.current = null;
+    if (listRef.current !== null) listRef.current.scrollTop = back.scrollTop;
+    const target = back.opener?.isConnected ? back.opener : searchRef.current;
+    target?.focus({ preventScroll: true });
+  }, [stepping, listRef, searchRef, stepBackRef]);
+  function openEditor(editor: LabelDialogState, opener: HTMLElement | null) {
+    if (editor.kind !== "delete")
+      returnRef.current = {
+        scrollTop: listRef.current?.scrollTop ?? 0,
+        opener,
+      };
+    setChild({ editor, opener });
+  }
+  return { child, step, openEditor, close: () => setChild(null) };
+}
+
+/**
+ * The labels and what can be done to them. Creating, editing and copying one
+ * take the list's place inside the same dialog; the list stays mounted, hidden,
+ * so going back finds the search and the control that was pressed.
+ */
 function LabelCatalogList(props: {
+  readonly title: string;
+  readonly description: string;
+  readonly stepBackRef: StepBackRef;
   readonly task: LabelListTask | null;
   readonly ownerNames: ReadonlyMap<string, string>;
 }) {
   const organization = useOrganization();
   const [search, setSearch] = useState("");
-  const [child, setChild] = useState<{
-    editor: LabelDialogState;
-    opener: HTMLElement | null;
-  } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLElement>(null);
+  const { child, step, openEditor, close } = useLabelListStep({
+    listRef,
+    searchRef,
+    stepBackRef: props.stepBackRef,
+  });
   const catalog = useOrganizationView((view) => view?.catalog, Object.is);
   const labels = catalogListLabels(catalog ?? [], props.task, search);
   const showOwners =
     props.task !== null &&
     hasSharedLabelOwner(labels, organization?.userId ?? null);
-  const canCreate = props.task === null || props.task.canEdit;
   const taskId = props.task?.taskId ?? null;
 
-  function openEditor(editor: LabelDialogState, opener: HTMLElement | null) {
-    setChild({ editor, opener });
-  }
+  const hasSearch =
+    search !== "" ||
+    catalogListLabels(catalog ?? [], props.task, "").length > 0;
+  const searchName =
+    props.task === null ? "Search your labels" : "Search labels";
   const toggleLabel = useMutation({
     mutationKey: organizationKeys.workflow("toggle-label"),
     mutationFn: async (label: LabelDefinition) => {
@@ -484,66 +619,90 @@ function LabelCatalogList(props: {
 
   return (
     <>
-      <Input
-        ref={searchRef}
-        type="search"
-        aria-label={
-          props.task === null ? "Search your labels" : "Search labels"
-        }
-        placeholder={
-          props.task === null ? "Search your labels…" : "Search labels…"
-        }
-        value={search}
-        onChange={(event) => setSearch(event.target.value)}
-      />
-      <section
-        aria-label="Labels"
-        className="max-h-[45vh] min-h-0 space-y-0.5 overflow-y-auto"
-      >
-        {labels.map((label) => (
-          <TaskLabelCatalogRow
-            key={labelKey(label)}
-            label={label}
-            task={props.task}
-            ownerNames={props.ownerNames}
-            showOwners={showOwners}
-            pendingLabel={pendingLabel}
-            onToggle={() => void toggle(label)}
-            onOpenEditor={openEditor}
+      {step === null ? (
+        <DialogHeader>
+          <DialogTitle>{props.title}</DialogTitle>
+          <DialogDescription>{props.description}</DialogDescription>
+        </DialogHeader>
+      ) : (
+        <LabelEditor editor={step} applyTaskId={taskId} step onClose={close} />
+      )}
+      <div className="grid gap-4" hidden={step !== null}>
+        {hasSearch ? (
+          <Input
+            ref={searchRef}
+            type="search"
+            aria-label={searchName}
+            placeholder={`${searchName}…`}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
           />
-        ))}
-        <LabelListEmptyState
-          loading={props.task !== null && props.task.labels === undefined}
-          empty={labels.length === 0}
-          search={search}
-          onClearSearch={() => setSearch("")}
-        />
-      </section>
-      <DialogFooter>
-        {canCreate ? (
-          <Button
-            variant="outline"
-            className="mr-auto"
-            onClick={(event) =>
-              openEditor({ kind: "create" }, event.currentTarget)
-            }
-          >
-            <Plus />
-            Create label
-          </Button>
         ) : null}
-        <OrganizationSyncNote taskId={taskId} labels={labels} />
-      </DialogFooter>
-      {child ? (
-        <LabelDefinitionDialog
-          editor={child.editor}
-          applyTaskId={taskId}
+        <section
+          ref={listRef}
+          aria-label="Labels"
+          className="max-h-[45vh] min-h-0 space-y-0.5 overflow-y-auto overscroll-contain"
+        >
+          {labels.map((label) => (
+            <TaskLabelCatalogRow
+              key={labelKey(label)}
+              label={label}
+              task={props.task}
+              ownerNames={props.ownerNames}
+              showOwners={showOwners}
+              pendingLabel={pendingLabel}
+              onToggle={() => void toggle(label)}
+              onOpenEditor={openEditor}
+            />
+          ))}
+          <LabelListEmptyState
+            loading={props.task !== null && props.task.labels === undefined}
+            empty={labels.length === 0}
+            search={search}
+            onClearSearch={() => setSearch("")}
+          />
+        </section>
+        <LabelListFooter
+          task={props.task}
+          labels={labels}
+          onCreate={(opener) => openEditor({ kind: "create" }, opener)}
+        />
+      </div>
+      {child?.editor.kind === "delete" ? (
+        <DeleteLabelDialog
+          label={child.editor.label}
           opener={child.opener}
           fallbackFocusRef={searchRef}
-          onClose={() => setChild(null)}
+          onClose={close}
         />
       ) : null}
     </>
+  );
+}
+
+function LabelListFooter(props: {
+  readonly task: LabelListTask | null;
+  readonly labels: LabelDefinition[];
+  readonly onCreate: (opener: HTMLElement) => void;
+}) {
+  const canCreate = props.task === null || props.task.canEdit;
+  return (
+    <DialogFooter>
+      {canCreate ? (
+        <Button
+          variant="outline"
+          className="mr-auto"
+          onClick={(event) => props.onCreate(event.currentTarget)}
+        >
+          <Plus />
+          Create label
+        </Button>
+      ) : null}
+      <OrganizationSyncNote
+        taskId={props.task?.taskId ?? null}
+        labels={props.labels}
+      />
+    </DialogFooter>
   );
 }
 
@@ -769,9 +928,8 @@ function LabelCatalogRow(props: {
   );
 }
 
-function LabelDefinitionDialog(props: {
-  readonly editor: LabelDialogState;
-  readonly applyTaskId: string | null;
+function DeleteLabelDialog(props: {
+  readonly label: LabelDefinition;
   readonly opener: HTMLElement | null;
   readonly fallbackFocusRef: RefObject<HTMLInputElement | null>;
   readonly onClose: () => void;
@@ -793,18 +951,7 @@ function LabelDefinitionDialog(props: {
           target.focus({ preventScroll: true });
         }}
       >
-        {props.editor.kind === "delete" ? (
-          <DeleteLabelEditor
-            label={props.editor.label}
-            onClose={props.onClose}
-          />
-        ) : (
-          <LabelEditor
-            editor={props.editor}
-            applyTaskId={props.applyTaskId}
-            onClose={props.onClose}
-          />
-        )}
+        <DeleteLabelEditor label={props.label} onClose={props.onClose} />
       </DialogContent>
     </Dialog>
   );
@@ -830,9 +977,9 @@ function DeleteLabelEditor(props: {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Delete label</DialogTitle>
+        <DialogTitle>Delete label “{props.label.name}”?</DialogTitle>
         <DialogDescription>
-          Delete “{props.label.name}” from your catalog and every task?
+          It is removed from every task that uses it.
         </DialogDescription>
       </DialogHeader>
       <DialogFooter>
@@ -854,7 +1001,7 @@ function DeleteLabelEditor(props: {
               variant="dots"
             />
           ) : null}
-          Delete everywhere
+          Delete label
         </Button>
       </DialogFooter>
     </>

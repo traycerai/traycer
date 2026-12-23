@@ -17,8 +17,8 @@ export const ONBOARDING_STEPS: ReadonlyArray<OnboardingStep> = [
   {
     id: "providers",
     label: "Providers",
-    title: "Choose your agents.",
-    subtitle: "Keep your accounts, skills and plugins.",
+    title: "Choose your providers.",
+    subtitle: "Your bots run on these. Keep your accounts, skills and plugins.",
   },
   {
     id: "session-import",

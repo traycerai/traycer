@@ -256,7 +256,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "attention.unread": {
     id: "attention.unread",
-    label: "Go to next unread",
+    label: "Next unread item",
     description: "Open a preview in the current task.",
     category: "epics",
     kind: "chord",
@@ -268,7 +268,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "attention.needsYou": {
     id: "attention.needsYou",
-    label: "Go to next that needs me",
+    label: "Next item that needs you",
     description: "Open a preview in the current task.",
     category: "epics",
     kind: "chord",
@@ -304,7 +304,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "epic.close": {
     id: "epic.close",
-    label: "Close active tab",
+    label: "Close task tab",
     description:
       "Close the active strip tab regardless of kind - task, draft, history, or settings.",
     category: "epics",
@@ -968,11 +968,11 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "soundtrack.toggle": {
     id: "soundtrack.toggle",
-    label: "Play or stop soundtrack",
+    label: "Play or stop music",
     description: "Play or stop the soundtrack.",
     category: "app",
     kind: "chord",
-    // Unbound by default: it is a setting, in Sounds, so it earns a palette
+    // Unbound by default: it is a setting, in Music, so it earns a palette
     // row rather than one of the few chords left.
     defaultChord: null,
     secondaryChord: undefined,
@@ -983,7 +983,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "composer.drafts": {
     id: "composer.drafts",
-    label: "Drafts",
+    label: "Open drafts",
     description: "Open the start-page drafts list.",
     category: "app",
     kind: "chord",
@@ -1011,7 +1011,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "model.provider.byDigit": {
     id: "model.provider.byDigit",
-    label: "Switch model provider by number",
+    label: "Switch provider by number in the model picker",
     description:
       "While the model picker is open, hold the leader modifier and press a digit to switch the browsed provider rail. Suppresses task-tab switching for as long as the picker is open.",
     category: "app",
@@ -1024,7 +1024,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "model.reasoning.byDigit": {
     id: "model.reasoning.byDigit",
-    label: "Change model settings by number",
+    label: "Change model settings by number in the model picker",
     description:
       "While the model picker is open, hold the configured modifiers and press 1–9 to set thinking effort, or 0 to toggle Fast when available.",
     category: "app",
@@ -1037,7 +1037,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "model.profile.byDigit": {
     id: "model.profile.byDigit",
-    label: "Switch profile by number",
+    label: "Switch profile by number in the model picker",
     description:
       "While the model picker is open and the active provider has 2+ profiles, hold the configured modifiers and press a digit to switch to that profile chip.",
     category: "app",

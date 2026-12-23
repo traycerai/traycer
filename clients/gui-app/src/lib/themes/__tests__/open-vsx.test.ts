@@ -132,3 +132,42 @@ describe("searchOpenVsxThemes on a WebView without AbortSignal.timeout or AbortS
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe("searchOpenVsxThemes and icon themes", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("leaves out a name that ends as an icon set, and keeps a color theme with icon inside its name", async () => {
+    const names = [
+      "Material Icon Theme",
+      "Seti Icons",
+      "Icons and Color Theme",
+    ];
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            extensions: names.map((displayName, index) => ({
+              namespace: "acme",
+              name: `extension-${index}`,
+              version: "1.0.0",
+              displayName,
+              description: "",
+              downloadCount: 1,
+            })),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+
+    const found = await searchOpenVsxThemes(
+      "theme",
+      "relevance",
+      new AbortController().signal,
+    );
+
+    expect(found.map((extension) => extension.name)).toEqual([
+      "Icons and Color Theme",
+    ]);
+  });
+});

@@ -6,6 +6,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { MachineName } from "@/components/machine-name";
 import { HostScopeConnecting } from "@/components/settings/host-scope/host-scope-gate";
 import { scopedHostReadiness } from "@/components/settings/host-scope/scoped-host-readiness";
 import {
@@ -115,7 +116,12 @@ function SessionImportDialogBody(props: {
           <DialogTitle>Import your work</DialogTitle>
           <DialogDescription>
             Bring work you already started in Claude Code, Codex, Antigravity,
-            or OpenCode into Traycer as tasks.
+            or OpenCode on{" "}
+            <MachineName
+              name={scope.hostLabel}
+              className="font-medium whitespace-nowrap text-foreground"
+            />{" "}
+            into Traycer as tasks.
           </DialogDescription>
         </DialogHeader>
         {/* The pinned filters and footer share the dialog's full width. */}
@@ -132,7 +138,7 @@ function SessionImportDialogBody(props: {
               onImportStarted={onClose}
               onTaskOpened={onClose}
               onBeforeTaskOpen={null}
-              secondaryAction={{ label: "Close", onSelect: onClose }}
+              secondaryAction={{ label: "Cancel", onSelect: onClose }}
             />
           ) : (
             <SessionImportHostNotice

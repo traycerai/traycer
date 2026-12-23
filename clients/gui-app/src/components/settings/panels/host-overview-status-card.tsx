@@ -378,16 +378,6 @@ export function HostOverviewHeaderActions(props: {
         <DropdownMenuContent align="end" className="min-w-56">
           {props.menuItems}
           <HostOverviewMenuAction
-            label="Restart host"
-            hostName={hostName}
-            icon={<RotateCcw className="size-3.5" aria-hidden />}
-            degrade={props.restartDegrade}
-            pending={props.restartPending}
-            busy={props.anyPending || !canEdit}
-            testId="host-overview-restart"
-            onSelect={props.onRestart}
-          />
-          <HostOverviewMenuAction
             label="Run diagnostics"
             hostName={hostName}
             icon={<Stethoscope className="size-3.5" aria-hidden />}
@@ -425,6 +415,17 @@ export function HostOverviewHeaderActions(props: {
             <Copy className="size-3.5" aria-hidden />
             Copy host ID
           </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <HostOverviewMenuAction
+            label="Restart host"
+            hostName={hostName}
+            icon={<RotateCcw className="size-3.5" aria-hidden />}
+            degrade={props.restartDegrade}
+            pending={props.restartPending}
+            busy={props.anyPending || !canEdit}
+            testId="host-overview-restart"
+            onSelect={props.onRestart}
+          />
           {props.destructiveMenuItems === null ||
           props.destructiveMenuItems === undefined ? null : (
             <>

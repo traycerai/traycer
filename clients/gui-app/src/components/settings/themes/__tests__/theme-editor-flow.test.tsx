@@ -147,6 +147,41 @@ describe("theme editor flow", () => {
     );
   });
 
+  it("keeps a saved terminal color when its field is cleared", async () => {
+    const user = userEvent.setup();
+    renderThemes();
+
+    await user.click(screen.getByRole("button", { name: "Create theme" }));
+    const editor = await screen.findByRole("dialog", { name: "Theme editor" });
+    await user.click(
+      within(editor).getByRole("button", { name: "All colors" }),
+    );
+    const cursor = within(editor).getByLabelText("Terminal cursor color value");
+    expect(cursor).toHaveProperty("value", "");
+    expect(cursor.getAttribute("placeholder")).toBe("Automatic");
+    expect(cursor.getAttribute("aria-invalid")).toBe("false");
+
+    await user.type(cursor, "#ff0000");
+    await user.clear(cursor);
+    expect(within(editor).getByRole("alert").textContent).toContain(
+      "This value has not been applied.",
+    );
+
+    const name = within(editor).getByPlaceholderText("e.g. Aurora");
+    await user.clear(name);
+    await user.type(name, "Aurora");
+    await user.click(
+      within(editor).getByRole("button", { name: "Save theme" }),
+    );
+
+    await waitFor(() => {
+      expect(useThemeLibraryStore.getState().themes).not.toEqual([]);
+    });
+    expect(
+      useThemeLibraryStore.getState().themes[0].colors["term-cursor"],
+    ).toBe("#ff0000ff");
+  });
+
   it("uses clear basic color and interface picking labels", async () => {
     renderThemes();
 

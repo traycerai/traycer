@@ -34,11 +34,12 @@ import {
   TEAM_TEST_VIEWER,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
+import { cursorKey } from "./team-providers-test-support";
 import {
-  cursorKey,
-  railButton,
-  railPieces,
-} from "./team-providers-test-support";
+  providerOption,
+  providerPieces,
+  pickProvider,
+} from "@/components/settings/panels/__tests__/provider-switcher-test-support";
 
 describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_options, permissions & model providers", () => {
   it("retains Claude and Env when a tab click is promoted", async () => {
@@ -51,8 +52,10 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       wrapper: harness.Wrapper,
     });
 
-    await screen.findByRole("navigation", { name: "Providers" });
-    expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
+    await screen.findByTestId("provider-switcher");
+    expect(providerOption("Claude Code").getAttribute("aria-current")).toBe(
+      "true",
+    );
     await userEvent.click(
       await screen.findByRole("tab", { name: "Variables" }),
     );
@@ -69,7 +72,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     view.unmount();
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
+    expect(providerOption("Claude Code").getAttribute("aria-current")).toBe(
+      "true",
+    );
     expect(
       await screen.findByRole("tab", { name: "Variables", selected: true }),
     ).toBeTruthy();
@@ -107,7 +112,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       hostId: "host-scope",
     });
     expect(await screen.findByTestId("host-providers-tab")).toBeTruthy();
-    await userEvent.click(railButton("Codex"));
+    pickProvider("Codex");
     await userEvent.click(
       await screen.findByRole("tab", { name: "Permissions" }),
     );
@@ -127,12 +132,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(
       screen.getByRole("button", { name: "Host: Scope host" }),
     ).toBeTruthy();
-    const rail = screen.getByRole("navigation", { name: "Providers" });
-    expect(
-      within(rail)
-        .getByRole("button", { name: "Codex" })
-        .getAttribute("aria-current"),
-    ).toBe("true");
+    expect(providerOption("Codex").getAttribute("aria-current")).toBe("true");
     expect(
       screen.getByRole("tab", { name: "Permissions", selected: true }),
     ).toBeTruthy();
@@ -433,7 +433,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await waitFor(() => {
-      expect(railButton("Claude Code")).toBeTruthy();
+      expect(providerOption("Claude Code")).toBeTruthy();
     });
     const inventoryKey = environmentCloudQuery(
       "environment.host.list",
@@ -472,23 +472,27 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
 
     // Default-when-no-row rules: claude/antigravity on, traycer off, cursor configured->on, opencode unconfigured->off, codex explicit off.
     expect(
-      railButton("Claude Code").getAttribute("data-settings-provider-enabled"),
+      providerOption("Claude Code").getAttribute(
+        "data-settings-provider-enabled",
+      ),
     ).toBe("true");
     expect(
-      railButton("Antigravity").getAttribute("data-settings-provider-enabled"),
+      providerOption("Antigravity").getAttribute(
+        "data-settings-provider-enabled",
+      ),
     ).toBe("true");
     expect(
-      railButton("Cursor").getAttribute("data-settings-provider-enabled"),
+      providerOption("Cursor").getAttribute("data-settings-provider-enabled"),
     ).toBe("true");
     expect(
-      railButton("Traycer").getAttribute("data-settings-provider-enabled"),
+      providerOption("Traycer").getAttribute("data-settings-provider-enabled"),
     ).toBe("false");
     expect(
-      railButton("OpenCode").getAttribute("data-settings-provider-enabled"),
+      providerOption("OpenCode").getAttribute("data-settings-provider-enabled"),
     ).toBe("false");
-    const codex = railButton("Codex");
+    const codex = providerOption("Codex");
     expect(codex.getAttribute("data-settings-provider-enabled")).toBe("false");
-    expect(railPieces("Codex").subtitle).toBe("off");
+    expect(providerPieces("Codex").subtitle).toBe("off");
 
     // The provider settings stay inert and the scope picker is disabled.
     await userEvent.click(codex);
@@ -506,7 +510,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     ).toBeNull();
 
     // Toggling Cursor off writes provider_enabled = false.
-    await userEvent.click(railButton("Cursor"));
+    pickProvider("Cursor");
     await userEvent.click(screen.getByTestId("cloud-provider-enabled-switch"));
     await waitFor(() => {
       expect(
@@ -576,7 +580,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         },
       ]);
     });
-    await userEvent.click(railButton("Claude Code"));
+    pickProvider("Claude Code");
     expect(
       screen.getByRole("switch", { name: "Claude Code enabled" }),
     ).toBeTruthy();
@@ -642,12 +646,14 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await waitFor(() => {
       expect(
-        railButton("OpenCode").getAttribute("data-settings-provider-enabled"),
+        providerOption("OpenCode").getAttribute(
+          "data-settings-provider-enabled",
+        ),
       ).toBe("true");
     });
-    expect(railPieces("OpenCode").subtitle).not.toBe("off");
+    expect(providerPieces("OpenCode").subtitle).not.toBe("off");
 
-    await userEvent.click(railButton("Droid"));
+    pickProvider("Droid");
     const droidSwitch = screen.getByTestId("cloud-provider-enabled-switch");
     expect(droidSwitch.getAttribute("aria-checked")).toBe("false");
     await userEvent.click(droidSwitch);
@@ -656,10 +662,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       expect(droidSwitch.hasAttribute("disabled")).toBe(false);
     });
     expect(
-      railButton("Droid").getAttribute("data-settings-provider-enabled"),
+      providerOption("Droid").getAttribute("data-settings-provider-enabled"),
     ).toBe("true");
-    expect(railPieces("Droid").subtitle).not.toBe("off");
-    expect(droidSwitch.parentElement?.textContent).toContain("Enabled");
+    expect(providerPieces("Droid").subtitle).not.toBe("off");
     expect(screen.queryByText(/Changed by/)).toBeNull();
     expect(droidPuts(harness)).toEqual([
       expect.objectContaining({
@@ -789,7 +794,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         harness.paramsOf("environment.configuration.items.put"),
       ).toMatchObject([{ key: "opencode", value: { enabled: false } }]);
     });
-    await userEvent.click(railButton("Droid"));
+    pickProvider("Droid");
     await userEvent.click(
       screen.getByRole("switch", { name: "Droid enabled" }),
     );
@@ -820,7 +825,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       });
     });
     expect(screen.queryByText(message)).not.toBeNull();
-    await userEvent.click(railButton("OpenCode"));
+    pickProvider("OpenCode");
     expect(screen.getByText(message).previousElementSibling?.textContent).toBe(
       "Droid",
     );

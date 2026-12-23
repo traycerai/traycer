@@ -506,6 +506,7 @@ describe("a listed-offline account computer's away row", () => {
         hostId: "m",
         subtitle: "Can't reach Linux from here",
         statusUnavailable: true,
+        away: true,
         verb: null,
       },
     ]);
@@ -532,6 +533,7 @@ describe("a listed-offline account computer's away row", () => {
 
     expect(model.localRows.map((row) => row.hostId)).toEqual(["m"]);
     expect(model.localRows[0]?.subtitle).toContain("Can't reach");
+    expect(model.localRows[0]?.away).toBe(true);
   });
 });
 

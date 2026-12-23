@@ -661,7 +661,9 @@ describe("the Variables empty state", () => {
     });
     renderShellPage(READY_HOST, undefined);
     expect(
-      await screen.findByText("Variables are plain values every host gets."),
+      await screen.findByText(
+        "No variables yet. Values you add here reach this host and the agents it runs, once the host restarts.",
+      ),
     ).toBeTruthy();
   });
 });

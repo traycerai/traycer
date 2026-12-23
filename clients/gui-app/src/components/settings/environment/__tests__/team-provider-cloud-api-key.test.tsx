@@ -53,6 +53,10 @@ import { HostRuntimeContext } from "@/lib/host/runtime";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import {
+  providerOption,
+  pickProvider,
+} from "@/components/settings/panels/__tests__/provider-switcher-test-support";
 
 const PERSONAL_ENVIRONMENT = "env-personal";
 const SECOND_PERSONAL_ENVIRONMENT = "env-personal-user-2";
@@ -415,10 +419,8 @@ async function renderPageWithNativeRequester(
 }
 
 async function selectProvider(name: "Cursor" | "OpenRouter"): Promise<void> {
-  const rail = await screen.findByRole("navigation", { name: "Providers" });
-  await userEvent.click(
-    within(rail).getByRole("button", { name: new RegExp(name) }),
-  );
+  await screen.findByTestId("provider-switcher");
+  pickProvider(new RegExp(name));
 }
 
 function profileReadsFor(
@@ -469,10 +471,7 @@ describe("EnvironmentProviderSource cloud API keys", () => {
         hasSuccessfulEnvironmentRead(harness, "environment.secrets.list"),
       ).toBe(true);
     });
-    const rail = screen.getByRole("navigation", { name: "Providers" });
-    expect(
-      within(rail).getByRole("button", { name: /Cursor/ }).textContent,
-    ).not.toContain("key");
+    expect(providerOption(/Cursor/).textContent).not.toContain("key");
     await userEvent.type(input, TEST_KEY);
     const save = screen.getByRole("button", { name: "Save for Personal" });
     expect(save.parentElement?.className).toContain("flex-wrap");
@@ -504,9 +503,7 @@ describe("EnvironmentProviderSource cloud API keys", () => {
       ),
     ).toBe("Bearer user-1-token");
     await waitFor(() => expect(input).toHaveProperty("value", ""));
-    expect(
-      within(rail).getByRole("button", { name: /Cursor/ }).textContent,
-    ).toContain("key");
+    expect(providerOption(/Cursor/).textContent).toContain("key");
 
     await userEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(await screen.findByText("Not set")).toBeTruthy();
@@ -530,9 +527,7 @@ describe("EnvironmentProviderSource cloud API keys", () => {
     expect(harness.state.writes[1]?.headers.get("authorization")).toBe(
       "Bearer user-1-token",
     );
-    expect(
-      within(rail).getByRole("button", { name: /Cursor/ }).textContent,
-    ).not.toContain("key");
+    expect(providerOption(/Cursor/).textContent).not.toContain("key");
     expect(
       harness.queryClient
         .getMutationCache()
@@ -583,15 +578,10 @@ describe("EnvironmentProviderSource cloud API keys", () => {
     await userEvent.click(saveWhilePending);
     expect(harness.state.writes).toHaveLength(1);
 
-    const rail = screen.getByRole("navigation", { name: "Providers" });
-    await userEvent.click(
-      within(rail).getByRole("button", { name: /OpenRouter/ }),
+    pickProvider(/OpenRouter/);
+    expect(providerOption(/OpenRouter/).getAttribute("aria-current")).toBe(
+      "true",
     );
-    expect(
-      within(rail)
-        .getByRole("button", { name: /OpenRouter/ })
-        .getAttribute("aria-current"),
-    ).toBe("true");
 
     await act(async () => {
       await harness.runtime.auth.signOut();
@@ -692,15 +682,10 @@ describe("EnvironmentProviderSource cloud API keys", () => {
     ).toEqual([{ action: "clear" }]);
     expect(harness.state.writes).toEqual([]);
 
-    const rail = screen.getByRole("navigation", { name: "Providers" });
-    await userEvent.click(
-      within(rail).getByRole("button", { name: /OpenRouter/ }),
+    pickProvider(/OpenRouter/);
+    expect(providerOption(/OpenRouter/).getAttribute("aria-current")).toBe(
+      "true",
     );
-    expect(
-      within(rail)
-        .getByRole("button", { name: /OpenRouter/ })
-        .getAttribute("aria-current"),
-    ).toBe("true");
     await act(async () => {
       await harness.runtime.auth.signOut();
       useAuthStore.setState({ status: "signed-out" });
@@ -789,12 +774,7 @@ describe("EnvironmentProviderSource cloud API keys", () => {
 
     await selectProvider("Cursor");
     await waitFor(() => {
-      expect(
-        within(screen.getByRole("navigation", { name: "Providers" })).getByRole(
-          "button",
-          { name: /Cursor/ },
-        ).textContent,
-      ).toContain("key");
+      expect(providerOption(/Cursor/).textContent).toContain("key");
     });
     expect(screen.queryByLabelText("API key")).toBeNull();
     expect(profileReadsFor(harness, environmentId).length).toBeGreaterThan(0);
@@ -814,10 +794,7 @@ describe("EnvironmentProviderSource cloud API keys", () => {
         hasSuccessfulEnvironmentRead(harness, "environment.secrets.list"),
       ).toBe(true);
     });
-    const rail = screen.getByRole("navigation", { name: "Providers" });
-    expect(
-      within(rail).getByRole("button", { name: /Cursor/ }).textContent,
-    ).not.toContain("key");
+    expect(providerOption(/Cursor/).textContent).not.toContain("key");
     expect(harness.state.writes).toEqual([]);
   });
 
@@ -841,8 +818,7 @@ describe("EnvironmentProviderSource cloud API keys", () => {
     expect(save.getAttribute("disabled")).not.toBeNull();
     expect(clear.getAttribute("disabled")).not.toBeNull();
 
-    const rail = screen.getByRole("navigation", { name: "Providers" });
-    const openRouter = within(rail).getByRole("button", { name: /OpenRouter/ });
+    const openRouter = providerOption(/OpenRouter/);
     expect(openRouter.getAttribute("disabled")).toBeNull();
     await userEvent.click(openRouter);
     expect(openRouter.getAttribute("aria-current")).toBe("true");
@@ -859,14 +835,11 @@ describe("EnvironmentProviderSource cloud API keys", () => {
     const expectReadOnlySettlement = async (
       environmentId: string,
     ): Promise<void> => {
-      const rail = screen.getByRole("navigation", { name: "Providers" });
       await waitFor(() => {
         expect(profileReadsFor(harness, environmentId).length).toBeGreaterThan(
           0,
         );
-        expect(
-          within(rail).getByRole("button", { name: /Cursor/ }).textContent,
-        ).toContain("key");
+        expect(providerOption(/Cursor/).textContent).toContain("key");
       });
       expect(
         screen
@@ -938,14 +911,10 @@ describe("EnvironmentProviderSource cloud API keys", () => {
       harness.state.connectionsByEnvironment.set(environmentId, connections);
       await renderPage(harness);
 
-      const rail = await screen.findByRole("navigation", {
-        name: "Providers",
-      });
+      await screen.findByTestId("provider-switcher");
       await waitFor(() => {
         expect(
-          within(rail)
-            .getByRole("button", { name: new RegExp(provider) })
-            .getAttribute("aria-current"),
+          providerOption(new RegExp(provider)).getAttribute("aria-current"),
         ).toBe("true");
       });
       expect(await screen.findByText("Not set")).toBeTruthy();
@@ -1067,10 +1036,7 @@ describe("EnvironmentProviderSource cloud API keys", () => {
       expect(await screen.findByText(/Couldn't read .* keys\./u)).toBeTruthy();
       expect(screen.queryByText("Key set")).toBeNull();
       expect(screen.queryByText("Not set")).toBeNull();
-      const rail = screen.getByRole("navigation", { name: "Providers" });
-      expect(
-        within(rail).getByRole("button", { name: /Cursor/ }).textContent,
-      ).not.toContain("key");
+      expect(providerOption(/Cursor/).textContent).not.toContain("key");
 
       const providerApiCalls = nativeCalls.filter((request) => {
         const url = new URL(request.url);

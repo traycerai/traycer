@@ -140,7 +140,10 @@ export const PERMISSION_MODE_DETAILS: Readonly<
     ],
   },
   full_access: {
-    runsWithoutAsking: [{ text: "Everything, unreviewed", exception: null }],
+    runsWithoutAsking: [
+      { text: "Reads, searches, edits", exception: null },
+      { text: "Every command, with no review", exception: null },
+    ],
   },
 };
 

@@ -54,6 +54,10 @@ export function LayoutFormRow(props: {
   const { anchor, label, description, control, onRevert, stacked } = props;
   const { availability, depth } = props;
   const page = useLayoutFormHost() === "page";
+  // On the page an area's own setting starts at the card's edge, like a row of
+  // any other Settings page. The columns are the lists', which a row a list
+  // discloses (no icon) keeps, to line up under the row that opened it.
+  const icon = page && props.icon !== null ? "no-column" : props.icon;
   const gutter = useSortableRowPadding();
   const labelId = useId();
   const lineId = useId();
@@ -67,9 +71,9 @@ export function LayoutFormRow(props: {
       data-row-availability={availability.kind}
       className={cn(
         "flex items-center gap-2 border-b border-border/40 last:border-b-0",
-        stacked
+        stacked || !page
           ? "flex-wrap gap-y-2"
-          : page && "max-md:flex-wrap max-md:gap-y-3",
+          : "max-md:flex-wrap max-md:gap-y-3",
         gutter.row,
       )}
     >
@@ -78,12 +82,12 @@ export function LayoutFormRow(props: {
           // Top-aligned, so the icon sits on the label's line rather than in
           // the middle of the label and its description.
           "flex min-w-0 flex-1 items-start gap-2",
-          stacked ? "basis-full" : page && "max-md:basis-full",
+          labelWidthClass(stacked, page),
           // One level in, under the row that controls it.
           depth === 1 && "pl-5",
         )}
       >
-        <RowIconColumns icon={props.icon} />
+        <RowIconColumns icon={icon} />
         <RowLabelColumn
           labelId={labelId}
           lineId={lineId}
@@ -101,15 +105,29 @@ export function LayoutFormRow(props: {
         lineId={described ? lineId : null}
         className={
           stacked
-            ? cn("basis-full", controlInsetClass(props.icon, depth))
-            : cn("flex shrink-0 items-center", page && "max-md:ml-auto")
+            ? cn("basis-full", controlInsetClass(icon, depth))
+            : cn(
+                "flex shrink-0 items-center",
+                page ? "max-md:ml-auto" : "ml-auto",
+              )
         }
       >
         {control}
       </RowControlGroup>
-      {stacked ? null : <span aria-hidden className="size-3.5 shrink-0" />}
+      {stacked || icon === "no-column" ? null : (
+        <span aria-hidden className="size-3.5 shrink-0" />
+      )}
     </div>
   );
+}
+
+/**
+ * The inspector is narrow, so there a wide control goes under the text rather
+ * than squeeze it into a column of a few words.
+ */
+function labelWidthClass(stacked: boolean, page: boolean): string {
+  if (stacked) return "basis-full";
+  return page ? "max-md:basis-full" : "min-w-44";
 }
 
 /** Where a stacked control starts: under the label, past any columns. */
@@ -157,6 +175,7 @@ function RowLabelColumn(props: {
           id={props.labelId}
           className={cn(
             "min-w-0 in-[fieldset:disabled]:text-muted-foreground",
+            page && "font-medium",
             availability.kind === "disabled" && "text-muted-foreground",
           )}
         >

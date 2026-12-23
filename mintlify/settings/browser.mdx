@@ -25,7 +25,7 @@ Website sessions keep you signed in to sites in Traycer's browser. This group is
 | --- | --- |
 | **Save website sessions on this computer** | Keeps session data from Traycer browser tabs so sites stay signed in. On by default. |
 | **Saved website sessions** | The sites you have sessions for. They are shared with your connected Traycer hosts, so removing a site may sign you out there too. |
-| **Bring in existing sessions** | **Choose source…** imports sign-ins from another browser or a cookie file. Needs **Save website sessions on this computer** turned on. |
+| **Import website sessions** | **Import…** imports sign-ins from another browser or a cookie file. Needs **Save website sessions on this computer** turned on. |
 
 ### Stop Saving Sessions
 
@@ -45,7 +45,7 @@ Saved sessions are encrypted with your system keyring. If this computer has none
 
 <Steps>
   <Step title="Choose a source">
-    Click **Choose source…**. Traycer lists the browser profiles it finds on this computer, grouped by browser with the most recently used first. It looks for Google Chrome, Chromium, Microsoft Edge, Brave, Arc, Vivaldi, Opera, Aside, Helium, Firefox and Safari. To use an exported cookie file instead, click **Import from a file…**.
+    Click **Import…**. Traycer lists the browser profiles it finds on this computer, grouped by browser with the most recently used first, and when each was last used. It looks for Google Chrome, Chromium, Microsoft Edge, Brave, Arc, Vivaldi, Opera, Aside, Helium, Firefox and Safari. To use an exported cookie file instead, click **Import from a file…**.
   </Step>
   <Step title="Choose sites">
     Traycer lists the sites that profile has sign-ins for, all selected. Use **Filter sites**, **Select all** and **Select none** to narrow the list. Nothing is imported until you confirm. A site already signed in inside Traycer is replaced by the imported sign-in.
@@ -71,7 +71,7 @@ On Windows, some sign-ins are protected by the browser and can't be imported. Tr
 | **In a new split** | Beside the current pane. This is the default. |
 | **Picture in picture** | In a small floating window over the canvas. |
 
-Changing this row gives browser tabs their own placement, separate from the other tiles in [Opening behavior](/settings/opening-behavior). Windows too narrow for a split always open browser tabs in the current pane.
+Choosing one gives browser tabs their own placement, separate from the other tiles in [Opening behavior](/settings/opening-behavior#tile-placement). Windows too narrow for a split always open browser tabs in the current pane.
 
 ## Agent-Opened Tabs
 
@@ -80,7 +80,7 @@ Changing this row gives browser tabs their own placement, separate from the othe
 | Option | What happens |
 | --- | --- |
 | **Leave in the sidebar** | The tab runs in the background and is listed in the Browsers panel. This is the default. |
-| **Like any browser tile** | The tab opens on the canvas, using the **Open browser tabs** placement. |
+| **Open as a tile** | The tab opens on the canvas, using the **Open browser tabs** placement. |
 
 Tabs a web page opens, including links you click in it, always open as browser tiles.
 

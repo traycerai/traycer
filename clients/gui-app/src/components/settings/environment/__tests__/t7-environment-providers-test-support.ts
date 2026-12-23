@@ -1,7 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { act, cleanup, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { afterEach, vi } from "vitest";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
@@ -22,7 +21,11 @@ import {
   teamPageSignedIn,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
-import { handlers, railButton } from "./team-providers-test-support";
+import { handlers } from "./team-providers-test-support";
+import {
+  pickProvider,
+  providerOption,
+} from "@/components/settings/panels/__tests__/provider-switcher-test-support";
 
 const openHostCalls = vi.hoisted((): { calls: HostPageTarget[] } => ({
   calls: [],
@@ -138,6 +141,6 @@ export function enabledOn(
 export const openedHosts = openHostCalls.calls;
 
 export async function selectProvider(name: string): Promise<void> {
-  const button = await waitFor(() => railButton(name));
-  await userEvent.click(button);
+  await waitFor(() => providerOption(name));
+  pickProvider(name);
 }

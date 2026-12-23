@@ -37,8 +37,8 @@ export function AlertsSettingsPanel() {
       title={ALERTS.page.label}
       description={
         availability.mobileApp
-          ? "What interrupts you on this device. Every notification still appears in the bell."
-          : "What interrupts you on this computer. Every notification still appears in the bell."
+          ? "What interrupts you on this device. The bell still shows everything. Changes save automatically."
+          : "What interrupts you on this computer. The bell still shows everything. Changes save automatically."
       }
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >

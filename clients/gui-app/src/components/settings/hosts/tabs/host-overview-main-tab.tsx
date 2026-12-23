@@ -113,10 +113,6 @@ export function HostOverviewMainTab(
 ): ReactNode {
   return (
     <HostOverviewTabSections>
-      {props.isLocalSettingsHost && props.sandbox === null ? (
-        <LocalUpgradeCard hostId={props.hostId} hostName={props.hostName} />
-      ) : null}
-
       <HostOverviewCoreCard
         duplicateNameCount={props.duplicateNameCount}
         scope={props.scope}
@@ -133,6 +129,12 @@ export function HostOverviewMainTab(
         sandbox={props.sandbox}
         retryInventory={props.retryInventory}
       />
+
+      {/* Under the card that says which host this is, so two hosts with one
+          name are told apart before there is anything to press. */}
+      {props.isLocalSettingsHost && props.sandbox === null ? (
+        <LocalUpgradeCard hostId={props.hostId} hostName={props.hostName} />
+      ) : null}
 
       {props.environmentId !== null && !props.isLocalSettingsHost ? (
         <HostConfigurationLinks

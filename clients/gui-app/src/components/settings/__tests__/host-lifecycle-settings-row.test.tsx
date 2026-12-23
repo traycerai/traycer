@@ -315,7 +315,7 @@ describe("<HostLifecycleSettingsRow />", () => {
     expect(trigger.textContent).not.toContain("Loading");
     expect(
       screen.getByTestId("host-lifecycle-row-description").textContent,
-    ).toBe(OPTION_COPY[0].description);
+    ).toBe(`${OPTION_COPY[0].description} ${OPTION_COPY[0].note}`);
   });
 
   it("picking another mode calls the set mutation with { request, source: settings }", async () => {
@@ -358,7 +358,7 @@ describe("<HostLifecycleSettingsRow />", () => {
     await waitFor(() => {
       expect(
         screen.getByTestId("host-lifecycle-row-description").textContent,
-      ).toBe(OPTION_COPY[1].description);
+      ).toBe(`${OPTION_COPY[1].description} ${OPTION_COPY[1].note}`);
     });
     expect(screen.queryByTestId("host-lifecycle-row-pending")).toBeNull();
   });
@@ -459,7 +459,7 @@ describe("<HostLifecycleSettingsRow />", () => {
     renderRow(createFakeRunnerHost({ hostLifecycle: fixture.host }));
 
     const line = await screen.findByTestId("host-lifecycle-applied-line");
-    expect(line.textContent).toContain("Set to Linked");
+    expect(line.textContent).toContain("Set to “Stop with the app”");
     expect(line.textContent).toContain(HOST_LIFECYCLE_PENDING_RESTART_HOST);
     expect(screen.getByTestId("host-lifecycle-restart-host")).not.toBeNull();
     const row = screen

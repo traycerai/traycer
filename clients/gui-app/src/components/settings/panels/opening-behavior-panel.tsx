@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import type { SettingsRowDefinition } from "@/lib/settings-search/settings-definitions";
 import { EnumSelect } from "@/components/settings/settings-enum-select";
 import { OPENING_BEHAVIOR } from "@/components/settings/panels/opening-behavior.definitions";
@@ -9,6 +9,8 @@ import { useSettingsDensity } from "@/providers/settings-density-context";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
+import { BrowserTilePlacementSelect } from "@/components/settings/controls/browser-tile-placement-select";
+import { SINGLE_TILE_VIEWPORT_NOTE } from "@/lib/settings/browser-tile-placement";
 import { altLabel, modLabel, shiftLabel } from "@/lib/keybindings/platform";
 import { trackSettingChanged, type AnalyticsSetting } from "@/lib/analytics";
 import {
@@ -49,10 +51,22 @@ const TILE_PLACEMENT_DEFAULT_LABELS: Record<
  * status, in its description's place, rather than the amber hint: nothing is
  * wrong, and nothing was overridden - the window is simply narrow.
  */
-const SINGLE_TILE_VIEWPORT_NOTE =
-  "Narrow windows show one tile at a time, so everything opens in this pane.";
-
-const MODIFIER_LEGEND = `${modLabel()}-click opens a link in your default browser · ${altLabel()}-click flips the choice · ${shiftLabel()}-click opens a tile in a split · middle-click opens it in the background`;
+/** The mouse keys that overrule the choices above, once each. */
+const MODIFIER_TIPS: ReadonlyArray<{
+  readonly keys: string;
+  readonly result: string;
+}> = [
+  {
+    keys: `${modLabel()}-click a link`,
+    result: "Opens it in your default browser",
+  },
+  {
+    keys: `${altLabel()}-click a link`,
+    result: "Opens it the other way: in Traycer or in your browser",
+  },
+  { keys: `${shiftLabel()}-click a tile`, result: "Opens it in a new split" },
+  { keys: "Middle-click a tile", result: "Opens it in the background" },
+];
 
 function trackOpeningBehaviorSetting(setting: AnalyticsSetting): void {
   trackSettingChanged("opening-behavior", setting);
@@ -70,7 +84,7 @@ export function OpeningBehaviorPanel(): ReactNode {
   return (
     <SettingsPanelShell
       title="Opening behavior"
-      description="Where links and tiles land when you open them."
+      description="Where links and tiles land when you open them. Changes save automatically."
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
       <div className={cn("flex flex-col", compact ? "gap-3.5" : "gap-5")}>
@@ -161,6 +175,15 @@ export function OpeningBehaviorPanel(): ReactNode {
               />
             }
           />
+          <SettingsRow
+            row={OPENING_BEHAVIOR.definitions.tileBrowser}
+            control={
+              <BrowserTilePlacementSelect
+                page="opening-behavior"
+                ariaLabel="Browser tabs"
+              />
+            }
+          />
           {tilePlacement.default === "per-category" ? (
             <div className="bg-foreground/3">
               <SettingsRow
@@ -218,9 +241,14 @@ export function OpeningBehaviorPanel(): ReactNode {
           covers placement, so the legend would describe nothing it has.
         */}
         {OPENING_BEHAVIOR.definitions.links.availableWhen(availability) ? (
-          <p className="px-1 text-ui-sm text-muted-foreground">
-            {MODIFIER_LEGEND}
-          </p>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-1 px-1 text-ui-sm">
+            {MODIFIER_TIPS.map((tip) => (
+              <Fragment key={tip.keys}>
+                <dt className="text-foreground">{tip.keys}</dt>
+                <dd className="text-muted-foreground">{tip.result}</dd>
+              </Fragment>
+            ))}
+          </dl>
         ) : null}
       </div>
     </SettingsPanelShell>

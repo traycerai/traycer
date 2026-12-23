@@ -47,7 +47,7 @@ describe("<AlertsSettingsPanel />", () => {
     expect(screen.getByRole("heading", { name: "Alerts" })).toBeTruthy();
     expect(
       screen.getByText(
-        "What interrupts you on this computer. Every notification still appears in the bell.",
+        "What interrupts you on this computer. The bell still shows everything. Changes save automatically.",
       ),
     ).toBeTruthy();
     const table = screen.getByTestId("alerts-notification-kinds");
@@ -158,7 +158,7 @@ describe("<AlertsSettingsPanel />", () => {
     expect(screen.queryByText("OS notifications")).toBeNull();
     expect(
       screen.getByText(
-        "What interrupts you on this device. Every notification still appears in the bell.",
+        "What interrupts you on this device. The bell still shows everything. Changes save automatically.",
       ),
     ).toBeTruthy();
     const table = screen.getByTestId("alerts-notification-kinds");
@@ -219,6 +219,25 @@ describe("<AlertsSettingsPanel /> chimes", () => {
       window.localStorage.getItem("traycer-gui-app:settings") ?? "{}",
     ) as { state?: { notificationChimeSounds?: { failure?: string } } };
     expect(stored.state?.notificationChimeSounds?.failure).toBe("coin");
+  });
+
+  it("lets a kind that does not interrupt pick its sound", () => {
+    renderPanel({ pushPermission: null, systemSettings: null });
+    const toggle = screen.getByRole("switch", { name: "Info notifications" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    const notify = useSettingsStore.getState().notificationNotify;
+
+    const info = screen.getByRole("combobox", { name: "Info sound" });
+    expect(info.hasAttribute("disabled")).toBe(false);
+    fireEvent.keyDown(info, { key: "ArrowDown" });
+    fireEvent.keyDown(screen.getByRole("option", { name: "Coin" }), {
+      key: "Enter",
+    });
+
+    expect(useSettingsStore.getState().notificationChimeSounds.info).toBe(
+      "coin",
+    );
+    expect(useSettingsStore.getState().notificationNotify).toBe(notify);
   });
 
   it("previews a selected chime before persisting the setting", () => {

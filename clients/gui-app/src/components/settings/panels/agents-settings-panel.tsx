@@ -24,9 +24,9 @@ export function AgentsSettingsPanel(): ReactNode {
       description={AGENT_SELECTION.page.description}
       fillHeight
     >
-      <div className="flex h-full min-h-0 flex-col gap-3">
+      <div className="flex h-full min-h-0 flex-col">
         <p
-          className="min-w-0 text-ui-xs text-muted-foreground"
+          className="min-w-0 px-5 pt-5 text-ui-xs text-muted-foreground"
           data-testid="agents-guide-caption"
         >
           {AGENTS_GUIDE_CAPTION}

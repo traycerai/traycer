@@ -561,7 +561,7 @@ describe("a bot's settings dialog, with no Memory field", () => {
     editNameAndMascot();
 
     expect(
-      await screen.findByText("Couldn't save Mascot. Save again to retry."),
+      await screen.findByText("Couldn't save mascot. Save again to retry."),
     ).toBeTruthy();
     expect(screen.queryByRole("dialog")).not.toBeNull();
     expect(mounted.requested).toContain("epic.setChatAppearance");
@@ -762,7 +762,7 @@ describe("a bot's Description field", () => {
 
     expect(
       await screen.findByText(
-        "Couldn't save Description. Save again to retry.",
+        "Couldn't save description. Save again to retry.",
       ),
     ).toBeTruthy();
     expect(screen.queryByRole("dialog")).not.toBeNull();
@@ -804,7 +804,7 @@ async function pressDeleteHolding(
 ): Promise<{ readonly confirm: HTMLElement; readonly release: () => void }> {
   const release = mounted.hold(chatId);
   const confirm = await openDeleteConfirm();
-  fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
+  fireEvent.click(within(confirm).getByRole("button", { name: "Delete bot" }));
   await waitFor(() => {
     expect(mounted.deletes).toEqual([chatId]);
   });
@@ -871,7 +871,9 @@ describe("a bot's Archive bot", () => {
     const confirm = await openArchiveConfirm();
 
     expect(within(confirm).getByText("1 worker it started")).toBeTruthy();
-    fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Archive bot" }),
+    );
 
     await waitFor(() => {
       expect(mounted.archives).toEqual([WORKER_ID, THREAD_ID, BOT_ID]);
@@ -904,7 +906,9 @@ describe("a bot's Archive bot", () => {
       name: "Archive Release helper?",
     });
     const archiveRequested = mounted.whenArchiveRequested(BOT_ID);
-    fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Archive bot" }),
+    );
     await archiveRequested;
     release();
     await waitForElementToBeRemoved(confirm);
@@ -952,10 +956,12 @@ describe("a bot's Delete bot", () => {
 
     expect(
       within(confirm).getByText(
-        "It is deleted for good, with its 1 thread and 1 worker. This can't be undone.",
+        "The bot, its 1 thread and 1 worker and all their messages are deleted. This can't be undone.",
       ),
     ).toBeTruthy();
-    fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Delete bot" }),
+    );
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -969,7 +975,9 @@ describe("a bot's Delete bot", () => {
     );
 
     const confirm = await openDeleteConfirm();
-    fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Delete bot" }),
+    );
 
     expect((await within(confirm).findByRole("alert")).textContent).toBe(
       "Deleted 1 of 3 agents; stopped at “Changelog thread”: Deletion was refused.",
@@ -997,7 +1005,7 @@ describe("a bot's Delete bot", () => {
     ).toBeTruthy();
     expect(
       within(confirm)
-        .getByRole("button", { name: "Delete" })
+        .getByRole("button", { name: "Delete bot" })
         .hasAttribute("disabled"),
     ).toBe(true);
   });
@@ -1097,10 +1105,12 @@ describe("a bot's Delete bot", () => {
 
     expect(
       within(confirm)
-        .getByRole("button", { name: "Delete" })
+        .getByRole("button", { name: "Delete bot" })
         .hasAttribute("disabled"),
     ).toBe(false);
-    fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Delete bot" }),
+    );
 
     await waitForElementToBeRemoved(confirm);
     expect(mounted.deletes).toEqual([BOT_ID]);
@@ -1116,7 +1126,7 @@ describe("a bot's Delete bot", () => {
     });
     const firstArchiveRequested = first.whenArchiveRequested(BOT_ID);
     fireEvent.click(
-      within(firstConfirm).getByRole("button", { name: "Archive" }),
+      within(firstConfirm).getByRole("button", { name: "Archive bot" }),
     );
     await firstArchiveRequested;
     releaseFirstArchive();
@@ -1145,7 +1155,7 @@ describe("a bot's Delete bot", () => {
     });
     const secondArchiveRequested = reopened.whenArchiveRequested(BOT_ID);
     fireEvent.click(
-      within(secondConfirm).getByRole("button", { name: "Archive" }),
+      within(secondConfirm).getByRole("button", { name: "Archive bot" }),
     );
     await secondArchiveRequested;
     await waitForElementToBeRemoved(secondConfirm);
@@ -1286,7 +1296,7 @@ describe("a bot's Delete bot", () => {
       act(() => {
         beginBotLeaving(TASK_ID, SIBLING_ID, "delete");
         fireEvent.click(
-          within(confirm).getByRole("button", { name: "Archive" }),
+          within(confirm).getByRole("button", { name: "Archive bot" }),
         );
       });
 
@@ -1297,7 +1307,9 @@ describe("a bot's Delete bot", () => {
       ).toBeTruthy();
       expect(mounted.archives).toEqual([]);
       endBotLeaving(TASK_ID, SIBLING_ID);
-      fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+      fireEvent.click(
+        within(confirm).getByRole("button", { name: "Archive bot" }),
+      );
       await waitForElementToBeRemoved(confirm);
       expect(mounted.archives).toEqual([SIBLING_ID]);
     });
@@ -1316,7 +1328,9 @@ describe("a bot's Delete bot", () => {
         name: "Archive Docs helper?",
       });
 
-      fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+      fireEvent.click(
+        within(confirm).getByRole("button", { name: "Archive bot" }),
+      );
 
       await waitFor(() => {
         expect(mounted.archives).toEqual([SIBLING_ID]);
@@ -1347,7 +1361,9 @@ describe("a bot's Delete bot", () => {
       const confirm = await screen.findByRole("dialog", {
         name: "Archive Docs helper?",
       });
-      fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+      fireEvent.click(
+        within(confirm).getByRole("button", { name: "Archive bot" }),
+      );
       return confirm;
     }
 
@@ -1443,7 +1459,7 @@ describe("a bot's Delete bot", () => {
         name: "Archive Docs helper?",
       });
       fireEvent.click(
-        within(retryConfirm).getByRole("button", { name: "Archive" }),
+        within(retryConfirm).getByRole("button", { name: "Archive bot" }),
       );
       await waitForElementToBeRemoved(retryConfirm);
       expect(mounted.archives).toEqual([SIBLING_ID, SIBLING_ID]);
@@ -1460,14 +1476,18 @@ describe("a bot's Delete bot", () => {
       act(() => {
         seedTask(mounted.store, [...pair, nestedBot(BOT_ID)], []);
       });
-      fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+      fireEvent.click(
+        within(confirm).getByRole("button", { name: "Archive bot" }),
+      );
 
       expect((await within(confirm).findByRole("alert")).textContent).toBe(
         "Another bot is under this one. Release helper stays.",
       );
       expect(mounted.requested).toEqual([]);
       act(() => seedTask(mounted.store, pair, []));
-      fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+      fireEvent.click(
+        within(confirm).getByRole("button", { name: "Archive bot" }),
+      );
       await waitForElementToBeRemoved(confirm);
       expect(mounted.archives).toEqual([BOT_ID]);
     });

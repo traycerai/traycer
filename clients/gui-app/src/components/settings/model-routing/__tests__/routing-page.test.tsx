@@ -16,6 +16,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type {
   FallbackPolicy,
   TierCandidate,
+  TierCandidatePreview,
 } from "@traycer/protocol/host/fallback-policy";
 import type { GuiAgentModelOption } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -62,6 +63,20 @@ const viewport = vi.hoisted(() => ({ phone: false }));
 
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => viewport.phone,
+}));
+
+/** What the computer answers a test's walk of the tier with. */
+const walk = vi.hoisted((): { candidates: TierCandidatePreview[] } => ({
+  candidates: [],
+}));
+
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/host/use-host-query")>()),
+  useHostQuery: () => ({ data: walk, isError: false }),
+}));
+
+vi.mock("@/hooks/providers/use-providers-list-query", () => ({
+  useProvidersListForClient: () => ({ data: undefined }),
 }));
 
 vi.mock("@/components/settings/model-routing/use-provider-models", () => ({
@@ -253,6 +268,7 @@ beforeEach(() => {
   lists.failed = new Set();
   lists.signedIn = null;
   lists.turnedOff = new Set();
+  walk.candidates = [];
 });
 afterEach(() => {
   cleanup();
@@ -796,16 +812,45 @@ describe("saving", () => {
     await user.click(screen.getByRole("tab", { name: "When to switch" }));
 
     await user.click(
-      screen.getByRole("button", { name: "Reset model routing" }),
+      screen.getByRole("button", { name: "Reset model routing…" }),
     );
     expect(writes).toHaveLength(0);
     await user.click(
-      screen.getByRole("button", { name: "Reset model routing" }),
+      screen.getByRole("button", { name: "Turn off and reset" }),
     );
 
     expect(writes.map((write) => write.policy)).toEqual([
       { ...seededRoutingPolicy(), enabled: false },
     ]);
+  });
+});
+
+describe("the reset question", () => {
+  it("starts on Cancel, and Escape or Cancel keeps the draft and returns focus", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = editable(policyWith({ maxWaitMinutes: 60 }));
+    mount(store, NO_COMPUTER);
+    await user.click(screen.getByRole("tab", { name: "When to switch" }));
+    const reset = screen.getByRole("button", { name: "Reset model routing…" });
+    const question = () =>
+      screen.queryByRole("dialog", { name: "Reset model routing?" });
+
+    for (const answer of ["{Escape}", "{Enter}"]) {
+      reset.focus();
+      await user.keyboard("{Enter}");
+      const dialog = await screen.findByRole("dialog", {
+        name: "Reset model routing?",
+      });
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          within(dialog).getByRole("button", { name: "Cancel" }),
+        ),
+      );
+      await user.keyboard(answer);
+      await waitFor(() => expect(question()).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(reset));
+    }
+    expect(writes).toHaveLength(0);
   });
 });
 
@@ -1221,6 +1266,70 @@ describe("tiers", () => {
     expect(screen.getByText("matches Opus, Sonnet")).toBeTruthy();
     expect(screen.getByText("· high")).toBeTruthy();
     expect(screen.getByText("No Claude Code account signed in")).toBeTruthy();
+  });
+});
+
+describe("Test a model", () => {
+  const TESTABLE: RoutingComputer = { ...ONLINE, canSimulate: true };
+  /** The tier list reaches Haiku after the model the chat stopped on. */
+  const HAIKU_NEXT: TierCandidatePreview = {
+    groupId: "standard",
+    candidateIndex: 1,
+    harnessId: "claude",
+    modelFamily: "haiku",
+    reasoningEffort: null,
+    resolvedModel: "haiku",
+    profileId: null,
+    skipReason: null,
+    skipLabel: null,
+    warnings: [],
+    matches: [
+      { model: "haiku", profileId: null, skipReason: null, skipLabel: null },
+    ],
+  };
+
+  async function openTest(policy: FallbackPolicy): Promise<void> {
+    lists.models = { claude: CLAUDE_MODELS };
+    mount(editable(policy).store, TESTABLE);
+    await userEvent.click(screen.getByRole("button", { name: "Test a model" }));
+  }
+
+  const answer = () =>
+    within(screen.getByRole("region", { name: "Test a model" })).getByRole(
+      "status",
+    ).textContent;
+
+  it.each<[string, FallbackPolicy["ladder"], string]>([
+    ["the next model", ["tier", "notify"], "Goes to Haiku"],
+    ["a wait", ["wait", "notify"], "Waits for the reset, up to 6 hours"],
+    ["a notification", ["notify"], "Stops and notifies you"],
+  ])("answers with %s", async (_outcome, ladder, line) => {
+    walk.candidates = [HAIKU_NEXT];
+
+    await openTest(
+      policyWith({
+        ladder,
+        tierGroups: [tier("standard", ["sonnet", "haiku"])],
+      }),
+    );
+
+    expect(answer()).toBe(line);
+  });
+
+  it("selects the tier the test used in the editor below", async () => {
+    await openTest(
+      policyWith({
+        tierGroups: [tier("light", ["haiku"]), tier("flagship", ["opus"])],
+        defaultTierGroupId: "flagship",
+      }),
+    );
+    expect(tierRow(/^Flagship/).getAttribute("aria-current")).not.toBe("true");
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Show Flagship below" }),
+    );
+
+    expect(tierRow(/^Flagship/).getAttribute("aria-current")).toBe("true");
   });
 });
 

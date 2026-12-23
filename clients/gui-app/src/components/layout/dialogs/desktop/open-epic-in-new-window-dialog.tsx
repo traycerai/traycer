@@ -1,6 +1,8 @@
-import { useCallback, type ReactNode } from "react";
-import { ExternalLink } from "lucide-react";
-import type { TaskLight } from "@traycer/protocol/host/epic/unary-schemas";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { ExternalLink, Pin } from "lucide-react";
+import { MatchedText } from "@/components/matched-text";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -12,7 +14,24 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  Command,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
+import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
+import { listCloudTasksRequestForHistorySearch } from "@/lib/cloud-epic-tasks-query/query";
+import {
+  DEFAULT_HISTORY_SEARCH,
+  HISTORY_SEARCH_DEBOUNCE_MS,
+  patchHistorySearch,
+} from "@/lib/history-search";
+import type { HistoryListedTask } from "@/lib/history-composition/history-row-peer";
+import { basenameOfPath } from "@/lib/path";
+import { formatRelativeTimestamp } from "@/lib/relative-time";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { epicDisplayTitle } from "@/lib/display-title";
@@ -26,17 +45,47 @@ const OPEN_EPIC_REFRESH_TIMEOUT_MS = 10_000;
 export function OpenEpicInNewWindowDialog(
   props: OpenEpicInNewWindowDialogProps,
 ): ReactNode {
+  const [search, setSearch] = useState("");
+  const query = useDebouncedValue(search.trim(), HISTORY_SEARCH_DEBOUNCE_MS);
+  // History's own search, so a task further down than the first page is found.
+  const request = useMemo(
+    () =>
+      query === ""
+        ? undefined
+        : listCloudTasksRequestForHistorySearch(
+            patchHistorySearch(DEFAULT_HISTORY_SEARCH, { query }),
+          ),
+    [query],
+  );
   const {
     hostId,
     tasks,
-    query,
+    query: tasksQuery,
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
     initialLegRefused,
-  } = useCloudEpicTasksQuery(undefined, { enabled: true });
-  const { data: queryData, isError, isFetching, isLoading, refetch } = query;
-  const rows = buildOpenEpicRows(tasks);
+  } = useCloudEpicTasksQuery(request, { enabled: true });
+  const {
+    data: queryData,
+    isError,
+    isFetching,
+    isLoading,
+    isPlaceholderData,
+    refetch,
+  } = tasksQuery;
+  // A row can be picked only while it answers what is typed now: the text waits
+  // out a debounce, and the last search's rows stand in while the next loads.
+  const answersSearch = search.trim() === query && !isPlaceholderData;
+  const openEpicIds = useEpicCanvasStore(
+    useShallow((state) =>
+      state.openTabOrder.flatMap((tabId) => {
+        const tab = state.tabsById[tabId];
+        return tab === undefined ? [] : [tab.epicId];
+      }),
+    ),
+  );
+  const rows = buildOpenEpicRows(tasks, openEpicIds);
   const refreshEpics = useCallback(async () => {
     await refetch();
   }, [refetch]);
@@ -52,14 +101,27 @@ export function OpenEpicInNewWindowDialog(
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ExternalLink className="size-4" />
-            Open task in New Window
+            Open task in new window
           </DialogTitle>
           <DialogDescription className="sr-only">
-            Select a task to move or focus in a Traycer window.
+            Pick a task to move or focus in a Traycer window.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-2">
-          <div className="flex justify-end">
+        <Command
+          label="Search tasks"
+          shouldFilter={false}
+          variant="embedded"
+          selection="flat"
+        >
+          <div className="mb-2 flex items-end gap-1">
+            <div className="min-w-0 flex-1">
+              <CommandInput
+                value={search}
+                onValueChange={setSearch}
+                placeholder="Search tasks…"
+                aria-label="Search tasks"
+              />
+            </div>
             <Button
               type="button"
               variant="ghost"
@@ -67,6 +129,8 @@ export function OpenEpicInNewWindowDialog(
               aria-label="Refresh tasks"
               disabled={refresh.refreshing || hostId === null}
               onClick={refresh.trigger}
+              // The list would take the Enter for its highlighted task.
+              onKeyDown={(event) => event.stopPropagation()}
             >
               <RefreshIcon refreshing={refresh.refreshing} />
             </Button>
@@ -74,13 +138,18 @@ export function OpenEpicInNewWindowDialog(
           <OpenEpicPickerBody
             state={openEpicPickerBodyState({
               rows,
-              isLoading: isLoading || (isFetching && queryData === undefined),
-              isError,
+              isLoading:
+                !answersSearch ||
+                isLoading ||
+                (isFetching && queryData === undefined),
+              isError: isError && answersSearch,
               isAvailable: props.flow.isAvailable,
               initialLegRefused,
               hasNextPage,
               isFetchingNextPage,
             })}
+            query={query}
+            onClearSearch={() => setSearch("")}
             onRetry={() => {
               if (hostId !== null) redialHostForRetry(hostId);
               refresh.trigger();
@@ -98,7 +167,7 @@ export function OpenEpicInNewWindowDialog(
             }}
             onLoadMore={fetchNextPage}
           />
-        </div>
+        </Command>
         <DialogFooter showCloseButton />
       </DialogContent>
     </Dialog>
@@ -112,10 +181,18 @@ interface OpenEpicPickerRow {
   // via `epicDisplayTitle`.
   readonly initialUserPrompt: string;
   readonly updatedAt: number;
+  readonly pinned: boolean;
+  /** Its repositories, else its folders, by name; empty with neither. */
+  readonly place: string;
+  /** Open as a tab in this window already. */
+  readonly open: boolean;
 }
 
 interface OpenEpicPickerBodyProps {
   readonly state: OpenEpicPickerBodyState;
+  /** The search the rows answer; empty for every task. */
+  readonly query: string;
+  readonly onClearSearch: () => void;
   readonly onRetry: () => void;
   readonly onSelect: (row: OpenEpicPickerRow) => void;
   readonly onLoadMore: () => void;
@@ -147,6 +224,7 @@ interface OpenEpicPickerPagination {
 }
 
 function OpenEpicPickerBody(props: OpenEpicPickerBodyProps): ReactNode {
+  const [now] = useState(Date.now);
   if (props.state.kind === "unavailable") {
     return (
       <p className="text-ui-sm text-muted-foreground">
@@ -209,32 +287,60 @@ function OpenEpicPickerBody(props: OpenEpicPickerBodyProps): ReactNode {
     );
   }
   if (props.state.kind === "empty") {
-    return <p className="text-ui-sm text-muted-foreground">No tasks yet.</p>;
+    return props.query === "" ? (
+      <p className="text-ui-sm text-muted-foreground">No tasks yet</p>
+    ) : (
+      <NoMatchState
+        things="tasks"
+        query={props.query}
+        note={null}
+        onClear={props.onClearSearch}
+        size="inline"
+        testId={undefined}
+      />
+    );
   }
   return (
-    <div className="max-h-80 overflow-y-auto">
-      <ul className="grid gap-1" data-testid="open-epic-new-window-rows">
-        {props.state.rows.map((row) => (
-          <li key={row.epicId}>
-            <button
-              type="button"
-              data-testid={`open-epic-new-window-row-${row.epicId}`}
-              onClick={() => props.onSelect(row)}
-              className="grid w-full gap-1 rounded-md border border-border/70 bg-card p-3 text-left text-ui-sm transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span className="truncate font-medium text-foreground">
-                {epicDisplayTitle({
+    <CommandList
+      aria-label="Tasks"
+      className="max-h-90"
+      data-testid="open-epic-new-window-rows"
+    >
+      {props.state.rows.map((row) => (
+        <CommandItem
+          key={row.epicId}
+          value={row.epicId}
+          data-testid={`open-epic-new-window-row-${row.epicId}`}
+          onSelect={() => props.onSelect(row)}
+        >
+          {row.pinned ? <Pin aria-label="Pinned" className="size-3.5" /> : null}
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate">
+              <MatchedText
+                text={epicDisplayTitle({
                   title: row.title,
                   initialUserPrompt: row.initialUserPrompt,
                 })}
+                query={props.query}
+                part={null}
+              />
+            </span>
+            {row.place === "" ? null : (
+              <span className="truncate text-ui-xs text-muted-foreground">
+                {row.place}
               </span>
-              <span className="text-ui-xs text-muted-foreground">
-                {new Date(row.updatedAt).toLocaleString()}
-              </span>
-            </button>
-          </li>
-        ))}
-      </ul>
+            )}
+          </span>
+          {row.open ? (
+            <Badge variant="muted" size="sm">
+              Open
+            </Badge>
+          ) : null}
+          <span className="shrink-0 text-ui-xs text-muted-foreground">
+            {formatRelativeTimestamp(row.updatedAt, now)}
+          </span>
+        </CommandItem>
+      ))}
       {props.state.pagination.hasNextPage ? (
         <Button
           type="button"
@@ -242,6 +348,7 @@ function OpenEpicPickerBody(props: OpenEpicPickerBodyProps): ReactNode {
           size="sm"
           disabled={props.state.pagination.isFetchingNextPage}
           onClick={props.onLoadMore}
+          onKeyDown={(event) => event.stopPropagation()}
           className="mt-2 w-full justify-center"
         >
           {props.state.pagination.isFetchingNextPage ? (
@@ -255,7 +362,7 @@ function OpenEpicPickerBody(props: OpenEpicPickerBodyProps): ReactNode {
           Show more
         </Button>
       ) : null}
-    </div>
+    </CommandList>
   );
 }
 
@@ -285,10 +392,22 @@ function openEpicPickerBodyState(input: {
   };
 }
 
+/** Tells apart tasks that share a title. */
+function taskPlace(task: HistoryListedTask): string {
+  const repos =
+    task.epic?.repos.flatMap((repo) => repo.repoIdentifier?.repo ?? []) ?? [];
+  const folders =
+    task.epic?.workspaces.map(({ workspacePath }) =>
+      basenameOfPath(workspacePath),
+    ) ?? [];
+  return [...new Set(repos.length > 0 ? repos : folders)].join(", ");
+}
+
 function buildOpenEpicRows(
-  tasks: ReadonlyArray<TaskLight>,
+  tasks: ReadonlyArray<HistoryListedTask>,
+  openEpicIds: readonly string[],
 ): readonly OpenEpicPickerRow[] {
-  return tasks.flatMap((task) => {
+  const rows = tasks.flatMap((task) => {
     const light = task.epic?.light;
     if (light === null || light === undefined) return [];
     return [
@@ -300,7 +419,15 @@ function buildOpenEpicRows(
         title: light.title,
         initialUserPrompt: light.initialUserPrompt,
         updatedAt: light.updatedAt,
+        pinned: task.pinned === true,
+        place: taskPlace(task),
+        open: openEpicIds.includes(light.id),
       },
     ];
   });
+  // By the date each row shows, pins first: the server's own order can follow
+  // a date the row does not.
+  return rows.sort(
+    (a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt,
+  );
 }

@@ -416,10 +416,10 @@ describe("<ArtifactVersionSettingsSection />", () => {
 
     expect(screen.getByLabelText<HTMLInputElement>("Days").value).toBe("30");
     expect(
-      screen.getByRole<HTMLButtonElement>("button", {
-        name: "Save retention",
-      }).disabled,
-    ).toBe(true);
+      screen
+        .getByRole("button", { name: "Save retention" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
     expect(state.mutationCalls).toEqual([]);
   });
 });

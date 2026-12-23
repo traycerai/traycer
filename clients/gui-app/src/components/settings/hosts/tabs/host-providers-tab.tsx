@@ -67,6 +67,7 @@ import {
   useEnvironmentItemsByIdQuery,
 } from "@/hooks/environment/use-provider-environment-items";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -1064,6 +1065,7 @@ function HostProviderUnavailable(props: {
   readonly message: string;
   readonly onSelect: (providerId: ProviderId) => void;
 }): ReactNode {
+  const mobile = useIsMobileViewport();
   const status = (
     <p role="status" className="text-ui-sm text-muted-foreground">
       {props.message}
@@ -1091,7 +1093,9 @@ function HostProviderUnavailable(props: {
         >
           <div className="flex min-w-0 flex-1 flex-col gap-4 md:min-h-0">
             <SettingsDetailHeader
-              title={PROVIDER_DISPLAY_NAMES[props.targetProvider]}
+              title={
+                mobile ? PROVIDER_DISPLAY_NAMES[props.targetProvider] : null
+              }
               description={PROVIDER_DESCRIPTIONS[props.targetProvider]}
               badge={null}
               action={null}
@@ -1178,7 +1182,8 @@ function HostProviderSections(props: {
     countsBySegment,
     onSelect,
   } = props;
-  const { mobile, dropdown, slotProps } = useProviderSectionLayout();
+  const { mobile, dropdown, pickerProps, slotProps } =
+    useProviderSectionLayout();
   const inListLayout = layout === "list";
   const activeLabel =
     availableSegments.find(({ id }) => id === activeSegment)?.label ??
@@ -1191,7 +1196,7 @@ function HostProviderSections(props: {
     >
       {inListLayout ? (
         <SettingsDetailHeader
-          title={PROVIDER_DISPLAY_NAMES[providerId]}
+          title={mobile ? PROVIDER_DISPLAY_NAMES[providerId] : null}
           description={PROVIDER_DESCRIPTIONS[providerId]}
           badge={null}
           action={null}
@@ -1215,50 +1220,52 @@ function HostProviderSections(props: {
             inListLayout && "md:min-h-0",
           )}
         >
-          {mobile ? null : (
-            <div {...slotProps}>
-              <TabsList
-                variant="line"
-                aria-label="Provider settings"
-                data-testid="host-provider-segments"
-                className="w-max min-w-full shrink-0 justify-start"
-              >
-                {availableSegments.map((seg) => {
-                  const count = countsBySegment.get(seg.id) ?? 0;
-                  const selected = seg.id === activeSegment;
-                  return (
-                    <TabsTrigger
-                      key={seg.id}
-                      value={seg.id}
-                      ref={selected && !dropdown ? props.sectionRef : null}
-                      data-testid={`host-provider-segment-${seg.id}`}
-                      className="flex-none"
-                    >
-                      <span>{seg.label}</span>
-                      {count > 0 ? (
-                        <span data-host-override-count-badge="">{count}</span>
-                      ) : null}
-                    </TabsTrigger>
-                  );
-                })}
-              </TabsList>
-            </div>
-          )}
-          {dropdown ? (
-            <ProviderSectionSelect
-              triggerRef={props.sectionRef}
-              tabs={availableSegments.map(({ id }) => id)}
-              activeTab={activeSegment}
-              labelFor={(id) => {
-                const name =
-                  availableSegments.find((entry) => entry.id === id)?.label ??
-                  id;
-                const count = countsBySegment.get(id) ?? 0;
-                return count > 0 ? name + " (" + count + ")" : name;
-              }}
-              onSelect={onSelect}
-            />
-          ) : null}
+          <div {...pickerProps} className="contents">
+            {mobile ? null : (
+              <div {...slotProps}>
+                <TabsList
+                  variant="line"
+                  aria-label="Provider settings"
+                  data-testid="host-provider-segments"
+                  className="w-max min-w-full shrink-0 justify-start"
+                >
+                  {availableSegments.map((seg) => {
+                    const count = countsBySegment.get(seg.id) ?? 0;
+                    const selected = seg.id === activeSegment;
+                    return (
+                      <TabsTrigger
+                        key={seg.id}
+                        value={seg.id}
+                        ref={selected && !dropdown ? props.sectionRef : null}
+                        data-testid={`host-provider-segment-${seg.id}`}
+                        className="flex-none"
+                      >
+                        <span>{seg.label}</span>
+                        {count > 0 ? (
+                          <span data-host-override-count-badge="">{count}</span>
+                        ) : null}
+                      </TabsTrigger>
+                    );
+                  })}
+                </TabsList>
+              </div>
+            )}
+            {dropdown ? (
+              <ProviderSectionSelect
+                triggerRef={props.sectionRef}
+                tabs={availableSegments.map(({ id }) => id)}
+                activeTab={activeSegment}
+                labelFor={(id) => {
+                  const name =
+                    availableSegments.find((entry) => entry.id === id)?.label ??
+                    id;
+                  const count = countsBySegment.get(id) ?? 0;
+                  return count > 0 ? name + " (" + count + ")" : name;
+                }}
+                onSelect={onSelect}
+              />
+            ) : null}
+          </div>
 
           <TabsContent
             value={activeSegment}

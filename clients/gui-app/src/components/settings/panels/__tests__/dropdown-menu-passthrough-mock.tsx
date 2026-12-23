@@ -93,7 +93,7 @@ export function DropdownMenuLabel(props: {
  * `menuitemradio` would owe an `aria-checked` it cannot know - the group's
  * value never reaches the item here - so a test could assert against a checked
  * state this file invented. Selection behaviour belongs against the real Radix
- * menu; see provider-rail-controls.test.
+ * menu.
  */
 export function DropdownMenuRadioGroup(props: {
   readonly children: ReactNode;

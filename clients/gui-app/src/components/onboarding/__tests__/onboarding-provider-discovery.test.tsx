@@ -257,14 +257,14 @@ describe("OnboardingProviderDiscovery", () => {
     ).toBeTruthy();
   });
 
-  it("shows zero counts for successful empty results", () => {
+  it("counts no skills as zero and leaves out plugins it has none of", () => {
     queryMocks.skills = { skills: [] };
     queryMocks.plugins = { plugins: [] };
     renderDiscovery(true, providerState(true, false));
 
     expect(
       screen.getByRole("button", { name: "Discoveries for Codex" }).textContent,
-    ).toContain("0 skills · 0 plugins enabled");
+    ).toBe("0 skills");
     fireEvent.click(
       screen.getByRole("button", { name: "Discoveries for Codex" }),
     );
@@ -306,7 +306,7 @@ describe("OnboardingProviderDiscovery", () => {
     expect(
       screen.getByRole("button", { name: "Discoveries for Codex" }).textContent,
     ).toContain("Discovery unavailable");
-    expect(screen.queryByText("0 skills · 0 plugins enabled")).toBeNull();
+    expect(screen.queryByText("0 skills")).toBeNull();
     fireEvent.click(
       screen.getByRole("button", { name: "Discoveries for Codex" }),
     );

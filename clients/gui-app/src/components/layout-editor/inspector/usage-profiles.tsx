@@ -1,5 +1,4 @@
 import { useId, useState, type ReactNode } from "react";
-import { Eye, EyeOff } from "lucide-react";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { RevertButton } from "@/components/layout-editor/inspector/inspector-row";
 import { useLayoutUsage } from "@/components/layout-editor/inspector/use-layout-usage";
@@ -23,7 +22,7 @@ import {
   profileCommitId,
   profileDisplayLabel,
 } from "@/components/providers/provider-profile-model";
-import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { resolveStatusBarProfileIds } from "@/hooks/rate-limits/use-rate-limit-profile-selection";
 import { writeArrangement } from "@/lib/layout/arrangement-gestures";
 import {
@@ -39,8 +38,8 @@ import { cn } from "@/lib/utils";
 
 /**
  * One list for the profiles the usage readings draw, grouped by provider:
- * drag a provider to order it, an eye on a provider hides it (`hiddenProviders`)
- * and an eye on a profile shows or hides that account on the watched host
+ * drag a provider to order it, a provider's switch hides it (`hiddenProviders`)
+ * and a profile's shows or hides that account on the watched host
  * (`shownProfiles`). The popover keeps every profile, hidden or not.
  *
  * A provider with a single profile has nothing to choose between, so its row
@@ -67,13 +66,11 @@ export function UsageProfilesList(props: {
     return {
       ...BARE_ROW,
       control: (
-        <EyeButton
-          label={`${shown ? "Hide" : "Show"} ${name}`}
-          shown={shown}
-          disabled={false}
-          describedBy={null}
-          onToggle={() => {
-            toggleHiddenProvider(providerId, arrangement, !shown);
+        <Switch
+          aria-label={`Show ${name}`}
+          checked={shown}
+          onCheckedChange={(next) => {
+            toggleHiddenProvider(providerId, arrangement, next);
           }}
         />
       ),
@@ -137,11 +134,11 @@ export function UsageProfilesList(props: {
   );
 }
 
-/** Why the last profile drawn has no Hide (U5). */
+/** Why the last profile drawn cannot be switched off (U5). */
 const LAST_PROFILE_REASON =
   "One profile stays shown. Hide the provider instead.";
 
-/** One provider's profiles, each with its own eye for the watched host. */
+/** One provider's profiles, each with its own switch for the watched host. */
 function ProviderProfileRows(props: {
   readonly providerId: RateLimitProviderId;
   readonly profiles: ReadonlyArray<ProviderProfile>;
@@ -162,7 +159,7 @@ function ProviderProfileRows(props: {
         const profileId = profileCommitId(profile);
         const shown = drawn.includes(profileId);
         // The last account drawn stays: a provider that draws nothing is what
-        // the provider's own eye is for, and the row says so.
+        // the provider's own switch is for, and the row says so.
         const last = shown && drawn.length <= 1;
         const reasonId = `${listId}-${profile.profileId}`;
         return (
@@ -202,12 +199,12 @@ function ProviderProfileRows(props: {
                 ) : null}
               </div>
             </div>
-            <EyeButton
-              label={`${shown ? "Hide" : "Show"} ${profileDisplayLabel(profile)}`}
-              shown={shown}
+            <Switch
+              aria-label={`Show ${profileDisplayLabel(profile)}`}
+              checked={shown}
               disabled={hostId === null || last}
-              describedBy={last ? reasonId : null}
-              onToggle={() => {
+              aria-describedby={last ? reasonId : undefined}
+              onCheckedChange={(next) => {
                 if (hostId === null) return;
                 writeArrangement({
                   ...arrangement,
@@ -215,9 +212,9 @@ function ProviderProfileRows(props: {
                     arrangement.shownProfiles,
                     hostId,
                     providerId,
-                    shown
-                      ? drawn.filter((entry) => entry !== profileId)
-                      : [...drawn, profileId],
+                    next
+                      ? [...drawn, profileId]
+                      : drawn.filter((entry) => entry !== profileId),
                   ),
                 });
               }}
@@ -227,32 +224,5 @@ function ProviderProfileRows(props: {
         );
       })}
     </ul>
-  );
-}
-
-function EyeButton(props: {
-  readonly label: string;
-  readonly shown: boolean;
-  readonly disabled: boolean;
-  /** The reason a disabled eye gives, or `null`. */
-  readonly describedBy: string | null;
-  readonly onToggle: () => void;
-}): ReactNode {
-  const { label, shown, disabled, onToggle } = props;
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      aria-label={label}
-      aria-describedby={props.describedBy ?? undefined}
-      disabled={disabled}
-      onClick={(event) => {
-        event.stopPropagation();
-        onToggle();
-      }}
-    >
-      {shown ? <Eye /> : <EyeOff />}
-    </Button>
   );
 }

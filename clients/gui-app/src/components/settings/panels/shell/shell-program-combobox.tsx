@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronsUpDown, RotateCcw, X } from "lucide-react";
+import { Check, ChevronDown, RotateCcw, X } from "lucide-react";
 import type {
   ConfigDetectedShell,
   ConfigShellProbeResponse,
@@ -238,7 +238,7 @@ export function ShellProgramCombobox(props: {
           ref={triggerRef}
           type="button"
           disabled={disabled}
-          className="inline-flex w-[min(60vw,22rem)] items-center gap-2 rounded-md border border-border/60 bg-foreground/3 px-3 py-2 text-left text-ui-sm transition-colors hover:bg-foreground/5 disabled:opacity-50"
+          className="inline-flex w-[min(60vw,22rem)] items-center gap-2 rounded-md border border-control-border bg-background px-3 py-2 text-left text-ui-sm transition-colors hover:bg-foreground/5 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
         >
           <TriggerLabel
             synthesised={synthesised}
@@ -246,7 +246,7 @@ export function ShellProgramCombobox(props: {
             matched={matched}
             defaultEntry={defaultEntry}
           />
-          <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
+          <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
         </button>
       </PopoverTrigger>
       <PopoverContent
@@ -392,7 +392,9 @@ function TriggerLabel(props: {
       : value;
   return (
     <>
-      <span className="shrink-0 font-mono font-medium">{label}</span>
+      <span className={cn("shrink-0 font-medium", !synthesised && "font-mono")}>
+        {label}
+      </span>
       <StartTruncatedText className="min-w-0 flex-1 font-mono text-code-xs text-muted-foreground">
         {detail}
       </StartTruncatedText>
@@ -503,12 +505,6 @@ function ShellOptionRow(props: {
           : "cursor-default opacity-70",
       )}
     >
-      <Check
-        className={cn(
-          "size-3.5 shrink-0",
-          checked ? "text-[var(--term-ansi-green)]" : "text-transparent",
-        )}
-      />
       <span className={cn("shrink-0 font-medium", labelMono && "font-mono")}>
         {label}
       </span>
@@ -546,6 +542,10 @@ function ShellOptionRow(props: {
           <X className="size-3.5" />
         </button>
       ) : null}
+      <Check
+        aria-hidden
+        className={cn("size-3.5 shrink-0", !checked && "invisible")}
+      />
     </div>
   );
 }

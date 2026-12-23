@@ -17,17 +17,14 @@ import {
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import {
   SettingsDetailHeader,
-  SettingsMasterDetail,
   SettingsMasterSelect,
 } from "@/components/settings/settings-master-detail";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
-import { ProviderRailControls } from "./provider-rail-controls";
 import {
-  DEFAULT_PROVIDER_RAIL_VIEW,
-  filterProviderRail,
-  type ProviderRailView,
-} from "./provider-rail-filter";
+  ProviderSwitcher,
+  type ProviderSwitcherRow,
+} from "./provider-switcher";
 
 // Wire ids (`providerSettingsTabSchema`) are NOT display strings: they ride
 // `supportedTabs`, which a released client decodes through a single
@@ -76,12 +73,6 @@ export function ProvidersShell(props: {
   );
 }
 
-interface ProviderNavigationRow {
-  readonly providerId: ProviderId;
-  readonly enabled: boolean | undefined;
-  readonly subtitle: string | null;
-}
-
 /**
  * How a phone reaches a provider: a list that opens a detail with Back, or
  * (Local Skills and Connectors, which keep their own pages) one select.
@@ -108,7 +99,7 @@ export function ProvidersLayout({
   statusFilter,
   children,
 }: {
-  readonly rows: readonly ProviderNavigationRow[];
+  readonly rows: readonly ProviderSwitcherRow[];
   readonly providerId: ProviderId;
   readonly onSelect: (providerId: ProviderId) => void;
   readonly phone: ProvidersPhoneNavigation;
@@ -130,24 +121,20 @@ export function ProvidersLayout({
       setPhoneList(false);
     }
   }
-  const showList = phone.kind === "list" && phoneList;
-  // Filtering never changes the selected provider or discards its draft.
-  const [railView, setRailView] = useState<ProviderRailView>(
-    DEFAULT_PROVIDER_RAIL_VIEW,
-  );
-  const visibleProviders = filterProviderRail(rows, railView);
+  // Never on a desktop width: a stylesheet would hide the detail in the frame
+  // before this renders, and a keyboard inside it would lose its place.
+  const showList = mobile && phone.kind === "list" && phoneList;
   return (
     // The detail stays mounted across every width, so an unsaved edit
-    // survives a window crossing the phone breakpoint. Below md it lists
-    // `rows`, not the filtered `visibleProviders`: search is a pointer
-    // affordance and must never narrow what a phone can reach.
-    <SettingsMasterDetail
-      railLabel="Providers"
-      phoneDetailHidden={showList}
-      // Built only on a phone: a wide window would otherwise hold a second,
-      // hidden list of every provider beside the rail.
-      mobileSelect={
-        mobile ? (
+    // survives a window crossing the phone breakpoint. The switcher sits
+    // outside it: picking a provider remounts the detail, and the keyboard
+    // stays where it was.
+    <div
+      data-settings-master-detail=""
+      className="flex flex-col md:h-full md:min-h-0"
+    >
+      {mobile ? (
+        <div className="shrink-0 border-b border-border/60 p-2">
           <ProvidersPhoneNav
             phone={phone}
             showList={showList}
@@ -157,50 +144,38 @@ export function ProvidersLayout({
             onOpenDetail={() => setPhoneList(false)}
             onBack={() => setPhoneList(true)}
           />
-        ) : null
-      }
-      rail={
-        // The search row is a pinned SIBLING of the scroll box rather than the
-        // first child of a scrolling column - the same shape the tab rail uses
-        // below, and for the same reason: scrolling the list must never carry
-        // the control that filters it out of reach.
-        <>
-          <ProviderRailControls
-            view={railView}
-            onViewChange={setRailView}
-            resultCount={visibleProviders.length}
+        </div>
+      ) : (
+        <div className="flex shrink-0 pb-2">
+          <ProviderSwitcher
+            rows={rows}
+            providerId={providerId}
             statusFilter={statusFilter}
+            // The open provider keeps its tab and drafts; the pick still
+            // counts as choosing it.
+            onSelect={(id) => {
+              if (id !== providerId) onSelect(id);
+              else if (phone.kind === "list") phone.onReopen();
+            }}
           />
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2">
-            {visibleProviders.length === 0 ? (
-              <p className="px-2.5 py-2 text-ui-xs text-muted-foreground">
-                No providers match.
-              </p>
-            ) : (
-              <ProviderRailList
-                providers={visibleProviders}
-                activeId={providerId}
-                // The open provider keeps its tab and drafts; the click still
-                // counts as choosing it.
-                onSelect={(id) => {
-                  if (id !== providerId) onSelect(id);
-                  else if (phone.kind === "list") phone.onReopen();
-                }}
-              />
-            )}
-          </div>
-        </>
-      }
-    >
-      {children}
-    </SettingsMasterDetail>
+        </div>
+      )}
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 flex-col max-md:px-5 max-md:pt-5 md:min-h-0",
+          showList && "hidden",
+        )}
+      >
+        {children}
+      </div>
+    </div>
   );
 }
 
 function ProvidersPhoneNav(props: {
   readonly phone: ProvidersPhoneNavigation;
   readonly showList: boolean;
-  readonly rows: readonly ProviderNavigationRow[];
+  readonly rows: readonly ProviderSwitcherRow[];
   readonly providerId: ProviderId;
   readonly onSelect: (providerId: ProviderId) => void;
   readonly onOpenDetail: () => void;
@@ -266,7 +241,7 @@ function ProvidersPhoneNav(props: {
 }
 
 function ProviderRailList(props: {
-  readonly providers: readonly ProviderNavigationRow[];
+  readonly providers: readonly ProviderSwitcherRow[];
   readonly activeId: ProviderId;
   readonly onSelect: (providerId: ProviderId) => void;
 }): ReactNode {
@@ -285,7 +260,7 @@ function ProviderRailList(props: {
 }
 
 function ProviderRailButton(props: {
-  readonly state: ProviderNavigationRow;
+  readonly state: ProviderSwitcherRow;
   readonly selected: boolean;
   readonly onSelect: (providerId: ProviderId) => void;
 }): ReactNode {
@@ -373,8 +348,7 @@ export function ProviderOffHint(props: {
 // the only three tabs that hold user-installed content - were hardcoded to
 // never light up, so the tabs with real content were the ones that looked
 // empty. It also drew in `bg-primary`, reading as "needs attention" for what
-// was at best "is configured", using the same 1.5-unit dot the provider rail
-// already spends on "provider disabled".
+// was at best "is configured".
 //
 // If a per-tab signal comes back, split the two meanings and keep them split:
 // a muted COUNT on mcp/plugins/skills once their list query is cached, and a
@@ -402,7 +376,12 @@ export function ProviderSections(props: {
 }): ReactNode {
   const { providerId, tabs, activeTab, onActiveTabChange } = props;
   const inertTabs = new Set(props.inertTabs);
-  const { mobile, dropdown, slotProps } = useProviderSectionLayout();
+  const layout = useProviderSectionLayout();
+  const { mobile, slotProps } = layout;
+  // The Skills and Connectors pages draw one section, which their title names,
+  // so a window has no row of one tab.
+  const single = !mobile && tabs.length === 1;
+  const dropdown = layout.dropdown && !single;
   const tabLabel = (tab: ProviderTabKey): string =>
     tab === "usage" && providerId === "antigravity"
       ? "Profiles"
@@ -411,7 +390,8 @@ export function ProviderSections(props: {
   return (
     <div className="flex flex-1 flex-col gap-4 md:min-h-0">
       <SettingsDetailHeader
-        title={PROVIDER_DISPLAY_NAMES[providerId]}
+        // The switcher above names the provider where there is one.
+        title={mobile ? PROVIDER_DISPLAY_NAMES[providerId] : null}
         description={PROVIDER_DESCRIPTIONS[providerId]}
         badge={props.badge}
         action={props.action}
@@ -439,35 +419,37 @@ export function ProviderSections(props: {
               environmentName={props.environmentName}
             />
           ) : null}
-          {mobile ? null : (
-            <div {...slotProps}>
-              <TabsList
-                variant="line"
-                className="w-max min-w-full shrink-0 justify-start"
-              >
-                {tabs.map((tab) => (
-                  <TabsTrigger key={tab} value={tab} className="flex-none">
-                    {tabLabel(tab)}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </div>
-          )}
-          {dropdown ? (
-            <ProviderSectionSelect
-              tabs={tabs}
-              activeTab={activeTab}
-              onSelect={onActiveTabChange}
-              labelFor={tabLabel}
-            />
-          ) : null}
+          <div {...layout.pickerProps} className="contents">
+            {mobile || single ? null : (
+              <div {...slotProps}>
+                <TabsList
+                  variant="line"
+                  className="w-max min-w-full shrink-0 justify-start"
+                >
+                  {tabs.map((tab) => (
+                    <TabsTrigger key={tab} value={tab} className="flex-none">
+                      {tabLabel(tab)}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </div>
+            )}
+            {dropdown ? (
+              <ProviderSectionSelect
+                tabs={tabs}
+                activeTab={activeTab}
+                onSelect={onActiveTabChange}
+                labelFor={tabLabel}
+              />
+            ) : null}
+          </div>
 
           {tabs.map((tab) => (
             <TabsContent
               key={tab}
               value={tab}
               // A hidden or absent trigger cannot name the visible panel.
-              {...(dropdown
+              {...(dropdown || single
                 ? {
                     "aria-labelledby": undefined,
                     "aria-label": tabLabel(tab),

@@ -42,6 +42,7 @@ import {
   type ResolvedEnvironmentPick,
   resolveThisMacEnvironment,
 } from "@/components/settings/environments/environments-page-model";
+import { HostShortId } from "@/components/settings/host-scope/host-option-row";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import type {
   SettingsSidebarMode,
@@ -51,6 +52,7 @@ import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-w
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { shortMachineName } from "@/lib/host/short-machine-name";
 import {
   environmentPickValue,
   type EnvironmentPick,
@@ -192,7 +194,17 @@ function EnvironmentGroup(
     </EnvironmentDirectoryAction>
   );
   return (
-    <>
+    <div
+      data-settings-environment-switcher
+      className={cn(
+        "flex flex-col gap-1",
+        // Held at the sidebar's bottom edge while its own place is further
+        // down the list: which environment the pages are about is never out of
+        // reach.
+        !mobile &&
+          "sticky bottom-0 z-10 -mx-4 bg-background px-4 pb-1 shadow-[0_-0.75rem_0.75rem_-0.25rem_var(--background)]",
+      )}
+    >
       <div className="mb-1 flex min-w-0 flex-wrap items-center justify-between gap-x-1 px-3">
         <h2 className="font-medium text-ui-xs text-muted-foreground">
           {props.label}
@@ -241,7 +253,7 @@ function EnvironmentGroup(
       {status.moved === null ? null : (
         <MovedPickCarry key={status.moved.hostId} pick={status.moved} />
       )}
-    </>
+    </div>
   );
 }
 
@@ -436,36 +448,75 @@ function SwitchMenu(props: SwitchProps): ReactNode {
   );
 }
 
+interface ChoiceDetail {
+  readonly subtitle: string | null;
+  /** Tells apart computers that share a name; `null` for a unique one. */
+  readonly shortId: string | null;
+  readonly disabled: boolean;
+}
+
+const NO_DETAIL: ChoiceDetail = {
+  subtitle: null,
+  shortId: null,
+  disabled: false,
+};
+
 function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
   const teams = props.environments.filter(
     (env) => env.ownerKind === "organization",
   );
   const ids = buildShortHostIds(props.localRows);
+  const reachable = props.localRows.filter((row) => row.away !== true);
+  const away = props.localRows.filter((row) => row.away === true);
   const selected = environmentPickValue(props.pick);
   const item = (
     target: ResolvedEnvironmentPick,
     name: string,
-    subtitle: string | null,
-    disabled: boolean,
+    detail: ChoiceDetail,
   ): ReactNode => {
+    const { subtitle, shortId, disabled } = detail;
     const id = environmentPickValue(target);
     return (
       <CommandItem
         key={id}
         value={id}
-        keywords={[name, target.kind]}
+        keywords={[
+          target.kind === "local" ? target.hostName : name,
+          target.kind,
+          ...(shortId === null ? [] : [shortId]),
+        ]}
         data-checked={selected === id}
         disabled={disabled}
         onSelect={() => props.onPick(target)}
       >
         <SwitcherTileIcon tileKind={target.kind} />
         <span className="flex min-w-0 flex-col">
-          <span className="wrap-anywhere">{name}</span>
+          <span className="wrap-anywhere">
+            {name}
+            {shortId === null ? null : (
+              <>
+                {" "}
+                <HostShortId shortId={shortId} />
+              </>
+            )}
+          </span>
           {subtitle === null ? null : (
             <span className="text-ui-xs text-muted-foreground">{subtitle}</span>
           )}
         </span>
       </CommandItem>
+    );
+  };
+  const localItem = (row: LocalPickerRow, subtitle: string | null) => {
+    const info = ids.get(row.hostId);
+    return item(
+      { kind: "local", hostId: row.hostId, hostName: row.name },
+      shortMachineName(row.name),
+      {
+        subtitle,
+        shortId: info?.isDuplicateName === true ? info.shortId : null,
+        disabled: row.needsUpdate,
+      },
     );
   };
   return (
@@ -485,7 +536,7 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
       <CommandList className="max-h-[min(50vh,24rem)]">
         <CommandNoMatch things="environments" empty={null} />
         <CommandGroup>
-          {item({ kind: "personal" }, "Personal", null, false)}
+          {item({ kind: "personal" }, "Personal", NO_DETAIL)}
         </CommandGroup>
         {teams.length === 0 ? null : (
           <CommandGroup heading="Teams">
@@ -494,27 +545,20 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
                 { kind: "team", environmentId: team.environmentId },
                 team.label,
                 mayChangeConfiguration(configurationRoleOf(team))
-                  ? null
-                  : "View only",
-                false,
+                  ? NO_DETAIL
+                  : { ...NO_DETAIL, subtitle: "View only" },
               ),
             )}
           </CommandGroup>
         )}
-        {props.localRows.length === 0 ? null : (
+        {reachable.length === 0 ? null : (
           <CommandGroup heading="Local">
-            {props.localRows.map((row) => {
-              const info = ids.get(row.hostId);
-              const label = info?.isDuplicateName
-                ? `${row.name} · ${info.shortId}`
-                : row.name;
-              return item(
-                { kind: "local", hostId: row.hostId, hostName: row.name },
-                label,
-                row.subtitle,
-                row.needsUpdate,
-              );
-            })}
+            {reachable.map((row) => localItem(row, row.subtitle))}
+          </CommandGroup>
+        )}
+        {away.length === 0 ? null : (
+          <CommandGroup heading={`Can't reach (${away.length})`}>
+            {away.map((row) => localItem(row, null))}
           </CommandGroup>
         )}
       </CommandList>

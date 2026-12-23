@@ -15,8 +15,7 @@ export const BOT_CHANNELS_COPY = {
   emojiPlaceholder: ":eyes:",
   addChannel: "Add channel",
   audience: BOT_CONNECTION_COPY.audience,
-  loadFailed: "Couldn't load Channels.",
-  retry: "Retry",
+  loadFailed: "Couldn't load channels.",
 } as const;
 
 export const AUDIENCE_LABELS: Readonly<

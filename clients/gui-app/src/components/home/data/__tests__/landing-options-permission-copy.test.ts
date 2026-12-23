@@ -76,7 +76,10 @@ describe("PERMISSION_MODE_DETAILS", () => {
 
   it("lists full_access's single item verbatim", () => {
     expect(PERMISSION_MODE_DETAILS.full_access).toEqual({
-      runsWithoutAsking: [{ text: "Everything, unreviewed", exception: null }],
+      runsWithoutAsking: [
+        { text: "Reads, searches, edits", exception: null },
+        { text: "Every command, with no review", exception: null },
+      ],
     });
   });
 });

@@ -459,8 +459,7 @@ describe("ProviderModelProvidersTab list states", () => {
 
 /**
  * Radix opens on pointerdown, not click - firing only `click` leaves the menu
- * shut and every following query passing vacuously. Mirrors
- * `provider-rail-controls.test`'s helper.
+ * shut and every following query passing vacuously.
  */
 function selectFilter(name: string): void {
   fireEvent.pointerDown(

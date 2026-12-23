@@ -244,6 +244,10 @@ function ReadyRoutingPage(
                 providerNotice={providerNotice}
                 picked={testPick}
                 onPick={setTestPick}
+                onShowTier={(key) => {
+                  setSelectedKey(key);
+                  setTab("tiers");
+                }}
                 onClose={() => {
                   setTesting(false);
                   testButton.current?.focus();

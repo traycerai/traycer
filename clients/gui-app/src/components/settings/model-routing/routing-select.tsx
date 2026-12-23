@@ -18,6 +18,8 @@ export function RoutingSelect(props: {
   readonly value: string;
   readonly options: readonly RoutingSelectOption[];
   readonly disabled: boolean;
+  /** Which edge of the trigger a wider list keeps to. */
+  readonly align: "start" | "end";
   readonly onChange: (value: string) => void;
 }): ReactNode {
   return (
@@ -29,7 +31,7 @@ export function RoutingSelect(props: {
       <SelectTrigger size="sm" aria-label={props.label} className="max-w-full">
         <SelectValue />
       </SelectTrigger>
-      <SelectContent>
+      <SelectContent align={props.align}>
         {props.options.map((option) => (
           <SelectItem key={option.value} value={option.value}>
             {option.label}

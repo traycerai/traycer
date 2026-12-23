@@ -897,7 +897,6 @@ describe("<DesktopDialogHost />", () => {
 
     expect(screen.getByText("1.2.3")).not.toBeNull();
     expect(screen.getByText("Test User <test@example.com>")).not.toBeNull();
-    expect(screen.getByText("support@traycer.ai")).not.toBeNull();
     expect(screen.getByText("darwin arm64")).not.toBeNull();
     expect(screen.getByText("0.4.0 (pid 1234)")).not.toBeNull();
 
@@ -930,7 +929,9 @@ describe("<DesktopDialogHost />", () => {
       expect(screen.getByText(/host ready/)).not.toBeNull();
     });
 
-    const revealButtons = screen.getAllByRole("button", { name: /Reveal/i });
+    const revealButtons = screen.getAllByRole("button", {
+      name: "Show in folder",
+    });
     fireEvent.click(revealButtons[1]);
 
     await waitFor(() => {

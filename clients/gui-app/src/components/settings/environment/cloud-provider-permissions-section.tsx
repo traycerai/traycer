@@ -322,7 +322,7 @@ export function CloudProviderPermissionsSection(props: {
           className="text-ui-sm text-muted-foreground"
           data-testid="provider-auto-judge-readonly"
         >
-          Reviewed by Traycer&apos;s judge. Change it under Permissions.
+          Reviewed by Traycer&apos;s judge.
         </p>
       ) : (
         <NativeAutoJudgeControls
@@ -355,7 +355,7 @@ export function CloudProviderPermissionsSection(props: {
           })
         }
       >
-        All permission settings
+        Open judge settings
       </Button>
     </div>
   );

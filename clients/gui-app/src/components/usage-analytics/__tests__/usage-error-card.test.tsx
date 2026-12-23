@@ -133,4 +133,18 @@ describe("UsageErrorCard", () => {
     // The specific cause still reaches the reader through the message line.
     expect(screen.getByText("sqlite: database is locked")).not.toBeNull();
   });
+
+  it("shows nothing of a cause written for the host's log", () => {
+    render(
+      <UsageErrorCard
+        error={rpcError(
+          "RPC_ERROR",
+          "host.usage.summary: cloud responded with status 503",
+        )}
+        onRetry={() => undefined}
+      />,
+    );
+    expect(screen.getByText("Try again in a moment.")).not.toBeNull();
+    expect(screen.queryByText(/503/)).toBeNull();
+  });
 });

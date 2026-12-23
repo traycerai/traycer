@@ -221,12 +221,14 @@ describe("<ProviderMcpAddDialog />", () => {
     expect(
       within(dialog).getByRole("textbox", { name: "Command" }),
     ).toBeDefined();
-    expect(within(dialog).getByRole("textbox", { name: "Args" })).toBeDefined();
-    // Env vars is a per-row masked KEY/value editor, not a single textbox.
     expect(
-      within(dialog).getByRole("textbox", { name: "Env var 1 name" }),
+      within(dialog).getByRole("textbox", { name: "Arguments" }),
     ).toBeDefined();
-    expect(within(dialog).getByLabelText("Env var 1 value")).toBeDefined();
+    // The variables are a per-row masked KEY/value editor, not a single textbox.
+    expect(
+      within(dialog).getByRole("textbox", { name: "Variable 1 name" }),
+    ).toBeDefined();
+    expect(within(dialog).getByLabelText("Variable 1 value")).toBeDefined();
   });
 
   it("serializes every header row, not just the first", async () => {
@@ -632,21 +634,21 @@ describe("<ProviderMcpAddDialog />", () => {
       target: { value: "npx" },
     });
     const firstValueInput =
-      within(dialog).getByLabelText<HTMLInputElement>("Env var 1 value");
+      within(dialog).getByLabelText<HTMLInputElement>("Variable 1 value");
     expect(firstValueInput.type).toBe("password");
     fireEvent.change(
-      within(dialog).getByRole("textbox", { name: "Env var 1 name" }),
+      within(dialog).getByRole("textbox", { name: "Variable 1 name" }),
       { target: { value: "GITHUB_TOKEN" } },
     );
     fireEvent.change(firstValueInput, { target: { value: "ghp_one" } });
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "Add env var" }),
+      within(dialog).getByRole("button", { name: "Add variable" }),
     );
     fireEvent.change(
-      within(dialog).getByRole("textbox", { name: "Env var 2 name" }),
+      within(dialog).getByRole("textbox", { name: "Variable 2 name" }),
       { target: { value: "FOO" } },
     );
-    fireEvent.change(within(dialog).getByLabelText("Env var 2 value"), {
+    fireEvent.change(within(dialog).getByLabelText("Variable 2 value"), {
       target: { value: "bar" },
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Add server" }));

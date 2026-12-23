@@ -3,9 +3,8 @@
  *
  * The modal's Radix dialog listens for Escape on the document in the CAPTURE
  * phase, so it closes before any handler inside the body runs, and a
- * `stopPropagation()` there cannot stop it (`provider-rail-controls.tsx`
- * records the same finding). The one seam ahead of that close is the Settings
- * overlay's `consumeEscape` (`stores/tabs/overlays/settings.tsx`), which asks
+ * `stopPropagation()` there cannot stop it. The one seam ahead of that close is
+ * the Settings overlay's `consumeEscape` (`stores/tabs/overlays/settings.tsx`), which asks
  * this stack first: a body control that owns Escape while the keyboard is in
  * it registers a consumer, and the newest one to answer `true` keeps the modal
  * open.

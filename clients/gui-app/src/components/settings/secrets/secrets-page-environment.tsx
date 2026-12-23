@@ -12,7 +12,11 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { SandboxSecretDelivery } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import { SecretEnvironmentRow } from "@/components/settings/secrets/secret-environment-row";
-import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import {
+  useConfigurationSource,
+  useLiveFlag,
+  type ConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
 import { useHideSecretsHeaderDetails } from "@/components/settings/secrets/secrets-header-details-visibility";
 import {
   SecretInlineEditor,
@@ -253,6 +257,10 @@ function ReadOnlyMark(): ReactNode {
   );
 }
 
+function configurationRoleKnown(source: ConfigurationSource): boolean {
+  return source.kind === "host" || source.effectiveRole !== null;
+}
+
 /**
  * Settings › Secrets where the environment takes keys by name and value:
  * every current and future sandbox in it can use each one. One bordered list
@@ -313,6 +321,7 @@ export function EnvironmentSecretsPage(props: {
     ReadonlyMap<string, number>
   >(() => new Map());
   const mayWriteNow = useLiveFlag(!props.readOnly);
+  const roleKnown = configurationRoleKnown(useConfigurationSource());
   const write = useWriteSlot<"create" | "replace">();
   // Add's life: it ends when edit rights are lost. An answer changes the form
   // only within the life that sent its write; its delivery and the list's
@@ -428,7 +437,9 @@ export function EnvironmentSecretsPage(props: {
   };
 
   if (!adding && secrets.length + props.removing.length === 0) {
-    return listed && props.readOnly ? <NoSecretsLine /> : null;
+    // Until the role is known, a person who may add would read a claim made
+    // for one who may not.
+    return listed && props.readOnly && roleKnown ? <NoSecretsLine /> : null;
   }
   return (
     <SecretsListFrame label="Saved secrets" testId="secrets-list">

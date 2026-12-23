@@ -41,6 +41,11 @@ export interface ConfirmDestructiveDialogProps {
   cascadeNestedUnder?: "it" | "them";
   /** Label for the destructive action button (e.g. "Delete" or "Remove"). */
   actionLabel: string;
+  /**
+   * "danger", when omitted: something is lost. "neutral" is for an action that
+   * can be taken back, such as an archive, so the red mark stays a warning.
+   */
+  tone?: "danger" | "neutral";
   isPending: boolean;
   /**
    * Keep Cancel, Escape and the overlay live while `isPending`, with Cancel
@@ -87,6 +92,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
     blockedReason,
     onConfirm,
   } = props;
+  const danger = props.tone !== "neutral";
   const closeLocked = isPending && props.dismissableWhilePending !== true;
 
   /**
@@ -169,9 +175,11 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
         }}
       >
         <div className="flex shrink-0 items-start gap-3 px-5 pt-5">
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-            <AlertTriangle className="size-4" aria-hidden />
-          </div>
+          {danger ? (
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+              <AlertTriangle className="size-4" aria-hidden />
+            </div>
+          ) : null}
           <DialogTitle className="min-w-0 wrap-anywhere">{title}</DialogTitle>
         </div>
         <div className="min-h-0 overflow-y-auto">
@@ -206,7 +214,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
         <div className="flex shrink-0 justify-end gap-2 border-t border-border/60 bg-foreground/3 px-5 py-3">
           <Button
             type="button"
-            variant="ghost"
+            variant="outline"
             size="sm"
             disabled={closeLocked}
             onClick={() => {
@@ -220,7 +228,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           </Button>
           <Button
             type="button"
-            variant="destructive"
+            variant={danger ? "destructive" : "default"}
             size="sm"
             disabled={blockedReason !== null}
             aria-disabled={

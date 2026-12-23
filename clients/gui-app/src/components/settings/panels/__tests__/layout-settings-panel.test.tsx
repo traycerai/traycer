@@ -205,7 +205,17 @@ async function goToSurfaceTab(user: UserEvent, id: string): Promise<void> {
   const label = SURFACE_GROUPS.find((group) => group.id === id)?.label ?? id;
   // Anchored prefix, not exact: a changed area's tab carries a sr-only ",
   // changed" suffix in its accessible name (H2).
-  await user.click(screen.getByRole("tab", { name: new RegExp(`^${label}`) }));
+  const name = new RegExp(`^${label}`);
+  const tab = screen.queryByRole("tab", { name });
+  if (tab !== null) {
+    await user.click(tab);
+    return;
+  }
+  // A phone has the area menu in the tabs' place.
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "Layout area" }), {
+    key: "ArrowDown",
+  });
+  await user.click(screen.getByRole("option", { name }));
 }
 
 /**
@@ -330,13 +340,14 @@ describe("Settings - Layout", () => {
           // every other region keeps its one display control.
           const section =
             region.id === "usageLimits" || region.id === "resourceMonitor";
-          // One wording for all three option sets (L-121): the page used to
-          // carry two visibility vocabularies, a `Switch` and a tri-state, and
-          // a dock row carried a size control AND a switch for one value.
+          // A switch where a region is only on or off, named options where it
+          // has more states, and never both for one region (L-121).
+          const display = { name: `${region.name} display` };
           expect(
-            screen.queryAllByRole("radiogroup", {
-              name: `${region.name} display`,
-            }),
+            [
+              ...screen.queryAllByRole("radiogroup", display),
+              ...screen.queryAllByRole("switch", display),
+            ],
             region.name,
           ).toHaveLength(section ? 0 : 1);
           expect(
@@ -352,9 +363,9 @@ describe("Settings - Layout", () => {
       renderPanel();
       await goToSurfaceTab(user, "composer");
 
-      expect(
-        screen.queryByRole("radiogroup", { name: "Model display" }),
-      ).toBeNull();
+      for (const role of ["radiogroup", "switch"]) {
+        expect(screen.queryByRole(role, { name: "Model display" })).toBeNull();
+      }
     });
 
     it("says each list's instruction once, with its rule joined to it", async () => {
@@ -638,7 +649,9 @@ describe("Settings - Layout", () => {
       ).toEqual([]);
 
       await user.click(
-        within(row("railTerminals")).getByRole("radio", { name: "Hidden" }),
+        within(row("railTerminals")).getByRole("switch", {
+          name: /display$/,
+        }),
       );
       await user.click(row("railPullRequests"));
 
@@ -652,7 +665,7 @@ describe("Settings - Layout", () => {
     await goToSurfaceTab(user, "chat");
 
     await user.click(
-      within(row("minimap")).getByRole("radio", { name: "Hidden" }),
+      within(row("minimap")).getByRole("switch", { name: "Minimap display" }),
     );
 
     expect(useLayoutStore.getState().overrides.minimap?.shown).toBe("hidden");
@@ -696,7 +709,7 @@ describe("Settings - Layout", () => {
   });
 
   describe("the Profiles list is part of Usage limits", () => {
-    it("draws a row per provider with its own eye, and no Limits pick (it lives in Providers)", async () => {
+    it("draws a row per provider with its own switch, and no Limits pick (it lives in Providers)", async () => {
       const user = userEvent.setup();
       renderPanel();
       await goToSurfaceTab(user, "statusBar");
@@ -711,8 +724,8 @@ describe("Settings - Layout", () => {
       ).toBeNull();
       const first = DEFAULT_ARRANGEMENT.usageProviders[0];
       expect(
-        within(row(first)).getByRole("button", {
-          name: `Hide ${providerDisplayName(first)}`,
+        within(row(first)).getByRole("switch", {
+          name: `Show ${providerDisplayName(first)}`,
         }),
       ).toBeTruthy();
     });
@@ -726,12 +739,10 @@ describe("Settings - Layout", () => {
       });
       renderPanel();
 
-      // The apply cleared the delta, so the status line reads the preset
-      // name alone. The Presets tab is the page's default, so it needs no
+      // The apply cleared the delta, so there is nothing to say beside the
+      // picked preset. The Presets tab is the page's default, so it needs no
       // switch.
-      expect(screen.getByTestId("preset-status-line").textContent).toBe(
-        "Compact",
-      );
+      expect(screen.queryByTestId("preset-status-line")).toBeNull();
       expect(useLayoutStore.getState().overrides).toEqual({});
       expect(shownValue("mic")).toBe(PRESET_VALUES.compact.mic.shown);
     });
@@ -777,7 +788,7 @@ describe("Settings - Layout", () => {
       expect(state.arrangement.dock).toEqual(DEFAULT_ARRANGEMENT.dock);
     });
 
-    it("sits after the presets block on its own tab, toned danger, and inoperable on an untouched layout", () => {
+    it("sits after the presets block on its own tab, and says so with nothing to press on an untouched layout", () => {
       renderPanel();
 
       // Reset Everything merged into the Presets tab: the floor is no
@@ -792,11 +803,20 @@ describe("Settings - Layout", () => {
       // Showing the floor and saying you are standing on it, rather than a
       // card that vanishes (5.8).
       expect(
-        within(card)
+        within(card).getByText("Your layout matches how the app shipped."),
+      ).toBeTruthy();
+      expect(within(card).queryByRole("button")).toBeNull();
+
+      act(() => {
+        useLayoutStore.getState().setRegionValues("minimap", {
+          shown: "hidden",
+        });
+      });
+      expect(
+        within(screen.getByTestId("layout-reset-group"))
           .getByRole("button", { name: "Reset layout…" })
           .hasAttribute("disabled"),
-      ).toBe(true);
-      expect(screen.queryByRole("dialog")).toBeNull();
+      ).toBe(false);
     });
 
     it("marks a moved region's row and gives it a revert", async () => {
@@ -1271,7 +1291,7 @@ describe("Settings - Layout", () => {
     });
   });
 
-  describe("the area rail (H2)", () => {
+  describe("the area tabs (H2)", () => {
     it("shows exactly one area's panel at a time", async () => {
       const user = userEvent.setup();
       renderPanel();
@@ -1293,7 +1313,7 @@ describe("Settings - Layout", () => {
       );
     });
 
-    it("walks the rail with arrow keys, Home and End (Radix roving focus)", async () => {
+    it("walks the tabs with arrow keys, Home and End (Radix roving focus)", async () => {
       renderPanel();
       const tabs = screen.getAllByRole("tab");
       expect(tabs.map((tab) => tab.textContent)).toEqual([
@@ -1321,7 +1341,7 @@ describe("Settings - Layout", () => {
         tabs[0].focus();
       });
 
-      await press("ArrowDown");
+      await press("ArrowRight");
       expect(document.activeElement).toBe(tabs[1]);
       expect(tabs[1].getAttribute("aria-selected")).toBe("true");
 
@@ -1333,8 +1353,8 @@ describe("Settings - Layout", () => {
       expect(document.activeElement).toBe(tabs[0]);
       expect(tabs[0].getAttribute("aria-selected")).toBe("true");
 
-      await press("ArrowDown");
-      await press("ArrowUp");
+      await press("ArrowRight");
+      await press("ArrowLeft");
       expect(document.activeElement).toBe(tabs[0]);
       expect(tabs[0].getAttribute("aria-selected")).toBe("true");
     });
@@ -1377,7 +1397,7 @@ describe("Settings - Layout", () => {
       renderPanel();
       await goToSurfaceTab(user, "chat");
 
-      const chatBody = surface("chat").closest("[data-layout-area-body]");
+      const chatBody = surface("chat").closest("[data-settings-area-body]");
       if (!(chatBody instanceof HTMLElement)) {
         throw new Error("no scroll body for chat");
       }
@@ -1478,11 +1498,13 @@ describe("Settings - Layout", () => {
   });
 
   describe("the phone's area select says which areas changed (H2)", () => {
-    // jsdom draws the rail AND the select (nothing here applies `md:hidden`),
-    // so the select is read as it is on a phone without a viewport to fake.
     // `browser-tests/layout-settings.spec.ts` keeps the real-pointer pick;
     // what the trigger and the open list SAY is decided by the markup, which
     // is this file's.
+    beforeEach(() => {
+      setPhoneLayoutOnly(true);
+    });
+
     function areaSelect(): HTMLElement {
       return screen.getByRole("combobox", { name: "Layout area" });
     }

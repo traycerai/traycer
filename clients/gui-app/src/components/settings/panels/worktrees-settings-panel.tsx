@@ -294,7 +294,7 @@ export function HostWorktreesTab(props: {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="min-h-0 flex-1 overflow-hidden rounded-lg border border-border/60 bg-card/40">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border/60 bg-card/40">
         {cleanupView === "cleanupHistory" ? (
           <WorktreeCleanupHistory scope={scope} onBack={closeCleanupHistory} />
         ) : (
@@ -377,19 +377,25 @@ function WorktreesToolbar(props: {
           >
             <WorktreesUpdatedAgoLabel updatedAt={lastUpdatedAt} />
           </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={!canRefresh || refresh.refreshing}
-            onClick={refresh.trigger}
-            aria-label="Refresh worktrees"
+          <TooltipWrapper
+            label="Refresh worktrees"
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
           >
-            <RefreshCw
-              className={cn("size-4", refresh.refreshing && "animate-spin")}
-            />
-            <span>Refresh</span>
-          </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              disabled={!canRefresh || refresh.refreshing}
+              onClick={refresh.trigger}
+              aria-label="Refresh worktrees"
+            >
+              <RefreshCw
+                className={cn("size-4", refresh.refreshing && "animate-spin")}
+              />
+            </Button>
+          </TooltipWrapper>
         </div>
       </div>
       {filters !== null ? <WorktreesFilterControls filters={filters} /> : null}
@@ -417,11 +423,20 @@ function WorktreesUpdatedAgoText(props: {
 }): ReactNode {
   const ago = useRelativeTimestamp(props.updatedAt);
   return (
-    <span
-      className="text-ui-xs whitespace-nowrap text-muted-foreground"
-      data-testid="worktrees-updated-ago"
-    >
-      Updated {ago}
+    // As wide as its longest wording, so the controls beside it hold still and
+    // never move to another line as the list ages.
+    <span className="grid justify-items-end text-ui-xs whitespace-nowrap text-muted-foreground">
+      <span
+        aria-hidden
+        data-label="Updated just now"
+        className="invisible col-start-1 row-start-1 after:content-[attr(data-label)]"
+      />
+      <span
+        className="col-start-1 row-start-1"
+        data-testid="worktrees-updated-ago"
+      >
+        Updated {ago === "Just now" ? "just now" : ago}
+      </span>
     </span>
   );
 }
@@ -523,7 +538,7 @@ function WorktreeFilterMenu(props: {
           aria-label={`Filter: ${label}`}
         >
           <ListFilter className="size-4" />
-          <span className="grid min-w-0">
+          <span className="grid min-w-0 text-start">
             {/* Reserve every label's intrinsic width without fixed sizing. */}
             {WORKTREE_TIER_ORDER.map((tier) => (
               <span
@@ -798,7 +813,7 @@ function WorktreesBody(props: {
   const showStandaloneToolbar = scope.hosts.length > 0 && !listOwnsToolbar;
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       {showStandaloneToolbar ? (
         <WorktreesToolbar
           {...toolbarProps}
@@ -2668,8 +2683,8 @@ function WorktreeRowDetails(props: {
         )}
         {facts}
       </div>
-      {activity}
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        {activity}
         <WorktreeTaskAssociation
           owners={props.entry.owners}
           taskTitlesByEpicId={props.taskTitlesByEpicId}
@@ -3138,15 +3153,11 @@ function WorktreeSelectionControl(props: {
       }
       data-testid="worktree-row-select"
       className={cn(
-        "flex size-4 items-center justify-center rounded-sm border transition-[border-color,background-color,color,opacity] outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring",
-        worktreeSelectionCheckboxVisibility({
-          isSelected: props.selected,
-          canSelect: props.canSelect,
-        }),
-        props.canSelect ? "cursor-pointer" : "cursor-not-allowed",
+        "flex size-4 items-center justify-center rounded-sm border transition-[border-color,background-color,color] outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        props.canSelect ? "cursor-pointer" : "cursor-not-allowed opacity-50",
         props.selected && props.canSelect
           ? "border-foreground/70 bg-foreground text-background"
-          : "border-border bg-background text-transparent hover:border-foreground",
+          : "border-control-border bg-background text-transparent hover:border-foreground",
       )}
       onClick={(event) => {
         event.stopPropagation();
@@ -3943,19 +3954,6 @@ function removeSelectedWorktrees(
     next.delete(target.worktreePath);
   }
   return next ?? selectedPaths;
-}
-
-// Checkboxes are ALWAYS rendered (no selection mode) - subtle by default, full
-// once the row is hovered/focused or the box is checked. Standard list pattern.
-function worktreeSelectionCheckboxVisibility(args: {
-  readonly isSelected: boolean;
-  readonly canSelect: boolean;
-}): string {
-  if (args.isSelected && args.canSelect) return "opacity-100";
-  if (args.canSelect) {
-    return "opacity-40 group-hover/worktree-row:opacity-100 focus-visible:opacity-100";
-  }
-  return "opacity-40 group-hover/worktree-row:opacity-70 focus-visible:opacity-70";
 }
 
 function branchLabel(entry: WorktreeHostEntry): string {

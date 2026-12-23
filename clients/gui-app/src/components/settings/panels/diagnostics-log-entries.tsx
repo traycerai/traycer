@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { queryOptions, useMutation, useQuery } from "@tanstack/react-query";
-import { ChevronDown, ChevronUp, FolderOpen } from "lucide-react";
+import { ChevronRight, FolderOpen } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { CopyTextButton } from "@/components/copy-text-button";
@@ -21,6 +21,7 @@ import type {
   DesktopSupportLogDescriptor,
   DesktopSupportLogTailResult,
 } from "@/lib/windows/types";
+import { cn } from "@/lib/utils";
 
 /**
  * The log-tail reader, shared by the two Diagnostics pages.
@@ -131,7 +132,7 @@ export function BridgeLogEntry(props: {
           ) : (
             <FolderOpen />
           )}
-          Reveal
+          Show in folder
         </Button>
       }
     />
@@ -144,12 +145,10 @@ export function DiagnosticsLogEntryFrame(props: {
   readonly open: boolean;
   readonly onToggle: () => void;
   readonly tail: LogTailView;
-  /** Reveal for a bridge-owned file, Copy path for a host-owned one. */
+  /** Show in folder for a bridge-owned file, Copy path for a host-owned one. */
   readonly action: ReactNode;
 }): ReactNode {
   const { target, label, open, tail } = props;
-  const Chevron = open ? ChevronUp : ChevronDown;
-
   const lines = tail.status === "ready" ? tail.lines : [];
   const copyValue = lines.join("\n");
   let tailText = "Loading log output…";
@@ -174,7 +173,13 @@ export function DiagnosticsLogEntryFrame(props: {
           className="flex min-w-0 flex-1 items-center gap-2 text-left"
           data-testid={`diagnostics-log-toggle-${target}`}
         >
-          <Chevron className="size-4 shrink-0 text-muted-foreground" />
+          <ChevronRight
+            aria-hidden
+            className={cn(
+              "size-4 shrink-0 text-muted-foreground transition-transform",
+              open && "rotate-90",
+            )}
+          />
           <span className="truncate font-medium text-foreground">{label}</span>
         </button>
         <div className="flex shrink-0 items-center gap-2">

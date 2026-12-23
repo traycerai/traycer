@@ -15,21 +15,14 @@ import {
   Type,
   type LucideIcon,
 } from "lucide-react";
-import { Tabs as TabsPrimitive } from "radix-ui";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import {
-  SettingsDetailHeader,
-  SettingsMasterDetail,
-  SettingsMasterSelect,
-} from "@/components/settings/settings-master-detail";
-import {
-  SETTINGS_AREA_BODY_PROPS,
-  useSettingsAnchorArea,
-  useSettingsAreaStartsAtTop,
-} from "@/components/settings/settings-master-detail-area";
-import { settingsRailRowClassName } from "@/components/settings/settings-rail-row";
+  SettingsAreaTabs,
+  type SettingsArea,
+} from "@/components/settings/settings-area-tabs";
+import { useSettingsAnchorArea } from "@/components/settings/settings-master-detail-area";
 import { StartPageSettingsSection } from "@/components/settings/start-page-settings-section";
 import { DiffViewerSettingsSection } from "@/components/settings/diff-viewer-settings-section";
 import { useSettingsDensity } from "@/providers/settings-density-context";
@@ -97,9 +90,9 @@ function trackAppearanceSetting(setting: AnalyticsSetting): void {
 }
 
 /**
- * The page's areas, in the order the rail lists them. Each is one group of the
- * page's definitions, so its label and its search anchor come from there, and
- * a search result finds its area by the group its row sits in.
+ * The page's areas, in tab order. Each is one group of the page's definitions,
+ * so its label and its search anchor come from there, and a search result
+ * finds its area by the group its row sits in.
  */
 type AppearanceAreaId =
   | "themes"
@@ -110,62 +103,32 @@ type AppearanceAreaId =
   | "diffViewer"
   | "tasks";
 
-interface AppearanceArea {
+const APPEARANCE_AREA_ICONS: ReadonlyArray<{
   readonly id: AppearanceAreaId;
   readonly icon: LucideIcon;
-  readonly description: string;
-}
-
-const APPEARANCE_AREAS: ReadonlyArray<AppearanceArea> = [
-  {
-    id: "themes",
-    icon: Palette,
-    description: "Light and dark themes, and which one is in use.",
-  },
-  {
-    id: "startPage",
-    icon: Image,
-    description: "The wallpaper behind a new task.",
-  },
-  {
-    id: "interface",
-    icon: AppWindow,
-    description: "Zoom, motion and contrast across the app.",
-  },
-  {
-    id: "typography",
-    icon: Type,
-    description: "Fonts and sizes for the interface, code and prompts.",
-  },
-  {
-    id: "terminal",
-    icon: SquareTerminal,
-    description: "The terminal's font and cursor.",
-  },
-  {
-    id: "diffViewer",
-    icon: FileDiff,
-    description: "How diffs and file edits in messages are drawn.",
-  },
-  {
-    id: "tasks",
-    icon: Shapes,
-    description: "The worker office view a task opens in, and its icon colors.",
-  },
+}> = [
+  { id: "themes", icon: Palette },
+  { id: "startPage", icon: Image },
+  { id: "interface", icon: AppWindow },
+  { id: "typography", icon: Type },
+  { id: "terminal", icon: SquareTerminal },
+  { id: "diffViewer", icon: FileDiff },
+  { id: "tasks", icon: Shapes },
 ];
 
-function appearanceAreaLabel(id: AppearanceAreaId): string {
-  return APPEARANCE.definitions[id].label;
-}
+const APPEARANCE_AREAS: ReadonlyArray<SettingsArea<AppearanceAreaId>> =
+  APPEARANCE_AREA_ICONS.map(({ id, icon }) => ({
+    id,
+    icon,
+    label: APPEARANCE.definitions[id].label,
+    description: null,
+    changed: false,
+  }));
 
 /**
  * The area a settings-search anchor lives in, or `null` for one that is not
  * this page's.
  */
-function appearanceAreaForId(id: string): AppearanceAreaId | null {
-  return APPEARANCE_AREAS.find((area) => area.id === id)?.id ?? null;
-}
-
 function appearanceAreaForAnchor(anchor: string): AppearanceAreaId | null {
   const definition = Object.values(APPEARANCE.definitions).find(
     (entry) => entry.anchor === anchor,
@@ -173,23 +136,13 @@ function appearanceAreaForAnchor(anchor: string): AppearanceAreaId | null {
   if (definition === undefined) return null;
   const groupKey =
     definition.kind === "row" ? definition.group : definition.key;
-  return groupKey === null ? null : appearanceAreaForId(groupKey);
+  return APPEARANCE_AREAS.find((area) => area.id === groupKey)?.id ?? null;
 }
 
 /**
- * Appearance, one area at a time, in the master-detail layout Settings ▸
- * Providers and Settings ▸ Layout use: a rail of areas beside the picked one
- * from `md` up, a select above it below `md`.
- *
- * The page was one scroll of nine titled groups. It is the long page of the
- * Application group - thirty rows - so the rail lets a person go to the one
- * area they came to change.
- *
- * The areas are a vertical tab list, so the arrow keys walk them. Every area
- * stays mounted, hidden while another is picked (`forceMount` makes Radix drop
- * its own `hidden`, so it is passed here): a settings-search result picks its
- * area and then looks for its row, and Radix would mount a picked area's
- * children a commit after the pick.
+ * Appearance, one area at a time: at thirty rows it is the long page of the
+ * Application group, so its tabs let a person go to the one area they came to
+ * change.
  */
 export function AppearanceSettingsPanel() {
   const isMobile = useIsMobileViewport();
@@ -197,108 +150,30 @@ export function AppearanceSettingsPanel() {
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   useSettingsAnchorArea("appearance", appearanceAreaForAnchor, setArea);
-  useSettingsAreaStartsAtTop(rootRef, area);
 
   return (
     <SettingsPanelShell
       title={APPEARANCE.page.label}
       description={APPEARANCE.page.description}
-      // Desktop only, as on Providers and Layout: the card fills the settings
-      // pane and the picked area's body owns the scroll. A phone has one
-      // scroll container already, so there the card is sized by its contents.
+      // Desktop only: the page fills the settings pane and the picked area's
+      // body owns the scroll. A phone has one scroll container already, so
+      // there the card is sized by its contents.
       fillHeight={!isMobile}
     >
-      <TabsPrimitive.Root
-        ref={rootRef}
-        value={area}
-        onValueChange={(value) => {
-          const next = appearanceAreaForId(value);
-          if (next !== null) setArea(next);
-        }}
-        orientation="vertical"
-        className="flex flex-col md:h-full md:min-h-0"
-      >
-        <SettingsMasterDetail
-          phoneDetailHidden={false}
-          railLabel="Appearance areas"
-          mobileSelect={
-            <SettingsMasterSelect
-              label="Appearance area"
-              value={area}
-              options={APPEARANCE_AREAS.map((entry) => ({
-                value: entry.id,
-                label: appearanceAreaLabel(entry.id),
-                icon: <entry.icon className="size-4 shrink-0" />,
-                trailing: null,
-              }))}
-              onSelect={setArea}
-            />
-          }
-          rail={
-            <TabsPrimitive.List
-              aria-label="Appearance areas"
-              // Shrinks and scrolls in a short pane, as Providers' list does,
-              // so the last areas are never clipped by the card.
-              className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-2"
-            >
-              {APPEARANCE_AREAS.map((entry) => (
-                <TabsPrimitive.Trigger
-                  key={entry.id}
-                  value={entry.id}
-                  className={settingsRailRowClassName(area === entry.id)}
-                >
-                  <entry.icon className="size-4 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate">
-                    {appearanceAreaLabel(entry.id)}
-                  </span>
-                </TabsPrimitive.Trigger>
-              ))}
-            </TabsPrimitive.List>
-          }
-        >
-          {APPEARANCE_AREAS.map((entry) => (
-            <TabsPrimitive.Content
-              key={entry.id}
-              value={entry.id}
-              forceMount
-              hidden={area !== entry.id}
-              // Named by its area rather than by the rail's trigger, which a
-              // phone does not draw.
-              aria-labelledby={undefined}
-              aria-label={appearanceAreaLabel(entry.id)}
-              className="flex flex-1 flex-col outline-none md:min-h-0"
-            >
-              <div className="border-b border-border/60 pb-4">
-                <SettingsDetailHeader
-                  title={appearanceAreaLabel(entry.id)}
-                  badge={null}
-                  description={entry.description}
-                  footer={null}
-                  action={null}
-                />
-              </div>
-              {/* From `md` up the scroll owner, so the rail and the area's
-              header stay put. A container too: the theme tiles and the
-              terminal preview lay themselves out by the width of this pane,
-              not of the window. */}
-              <div
-                {...SETTINGS_AREA_BODY_PROPS}
-                className="@container -mx-5 flex flex-col gap-4 px-5 pt-4 pb-5 md:min-h-0 md:flex-1 md:overflow-y-auto"
-              >
-                <AppearanceAreaBody area={entry.id} />
-              </div>
-            </TabsPrimitive.Content>
-          ))}
-        </SettingsMasterDetail>
-      </TabsPrimitive.Root>
+      <SettingsAreaTabs
+        rootRef={rootRef}
+        label="Appearance areas"
+        menuLabel="Appearance area"
+        areas={APPEARANCE_AREAS}
+        area={area}
+        onAreaChange={setArea}
+        renderArea={(id) => <AppearanceAreaBody area={id} />}
+      />
     </SettingsPanelShell>
   );
 }
 
-/**
- * One area's rows. The area's header already names it, so no group here draws
- * its own title.
- */
+/** One area's rows. The tab already names it, so no group draws a title. */
 function AppearanceAreaBody(props: {
   readonly area: AppearanceAreaId;
 }): ReactNode {
@@ -375,7 +250,7 @@ function TypographyArea(): ReactNode {
       <SettingsRow
         row={APPEARANCE.definitions.uiFont}
         control={
-          <div className="flex flex-col items-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <FontPicker
               value={uiFontFamily}
               onChange={trackedAppearanceSetter(
@@ -407,7 +282,7 @@ function TypographyArea(): ReactNode {
       <SettingsRow
         row={APPEARANCE.definitions.codeFont}
         control={
-          <div className="flex flex-col items-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <FontPicker
               value={codeFontFamily}
               onChange={trackedAppearanceSetter(
@@ -484,7 +359,7 @@ function TerminalArea(): ReactNode {
             <SettingsRow
               row={APPEARANCE.definitions.terminalFont}
               control={
-                <div className="flex flex-col items-end gap-2">
+                <div className="flex flex-wrap items-center justify-end gap-2">
                   <FontPicker
                     value={terminalFontFamily}
                     onChange={trackedAppearanceSetter(
@@ -599,7 +474,8 @@ function TasksArea(): ReactNode {
             <SelectTrigger
               size="sm"
               aria-label="Worker office default view"
-              className="w-[40vw] max-w-32"
+              // `!`: the row caps every control at its own width.
+              className="w-[40vw] max-w-48!"
             >
               <SelectValue />
             </SelectTrigger>
@@ -616,22 +492,29 @@ function TasksArea(): ReactNode {
       <SettingsRow
         row={APPEARANCE.definitions.artifactIconColors}
         control={
-          <EpicNodeIconColorPicker
-            enabled={artifactIconColorMode === "byType"}
-            onEnabledChange={(enabled) => {
+          <Switch
+            aria-label="Color icons by type"
+            checked={artifactIconColorMode === "byType"}
+            onCheckedChange={(enabled) => {
               trackAppearanceSetting("artifactIconColorMode");
               setArtifactIconColorMode(enabled ? "byType" : "none");
             }}
-            colors={artifactIconColors}
-            onChange={(type, color) => {
-              trackAppearanceSetting("artifactIconColors");
-              setArtifactIconColor(type, color);
-            }}
-            onReset={() => {
-              trackAppearanceSetting("artifactIconColors");
-              resetArtifactIconColors();
-            }}
           />
+        }
+        details={
+          artifactIconColorMode === "byType" ? (
+            <EpicNodeIconColorPicker
+              colors={artifactIconColors}
+              onChange={(type, color) => {
+                trackAppearanceSetting("artifactIconColors");
+                setArtifactIconColor(type, color);
+              }}
+              onReset={() => {
+                trackAppearanceSetting("artifactIconColors");
+                resetArtifactIconColors();
+              }}
+            />
+          ) : null
         }
       />
     </SettingsGroup>

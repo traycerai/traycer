@@ -684,7 +684,15 @@ function HostPermissionsSettingsPanel(props: {
           className="pt-5"
           {...contentLabel("allowed")}
         >
-          {props.environmentComputer !== false ? gated(<AllowedTab />) : null}
+          {props.environmentComputer !== false
+            ? gated(
+                <AllowedTab
+                  onViewRules={
+                    tabs.includes("rules") ? () => setTab("rules") : null
+                  }
+                />,
+              )
+            : null}
         </TabsContent>
         <TabsContent
           value="browser"

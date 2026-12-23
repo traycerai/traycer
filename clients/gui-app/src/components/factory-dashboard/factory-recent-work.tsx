@@ -83,6 +83,8 @@ export function FactoryRecentWork(props: {
         supported={props.supported}
         readSupported={props.readSupported}
         tooManyLabels={tooManyLabels}
+        windowDays={props.windowDays}
+        filtered={labels !== null}
         query={query}
         canShowMore={limit < FACTORY_ITEMS_WIDGET_LIMIT_MAX}
         onShowMore={() => setLimit(FACTORY_ITEMS_WIDGET_LIMIT_MAX)}
@@ -104,6 +106,19 @@ function RecentWorkCount(props: {
 }
 
 const MUTED_TEXT = "text-ui-sm text-muted-foreground";
+const LONGEST_PERIOD_DAYS = 90;
+
+function noWorkText(props: {
+  readonly windowDays: number;
+  readonly filtered: boolean;
+}): string {
+  const text = props.filtered
+    ? `No work with these labels in the last ${props.windowDays} days.`
+    : `No work recorded in the last ${props.windowDays} days.`;
+  return props.windowDays < LONGEST_PERIOD_DAYS
+    ? `${text} Try a longer period.`
+    : text;
+}
 
 /** What the list can show right now: a refusal, a wait, or its rows. */
 function RecentWorkState(props: {
@@ -112,6 +127,9 @@ function RecentWorkState(props: {
   readonly supported: boolean;
   readonly readSupported: boolean;
   readonly tooManyLabels: boolean;
+  readonly windowDays: number;
+  /** Labels narrow the list. */
+  readonly filtered: boolean;
   readonly query: SingleHostQueryResult<HostWorkItemsListResponse>;
   readonly canShowMore: boolean;
   readonly onShowMore: () => void;
@@ -119,7 +137,7 @@ function RecentWorkState(props: {
 }): ReactNode {
   const { query } = props;
   if (!props.supported) {
-    return <p className={MUTED_TEXT}>Not available here yet.</p>;
+    return <p className={MUTED_TEXT}>Update this host to see this.</p>;
   }
   if (props.tooManyLabels) {
     return (
@@ -133,7 +151,7 @@ function RecentWorkState(props: {
   }
   if (query.data === undefined) return <Skeleton className="h-24 w-full" />;
   if (query.data.items.length === 0) {
-    return <p className={MUTED_TEXT}>No work recorded in this period.</p>;
+    return <p className={MUTED_TEXT}>{noWorkText(props)}</p>;
   }
   return (
     <>

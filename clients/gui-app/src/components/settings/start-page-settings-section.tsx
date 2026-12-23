@@ -45,17 +45,8 @@ import {
 const ACCEPTED_TYPES = "image/png,image/jpeg,image/webp";
 
 /**
- * Viewport-capped rather than `w-full`: the gallery sits in a `SettingsRow`
- * control, which sizes to its content, and an `auto-fill` track list repeats
- * only once against an indefinite width - a full-width grid there would
- * collapse to a single column. A definite width is what gives `auto-fill` a
- * column count to compute.
- */
-const GALLERY_WIDTH = "w-[min(70vw,26rem)]";
-
-/**
- * The in-row gallery is three columns at `GALLERY_WIDTH`, so six slots is two
- * full rows. A catalog that fits shows every tile; a longer one shows the
+ * The in-row gallery is one row of six, or two of three where the pane is
+ * narrow, so six slots always fill it. A catalog that fits shows every tile; a longer one shows the
  * first five and spends the sixth slot on a "View N more" tile that opens
  * the full catalog. Never five-plus-more for exactly six: that tile would be
  * taking the slot the sixth wallpaper could have had.
@@ -269,24 +260,24 @@ export function StartPageSettingsSection() {
       <SettingsRow
         row={APPEARANCE.definitions.curatedWallpapers}
         control={
-          <div className="flex items-start gap-1.5">
-            <div className={GALLERY_WIDTH}>
-              <CuratedWallpaperGallery
-                {...gallery}
-                density="compact"
-                onViewAll={() => setCatalogOpen(true)}
-              />
-            </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Refresh wallpapers"
-              disabled={manifest.isFetching}
-              onClick={() => void manifest.refetch()}
-            >
-              <RefreshCw className="size-3.5" />
-            </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Refresh wallpapers"
+            disabled={manifest.isFetching}
+            onClick={() => void manifest.refetch()}
+          >
+            <RefreshCw className="size-3.5" />
+          </Button>
+        }
+        details={
+          <div className="@container">
+            <CuratedWallpaperGallery
+              {...gallery}
+              density="compact"
+              onViewAll={() => setCatalogOpen(true)}
+            />
           </div>
         }
       />
@@ -446,7 +437,7 @@ export function StartPageSettingsSection() {
 type GalleryDensity = "compact" | "full";
 
 const TILE_GRID: Record<GalleryDensity, string> = {
-  compact: "grid w-full grid-cols-[repeat(auto-fill,minmax(7rem,1fr))]",
+  compact: "grid w-full grid-cols-3 @md:grid-cols-6",
   full: "grid w-full grid-cols-[repeat(auto-fill,minmax(9rem,1fr))]",
 };
 

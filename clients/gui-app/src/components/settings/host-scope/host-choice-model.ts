@@ -36,6 +36,8 @@ export interface HostChoice {
   readonly consequence: string | null;
   /** One visible cue. Full detail and consequence remain available to search and assistive tech. */
   readonly compactLabel?: string | null;
+  /** `compactLabel` tells this row from another with the same name. */
+  readonly identityCue?: boolean;
   /** Immediate wake terms take precedence over a status or identity cue. */
   readonly wakeLabel?: string | null;
   /** What the row shows for a wake. The terms stay in `wakeLabel`, for the card and assistive tech. */
@@ -418,7 +420,7 @@ function qualifyCompactGroup(
               ? `${WAKE_CUE}${label.slice(row.wakeLabel.length)}`
               : label,
           }
-        : { ...row, compactLabel: label },
+        : { ...row, compactLabel: label, identityCue: true },
     );
   }
 }

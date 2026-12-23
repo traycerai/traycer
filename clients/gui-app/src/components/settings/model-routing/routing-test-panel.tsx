@@ -27,7 +27,9 @@ import {
   policyFromDraft,
   type RoutingDraft,
   type RoutingTier,
+  tierDisplayName,
 } from "./routing-draft";
+import { waitLabel } from "./routing-copy";
 import {
   modelsIn,
   rowModels,
@@ -247,7 +249,12 @@ function useTestAnswer(args: {
   readonly accountId: string | null;
   readonly problem: RoutingProblem;
   readonly providerNotice: ProviderNotice;
-}): { readonly lead: string; readonly rows: readonly TestRow[] } {
+}): {
+  readonly lead: string;
+  readonly rows: readonly TestRow[];
+  /** The tier the tested model moves through. */
+  readonly tierId: string | null;
+} {
   const { client, draft, providers, labels, accounts, accountId, problem } =
     args;
   const catalogs = useRoutingCatalogs();
@@ -274,8 +281,10 @@ function useTestAnswer(args: {
     accountId,
     problem,
   });
-  if (subject === null || tiers === null) return { lead: "", rows: [] };
+  if (subject === null || tiers === null)
+    return { lead: "", rows: [], tierId: null };
   return {
+    tierId: tiers.used?.id ?? null,
     lead: testLead({
       enabled: draft.enabled,
       tierStep: steps.includes("tier"),
@@ -311,6 +320,18 @@ function useTestAnswer(args: {
 const NO_PROVIDERS: Providers = [];
 const NO_LABELS: ReadonlyMap<string, string> = new Map();
 
+/** The answer in a sentence: a model, or the step taken when no model is. */
+function outcomeLine(row: TestRow, draft: RoutingDraft): string {
+  switch (row.key) {
+    case "wait":
+      return `Waits for the reset, up to ${waitLabel(draft.maxWaitMinutes)}`;
+    case "notify":
+      return "Stops and notifies you";
+    default:
+      return `Goes to ${row.name}`;
+  }
+}
+
 /**
  * "Test a model": says where a chat stopped on one model would go, from the
  * tiers and steps on the page. It tests with full access, on the answering
@@ -324,6 +345,8 @@ export function RoutingTestPanel(props: {
   /** The model picked to test, or `null` for the one it starts on. */
   readonly picked: TierCandidate | null;
   readonly onPick: (candidate: TierCandidate) => void;
+  /** Opens a tier in the editor under the test. */
+  readonly onShowTier: (key: string) => void;
   readonly onClose: () => void;
 }): ReactNode {
   const { id, client, draft } = props;
@@ -335,6 +358,7 @@ export function RoutingTestPanel(props: {
   const labels =
     list === undefined ? NO_LABELS : buildFallbackProfileLabels(list);
   const [account, setAccount] = useState<string | null>(null);
+  const [showSkipped, setShowSkipped] = useState(false);
   const [problem, setProblem] = useState<RoutingProblem>("rate_limit");
 
   const catalogs = useRoutingCatalogs();
@@ -347,7 +371,7 @@ export function RoutingTestPanel(props: {
     accounts.find((entry) => accountValue(entry.profileId) === account) ??
     accounts.at(0) ??
     null;
-  const { lead, rows } = useTestAnswer({
+  const { lead, rows, tierId } = useTestAnswer({
     client,
     draft,
     candidate,
@@ -359,12 +383,14 @@ export function RoutingTestPanel(props: {
     providerNotice: props.providerNotice,
   });
   const goes = rows.find((row) => row.goesHere);
+  const tier = draft.tiers.find((entry) => entry.name === tierId);
+  const skipped = rows.filter((row) => row.number === null).length;
 
   return (
     <section
       id={id}
       aria-label="Test a model"
-      className="flex shrink-0 flex-col gap-3 border-b border-border/60 bg-foreground/3 px-5 py-4 md:max-h-1/2 md:[@container(height<28rem)]:max-h-full"
+      className="flex shrink-0 flex-col gap-3 border-b border-border/60 bg-foreground/3 px-5 py-4 md:max-h-3/4 md:[@container(height<28rem)]:max-h-full"
     >
       <div className="flex items-start gap-2 text-ui-sm">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -387,6 +413,7 @@ export function RoutingTestPanel(props: {
                   label: entry.name,
                 }))}
                 disabled={false}
+                align="start"
                 onChange={setAccount}
               />
             </>
@@ -397,6 +424,7 @@ export function RoutingTestPanel(props: {
             value={problem}
             options={ROUTING_PROBLEMS}
             disabled={false}
+            align="start"
             onChange={(value) => setProblem(routingProblem(value))}
           />
         </div>
@@ -410,20 +438,52 @@ export function RoutingTestPanel(props: {
           <X aria-hidden />
         </Button>
       </div>
-      {lead === "" ? null : (
-        <p className="text-ui-sm text-muted-foreground">{lead}</p>
-      )}
-      <p role="status" className="sr-only">
-        {goes === undefined ? null : `Goes here: ${goes.name}`}
-      </p>
+      <div className="flex flex-col gap-0.5 text-ui-sm">
+        {/* The answer, before the order that led to it. */}
+        <p role="status" className="font-medium text-foreground">
+          {goes === undefined ? null : outcomeLine(goes, draft)}
+        </p>
+        {lead === "" ? null : (
+          <p className="text-muted-foreground">
+            {lead}
+            {tier === undefined ? null : (
+              <>
+                {" "}
+                <Button
+                  type="button"
+                  variant="link"
+                  size="inline"
+                  onClick={() => props.onShowTier(tier.key)}
+                >
+                  Show {tierDisplayName(tier.name)} below
+                </Button>
+              </>
+            )}
+          </p>
+        )}
+      </div>
       <ol
         aria-label="Order tried"
         className="flex flex-col overflow-y-auto max-md:max-h-[40dvh] md:min-h-0"
       >
-        {rows.map((row) => (
-          <TestRowLine key={row.key} row={row} />
-        ))}
+        {rows
+          .filter((row) => showSkipped || row.number !== null)
+          .map((row) => (
+            <TestRowLine key={row.key} row={row} />
+          ))}
       </ol>
+      {skipped === 0 ? null : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="self-start"
+          aria-expanded={showSkipped}
+          onClick={() => setShowSkipped(!showSkipped)}
+        >
+          {showSkipped ? "Hide skipped" : `Show ${String(skipped)} skipped`}
+        </Button>
+      )}
     </section>
   );
 }

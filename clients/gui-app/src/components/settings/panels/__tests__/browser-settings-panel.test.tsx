@@ -2,13 +2,14 @@ import "../../../../../__tests__/test-browser-apis";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserSettingsPanel } from "@/components/settings/panels/browser-settings-panel";
+import { SINGLE_TILE_VIEWPORT_NOTE } from "@/lib/settings/browser-tile-placement";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 /**
  * Settings > Browser, rendered the same way as
  * `browser-settings-section-no-host-runtime.test.tsx` (no `<HostRuntimeProvider>`
- * above it): only the `tileBrowser` row's placement-preservation logic is under
- * test here, which has nothing to do with the host-gated website-sessions group.
+ * above it): the rows under test have nothing to do with the host-gated
+ * website-sessions group.
  */
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -38,14 +39,14 @@ function choose(control: string, option: string): void {
 }
 
 describe("<BrowserSettingsPanel /> browser placement", () => {
-  it("seeds the other categories from the old shared default when switching to per-category", () => {
+  it("writes where browser tabs open, leaving the other categories where they open now", () => {
     useSettingsStore.setState({
       tilePlacement: {
         default: "split",
-        content: "split",
-        conversation: "split",
-        browser: "split",
-        sideChat: "split",
+        content: "tab",
+        conversation: "tab",
+        browser: "tab",
+        sideChat: "tab",
       },
     });
     render(<BrowserSettingsPanel />);
@@ -61,39 +62,23 @@ describe("<BrowserSettingsPanel /> browser placement", () => {
     });
   });
 
-  it("writes only the browser field once already per-category, leaving the rest alone", () => {
-    useSettingsStore.setState({
-      tilePlacement: {
-        default: "per-category",
-        content: "tab",
-        conversation: "split",
-        browser: "tab",
-        sideChat: "split",
-      },
-    });
+  it("says on the row that a narrow window opens everything in this pane", () => {
+    const width = window.innerWidth;
+    window.innerWidth = 390;
     render(<BrowserSettingsPanel />);
+    window.innerWidth = width;
 
-    choose("Open browser tabs", "In a new split");
-
-    expect(useSettingsStore.getState().tilePlacement).toEqual({
-      default: "per-category",
-      content: "tab",
-      conversation: "split",
-      browser: "split",
-      sideChat: "split",
-    });
+    expect(screen.getByText(SINGLE_TILE_VIEWPORT_NOTE)).not.toBeNull();
   });
 });
 
-// Moved from opening-behavior-panel.test.tsx - Agent-opened tabs lives on this
-// panel now, in the Agents group rather than Links.
 describe("<BrowserSettingsPanel /> agent-opened tabs", () => {
   it("writes the surfacing mode", () => {
     render(<BrowserSettingsPanel />);
 
     expect(useSettingsStore.getState().agentTabSurfacing).toBe("off");
 
-    choose("Agent-opened tabs", "Like any browser tile");
+    choose("Agent-opened tabs", "Open as a tile");
 
     expect(useSettingsStore.getState().agentTabSurfacing).toBe("surface");
   });

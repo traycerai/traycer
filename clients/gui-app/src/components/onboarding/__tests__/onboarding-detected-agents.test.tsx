@@ -710,6 +710,38 @@ describe("OnboardingDetectedAgents", () => {
     expect(firstRows[1]).toContain("Codex");
   });
 
+  it("speaks a reason on a card whose account is unconfirmed, and none on a signed-in one", () => {
+    const account = (
+      providerId: ProviderCliState["providerId"],
+      status: ProviderCliState["auth"]["status"],
+    ) => ({
+      ...fixtures.signInProvider,
+      providerId,
+      enabled: true,
+      auth: { status, badgeText: null, label: null, detail: null },
+    });
+    fixtures.providers = [
+      account("codex", "configured"),
+      account("claude-code", "unavailable"),
+      account("opencode", "unknown"),
+      account("cursor", "authenticated"),
+    ];
+    render(<OnboardingDetectedAgents />);
+
+    const spoken = screen
+      .getAllByRole("listitem")
+      .slice(0, 4)
+      .map((card) => card.querySelector(".sr-only:last-child")?.textContent);
+    const unread =
+      "Traycer couldn't read this account. You can check it later in Settings → Providers.";
+    expect(spoken).toEqual([
+      "An account is set up. Traycer can't confirm it works.",
+      unread,
+      unread,
+      undefined,
+    ]);
+  });
+
   it("shows a disabled Traycer card without sign-in or 'Not signed in' copy", () => {
     // Traycer seeds disabled on purpose (its inference bills credits), and its
     // account IS the host session - there is nothing to sign into. Without the
@@ -1897,7 +1929,7 @@ describe("OnboardingDetectedAgents terminal-login rows", () => {
   afterEach(resetFixtures);
 
   const TERMINAL_SETUP_SUBTEXT =
-    "Turn it on now. The first time you pick it, the model picker will walk you through its terminal setup.";
+    "Set up in a terminal the first time you pick it.";
 
   // The base fixture with `terminalLogin` declared. Every OTHER input the
   // three guards read is held where the base fixture has it - not `traycer`,

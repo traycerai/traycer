@@ -124,6 +124,22 @@ describe("<AlertsSettingsPanel /> Push column", () => {
     }
   });
 
+  it("leaves a muted kind's sound usable while its push switch cannot move", async () => {
+    const permission = doubleFor("denied");
+    permission.setStoredMuted(["info"]);
+    renderAlerts(permission.host);
+    await waitFor(() => {
+      expect(isChecked(severitySwitch("Info"))).toBe(false);
+    });
+    expect(severitySwitch("Info").hasAttribute("disabled")).toBe(true);
+
+    expect(
+      screen
+        .getByRole("combobox", { name: "Info sound" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
   it("enables all four switches once granted and loaded, checked when nothing is muted", async () => {
     renderAlerts(doubleFor("granted").host);
 

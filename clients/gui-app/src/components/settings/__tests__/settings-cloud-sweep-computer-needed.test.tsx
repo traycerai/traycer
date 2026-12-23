@@ -62,7 +62,10 @@ describe("settings cloud sweep, the pages that read the cloud's providers: serve
   it("Layout's Status bar group draws the computer-needed row, not a claim about providers", async () => {
     const user = userEvent.setup();
     const view = await renderSection("layout");
-    await user.click(screen.getByRole("tab", { name: "Usage and resources" }));
+    await user.click(screen.getByRole("combobox", { name: "Layout area" }));
+    await user.click(
+      screen.getByRole("option", { name: "Usage and resources" }),
+    );
     await settle();
 
     const row = screen.getByTestId("layout-usage-computer-needed");

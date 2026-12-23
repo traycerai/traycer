@@ -51,21 +51,15 @@ import {
   cursorProfile,
   cursorKey,
   publishSettingsApi,
-  railButton,
-  railPieces,
   profileTriggerName,
   handlers,
 } from "./team-providers-test-support";
-
-function phoneProviderButton(providerId: string): HTMLButtonElement {
-  const button = document.querySelector<HTMLButtonElement>(
-    `[data-settings-provider-id="${providerId}"]`,
-  );
-  if (button === null) {
-    throw new Error(`Provider ${providerId} is missing from the phone list`);
-  }
-  return button;
-}
+import {
+  openProviderSwitcher,
+  providerOption,
+  providerPieces,
+  pickProvider,
+} from "@/components/settings/panels/__tests__/provider-switcher-test-support";
 
 const apiKeyPageHost = vi.hoisted(
   (): { hostId: string | null; viewerId: string } => ({
@@ -212,22 +206,22 @@ describe("Provider settings for an environment", () => {
 
     expect(screen.queryByRole("combobox", { name: "Provider" })).toBeNull();
     expect(screen.getByText("in this team")).toBeTruthy();
-    const rail = await screen.findByRole("navigation", {
-      name: "Providers",
-    });
-    expect(rail.className).toContain("hidden");
-    expect(rail.className).toContain("md:flex");
-    expect(
-      within(rail).getByRole("button", { name: "Filter providers" }),
-    ).toBeTruthy();
+    await screen.findByTestId("provider-switcher");
+    const rail = openProviderSwitcher();
+    expect(screen.getByRole("group", { name: "Show providers" })).toBeTruthy();
     await waitFor(() => {
-      expect(railButton("Codex").getAttribute("aria-current")).toBe("true");
+      expect(providerOption("Codex").getAttribute("aria-current")).toBe("true");
     });
     expect(screen.queryByRole("combobox", { name: "Linked plan" })).toBeNull();
-    expect(railPieces("Codex")).toEqual({ title: "Codex", subtitle: null });
-    expect(railPieces("Cursor")).toEqual({ title: "Cursor", subtitle: "key" });
+    expect(providerPieces("Codex")).toEqual({ title: "Codex", subtitle: null });
+    expect(providerPieces("Cursor")).toEqual({
+      title: "Cursor",
+      subtitle: "key",
+    });
     expect(
-      within(rail).queryByRole("button", { name: /^Claude Code/ }),
+      within(openProviderSwitcher()).queryByRole("option", {
+        name: /^Claude Code/,
+      }),
     ).toBeTruthy();
     expect(rail.textContent).not.toContain("plan");
     expect(rail.textContent).not.toContain("No profiles");
@@ -235,21 +229,23 @@ describe("Provider settings for an environment", () => {
     expect(
       within(rail).queryByRole("button", { name: "Add provider" }),
     ).toBeNull();
-    expect(railPieces("Claude Code")).toEqual({
+    expect(providerPieces("Claude Code")).toEqual({
       title: "Claude Code",
       subtitle: null,
     });
-    const search = within(rail).getByRole("textbox", {
-      name: "Search providers",
-    });
+    const search = screen.getByTestId("provider-rail-search-input");
     await userEvent.type(search, "Claude");
-    expect(within(rail).queryByRole("button", { name: /^Codex/ })).toBeNull();
+    expect(
+      within(openProviderSwitcher()).queryByRole("option", { name: /^Codex/ }),
+    ).toBeNull();
     expect(screen.getByText("OpenAI's Codex CLI.")).toBeTruthy();
     await userEvent.clear(search);
-    await userEvent.click(phoneProviderButton("claude-code"));
-    expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
-    expect(railButton("Codex").getAttribute("aria-current")).toBeNull();
-    expect(railButton("Claude Code")).toBeTruthy();
+    pickProvider("Claude Code");
+    expect(providerOption("Claude Code").getAttribute("aria-current")).toBe(
+      "true",
+    );
+    expect(providerOption("Codex").getAttribute("aria-current")).toBeNull();
+    expect(providerOption("Claude Code")).toBeTruthy();
     expect(setSection).not.toHaveBeenCalled();
     expect(harness.paramsOf("environment.configuration.items")[0]).toEqual({
       environmentId: "env-a",
@@ -264,16 +260,15 @@ describe("Provider settings for an environment", () => {
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    const rail = await screen.findByRole("navigation", {
-      name: "Providers",
-    });
+    await screen.findByTestId("provider-switcher");
+    const rail = openProviderSwitcher();
     expect(
       within(rail).queryByRole("button", { name: "Add provider" }),
     ).toBeNull();
-    expect(
-      within(rail).getByRole("button", { name: /^Command Code/ }),
-    ).toBeTruthy();
-    expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
+    expect(providerOption(/^Command Code/)).toBeTruthy();
+    expect(providerOption("Claude Code").getAttribute("aria-current")).toBe(
+      "true",
+    );
 
     await userEvent.click(
       await screen.findByRole("tab", { name: "Variables" }),
@@ -286,10 +281,10 @@ describe("Provider settings for an environment", () => {
     expect(
       within(rail).queryByRole("button", { name: "Add provider" }),
     ).toBeNull();
-    expect(
-      within(rail).getByRole("button", { name: /^Command Code/ }),
-    ).toBeTruthy();
-    expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
+    expect(providerOption(/^Command Code/)).toBeTruthy();
+    expect(providerOption("Claude Code").getAttribute("aria-current")).toBe(
+      "true",
+    );
     expect(
       screen.getByRole("tab", { name: "Variables", selected: true }),
     ).toBeTruthy();
@@ -307,25 +302,30 @@ describe("Provider settings for an environment", () => {
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    const rail = await screen.findByRole("navigation", {
-      name: "Providers",
-    });
+    await screen.findByTestId("provider-switcher");
+    const rail = openProviderSwitcher();
     await waitFor(() => {
-      expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
+      expect(providerOption("Cursor").getAttribute("aria-current")).toBe(
+        "true",
+      );
     });
-    expect(railPieces("Cursor")).toEqual({
+    expect(providerPieces("Cursor")).toEqual({
       title: "Cursor",
       subtitle: null,
     });
     expect(
-      within(rail).queryByRole("button", { name: /^Claude Code/ }),
+      within(openProviderSwitcher()).queryByRole("option", {
+        name: /^Claude Code/,
+      }),
     ).toBeTruthy();
     expect(rail.textContent).not.toContain("plan");
     expect(rail.textContent).not.toContain("key");
     expect(rail.textContent).not.toContain("No profiles");
-    await userEvent.click(railButton("Claude Code"));
-    expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
-    expect(railButton("Cursor").getAttribute("aria-current")).toBeNull();
+    pickProvider("Claude Code");
+    expect(providerOption("Claude Code").getAttribute("aria-current")).toBe(
+      "true",
+    );
+    expect(providerOption("Cursor").getAttribute("aria-current")).toBeNull();
     expect(harness.paramsOf("environment.configuration.items")[0]).toEqual({
       environmentId: "env-personal",
     });
@@ -343,17 +343,24 @@ describe("Provider settings for an environment", () => {
     seedLegacyProviderRecords(harness, source);
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    const rail = await screen.findByRole("navigation", {
-      name: "Providers",
-    });
+    await screen.findByTestId("provider-switcher");
     await waitFor(() => {
-      expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
+      expect(providerOption("Cursor").getAttribute("aria-current")).toBe(
+        "true",
+      );
     });
-    expect(railPieces("Cursor")).toEqual({ title: "Cursor", subtitle: "key" });
+    expect(providerPieces("Cursor")).toEqual({
+      title: "Cursor",
+      subtitle: "key",
+    });
     expect(
-      within(rail).queryByRole("button", { name: /^Claude Code/ }),
+      within(openProviderSwitcher()).queryByRole("option", {
+        name: /^Claude Code/,
+      }),
     ).toBeTruthy();
-    expect(railButton("Claude Code").getAttribute("aria-current")).toBeNull();
+    expect(
+      providerOption("Claude Code").getAttribute("aria-current"),
+    ).toBeNull();
   });
 
   it("puts a Personal provider with a linked plan and no profiles in the configured group", async () => {
@@ -372,18 +379,18 @@ describe("Provider settings for an environment", () => {
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    const rail = await screen.findByRole("navigation", {
-      name: "Providers",
-    });
+    await screen.findByTestId("provider-switcher");
     await waitFor(() => {
-      expect(railButton("Codex").getAttribute("aria-current")).toBe("true");
+      expect(providerOption("Codex").getAttribute("aria-current")).toBe("true");
     });
-    expect(railPieces("Codex")).toEqual({ title: "Codex", subtitle: null });
+    expect(providerPieces("Codex")).toEqual({ title: "Codex", subtitle: null });
     expect(
-      within(rail).queryByRole("button", { name: /^Cursor/ }),
+      within(openProviderSwitcher()).queryByRole("option", { name: /^Cursor/ }),
     ).toBeTruthy();
     expect(
-      within(rail).queryByRole("button", { name: /^Claude Code/ }),
+      within(openProviderSwitcher()).queryByRole("option", {
+        name: /^Claude Code/,
+      }),
     ).toBeTruthy();
   });
 
@@ -395,24 +402,21 @@ describe("Provider settings for an environment", () => {
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    const rail = await screen.findByRole("navigation", {
-      name: "Providers",
-    });
+    await screen.findByTestId("provider-switcher");
+    const rail = openProviderSwitcher();
     expect(
       within(rail).queryByRole("button", { name: "Add provider" }),
     ).toBeNull();
-    expect(
-      within(rail).getByRole("button", { name: /^Command Code/ }),
-    ).toBeTruthy();
+    expect(providerOption(/^Command Code/)).toBeTruthy();
 
     await act(async () => {
       secrets.resolve({ secrets: [], removed: [] });
       await secrets.promise;
     });
-    expect(
-      within(rail).getByRole("button", { name: /^Command Code/ }),
-    ).toBeTruthy();
-    expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
+    expect(providerOption(/^Command Code/)).toBeTruthy();
+    expect(providerOption("Claude Code").getAttribute("aria-current")).toBe(
+      "true",
+    );
   });
 
   it("orders Profiles & Limits as Profiles, then the selected profile's rate limits inside the same card", async () => {
@@ -487,7 +491,7 @@ describe("Provider settings for an environment", () => {
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await waitFor(() => {
-      expect(railButton("Claude Code").getAttribute("aria-current")).toBe(
+      expect(providerOption("Claude Code").getAttribute("aria-current")).toBe(
         "true",
       );
     });
@@ -522,8 +526,8 @@ describe("Provider settings for an environment", () => {
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    await screen.findByRole("navigation", { name: "Providers" });
-    await userEvent.click(phoneProviderButton("claude-code"));
+    await screen.findByTestId("provider-switcher");
+    pickProvider("Claude Code");
     await userEvent.click(
       await screen.findByRole("tab", { name: "Variables" }),
     );
@@ -566,8 +570,8 @@ describe("Provider settings for an environment", () => {
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    await waitFor(() => expect(railButton("Claude Code")).toBeTruthy());
-    await userEvent.click(railButton("Claude Code"));
+    await waitFor(() => expect(providerOption("Claude Code")).toBeTruthy());
+    pickProvider("Claude Code");
     await userEvent.click(
       await screen.findByRole("tab", { name: "Variables" }),
     );
@@ -584,14 +588,14 @@ describe("Provider settings for an environment", () => {
     expect(await screen.findByText(refreshed)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
 
-    await userEvent.click(railButton("Cursor"));
+    pickProvider("Cursor");
     await userEvent.click(
       await screen.findByRole("tab", { name: "Variables" }),
     );
     expect(screen.queryByText(refreshed)).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 
-    await userEvent.click(railButton("Claude Code"));
+    pickProvider("Claude Code");
     await userEvent.click(
       await screen.findByRole("tab", { name: "Variables" }),
     );
@@ -644,8 +648,8 @@ describe("Provider settings for an environment", () => {
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    await screen.findByRole("navigation", { name: "Providers" });
-    await userEvent.click(phoneProviderButton("cursor"));
+    await screen.findByTestId("provider-switcher");
+    pickProvider("Cursor");
     await userEvent.click(
       await screen.findByRole("tab", { name: "Variables" }),
     );
@@ -1128,8 +1132,8 @@ describe("Provider settings for an environment", () => {
     );
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    await screen.findByRole("navigation", { name: "Providers" });
-    await userEvent.click(phoneProviderButton("opencode"));
+    await screen.findByTestId("provider-switcher");
+    pickProvider("OpenCode");
     await userEvent.click(
       await screen.findByRole("tab", { name: "Model providers" }),
     );
@@ -1139,7 +1143,7 @@ describe("Provider settings for an environment", () => {
         .getAttribute("aria-selected"),
     ).toBe("true");
 
-    await userEvent.click(railButton("Codex"));
+    pickProvider("Codex");
 
     await waitFor(() => {
       expect(screen.queryByRole("tab", { name: "Model providers" })).toBeNull();
@@ -1291,22 +1295,22 @@ describe("Provider settings for an environment", () => {
       );
       render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-      await screen.findByRole("navigation", { name: "Providers" });
+      await waitFor(() =>
+        expect(
+          document.querySelector('[data-settings-provider-id="claude-code"]'),
+        ).not.toBeNull(),
+      );
       expect(screen.queryByRole("combobox", { name: "Provider" })).toBeNull();
-      const phoneClaude = Array.from(
-        document.querySelectorAll<HTMLButtonElement>(
-          '[data-settings-provider-id="claude-code"]',
-        ),
-      ).find((button) => button.closest('[class*="md:hidden"]') !== null);
-      if (phoneClaude === undefined) {
+      const phoneClaude = document.querySelector<HTMLButtonElement>(
+        '[data-settings-provider-id="claude-code"]',
+      );
+      if (phoneClaude === null) {
         throw new Error("Claude Code is missing from the phone provider list");
       }
-      const phoneCommandCode = Array.from(
-        document.querySelectorAll<HTMLButtonElement>(
-          '[data-settings-provider-id="commandcode"]',
-        ),
-      ).find((button) => button.closest('[class*="md:hidden"]') !== null);
-      if (phoneCommandCode === undefined) {
+      const phoneCommandCode = document.querySelector<HTMLButtonElement>(
+        '[data-settings-provider-id="commandcode"]',
+      );
+      if (phoneCommandCode === null) {
         throw new Error("Command Code is missing from the phone provider list");
       }
       await userEvent.click(phoneClaude);
@@ -1336,15 +1340,15 @@ describe("Provider settings for an environment", () => {
       startSignIn: true,
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
-    await screen.findByRole("navigation", { name: "Providers" });
-    await userEvent.click(railButton("Cursor"));
-    expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
+    await screen.findByTestId("provider-switcher");
+    pickProvider("Cursor");
+    expect(providerOption("Cursor").getAttribute("aria-current")).toBe("true");
     expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
     await act(async () => {
       hosts.resolve({ hosts: [] });
       await hosts.promise;
     });
-    expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
+    expect(providerOption("Cursor").getAttribute("aria-current")).toBe("true");
   });
 
   it("opens a Providers link that lands here on its provider and keeps none of it for a later page", async () => {
@@ -1366,8 +1370,8 @@ describe("Provider settings for an environment", () => {
     );
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    await screen.findByRole("navigation", { name: "Providers" });
-    expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
+    await screen.findByTestId("provider-switcher");
+    expect(providerOption("Cursor").getAttribute("aria-current")).toBe("true");
     expect(useProvidersFocusStore.getState()).toMatchObject({
       focusHarnessId: null,
       focusHostId: null,

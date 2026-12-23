@@ -5,6 +5,7 @@ import {
   type SegmentedControlOption,
 } from "@/components/layout-editor/inspector/segmented-control";
 import { readControlValue } from "@/components/layout-editor/inspector/region-control-io";
+import { Switch } from "@/components/ui/switch";
 import {
   regionShownOnValue,
   setRegionShown,
@@ -58,7 +59,7 @@ import { useLayoutStore } from "@/stores/layout/layout-store";
  * | Access | `Icon and label` `Icon only` (never hidden) |
  * | Thinking | `Open` `Closed` `Hidden` |
  * | Tool activity | `Open` `Closed` (never hidden) |
- * | everything else that hides | `Shown` `Hidden` |
+ * | everything else that hides | a switch |
  *
  * `Full row / Chip / Hidden` is not a new value: it is `size` and `shown` read
  * together and written apart. `Hidden` writes `shown` and leaves `size` alone,
@@ -125,6 +126,20 @@ export function RegionDisplayControl(props: {
   // A rail panel reads as the rail draws it: Bots is shown even where a
   // layout saved it hidden.
   const shown = rail === null ? !hidden : railPanelShownByValue(values, rail);
+  // On or off is a switch, as everywhere in Settings. On a phone a rail panel's
+  // off is a place, More, so there the two are named.
+  if (!inMore) {
+    return (
+      <Switch
+        aria-label={ariaLabel}
+        checked={shown}
+        disabled={locked}
+        onCheckedChange={(next) => {
+          setRegionShown(regionId, next);
+        }}
+      />
+    );
+  }
   return (
     <SegmentedControl
       ariaLabel={ariaLabel}

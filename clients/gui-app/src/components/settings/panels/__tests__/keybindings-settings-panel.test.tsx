@@ -10,6 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeybindingsSettingsPanel } from "@/components/settings/panels/keybindings-settings-panel";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
@@ -98,6 +99,19 @@ describe("KeybindingsSettingsPanel - flag-gated actions", () => {
   afterEach(() => {
     cleanup();
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+  });
+
+  it("narrows the list to a search, and Clear search brings it back", () => {
+    renderPanel();
+    const search = screen.getByRole("searchbox", { name: "Search shortcuts" });
+
+    fireEvent.change(search, { target: { value: "command palette" } });
+    expect(screen.queryByText("New task")).toBeNull();
+
+    fireEvent.change(search, { target: { value: "zzz" } });
+    expect(screen.getByText("No shortcuts match")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(screen.getByText("New task")).not.toBeNull();
   });
 
   it("omits Go to Home while the Home tab is off", () => {
@@ -198,7 +212,7 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
 
     expect(set).not.toHaveBeenCalled();
     expect(
-      screen.getByText('Already bound to "epic.new". Pick a different chord.'),
+      screen.getByText("Already used by “New task”. Press different keys."),
     ).toBeTruthy();
   });
 
@@ -235,7 +249,7 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
     ).toBe(true);
     expect(
       screen.getByRole<HTMLButtonElement>("button", {
-        name: "Rebind the summon shortcut",
+        name: "Change the summon shortcut",
       }).disabled,
     ).toBe(true);
     expect(
@@ -327,7 +341,7 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
     renderPanel();
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Rebind the summon shortcut" }),
+      screen.getByRole("button", { name: "Change the summon shortcut" }),
     );
     fireEvent.keyDown(window, { code: "KeyA", key: "a" });
 
@@ -342,11 +356,11 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
     // second one, so only one keydown listener is live for the next press.
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Recording new chord for the summon shortcut",
+        name: "Recording a new shortcut for the summon shortcut",
       }),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Rebind New task" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change New task" }));
     fireEvent.keyDown(window, { code: "KeyB", key: "b" });
 
     expect(useKeybindingStore.getState().bindings["epic.new"]).toBe("b");
@@ -370,7 +384,7 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
 
     renderPanel();
     fireEvent.click(
-      screen.getByRole("button", { name: "Rebind the summon shortcut" }),
+      screen.getByRole("button", { name: "Change the summon shortcut" }),
     );
     fireEvent.keyDown(window, {
       code: "KeyG",
@@ -381,7 +395,7 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
 
     expect(set).not.toHaveBeenCalled();
     expect(
-      screen.getByText('Already bound to "epic.new". Pick a different chord.'),
+      screen.getByText("Already used by “New task”. Press different keys."),
     ).toBeTruthy();
   });
 
@@ -402,7 +416,7 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
     };
 
     renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: "Rebind New task" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change New task" }));
     fireEvent.keyDown(window, {
       code: "KeyH",
       key: "h",
@@ -415,7 +429,7 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
     );
     expect(
       screen.getByText(
-        "Already used by Summon Traycer (global shortcut). Pick a different chord.",
+        "Already used by Summon Traycer (global shortcut). Press different keys.",
       ),
     ).toBeTruthy();
   });
@@ -445,13 +459,13 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
 
     renderPanel();
     fireEvent.click(
-      screen.getByRole("button", { name: "Rebind the summon shortcut" }),
+      screen.getByRole("button", { name: "Change the summon shortcut" }),
     );
     fireEvent.keyDown(window, { key: "Backspace" });
 
     expect(set).not.toHaveBeenCalled();
     expect(
-      screen.getByText('Already bound to "epic.new". Pick a different chord.'),
+      screen.getByText("Already used by “New task”. Press different keys."),
     ).toBeTruthy();
 
     // Close the still-open (blocked) capture session, remove the colliding
@@ -459,7 +473,7 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
     // the default chord, so clearing to it should succeed.
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Recording new chord for the summon shortcut",
+        name: "Recording a new shortcut for the summon shortcut",
       }),
     );
     act(() => {
@@ -468,7 +482,7 @@ describe("KeybindingsSettingsPanel - Global shortcuts (T2)", () => {
       });
     });
     fireEvent.click(
-      screen.getByRole("button", { name: "Rebind the summon shortcut" }),
+      screen.getByRole("button", { name: "Change the summon shortcut" }),
     );
     fireEvent.keyDown(window, { key: "Backspace" });
 
@@ -546,7 +560,7 @@ describe("KeybindingsSettingsPanel - browser-reserved chords", () => {
     ).not.toBeNull();
     expect(within(newTaskRow).getByText(BROWSER_KEPT_NOTE)).not.toBeNull();
     const newTaskRebindButton = screen.getByRole("button", {
-      name: "Rebind New task",
+      name: "Change New task",
     });
     const noteId = newTaskRebindButton.getAttribute("aria-describedby");
     expect(noteId).not.toBeNull();
@@ -559,7 +573,7 @@ describe("KeybindingsSettingsPanel - browser-reserved chords", () => {
     expect(within(historyRow).queryByText(BROWSER_KEPT_NOTE)).toBeNull();
     expect(
       screen
-        .getByRole("button", { name: "Rebind Open history" })
+        .getByRole("button", { name: "Change Open history" })
         .getAttribute("aria-describedby"),
     ).toBeNull();
 
@@ -590,3 +604,29 @@ function renderPanel(): void {
     </QueryClientProvider>,
   );
 }
+
+describe("KeybindingsSettingsPanel - an unbound row", () => {
+  beforeEach(() => {
+    platformMock.isMac = false;
+    useKeybindingStore.setState({ bindings: getDefaultBindings() });
+    summonHotkeyMock.current = { bridge: null, status: null };
+  });
+
+  afterEach(() => cleanup());
+
+  it("offers to add a shortcut, and records from the keyboard", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+
+    screen
+      .getByRole("button", { name: "Add shortcut for Next unread item" })
+      .focus();
+    await user.keyboard("{Enter}");
+
+    expect(
+      screen.getByRole("button", {
+        name: "Recording a new shortcut for Next unread item",
+      }),
+    ).toBeTruthy();
+  });
+});

@@ -44,13 +44,6 @@ export function isProviderRailViewActive(view: ProviderRailView): boolean {
   );
 }
 
-export function providerRailStatusLabel(status: ProviderRailStatus): string {
-  const match = PROVIDER_RAIL_STATUS_OPTIONS.find(
-    (option) => option.value === status,
-  );
-  return match === undefined ? "All" : match.label;
-}
-
 /**
  * Matches on the name the rail actually RENDERS plus the wire id, so both
  * "Traycer Inference" and "traycer" find the same row - `providerDisplayName`

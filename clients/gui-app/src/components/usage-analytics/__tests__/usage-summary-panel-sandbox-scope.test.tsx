@@ -930,6 +930,34 @@ describe("account sandbox usage scope", () => {
     expect(retryMocks.redial).not.toHaveBeenCalled();
   });
 
+  it("draws one Retry when usage fails, and it asks for the sandbox usage again", async () => {
+    const user = userEvent.setup();
+    const { queryClient, sandboxRequests, setModelReply, setSandboxReply } =
+      renderPanel(null);
+    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
+    setModelReply(() => Promise.reject(new Error("usage is down")));
+    setSandboxReply(() =>
+      Promise.reject(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message: "Unavailable",
+          requestId: "cost",
+          method: "host.usage.sandboxSummary",
+          fatalDetails: null,
+        }),
+      ),
+    );
+    await act(() => queryClient.resetQueries());
+    await screen.findByText("Sandbox usage unavailable.");
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(screen.getAllByRole("button", { name: /^Retry/ })).toEqual([retry]);
+    const asked = sandboxRequests.length;
+
+    await user.click(retry);
+
+    await waitFor(() => expect(sandboxRequests.length).toBeGreaterThan(asked));
+  });
+
   it("keeps cold-failure Retry busy and mounted until the held retry succeeds", async () => {
     fixtureInitialSandboxFailure = new HostRpcError({
       code: "RPC_ERROR",

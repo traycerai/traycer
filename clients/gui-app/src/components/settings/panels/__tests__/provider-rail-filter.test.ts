@@ -9,7 +9,6 @@ import {
   filterProviderRail,
   isProviderRailViewActive,
   PROVIDER_RAIL_STATUS,
-  providerRailStatusLabel,
   type ProviderRailView,
 } from "@/components/settings/panels/provider-rail-filter";
 
@@ -157,17 +156,5 @@ describe("isProviderRailViewActive", () => {
     expect(
       isProviderRailViewActive(view({ status: PROVIDER_RAIL_STATUS.Enabled })),
     ).toBe(true);
-  });
-});
-
-describe("providerRailStatusLabel", () => {
-  it("names each status", () => {
-    expect(providerRailStatusLabel(PROVIDER_RAIL_STATUS.All)).toBe("All");
-    expect(providerRailStatusLabel(PROVIDER_RAIL_STATUS.Enabled)).toBe(
-      "Enabled",
-    );
-    expect(providerRailStatusLabel(PROVIDER_RAIL_STATUS.Disabled)).toBe(
-      "Disabled",
-    );
   });
 });

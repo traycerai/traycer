@@ -1,11 +1,15 @@
 import { useState, type ReactNode } from "react";
-import { X } from "lucide-react";
+import { ListFilter, X } from "lucide-react";
 import {
   FACTORY_WORK_LABEL_FILTER_MAX,
   type FactoryWorkLabel,
 } from "@traycer/protocol/host/factory-dashboard";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   parseWorkLabel,
@@ -46,20 +50,24 @@ export function FactoryLabelFilter(props: {
           props.onChange([...props.labels, label]);
         }}
       >
-        <Input
-          size="xs"
-          value={draft}
-          disabled={full}
-          aria-label="Filter work by label"
-          aria-invalid={invalid}
-          aria-describedby={invalid ? "factory-label-filter-hint" : undefined}
-          placeholder="Filter work by label, as key=value"
-          data-testid="factory-label-filter-input"
-          onChange={(event) => {
-            setDraft(event.target.value);
-            setInvalid(false);
-          }}
-        />
+        <InputGroup className="h-7">
+          <InputGroupAddon align="inline-start">
+            <ListFilter aria-hidden className="size-3.5" />
+          </InputGroupAddon>
+          <InputGroupInput
+            value={draft}
+            disabled={full}
+            aria-label="Filter work by label"
+            aria-invalid={invalid}
+            aria-describedby={invalid ? "factory-label-filter-hint" : undefined}
+            placeholder="Filter work by label, such as team=web"
+            data-testid="factory-label-filter-input"
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setInvalid(false);
+            }}
+          />
+        </InputGroup>
       </form>
       {invalid ? (
         <span

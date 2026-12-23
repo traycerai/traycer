@@ -77,7 +77,7 @@ export function SoundtrackSettingsSection(): ReactNode {
           <Switch
             checked={on}
             onCheckedChange={setSoundtrackOn}
-            aria-label="Music"
+            aria-label={APP_NOTIFICATIONS.definitions.soundtrackEnabled.label}
           />
         }
       />
@@ -112,21 +112,34 @@ export function SoundtrackSettingsSection(): ReactNode {
       <SettingsRow
         row={APP_NOTIFICATIONS.definitions.soundtrackVolume}
         control={
-          <Slider
-            className="w-[min(40vw,9rem)]"
-            value={[volume]}
-            min={0}
-            max={1}
-            step={VOLUME_STEP}
-            onValueChange={(next) => {
-              setVolume(next[0]);
-            }}
-          >
-            <SliderTrack size="default">
-              <SliderRange />
-            </SliderTrack>
-            <SliderThumb size="default" aria-label="Soundtrack volume" />
-          </Slider>
+          <div className="flex items-center gap-3">
+            <Slider
+              className="w-[min(40vw,9rem)]"
+              value={[volume]}
+              min={0}
+              max={1}
+              step={VOLUME_STEP}
+              onValueChange={(next) => {
+                setVolume(next[0]);
+              }}
+            >
+              <SliderTrack size="default">
+                <SliderRange />
+              </SliderTrack>
+              <SliderThumb
+                size="default"
+                aria-label={
+                  APP_NOTIFICATIONS.definitions.soundtrackVolume.label
+                }
+              />
+            </Slider>
+            <span
+              aria-hidden
+              className="w-10 text-right text-ui-sm text-muted-foreground tabular-nums"
+            >
+              {Math.round(volume * 100)}%
+            </span>
+          </div>
         }
       />
       <SettingsRow
@@ -140,7 +153,9 @@ export function SoundtrackSettingsSection(): ReactNode {
           >
             <SelectTrigger
               className="w-[min(50vw,13rem)]"
-              aria-label="What the soundtrack follows"
+              aria-label={
+                APP_NOTIFICATIONS.definitions.soundtrackDirector.label
+              }
             >
               <SelectValue />
             </SelectTrigger>

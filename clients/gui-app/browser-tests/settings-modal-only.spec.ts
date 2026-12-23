@@ -165,7 +165,7 @@ test.describe("desktop window", () => {
       .getByRole("button", { name: "Save" })
       .boundingBox();
     if (!keyBox || !saveBox) throw new Error("Missing API key editor");
-    expect(keyBox.y + keyBox.height).toBeLessThanOrEqual(saveBox.y);
+    expect(keyBox.x + keyBox.width).toBeLessThanOrEqual(saveBox.x);
     const sectionBox = await section.boundingBox();
     const panelBox = await account.boundingBox();
     if (!sectionBox || !panelBox)
@@ -293,5 +293,153 @@ test.describe("phone window", () => {
     await expect(
       page.getByTestId("system-tab-modal-close-settings"),
     ).toHaveCount(0);
+  });
+});
+
+test.describe("a short window", () => {
+  test.use({ viewport: { width: 1280, height: 330 }, deviceScaleFactor: 1 });
+
+  test("the open section's row is scrolled clear of the Environment switcher", async ({
+    page,
+  }) => {
+    await open(page, "kind=settings&section=layout");
+    const row = page.getByTestId("settings-sidebar-item-layout");
+    const switcher = page.locator("[data-settings-environment-switcher]");
+
+    await expect(async () => {
+      const rowBox = await boxOf(row);
+      expect(rowBox.y + rowBox.height).toBeLessThanOrEqual(
+        (await boxOf(switcher)).y,
+      );
+    }).toPass();
+  });
+});
+
+test.describe("a short window on a page of its own", () => {
+  test.use({ viewport: { width: 1280, height: 330 }, deviceScaleFactor: 1 });
+
+  test("a section opened with the list at its end is scrolled into view, above the switcher", async ({
+    page,
+  }) => {
+    // The routed Settings page: its rows change the section, unlike the
+    // modal fixture's.
+    await open(page, "phone=1&path=/settings/layout");
+    const pane = page.locator("[data-settings-sidebar]");
+    const row = page.getByTestId("settings-sidebar-item-general");
+    const switcher = page.locator("[data-settings-environment-switcher]");
+    await expect(row).toBeAttached();
+    await pane.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    await expect(row).not.toBeInViewport();
+
+    // A click with no pointer, so nothing but the app scrolls the list.
+    await row.dispatchEvent("click");
+
+    await expect(row).toHaveClass(ACTIVE_ITEM);
+    await expect(async () => {
+      const rowBox = await boxOf(row);
+      const paneBox = await boxOf(pane);
+      expect(rowBox.y).toBeGreaterThanOrEqual(paneBox.y);
+      expect(rowBox.y + rowBox.height).toBeLessThanOrEqual(
+        paneBox.y + paneBox.height,
+      );
+      expect(rowBox.y + rowBox.height).toBeLessThanOrEqual(
+        (await boxOf(switcher)).y,
+      );
+    }).toPass({ timeout: 10_000 });
+  });
+});
+
+test.describe("the Appearance areas", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+
+  test("keep the keyboard's focus as the tab row turns into a menu and back", async ({
+    page,
+  }) => {
+    await open(page, "kind=settings&section=appearance");
+    const tabs = page.getByRole("tablist", { name: "Appearance areas" });
+    const selected = tabs.getByRole("tab", { selected: true });
+    const menu = page.getByRole("combobox", { name: "Appearance area" });
+    await selected.focus();
+
+    await page.setViewportSize({ width: 780, height: 800 });
+    await expect(menu).toBeFocused();
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(selected).toBeFocused();
+  });
+
+  test("hand the keyboard's focus to the menu at phone width and back", async ({
+    page,
+  }) => {
+    await open(page, "kind=settings&section=appearance");
+    const tabs = page.getByRole("tablist", { name: "Appearance areas" });
+    const selected = tabs.getByRole("tab", { selected: true });
+    const menu = page.getByRole("combobox", { name: "Appearance area" });
+    await selected.focus();
+
+    await page.setViewportSize({ width: 700, height: 800 });
+    await expect(tabs).toHaveCount(0);
+    await expect(menu).toBeFocused();
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(selected).toBeFocused();
+  });
+
+  test("leave a field's focus alone when the tabs return", async ({ page }) => {
+    await open(page, "kind=settings&section=appearance");
+    const tabs = page.getByRole("tablist", { name: "Appearance areas" });
+    const menu = page.getByRole("combobox", { name: "Appearance area" });
+    const search = page.getByLabel("Search settings", { exact: true });
+    await tabs.getByRole("tab", { selected: true }).focus();
+
+    await page.setViewportSize({ width: 700, height: 800 });
+    await expect(menu).toBeFocused();
+    await search.focus();
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(tabs).toBeVisible();
+    await expect(search).toBeFocused();
+  });
+
+  test("focus the selected tab when they return under an open menu", async ({
+    page,
+  }) => {
+    await open(page, "kind=settings&section=appearance");
+    const tabs = page.getByRole("tablist", { name: "Appearance areas" });
+    const selected = tabs.getByRole("tab", { selected: true });
+    const menu = page.getByRole("combobox", { name: "Appearance area" });
+    const area = await selected.textContent();
+    await selected.focus();
+    await page.setViewportSize({ width: 780, height: 800 });
+    await expect(menu).toBeFocused();
+    await menu.press("Enter");
+    await expect(page.getByRole("listbox")).toBeVisible();
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+    await expect(selected).toBeFocused();
+    await expect(selected).toHaveText(area ?? "");
+  });
+
+  test("hand the focus to the menu in Providers, whose phone window is laid out afresh", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1720, height: 1000 });
+    await openLocal(page, "providers");
+    const modal = frame(page);
+    const selected = modal.getByRole("tablist").getByRole("tab", {
+      selected: true,
+    });
+    const menu = modal.getByRole("combobox", { name: "Section", exact: true });
+    await selected.focus();
+
+    await page.setViewportSize({ width: 700, height: 1000 });
+    await expect(menu).toBeFocused();
+
+    await page.setViewportSize({ width: 1720, height: 1000 });
+    await expect(selected).toBeFocused();
   });
 });

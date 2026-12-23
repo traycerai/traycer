@@ -570,9 +570,9 @@ describe("Local pick of a computer the HOSTS list shows offline", () => {
         ),
       ).toBe(true);
     });
-    expect((await screen.findByTestId("secrets-update-host")).textContent).toBe(
-      UPDATE_HOST_TEXT,
-    );
+    expect(
+      (await screen.findByTestId("secrets-update-host")).textContent,
+    ).toContain(UPDATE_HOST_TEXT);
     expect(screen.queryByTestId("secrets-page")).toBeNull();
     expect(harness.paramsOf("environment.secrets.list")).toEqual([]);
     expect(

@@ -125,7 +125,7 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/settings/agents": "Settings - Agents",
   "/settings/alerts": "Settings - Alerts",
   "/settings/app-diagnostics": "Settings - App diagnostics",
-  "/settings/app-notifications": "Settings - Sounds",
+  "/settings/app-notifications": "Settings - Music",
   "/settings/appearance": "Settings - Appearance",
   "/settings/browser": "Settings - Browser",
   "/settings/browser-agent-access": "Settings - Browser agent access",
@@ -187,7 +187,7 @@ function humanRouteLabel(template: string): string {
 
 const CURRENT_LOCATION_VALUE = "__current__";
 const LOCATION_OPTIONS = [
-  "Agent",
+  "Bot or thread",
   "Terminal",
   "Task canvas",
   "Settings",
@@ -1181,7 +1181,7 @@ function CaptureScreenBody({
           <Textarea
             id="report-issue-intent"
             ref={intentRef}
-            placeholder="e.g. sending a message to an existing agent"
+            placeholder={intentPlaceholder(form.type)}
             value={form.intent}
             onChange={(e) => {
               setForm((prev) => ({ ...prev, intent: e.target.value }));
@@ -1433,6 +1433,12 @@ function intentLabel(
   return "What's on your mind?";
 }
 
+function intentPlaceholder(type: DesktopReportType): string {
+  if (type === "bug") return "e.g. sending a message to a bot";
+  if (type === "idea") return "e.g. filter a bot's threads by changed file";
+  return "Type your message";
+}
+
 function gateErrorCopy(type: DesktopReportType): string {
   if (type === "bug") {
     return "Add a description or screenshot, or choose where the bug happened.";
@@ -1460,8 +1466,8 @@ function IntentFieldHint({
     if (!hasErrorEnvelope) {
       hint =
         type === "bug"
-          ? "You can add a description or screenshot, or choose where the bug happened."
-          : "You can add a description or screenshot.";
+          ? "Describe what happened so others can reproduce it, or add a screenshot."
+          : "Describe it in your own words, or add a screenshot.";
     }
     return <p className="text-ui-xs text-muted-foreground">{hint}</p>;
   }
@@ -1837,7 +1843,7 @@ function AttachmentSection({
         )}
       >
         {canAddMore
-          ? `Paste or drop screenshots (up to ${MAX_REPORT_IMAGES}, kept private)`
+          ? `Click, paste or drop up to ${MAX_REPORT_IMAGES} screenshots`
           : `${MAX_REPORT_IMAGES} screenshots attached`}
       </div>
       {isIngesting ? (
@@ -1925,14 +1931,14 @@ function ConsentPanel(props: {
   // "in the GitHub draft" (the public draft never carries images either -
   // only a private-report reference, and only when one exists).
   const summary = props.deliveryUnavailable
-    ? "Included in your diagnostic bundle: your words, type/frequency, and any log tails still toggled on below. Screenshots stay on this device - attach them manually if you post a GitHub issue."
+    ? "Included in your diagnostic bundle: your words, the kind of report, and any logs left on below. Screenshots stay on this device. Attach them yourself if you post a GitHub issue."
     : "Sent privately to the Traycer team: adds your words, screenshots and logs to the crash data we already receive.";
 
   return (
     <div className="grid gap-2.5 rounded-md border border-border px-3 py-2.5">
       <p className="text-ui-xs text-muted-foreground">{summary}</p>
       <ConsentLogToggleRow
-        label="Recent app logs"
+        label="Recent desktop logs"
         target="desktop"
         draftId={props.draftId}
         support={props.support}
@@ -2006,13 +2012,13 @@ function ConsentLogToggleRow(props: {
         <Label size="xs" variant="option">
           {props.label}
         </Label>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-4">
           <button
             type="button"
             onClick={() => setViewOpen((v) => !v)}
             className="text-ui-xs text-muted-foreground underline"
           >
-            {viewOpen ? "hide" : "view"}
+            {viewOpen ? "Hide" : "View"}
           </button>
           <Switch
             checked={props.checked}
@@ -2056,13 +2062,13 @@ function ConsentOtherHostLogsRow(props: {
         <Label size="xs" variant="option">
           {OTHER_HOST_LOGS_LABEL}
         </Label>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-4">
           <button
             type="button"
             onClick={() => setViewOpen((v) => !v)}
             className="text-ui-xs text-muted-foreground underline"
           >
-            {viewOpen ? "hide" : "view"}
+            {viewOpen ? "Hide" : "View"}
           </button>
           <Switch
             checked={props.checked}
@@ -2089,9 +2095,7 @@ function FrozenOtherHostLogsView(props: {
     );
   }
   if (data === undefined) {
-    return (
-      <p className="text-ui-xs text-muted-foreground">Loading frozen tail...</p>
-    );
+    return <p className="text-ui-xs text-muted-foreground">Loading log…</p>;
   }
   return (
     <div className="grid gap-1.5">
@@ -2114,7 +2118,9 @@ function FrozenOtherHostLogTail(props: {
     );
   }
   if (props.lines.length === 0) {
-    return <p className="text-ui-xs text-muted-foreground">Tail is empty.</p>;
+    return (
+      <p className="text-ui-xs text-muted-foreground">This log is empty.</p>
+    );
   }
   return (
     <pre className="max-h-32 overflow-auto rounded-md border border-border/60 bg-foreground/3 p-1.5 font-mono text-code-xs text-muted-foreground">
@@ -2145,7 +2151,7 @@ function ConsentBrowserDiagnosticsRow(props: {
         <Label size="xs" variant="option">
           Browser diagnostics
         </Label>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-4">
           <button
             type="button"
             onClick={() =>
@@ -2156,8 +2162,8 @@ function ConsentBrowserDiagnosticsRow(props: {
             className="text-ui-xs text-muted-foreground underline"
           >
             {openTarget === "browserTelemetry"
-              ? "hide telemetry"
-              : "view telemetry"}
+              ? "Hide telemetry"
+              : "View telemetry"}
           </button>
           <button
             type="button"
@@ -2168,7 +2174,7 @@ function ConsentBrowserDiagnosticsRow(props: {
             }
             className="text-ui-xs text-muted-foreground underline"
           >
-            {openTarget === "browserTrace" ? "hide trace" : "view trace"}
+            {openTarget === "browserTrace" ? "Hide trace" : "View trace"}
           </button>
           <Switch
             checked={props.checked}
@@ -2220,9 +2226,7 @@ function FrozenLogTailView(props: {
   );
 
   if (isFetching) {
-    return (
-      <p className="text-ui-xs text-muted-foreground">Loading frozen tail...</p>
-    );
+    return <p className="text-ui-xs text-muted-foreground">Loading log…</p>;
   }
   if (isError || data === undefined) {
     return (
@@ -2232,7 +2236,9 @@ function FrozenLogTailView(props: {
     );
   }
   if (data.lines.length === 0) {
-    return <p className="text-ui-xs text-muted-foreground">Tail is empty.</p>;
+    return (
+      <p className="text-ui-xs text-muted-foreground">This log is empty.</p>
+    );
   }
   return (
     <pre className="max-h-32 overflow-auto rounded-md border border-border/60 bg-foreground/3 p-1.5 font-mono text-code-xs text-muted-foreground">

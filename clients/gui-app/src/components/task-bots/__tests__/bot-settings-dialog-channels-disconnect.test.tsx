@@ -383,7 +383,7 @@ describe("bot settings dialog deferred Slack Disconnect with handle and GitLab e
     server.state.bindingsGate = null;
     bindingsGate.resolve();
     const triggers = await showTab(user, dialog, "Triggers");
-    await within(triggers).findByText("Couldn't load Triggers.");
+    await within(triggers).findByText("Couldn't load triggers.");
     await waitFor(() => {
       expect(dialogState.queryClient.isMutating()).toBe(0);
       expect(dialogState.queryClient.isFetching()).toBe(0);
@@ -432,7 +432,7 @@ describe("bot settings dialog deferred Slack Disconnect with handle and GitLab e
 
     readbackGate.resolve();
     const channels = await showTab(user, dialog, "Channels");
-    await within(channels).findByText("Couldn't load Channels.");
+    await within(channels).findByText("Couldn't load channels.");
     await waitFor(() => {
       expect(dialogState.queryClient.isMutating()).toBe(0);
       expect(dialogState.queryClient.isFetching()).toBe(0);
@@ -489,7 +489,7 @@ describe("bot settings dialog deferred Slack Disconnect with handle and GitLab e
 
     readbackGate.resolve();
     const channels = await showTab(user, dialog, "Channels");
-    await within(channels).findByText("Couldn't load Channels.");
+    await within(channels).findByText("Couldn't load channels.");
     await waitFor(() => {
       expect(dialogState.queryClient.isMutating()).toBe(0);
       expect(dialogState.queryClient.isFetching()).toBe(0);
@@ -573,7 +573,7 @@ async function openSlackAgain(
 describe("bot settings dialog Slack rename verification and stale preflight", () => {
   const workspaceChanged =
     "The Slack workspace changed. Check the handle before saving.";
-  const mascotRetry = "Couldn't save Mascot. Save again to retry.";
+  const mascotRetry = "Couldn't save mascot. Save again to retry.";
 
   async function expectAddSlackForDraft(
     user: UserEvent,

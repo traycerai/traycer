@@ -10,7 +10,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { TriangleAlert } from "lucide-react";
+import { ChevronRight, TriangleAlert } from "lucide-react";
 import type {
   AutoPolicyGetResponse,
   AutoPolicyReadState,
@@ -510,8 +510,8 @@ function RulesEditor(props: {
   const unrepresentable = unrepresentableLines(editor.sections);
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="space-y-1.5 px-1">
+    <div className="flex flex-col gap-3">
+      <div className="space-y-1 px-1">
         <h2 className="flex flex-wrap items-center gap-2 text-ui-sm font-medium">
           Auto mode rules
           <Badge variant="muted" size="xs">
@@ -781,7 +781,7 @@ function RulesSection({
           Applies to every repository on your account. Keep it specific.
         </p>
       ) : null}
-      <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-card/40 px-4 py-3">
+      <div className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-card/40 px-4 py-2.5">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
           <label htmlFor={fieldId} className="font-medium text-foreground">
             {copy.label}
@@ -806,7 +806,9 @@ function RulesSection({
           value={props.value}
           onChange={(event) => props.onChange(event.target.value)}
           disabled={props.disabled}
-          placeholder={copy.placeholder}
+          placeholder={
+            copy.placeholder === "" ? "" : `For example:\n${copy.placeholder}`
+          }
           spellCheck={false}
           font="mono"
           // The code scale: a long-form mono document that follows
@@ -854,7 +856,14 @@ function BuiltInRules(props: {
   const expandedRule = rules.find((rule) => rule.name === expanded) ?? null;
   return (
     <Collapsible defaultOpen={props.alwaysOn} className="text-ui-xs">
-      <CollapsibleTrigger variant="quiet">
+      <CollapsibleTrigger
+        variant="quiet"
+        className="group/built-in inline-flex items-center"
+      >
+        <ChevronRight
+          aria-hidden
+          className="size-3.5 transition-transform group-data-[state=open]/built-in:rotate-90"
+        />
         {props.alwaysOn ? `${count}, always on` : count}
       </CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col gap-2 pt-1">
@@ -929,7 +938,7 @@ function RulesFooter(props: {
     props.openingRead !== "settled" ||
     props.unrepresentable;
   return (
-    <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 bg-background py-3">
+    <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 bg-background in-data-[slot=dialog-content]:bg-popover py-3">
       {overCap ? (
         <span className="text-ui-xs text-destructive">
           {`Too long by ${(bytes - AUTO_POLICY_MAX_BYTES).toLocaleString()} bytes - the limit is ${AUTO_POLICY_MAX_BYTES.toLocaleString()}.`}
@@ -989,7 +998,7 @@ function RulesFooter(props: {
  * What the footer says about the stored RECORD, not the edit.
  *
  * `readState` is consulted BEFORE `body`: on an unreadable read `body: null` is
- * evidence of nothing, and "Not set" would assert a policy does not exist
+ * evidence of nothing, and "No rules saved" would assert a policy does not exist
  * because the host could not look. A STALE read with no body cannot say "Not
  * set" either - it is the absence the host cached, not the account's state
  * now. `updatedAt: null` with a body is a cached copy, so it says "Set" and
@@ -1011,7 +1020,7 @@ function AutoPolicySummary(props: {
     return readState === "stale" ? (
       <span className={warn}>Couldn&apos;t check your rules</span>
     ) : (
-      <span className={quiet}>Not set</span>
+      <span className={quiet}>No rules saved</span>
     );
   }
   // Parsed here, so the component below only ever mounts with a real instant.

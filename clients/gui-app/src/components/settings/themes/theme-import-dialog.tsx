@@ -8,6 +8,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileUp,
   Moon,
   Package,
@@ -280,7 +281,7 @@ function ThemeImportDialogBody({
     <Dialog open onOpenChange={close}>
       <DialogContent
         layout="banded"
-        className="flex max-h-[calc(var(--spacing-safe-svh)-var(--safe-area-inset-bottom)-2rem)] flex-col overflow-hidden sm:max-w-3xl"
+        className="flex max-h-[min(45rem,calc(var(--spacing-safe-svh)-var(--safe-area-inset-bottom)-2rem))] flex-col overflow-hidden sm:max-w-3xl"
       >
         <DialogHeader className="shrink-0">
           <DialogTitle size="sm">Import themes</DialogTitle>
@@ -654,7 +655,7 @@ function CommunityThemeRow({
               variant={undefined}
             />
           ) : (
-            <Download aria-hidden className="size-3.5" />
+            <Eye aria-hidden className="size-3.5" />
           )}
           {installed ? "Review update" : "Preview themes"}
         </Button>

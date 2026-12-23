@@ -501,13 +501,6 @@ describe("the inspector chrome", () => {
     );
   }
 
-  function openMoreWaysOut(): void {
-    fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Finish or discard layout changes" }),
-      { button: 0 },
-    );
-  }
-
   it("writes the dock mode from the ⋯ menu, and the checked radio reflects the store", () => {
     const column = mountColumn();
     render(<LayoutEditor column={column} />);
@@ -548,7 +541,7 @@ describe("the inspector chrome", () => {
       openSession();
     });
 
-    openMoreWaysOut();
+    openInspectorMenu();
     const untouched = screen.getByRole("menuitem", {
       name: /Discard session changes/,
     });
@@ -566,7 +559,7 @@ describe("the inspector chrome", () => {
       hideTheMic();
     });
 
-    openMoreWaysOut();
+    openInspectorMenu();
     fireEvent.click(
       screen.getByRole("menuitem", { name: /Discard session changes/ }),
     );
@@ -589,7 +582,7 @@ describe("the inspector chrome", () => {
     });
     expect(getLayoutSnapshot().overrides.mic).toEqual({ shown: "hidden" });
 
-    openMoreWaysOut();
+    openInspectorMenu();
     fireEvent.click(
       screen.getByRole("menuitem", { name: /Discard session changes/ }),
     );
@@ -598,27 +591,5 @@ describe("the inspector chrome", () => {
     expect(getLayoutSnapshot()).toEqual(entry);
     expect(useLayoutEditorStore.getState().session).toBeNull();
     expect(view.container.querySelector("[data-layout-inspector]")).toBeNull();
-  });
-
-  // Item 4: a check reads as a selected state, which Done in a "way out" menu
-  // is not - so its icon slot is an empty `aria-hidden` spacer that only keeps
-  // the label lined up with Discard's, never a check glyph.
-  it("gives Done an empty icon slot rather than a check, while Discard keeps its icon", () => {
-    const column = mountColumn();
-    render(<LayoutEditor column={column} />);
-    act(() => {
-      openSession();
-    });
-
-    openMoreWaysOut();
-
-    const doneItem = screen.getByRole("menuitem", { name: /^Done/ });
-    expect(doneItem.querySelector("svg")).toBeNull();
-    expect(doneItem.querySelector('[aria-hidden="true"]')).not.toBeNull();
-
-    const discardItem = screen.getByRole("menuitem", {
-      name: /Discard session changes/,
-    });
-    expect(discardItem.querySelector("svg")).not.toBeNull();
   });
 });

@@ -20,9 +20,7 @@ import {
 
 /**
  * The catalog's search row: the shared `ProviderListSearch` plus one filter
- * menu, laid out the way the provider rail's controls are
- * (`provider-rail-controls.tsx`) so the two search rows in Settings ▸ Providers
- * do not each invent a vocabulary.
+ * menu beside it.
  *
  * The search box is COMPOSED rather than modified: it is shared with the MCP,
  * Plugins and Skills tabs, and none of those has a second axis to filter on.

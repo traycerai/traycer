@@ -327,7 +327,9 @@ describe("<AppDiagnosticsSettingsPanel />", () => {
     });
 
     const entryRoot = screen.getByTestId("diagnostics-log-entry-desktop");
-    fireEvent.click(within(entryRoot).getByRole("button", { name: "Reveal" }));
+    fireEvent.click(
+      within(entryRoot).getByRole("button", { name: "Show in folder" }),
+    );
     await waitFor(() => {
       expect(revealLog).toHaveBeenCalledWith("desktop");
     });

@@ -1354,8 +1354,12 @@ describe("WorktreesList delete flow", () => {
     });
     const label = screen.getByTestId("worktrees-updated-ago");
     expect(label.textContent).toMatch(/^Updated /);
-    expect(label.parentElement?.className).not.toContain("invisible");
-    expect(label.parentElement?.getAttribute("aria-hidden")).not.toBe("true");
+    expect(label.closest("[aria-hidden]")?.className).not.toContain(
+      "invisible",
+    );
+    expect(
+      label.closest("[aria-hidden]")?.getAttribute("aria-hidden"),
+    ).not.toBe("true");
 
     cleanup();
 
@@ -1367,8 +1371,25 @@ describe("WorktreesList delete flow", () => {
       refreshing: true,
     });
     const hidden = screen.getByTestId("worktrees-updated-ago");
-    expect(hidden.parentElement?.className).toContain("invisible");
-    expect(hidden.parentElement?.getAttribute("aria-hidden")).toBe("true");
+    expect(hidden.closest("[aria-hidden]")?.className).toContain("invisible");
+    expect(hidden.closest("[aria-hidden]")?.getAttribute("aria-hidden")).toBe(
+      "true",
+    );
+  });
+
+  it("reads a fresh list as updated just now beside an icon-only Refresh", () => {
+    renderListWithToolbar({
+      ...testToolbarProps(),
+      lastUpdatedAt: Date.now(),
+      refreshing: false,
+    });
+
+    expect(screen.getByTestId("worktrees-updated-ago").textContent).toBe(
+      "Updated just now",
+    );
+    expect(
+      screen.getByRole("button", { name: "Refresh worktrees" }).textContent,
+    ).toBe("");
   });
 
   it("keeps Updated ago, a full-width search, and separate filter and sort at every width", () => {
@@ -1383,7 +1404,9 @@ describe("WorktreesList delete flow", () => {
 
       const stamp = screen.getByTestId("worktrees-updated-ago");
       expect(stamp.textContent).toMatch(/^Updated /);
-      expect(stamp.parentElement?.className).not.toContain("invisible");
+      expect(stamp.closest("[aria-hidden]")?.className).not.toContain(
+        "invisible",
+      );
 
       const search = screen.getByRole("searchbox", {
         name: "Search worktrees",
@@ -4306,7 +4329,10 @@ describe("WorktreesList v1.2 signals", () => {
     expect(lastActive.textContent).toMatch(/^Last active \d+m ago$/);
     expect(facts.contains(lastActive)).toBe(false);
     expect(facts.parentElement?.contains(lastActive)).toBe(false);
-    expect(facts.parentElement?.nextElementSibling).toBe(lastActive);
+    // It heads the line below, which the Task shares.
+    expect(facts.parentElement?.nextElementSibling).toBe(
+      lastActive.parentElement,
+    );
     const divergedText = worktreeRow("feat-diverged").textContent;
     expect(divergedText.includes("· Last active")).toBe(false);
     expect(divergedText.includes("·Last active")).toBe(false);

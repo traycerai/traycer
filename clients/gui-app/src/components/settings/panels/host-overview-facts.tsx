@@ -69,7 +69,7 @@ export function HostOverviewFact(props: {
           <span className="flex min-w-0 items-center gap-1">
             <span
               className={cn(
-                "min-w-0 break-all text-foreground",
+                "min-w-0 wrap-anywhere text-foreground",
                 props.kind === "code" ? "font-mono text-code-xs" : "text-ui-sm",
                 props.tone === "success" && "text-success-foreground",
                 props.tone === "warning" && "text-warning-foreground",

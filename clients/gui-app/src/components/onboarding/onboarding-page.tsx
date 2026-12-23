@@ -446,15 +446,19 @@ function OnboardingTour(props: {
     [leave, navigate],
   );
 
-  const back = useCallback((): void => {
-    if (index === 0) return;
-    setStepDirection(-1);
-    retreat(steps.length);
-    Analytics.getInstance().track(AnalyticsEvent.OnboardingNavigated, {
-      direction: "back",
-      step: steps[index - 1].id,
-    });
-  }, [index, retreat, steps]);
+  const backTo = useCallback(
+    (target: number): void => {
+      if (target < 0 || target >= index) return;
+      setStepDirection(-1);
+      for (let step = index; step > target; step -= 1) retreat(steps.length);
+      Analytics.getInstance().track(AnalyticsEvent.OnboardingNavigated, {
+        direction: "back",
+        step: steps[target].id,
+      });
+    },
+    [index, retreat, steps],
+  );
+  const back = useCallback((): void => backTo(index - 1), [backTo, index]);
 
   const advance = useCallback((): void => {
     if (left.current) return;
@@ -497,6 +501,9 @@ function OnboardingTour(props: {
       return;
     if (event.key === "ArrowRight" || event.key === "Enter") {
       event.preventDefault();
+      // The main button is the wizard's Import here. A key pressed at nothing
+      // must not leave the tour past it.
+      if (isLastStep && skipImport) return;
       advance();
     } else if (event.key === "ArrowLeft") {
       event.preventDefault();
@@ -569,6 +576,7 @@ function OnboardingTour(props: {
           reducedMotion={reducedMotion}
           markVisible={welcomePhase === "ready"}
           onBack={back}
+          onBackTo={backTo}
           onSkip={() => finish("skipped")}
         />
         <section
@@ -586,14 +594,6 @@ function OnboardingTour(props: {
               transition={motionProps.transition}
               className="onboarding-copy min-w-0 shrink-0"
             >
-              {/* The eyebrow is the third progress system on a phone - the
-                  dashes above it already say which act this is - and the act's
-                  own name is what the title says. */}
-              {phone ? null : (
-                <p className="onboarding-eyebrow text-foreground/85">
-                  {step.label} · {index + 1} of {steps.length}
-                </p>
-              )}
               <h1
                 ref={headingRef}
                 tabIndex={-1}
@@ -734,6 +734,8 @@ function TourHeader(props: {
   /** False until the welcome has left, so the shared mark lands once. */
   readonly markVisible: boolean;
   readonly onBack: () => void;
+  /** Goes back to an act already seen. */
+  readonly onBackTo: (index: number) => void;
   readonly onSkip: () => void;
 }) {
   const {
@@ -749,7 +751,7 @@ function TourHeader(props: {
   return (
     <header
       className={cn(
-        "onboarding-header flex shrink-0 items-center justify-between gap-4 px-[var(--onboarding-header-inset)] wco:pl-[max(var(--window-leading-inset),var(--onboarding-header-inset))]",
+        "onboarding-header relative flex shrink-0 items-center justify-between gap-4 px-[var(--onboarding-header-inset)] wco:pl-[max(var(--window-leading-inset),var(--onboarding-header-inset))]",
         // The menu bar above holds the window controls where there is one.
         !menuBarActive &&
           "wco:pr-[max(var(--onboarding-header-inset),calc(100vw-env(titlebar-area-x,0px)-env(titlebar-area-width,100vw)+12px))]",
@@ -785,14 +787,25 @@ function TourHeader(props: {
           </span>
         </div>
       )}
-      <div className="onboarding-header-aside flex items-center justify-center gap-4">
-        <ProgressRail
-          steps={steps}
-          activeIndex={activeIndex}
-          showLabel={!phone}
-        />
-        {phone ? null : <TourSkip label="Skip intro" onSkip={onSkip} />}
-      </div>
+      {phone ? (
+        <div className="onboarding-header-aside flex items-center justify-center">
+          <ProgressRail steps={steps} activeIndex={activeIndex} />
+        </div>
+      ) : (
+        <>
+          <TourStepper
+            steps={steps}
+            activeIndex={activeIndex}
+            onBackTo={props.onBackTo}
+          />
+          {/* The last act's own footer has the way out. */}
+          {activeIndex === steps.length - 1 ? null : (
+            <div className="onboarding-header-aside flex items-center">
+              <TourSkip label="Skip intro" onSkip={onSkip} />
+            </div>
+          )}
+        </>
+      )}
       {phone ? (
         <div className="onboarding-header-aside onboarding-header-slot--trail flex items-center">
           <TourSkip label="Skip" onSkip={onSkip} />
@@ -909,8 +922,6 @@ function segmentState(
 function ProgressRail(props: {
   readonly steps: ReadonlyArray<OnboardingStep>;
   readonly activeIndex: number;
-  /** The act's name beside the dashes. Desktop has the room for it; 393pt does not. */
-  readonly showLabel: boolean;
 }) {
   return (
     <div className="onboarding-progress flex items-center gap-3">
@@ -931,16 +942,56 @@ function ProgressRail(props: {
           </li>
         ))}
       </ol>
-      {props.showLabel ? (
-        <span
-          key={props.activeIndex}
-          aria-hidden="true"
-          className="onboarding-progress-label text-sm font-medium"
-        >
-          {props.steps[props.activeIndex].label}
-        </span>
-      ) : null}
     </div>
+  );
+}
+
+/**
+ * The desktop's one progress mark: every act by name, in the middle of the
+ * header. An act already seen is the way back to it; the ones ahead are
+ * reached by Continue.
+ */
+function TourStepper(props: {
+  readonly steps: ReadonlyArray<OnboardingStep>;
+  readonly activeIndex: number;
+  readonly onBackTo: (index: number) => void;
+}) {
+  return (
+    <ol
+      aria-label="Your introduction"
+      className="onboarding-header-aside absolute left-1/2 flex -translate-x-1/2 items-center gap-6 text-sm font-medium"
+    >
+      {props.steps.map((step, index) => {
+        const name = (
+          <>
+            <span className="tabular-nums">{index + 1}</span> {step.label}
+          </>
+        );
+        return (
+          <li
+            key={step.id}
+            aria-current={index === props.activeIndex ? "step" : undefined}
+            className={
+              index === props.activeIndex
+                ? "text-foreground"
+                : "text-muted-foreground"
+            }
+          >
+            {index < props.activeIndex ? (
+              <button
+                type="button"
+                className="rounded-sm transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                onClick={() => props.onBackTo(index)}
+              >
+                {name}
+              </button>
+            ) : (
+              name
+            )}
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -1015,18 +1066,21 @@ function OnboardingAdvanceButton(props: {
       )}
     >
       {props.label}
+      {/* No key on the quiet button: Enter belongs to the main one. */}
       {/* The cap rides the button's own foreground: these are plain
           `.onboarding-button` elements, so `Kbd`'s in-Button rules - the ones
           that keep a cap readable on a filled primary - never fire here. */}
-      <ShortcutHint>
-        <Kbd
-          aria-hidden="true"
-          variant="inherit"
-          className="hidden md:inline-flex"
-        >
-          ↵
-        </Kbd>
-      </ShortcutHint>
+      {props.quiet ? null : (
+        <ShortcutHint>
+          <Kbd
+            aria-hidden="true"
+            variant="inherit"
+            className="hidden md:inline-flex"
+          >
+            ↵
+          </Kbd>
+        </ShortcutHint>
+      )}
     </button>
   );
 }

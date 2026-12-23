@@ -265,13 +265,15 @@ describe("Report issue capture dialog (deep interactions)", () => {
       expect(harness.submittedForms).toEqual([]);
 
       fireEvent.click(screen.getByRole("combobox"));
-      fireEvent.click(await screen.findByRole("option", { name: "Agent" }));
+      fireEvent.click(
+        await screen.findByRole("option", { name: "Bot or thread" }),
+      );
       fireEvent.click(screen.getByRole("button", { name: "Send report" }));
 
       expect(
         await screen.findByRole("heading", { name: "Report sent" }),
       ).not.toBeNull();
-      expect(lastSubmittedForm(harness).location).toBe("Agent");
+      expect(lastSubmittedForm(harness).location).toBe("Bot or thread");
       expect(lastSubmittedForm(harness).intent).toBe("");
     });
 
@@ -415,7 +417,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       renderReportIssueDialog(createRunnerHost(errorHarness));
       await flushDialogEffects();
 
-      expect(switchState("Include Recent app logs")).toBe("checked");
+      expect(switchState("Include Recent desktop logs")).toBe("checked");
       expect(switchState("Include Recent host logs")).toBe("checked");
       expect(screen.queryByRole("button", { name: "details" })).toBeNull();
 
@@ -434,7 +436,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       renderReportIssueDialog(createRunnerHost(manualHarness));
       await flushDialogEffects();
 
-      expect(switchState("Include Recent app logs")).toBe("checked");
+      expect(switchState("Include Recent desktop logs")).toBe("checked");
       expect(switchState("Include Recent host logs")).toBe("checked");
       expect(switchState("Include browser diagnostics")).toBe("checked");
       expect(screen.queryByRole("button", { name: "details" })).toBeNull();
@@ -453,27 +455,27 @@ describe("Report issue capture dialog (deep interactions)", () => {
       renderReportIssueDialog(createRunnerHost(harness));
       await flushDialogEffects();
 
-      expect(switchState("Include Recent app logs")).toBe("checked");
+      expect(switchState("Include Recent desktop logs")).toBe("checked");
 
       fireEvent.click(screen.getByRole("radio", { name: "Idea" }));
-      expect(switchState("Include Recent app logs")).toBe("unchecked");
+      expect(switchState("Include Recent desktop logs")).toBe("unchecked");
       expect(switchState("Include Recent host logs")).toBe("unchecked");
       expect(switchState("Include browser diagnostics")).toBe("checked");
 
       fireEvent.click(screen.getByRole("radio", { name: "Bug" }));
-      expect(switchState("Include Recent app logs")).toBe("checked");
+      expect(switchState("Include Recent desktop logs")).toBe("checked");
       expect(switchState("Include Recent host logs")).toBe("checked");
       expect(switchState("Include browser diagnostics")).toBe("checked");
 
       // User-touched toggle must not be clobbered by a later type switch.
       fireEvent.click(
-        screen.getByRole("switch", { name: "Include Recent app logs" }),
+        screen.getByRole("switch", { name: "Include Recent desktop logs" }),
       );
-      expect(switchState("Include Recent app logs")).toBe("unchecked");
+      expect(switchState("Include Recent desktop logs")).toBe("unchecked");
       fireEvent.click(screen.getByRole("radio", { name: "Idea" }));
-      expect(switchState("Include Recent app logs")).toBe("unchecked");
+      expect(switchState("Include Recent desktop logs")).toBe("unchecked");
       fireEvent.click(screen.getByRole("radio", { name: "Bug" }));
-      expect(switchState("Include Recent app logs")).toBe("unchecked");
+      expect(switchState("Include Recent desktop logs")).toBe("unchecked");
     });
 
     it("keeps a browser diagnostics opt-out across a type switch", async () => {
@@ -516,7 +518,7 @@ describe("Report issue capture dialog (deep interactions)", () => {
       await flushDialogEffects();
 
       fireEvent.click(
-        screen.getByRole("switch", { name: "Include Recent app logs" }),
+        screen.getByRole("switch", { name: "Include Recent desktop logs" }),
       );
       fireEvent.click(
         screen.getByRole("switch", { name: "Include Recent host logs" }),
@@ -665,8 +667,8 @@ describe("Report issue capture dialog (deep interactions)", () => {
       renderReportIssueDialog(createRunnerHost(harness));
       await flushDialogEffects();
 
-      // The view control sits next to each log switch; first is Recent app logs.
-      const viewButtons = screen.getAllByRole("button", { name: "view" });
+      // The view control sits next to each log switch; first is Recent desktop logs.
+      const viewButtons = screen.getAllByRole("button", { name: "View" });
       fireEvent.click(viewButtons[0]);
 
       await waitFor(() => {

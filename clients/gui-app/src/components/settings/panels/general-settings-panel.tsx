@@ -86,7 +86,7 @@ export function GeneralSettingsPanel() {
   return (
     <SettingsPanelShell
       title="General"
-      description="App behavior, agent activity, and local data controls."
+      description="App behavior, agent activity, and local data controls. Changes save automatically."
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
       <div className={cn("flex flex-col", compact ? "gap-3.5" : "gap-5")}>

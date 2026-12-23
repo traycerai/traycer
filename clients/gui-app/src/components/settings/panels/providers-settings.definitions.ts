@@ -113,7 +113,7 @@ export const PROVIDERS = defineSettingsSection("providers", {
     kind: "row",
     group: "modelList",
     search: { contributesTo: "modelList" },
-    label: "Same for all providers",
+    label: "Use one timeout for all providers",
     description: null,
     availableWhen: alwaysAvailable,
     keywords: ["shared", "every provider", "all providers"],
@@ -232,7 +232,7 @@ export const PROVIDERS = defineSettingsSection("providers", {
     kind: "row",
     group: "claudeAgentLaunch",
     search: { contributesTo: "claudeAgentLaunch" },
-    label: "Use a shorter skill list",
+    label: "Use fewer skills",
     description:
       "Shows fewer skill descriptions and turns off Slack and document skills.",
     availableWhen: alwaysAvailable,

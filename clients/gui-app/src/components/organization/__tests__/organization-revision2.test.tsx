@@ -472,7 +472,9 @@ describe("organization Revision 2", () => {
 
     await user.click(screen.getByRole("button", { name: "Options for Owned" }));
     await user.click(screen.getByRole("menuitem", { name: "Delete label" }));
-    expect(screen.getByRole("heading", { name: "Delete label" })).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { name: "Delete label “Owned”?" }),
+    ).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
 
     expect(screen.getByRole("heading", { name: "Manage labels" })).toBeTruthy();

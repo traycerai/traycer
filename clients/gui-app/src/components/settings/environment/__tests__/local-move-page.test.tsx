@@ -159,7 +159,7 @@ describe("LocalMovePageOr", () => {
       "sandboxes",
       "Sandboxes",
       "You can start a sandbox from any task now.",
-      "Move Old laptop to Personal and your sandboxes get the settings you set up here, and agents on Old laptop can start sandboxes too.",
+      "Share settings with sandboxesAfter the move, your sandboxes get the settings you set up here, and agents on this computer can start sandboxes too.",
     ],
     [
       "storage",
@@ -269,7 +269,7 @@ describe("LocalMovePageOr", () => {
       within(page).getByTestId("host-settings-card-move-stopped").textContent,
     ).toBe("Moving stopped: it timed out. 1 item left.");
     expect(
-      within(page).queryByRole("button", { name: "Move to Personal" }),
+      within(page).queryByRole("button", { name: "Move to Personal…" }),
     ).toBeNull();
   });
 

@@ -39,5 +39,6 @@ export function fitWholeRows(
   return () => {
     observer.disconnect();
     window.removeEventListener("resize", fit);
+    list.style.maxHeight = "";
   };
 }

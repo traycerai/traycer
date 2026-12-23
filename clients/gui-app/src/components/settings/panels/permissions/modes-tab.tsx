@@ -2,11 +2,12 @@
  * Docs: see ../../SETTINGS.md (Permissions ▸ Modes).
  * Update that file whenever this settings surface changes.
  */
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
+import { Check } from "lucide-react";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
-import { PermissionsPicker } from "@/components/home/pickers/permissions-picker";
 import {
+  findPermissionOption,
   PERMISSION_MODE_DETAILS,
   PERMISSION_OPTIONS,
   type SelectablePermissionOption,
@@ -19,6 +20,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PERMISSIONS } from "@/components/settings/panels/permissions-settings.definitions";
 import { trackSettingChanged } from "@/lib/analytics";
+import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 /**
@@ -26,45 +28,14 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
  * what each mode runs without asking.
  *
  * Deliberately NOT behind `HostScopeGate`. The default mode is one preference
- * for this app, not per machine, so it works with no host in scope at all.
- * Its control is captioned "This app only".
+ * for this app, not per machine, so it works with no host in scope at all, and
+ * its description says so.
  */
 export function ModesTab(): ReactNode {
   const defaultPermission = useSettingsStore((s) => s.defaultPermission);
   const setDefaultPermission = useSettingsStore((s) => s.setDefaultPermission);
-  const picker = (
-    <PermissionsPicker
-      value={defaultPermission}
-      disabled={false}
-      onChange={(next) => {
-        trackSettingChanged("permissions", "defaultPermission");
-        setDefaultPermission(next);
-      }}
-      // No harness scope: the default is install-wide and every option
-      // stays enabled. A provider that does not honour the chosen mode
-      // narrows it in the composer, where a harness is selected.
-      supportedPermissionModes={null}
-      harnessLabel={null}
-      // Install-wide and harness-agnostic, so there is no catalog to
-      // union, no turn to be mid-way through, no one host whose judge
-      // this row could name, and no negotiated catalog line to read.
-      //
-      // `hostKnowsAutoMode={null}` is the THIRD state: `null` means no
-      // host is in scope, exactly as `supportedPermissionModes={null}`
-      // means no harness is. `false` would claim "a machine was asked
-      // and cannot spell `auto`", which gates the option off - and this
-      // row has asked no machine anything. The composer clamps the
-      // default per host at the point a host actually exists.
-      catalogSupportedModes={null}
-      hostKnowsAutoMode={null}
-      turnActive={false}
-      judgeBilling={null}
-      closeFocus="trigger"
-      interactive={false}
-      // A Settings surface must not open Settings.
-      onOpenPermissionSettings={null}
-    />
-  );
+  // A mode this build no longer offers shows as the one it runs as.
+  const selectedId = findPermissionOption(defaultPermission).id;
   const dismissRemovedModesNotice = useRemovedPermissionModesNotice({
     enabled: true,
     currentMode: null,
@@ -91,52 +62,80 @@ export function ModesTab(): ReactNode {
       >
         <SettingsRow
           row={PERMISSIONS.definitions.defaultPermission}
-          control={
-            <div className="flex flex-col items-end gap-1">
-              {picker}
-              <span
-                className="text-ui-xs text-muted-foreground"
-                data-testid="permissions-default-permission-scope"
-              >
-                This app only
-              </span>
+          control={null}
+          details={
+            // Buttons, not radios: a radio saves as an arrow key reaches it,
+            // and what a new conversation may do unasked is saved only by a
+            // deliberate press.
+            <div
+              role="group"
+              aria-label={PERMISSIONS.definitions.defaultPermission.label}
+              className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+            >
+              {PERMISSION_OPTIONS.map((option) => (
+                <PermissionModeCard
+                  key={option.id}
+                  option={option}
+                  selected={option.id === selectedId}
+                  onSelect={() => {
+                    if (option.id === defaultPermission) return;
+                    trackSettingChanged("permissions", "defaultPermission");
+                    setDefaultPermission(option.id);
+                  }}
+                />
+              ))}
             </div>
           }
         />
       </SettingsGroup>
-      <ul
-        aria-label={PERMISSIONS.definitions.modeCards.label}
-        className="grid grid-cols-1 gap-3 sm:grid-cols-2"
-      >
-        {PERMISSION_OPTIONS.map((option) => (
-          <PermissionModeCard key={option.id} option={option} />
-        ))}
-      </ul>
     </div>
   );
 }
 
 function PermissionModeCard(props: {
   readonly option: SelectablePermissionOption;
+  readonly selected: boolean;
+  readonly onSelect: () => void;
 }): ReactNode {
-  const { option } = props;
+  const { option, selected, onSelect } = props;
   const Icon = option.icon;
   const details = PERMISSION_MODE_DETAILS[option.id];
+  const nameId = useId();
+  const descriptionId = useId();
   return (
-    <li
-      className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border/60 bg-card/40 px-4 py-3"
+    // The button is laid over the card as a sibling: a button may not hold the
+    // list of what the mode runs.
+    <div
+      className={cn(
+        "relative flex min-w-0 flex-col gap-1.5 rounded-lg border px-4 py-3 transition-colors",
+        selected
+          ? "border-foreground/60"
+          : "border-border hover:border-foreground/30",
+      )}
       data-testid={`permission-mode-card-${option.id}`}
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-2 font-medium text-foreground">
-        <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 truncate">{option.label}</span>
+      <div className="flex min-w-0 flex-wrap items-center gap-2 pr-6 font-medium text-foreground">
+        <Icon
+          className={cn(
+            "size-4 shrink-0",
+            option.id === "full_access"
+              ? "text-warning-foreground"
+              : "text-muted-foreground",
+          )}
+          aria-hidden
+        />
+        <span id={nameId} className="min-w-0 truncate">
+          {option.label}
+        </span>
         {option.id === "auto" ? (
           <Badge variant="muted" size="xs">
             Experimental
           </Badge>
         ) : null}
       </div>
-      <p className="text-ui-sm text-muted-foreground">{option.description}</p>
+      <p id={descriptionId} className="text-ui-sm text-muted-foreground">
+        {option.description}
+      </p>
       <ul
         aria-label={`${option.label} runs without asking`}
         className="list-disc space-y-0.5 pl-5 text-ui-sm text-foreground"
@@ -156,6 +155,20 @@ function PermissionModeCard(props: {
           speed.
         </p>
       ) : null}
-    </li>
+      <button
+        type="button"
+        aria-pressed={selected}
+        aria-labelledby={nameId}
+        aria-describedby={descriptionId}
+        onClick={onSelect}
+        className="absolute -inset-px rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
+        {selected ? (
+          <span className="absolute top-3 right-3 flex size-4 items-center justify-center rounded-full bg-foreground text-background">
+            <Check aria-hidden className="size-3" strokeWidth={3} />
+          </span>
+        ) : null}
+      </button>
+    </div>
   );
 }

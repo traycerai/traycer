@@ -1268,7 +1268,7 @@ describe("a failed channels read leaves the mention part drawn", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
     await screen.findByText("channels failed");
-    await screen.findByText("Couldn't load Channels.");
+    await screen.findByText("Couldn't load channels.");
 
     const region = screen.getByRole("region", { name: "Channels" });
     expect(within(region).getByText(/Code and issues:/)).toBeTruthy();
@@ -1282,7 +1282,7 @@ describe("a failed channels read leaves the mention part drawn", () => {
     server.state.channelsFailure = null;
     await user.click(within(region).getByRole("button", { name: "Retry" }));
     await sectionLoaded();
-    expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+    expect(screen.queryByText("Couldn't load channels.")).toBeNull();
     expect(screen.getByRole("button", { name: "Add channel" })).toBeTruthy();
   });
 
@@ -1297,7 +1297,7 @@ describe("a failed channels read leaves the mention part drawn", () => {
 
     server.state.channelsFailure = { kind: "unavailable" };
     await refreshMentions(server, mounted.queryClient, OTHER_WORKSPACE_CHOICE);
-    await screen.findByText("Couldn't load Channels.");
+    await screen.findByText("Couldn't load channels.");
     await within(github).findByText("Mention changes unavailable");
     await user.click(
       within(github).getByRole("button", { name: "Close GitHub" }),

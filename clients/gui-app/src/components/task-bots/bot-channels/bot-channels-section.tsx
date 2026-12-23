@@ -7,6 +7,7 @@ import type {
   ConnectedBotChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import { ConnectorLoadFailed } from "@/components/task-bots/connector-load-failed";
 import {
   AUDIENCE_LABELS,
   BOT_CHANNELS_COPY,
@@ -75,35 +76,6 @@ function isOutage(error: Error): boolean {
   return (
     !(error instanceof BotConnectorSettingsError) ||
     error.failure.kind === "unavailable"
-  );
-}
-
-function LoadFailed(props: {
-  readonly fetching: boolean;
-  readonly onRetry: () => void;
-}): ReactNode {
-  return (
-    <div className="flex items-center gap-2">
-      <span className="text-ui-xs text-destructive">
-        {BOT_CHANNELS_COPY.loadFailed}
-      </span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        disabled={props.fetching}
-        onClick={props.onRetry}
-      >
-        {BOT_CHANNELS_COPY.retry}
-        {props.fetching ? (
-          <AgentSpinningDots
-            className="ml-1"
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
-      </Button>
-    </div>
   );
 }
 
@@ -277,7 +249,8 @@ function AudienceField(props: {
   const value = form.audienceValue;
   const failed =
     form.audienceRead === "outage" ? (
-      <LoadFailed
+      <ConnectorLoadFailed
+        message={BOT_CHANNELS_COPY.loadFailed}
         fetching={form.audienceFetching}
         onRetry={form.retryAudience}
       />
@@ -400,7 +373,8 @@ function ScopedPicker(props: {
         />
       ) : null}
       {options.isError || groups.some((group) => group.failed) ? (
-        <LoadFailed
+        <ConnectorLoadFailed
+          message={BOT_CHANNELS_COPY.loadFailed}
           fetching={options.isFetching}
           onRetry={() => void options.refetch()}
         />
@@ -517,7 +491,8 @@ function SlackPicker(props: {
         </Button>
       ) : null}
       {form.channelList === "outage" ? (
-        <LoadFailed
+        <ConnectorLoadFailed
+          message={BOT_CHANNELS_COPY.loadFailed}
           fetching={form.channelListFetching}
           onRetry={form.retryChannelList}
         />
@@ -530,7 +505,8 @@ function SlackPicker(props: {
         />
       ) : null}
       {form.options.isError ? (
-        <LoadFailed
+        <ConnectorLoadFailed
+          message={BOT_CHANNELS_COPY.loadFailed}
           fetching={form.options.isFetching}
           onRetry={() => void form.options.refetch()}
         />
@@ -696,7 +672,8 @@ function ChannelsReadStatus(props: {
   const { channels } = props;
   if (channels.isError)
     return isOutage(channels.error) ? (
-      <LoadFailed
+      <ConnectorLoadFailed
+        message={BOT_CHANNELS_COPY.loadFailed}
         fetching={channels.isFetching}
         onRetry={() => void channels.refetch()}
       />
@@ -784,7 +761,11 @@ function MentionStatus({
     <>
       {" "}
       {mentions?.failed ? (
-        <LoadFailed fetching={mentions.pending} onRetry={mentions.retry} />
+        <ConnectorLoadFailed
+          message={BOT_CHANNELS_COPY.loadFailed}
+          fetching={mentions.pending}
+          onRetry={mentions.retry}
+        />
       ) : null}
       {mentions?.pending ? (
         <span role="status" className="text-ui-xs text-muted-foreground">

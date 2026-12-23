@@ -421,7 +421,7 @@ function BotSettingsSurface(props: {
         onFocusReturnComplete={completeFocusReturn}
         returnFocusTo={props.opener}
         layout="padded"
-        className="h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)_auto] overflow-visible sm:max-w-xl"
+        className="h-[min(35rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)_auto] overflow-visible sm:max-w-xl"
         onPointerDownOutside={(event) => {
           // A backdrop press dismisses just the visible submenu.
           if (surface.current?.querySelector("[data-channel-submenu]"))
@@ -706,6 +706,7 @@ function BotSettingsFormFooter(props: {
   readonly opening: number;
   readonly chat: ChatProjection;
   readonly hostId: string;
+  readonly offersLeaving: boolean;
   readonly deleteRefused: boolean;
   readonly describedBy: string | undefined;
   readonly saveDisabled: boolean;
@@ -719,6 +720,7 @@ function BotSettingsFormFooter(props: {
         opening={props.opening}
         chat={props.chat}
         hostId={props.hostId}
+        offersLeaving={props.offersLeaving}
         deleteRefused={props.deleteRefused}
         describedBy={props.describedBy}
         saveDisabled={props.saveDisabled}
@@ -1074,6 +1076,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           opening={props.opening}
           chat={chat}
           hostId={hostId}
+          offersLeaving={tab === "profile"}
           deleteRefused={deleteOffer.refusal !== null}
           describedBy={footerNote === null ? undefined : footerNoteId}
           saveDisabled={saveDisabled}
@@ -1107,6 +1110,8 @@ function EditFooterActions(props: {
   readonly opening: number;
   readonly chat: ChatProjection;
   readonly hostId: string;
+  /** Archive and Delete are about the bot itself, so only its Profile has them. */
+  readonly offersLeaving: boolean;
   readonly deleteRefused: boolean;
   /** The note saying why Delete is off, when one is shown. */
   readonly describedBy: string | undefined;
@@ -1147,26 +1152,28 @@ function EditFooterActions(props: {
           onArchived={() => closeSettingsOf(epicId, chat.id, props.opening)}
         />
       )}
-      <div className="mr-auto flex items-center gap-2">
-        <ArchiveBotButton
-          hostId={hostId}
-          disabled={saving}
-          onArchive={setArchiveOpener}
-        />
-        <Button
-          type="button"
-          variant="destructive-ghost"
-          size="sm"
-          aria-describedby={props.describedBy}
-          disabled={props.deleteRefused || saving}
-          onClick={(event) => setDeleteOpener(event.currentTarget)}
-        >
-          Delete bot
-        </Button>
-      </div>
+      {props.offersLeaving ? (
+        <div className="mr-auto flex items-center gap-2">
+          <ArchiveBotButton
+            hostId={hostId}
+            disabled={saving}
+            onArchive={setArchiveOpener}
+          />
+          <Button
+            type="button"
+            variant="destructive-ghost"
+            size="sm"
+            aria-describedby={props.describedBy}
+            disabled={props.deleteRefused || saving}
+            onClick={(event) => setDeleteOpener(event.currentTarget)}
+          >
+            Delete bot
+          </Button>
+        </div>
+      ) : null}
       <Button
         type="button"
-        variant="ghost"
+        variant="outline"
         size="sm"
         disabled={saving}
         onClick={closeBotSettings}
@@ -1293,7 +1300,9 @@ function UnsavedNotice(props: {
       channels?.writes.some((write) => write.field === HANDLE_FIELD),
   );
   if (retry.length > 0) {
-    notices.push(`Couldn't save ${retry.join(", ")}. Save again to retry.`);
+    notices.push(
+      `Couldn't save ${retry.join(", ").toLowerCase()}. Save again to retry.`,
+    );
   }
   return notices.map((notice) => (
     <p key={notice} className="text-ui-xs text-destructive">
@@ -1470,7 +1479,7 @@ function ArchiveBotButton(props: {
   return (
     <Button
       type="button"
-      variant="destructive-ghost"
+      variant="ghost"
       size="sm"
       disabled={!supported || props.disabled}
       onClick={(event) => props.onArchive(event.currentTarget)}

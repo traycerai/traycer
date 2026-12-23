@@ -136,6 +136,7 @@ export function SkillListTab(props: {
             <PickGroups
               pick={props.pick}
               list={listing.list.groups}
+              failed={props.failed}
               shipped={listing.shipped}
               rowOverrides={rowOverrides}
               onPick={props.onPick}
@@ -199,6 +200,8 @@ interface SkillRowOverrides {
 function PickGroups(props: {
   readonly pick: SkillsPick;
   readonly list: PickList;
+  /** The last read failed, so an empty group is not known to be empty. */
+  readonly failed: boolean;
   readonly shipped: ShippedRead;
   readonly rowOverrides: SkillRowOverrides | null;
   readonly onPick: (pick: SkillsPick) => void;
@@ -219,7 +222,7 @@ function PickGroups(props: {
       />
       {list.own.length === 0 ? (
         <p className="px-3 py-2.5 text-ui-xs text-muted-foreground">
-          Nothing here yet.
+          {props.failed ? "Couldn’t check for skills here." : "No skills yet"}
         </p>
       ) : (
         <Rows

@@ -1025,7 +1025,7 @@ function LabelColorSwatches(props: {
       role="radiogroup"
       aria-label="Label color"
       tabIndex={-1}
-      className="flex flex-wrap gap-1 pointer-coarse:gap-2"
+      className="flex flex-wrap gap-2"
       onKeyDown={(event) => {
         if (event.key === "Enter") {
           event.preventDefault();

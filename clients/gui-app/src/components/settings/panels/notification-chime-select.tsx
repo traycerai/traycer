@@ -2,6 +2,7 @@ import {
   Select,
   SelectContent,
   SelectItem,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -39,9 +40,13 @@ export function NotificationChimeSelect(props: {
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {NOTIFICATION_CHIME_SOUNDS.map((option) => (
-          <ChimeOption key={option} sound={option} />
-        ))}
+        <ChimeOption sound="none" />
+        <SelectSeparator />
+        {NOTIFICATION_CHIME_SOUNDS.filter((option) => option !== "none").map(
+          (option) => (
+            <ChimeOption key={option} sound={option} />
+          ),
+        )}
       </SelectContent>
     </Select>
   );

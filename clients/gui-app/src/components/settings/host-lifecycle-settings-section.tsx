@@ -45,7 +45,6 @@ import {
   HOST_LIFECYCLE_SUPERSEDED_TITLE,
   HOST_LIFECYCLE_TASK_NOT_OWNED_REASON,
   hostLifecycleCardSubtitle,
-  hostLifecycleModeName,
   hostLifecycleOptionCopy,
   hostLifecycleSetRefusalCopy,
   hostMachineNoun,
@@ -346,7 +345,9 @@ function AvailableHostLifecycleSettingsRow(): ReactNode {
         status={
           <div className="flex flex-col gap-1.5">
             <p data-testid="host-lifecycle-row-description">
-              {shownOption?.description ?? hostLifecycleCardSubtitle(machine)}
+              {shownOption === undefined
+                ? hostLifecycleCardSubtitle(machine)
+                : `${shownOption.description} ${shownOption.note}`}
             </p>
             <HostLifecycleReadError model={model} />
             {model.inlineError === null ? null : (
@@ -425,7 +426,7 @@ function HostLifecycleSelect(props: {
         size="sm"
         aria-label={GENERAL.definitions.hostLifecycle.label}
         aria-describedby={describedById}
-        className="w-[min(60vw,12rem)]"
+        className="w-[min(60vw,17rem)]"
         data-testid="host-lifecycle-select"
       >
         <SelectValue placeholder="Loading">
@@ -529,10 +530,10 @@ function HostLifecycleOption(props: {
 }
 
 /**
- * Desired vs applied, shown only while they differ: "Set to Linked · restart
- * the host to apply" (an older supervisor is running and enforces nothing, or
- * a host started in a terminal is), or "Set to No local host · takes effect at
- * next launch" (entering or leaving `none` is restart-to-apply for the app
+ * Desired vs applied, shown only while they differ: "Set to “Stop with the
+ * app” · restart the host to apply" (an older supervisor is running and
+ * enforces nothing, or a host started in a terminal is), or "… · takes effect
+ * at next launch" (entering or leaving `none` is restart-to-apply for the app
  * itself).
  *
  * A host started in a terminal is the person's to restart, never this app's,
@@ -547,14 +548,16 @@ function HostLifecycleAppliedLine(props: {
   const reasonId = useId();
   const { view } = props;
   if (view.pending === "none") return null;
-  const name = hostLifecycleModeName(view.desired.mode);
+  const name = hostLifecycleOptionCopy(hostMachineNoun()).find(
+    (option) => option.mode === view.desired.mode,
+  )?.label;
   if (view.pending === "restart-app") {
     return (
       <p
         className="text-ui-sm text-info-foreground"
         data-testid="host-lifecycle-applied-line"
       >
-        Set to {name} · {HOST_LIFECYCLE_PENDING_RESTART_APP}
+        Set to “{name}” · {HOST_LIFECYCLE_PENDING_RESTART_APP}
       </p>
     );
   }
@@ -567,7 +570,7 @@ function HostLifecycleAppliedLine(props: {
         className="text-ui-sm text-info-foreground"
         data-testid="host-lifecycle-applied-line"
       >
-        Set to {name} · {HOST_LIFECYCLE_PENDING_RESTART_HOST}
+        Set to “{name}” · {HOST_LIFECYCLE_PENDING_RESTART_HOST}
       </p>
     );
   }
@@ -577,7 +580,7 @@ function HostLifecycleAppliedLine(props: {
         className="min-w-0 text-ui-sm text-info-foreground"
         data-testid="host-lifecycle-applied-line"
       >
-        Set to {name} · {HOST_LIFECYCLE_PENDING_RESTART_HOST}
+        Set to “{name}” · {HOST_LIFECYCLE_PENDING_RESTART_HOST}
       </p>
       <Button
         type="button"

@@ -10,7 +10,8 @@ export const OPENING_BEHAVIOR = defineSettingsSection("opening-behavior", {
   page: {
     availableWhen: alwaysAvailable,
     label: "Opening behavior",
-    description: "Where links and tiles land when you open them.",
+    description:
+      "Where links and tiles land when you open them. Changes save automatically.",
     keywords: ["open", "click", "navigate", "placement", "target"],
   },
   links: {
@@ -48,7 +49,8 @@ export const OPENING_BEHAVIOR = defineSettingsSection("opening-behavior", {
     group: "links",
     search: { contributesTo: "openLinks" },
     label: "Markdown",
-    description: "In messages, artifacts, comm graph, and markdown previews.",
+    description:
+      "In messages, artifacts, the communication graph, and markdown previews.",
     availableWhen: isLinkOpenRowAvailable,
     keywords: [],
   },
@@ -108,6 +110,22 @@ export const OPENING_BEHAVIOR = defineSettingsSection("opening-behavior", {
       "artifacts",
       "agents",
       "terminals",
+    ],
+  },
+  tileBrowser: {
+    kind: "row",
+    group: "tilePlacement",
+    search: { anchor: "opening-tiles-browser" },
+    label: "Browser tabs",
+    description: "Where a browser tab opens. Set apart from the other tiles.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "open browser tabs",
+      "canvas",
+      "pip",
+      "picture in picture",
+      "split",
+      "pane",
     ],
   },
   tileContent: {

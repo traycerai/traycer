@@ -519,7 +519,7 @@ describe("PermissionsSettingsPanel", () => {
       render(<PermissionsSettingsPanel />);
 
       expect(screen.getByText(/New conversations start in/)).not.toBeNull();
-      expect(screen.getByText("This app only")).not.toBeNull();
+      expect(screen.getByText(/Applies to this app only\./)).not.toBeNull();
     });
 
     it("renders with no host at all", () => {

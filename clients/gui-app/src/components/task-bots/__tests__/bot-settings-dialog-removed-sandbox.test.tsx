@@ -127,9 +127,9 @@ describe("a bot whose sandbox was removed", () => {
       "channels",
     );
 
-    await screen.findByText("Couldn't load Channels.");
+    await screen.findByText("Couldn't load channels.");
     expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
-    expect(showTriggers().textContent).toBe("Event triggers");
+    expect(showTriggers().textContent).toContain("Event triggers");
     expect(screen.queryByText(REMOVED)).toBeNull();
   });
 

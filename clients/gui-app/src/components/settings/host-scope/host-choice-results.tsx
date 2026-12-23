@@ -1,4 +1,5 @@
 import { useLayoutEffect, type ReactNode, type RefObject } from "react";
+import { fitWholeRows } from "@/lib/dom/fit-whole-rows";
 import type { HostChoice } from "./host-choice-model";
 
 function measureWakeLabels(list: HTMLElement): void {
@@ -32,21 +33,27 @@ export function HostChoiceResults(props: {
     observer.observe(viewport);
     return () => observer.disconnect();
   }, [list, rows]);
+  useLayoutEffect(() => {
+    if (list.current === null || typeof ResizeObserver === "undefined") return;
+    return fitWholeRows(list.current, '[data-slot="host-choice-row"]');
+  }, [list]);
 
   return (
     <>
-      <div
-        role="listbox"
-        ref={list}
-        aria-label="Hosts"
-        id={props.listId}
-        tabIndex={props.showSearch ? -1 : 0}
-        aria-activedescendant={activeId}
-        aria-describedby={props.detailsId}
-        onScroll={props.onScroll}
-        className="relative min-h-12 max-h-72 overflow-x-hidden overflow-y-auto overscroll-contain scroll-py-1 p-1 outline-none [overflow-anchor:none] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        {props.children}
+      <div className="flex min-h-12 flex-col">
+        <div
+          role="listbox"
+          ref={list}
+          aria-label="Hosts"
+          id={props.listId}
+          tabIndex={props.showSearch ? -1 : 0}
+          aria-activedescendant={activeId}
+          aria-describedby={props.detailsId}
+          onScroll={props.onScroll}
+          className="relative max-h-72 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain scroll-py-1 outline-none [overflow-anchor:none] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <div className="p-1">{props.children}</div>
+        </div>
       </div>
       {review ? (
         <div

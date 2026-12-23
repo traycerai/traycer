@@ -188,7 +188,7 @@ const OPTION_NAMES: Readonly<Record<ProviderOptionKey, string>> = {
   claudeArtifacts: "Allow Claude artifacts",
   claudeAgentLaunchNativeMemory:
     "Use memories in agents started by another agent",
-  claudeAgentLaunchLeanSkills: "Use a shorter skill list",
+  claudeAgentLaunchLeanSkills: "Use fewer skills",
   claudeSessionNameTemplate: "Session name template",
   catalogProbeTimeoutSeconds: "Model list timeout",
 };
@@ -806,7 +806,7 @@ function ModelListTimeoutGroup(props: {
                   !canEdit ||
                   environmentTimeout !== undefined
                 }
-                aria-label="Same for all providers"
+                aria-label="Use one timeout for all providers"
                 data-testid="cloud-provider-timeout-same-for-all"
                 onCheckedChange={(checked) => {
                   void writeOptions("sameForAll", {

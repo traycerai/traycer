@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
-import { Button } from "@/components/ui/button";
+import { SEGMENT_TRACK_CLASS, segmentClass } from "@/components/ui/segment";
+import { cn } from "@/lib/utils";
 
 export interface SegmentedControlOption {
   readonly value: string;
@@ -22,10 +23,9 @@ interface SegmentedControlProps {
  * The pick-one-of-a-few control the grammar's Position/Style/Fine-tune rows
  * share (L-08): `.seg` in the prototype. Radix's radio group supplies the
  * radio semantics and the keyboard (one Tab stop, arrows move and select,
- * Home/End move), with each item drawn as a `Button` rather than the
+ * Home/End move), with each item drawn as a segment rather than the
  * `RadioGroupItem` dot: a native-looking radio has no home in a row this
- * narrow, and `Button`'s `aria-checked` state already paints the "on" fill
- * (`ui/button.tsx`'s `ON_STATE`).
+ * narrow.
  */
 export function SegmentedControl(props: SegmentedControlProps): ReactNode {
   const { options, value, onChange, ariaLabel, disabled } = props;
@@ -35,7 +35,7 @@ export function SegmentedControl(props: SegmentedControlProps): ReactNode {
       value={value}
       onValueChange={onChange}
       disabled={disabled}
-      className="inline-flex items-center gap-0.5 rounded-md border border-border bg-card p-0.5"
+      className={cn("inline-flex", SEGMENT_TRACK_CLASS)}
     >
       {options.map((option) => (
         <RadioGroupPrimitive.Item
@@ -45,9 +45,12 @@ export function SegmentedControl(props: SegmentedControlProps): ReactNode {
           aria-describedby={option.describedBy}
           asChild
         >
-          <Button type="button" variant="muted" size="segment">
+          <button
+            type="button"
+            className={segmentClass(option.value === value)}
+          >
             {option.label}
-          </Button>
+          </button>
         </RadioGroupPrimitive.Item>
       ))}
     </RadioGroupPrimitive.Root>

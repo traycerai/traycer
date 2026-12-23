@@ -11,16 +11,16 @@ For what each mode does in a conversation, see [Permissions](/panels/agents#perm
 
 ## Modes
 
-**New conversations start in** sets the default mode for new conversations. It is marked **All machines** because it applies whichever host a conversation runs on. The default is **Full access**.
+**New conversations start in** sets the default mode for new conversations. It applies to this app, whichever host a conversation runs on. The default is **Full access**.
 
-A card for each mode lists what that mode runs without asking. Supervised and Auto-accept edits are gone; use **Auto** instead.
+Choose one of the two cards. Each lists what that mode runs without asking. Supervised and Auto-accept edits are gone; use **Auto** instead.
 
 | Mode                  | Runs without asking                                                                                                 |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | **Auto**              | Reads, searches, edits, and the commands the judge approves. Risky commands still ask you.                          |
-| **Full access**       | Everything, unreviewed.                                                                                             |
+| **Full access**       | Reads, searches, edits, and every command, with no review.                                                          |
 
-**Auto is experimental.** We’re still improving its reliability and speed. It appears last in the permission picker, and it carries an **Experimental** label in the picker, on its mode card, and on the **Judge** tab.
+**Auto is experimental.** We’re still improving its reliability and speed. It carries an **Experimental** label in the permission picker, on its card, and on the **Judge** tab.
 
 In **Auto** mode, edits to files that define what runs later still ask you, because the judge can't see what such an edit changes. These include git internals and hooks, CI workflows, project manifests and build or test configuration (such as `package.json`, `Makefile` or `pyproject.toml`), editor and agent settings (such as `.vscode/tasks.json` or `.claude/settings.json`), SSH configuration, and the repository's `.traycer/auto-policy.md` and `.traycer/environment.json`.
 

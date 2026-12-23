@@ -172,7 +172,7 @@ describe("<ImportLoginsDialog /> pick step", () => {
       expect(screen.getByText("Google Chrome")).not.toBeNull();
     });
     expect(screen.getByText("Default")).not.toBeNull();
-    expect(screen.getByText("1h ago")).not.toBeNull();
+    expect(screen.getByText("Last used 1h ago")).not.toBeNull();
     expect(
       screen.getByRole("button", { name: /Import from a file…/ }),
     ).not.toBeNull();
@@ -213,7 +213,7 @@ describe("<ImportLoginsDialog /> pick step", () => {
       within(chrome)
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["Work2h ago", "Default3h ago"]);
+    ).toEqual(["WorkLast used 2h ago", "DefaultLast used 3h ago"]);
     // The heading carries the browser visually; each row still names it for
     // assistive tech, so a reader never hears a bare "Default".
     expect(

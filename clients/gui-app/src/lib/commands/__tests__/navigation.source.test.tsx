@@ -143,19 +143,19 @@ describe("navigationSource", () => {
     expect(ids).toContain("nav:settings/general");
   });
 
-  it("lists application Sounds and Alerts, and no retired Notifications row", () => {
+  it("lists application Music and Alerts, and no retired Notifications row", () => {
     soundtrackOfferedMock.value = true;
     const items = captureSettingsSubpage("/");
     const app = items.find((i) => i.id === "nav:settings/app-notifications");
     const alerts = items.find((i) => i.id === "nav:settings/alerts");
-    expect(app?.label).toBe("Sounds");
+    expect(app?.label).toBe("Music");
     expect(app?.statusBadge).toBe("Application");
     expect(alerts?.label).toBe("Alerts");
     expect(alerts?.statusBadge).toBe("Application");
     expect(items.map((i) => i.id)).not.toContain("nav:settings/notifications");
   });
 
-  it("lists Sounds only where a soundtrack is offered, and Alerts either way", () => {
+  it("lists Music only where a soundtrack is offered, and Alerts either way", () => {
     soundtrackOfferedMock.value = false;
     const without = captureSettingsSubpage("/").map((i) => i.id);
     expect(without).not.toContain("nav:settings/app-notifications");

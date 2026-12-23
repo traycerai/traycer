@@ -1,14 +1,18 @@
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ModesTab } from "@/components/settings/panels/permissions/modes-tab";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+
+type PermissionCardId = "auto" | "full_access";
+
+const CARD_IDS: readonly PermissionCardId[] = ["auto", "full_access"];
+const CARD_NAMES: Record<PermissionCardId, string> = {
+  auto: "Auto",
+  full_access: "Full access",
+};
+const ARROW_KEYS = ["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown"];
 
 function renderTab() {
   const queryClient = new QueryClient({
@@ -28,59 +32,70 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("ModesTab", () => {
-  it("renders the default-mode row and writes 'auto' when Auto is chosen", () => {
+  // Each card is found by its name, whatever control it is drawn with.
+  function cardControl(id: PermissionCardId) {
+    return within(
+      screen.getByTestId(`permission-mode-card-${id}`),
+    ).getByLabelText(CARD_NAMES[id]);
+  }
+
+  it.each(CARD_IDS)(
+    "saves nothing when arrow keys move over the cards from %s",
+    async (saved) => {
+      const user = userEvent.setup();
+      useSettingsStore.setState({ defaultPermission: saved });
+      const writes: string[] = [];
+      const unsubscribe = useSettingsStore.subscribe((state) => {
+        writes.push(state.defaultPermission);
+      });
+      renderTab();
+
+      for (const id of CARD_IDS) {
+        for (const key of ARROW_KEYS) {
+          act(() => cardControl(id).focus());
+          // Held, as a real press is: a radio saves on the focus move that
+          // lands while the key is still down.
+          await user.keyboard(`{${key}>}`);
+          await user.keyboard(`{/${key}}`);
+        }
+      }
+      unsubscribe();
+
+      expect(writes).toEqual([]);
+      expect(useSettingsStore.getState().defaultPermission).toBe(saved);
+    },
+  );
+
+  it.each(["{Enter}", " "])("saves the focused card on %j", async (key) => {
+    const user = userEvent.setup();
     renderTab();
 
-    // Radix opens the dropdown on pointerdown, not click.
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Full access" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    // Matched on the option's own description, spelled out, not imported: this
-    // is the sentence a user reads before turning the mode on.
-    fireEvent.click(
-      screen.getByRole("menuitemradio", {
-        name: /Runs routine commands\. Asks you about risky ones\./,
-      }),
-    );
+    act(() => cardControl("auto").focus());
+    expect(useSettingsStore.getState().defaultPermission).toBe("full_access");
+    await user.keyboard(key);
+
+    expect(useSettingsStore.getState().defaultPermission).toBe("auto");
+    expect(
+      screen.getByRole("button", { name: "Auto", pressed: true }),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Full access", pressed: false }),
+    ).not.toBeNull();
+  });
+
+  it("saves the card that is clicked", async () => {
+    const user = userEvent.setup();
+    renderTab();
+
+    await user.click(cardControl("auto"));
 
     expect(useSettingsStore.getState().defaultPermission).toBe("auto");
   });
 
-  // A Settings surface must not open Settings: the row's picker passes
-  // `onOpenPermissionSettings={null}`, so it renders no trailing item.
-  it("renders no trailing 'Permission settings…' item on the default-mode row", () => {
+  it("says the default applies to this app only", () => {
     renderTab();
 
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Full access" }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-
-    expect(
-      screen.queryByRole("menuitem", { name: "Permission settings…" }),
-    ).toBeNull();
-  });
-
-  it("captions the row as this app only", () => {
-    renderTab();
-
-    expect(
-      screen.getByTestId("permissions-default-permission-scope").textContent,
-    ).toBe("This app only");
-    expect(screen.queryByText("All machines")).toBeNull();
-    expect(screen.getByText(/New conversations start in/)).not.toBeNull();
-  });
-
-  it("carries no note about the host picker; its caption says this app only", () => {
-    renderTab();
-
-    expect(screen.queryByText(/picker above/)).toBeNull();
-    expect(
-      screen.getByTestId("permissions-default-permission-scope").textContent,
-    ).toBe("This app only");
+    expect(screen.getByText(/Applies to this app only\./)).not.toBeNull();
   });
 
   it("renders one card per mode, each listing what it runs without asking", () => {
@@ -88,7 +103,7 @@ describe("ModesTab", () => {
 
     const expected = {
       auto: ["Reads, searches, edits", "Commands the judge approves"],
-      full_access: ["Everything, unreviewed"],
+      full_access: ["Reads, searches, edits", "Every command, with no review"],
     };
     for (const [id, items] of Object.entries(expected)) {
       const card = screen.getByTestId(`permission-mode-card-${id}`);

@@ -56,7 +56,7 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
  * page's host, like Ports: the client and the id are handed in by the panel.
  *
  * The switch gates the rest. Off: the switch alone, with the platform status
- * folded into its description, plus the tools row only while the tools are
+ * listed under it, plus the tools row only while the tools are
  * still downloaded (so Remove stays reachable). On: Platforms and the tools
  * row. On every host, in every state: a host that does not advertise both
  * config methods gets one sentence in place of the switch, because a switch
@@ -137,8 +137,8 @@ function SimulatorSettingsRows(props: {
     statusSupported,
     status,
   );
-  // Wherever the platforms are shown: on the switch's row while off, where
-  // its description carries them, and on Platforms while on.
+  // Wherever the platforms are shown: on the switch's row while off, and on
+  // Platforms while on.
   const checkAgain = (
     <SimulatorCheckAgain
       client={client}
@@ -170,9 +170,9 @@ function SimulatorSettingsRows(props: {
           </>
         }
       />
-      {/* Platforms only while on; the switch's description carries the
-          platform status while off. The tools row while on, and while off
-          only when there are bytes to remove. */}
+      {/* Platforms only while on; the switch's own row lists them while off.
+          The tools row while on, and while off only when there are bytes to
+          remove. */}
       {statusSupported && switches.enabled ? (
         <SettingsRow
           row={HOST_OVERVIEW.definitions.simulatorPlatforms}
@@ -329,6 +329,7 @@ function SimulatorEnabledRow(props: {
   const blocked =
     !switches.enabled &&
     (statusPhase === "checking" || statusPhase === "failed" || noPlatform);
+  const platforms = platformsUnderSwitch(switches, status);
   let hint: ReactNode = null;
   if (!switches.enabled && status !== null && noPlatform) {
     hint =
@@ -355,6 +356,11 @@ function SimulatorEnabledRow(props: {
         hostName,
       })}
       hint={hint}
+      details={
+        platforms === null ? null : (
+          <SimulatorPlatformList platforms={platforms} />
+        )
+      }
       control={
         <div className="flex flex-wrap items-center justify-end gap-3">
           {switches.enabled ? null : props.actions}
@@ -392,34 +398,35 @@ function enabledRowDescription(input: {
   if (statusPhase === "failed") {
     return `${rowDescription} Couldn't check what ${hostName} can run.`;
   }
-  if (status === null) return rowDescription;
-  if (
-    status.packState.kind === "unsupported" &&
-    status.platforms.some((platform) => platform.available)
-  ) {
-    // Unsupported for a reason no platform names (the processor, the tools
-    // registry): "iOS available." beside a disabled switch would contradict it.
+  if (status !== null && refusedBeyondPlatforms(status)) {
     return `${rowDescription} ${status.packState.reason ?? ""}`.trim();
   }
-  // Off: the Platforms row is not drawn, so its answer rides here.
-  return `${rowDescription} ${platformSummary(status.platforms)}`;
+  return rowDescription;
+}
+
+/**
+ * Off: the Platforms row is not drawn, so its answer is listed under the
+ * switch. Not where the host refuses for a reason no platform names (the
+ * processor, the tools registry): "iOS available" under a locked switch would
+ * contradict it.
+ */
+function platformsUnderSwitch(
+  switches: SimulatorSwitch,
+  status: SimulatorStatusResponse | null,
+): SimulatorStatusResponse["platforms"] | null {
+  if (switches.enabled || switches.unreadable || status === null) return null;
+  return refusedBeyondPlatforms(status) ? null : status.platforms;
+}
+
+/** The host refuses although a platform it lists could run. */
+function refusedBeyondPlatforms(status: SimulatorStatusResponse): boolean {
+  return (
+    status.packState.kind === "unsupported" &&
+    status.platforms.some((platform) => platform.available)
+  );
 }
 
 const PLATFORM_LABELS = { ios: "iOS", android: "Android" } as const;
-
-/** "iOS available. Android: <reason>." for the switch's description while off. */
-function platformSummary(
-  platforms: readonly SimulatorPlatformAvailability[],
-): string {
-  return platforms
-    .map((platform) => {
-      const label = PLATFORM_LABELS[platform.platform];
-      return platform.available
-        ? `${label} available.`
-        : `${label}: ${platform.reason ?? "not available on this host."}`;
-    })
-    .join(" ");
-}
 
 function SimulatorToolsRow(props: {
   readonly canEdit: boolean;

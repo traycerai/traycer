@@ -93,7 +93,7 @@ describe("<SettingsSearch /> keyboard exposure", () => {
       name: "Settings search results",
     });
     expect(combobox().getAttribute("aria-controls")).toBe(listbox.id);
-    expect(listbox.textContent).toContain("Nothing in settings matches");
+    expect(listbox.textContent).toContain("No settings match");
   });
 });
 
@@ -189,6 +189,21 @@ describe("<SettingsSearch /> shrink behaviour in the rail", () => {
 
     expect(searchBox().className).toContain("min-h-0");
     expect(searchBox().className).not.toContain("shrink-0");
+  });
+});
+
+describe("<SettingsSearch /> result lines", () => {
+  it("shows the path and the matching line of a row found by its description", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.type(combobox(), "vertical strip");
+
+    const row = screen.getByRole("option", { name: /Placement/ });
+    expect(row.textContent).toContain("Layout");
+    expect(row.textContent).toContain("Task tabs");
+    expect(row.textContent).toContain(
+      "Across the top, or as a vertical strip at either edge.",
+    );
   });
 });
 

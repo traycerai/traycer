@@ -16,12 +16,12 @@ describe("onboardingStepsFor", () => {
     expect(onboardingStepsFor({ ...ALL, phone: false })).toBe(ONBOARDING_STEPS);
     expect(ONBOARDING_STEPS.map((step) => step.title)).toEqual([
       "A home for all your work.",
-      "Choose your agents.",
+      "Choose your providers.",
       "Pick up where you left off.",
     ]);
     expect(ONBOARDING_STEPS.map((step) => step.subtitle)).toEqual([
       "Tasks, agents, browsers and artifacts, side by side.",
-      "Keep your accounts, skills and plugins.",
+      "Your bots run on these. Keep your accounts, skills and plugins.",
       "Bring your Claude Code, Codex, Antigravity and OpenCode sessions.",
     ]);
   });

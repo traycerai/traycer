@@ -359,11 +359,9 @@ describe("what a row claims as its own (R1-02)", () => {
     render(chatCard([], vi.fn()));
 
     const minimap = row("minimap", document);
-    // The row really does carry controls - a side choice and a Shown switch -
-    // so the emptiness asserted below is a place, not an absence.
-    expect(
-      minimap.querySelectorAll('[role="radio"], [role="switch"]').length,
-    ).toBeGreaterThan(1);
+    // The row really does carry a control, so the emptiness asserted below is
+    // a place, not an absence.
+    expect(minimap.querySelectorAll('[role="switch"]')).toHaveLength(1);
     for (const rowNode of rows(document)) {
       expect(grabOf(rowNode).querySelectorAll(INTERACTIVE)).toHaveLength(0);
     }
@@ -495,7 +493,7 @@ describe("the page's row anatomy (L-120, L-121, L-122, R2-08)", () => {
       expect(grabOf(node).querySelectorAll(INTERACTIVE)).toHaveLength(0);
     }
     expect(
-      screen.getByRole("radiogroup", {
+      screen.getByRole("switch", {
         name: `${regionFacts("railTerminals").name} display`,
       }),
     ).toBeDefined();

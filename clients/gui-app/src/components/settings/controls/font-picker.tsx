@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ChevronsUpDown, RotateCcw } from "lucide-react";
+import { RotateCcw } from "lucide-react";
 import {
   Command,
   CommandGroup,
@@ -7,15 +7,11 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+import { Popover, PopoverContent } from "@/components/ui/popover";
+import { SelectTrigger } from "@/components/ui/select";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { cn } from "@/lib/utils";
 import { quoteFontFamily } from "@/lib/default-font-stacks";
 import type { InstalledFont } from "@/lib/desktop-installed-fonts";
 
@@ -143,29 +139,17 @@ export function FontPicker(props: FontPickerProps) {
           setOpen(next);
         }}
       >
-        <PopoverTrigger asChild>
-          <button
-            ref={triggerRef}
-            type="button"
-            aria-label={ariaLabel}
-            className="inline-flex min-w-0 items-center justify-between gap-3 rounded-md border border-border bg-card px-2.5 py-1.5 text-ui-sm text-foreground transition-colors hover:bg-accent/50"
-          >
-            <span
-              className={cn(
-                "min-w-0 flex-1 break-words text-left",
-                value === null && "text-muted-foreground",
-              )}
-              style={
-                value !== null
-                  ? { fontFamily: quoteFontFamily(value) }
-                  : undefined
-              }
-            >
-              {value ?? defaultLabel}
-            </span>
-            <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
-          </button>
-        </PopoverTrigger>
+        <SelectTrigger
+          ref={triggerRef}
+          popup="dialog"
+          size="sm"
+          aria-label={ariaLabel}
+          className="w-[min(50vw,12rem)] min-w-0"
+        >
+          <span className="min-w-0 flex-1 truncate text-left">
+            {value ?? defaultLabel}
+          </span>
+        </SelectTrigger>
         <PopoverContent
           layout="bare"
           align="end"
@@ -227,11 +211,17 @@ export function FontPicker(props: FontPickerProps) {
                       data-checked={font.family === value ? "true" : "false"}
                       onSelect={() => commit(font.family)}
                     >
+                      <span className="min-w-0 flex-1 break-words">
+                        {font.family}
+                      </span>
+                      {/* The name stays in the app's font: a font of pictures
+                          would draw its own name in them. */}
                       <span
-                        className="min-w-0 flex-1 break-words"
+                        aria-hidden
+                        className="shrink-0 text-muted-foreground"
                         style={{ fontFamily: quoteFontFamily(font.family) }}
                       >
-                        {font.family}
+                        Aa
                       </span>
                     </CommandItem>
                   ))}

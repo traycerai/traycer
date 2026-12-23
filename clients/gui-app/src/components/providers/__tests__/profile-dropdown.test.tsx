@@ -409,7 +409,7 @@ describe("<ProfileDropdown />", () => {
     const triggerSwitch = within(triggerFrame).getByRole("switch", {
       name: "Allow agents to use Work",
     });
-    const triggerSwitchWrapper = triggerSwitch.parentElement;
+    const triggerSwitchWrapper = triggerSwitch.closest(".end-10");
     if (triggerSwitchWrapper === null) {
       throw new Error("Expected a trigger switch wrapper.");
     }
@@ -421,7 +421,6 @@ describe("<ProfileDropdown />", () => {
       trigger.querySelector('[data-slot="profile-dropdown-chevron"]'),
     ).not.toBeNull();
     expect(triggerSwitchWrapper.className).toContain("absolute");
-    expect(triggerSwitchWrapper.className).toContain("end-10");
     expect(triggerSwitch.dataset.state).toBe("checked");
     expect(triggerSwitch.className).toContain(
       "data-[state=checked]:bg-primary",

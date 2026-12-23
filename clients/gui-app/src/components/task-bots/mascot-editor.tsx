@@ -112,7 +112,7 @@ export function MascotEditor(props: {
           onPick={onChange}
         />
         <PartTiles
-          label="Colour"
+          label="Color"
           chatId={chatId}
           tiles={MASCOT_COLOR_LINE_UP.map(({ name, hex }) => ({
             name,
@@ -156,7 +156,12 @@ export function MascotEditor(props: {
           >
             Reset
           </Button>
-          <Button type="button" size="sm" onClick={() => setOpen(false)}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setOpen(false)}
+          >
             Done
           </Button>
         </div>

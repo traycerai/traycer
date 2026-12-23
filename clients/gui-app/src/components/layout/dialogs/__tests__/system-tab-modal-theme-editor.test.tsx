@@ -394,7 +394,9 @@ describe("SystemTabModalHost theme editor integration", () => {
       within(settings).getByRole("heading", { name: "Signed-in sessions" }),
     ).toBeTruthy();
     await user.click(
-      within(settings).getByRole("button", { name: "Sign out" }),
+      within(settings).getByRole("button", {
+        name: /^Sign out (?!everywhere)/,
+      }),
     );
 
     expect(await screen.findByRole("alert")).toBeDefined();

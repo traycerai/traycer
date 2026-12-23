@@ -76,7 +76,7 @@ describe("the soundtrack settings rows", () => {
   describe("the Music switch", () => {
     it("turns the soundtrack on from a click, and off from the next", async () => {
       render(<SoundtrackSettingsSection />);
-      const music = screen.getByRole("switch", { name: "Music" });
+      const music = screen.getByRole("switch", { name: "Play music" });
       expect(music.getAttribute("aria-checked")).toBe("false");
 
       await userEvent.click(music);
@@ -99,7 +99,7 @@ describe("the soundtrack settings rows", () => {
 
       expect(
         screen
-          .getByRole("switch", { name: "Music" })
+          .getByRole("switch", { name: "Play music" })
           .getAttribute("aria-checked"),
       ).toBe("true");
     });
@@ -109,14 +109,14 @@ describe("the soundtrack settings rows", () => {
       expect(useSettingsStore.getState().soundtrackEnabled).toBe(false);
       const before = useSettingsStore.getState().soundtrackVolume;
 
-      screen.getByRole("slider", { name: "Soundtrack volume" }).focus();
+      screen.getByRole("slider", { name: "Volume" }).focus();
       await userEvent.keyboard("{ArrowRight}");
       expect(useSettingsStore.getState().soundtrackVolume).toBeGreaterThan(
         before,
       );
 
       await userEvent.click(
-        screen.getByRole("combobox", { name: "What the soundtrack follows" }),
+        screen.getByRole("combobox", { name: "Music follows" }),
       );
       await userEvent.click(
         screen.getByRole("option", { name: "Page, alerts and agents" }),
@@ -143,7 +143,7 @@ describe("the soundtrack settings rows", () => {
         screen
           .getAllByRole("switch")
           .map((el) => el.getAttribute("aria-label")),
-      ).toEqual(["Music", "Playback controls"]);
+      ).toEqual(["Play music", "Playback controls"]);
       expect(controls()?.getAttribute("aria-checked")).toBe("false");
       expect(useSettingsStore.getState().soundtrackPlaybackControls).toBe(
         false,
@@ -152,7 +152,7 @@ describe("the soundtrack settings rows", () => {
 
     it("keeps its value while Music is off and on again", async () => {
       render(<SoundtrackSettingsSection />);
-      const music = screen.getByRole("switch", { name: "Music" });
+      const music = screen.getByRole("switch", { name: "Play music" });
       await userEvent.click(music);
       await userEvent.click(
         screen.getByRole("switch", { name: "Playback controls" }),
@@ -200,7 +200,7 @@ describe("the soundtrack settings rows", () => {
     await openSession();
     const before = useSettingsStore.getState().soundtrackVolume;
 
-    const thumb = screen.getByRole("slider", { name: "Soundtrack volume" });
+    const thumb = screen.getByRole("slider", { name: "Volume" });
     thumb.focus();
     await userEvent.keyboard("{ArrowRight}");
 
@@ -224,7 +224,7 @@ describe("the soundtrack settings rows", () => {
     expect(useSoundtrackStore.getState().lastPlan?.dim).toBe(false);
 
     await userEvent.click(
-      screen.getByRole("combobox", { name: "What the soundtrack follows" }),
+      screen.getByRole("combobox", { name: "Music follows" }),
     );
     await userEvent.click(
       screen.getByRole("option", { name: "Page, alerts and agents" }),

@@ -121,7 +121,7 @@ describe("Triggers section while closed", () => {
       expect(
         screen.getByRole("heading", { name: "Event triggers" }),
       ).toBeTruthy();
-      expect(screen.queryByText("Couldn't load Triggers.")).toBeNull();
+      expect(screen.queryByText("Couldn't load triggers.")).toBeNull();
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
       expect(screen.queryByText("Linear")).toBeNull();
       expect(screen.queryByText("Repo One")).toBeNull();
@@ -242,7 +242,7 @@ describe("trigger row origin and pause state", () => {
       within(service).getByRole("switch", { name: "Pause Repo One" }),
     );
     await user.click(saveButton());
-    await screen.findByText("Couldn't save Triggers. Save again to retry.");
+    await screen.findByText("Couldn't save triggers. Save again to retry.");
     expect(only(server, "bindings.state")).toHaveLength(1);
     expect(only(server, "bindings.update")).toHaveLength(1);
 
@@ -279,7 +279,7 @@ describe("trigger row origin and pause state", () => {
       within(service).getByRole("switch", { name: "Resume Repo One" }),
     );
     await user.click(saveButton());
-    await screen.findByText("Couldn't save Triggers. Save again to retry.");
+    await screen.findByText("Couldn't save triggers. Save again to retry.");
     expect(only(server, "bindings.update")).toHaveLength(1);
     expect(only(server, "bindings.state")).toHaveLength(1);
 
@@ -1148,7 +1148,7 @@ describe("Triggers reconnect", () => {
       within(list).getByRole("button", { name: "Connect Linear" }),
     ).toBeTruthy();
     expect(
-      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+      screen.queryByText("Couldn't save triggers. Save again to retry."),
     ).toBeNull();
     expect(only(server, "bindings.remove")).toHaveLength(0);
     expect(only(server, "bindings.create")).toHaveLength(0);

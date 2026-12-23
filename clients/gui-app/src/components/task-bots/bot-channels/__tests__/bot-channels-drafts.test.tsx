@@ -271,7 +271,7 @@ describe("the bound-channel list's read", () => {
 
     await screen.findByText("list outage", {}, FAST_WAIT);
     const service = await openSlackService(user);
-    expect(within(service).getByText("Couldn't load Channels.")).not.toBeNull();
+    expect(within(service).getByText("Couldn't load channels.")).not.toBeNull();
     expect(
       within(service).queryByRole("button", { name: "Add channel" }),
     ).toBeNull();
@@ -281,7 +281,7 @@ describe("the bound-channel list's read", () => {
 
     await openSlackRule(user, "general");
     expect(opsOf(server, "bindings.list")).toHaveLength(4);
-    expect(within(service).queryByText("Couldn't load Channels.")).toBeNull();
+    expect(within(service).queryByText("Couldn't load channels.")).toBeNull();
   });
 
   it("shows the list's spinner in place of Retry while a first read is asked again", async () => {
@@ -302,7 +302,7 @@ describe("the bound-channel list's read", () => {
 
     await screen.findByText("list pending", {}, FAST_WAIT);
     expect(within(service).queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(within(service).queryByText("Couldn't load Channels.")).toBeNull();
+    expect(within(service).queryByText("Couldn't load channels.")).toBeNull();
     gate.resolve();
     await openSlackRule(user, "general");
     expect(within(service).queryByRole("button", { name: "Retry" })).toBeNull();
@@ -362,7 +362,7 @@ describe("the bound-channel list's read", () => {
       expect(
         within(service).queryByRole("button", { name: /Starts on for/ }),
       ).toBeNull();
-      expect(within(service).queryByText("Couldn't load Channels.")).toBeNull();
+      expect(within(service).queryByText("Couldn't load channels.")).toBeNull();
       const handle = await openHandleEditor(user);
       await user.clear(handle);
       await user.type(handle, "other-name");
@@ -957,7 +957,7 @@ describe("an edit held while its read is down", () => {
     server.state.audienceFailure = { kind: "unavailable" };
     await refetch(view.queryClient, "audience");
 
-    await screen.findByText("Couldn't load Channels.", {}, FAST_WAIT);
+    await screen.findByText("Couldn't load channels.", {}, FAST_WAIT);
     expect(buttonNamed("Save").disabled).toBe(true);
     const region = screen.getByRole("region", { name: "Channels" });
     expect(
@@ -968,7 +968,7 @@ describe("an edit held while its read is down", () => {
     await user.click(within(region).getByRole("button", { name: "Retry" }));
 
     await waitFor(() => {
-      expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+      expect(screen.queryByText("Couldn't load channels.")).toBeNull();
     }, FAST_WAIT);
     expect(buttonNamed("Save").disabled).toBe(false);
     await user.click(buttonNamed("Save"));

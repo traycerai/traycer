@@ -47,10 +47,13 @@ import {
   handlers,
   pack,
   profile,
-  railPieces,
   teamProfile,
   teamProviderProfile,
 } from "./team-providers-test-support";
+import {
+  providerPieces,
+  pickProvider,
+} from "@/components/settings/panels/__tests__/provider-switcher-test-support";
 
 const PACK_METHODS = {
   "providers.installPackVersion": { major: 1, minor: 0 },
@@ -255,7 +258,7 @@ describe("an environment's Providers page follows cloud items and the viewed com
 
       await screen.findByRole("tab", { name: "CLI and arguments" });
       await waitFor(() => {
-        expect(railPieces("Claude Code").subtitle).toBe("off");
+        expect(providerPieces("Claude Code").subtitle).toBe("off");
       });
       for (const name of INERT_CLAUDE_TABS) {
         const pane = await openTab(name);
@@ -276,9 +279,8 @@ describe("an environment's Providers page follows cloud items and the viewed com
         providerEnabledItem("cursor", false, 1),
       ]);
 
-      await userEvent.click(
-        await screen.findByRole("button", { name: /^Cursor/ }),
-      );
+      await screen.findByTestId("provider-switcher");
+      pickProvider("Cursor");
       const pane = await openTab("Account");
 
       expect(pane.hasAttribute("inert")).toBe(true);
@@ -296,7 +298,7 @@ describe("an environment's Providers page follows cloud items and the viewed com
       expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
       expect(screen.queryByRole("tab", { name: "MCP" })).toBeNull();
       expect(screen.queryByText(/is off\. Turn it on/)).toBeNull();
-      expect(railPieces("Claude Code").subtitle).not.toBe("off");
+      expect(providerPieces("Claude Code").subtitle).not.toBe("off");
     });
 
     it("omits 'Turn it on' and names the team in the off hint for a viewer", async () => {
@@ -352,9 +354,8 @@ describe("an environment's Providers page follows cloud items and the viewed com
     it("opens the target tab for a tab-only deep link to the already selected provider", async () => {
       await mountEnvironment([claudeWithPack(true)], "editor", []);
 
-      await userEvent.click(
-        await screen.findByRole("button", { name: /^Claude Code/ }),
-      );
+      await screen.findByTestId("provider-switcher");
+      pickProvider("Claude Code");
       await openTab("Variables");
       expect(
         screen
@@ -433,9 +434,8 @@ describe("an environment's Providers page follows cloud items and the viewed com
         });
       });
 
-      await userEvent.click(
-        await screen.findByRole("button", { name: /^Antigravity/ }),
-      );
+      await screen.findByTestId("provider-switcher");
+      pickProvider("Antigravity");
       await screen.findByRole("tab", { name: "Profiles" });
       expect(screen.queryByRole("tab", { name: "Plugins" })).toBeNull();
       expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();

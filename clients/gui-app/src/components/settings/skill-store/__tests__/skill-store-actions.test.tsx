@@ -344,7 +344,7 @@ describe("removing and restoring", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
+    expect(await screen.findByText("No skills yet")).toBeTruthy();
     await waitFor(() => {
       pageTab("Skills", 0);
       pageTab("Deleted", 1);

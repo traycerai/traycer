@@ -22,7 +22,8 @@ export const GENERAL = defineSettingsSection("general", {
   page: {
     availableWhen: alwaysAvailable,
     label: "General",
-    description: "App behavior, agent activity, and local data controls.",
+    description:
+      "App behavior, agent activity, and local data controls. Changes save automatically.",
     keywords: ["preferences", "options", "misc"],
   },
   desktopApp: {
@@ -259,7 +260,7 @@ export const GENERAL = defineSettingsSection("general", {
     search: { anchor: "general-local-app-state" },
     label: "Local app state",
     description:
-      "Reset this device's app state - open tabs, layout, drafts, settings, and view preferences - then reload. You stay signed in. For a local computer, open Host → Data to clear file edit snapshots. In Hosts, select the computer and open Data.",
+      "Resets open tabs, layout, drafts, settings, and view preferences on this device, then reloads. You stay signed in.",
     availableWhen: alwaysAvailable,
     keywords: ["clear", "reset", "cache", "storage", "wipe", "tabs", "layout"],
   },

@@ -1039,6 +1039,17 @@
     background-color: CanvasText;
     color: Canvas;
   }
+  /* A forced palette draws every segment's border alike, so the picked one
+     takes the system's own fill, without the plate put behind text. */
+  .segment-picked {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+  .segment-picked:focus-visible {
+    outline-color: CanvasText;
+    outline-offset: 1px;
+  }
 }
 
 /* A label-only tooltip must never win hit-testing from what it covers.

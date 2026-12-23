@@ -85,13 +85,16 @@ export function FactoryWorkWidget(props: FactoryWorkWidgetProps): ReactNode {
       title={factoryWidgetTitle(widget, traffic)}
       span={widget.layout.span}
       controls={
-        <WorkWidgetControls
-          widget={widget}
-          traffic={traffic}
-          onTrafficChange={setTraffic}
-          barsMode={barsMode}
-          onBarsModeChange={setBarsMode}
-        />
+        // Nothing to switch between without figures.
+        props.result?.status === "unavailable" ? null : (
+          <WorkWidgetControls
+            widget={widget}
+            traffic={traffic}
+            onTrafficChange={setTraffic}
+            barsMode={barsMode}
+            onBarsModeChange={setBarsMode}
+          />
+        )
       }
       notes={workWidgetNotes({
         widget,

@@ -42,6 +42,8 @@ export interface LocalPickerRow {
   readonly needsUpdate: boolean;
   readonly defaultsToLocal: boolean;
   readonly statusUnavailable?: boolean;
+  /** Not reachable now, so the picker lists it after every computer that is. */
+  readonly away?: boolean;
 }
 
 export interface EnvironmentPickerHost {
@@ -348,6 +350,7 @@ function awayPickerRows(input: {
       // A failed status read alone does not establish where settings live.
       defaultsToLocal: !input.failedHostIds?.has(host.hostId),
       statusUnavailable: input.failedHostIds?.has(host.hostId) === true,
+      away: true,
     }));
 }
 

@@ -11,8 +11,11 @@ import { wcagContrast } from "culori";
 import { ChevronDown, ChevronUp, Grip, MousePointer2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { SEGMENT_TRACK_CLASS, segmentClass } from "@/components/ui/segment";
 import { Switch } from "@/components/ui/switch";
 import { readSafeAreaInsets } from "@/lib/safe-area-insets";
+import { DEFAULT_THEME_PRESET } from "@/lib/theme-presets";
+import { builtinPalettes } from "@/lib/themes/builtin-palettes";
 import {
   deriveThemeColors,
   normalizeThemeColor,
@@ -25,33 +28,66 @@ import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { ThemeInspector } from "./theme-inspector";
 
-// The recovery controls stay readable even when a draft makes the application's text invisible.
-const editorColors: CSSProperties & Record<string, string | number> = {
-  colorScheme: "dark",
-  color: "#edf0e8",
-  background: "#272a25",
-  borderColor: "#4a5143",
-  "--background": "#272a25",
-  "--foreground": "#edf0e8",
-  "--popover": "#272a25",
-  "--popover-foreground": "#edf0e8",
-  "--input": "#707969",
-  "--border": "#4a5143",
-  "--primary": "#c8dba8",
-  "--primary-foreground": "#20251b",
-  "--ring": "#c8dba8",
-  "--muted-foreground": "#bec6b5",
-  "--destructive": "#fda4af",
-};
+/**
+ * The panel's own colors, one fixed set for light and one for dark: the app's
+ * standard palette, whatever theme is being edited. The way back stays readable
+ * even when a draft makes the application's text invisible.
+ */
+function editorColors(
+  appearance: "light" | "dark",
+): CSSProperties & Record<string, string | number> {
+  const dark = appearance === "dark";
+  const palette = builtinPalettes[DEFAULT_THEME_PRESET]?.[appearance] ?? {};
+  return {
+    ...Object.fromEntries(
+      Object.entries(palette).map(([token, color]) => [`--${token}`, color]),
+    ),
+    colorScheme: appearance,
+    // The page resolves these from the draft's colors, so they are restated.
+    "--control-border":
+      "color-mix(in srgb, var(--muted-foreground) 85%, transparent)",
+    "--destructive": dark ? "#fda4af" : "#b3261e",
+    "--destructive-text": dark ? "#fda4af" : "#b3261e",
+    "--warning-foreground": dark ? "#fbbf24" : "#8a4b00",
+  };
+}
 
-function colorFor(theme: ThemeDefinition, token: ThemeToken): string {
+/**
+ * What a terminal color follows while a theme does not set it: the same tokens
+ * `buildTerminalTheme` falls back to.
+ */
+function followedColor(theme: ThemeDefinition, token: ThemeToken): string {
+  switch (token) {
+    case "term-foreground":
+      return colorFor(theme, "canvas-foreground");
+    case "term-background":
+      return colorFor(theme, "canvas");
+    case "term-cursor":
+      return colorFor(theme, "term-foreground");
+    case "term-selection":
+      // 30% of the accent color.
+      return `${colorFor(theme, "primary").slice(0, 7)}4d`;
+    default:
+      return "#808080ff";
+  }
+}
+
+function setColor(theme: ThemeDefinition, token: ThemeToken): string | null {
   return (
     normalizeThemeColor(theme.colors[token] ?? "") ??
     normalizeThemeColor(
       getComputedStyle(document.documentElement).getPropertyValue(`--${token}`),
-    ) ??
-    "#808080ff"
+    )
   );
+}
+
+function colorFor(theme: ThemeDefinition, token: ThemeToken): string {
+  return setColor(theme, token) ?? followedColor(theme, token);
+}
+
+/** The two alpha digits are said only where the color is see-through. */
+function colorText(color: string): string {
+  return color.length === 9 && color.endsWith("ff") ? color.slice(0, 7) : color;
 }
 
 function ThemeContrastStatus({ draft }: { draft: ThemeDefinition }) {
@@ -74,7 +110,7 @@ function ThemeContrastStatus({ draft }: { draft: ThemeDefinition }) {
       className={cn(
         "text-xs leading-relaxed",
         hasTransparency || contrast >= 4.5
-          ? "text-[#bec6b5]"
+          ? "text-muted-foreground"
           : "text-warning-foreground",
       )}
     >
@@ -87,6 +123,7 @@ function ColorField({
   token,
   label,
   color,
+  automatic,
   selected,
   onChange,
   onSelect,
@@ -94,26 +131,30 @@ function ColorField({
   token: ThemeToken;
   label: string;
   color: string;
+  /** The theme leaves this color to follow another one. */
+  automatic: boolean;
   selected: boolean;
   onChange: (token: ThemeToken, value: string) => void;
   onSelect: (token: ThemeToken) => void;
 }) {
   const errorId = useId();
-  const [input, setInput] = useState({ rendered: color, text: color });
-  if (input.rendered !== color) setInput({ rendered: color, text: color });
-  const text = input.rendered === color ? input.text : color;
-  const invalid = normalizeThemeColor(text) === null;
+  const saved = automatic ? "" : colorText(color);
+  const [input, setInput] = useState({ rendered: saved, text: saved });
+  if (input.rendered !== saved) setInput({ rendered: saved, text: saved });
+  const text = input.rendered === saved ? input.text : saved;
+  const invalid =
+    normalizeThemeColor(text) === null && !(automatic && text === "");
   return (
     <div
       data-theme-color={token}
       className={cn(
         "grid min-w-0 grid-cols-[minmax(0,1.1fr)_minmax(0,.5fr)_minmax(0,1fr)] items-center gap-2 rounded-md px-1 py-1",
-        selected && "bg-[#c8dba8]/8 outline outline-[#c8dba8]/40",
+        selected && "bg-primary/8 outline outline-ring/40",
       )}
     >
       <button
         type="button"
-        className="text-left text-sm text-[#e0e6d8] hover:text-white focus-visible:outline-2 focus-visible:outline-[#c8dba8]"
+        className="rounded-sm text-left text-sm focus-visible:outline-2 focus-visible:outline-ring"
         onClick={() => onSelect(token)}
         aria-pressed={selected}
       >
@@ -122,7 +163,7 @@ function ColorField({
       <input
         type="color"
         aria-label={`${label} color picker`}
-        className="h-7 w-full cursor-pointer overflow-hidden rounded-md border border-white/20 bg-transparent p-0 [&::-webkit-color-swatch-wrapper]:p-0 [&::-webkit-color-swatch]:rounded-md [&::-webkit-color-swatch]:border-0"
+        className="h-7 w-full cursor-pointer overflow-hidden rounded-md border border-control-border bg-transparent p-0 [&::-webkit-color-swatch-wrapper]:p-0 [&::-webkit-color-swatch]:rounded-md [&::-webkit-color-swatch]:border-0"
         value={color.slice(0, 7)}
         onChange={(event) => onChange(token, event.target.value)}
       />
@@ -131,11 +172,16 @@ function ColorField({
         aria-invalid={invalid}
         aria-describedby={invalid ? errorId : undefined}
         value={text}
-        className="h-7 min-w-0 border-white/10 bg-transparent text-xs"
+        placeholder={automatic ? "Automatic" : undefined}
+        className="h-7 min-w-0 bg-transparent text-xs"
         onChange={(event) => {
           const value = event.target.value;
           const normalized = normalizeThemeColor(value);
-          setInput({ rendered: normalized ?? color, text: value });
+          setInput({
+            rendered: normalized === null ? saved : colorText(normalized),
+            text: value,
+          });
+          // Blank or unfinished text leaves the last color in the theme.
           if (normalized) onChange(token, value);
         }}
         font="mono"
@@ -413,14 +459,14 @@ export function ThemeEditorPanel({ draft }: { draft: ThemeDefinition }) {
         aria-modal={false}
         aria-label="Theme editor"
         className={cn(
-          "fixed right-safe-right-gutter bottom-safe-bottom-gutter z-110 flex w-[min(90vw,var(--container-sm))] max-w-safe-dvw flex-col overflow-hidden rounded-xl border shadow-xl",
+          "fixed right-safe-right-gutter bottom-safe-bottom-gutter z-110 flex w-[min(90vw,var(--container-sm))] max-w-safe-dvw flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl",
           { invisible: signOutQuestionOpen },
           minimized
             ? "h-auto"
             : "max-h-[min(75svh,calc(var(--spacing-safe-svh)-var(--safe-area-inset-bottom)-2rem))]",
         )}
         style={{
-          ...editorColors,
+          ...editorColors(draft.appearance),
           ...(geometry
             ? {
                 ...geometry,
@@ -432,14 +478,14 @@ export function ThemeEditorPanel({ draft }: { draft: ThemeDefinition }) {
         }}
       >
         <header
-          className="flex shrink-0 touch-none items-center gap-1 border-b border-white/10 px-3 py-2"
+          className="flex shrink-0 touch-none items-center gap-1 border-b border-border px-3 py-2"
           onPointerDown={(event) => startGesture(event, "move")}
           onPointerMove={moveGesture}
           onPointerUp={endGesture}
           onPointerCancel={endGesture}
         >
           <Grip
-            className="size-4 shrink-0 cursor-grab text-[#a6b19b]"
+            className="size-4 shrink-0 cursor-grab text-muted-foreground"
             aria-hidden
           />
           <h2 className="min-w-0 flex-1 truncate pl-1 text-sm font-medium">
@@ -479,7 +525,7 @@ export function ThemeEditorPanel({ draft }: { draft: ThemeDefinition }) {
         {!minimized && (
           <>
             <div className="min-h-0 space-y-3 overflow-y-auto p-3">
-              <p className="text-xs leading-relaxed text-[#bec6b5]">
+              <p className="text-xs leading-relaxed text-muted-foreground">
                 Changes preview immediately. Save theme keeps and selects your
                 changes; Cancel restores your previous theme.
               </p>
@@ -490,7 +536,7 @@ export function ThemeEditorPanel({ draft }: { draft: ThemeDefinition }) {
                 Theme name
                 <Input
                   id={`${fieldId}-name`}
-                  className="h-8 border-white/15 bg-transparent text-sm"
+                  className="h-8 bg-transparent text-sm"
                   placeholder="e.g. Aurora"
                   maxLength={100}
                   value={draft.name}
@@ -504,25 +550,23 @@ export function ThemeEditorPanel({ draft }: { draft: ThemeDefinition }) {
                 <div
                   role="group"
                   aria-label="Theme appearance"
-                  className="grid grid-cols-2 gap-2"
+                  className={cn("grid grid-cols-2", SEGMENT_TRACK_CLASS)}
                 >
                   {(["light", "dark"] as const).map((appearance) => (
-                    <Button
+                    <button
                       key={appearance}
-                      variant={
-                        draft.appearance === appearance ? "default" : "outline"
-                      }
-                      size="sm"
+                      type="button"
                       aria-pressed={draft.appearance === appearance}
+                      className={segmentClass(draft.appearance === appearance)}
                       onClick={() => changeAppearance(appearance)}
                     >
                       {appearance === "light" ? "Light" : "Dark"}
-                    </Button>
+                    </button>
                   ))}
                 </div>
               </div>
               {copiedPair ? (
-                <p className="text-xs text-[#bec6b5]">
+                <p className="text-xs text-muted-foreground">
                   You’re editing a copy with light and dark versions. The
                   imported theme is unchanged.
                 </p>
@@ -531,32 +575,30 @@ export function ThemeEditorPanel({ draft }: { draft: ThemeDefinition }) {
                 <div
                   role="group"
                   aria-label="Color editing mode"
-                  className="flex items-center gap-1 border-b border-white/10 pb-2"
+                  className={cn("grid grid-cols-2", SEGMENT_TRACK_CLASS)}
                 >
-                  <Button
-                    variant="ghost"
-                    size="sm"
+                  <button
+                    type="button"
                     aria-pressed={!advanced}
-                    className={cn(!advanced && "bg-white/8 text-[#e0eccf]")}
+                    className={segmentClass(!advanced)}
                     onClick={() => {
                       setAdvanced(false);
                       setQuery("");
                     }}
                   >
                     Basic colors
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
+                  </button>
+                  <button
+                    type="button"
                     aria-pressed={advanced}
-                    className={cn(advanced && "bg-white/8 text-[#e0eccf]")}
+                    className={segmentClass(advanced)}
                     onClick={() => setAdvanced(true)}
                   >
                     All colors
-                  </Button>
+                  </button>
                 </div>
                 {!advanced ? (
-                  <p className="text-xs leading-relaxed text-[#bec6b5]">
+                  <p className="text-xs leading-relaxed text-muted-foreground">
                     Changing either basic color regenerates the other theme
                     colors and replaces individual color edits. Use All colors
                     to edit one color at a time.
@@ -579,7 +621,7 @@ export function ThemeEditorPanel({ draft }: { draft: ThemeDefinition }) {
                   tokens.length > 0 && (
                     <section key={group} className="space-y-1">
                       {advanced ? (
-                        <h3 className="pb-1 text-xs font-medium text-[#a6b19b]">
+                        <h3 className="pb-1 text-xs font-medium text-muted-foreground">
                           {group}
                         </h3>
                       ) : null}
@@ -589,6 +631,7 @@ export function ThemeEditorPanel({ draft }: { draft: ThemeDefinition }) {
                           token={token.key}
                           label={token.label}
                           color={colorFor(draft, token.key)}
+                          automatic={setColor(draft, token.key) === null}
                           selected={selectedToken === token.key}
                           onChange={updateColor}
                           onSelect={(key) =>
@@ -601,7 +644,7 @@ export function ThemeEditorPanel({ draft }: { draft: ThemeDefinition }) {
                 );
               })}
               {visibleTokens.length === 0 && (
-                <p className="text-sm text-[#bec6b5]">
+                <p className="text-sm text-muted-foreground">
                   No colors match your search.
                 </p>
               )}
@@ -625,7 +668,7 @@ export function ThemeEditorPanel({ draft }: { draft: ThemeDefinition }) {
                 </p>
               ) : null}
             </div>
-            <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-white/10 px-3 py-2 pr-7">
+            <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-3 py-2 pr-7">
               <Button variant="ghost" size="sm" onClick={cancelDraft}>
                 Cancel
               </Button>
@@ -657,7 +700,7 @@ export function ThemeEditorPanel({ draft }: { draft: ThemeDefinition }) {
             <button
               type="button"
               aria-label="Resize theme editor by dragging or using arrow keys"
-              className="absolute right-0 bottom-0 flex size-6 touch-none items-end justify-end p-1 text-[#a6b19b] focus-visible:outline-2 focus-visible:outline-[#c8dba8]"
+              className="absolute right-0 bottom-0 flex size-6 touch-none items-end justify-end p-1 text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
               onPointerDown={(event) => startGesture(event, "resize")}
               onPointerMove={moveGesture}
               onPointerUp={endGesture}

@@ -123,7 +123,7 @@ function KindsTable(props: {
         >
           <span>Kind</span>
           <span className="text-center">{props.switchHeader}</span>
-          <span>Chime</span>
+          <span>Sound</span>
         </div>
         {KIND_ROWS.map((entry) => (
           <div
@@ -156,6 +156,14 @@ function KindsTable(props: {
           </div>
         ))}
       </div>
+      <p
+        className={cn(
+          "border-t border-border/40 py-2 text-ui-xs text-muted-foreground",
+          padding,
+        )}
+      >
+        A sound plays only while its kind is on.
+      </p>
     </SettingsGroup>
   );
 }

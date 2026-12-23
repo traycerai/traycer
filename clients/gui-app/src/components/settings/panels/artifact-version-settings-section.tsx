@@ -363,7 +363,10 @@ export function ArtifactVersionSettingsSection(props: {
                 className="col-span-3 justify-self-end"
                 size="sm"
                 variant="outline"
-                disabled={!writable || !retentionChanged || pending}
+                disabled={!writable || pending}
+                disabledReason={
+                  retentionChanged ? null : "Nothing here has changed."
+                }
                 onClick={() => {
                   if (tightensRetention) {
                     setConfirm({
@@ -383,7 +386,7 @@ export function ArtifactVersionSettingsSection(props: {
           control={
             <Button
               size="sm"
-              variant="outline"
+              variant="destructive"
               disabled={!writable || pending}
               onClick={() =>
                 setConfirm({ hostId: props.hostId, action: "clear" })

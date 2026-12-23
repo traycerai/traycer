@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from "react";
 import {
-  ChevronDown,
   Ellipsis,
   PanelLeft,
   PanelRight,
@@ -10,10 +9,6 @@ import {
   Undo2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  ButtonGroup,
-  ButtonGroupSeparator,
-} from "@/components/ui/button-group";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
   DropdownMenu,
@@ -23,7 +18,6 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -109,6 +103,9 @@ export function InspectorShell(props: InspectorShellProps): ReactNode {
           onOpenSettings={() => {
             onExit("open-settings");
           }}
+          onDiscard={() => {
+            onExit("discard");
+          }}
         />
         <TooltipWrapper
           label="Undo"
@@ -148,7 +145,11 @@ export function InspectorShell(props: InspectorShellProps): ReactNode {
             <Redo2 />
           </Button>
         </TooltipWrapper>
-        <DoneButton onExit={onExit} />
+        <DoneButton
+          onDone={() => {
+            onExit("done");
+          }}
+        />
       </div>
       <SessionChangesRow />
       <RelayRow
@@ -156,7 +157,9 @@ export function InspectorShell(props: InspectorShellProps): ReactNode {
           onExit("done");
         }}
       />
-      <div className="min-h-0 flex-1 overflow-auto">{props.children}</div>
+      <div className="relative min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]">
+        {props.children}
+      </div>
     </div>
   );
 }
@@ -165,124 +168,67 @@ export function InspectorShell(props: InspectorShellProps): ReactNode {
 function InspectorMenu(props: {
   readonly dockMode: LayoutDockMode;
   readonly onOpenSettings: () => void;
+  readonly onDiscard: () => void;
 }): ReactNode {
-  return (
-    <DropdownMenu>
-      <TooltipWrapper
-        label="Inspector options"
-        side="bottom"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Inspector options"
-          >
-            <Ellipsis />
-          </Button>
-        </DropdownMenuTrigger>
-      </TooltipWrapper>
-      <DropdownMenuContent align="end" className="w-[min(90vw,13rem)]">
-        <DropdownMenuLabel>Inspector</DropdownMenuLabel>
-        <DropdownMenuRadioGroup
-          value={props.dockMode}
-          onValueChange={(value) => {
-            const entry = DOCK_MODES.find((mode) => mode.mode === value);
-            if (entry !== undefined)
-              useLayoutEditorStore.getState().setDockMode(entry.mode);
-          }}
-        >
-          {DOCK_MODES.map((entry) => (
-            <DropdownMenuRadioItem key={entry.mode} value={entry.mode}>
-              {entry.icon}
-              {entry.label}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={props.onOpenSettings}>
-          <Settings2 />
-          Open Layout settings
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-/**
- * The split `Done ▾`. Done keeps what the session wrote, because it applied
- * live; the menu holds the one way back, behind a confirm.
- */
-function DoneButton(props: {
-  readonly onExit: (reason: InspectorExit) => void;
-}): ReactNode {
-  const { onExit } = props;
   // A boolean the gesture paths maintain, never a selector that serialises the
   // layout triple on every editor-store notification.
   const canDiscard = useLayoutEditorStore((state) => state.dirty);
   const [confirming, setConfirming] = useState(false);
-  // Done's chord is whatever Close tab is bound to: that binding is what the
-  // editor intercepts as Done (`closeLayoutEditorForCloseTabChord`).
-  const closeChord = useShownChord("tab.close");
   return (
     <>
-      <ButtonGroup className="ml-1.5">
-        <Button
-          type="button"
-          size="sm"
-          onClick={() => {
-            onExit("done");
-          }}
+      <DropdownMenu>
+        <TooltipWrapper
+          label="Inspector options"
+          side="bottom"
+          sideOffset={undefined}
+          align={undefined}
         >
-          Done
-        </Button>
-        <ButtonGroupSeparator />
-        <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
               type="button"
-              size="icon-sm"
-              aria-label="Finish or discard layout changes"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Inspector options"
             >
-              <ChevronDown />
+              <Ellipsis />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-[min(90vw,15rem)]">
-            <DropdownMenuItem
-              onSelect={() => {
-                onExit("done");
-              }}
-            >
-              {/* An empty icon slot, not a check: a check reads as a
-                  selected state. It keeps the label on Discard's column. */}
-              <span aria-hidden className="size-4 shrink-0" />
-              Done
-              {closeChord === null ? null : (
-                <DropdownMenuShortcut>
-                  {formatChordForDisplay(closeChord)}
-                </DropdownMenuShortcut>
-              )}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              variant="destructive"
-              disabled={!canDiscard}
-              onSelect={() => {
-                setConfirming(true);
-              }}
-            >
-              <Undo2 />
-              Discard session changes…
-            </DropdownMenuItem>
-            <p className="px-1.5 pb-1 pl-7 text-ui-xs text-muted-foreground">
-              Back to your layout from when you opened the editor.
-            </p>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </ButtonGroup>
+        </TooltipWrapper>
+        <DropdownMenuContent align="end" className="w-[min(90vw,15rem)]">
+          <DropdownMenuLabel>Inspector</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={props.dockMode}
+            onValueChange={(value) => {
+              const entry = DOCK_MODES.find((mode) => mode.mode === value);
+              if (entry !== undefined)
+                useLayoutEditorStore.getState().setDockMode(entry.mode);
+            }}
+          >
+            {DOCK_MODES.map((entry) => (
+              <DropdownMenuRadioItem key={entry.mode} value={entry.mode}>
+                {entry.icon}
+                {entry.label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={props.onOpenSettings}>
+            <Settings2 />
+            Open Layout settings
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            variant="destructive"
+            disabled={!canDiscard}
+            onSelect={() => {
+              setConfirming(true);
+            }}
+          >
+            <Undo2 />
+            Discard session changes…
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       <ConfirmDestructiveDialog
         open={confirming}
         onOpenChange={setConfirming}
@@ -294,9 +240,30 @@ function DoneButton(props: {
         blockedReason={null}
         onConfirm={() => {
           setConfirming(false);
-          onExit("discard");
+          props.onDiscard();
         }}
       />
     </>
+  );
+}
+
+/** Done keeps what the session wrote, because it applied live. */
+function DoneButton(props: { readonly onDone: () => void }): ReactNode {
+  // Done's chord is whatever Close tab is bound to: that binding is what the
+  // editor intercepts as Done (`closeLayoutEditorForCloseTabChord`).
+  const closeChord = useShownChord("tab.close");
+  return (
+    <TooltipWrapper
+      label={
+        closeChord === null ? null : `Done ${formatChordForDisplay(closeChord)}`
+      }
+      side="bottom"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <Button type="button" size="sm" className="ml-1.5" onClick={props.onDone}>
+        Done
+      </Button>
+    </TooltipWrapper>
   );
 }

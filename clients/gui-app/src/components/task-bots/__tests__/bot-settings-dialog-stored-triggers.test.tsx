@@ -23,7 +23,7 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import {
@@ -36,6 +36,12 @@ import {
   opsOf,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
+import { navigateToSettingsSection } from "@/lib/settings-navigation";
+
+vi.mock("@/lib/settings-navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/settings-navigation")>()),
+  navigateToSettingsSection: vi.fn(),
+}));
 
 setupDialogChannelsHooks();
 
@@ -87,6 +93,25 @@ async function openTab(dialog: HTMLElement, user: UserEvent, name: string) {
 }
 
 describe("bot settings dialog stored trigger edits and removals", () => {
+  it("sends a bot with no trigger service to Connectors", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [],
+      descriptors: [],
+      options: [],
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("No services yet")).not.toBeNull();
+    await user.click(
+      within(dialog).getByRole("button", { name: "Open Connectors" }),
+    );
+
+    expect(navigateToSettingsSection).toHaveBeenCalledWith("mcp-servers");
+  });
+
   it("requires explicit removal when the last stored event is unchecked", async () => {
     const existing: ConnectorBindingWrite = {
       ...binding("sentry-binding", "all", [
@@ -221,7 +246,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
     held.resolve();
     server.state.removeGate = null;
     await within(dialog).findByText(
-      "Couldn't save Triggers. Save again to retry.",
+      "Couldn't save triggers. Save again to retry.",
     );
     expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
     expect(saveButton().disabled).toBe(true);
@@ -325,7 +350,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       held.resolve();
 
       await within(dialog).findByText(
-        "Couldn't save Triggers. Save again to retry.",
+        "Couldn't save triggers. Save again to retry.",
       );
       expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
       expect(saveButton().disabled).toBe(true);
@@ -396,7 +421,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       server.state.bindingsFailure = { kind: "unavailable" };
       await refreshBindings();
       const triggers = within(dialog).getByRole("region", { name: "Triggers" });
-      await within(triggers).findByText("Couldn't load Triggers.");
+      await within(triggers).findByText("Couldn't load triggers.");
       expect(triggers.getAttribute("aria-busy")).toBe("true");
       const reads = opsOf(server, "bindings.list").length;
       held.resolve();
@@ -500,7 +525,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       if (read === "unavailable") {
         server.state.bindingsFailure = { kind: "unavailable" };
         await refreshBindings();
-        await within(triggers).findByText("Couldn't load Triggers.");
+        await within(triggers).findByText("Couldn't load triggers.");
       } else {
         await act(async () => {
           await dialogState.queryClient.invalidateQueries({

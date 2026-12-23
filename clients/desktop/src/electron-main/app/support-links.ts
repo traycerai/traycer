@@ -21,7 +21,7 @@ export function buildSupportLinks(): readonly SupportLinkDescriptor[] {
     },
     {
       id: "release-notes",
-      label: "Release Notes",
+      label: "Release notes",
       url: TRAYCER_RELEASE_NOTES_URL,
     },
     {
@@ -31,7 +31,7 @@ export function buildSupportLinks(): readonly SupportLinkDescriptor[] {
     },
     {
       id: "support",
-      label: "Contact Support",
+      label: "Contact support",
       url: TRAYCER_SUPPORT_CONTACT_URL,
     },
   ];

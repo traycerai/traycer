@@ -90,6 +90,6 @@ describe("settings cloud sweep, the scope gate's notice on an account with no co
     expect(
       screen.queryByRole("button", { name: "Start a sandbox" }),
     ).toBeNull();
-    expect(screen.queryByRole("navigation", { name: "Providers" })).toBeNull();
+    expect(screen.queryByTestId("provider-switcher")).toBeNull();
   });
 });

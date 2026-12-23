@@ -40,7 +40,7 @@ const READ_ERROR_STATUS =
  * Settings ▸ Providers ▸ <provider> ▸ CLI & Args ▸ Model list: how long the
  * scoped host waits for this provider to list its models (and commands).
  *
- * Two rows. **Timeout** is a segmented picker. **Same for all providers** is a
+ * Two rows. **Timeout** is a segmented picker. **Use one timeout for all providers** is a
  * switch: on (no value of its own stored for this provider), the picker shows
  * and edits the value every such provider shares (`scope: "all"`, which leaves
  * other providers' own values alone); off, the provider has its own value and
@@ -194,7 +194,7 @@ function CatalogTimeoutRows(props: {
           <Switch
             checked={sameForAll}
             disabled={disabled}
-            aria-label="Same for all providers"
+            aria-label="Use one timeout for all providers"
             onCheckedChange={(checked) => {
               if (state === null) return;
               write(

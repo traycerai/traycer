@@ -25,7 +25,7 @@ export function AppearanceFontRows() {
       <SettingsRow
         row={APPEARANCE.definitions.promptFont}
         control={
-          <div className="flex flex-wrap justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <FontPicker
               value={preferences.promptFontFamily}
               onChange={(promptFontFamily) =>

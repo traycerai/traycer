@@ -185,7 +185,13 @@ const SweepHostRow = memo(function SweepHostRow(props: {
   return (
     <>
       <span ref={rowRef} className="flex min-w-0 items-center">
-        <HostOptionRow host={props.row.host} choiceName={props.name} />
+        <HostOptionRow
+          host={props.row.host}
+          choiceName={props.name}
+          fullName={props.name}
+          wrapName={false}
+          shortId={null}
+        />
       </span>
       {props.row.isDefault ? (
         <SweepCount count={props.currentHostCount} />

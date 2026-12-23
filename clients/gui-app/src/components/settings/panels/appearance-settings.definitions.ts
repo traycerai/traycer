@@ -8,7 +8,8 @@ export const APPEARANCE = defineSettingsSection("appearance", {
   page: {
     availableWhen: alwaysAvailable,
     label: "Appearance",
-    description: "Themes, fonts, and display preferences.",
+    description:
+      "Themes, fonts, and display preferences. Changes save automatically.",
     keywords: [
       "look",
       "style",
@@ -93,7 +94,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     kind: "row",
     group: "startPage",
     search: { anchor: "appearance-start-page-curated" },
-    label: "Traycer team curated wallpapers",
+    label: "Curated wallpapers",
     description: "Downloads when you apply one.",
     availableWhen: alwaysAvailable,
     keywords: ["gallery", "preset", "built in", "download", "art"],

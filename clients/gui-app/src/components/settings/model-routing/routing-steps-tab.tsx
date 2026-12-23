@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import type { FallbackPolicy } from "@traycer/protocol/host/fallback-policy";
 import { Button } from "@/components/ui/button";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Switch } from "@/components/ui/switch";
 import { withStoredNumber } from "@/components/settings/panels/fallback/fallback-behavior-range";
 import { cn } from "@/lib/utils";
@@ -82,6 +83,7 @@ export function RoutingStepsTab(props: {
                       label: waitLabel(minutes),
                     }))}
                     disabled={readOnly}
+                    align="start"
                     onChange={(value) =>
                       onEdit((current) => ({
                         ...current,
@@ -149,6 +151,7 @@ export function RoutingStepsTab(props: {
           value={draft.returnToPreferred}
           options={RETURN_OPTIONS}
           disabled={readOnly}
+          align="end"
           onChange={(value) =>
             onEdit((current) => ({
               ...current,
@@ -158,48 +161,36 @@ export function RoutingStepsTab(props: {
         />
       </div>
       {readOnly ? null : (
-        <div className="flex min-h-9 flex-wrap items-center gap-2">
-          {confirmingReset ? (
-            <>
-              <span className="flex-[1_1_16rem] text-muted-foreground">
-                This turns model routing off and puts the original tiers and
-                steps back.
-              </span>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setConfirmingReset(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => {
-                  setConfirmingReset(false);
-                  onEdit((current) =>
-                    draftFromPolicy(resetRoutingPolicy(), {
-                      ...current,
-                      tiers: [],
-                    }),
-                  );
-                }}
-              >
-                Reset model routing
-              </Button>
-            </>
-          ) : (
-            <Button
-              type="button"
-              variant="link"
-              size="inline"
-              onClick={() => setConfirmingReset(true)}
-            >
-              Reset model routing
-            </Button>
-          )}
-        </div>
+        <>
+          <Button
+            type="button"
+            variant="link"
+            size="inline"
+            className="self-start"
+            onClick={() => setConfirmingReset(true)}
+          >
+            Reset model routing…
+          </Button>
+          <ConfirmDestructiveDialog
+            open={confirmingReset}
+            onOpenChange={setConfirmingReset}
+            title="Reset model routing?"
+            description="This turns off model routing and replaces your tiers and steps with the defaults."
+            cascadeSummary={null}
+            actionLabel="Turn off and reset"
+            isPending={false}
+            blockedReason={null}
+            onConfirm={() => {
+              setConfirmingReset(false);
+              onEdit((current) =>
+                draftFromPolicy(resetRoutingPolicy(), {
+                  ...current,
+                  tiers: [],
+                }),
+              );
+            }}
+          />
+        </>
       )}
     </div>
   );

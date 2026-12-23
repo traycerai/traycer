@@ -88,6 +88,27 @@ describe("theme import flow", () => {
   beforeAll(async () => {
     await import("@/components/settings/themes/theme-import-dialog");
   });
+
+  it.each(["Create theme", "Import theme"] as const)(
+    "offers %s from an empty theme manager",
+    async (action) => {
+      const user = userEvent.setup();
+      renderThemes();
+      await user.click(screen.getByRole("button", { name: "Manage themes" }));
+      const manager = await screen.findByRole("dialog");
+
+      await user.click(within(manager).getByRole("button", { name: action }));
+
+      expect(manager.isConnected).toBe(false);
+      if (action === "Import theme") {
+        expect(
+          await screen.findByRole("dialog", { name: "Import themes" }),
+        ).toBeTruthy();
+      } else {
+        expect(useThemeLibraryStore.getState().draft).not.toBeNull();
+      }
+    },
+  );
   beforeEach(() => {
     resetThemeStores();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(

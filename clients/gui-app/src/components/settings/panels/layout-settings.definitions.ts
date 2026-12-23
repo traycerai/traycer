@@ -24,7 +24,7 @@ export const LAYOUT = defineSettingsSection("layout", {
     availableWhen: alwaysAvailable,
     label: "Layout",
     description:
-      "Choose where tabs, sidebars and controls appear. Changes apply immediately.",
+      "Choose where tabs, sidebars and controls appear. Changes save automatically.",
     keywords: [
       "chrome",
       "customize",

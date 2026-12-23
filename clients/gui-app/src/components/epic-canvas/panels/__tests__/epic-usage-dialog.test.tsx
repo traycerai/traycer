@@ -3325,7 +3325,9 @@ describe("<EpicUsageDialog />", () => {
         renderSurface("dashboard", usageSummaryResponse, undefined);
 
         const stat = await screen.findByTestId("factory-widget-ticketsStat");
-        expect(within(stat).getByText("Not available here yet.")).toBeDefined();
+        expect(
+          within(stat).getByText("Update this host to see this."),
+        ).toBeDefined();
         expect(custom).not.toHaveBeenCalled();
       });
     });

@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useReducer, useRef } from "react";
+import { Pencil } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Kbd } from "@/components/ui/kbd";
 import {
@@ -59,7 +60,7 @@ export interface ChordCaptureCoreProps {
    * passes `null` - unbinding an action is always safe.
    */
   readonly clearResolvesTo: ChordString | null;
-  /** Interpolated into "Rebind {label}" / "Recording new chord for {label}". */
+  /** Interpolated into "Change {label}" / "Recording a new shortcut for {label}". */
   readonly label: string;
   /** Id of a note that describes the binding, for the rebind button. */
   readonly describedBy: string | null;
@@ -153,24 +154,25 @@ export function ChordCaptureCore(props: ChordCaptureCoreProps) {
     return () => node.removeEventListener("blur", handleBlur);
   }, [captureState.capturing]);
 
-  const display = value === null ? "Unbound" : formatChordForDisplay(value);
+  const display =
+    value === null ? "Add shortcut" : formatChordForDisplay(value);
 
   let buttonStateClass: string;
   if (captureState.capturing) {
     buttonStateClass =
-      "border border-primary/70 bg-primary/10 px-2.5 py-1 font-mono text-code-xs font-medium text-primary";
+      "border border-primary/70 bg-primary/10 px-2.5 py-1 text-ui-xs font-medium text-primary";
   } else if (value !== null) {
     buttonStateClass =
       "hover:opacity-75 focus-visible:ring-1 focus-visible:ring-primary/60";
   } else {
     buttonStateClass =
       // muted-fill-ok: the chord chip is delimited by border-border/60
-      "border border-border/60 bg-muted/40 px-2.5 py-1 font-mono text-code-xs font-medium tabular-nums text-muted-foreground hover:bg-foreground/5 focus-visible:border-primary/60";
+      "border border-border/60 bg-muted/40 px-2.5 py-1 text-ui-xs text-muted-foreground hover:bg-foreground/5 focus-visible:border-primary/60";
   }
 
   let buttonContent: ReactNode;
   if (captureState.capturing) {
-    buttonContent = "Press chord…";
+    buttonContent = "Press keys · Esc to cancel";
   } else if (value !== null) {
     buttonContent = (
       <Kbd className="tabular-nums" variant="mono">
@@ -194,14 +196,20 @@ export function ChordCaptureCore(props: ChordCaptureCoreProps) {
         aria-describedby={describedBy ?? undefined}
         aria-label={
           captureState.capturing
-            ? `Recording new chord for ${label}`
-            : `Rebind ${label}`
+            ? `Recording a new shortcut for ${label}`
+            : `${value === null ? "Add shortcut for" : "Change"} ${label}`
         }
         className={cn(
-          "inline-flex min-w-[5rem] items-center justify-end rounded-md outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+          "group/chord inline-flex min-w-[5rem] items-center justify-end rounded-md outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50",
           buttonStateClass,
         )}
       >
+        {captureState.capturing || value === null ? null : (
+          <Pencil
+            aria-hidden
+            className="mr-1.5 size-3 text-muted-foreground opacity-0 group-hover/shortcut:opacity-100 group-focus-visible/chord:opacity-100"
+          />
+        )}
         {buttonContent}
       </button>
       {captureState.conflict !== null ? (

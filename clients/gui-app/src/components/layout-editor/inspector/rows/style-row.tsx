@@ -30,7 +30,7 @@ export function StyleRow(props: {
   readonly description: string | null;
   /** The one key every example writes. */
   readonly styleKey: string;
-  readonly labelPlacement: "end" | "above";
+  readonly labelPlacement: "beside" | "above";
   readonly examples: ReadonlyArray<{
     readonly id: string;
     readonly label: string;
@@ -90,7 +90,7 @@ export function StyleRow(props: {
 function StyleExamples(props: {
   readonly label: string;
   readonly styleKey: string;
-  readonly labelPlacement: "end" | "above";
+  readonly labelPlacement: "beside" | "above";
   readonly examples: ReadonlyArray<{
     readonly id: string;
     readonly label: string;

@@ -30,7 +30,7 @@ export function UsageErrorCard(props: UsageErrorCardProps): ReactNode {
         <p className="font-medium text-destructive">
           {errorHeadline(props.error)}
         </p>
-        <p className="text-muted-foreground">{props.error.message}</p>
+        <p className="text-muted-foreground">{errorCause(props.error)}</p>
       </div>
       <Button
         type="button"
@@ -65,4 +65,14 @@ function errorHeadline(error: Error): string {
     }
   }
   return USAGE_ERROR_HEADLINE;
+}
+
+/**
+ * What the person can use of the cause. A message that opens with the name of
+ * its request is written for the host's log, so it gives the way on instead.
+ */
+function errorCause(error: Error): string {
+  return /^host(\.\w+)+: /.test(error.message)
+    ? "Try again in a moment."
+    : error.message;
 }

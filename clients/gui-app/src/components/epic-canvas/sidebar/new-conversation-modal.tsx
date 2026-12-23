@@ -1187,12 +1187,12 @@ function NewConversationModalDialog(props: {
         <DialogClose asChild>
           <Button
             type="button"
-            variant="muted"
+            variant="ghost"
             size="icon-sm"
             aria-label="Close"
-            className="absolute right-0 top-0 z-10 size-6 -translate-y-1/2 translate-x-1/2 rounded-full border-border/70 bg-popover opacity-70 shadow-sm transition-opacity hover:opacity-100 focus-visible:opacity-100"
+            className="absolute top-2.5 right-2.5 z-10"
           >
-            <XIcon className="size-3.5" />
+            <XIcon />
           </Button>
         </DialogClose>
         <DialogTitle className="sr-only">New bot</DialogTitle>
