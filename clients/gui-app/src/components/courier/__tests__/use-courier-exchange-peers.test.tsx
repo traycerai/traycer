@@ -67,7 +67,7 @@ function setup(
       parentId: BOT,
       title: "Worker",
     }),
-    chatProjection("wrong-host-thread", {
+    chatProjection("moved-thread", {
       chatKind: "thread",
       threadOf: BOT,
       title: "Wrong host",
@@ -156,7 +156,7 @@ describe("useCourierExchangePeers", () => {
     expect(peers.get(THREAD)).toBe(THREAD);
     expect(peers.has("worker")).toBe(false);
     expect(peers.has(BOT)).toBe(false);
-    expect(peers.has("wrong-host-thread")).toBe(false);
+    expect(peers.get("moved-thread")).toBe("moved-thread");
     expect(peers.has("wrong-owner-thread")).toBe(false);
   });
   it("maps the bot and sibling thread from a thread, and omits the current thread", () => {

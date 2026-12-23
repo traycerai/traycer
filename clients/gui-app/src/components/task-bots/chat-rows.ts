@@ -69,11 +69,10 @@ export function taskPanelChatList(
       return "bots";
     case "thread": {
       // Bots lists threads under the task's listed bots alone: live and
-      // settled, not one the host is still moving, and held by the same
-      // host and owner where both are known (`threadListedUnderBot`, the
-      // list's own rule). The parent is read directly, never through this
-      // function, so a record whose thread parent points back at itself, or
-      // round a loop, ends here.
+      // settled, not one the host is still moving, and of the same owner
+      // where both are known (`threadListedUnderBot`, the list's own rule).
+      // The parent is read directly, never through this function, so a record
+      // whose thread parent points back at itself, or round a loop, ends here.
       const botId = threadParentId(chat);
       const bot = botId === null ? null : chatRow(state.chats.byId, botId);
       return bot !== null &&
