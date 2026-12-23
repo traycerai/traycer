@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { readdirSync } from "node:fs";
-import { lstat, open, readdir, rm } from "node:fs/promises";
+import { lstatSync, readdirSync } from "node:fs";
+import { open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { renameWithWindowsRetry } from "./credentials-fs";
 import {
-  readRegularFileBytesNoFollow,
   readRegularFileBytesNoFollowSync,
   type RegularFileBytesRead,
 } from "./host-update-attempt-fs";
@@ -965,59 +964,59 @@ export function evaluateStartupGate(
 }
 
 /**
- * The exact bytes of every bootstrap record an open gate decision depends on
- * (`location.json` and every `migration*.json`), plus their names. Plain data
- * for another realm: a launch boundary that cannot import this module (the
- * spawn broker's worker loads with node builtins only) re-reads these files
- * and refuses on ANY difference - a barrier cannot go up without changing
- * one of them.
+ * Everything on disk an open gate decision depends on: the exact bytes and
+ * names of `location.json` and every `migration*.json` with its previous
+ * revision, and the configured data folder. Plain data for another realm: a
+ * launch boundary that cannot import this module (the spawn broker's worker
+ * loads with node builtins only) re-reads these and refuses on ANY difference.
+ *
+ * The host keeps one capture for many launches, so the same evidence must mean
+ * the same decision: anything new the gate reads belongs here too. Null when
+ * the gate is not open, or the records changed while being captured.
  */
 export type StartupGateEvidence = {
   readonly bootstrapDir: string;
   /** `STARTUP_GATE_EVIDENCE_FILE.source`, so the re-reader lists the same names. */
   readonly namePattern: string;
+  /** The configured data folder, which must stay a directory; null for the default one. */
+  readonly dataRoot: string | null;
   readonly files: readonly {
     readonly name: string;
     readonly content: string;
   }[];
 };
 
+/** The gate never reads `location.prev.json`, so a write to it is no difference. */
 export const STARTUP_GATE_EVIDENCE_FILE =
-  /^(?:location|migration(?:-m-[a-z0-9-]+)?)\.json$/u;
+  /^(?:location|migration(?:-m-[a-z0-9-]+)?(?:\.prev)?)\.json$/u;
 
-export type StartupGateCapture =
-  | { readonly kind: "open"; readonly evidence: StartupGateEvidence }
-  | Extract<StartupGateDecision, { readonly kind: "blocked" }>
-  /** The records could not be read, or changed while being captured. */
-  | { readonly kind: "unstable" };
-
-/**
- * Evaluates the gate between two reads of the evidence, so a record that
- * changes around the decision is `unstable`, never evidence of an open gate.
- * The folder also holds one admission entry per process and can be large, so
- * it is listed off the calling thread; only the gate's own few record reads
- * are synchronous.
- */
-export async function captureStartupGateEvidence(
+export function captureStartupGateEvidence(
   input: StartupGateInput,
-): Promise<StartupGateCapture> {
+): StartupGateEvidence | null {
   const bootstrapDir = dataBootstrapDirOf(input);
-  const before = await readEvidenceFiles(bootstrapDir);
-  const decision = evaluateStartupGate(input);
-  if (decision.kind === "blocked") return decision;
-  if (before === null) return { kind: "unstable" };
-  const after = await readEvidenceFiles(bootstrapDir);
-  if (after === null || canonicalJson(before) !== canonicalJson(after)) {
-    return { kind: "unstable" };
-  }
-  return {
-    kind: "open",
-    evidence: {
-      bootstrapDir,
-      namePattern: STARTUP_GATE_EVIDENCE_FILE.source,
-      files: after,
-    },
-  };
+  const before = readEvidenceFiles(bootstrapDir);
+  if (before === null || evaluateStartupGate(input).kind !== "open")
+    return null;
+  const after = readEvidenceFiles(bootstrapDir);
+  return after !== null && canonicalJson(before) === canonicalJson(after)
+    ? {
+        bootstrapDir,
+        namePattern: STARTUP_GATE_EVIDENCE_FILE.source,
+        dataRoot: configuredDataRootOf(after),
+        files: after,
+      }
+    : null;
+}
+
+function configuredDataRootOf(
+  files: StartupGateEvidence["files"],
+): string | null {
+  const location = files.find(
+    (file) => file.name === DATA_LOCATION_RECORD_FILENAME,
+  );
+  return location === undefined
+    ? null
+    : dataLocationRecordSchema.parse(JSON.parse(location.content)).root;
 }
 
 function dataBootstrapDirOf(input: StartupGateInput): string {
@@ -1033,22 +1032,23 @@ function dataBootstrapDirOf(input: StartupGateInput): string {
  * regular file, or any read failure - including an entry vanishing between
  * listing and reading - is null: nothing can be vouched for.
  */
-async function readEvidenceFiles(
+function readEvidenceFiles(
   bootstrapDir: string,
-): Promise<StartupGateEvidence["files"] | null> {
+): StartupGateEvidence["files"] | null {
   try {
-    const stats = await lstat(bootstrapDir);
+    const stats = lstatSync(bootstrapDir);
     if (stats.isSymbolicLink() || !stats.isDirectory()) return null;
   } catch (error) {
     return errorCode(error) === "ENOENT" ? [] : null;
   }
   const files: { name: string; content: string }[] = [];
   try {
-    const names = (await readdir(bootstrapDir))
-      .filter((name) => STARTUP_GATE_EVIDENCE_FILE.test(name))
-      .sort();
-    for (const name of names) {
-      const read = await readRegularFileBytesNoFollow(join(bootstrapDir, name));
+    for (const name of readdirSync(bootstrapDir).sort()) {
+      if (!STARTUP_GATE_EVIDENCE_FILE.test(name)) continue;
+      const read = readRegularFileBytesNoFollowSync(
+        join(bootstrapDir, name),
+        undefined,
+      );
       if (read.kind !== "bytes") return null;
       files.push({ name, content: read.bytes.toString("utf8") });
     }
