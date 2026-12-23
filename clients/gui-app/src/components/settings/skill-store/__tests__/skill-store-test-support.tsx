@@ -1382,6 +1382,25 @@ export async function openNeedsApproval(): Promise<HTMLElement> {
   return screen.findByRole("region", { name: "Needs approval" });
 }
 
+/** The Settings tab, once it has drawn what the store holds. */
+export async function openSettingsTab(): Promise<void> {
+  await openPageTab("Settings");
+  await screen.findByRole("switch", { name: "Skills" });
+}
+
+/** What a select offers, top to bottom, closed again. */
+export async function optionsOf(
+  user: UserEvent,
+  select: HTMLElement,
+): Promise<string[]> {
+  await user.click(select);
+  const options = screen
+    .getAllByRole("option")
+    .map((option) => option.textContent);
+  await user.keyboard("{Escape}");
+  return options;
+}
+
 const NEEDS_APPROVAL_HEADER_BUTTONS: ReadonlySet<string> = new Set([
   "Decline",
   "Accept",
