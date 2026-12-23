@@ -7,7 +7,6 @@ import {
 } from "react";
 import {
   GITHUB_ACCOUNT_COPY as COPY,
-  GITHUB_UNLINK_COST,
   githubAccountActions,
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
@@ -15,7 +14,6 @@ import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import { useOpenLink } from "@/lib/links/open-link";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { ConnectorReturnControls } from "./connector-return-controls";
 import { ConnectorMark } from "./connector-mark";
 
@@ -204,7 +202,7 @@ function AccountRow({
   );
 }
 
-function GithubPerson({
+function GithubLinkOffer({
   connection,
   pending,
   onPress,
@@ -213,58 +211,29 @@ function GithubPerson({
   readonly onPress: () => void;
   readonly connection: GithubConnection;
 }) {
-  const [confirm, setConfirm] = useState<string | null>(null);
   const github = connection.row?.github;
   if (!github) return null;
   // Link my account belongs to a connected row.
   if (
-    !github.personLinked &&
+    github.personLinked ||
     !github.accounts.some((account) => account.status === "connected")
   )
     return null;
   return (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        disabled={connection.busy}
-        onClick={() => {
-          if (connection.busy) return;
-          if (github.personLinked) setConfirm(github.selectionVersion);
-          else {
-            onPress();
-            connection.link();
-          }
-        }}
-      >
-        {pending ? <MutedAgentSpinner /> : null}
-        {github.personLinked ? COPY.confirmUnlink : COPY.link}
-      </Button>
-      {github.personLinked ? (
-        <ConfirmDestructiveDialog
-          open={confirm === github.selectionVersion}
-          onOpenChange={(open) => {
-            if (!open) setConfirm(null);
-          }}
-          title={
-            github.viewerLogin
-              ? COPY.unlinkTitleFor(github.viewerLogin)
-              : COPY.unlinkTitle
-          }
-          description={GITHUB_UNLINK_COST}
-          actionLabel={COPY.confirmUnlink}
-          isPending={connection.busy}
-          cascadeSummary={null}
-          blockedReason={null}
-          onConfirm={() => {
-            setConfirm(null);
-            onPress();
-            connection.unlink();
-          }}
-        />
-      ) : null}
-    </>
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      disabled={connection.busy}
+      onClick={() => {
+        if (connection.busy) return;
+        onPress();
+        connection.link();
+      }}
+    >
+      {pending ? <MutedAgentSpinner /> : null}
+      {COPY.link}
+    </Button>
   );
 }
 
@@ -329,7 +298,7 @@ export function GithubConnectorRow({
           ) : (
             <>
               {!focused ? (
-                <GithubPerson
+                <GithubLinkOffer
                   connection={connection}
                   pending={pending === "person"}
                   onPress={() => setPressed("person")}

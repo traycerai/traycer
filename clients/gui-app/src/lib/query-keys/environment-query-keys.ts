@@ -8,6 +8,9 @@ export const environmentQueryKeys = {
       userId,
       viewerId,
     ] as const,
+  /** The person's own GitHub link, which belongs to no environment. */
+  githubPersonLink: (viewerId: string) =>
+    ["environment", "github-person-link", viewerId] as const,
   personalForMove: (viewerId: string) =>
     ["environment", "move", "personal", viewerId] as const,
   /**

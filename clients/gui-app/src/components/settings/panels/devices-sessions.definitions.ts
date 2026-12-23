@@ -15,6 +15,8 @@ export const DEVICES = defineSettingsSection("devices", {
       "account",
       "revoke",
       "login",
+      "github",
+      "unlink",
     ],
   },
 });
