@@ -4,7 +4,7 @@
  * open themselves, so the notice there depends on what Traycer cloud says.
  *
  * Real: the coordinator, the session registry, the host directory and the host
- * client's routing. Faked: the cloud's answer, the router and `sonner`.
+ * client's routing and queueing. Faked: the cloud's answer, the router and `sonner`.
  */
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -20,6 +20,7 @@ import {
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { HostRpcRegistry } from "@/lib/host";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
   __getOpenEpicRegistryForTests,
   handleHostIds,
@@ -29,6 +30,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useTabsStore } from "@/stores/tabs/store";
 
@@ -99,6 +104,7 @@ function installCloud(answer: () => Promise<TaskContextResult>) {
         },
       },
     }),
+    schedulingPolicy: hostRpcSchedulingPolicy,
     invalidator: { invalidateHostScope: () => undefined },
     findHostById: (id) => (id === poolEntry.hostId ? poolEntry : null),
   });
@@ -109,8 +115,8 @@ function installCloud(answer: () => Promise<TaskContextResult>) {
   return asked;
 }
 
-/** An open task the computer owned by `owner` serves, then closes. */
-async function computerRefuses(owner: HostOwnerPrincipal): Promise<void> {
+/** Opens the task on the computer owned by `owner`. */
+function openTask(owner: HostOwnerPrincipal): OpenEpicStoreHandle {
   mocks.computer.current = { ...remoteEntry(COMPUTER_ID, null), owner };
   const handle = openStoreForTestAtHost(
     {
@@ -122,34 +128,63 @@ async function computerRefuses(owner: HostOwnerPrincipal): Promise<void> {
     COMPUTER_ID,
   );
   handleHostIds.set(handle, COMPUTER_ID);
-  __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => handle);
-  useEpicCanvasStore.setState({
-    tabsById: {
-      [TAB_ID]: { tabId: TAB_ID, epicId: EPIC_ID, name: "Synthetic task" },
-    },
-    canvasByTabId: { [TAB_ID]: createEmptyCanvas() },
-    openTabOrder: [TAB_ID],
-    activeTabId: TAB_ID,
-    mostRecentTabIdByEpicId: { [EPIC_ID]: TAB_ID },
-    artifactTreeByEpicId: { [EPIC_ID]: [] },
+  act(() => {
+    __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => handle);
+    useEpicCanvasStore.setState({
+      tabsById: {
+        [TAB_ID]: { tabId: TAB_ID, epicId: EPIC_ID, name: "Synthetic task" },
+      },
+      canvasByTabId: { [TAB_ID]: createEmptyCanvas() },
+      openTabOrder: [TAB_ID],
+      activeTabId: TAB_ID,
+      mostRecentTabIdByEpicId: { [EPIC_ID]: TAB_ID },
+      artifactTreeByEpicId: { [EPIC_ID]: [] },
+    });
+    const ref = { kind: "epic" as const, id: TAB_ID };
+    useTabsStore.setState({
+      version: 2,
+      items: [{ kind: "tab", id: `tab:epic:${TAB_ID}`, ref }],
+      activeItemId: `tab:epic:${TAB_ID}`,
+      stripOrder: [ref],
+      systemTabs: { history: null, settings: null },
+    });
   });
-  const ref = { kind: "epic" as const, id: TAB_ID };
-  useTabsStore.setState({
-    version: 2,
-    items: [{ kind: "tab", id: `tab:epic:${TAB_ID}`, ref }],
-    activeItemId: `tab:epic:${TAB_ID}`,
-    stripOrder: [ref],
-    systemTabs: { history: null, settings: null },
-  });
+  return handle;
+}
+
+/** The open task's session reports `signal`, and its tab closes. */
+async function closes(
+  handle: OpenEpicStoreHandle,
+  signal: Partial<OpenEpicState>,
+): Promise<void> {
+  act(() => handle.store.setState(signal));
+  await waitFor(() =>
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+  );
+}
+
+/** An open task the computer owned by `owner` serves, then closes. */
+async function computerRefuses(owner: HostOwnerPrincipal): Promise<void> {
+  const handle = openTask(owner);
   render(
     <QueryClientProvider client={new QueryClient()}>
       <EpicAccessCoordinator />
     </QueryClientProvider>,
   );
-  act(() => handle.store.setState({ accessLost: true }));
-  await waitFor(() =>
-    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
-  );
+  await closes(handle, { accessLost: true });
+}
+
+/** Lets everything that waits for `answer` run, without real time passing. */
+async function deliver(
+  answer: PromiseWithResolvers<TaskContextResult>,
+  result: TaskContextResult,
+): Promise<void> {
+  vi.useFakeTimers();
+  await act(async () => {
+    answer.resolve(result);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  vi.useRealTimers();
 }
 
 function reset(): void {
@@ -168,6 +203,7 @@ describe("the notice when a computer closes a task", () => {
     signIn("user-1");
   });
   afterEach(() => {
+    vi.useRealTimers();
     cleanup();
     reset();
   });
@@ -222,11 +258,45 @@ describe("the notice when a computer closes a task", () => {
     await computerRefuses(TEAM);
     await waitFor(() => expect(asked).toHaveBeenCalled());
     act(() => signIn("user-2"));
-    await act(async () => {
-      answer.resolve(FOUND);
-      await answer.promise;
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    await deliver(answer, FOUND);
     expect(mocks.toastInfo).not.toHaveBeenCalled();
+  });
+
+  it("answers a second refusal only from a question asked after it", async () => {
+    const first = Promise.withResolvers<TaskContextResult>();
+    const second = Promise.withResolvers<TaskContextResult>();
+    const answers = [first.promise, second.promise];
+    const asked = installCloud(
+      () => answers.shift() ?? Promise.reject(new Error("asked too often")),
+    );
+    await computerRefuses(TEAM);
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+    await closes(openTask(TEAM), { accessLost: true });
+
+    await deliver(first, FOUND);
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(mocks.toastInfo).not.toHaveBeenCalled();
+
+    await deliver(second, { status: "unknown", reason: "denied" });
+    expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith(
+      LOST,
+      TOAST_OPTIONS,
+    );
+  });
+
+  it("keeps the notice of a deletion when a refusal's answer comes after it", async () => {
+    const answer = Promise.withResolvers<TaskContextResult>();
+    const asked = installCloud(() => answer.promise);
+    await computerRefuses(TEAM);
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    await closes(openTask(TEAM), {
+      epicDeleted: { deletedByTraycerUserId: "", deletedByDisplayName: null },
+    });
+
+    await deliver(answer, FOUND);
+    expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith(
+      'Task "Synthetic task" was deleted',
+      TOAST_OPTIONS,
+    );
   });
 });
