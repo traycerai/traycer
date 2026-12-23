@@ -1,5 +1,5 @@
 // The boot-family GALLERY: renders every face a launch can show, screenshots
-// each one, and reads the card's box so "one geometry across the launch" is a
+// each one, and reads its box, so "nothing moves across the launch" is a
 // measured claim rather than a described one.
 //
 // Manual instrument, not a CI gate. Run it when touching the boot-card family:
@@ -7,21 +7,16 @@
 //   bun scripts/host-boot-family-gallery-browser.mjs [--out DIR] [--dark] [--viewport WxH]
 //
 // It writes `<face>.png` (and `<face>.dark.png` with --dark) into DIR (default:
-// a fresh temp dir, printed), then prints one row per face: the card's left,
-// top, width and height in CSS px at deviceScaleFactor 1, and whether the face
-// is drawn through the shared `HostBootCard`. The rows a reader should expect:
+// a fresh temp dir, printed), then prints one row per face: the measured box's
+// left, top, width and height in CSS px at deviceScaleFactor 1. What to expect:
 //
-//  - every family face has the SAME width (the shared card's `max-w-sm`) and
-//    the SAME left edge - the card does not change shape as the launch hands
-//    off between surfaces;
-//  - the WAIT faces (runtime, attach, restoring, narrator-idle) additionally
-//    share the same top and height - the card does not MOVE between them;
+//  - every WAIT face (runtime, attach, restoring, narrator-wait, narrator-slow)
+//    draws the bare mark in the SAME box: the mark does not move between
+//    surfaces, nor when Retry and Open settings appear under it;
+//  - every CARD face has the SAME width and left edge (`HostBootCard`);
 //  - the `dialog` face is the CONTROL: a different, wider box on purpose. A
-//    run in which it matches the family is a run from an instrument that
-//    cannot see width, and its table means nothing.
-//
-// Structure copied from `window-host-modal-alignment-browser.mjs` (vite +
-// headless Chrome over CDP).
+//    run in which it matches the cards is a run from an instrument that cannot
+//    see width, and its table means nothing.
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -37,8 +32,7 @@ const FACES = [
   "runtime",
   "attach",
   "restoring",
-  "narrator-idle",
-  "narrator-lane",
+  "narrator-wait",
   "narrator-slow",
   "narrator-failed",
   "narrator-no-host",
@@ -47,16 +41,14 @@ const FACES = [
   "gate-removed",
   "dialog",
 ];
-/**
- * The faces that must not MOVE relative to one another (same top + height):
- * every healthy wait before a stage reports a percentage. `narrator-lane` is
- * deliberately not here: its lane reports 42%, so it draws the progress bar
- * the others have no position for, and is taller by that bar and its row
- * gap.
- * `narrator-slow` is not here either: it grows a Retry action row, which is a
- * real state change on its own clock, not a hand-off.
- */
-const WAIT_FACES = new Set(["runtime", "attach", "restoring", "narrator-idle"]);
+/** The faces that draw the bare mark, which must not move between them. */
+const WAIT_FACES = new Set([
+  "runtime",
+  "attach",
+  "restoring",
+  "narrator-wait",
+  "narrator-slow",
+]);
 
 const args = process.argv.slice(2);
 const dark = args.includes("--dark");
@@ -184,16 +176,21 @@ try {
 
   const rows = [];
   for (const theme of dark ? ["light", "dark"] : ["light"]) {
+    // The app's theme applier follows the system preference and would undo a
+    // class set on the page.
+    await client.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-color-scheme", value: theme }],
+    });
     for (const face of FACES) {
-      const url = `${baseUrl}?face=${face}${theme === "dark" ? "&theme=dark" : ""}`;
+      const url = `${baseUrl}?face=${face}`;
       await client.send("Page.navigate", { url });
       await waitFor(
         client,
         `face ${face} to be painted`,
         `Boolean(document.querySelector('[data-gallery-face="${face}"]')) &&
-         Boolean(document.querySelector('[data-testid="window-host-modal"], [data-surface="host-boot-card"]'))`,
+         Boolean(document.querySelector('[data-testid="window-host-modal"], [data-surface="host-boot-card"], [data-testid="brand-entrance"]'))`,
       );
-      // Radix animates the dialog in; the startup card fades in. A rect read
+      // Radix animates the dialog in and the mark's pieces arrive. A rect read
       // mid-transform is a position the user never sees.
       await evaluate(client, `new Promise((r) => setTimeout(r, 700))`);
       const measured = await evaluate(
@@ -201,7 +198,8 @@ try {
         `(() => {
           const card =
             document.querySelector('[data-testid="window-host-modal"]') ??
-            document.querySelector('[data-surface="host-boot-card"]');
+            document.querySelector('[data-surface="host-boot-card"]') ??
+            document.querySelector('[data-testid="brand-entrance"]');
           const band = document.querySelector('[data-gallery-header-band]');
           const r = card.getBoundingClientRect();
           const round = (n) => Number(n.toFixed(1));
@@ -268,7 +266,7 @@ try {
             centerY: round(r.top + r.height / 2),
             bandHeight: band === null ? null : round(band.getBoundingClientRect().height),
             // By LABEL, not by testid: the escape hatch is a user-facing
-            // promise ("Open settings" is on every card), and each surface
+            // promise (on every card, and on a slow wait), and each surface
             // carries it under its own testid.
             openSettings: Array.from(document.querySelectorAll('button')).filter(
               (b) => b.textContent.trim() === 'Open settings',
@@ -335,33 +333,42 @@ try {
     );
   }
 
-  const family = rows.filter((row) => row.face !== "dialog");
+  const cards = rows.filter(
+    (row) => row.face !== "dialog" && !WAIT_FACES.has(row.face),
+  );
   const control = rows.filter((row) => row.face === "dialog");
-  const widths = new Set(family.map((row) => row.width));
-  const lefts = new Set(family.map((row) => row.left));
+  const widths = new Set(cards.map((row) => row.width));
+  const lefts = new Set(cards.map((row) => row.left));
   const controlSeesWidth = control.every((row) => !widths.has(row.width));
-  const waits = family.filter((row) => WAIT_FACES.has(row.face));
+  const waits = rows.filter((row) => WAIT_FACES.has(row.face));
   const waitBoxes = new Set(
-    waits.map((row) => `${row.theme}:${row.top}:${row.height}`),
+    waits.map(
+      (row) => `${row.theme}:${row.left}:${row.top}:${row.width}:${row.height}`,
+    ),
   );
   const waitBoxesPerTheme = dark ? 2 : 1;
-  const everyFamilyShared = family.every((row) => row.sharedCard);
-  const everyFamilyHasSettings = family.every((row) => row.openSettings >= 1);
+  const notShared = cards.filter((row) => !row.sharedCard);
+  const waitsOnCard = waits.filter((row) => row.sharedCard);
+  const withoutSettings = rows.filter(
+    (row) =>
+      (row.face === "narrator-slow" || !WAIT_FACES.has(row.face)) &&
+      row.openSettings === 0,
+  );
   const findings = [];
   if (!controlSeesWidth) {
     findings.push(
-      "CONTROL FAILED: the dialog measures the same width as the family - the instrument cannot see width; ignore this table.",
+      "CONTROL FAILED: the dialog measures the same width as the cards - the instrument cannot see width; ignore this table.",
     );
   }
   if (widths.size !== 1) {
-    findings.push(`family widths differ: ${[...widths].join(", ")}`);
+    findings.push(`card widths differ: ${[...widths].join(", ")}`);
   }
   if (lefts.size !== 1) {
-    findings.push(`family left edges differ: ${[...lefts].join(", ")}`);
+    findings.push(`card left edges differ: ${[...lefts].join(", ")}`);
   }
   if (waitBoxes.size !== waitBoxesPerTheme) {
     findings.push(
-      `wait faces do not share one box (top:height): ${[...waitBoxes].join(", ")}`,
+      `wait faces do not share one box (left:top:width:height): ${[...waitBoxes].join(", ")}`,
     );
   }
   const unreachable = rows.filter(
@@ -377,26 +384,18 @@ try {
         .join(", ")}`,
     );
   }
-  if (!everyFamilyShared) {
-    findings.push(
-      `not drawn through HostBootCard: ${family
-        .filter((row) => !row.sharedCard)
-        .map((row) => row.face)
-        .join(", ")}`,
-    );
-  }
-  if (!everyFamilyHasSettings) {
-    findings.push(
-      `Open settings missing on: ${family
-        .filter((row) => row.openSettings === 0)
-        .map((row) => row.face)
-        .join(", ")}`,
-    );
+  for (const [label, offenders] of [
+    ["not drawn through HostBootCard", notShared],
+    ["a wait drawn as a card", waitsOnCard],
+    ["Open settings missing on", withoutSettings],
+  ]) {
+    if (offenders.length === 0) continue;
+    findings.push(`${label}: ${offenders.map((row) => row.face).join(", ")}`);
   }
   console.log("");
   if (findings.length === 0) {
     console.log(
-      `OK: ${family.length} family faces share one card (width ${[...widths][0]}, left ${[...lefts][0]}); ${waits.length} wait faces share one box; control differs (${control.map((r) => r.width).join("/")}).`,
+      `OK: ${waits.length} wait faces share one box; ${cards.length} cards share one width (${[...widths][0]}) and left edge (${[...lefts][0]}); control differs (${control.map((r) => r.width).join("/")}).`,
     );
   } else {
     for (const finding of findings) console.log(`FINDING: ${finding}`);
@@ -416,6 +415,7 @@ try {
 
 async function findChrome() {
   const candidates = [
+    ...(process.env.CHROME_BIN ? [process.env.CHROME_BIN] : []),
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
     "/usr/bin/google-chrome",

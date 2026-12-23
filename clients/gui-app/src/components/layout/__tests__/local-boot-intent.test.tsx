@@ -7,7 +7,14 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -395,34 +402,11 @@ describe("local-boot intent", () => {
       </RunnerHostProvider>,
     );
 
-    // The surface settles on the non-local wait: the window narrator comes up
-    // - the positive proof this reached its non-local settled state.
-    //
-    // EITHER presentation counts as the anchor. This stack mounts the real
-    // gate, so which form the narrator takes depends on whether the gate is
-    // still blocking - a detail this fixture is not about, and pinning one
-    // testid here would turn a settle anchor into an accidental presentation
-    // assertion that goes vacuous when the other form renders.
-    await waitFor(() => {
-      expect(
-        screen.queryByTestId("window-host-modal") ??
-          screen.queryByTestId("window-host-startup-card"),
-      ).toBeTruthy();
-    });
-    // WHAT THIS FENCE IS ABOUT, and what it is not. It is about ARMING: the
-    // local lifecycle's two calls below belong to a machine the user is not
-    // pointed at, and neither may run. It is NOT about the card. An earlier
-    // version of this fixture also pinned the card as bodiless for a remote
-    // target - no spinner, no "Starting Traycer…" - and that pin was the
-    // reported launch: the narrator's card rendering as nothing but the
-    // `Open settings` link for exactly this selection, while the two boot
-    // surfaces before it (which cannot know the target) drew the full card.
-    // The card is drawn now, whatever the target: the same idle heading the
-    // surfaces before it use, which names no machine.
-    // What the card must still NOT do is offer a host-management action
-    // against this machine: nothing has failed and nothing is slow, so there
-    // is no Retry of any kind on it.
-    expect(screen.queryByTestId("window-host-modal-retry")).toBeNull();
+    // The launch mark on screen is the proof this settled on the non-local wait.
+    // Nothing has failed and nothing is slow, so it offers no action against
+    // this machine.
+    const wait = await screen.findByTestId("window-host-startup-wait");
+    expect(within(wait).queryByRole("button")).toBeNull();
     expect(screen.queryByTestId("local-host-provisioning-retry")).toBeNull();
     // The two calls the blocker was about: both belong to a machine the user
     // is not pointed at, and neither may run.

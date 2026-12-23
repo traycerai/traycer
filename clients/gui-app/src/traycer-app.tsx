@@ -230,17 +230,16 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
     });
   }, [router]);
   // THE FIRST of a launch's three boot surfaces - see
-  // `HostRuntimeBootFallback` for why it is the same card as the other two and
+  // `HostRuntimeBootFallback` for why it draws what the other two draw and
   // why it reserves the header's slot.
   const hostRuntimeFallback = useMemo(
     () => (
       <HostRuntimeBootFallback
-        onConfigureShell={configureShell}
         onOpenSettings={openSettings}
         onMenuOpenSettings={openSettingsFromMenu}
       />
     ),
-    [configureShell, openSettings, openSettingsFromMenu],
+    [openSettings, openSettingsFromMenu],
   );
 
   return (

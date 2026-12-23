@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { centreOf, fixture } from "./support/fixtures.ts";
 
-// The boot card's escape hatch must survive its own surface being replaced
+// The launch screen's escape hatch must survive its own surface being replaced
 // mid-press.
 //
 // WHY A BROWSER GATE. The defect is an input-dispatch fact, not a React fact:
@@ -13,7 +13,7 @@ import { centreOf, fixture } from "./support/fixtures.ts";
 // the broken build. This presses with real mouse input, swaps the surface while
 // the button is held, releases, and counts.
 //
-// Reproduced from a CDP capture of a real user press on the shipped card:
+// Reproduced from a CDP capture of a real user press on the shipped screen:
 // pointerdown/mousedown on `host-boot-open-settings`, mouseup 198ms later on
 // the tree that replaced it, and no click event at all.
 
@@ -21,11 +21,15 @@ const BUTTON = '[data-testid="host-boot-open-settings"]';
 
 test.use({ viewport: { width: 1200, height: 900 } });
 
-async function openBootCard(page: Page): Promise<void> {
+/** The escape hatch appears once the launch has been slow, so skip ahead to it. */
+async function openSlowLaunch(page: Page): Promise<void> {
+  await page.clock.install();
   await page.goto(fixture("boot-escape-hatch-press"));
   await page.waitForFunction(
-    `document.querySelector(${JSON.stringify(BUTTON)}) !== null && typeof window.__bootEscapeHatchProbe === "object"`,
+    'typeof window.__bootEscapeHatchProbe === "object"',
   );
+  await page.clock.fastForward(10_000);
+  await page.locator(BUTTON).waitFor();
 }
 
 function activations(page: Page): Promise<unknown> {
@@ -62,7 +66,7 @@ function seenEvents(page: Page): Promise<unknown> {
 test("an ordinary click activates the escape hatch exactly once", async ({
   page,
 }) => {
-  await openBootCard(page);
+  await openSlowLaunch(page);
   // Recorded so the assertion below runs after the release has produced its
   // click: a double fire (press-start AND click both activating) would land
   // there, and reading the count any earlier would miss it.
@@ -90,7 +94,7 @@ test("an ordinary click activates the escape hatch exactly once", async ({
 test("a press activates the escape hatch even when the boot surface is replaced before the release", async ({
   page,
 }) => {
-  await openBootCard(page);
+  await openSlowLaunch(page);
 
   // Press, replace the surface under the held pointer, release. Before the
   // fix this was 0: Chromium emitted no click, so `onClick` never ran.
@@ -124,7 +128,7 @@ test("a press activates the escape hatch even when the boot surface is replaced 
 test("a secondary-button press does not activate the escape hatch", async ({
   page,
 }) => {
-  await openBootCard(page);
+  await openSlowLaunch(page);
   // Press-start activation must not turn a right-click into a navigation. The
   // negative needs a positive to stand on: `auxclick` is what Chromium emits
   // once a non-primary press has been fully dispatched (down, up, then this),

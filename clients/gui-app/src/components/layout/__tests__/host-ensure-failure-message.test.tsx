@@ -346,7 +346,8 @@ function installAuthFetch(): () => void {
 function narratorSurface(): HTMLElement | null {
   return (
     screen.queryByTestId("window-host-modal") ??
-    screen.queryByTestId("window-host-startup-card")
+    screen.queryByTestId("window-host-startup-card") ??
+    screen.queryByTestId("window-host-startup-wait")
   );
 }
 

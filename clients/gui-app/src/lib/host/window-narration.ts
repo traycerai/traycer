@@ -762,11 +762,11 @@ export function deriveWindowNarration(
     // `LOCAL_EXPECTED_OUTAGE_CEILING_MS` (15 minutes), far past the authority's
     // 20-second hold, so anything it hides it can hide for the whole outage. On
     // `offline` there is nothing to hide - over a mounted app the start draws
-    // nothing, and on a blocked window the startup card carries the same
-    // recovery, promoting to Retry + Open settings at
-    // `LOCAL_HOST_SLOW_START_THRESHOLD_MS` and adding Report issue once the
-    // install settles in failure - and "Starting Traycer…" is the truer
-    // sentence while the boot is genuinely running. `update-host` is the
+    // nothing, and on a blocked window the startup wait carries the same
+    // recovery, offering Retry + Open settings at
+    // `LOCAL_HOST_SLOW_START_THRESHOLD_MS` and becoming the failure card once
+    // the install settles in failure - and still waiting is the truer picture
+    // while the boot is genuinely running. `update-host` is the
     // opposite: a version fix the user could walk NOW (arm 2 of the scan - an
     // incompatible OTHER host while the target cycles), and a local restart is
     // not a reason to withhold it for a quarter of an hour.

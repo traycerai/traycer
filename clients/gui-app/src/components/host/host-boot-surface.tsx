@@ -1,83 +1,97 @@
-import type { ReactNode } from "react";
-import { HostBootCard } from "@/components/centered-card";
-import { LocalHostLoadingContent } from "@/components/local-host-loading";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { BrandEntrance } from "@/components/auth/brand-entrance";
+import { LOCAL_HOST_SLOW_START_THRESHOLD_MS } from "@/components/host/host-provisioning-controller";
+import { useBootWaitElapsedMs } from "@/components/host/use-boot-wait";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { usePressStartActivation } from "@/lib/host/press-start-activation";
 
 /**
- * The WHOLE boot card - mark, headline, details disclosure and
- * `Open settings` - for the phases that precede the window narrator.
+ * What a launch shows while it waits: the animated Traycer mark, and nothing
+ * else.
  *
- * It is the narrator's own healthy body (`LocalHostLoadingContent`) with no
- * lane, drawn in the shared card. Not "the same headline and controls" - the
- * SAME BODY, so the card the runtime fallback draws before the router exists
- * is, to the pixel, the card the narrator draws before a lane reports: same
- * box, same rows. Across a healthy launch only the sentence changes, plus the
- * progress bar while a stage reports a percentage. There is deliberately
- * no `message` prop: every wait face says the body's idle heading
- * (`HOST_PROGRESS_IDLE_HEADING`) until a lane says something new, and a prop
- * would be a way for one phase to say it differently.
+ * A launch crosses three React trees that each draw this - the runtime
+ * fallback, the gate's attach and auth-restore covers, and the window
+ * narrator's cold start - so every wait looks the same and a hand-off between
+ * them is invisible.
  *
- * WHY THE CONTROLS ARE HERE AND NOT ONLY ON THE LAST CARD. A launch crosses
- * three surfaces, and only the last one used to carry `Show details` and
- * `Open settings`; the first two were bare. So the card visibly GREW controls
- * partway through a wait, which reads as a different dialog replacing the
- * first rather than one surface progressing - the "why do we have these 2
- * modals" report.
- *
- * Both controls are genuinely LIVE here, which is why they are rendered rather
- * than stubbed disabled:
- *
- *  - `Show details` reads `traycer host status` through the runner host, which
- *    is mounted well above this surface. It self-hides on a shell with no CLI
- *    (web/mobile have no bootstrap log to show), which is the one honest
- *    absence in this family - see `BootstrapLogDisclosure`.
- *  - `Open settings` navigates the router instance, which exists from app
- *    construction even before `RouterProvider` mounts, so a navigation made on
- *    the earliest phase commits (measured: `router.navigate` sets the location
- *    on an unmounted router) and Settings bypasses the readiness gate - a user
- *    staring at a stuck launch can still reach the page that fixes it. That is
- *    the escape hatch this family must never lose, and it has been lost twice:
- *      1. the press never became a CLICK, because this card is replaced
- *         mid-press (`usePressStartActivation`);
- *      2. the committed route was then overwritten by the desktop's restored
- *         route, because the route observer did not exist this early
- *         (`TabNavigationRouteBridge`, now mounted above `HostRuntimeProvider`).
- *    Both were invisible from inside this file: the card looked unchanged
- *    either way. Changing how this button activates, or where that bridge
- *    mounts, reopens one of them.
+ * `Open settings` appears once the wait has lasted
+ * {@link LOCAL_HOST_SLOW_START_THRESHOLD_MS}, or as soon as there is a retry to
+ * offer. It must never be removed: the gate frame's header has no navigation
+ * and runtime startup can fail without reporting it, so on a stuck launch it is
+ * the only route on screen to the page that fixes it. The timer is this
+ * surface's own because no other clock covers every phase: the local host's
+ * slow stage says nothing about a remote target or about the phases before the
+ * host is known.
  */
 export function HostBootSurface(props: {
-  readonly testId: string | null;
-  readonly onConfigureShell: () => void;
+  readonly testId: string;
+  /** `null` until a retry could change anything. */
+  readonly onRetry: (() => void) | null;
+  readonly retryPending: boolean;
   readonly onOpenSettings: () => void;
 }): ReactNode {
+  const waitedMs = useBootWaitElapsedMs();
+  const remainingMs = LOCAL_HOST_SLOW_START_THRESHOLD_MS - waitedMs;
+  const [overdue, setOverdue] = useState(remainingMs <= 0);
+  useEffect(() => {
+    if (overdue) return;
+    const timer = setTimeout(() => {
+      setOverdue(true);
+    }, remainingMs);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [overdue, remainingMs]);
+  // Resumes the mark's arrival where the previous surface left it.
+  const arrivalStyle: CSSProperties &
+    Record<"--brand-arrival-elapsed", string> = {
+    "--brand-arrival-elapsed": `${String(Math.round(waitedMs))}ms`,
+  };
   return (
-    <HostBootCard testId={props.testId} dataset={{}} viewportCapped={false}>
-      <LocalHostLoadingContent
-        progress={null}
-        onConfigureShell={props.onConfigureShell}
-        footerTrailing={
+    <div
+      data-testid={props.testId}
+      style={arrivalStyle}
+      className="flex flex-col items-center gap-6"
+    >
+      <div role="status">
+        <span className="sr-only">{HOST_PROGRESS_IDLE_HEADING}</span>
+        <BrandEntrance size="boot">
+          <p
+            aria-hidden
+            className="brand-entrance-copy font-heading text-title-xs font-medium tracking-tight text-foreground"
+          >
+            traycer
+          </p>
+        </BrandEntrance>
+      </div>
+      {/* The row keeps its height while empty, so the mark does not move when
+          the controls appear. */}
+      <div className="pointer-events-auto flex h-6 items-center gap-4">
+        {props.onRetry === null ? null : (
+          <button
+            type="button"
+            onClick={props.onRetry}
+            disabled={props.retryPending}
+            data-testid="host-boot-retry"
+            className="text-ui-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+          >
+            Retry
+          </button>
+        )}
+        {overdue || props.onRetry !== null ? (
           <BootOpenSettingsButton onOpenSettings={props.onOpenSettings} />
-        }
-      />
-    </HostBootCard>
+        ) : null}
+      </div>
+    </div>
   );
 }
 
 /**
- * `Open settings` as a FOOTER PEER of `Show details`, not an accent link.
- *
- * Same muted weight and same size, because the two sit on one row and an
- * accent link beside a muted toggle reads as the card's primary action - on a
- * surface whose primary action is "wait". The escape hatch stays present and
- * clickable; it just stops shouting.
- *
- * It activates on PRESS, not on click, and that is load-bearing rather than
- * stylistic: this button's own surface is replaced mid-launch, and a press
- * whose element is removed before release produces no click event at all. See
- * `usePressStartActivation` for the capture that established it.
+ * Activates on PRESS, not on click: this button's own surface is replaced
+ * mid-launch, and a press whose element is removed before release produces no
+ * click event at all. See `usePressStartActivation`.
  */
-export function BootOpenSettingsButton(props: {
+function BootOpenSettingsButton(props: {
   readonly onOpenSettings: () => void;
 }): ReactNode {
   const activation = usePressStartActivation(props.onOpenSettings);
@@ -86,7 +100,7 @@ export function BootOpenSettingsButton(props: {
       type="button"
       {...activation}
       data-testid="host-boot-open-settings"
-      className="inline-flex items-center text-ui-xs text-muted-foreground hover:text-foreground"
+      className="text-ui-xs text-muted-foreground hover:text-foreground"
     >
       Open settings
     </button>

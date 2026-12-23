@@ -368,13 +368,12 @@ function hostNarration(isTargetHost: boolean): JSX.Element {
       cause="no-usable-host"
       variant={olderHostUpdateVariant(HOST_ID, isTargetHost, "1.5.4")}
       progress={null}
-      bootBody={null}
+      failureBody={null}
       onRetry={null}
       retryPending={false}
       onOpenSettings={() => undefined}
       showReportIssue={false}
       settingsEmphasis="button"
-      settingsOnly={false}
     />
   );
 }

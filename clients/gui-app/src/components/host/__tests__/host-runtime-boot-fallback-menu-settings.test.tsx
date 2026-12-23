@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { DesktopMenuCommandPayload } from "@/lib/windows/types";
+import { LOCAL_HOST_SLOW_START_THRESHOLD_MS } from "@/components/host/host-provisioning-controller";
+import { resetBootWaitForTests } from "@/components/host/use-boot-wait";
 import { HostRuntimeBootFallback } from "@/components/host/host-runtime-boot-fallback";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
@@ -85,11 +87,14 @@ afterEach(() => {
   cleanup();
   useDesktopDialogStore.getState().close();
   vi.restoreAllMocks();
+  vi.useRealTimers();
+  resetBootWaitForTests();
 });
 
-describe("<HostRuntimeBootFallback /> menu vs. card 'Open settings'", () => {
+describe("<HostRuntimeBootFallback /> menu vs. its own 'Open settings'", () => {
   for (const platform of ["win32", "linux"] as const) {
-    it(`routes the ${platform} desktop menu's app.openSettings and the card's button to distinct callbacks`, () => {
+    it(`routes a slow launch's ${platform} desktop menu's app.openSettings and its own button to distinct callbacks`, () => {
+      vi.useFakeTimers();
       const fixture = createMenuFixture(platform);
       const onOpenSettings = vi.fn();
       const onMenuOpenSettings = vi.fn();
@@ -100,7 +105,6 @@ describe("<HostRuntimeBootFallback /> menu vs. card 'Open settings'", () => {
         <QueryClientProvider client={queryClient}>
           <RunnerHostProvider runnerHost={fixture.host}>
             <HostRuntimeBootFallback
-              onConfigureShell={() => undefined}
               onOpenSettings={onOpenSettings}
               onMenuOpenSettings={onMenuOpenSettings}
             />
@@ -112,6 +116,9 @@ describe("<HostRuntimeBootFallback /> menu vs. card 'Open settings'", () => {
       expect(onMenuOpenSettings).toHaveBeenCalledTimes(1);
       expect(onOpenSettings).toHaveBeenCalledTimes(0);
 
+      act(() => {
+        vi.advanceTimersByTime(LOCAL_HOST_SLOW_START_THRESHOLD_MS);
+      });
       fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
       expect(onOpenSettings).toHaveBeenCalledTimes(1);
       expect(onMenuOpenSettings).toHaveBeenCalledTimes(1);

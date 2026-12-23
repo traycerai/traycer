@@ -14,13 +14,13 @@ export interface PressStartActivation {
 }
 
 /**
- * Activation that fires on PRESS rather than on click, for the boot card's
- * escape hatch.
+ * Activation that fires on PRESS rather than on click, for the launch
+ * screen's escape hatch.
  *
  * WHY THIS EXISTS - measured, not theorised. A launch crosses several boot
- * surfaces (`HostRuntimeBootFallback`, the gate's card, the narrator's
- * `WindowHostStartupCard`), and they are deliberately pixel-identical, so the
- * card looks continuous while the DOM under it is replaced. A CDP capture of a
+ * surfaces (`HostRuntimeBootFallback`, the gate's covers, the narrator's
+ * `WindowHostStartupWait`), and they are deliberately pixel-identical, so the
+ * screen looks continuous while the DOM under it is replaced. A CDP capture of a
  * real user press on the production `Open settings` link recorded:
  *
  *   pointerdown -> button[host-boot-open-settings]
@@ -30,8 +30,8 @@ export interface PressStartActivation {
  *
  * Chromium emitted NO click, because the pressed element had been removed from
  * the document before release. `onClick` therefore never ran, the navigation
- * never happened, and the user saw an unchanged card - the whole reported bug.
- * The card's clickable lifetime on that machine was ~300-500ms per launch, so
+ * never happened, and the user saw an unchanged screen - the whole reported bug.
+ * The button's lifetime on that machine was ~300-500ms per launch, so
  * a press only has to be slightly late to straddle a hand-off.
  *
  * Do not "fix" this back to a plain `onClick`, and do not try to hold the

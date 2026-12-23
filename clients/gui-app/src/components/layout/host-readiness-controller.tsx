@@ -709,7 +709,7 @@ export function HostScopeReady(props: {
  *
  * Exported for ONE reader outside this file: the boot-family screenshot gallery
  * (`__tests__/browser/host-boot-family-gallery.tsx`), which renders every face
- * of the launch side by side to prove they are one card. Production mounts it
+ * of the launch. Production mounts it
  * only through `DefaultHostReadyGate`.
  */
 export function SurfaceReadinessFallback(props: {
@@ -718,21 +718,15 @@ export function SurfaceReadinessFallback(props: {
   const controller = useHostReadinessController();
   const presentation = controller.defaultHostPresentation;
   const runnerHost = useRunnerHostOrNull();
-  // The auth-restore wait is a WAIT, not a terminal, and it can sit between
-  // the attach cover and the narrator's card on any launch. It therefore wears
-  // the shared boot surface - same card, same idle sentence, same Show details
-  // / Open settings footer - rather than a bare "Restoring authenticated
-  // session…" line with no spinner and no controls, which read as a fourth,
-  // unrelated card taking a turn in the middle of one launch. The sentence is
-  // the family's idle heading on purpose: while nothing lane-specific is
-  // known every phase says the same thing, and "Traycer is starting" is what
-  // restoring the session is a step of.
+  // A wait, not a terminal: it can sit between the attach cover and the
+  // narrator's cold start on any launch, so it draws what they draw.
   if (props.readiness.kind === "restoring-request-context") {
     return (
       <div className="flex flex-1 items-center justify-center p-6">
         <HostBootSurface
           testId="host-ready-gate-restoring-request-context"
-          onConfigureShell={presentation.configureShell}
+          onRetry={null}
+          retryPending={false}
           onOpenSettings={presentation.openSettings}
         />
       </div>
@@ -946,13 +940,10 @@ function AttachPendingCard(props: {
   if (attached && !awaitingDiscovery) return null;
   return (
     <div className="flex flex-1 items-center justify-center p-6">
-      {/* The shared boot SURFACE, not a card of its own: this sits between the
-          runtime fallback and the narrator's startup card in one launch, and a
-          third shape - or a card missing the controls its neighbours have -
-          is what made the sequence read as unrelated modals. */}
       <HostBootSurface
         testId="host-gate-attach-pending"
-        onConfigureShell={props.presentation.configureShell}
+        onRetry={null}
+        retryPending={false}
         onOpenSettings={props.presentation.openSettings}
       />
     </div>
@@ -962,19 +953,8 @@ function AttachPendingCard(props: {
 /**
  * The gate's own full-screen card, drawn through the SHARED boot card.
  *
- * It used to carry its own `max-w-md` card, which was the released splash's
- * shape before the gate took over. That predated the boot-card family; once
- * the family existed, this was the one member with a different width, so a
- * launch that ended on a terminal (a failed install, a removed host) widened
- * its card by 64px at the very moment it had bad news. Same card, same
- * centring, same spinner rules; this frame adds only the message, the
- * optional detail line, a body slot and the action row.
- *
- * It formerly took a `variant`: `slot` was the bounded in-surface form, drawn
- * without a card because it sat inside a tab's frame. The per-pane
- * readiness boundaries that were its only producer were deleted, so the branch had no caller
- * left; tabs gate on their own host's lease now and render their own tile
- * states.
+ * This frame adds only the message, the optional detail line, a body slot and
+ * the action row.
  */
 function FallbackFrame(props: {
   readonly fallback: ReadinessFallback;
@@ -1317,8 +1297,7 @@ function provisioningErrorFallback(
     // not start Traycer Host." with Retry and nothing else has no path to take
     // the failure anywhere. Same body as the narrator's settled arm, by
     // composition rather than by copy: the attempt panel first (it explains
-    // the state), then the log disclosure with NO trailing peer, because this
-    // card has a real action row that already carries `Open settings`.
+    // the state), then the log disclosure.
     body: (
       <LocalHostBodyShell>
         <HostEnsureFailureMessage
@@ -1332,7 +1311,6 @@ function provisioningErrorFallback(
         <LocalBootstrapAttempts />
         <BootstrapLogDisclosure
           onConfigureShell={presentation.configureShell}
-          trailing={null}
         />
       </LocalHostBodyShell>
     ),

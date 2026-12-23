@@ -52,13 +52,12 @@ function modalProps(
     cause: "no-usable-host",
     variant,
     progress: null,
-    bootBody: null,
+    failureBody: null,
     onRetry: null,
     retryPending: false,
     onOpenSettings: () => undefined,
     showReportIssue: false,
     settingsEmphasis: "button",
-    settingsOnly: false,
     ...(overrides ?? {}),
   };
 }

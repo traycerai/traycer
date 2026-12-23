@@ -1255,40 +1255,25 @@ describe("<HostReadyGate />", () => {
     expect(
       screen.getAllByRole("button", { name: "Open settings" }),
     ).toHaveLength(1);
-    // Nothing is starting: no boot headline.
-    expect(screen.queryByTestId("local-host-loading-stage")).toBeNull();
+    // Nothing is starting, so nothing says so.
     expect(screen.queryByText("Starting Traycer…")).toBeNull();
   });
 
-  it("draws restoring-request-context as the shared boot surface: idle heading, no bar, Show details and Open settings", () => {
-    // A WAIT, not a terminal, and it can sit between the attach cover and the
-    // narrator's card on any launch. It used to be a bare "Restoring
-    // authenticated session…" line with no controls - a fourth card shape in
-    // a launch that must have one. Now it is the same card, the same idle
-    // sentence and the same footer pair as the surfaces on either side of it,
-    // so the hand-off is invisible. The
-    // testids are the boot BODY's own (`local-host-loading-*`): the surface
-    // is that body with no lane, not a look-alike.
+  it("draws restoring-request-context as the launch mark, not a card", () => {
     renderGateWithCli(
       { kind: "restoring-request-context" },
       PRESENTATION,
       new MockTraycerCli(),
     );
 
-    const card = screen.getByTestId(
+    const wait = screen.getByTestId(
       "host-ready-gate-restoring-request-context",
     );
-    expect(card.getAttribute("data-surface")).toBe(HOST_BOOT_CARD_SURFACE);
-    expect(screen.getByTestId("local-host-loading-stage").textContent).toBe(
-      "Starting Traycer…",
-    );
-    // No lane, so no measured position and no bar.
-    expect(screen.queryByRole("progressbar")).toBeNull();
-    expect(screen.queryByText("Restoring authenticated session…")).toBeNull();
+    expect(within(wait).getByTestId("brand-entrance")).toBeTruthy();
     expect(
-      screen.getByTestId("local-host-loading-toggle-details"),
-    ).toBeTruthy();
-    expect(screen.getByTestId("host-boot-open-settings")).toBeTruthy();
+      document.querySelector(`[data-surface="${HOST_BOOT_CARD_SURFACE}"]`),
+    ).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
     // Still the gate's block: the app is not mounted behind it.
     expect(screen.queryByRole("main")).toBeNull();
   });
@@ -1489,7 +1474,7 @@ describe("<HostReadyGate />", () => {
             hasBeenReady: true,
             hasLocalHost: false,
           });
-          expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+          expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
           expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
           if (recoveryTiming === "inside") {
@@ -1498,7 +1483,9 @@ describe("<HostReadyGate />", () => {
               "connecting",
             );
             syncAuthorityStore(authority);
-            expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+            expect(
+              screen.queryByTestId("window-host-startup-layer"),
+            ).toBeNull();
           } else {
             authority.clock.advance(HOST_STARTING_BUDGET_MS + 1);
             expect(authority.engine.snapshot().noPeerPresentation).toBe(
@@ -1531,7 +1518,7 @@ describe("<HostReadyGate />", () => {
             hostId: remoteHostId,
           });
           expect(authority.engine.snapshot().noPeerPresentation).toBeNull();
-          expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+          expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
           expect(screen.queryByTestId("window-host-modal")).toBeNull();
           expect(screen.getByRole("main").textContent).toBe("app");
         } finally {
@@ -1561,7 +1548,7 @@ describe("<HostReadyGate />", () => {
         hasBeenReady: true,
         hasLocalHost: false,
       });
-      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
       const publishLostComputer = (
@@ -1580,7 +1567,7 @@ describe("<HostReadyGate />", () => {
       };
       publishLostComputer("connecting", 2);
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
-      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
       publishLostComputer("offline", 3);
       expect(
         screen
@@ -1600,7 +1587,7 @@ describe("<HostReadyGate />", () => {
       });
       act(() => setReadiness({ kind: "ready" }));
 
-      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
       expect(screen.getByRole("main").textContent).toBe("app");
     });
@@ -1615,7 +1602,7 @@ describe("<HostReadyGate />", () => {
           hasBeenReady: true,
           hasLocalHost: false,
         });
-        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
         loseAuthorityPeer(
@@ -1638,7 +1625,7 @@ describe("<HostReadyGate />", () => {
           "connecting",
         );
         syncAuthorityStore(authority);
-        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
 
         const announcementDelayMs = 1_000;
         authority.clock.advance(announcementDelayMs);
@@ -1654,14 +1641,14 @@ describe("<HostReadyGate />", () => {
           "connecting",
         );
         syncAuthorityStore(authority);
-        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
 
         authority.clock.advance(HOST_STARTING_BUDGET_MS - announcementDelayMs);
         expect(authority.engine.snapshot().noPeerPresentation).toBe(
           "connecting",
         );
         syncAuthorityStore(authority);
-        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
         authority.engine.ingestEvidence(
@@ -1679,7 +1666,7 @@ describe("<HostReadyGate />", () => {
         });
         expect(authority.engine.snapshot().noPeerPresentation).toBeNull();
         syncAuthorityStore(authority);
-        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
         expect(screen.getByRole("main").textContent).toBe("app");
       } finally {
@@ -1687,7 +1674,7 @@ describe("<HostReadyGate />", () => {
       }
     });
 
-    it("keeps the cold-start card through a local restart hold before the no-peer clock starts", () => {
+    it("keeps the launch mark through a local restart hold before the no-peer clock starts", () => {
       const authority = authorityWithLocalColdStartHold();
       try {
         expect(authority.engine.snapshot().effectiveHostId).toBeNull();
@@ -1705,31 +1692,19 @@ describe("<HostReadyGate />", () => {
           hasBeenReady: false,
           hasLocalHost: true,
         });
-        expect(
-          screen
-            .getByTestId("window-host-startup-card")
-            .getAttribute("data-cause"),
-        ).toBe("cold-start");
+        expect(screen.getByTestId("window-host-startup-wait")).toBeTruthy();
 
         authority.clock.advance(COLD_START_LOCAL_RESTART_HOLD_CEILING_MS - 1);
         expect(authority.engine.snapshot().noPeerPresentation).toBeNull();
         syncAuthorityStore(authority);
-        expect(
-          screen
-            .getByTestId("window-host-startup-card")
-            .getAttribute("data-cause"),
-        ).toBe("cold-start");
+        expect(screen.getByTestId("window-host-startup-wait")).toBeTruthy();
 
         authority.clock.advance(1);
         expect(authority.engine.snapshot().noPeerPresentation).toBe(
           "connecting",
         );
         syncAuthorityStore(authority);
-        expect(
-          screen
-            .getByTestId("window-host-startup-card")
-            .getAttribute("data-cause"),
-        ).toBe("cold-start");
+        expect(screen.getByTestId("window-host-startup-wait")).toBeTruthy();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
         authority.clock.advance(HOST_STARTING_BUDGET_MS - 1);
@@ -1773,7 +1748,7 @@ describe("<HostReadyGate />", () => {
             hasBeenReady: true,
             hasLocalHost: false,
           });
-          expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+          expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
           expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
           loseAuthorityPeer(
@@ -1796,7 +1771,7 @@ describe("<HostReadyGate />", () => {
             "connecting",
           );
           syncAuthorityStore(authority);
-          expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+          expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
 
           if (deadline === "inside") {
             authority.clock.advance(HOST_STARTING_BUDGET_MS - 1);
@@ -1804,7 +1779,9 @@ describe("<HostReadyGate />", () => {
             expect(authority.engine.snapshot().noPeerPresentation).toBe(
               "connecting",
             );
-            expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+            expect(
+              screen.queryByTestId("window-host-startup-layer"),
+            ).toBeNull();
             expect(screen.queryByTestId("window-host-modal")).toBeNull();
           } else {
             authority.clock.advance(HOST_STARTING_BUDGET_MS);
@@ -1841,7 +1818,7 @@ describe("<HostReadyGate />", () => {
               : { kind: "computer", hostId: computerHostId },
           );
           expect(authority.engine.snapshot().noPeerPresentation).toBeNull();
-          expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+          expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
           expect(screen.queryByTestId("window-host-modal")).toBeNull();
           expect(screen.getByRole("main").textContent).toBe("app");
           act(() => setReadiness({ kind: "ready" }));
@@ -1876,7 +1853,7 @@ describe("<HostReadyGate />", () => {
         expect(authority.engine.snapshot().effectiveHostId).toBeNull();
         expect(authority.engine.snapshot().noPeerPresentation).toBeNull();
         syncAuthorityStore(authority);
-        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
         expect(screen.getByRole("main").textContent).toBe("app");
 
@@ -1895,7 +1872,7 @@ describe("<HostReadyGate />", () => {
           kind: "computer",
           hostId: computerHostId,
         });
-        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
       } finally {
         authority.dispose();

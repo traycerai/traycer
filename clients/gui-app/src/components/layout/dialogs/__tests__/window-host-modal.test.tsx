@@ -90,13 +90,10 @@ function baseProps(
     cause: "no-usable-host",
     variant: { kind: "offline" },
     progress: null,
-    bootBody: null,
+    failureBody: null,
     onRetry: null,
     retryPending: false,
     onOpenSettings: () => undefined,
-    // The DIALOG ignores this - it keeps its own right-aligned footer - and
-    // this base describes a settled ∅, which is never settings-only anyway.
-    settingsOnly: false,
     // The default mirrors this base's `cause: "no-usable-host"` - a settled
     // failure - so existing fixtures keep describing the state they were
     // written for. The healthy-start arm passes these explicitly.
@@ -315,7 +312,7 @@ describe("<WindowHostModal />", () => {
     expect(screen.queryByText("Update pending")).toBeNull();
   });
 
-  it("renders heading and percent - never the byte count or the lane's message - in window-host-modal-progress when progress is set and bootBody is null", () => {
+  it("renders heading and percent - never the byte count or the lane's message - in window-host-modal-progress when progress is set and failureBody is null", () => {
     renderModal(
       baseProps({
         variant: { kind: "offline" },
@@ -325,24 +322,23 @@ describe("<WindowHostModal />", () => {
           transferLabel: "1.0 MB of 2.0 MB",
           detail: "extracting host archive into /Users/me/.traycer/staging",
         }),
-        bootBody: null,
+        failureBody: null,
       }),
     );
     const progressBlock = screen.getByTestId("window-host-modal-progress");
     expect(progressBlock.textContent).toContain("Setting up Traycer Host…");
     expect(progressBlock.textContent).toContain("42%");
-    // The view carries both (supplied above); the launch card draws neither -
-    // same rule as the boot body's bar, see `HostProgress`.
+    // The view carries both (supplied above); the launch card draws neither.
     expect(progressBlock.textContent).not.toContain("MB");
     expect(progressBlock.textContent).not.toContain("extracting host archive");
   });
 
-  it("the bootstrap body wins over progress when both are supplied", () => {
+  it("the failure body wins over progress when both are supplied", () => {
     renderModal(
       baseProps({
         variant: { kind: "offline" },
         progress: buildProgress({}),
-        bootBody: <div data-testid="local-bootstrap-body">boot</div>,
+        failureBody: <div data-testid="local-bootstrap-body">boot</div>,
       }),
     );
     expect(screen.getByTestId("local-bootstrap-body")).toBeTruthy();

@@ -8,14 +8,13 @@ import { cn } from "@/lib/utils";
 import "@/styles/auth-arrival.css";
 
 /**
- * `hero` is the full-screen launch splash. `boot` is a header on the host boot
- * card - a small mark over a small wordmark, so the card's own heading and
- * progress stay what the eye lands on - and its mark carries a slow highlight
- * sweep for as long as the card is up (see {@link BootMarkShimmer}).
+ * `hero` is the full-screen launch splash. `boot` is what a launch shows while
+ * it waits for a host (`HostBootSurface`), and its mark carries a slow highlight
+ * sweep for as long as it is up (see {@link BootMarkShimmer}).
  *
  * The hero mark is white by construction: it only ever sits on the cinematic
  * dark backdrop. The boot mark uses its surface's foreground colour - a white
- * mark on the light theme's white card is no mark at all. The SVG's own
+ * mark on the light theme's white ground is no mark at all. The SVG's own
  * `<mask>` keeps its white fill (white is "show" there), which is why the rule
  * targets the drawn paths and not every `<path>`.
  */
@@ -28,7 +27,7 @@ export function BrandEntrance(props: {
       className={cn(
         "brand-entrance-mark h-auto",
         props.size === "boot"
-          ? "w-[clamp(1.5rem,6vw,2.25rem)]"
+          ? "w-[clamp(2.25rem,8vw,3.25rem)]"
           : "w-[clamp(3.75rem,8vw,5.4rem)]",
         props.size === "hero"
           ? "drop-shadow-[0_1.5rem_2.5rem_rgba(0,0,0,0.42)]"
@@ -40,7 +39,7 @@ export function BrandEntrance(props: {
     <div
       className={cn(
         "flex flex-col items-center",
-        props.size === "boot" ? "gap-1" : "gap-[clamp(1.2rem,2.8vh,2rem)]",
+        props.size === "boot" ? "gap-2" : "gap-[clamp(1.2rem,2.8vh,2rem)]",
       )}
       data-testid="brand-entrance"
       data-size={props.size}
@@ -56,9 +55,9 @@ const SWEEP_PERIOD_MS = 2800;
 const SWEEP_TRAVEL_MS = 1300;
 
 /**
- * A soft diagonal highlight crossing the boot card's mark, left to right,
- * every few seconds - so a card that can sit for minutes while a host installs
- * reads as waiting rather than stamped.
+ * A soft diagonal highlight crossing the boot mark, left to right, every few
+ * seconds - so a launch that can sit for minutes while a host installs reads as
+ * waiting rather than stamped.
  *
  * GEOMETRY. The wrapper is masked (`.brand-entrance-mark-shimmer` in
  * auth-arrival.css) with a gradient three times its own width: the mark at a
@@ -66,10 +65,10 @@ const SWEEP_TRAVEL_MS = 1300;
  * around the gradient's centre. Sliding that mask's `mask-position` from 100%
  * to 0% carries the band across the box, and because a mask only ever
  * modulates the pixels already drawn, the highlight is clipped to the mark's
- * shape by construction - nothing spills onto the card. The mark is the only
+ * shape by construction - nothing spills onto the ground. The mark is the only
  * child, so its wordmark sibling is untouched.
  *
- * THE CLOCK, not a CSS animation. This card is on screen from the first frame
+ * THE CLOCK, not a CSS animation. This mark is on screen from the first frame
  * of a launch until a host answers, which on a slow install is minutes, and an
  * always-on CSS animation is exactly the cost `status-animation-clock.ts`
  * exists to avoid. The sweep is written as one inline `mask-position` per

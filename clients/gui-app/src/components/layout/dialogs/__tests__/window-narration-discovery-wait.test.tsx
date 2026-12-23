@@ -454,7 +454,7 @@ describe("the narrator across the launch, on a shell with no local host", () => 
     renderNarrator(makeShell(), () => undefined, LAUNCH_CONTROLLER);
 
     await waitFor(() => {
-      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
+      expect(screen.getByTestId("window-host-startup-wait")).toBeTruthy();
     });
     expect(screen.queryByText("No host is available")).toBeNull();
   });

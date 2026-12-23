@@ -11,7 +11,7 @@ import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
- * Browser fixture for the boot card's escape hatch surviving a surface swap.
+ * Browser fixture for the launch screen's escape hatch surviving a surface swap.
  *
  * WHY IT CANNOT BE A JSDOM TEST. The defect is a browser INPUT-DISPATCH fact:
  * when the element a press started on is removed from the document before
@@ -22,7 +22,7 @@ import { createPageQueryClient } from "./page-query-client";
  * `browser-tests/boot-escape-hatch-press.spec.ts`.
  *
  * The shape reproduced here is the measured one, from a CDP capture of a real
- * user press on the production card:
+ * user press on the production screen:
  *
  *   pointerdown -> button[host-boot-open-settings]
  *   mousedown   -> button[host-boot-open-settings]
@@ -30,11 +30,11 @@ import { createPageQueryClient } from "./page-query-client";
  *   mouseup     -> the tree that replaced it
  *   (no click)
  *
- * WHAT IS REAL: the button and both cards are production components
+ * WHAT IS REAL: the button and both surfaces are production components
  * (`HostRuntimeBootFallback` -> `HostBootSurface` -> `BootOpenSettingsButton`).
  * The two phases are the two REAL surfaces a launch crosses, drawn the way
- * their owners draw them, so the swap unmounts a real card and mounts a real
- * one rather than shuffling a stand-in. Only the trigger is synthetic: the
+ * their owners draw them, so the swap unmounts a real surface and mounts a
+ * real one rather than shuffling a stand-in. Only the trigger is synthetic: the
  * driver calls `swap()` where a launch would advance on its own.
  */
 
@@ -58,8 +58,8 @@ declare global {
 /**
  * The gate/narrator phase: a DIFFERENT React tree drawing the same card, which
  * is precisely what makes the swap invisible to a user and fatal to a press.
- * The frame mirrors `DefaultHostReadyGate`'s column so the card lands in the
- * same place - a card that moved would let a driver "miss" the button for
+ * The frame mirrors `DefaultHostReadyGate`'s column so the button lands in the
+ * same place - one that moved would let a driver "miss" the button for
  * ordinary layout reasons and call it a regression.
  */
 export function GatePhase(props: { readonly onOpenSettings: () => void }) {
@@ -69,7 +69,8 @@ export function GatePhase(props: { readonly onOpenSettings: () => void }) {
       <div className="flex flex-1 items-center justify-center p-6">
         <HostBootSurface
           testId="host-gate-attach-pending"
-          onConfigureShell={() => undefined}
+          onRetry={null}
+          retryPending={false}
           onOpenSettings={props.onOpenSettings}
         />
       </div>
@@ -118,7 +119,6 @@ export function Fixture() {
   return phase === "runtime" ? (
     <HostRuntimeBootFallback
       key={`runtime-${String(generation)}`}
-      onConfigureShell={() => undefined}
       onOpenSettings={onOpenSettings}
       onMenuOpenSettings={() => undefined}
     />
@@ -130,13 +130,7 @@ export function Fixture() {
   );
 }
 
-/**
- * The provider stack the boot body needs, and no more: the bootstrap-log
- * disclosure reads `traycer host status` through the runner host and its
- * TanStack query. A shell with no CLI (`MockRunnerHost`'s default) is the
- * honest configuration here - the disclosure self-hides, `Open settings`
- * still renders, and this fixture is about the escape hatch, not the log.
- */
+/** The provider stack the runtime fallback's desktop menus need, and no more. */
 const queryClient = createPageQueryClient();
 
 function buildRunnerHost(): MockRunnerHost {

@@ -5,6 +5,7 @@ import { useEffect, type ReactNode } from "react";
 import {
   WindowHostModal,
   WindowHostStartupCard,
+  WindowHostStartupWait,
   type WindowHostModalProps,
 } from "@/components/layout/dialogs/window-host-modal";
 import {
@@ -20,9 +21,7 @@ import { LocalBootstrapAttempts } from "@/components/host/local-bootstrap-attemp
 import {
   BootstrapLogDisclosure,
   LocalHostBodyShell,
-  LocalHostLoadingContent,
 } from "@/components/local-host-loading";
-import { BootOpenSettingsButton } from "@/components/host/host-boot-surface";
 import { useHostProvisioningProgress } from "@/hooks/host/use-host-provisioning-progress";
 import { useWindowNarration } from "@/hooks/host/use-window-narration";
 import { useRunnerHost } from "@/providers/use-runner-host";
@@ -33,7 +32,6 @@ import { useHoldNobodySignedInSession } from "@/hooks/host/use-hold-nobody-signe
 import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
 import { isMobileApp } from "@/lib/mobile-app";
 import { appLogger } from "@/lib/logger";
-import type { HostProgressView } from "@/lib/host/host-progress-copy";
 import {
   offersDoorRetry,
   type WindowNarrationState,
@@ -251,23 +249,19 @@ function NarratingWindowHostModal(props: {
   if (gateDrawn !== null || signOutQuestionOpen) {
     return null;
   }
-  // WHETHER `Open settings` IS THE ONLY ACTION. Computed once, read twice - by
-  // the body (which hosts it inline on the footer row) and by the card (which
-  // then draws no action row of its own). Two derivations of this would let a
-  // card render the settings link in both places or in neither.
-  //
-  // It is true exactly on the healthy startup card - `offline`, nothing to
-  // retry, nothing to update, nothing failed - and that is also exactly when
-  // `buildBootBody` draws the boot body, so the link always has its footer row
-  // to sit on. This gate used to ask a fourth question, "is the target this
-  // machine", because the body was withheld for any other target; the answer
-  // was a card that drew nothing but the `Open settings` link. The body no
-  // longer depends on the target (see `buildBootBody`), so neither does this.
-  const settingsOnly =
-    showStartupCard &&
+  if (
+    narration.cause === "cold-start" &&
     narration.variant.kind === "offline" &&
-    retry.onRetry === null &&
-    !settled.failed;
+    !settled.failed
+  ) {
+    return showStartupCard ? (
+      <WindowHostStartupWait
+        onRetry={retry.onRetry}
+        retryPending={retry.pending}
+        onOpenSettings={presentation.openSettings}
+      />
+    ) : null;
+  }
   const narrationProps: WindowHostModalProps = {
     onSwitchAccount:
       hostBinding === null
@@ -280,17 +274,12 @@ function NarratingWindowHostModal(props: {
     cause: narration.cause,
     variant: narration.variant,
     progress,
-    settingsOnly,
-    bootBody: buildBootBody({
+    failureBody: buildFailureBody({
       variant: narration.variant,
       presentation,
       localLifecycle,
-      progress,
-      settingsOnly,
-      // The same `settled.failed` the action row reads, deliberately: the body
-      // and the actions must agree about whether this attempt is over. Two
-      // derivations of that is how the modal ended up offering Retry beside a
-      // spinner claiming a start.
+      // The same bit the action row reads, so the body and the actions agree
+      // about whether this attempt is over.
       settledFailure: settled.failed,
     }),
     onRetry: retry.onRetry,
@@ -305,15 +294,8 @@ function NarratingWindowHostModal(props: {
     // start that is merely taking its time. And only on the states in
     // `REPORTED_VARIANTS`.
     showReportIssue: showsReportIssue(narration.variant, settled),
-    // With no Retry and no Report issue on a healthy start, `Open settings`
-    // is the only control on screen - and as an equal-weight button it still
-    // reads as "something is wrong, pick one". Quiet link while nothing has
-    // failed, button once something has. It is never REMOVED from the dialog:
-    // it is the measured escape hatch for a host that cannot start, and
-    // gating it behind the failure it exists to fix is the lockout this
-    // surface exists to prevent. (The startup card additionally drops its
-    // whole action row while nothing is actionable - Settings stays reachable
-    // there through the gate frame's own header and "Configure shell…".)
+    // Quiet link while nothing has failed, button once something has. It is
+    // never removed: it is the escape hatch for a host that cannot start.
     settingsEmphasis: settled.failed || settled.slow ? "button" : "link",
   };
   if (showStartupCard) {
@@ -525,139 +507,40 @@ function showsReportIssue(
 }
 
 /**
- * The boot body, or null when this state has none.
+ * The failed attempt's diagnostics, or null when this state has none.
  *
- * Only the `offline` variant gets one: a version mismatch is
- * about a host that is up and answering, so a bootstrap log and a
- * "Configure shell…" button would be diagnostics for a failure that did not
- * happen.
- *
- * TWO ARMS, gated on different things, and the difference is the point:
- *
- *  - A start that has NOT settled gets the loading body WHATEVER the target's
- *    kind. It is the shared boot headline (the lane's heading when this
- *    machine's controller is doing something, the idle "Starting Traycer…"
- *    when it is not), the current stage's bar when it reports a percentage,
- *    and the Show details / Open settings footer - the same card the two boot
- *    surfaces before it drew.
- *    This arm used to be withheld unless the target was this machine, on the
- *    argument that the bootstrap log describes this computer. It does - and
- *    that is TRUE information under a remote-target start too: on a desktop
- *    the main process starts this machine's host whichever host is effective
- *    (`armLocalHostBootOnSignIn` and `runLaunchHostConvergeReconcile` in
- *    `clients/desktop/src/electron-main/startup/host-launch-converge.ts`
- *    consult sign-in and removal, never the selection), so the tail behind
- *    `Show details` is the log of a start that is happening right now on
- *    this computer, not a stale one. The two surfaces before this card offer
- *    that same disclosure without knowing the target at all - they mount
- *    before it is known - and gating only this phase on it re-creates the
- *    mid-launch shape change this family exists to remove. The disclosure's
- *    one gate is the one every phase can see: the shell has a CLI
- *    (`BootstrapLogDisclosure` self-hides on `traycerCli === null`). What
- *    the target DOES gate is what it should: no local action ARMS for a
- *    remote target (`local-boot-intent.test.tsx` pins `convergeReady` /
- *    `removalState` at zero with this body drawn), and the settled
- *    diagnostics below stay target-gated. What withholding the body actually
- *    produced was the reported launch: a fresh install on an account with
- *    remote hosts derives a remote as effective until the local host
- *    registers, and for that whole window the card was either empty but for
- *    the `Open settings` link or the boxed lane line - a third shape, in a
- *    launch that must have one.
- *
- *  - A start that HAS settled in failure gets this machine's diagnostics
- *    (the attempt panel and the log disclosure) only when the failure is this
- *    machine's. On a fleet this machine is not part of, the title and the
- *    description are the whole story; a crash report about a local install
- *    under "No host is available" blames the wrong computer.
- *
- * `LocalHostLoadingContent` has ONE face, and this is why. It used to take a
- * `stage` and grow a second one on `"slow"`: its own Retry, and the
- * failed-attempt diagnostics. The Retry was a second place for this modal to
- * state an action it already states in one row, and the diagnostics belong on
- * the settled arm where they are TRUE, not under a healthy heading. That the
- * bootstrap.log path survives all of this is the whole point - it is the one
- * thing that lets a user take a stuck startup somewhere else, and it has been
- * orphaned by a surface move once already.
+ * Only the `offline` variant gets them: a version mismatch is about a host that
+ * is up and answering. And only when the failure is this machine's: under "No
+ * host is available" on a fleet this machine is not part of, a crash report
+ * about a local install blames the wrong computer.
  */
-function buildBootBody(args: {
+function buildFailureBody(args: {
   readonly variant: WindowNarrationVariant;
   readonly presentation: DefaultHostReadinessPresentation;
   readonly localLifecycle: boolean;
-  readonly progress: HostProgressView | null;
-  /**
-   * Whether the attempt being narrated has settled in failure - the SAME bit the
-   * action row gates Retry and Report issue on, not a second derivation of it.
-   *
-   * This used to be the `cause`, and that was the bug. See below.
-   */
   readonly settledFailure: boolean;
-  /** Whether `Open settings` is the only action, so the body hosts it inline. */
-  readonly settingsOnly: boolean;
 }): ReactNode | null {
-  if (args.variant.kind !== "offline") return null;
-  // NOTHING IS STARTING, so nothing may claim to be. The stage line is gated
-  // on the settled FAILURE rather than placed beside it:
-  // `LocalHostLoadingContent`'s stage line falls back to
-  // `HOST_PROGRESS_IDLE_HEADING` exactly when no lane is running, which is
-  // precisely this state. "Starting Traycer…" over a crash report tells a user
-  // to wait for a start that is not happening, and they report a hang instead
-  // of a crash.
-  //
-  // GATED ON THE FAILURE, NOT THE CAUSE - and it was the cause until this was
-  // caught. `cause === "no-usable-host"` covers only the arm where nothing can
-  // serve the window at all. A cold start whose install has ALREADY FAILED
-  // (`provisioningError` set, so the action row is offering Retry and Report
-  // issue) still reached the loading body and drew a live spinner claiming a
-  // start. That is the user's original complaint inverted: they objected to
-  // recovery actions on a start with no error, and this was a modal that HAD
-  // errored still insisting it was starting.
-  //
-  // One rule, two arms: ∅ is settled-by-definition (nothing can serve this
-  // window IS the failure), and cold-start settles when the install reports one.
-  if (args.settledFailure) {
-    if (!args.localLifecycle) return null;
-    // The attempt panel comes first because it is what explains the state; the
-    // toggle is a footnote to it. Wrapped in the same shell as the loading
-    // body, not a fragment: a body returned as a fragment hands its children
-    // straight to the dialog's own column, where each one carries its own
-    // alignment or none. One contract, both arms.
-    return (
-      <LocalHostBodyShell>
-        {/* The failed ensure's own words first: they say why, where the
-            attempt panel says what was tried. */}
-        {args.presentation.ensureFailure === null ? null : (
-          <HostEnsureFailureMessage
-            message={args.presentation.ensureFailure.message}
-            code={args.presentation.ensureFailure.code}
-          />
-        )}
-        <LocalBootstrapAttempts />
-        {/* No trailing peer: this arm HAS a real action row (Retry, Report
-            issue, Open settings), so the toggle keeps its own line rather
-            than borrowing a control that already appears below it. */}
-        <BootstrapLogDisclosure
-          onConfigureShell={args.presentation.configureShell}
-          trailing={null}
-        />
-      </LocalHostBodyShell>
-    );
+  if (
+    args.variant.kind !== "offline" ||
+    !args.settledFailure ||
+    !args.localLifecycle
+  ) {
+    return null;
   }
   return (
-    <LocalHostLoadingContent
-      progress={args.progress}
-      // THE HEALTHY START's whole footer, inline with the toggle: this is the
-      // one arm where `Open settings` is the only action, and giving it a row
-      // of its own is what made the card a four-line column of stray links.
-      // It also makes this phase identical to the two boot surfaces before it,
-      // which compose exactly the same pair (`HostBootSurface`).
-      footerTrailing={
-        args.settingsOnly ? (
-          <BootOpenSettingsButton
-            onOpenSettings={args.presentation.openSettings}
-          />
-        ) : null
-      }
-      onConfigureShell={args.presentation.configureShell}
-    />
+    <LocalHostBodyShell>
+      {/* The failed ensure's own words first: they say why, where the
+          attempt panel says what was tried. */}
+      {args.presentation.ensureFailure === null ? null : (
+        <HostEnsureFailureMessage
+          message={args.presentation.ensureFailure.message}
+          code={args.presentation.ensureFailure.code}
+        />
+      )}
+      <LocalBootstrapAttempts />
+      <BootstrapLogDisclosure
+        onConfigureShell={args.presentation.configureShell}
+      />
+    </LocalHostBodyShell>
   );
 }

@@ -108,7 +108,6 @@ import {
   useHostStreamClientBindingFor,
 } from "@/hooks/host/use-host-stream-client-for";
 import { resetHostStreamClientCacheForTest } from "@/lib/host/host-stream-client-cache";
-import { HOST_BOOT_CARD_SURFACE } from "@/components/centered-card";
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
 import {
@@ -453,7 +452,8 @@ const GATE_BLOCKING: SurfaceReadiness = { kind: "loading-host" };
 function narratorSurface(): HTMLElement | null {
   return (
     screen.queryByTestId("window-host-modal") ??
-    screen.queryByTestId("window-host-startup-card")
+    screen.queryByTestId("window-host-startup-card") ??
+    screen.queryByTestId("window-host-startup-wait")
   );
 }
 
@@ -1250,7 +1250,7 @@ describe("<WindowHostModalHost />", () => {
       expect(useSelectionAuthorityStore.getState().targetHostId).toBeNull();
       if (poolConfigured) {
         expect(narratorSurface()).toBeNull();
-        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
         expect(
           screen.queryByTestId("client-update-required-reload"),
         ).toBeNull();
@@ -2758,7 +2758,7 @@ describe("<WindowHostModalHost />", () => {
       // That refusal is the person's sign-in's: recovery is asked, and the door is told nothing.
       await waitFor(() => expect(stream.signInRecoveryCalls()).toBe(1));
       expect(hostDoorStateFor(hostId)).toBeNull();
-      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
       expect(stream.mintCalls()).toBe(0);
     } finally {
       stream.close();
@@ -2784,7 +2784,7 @@ describe("<WindowHostModalHost />", () => {
       GATE_OPEN,
     );
 
-    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+    expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
     const narrationInstanceId = narrationRound2Harness.activeInstanceId;
     expect(narrationInstanceId).not.toBe(0);
     const atFloor = fixture.directory.findById(REMOTE_HOST_ID);
@@ -2849,7 +2849,7 @@ describe("<WindowHostModalHost />", () => {
       false,
       GATE_OPEN,
     );
-    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+    expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
 
     const hostTokens = createHostTokenSource({
       persistence: createMemoryHostTokenPersistence(),
@@ -3223,7 +3223,6 @@ describe("<WindowHostModalHost />", () => {
     expect(openSettings).toBeTruthy();
 
     // Nothing is starting, so nothing narrates a start.
-    expect(screen.queryByTestId("local-host-loading-stage")).toBeNull();
     expect(screen.queryByText("Starting Traycer…")).toBeNull();
 
     // The attempt panel is what explains this state, and it is present...
@@ -3340,86 +3339,12 @@ describe("<WindowHostModalHost />", () => {
     await waitFor(() => {
       expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
-    expect(screen.queryByTestId("local-host-loading-stage")).toBeNull();
     expect(screen.queryByTestId("local-host-bootstrap-log-path")).toBeNull();
   });
 
-  it("cold-start on a REMOTE target draws the SAME boot body as a local one: headline, inline Open settings, no action row", async () => {
-    // THE REPORTED LAUNCH. A fresh install on an account that has remote hosts
-    // derives a remote as effective until the local host registers (the
-    // engine's third arm: no preference, no local row, first usable remote), so
-    // for that whole window the target is REMOTE, its lease is `connecting`,
-    // nothing has failed and nothing is slow. This arm used to withhold the
-    // boot body for any non-local target and let the action row carry the
-    // settings link on its own - which rendered as a card containing nothing
-    // but "Open settings". Now the body is drawn whatever the target's kind:
-    // same headline, same footer pair, same card as the two boot surfaces
-    // before it.
-    applySnapshot({
-      attached: true,
-      effectiveHostId: REMOTE_HOST_ID,
-      targetHostId: REMOTE_HOST_ID,
-      leases: [
-        lease({ hostId: REMOTE_HOST_ID, status: "connecting", dead: null }),
-      ],
-    });
-
-    renderHostWithGate(
-      {
-        ...EMPTY_PRESENTATION,
-        targetKind: "remote",
-        localBootIntent: false,
-      },
-      false,
-      new MockTraycerCli(),
-      GATE_BLOCKING,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
-    });
-    const card = screen.getByTestId("window-host-startup-card");
-    expect(card.getAttribute("data-cause")).toBe("cold-start");
-    // Drawn THROUGH the shared boot card, not merely resembling it.
-    expect(card.getAttribute("data-surface")).toBe(HOST_BOOT_CARD_SURFACE);
-
-    // The boot body: the family's idle heading (no lane is running, and no
-    // machine has been named that a lane could describe) and no bar, since
-    // nothing has a measured position.
-    expect(screen.getByTestId("local-host-loading-stage").textContent).toBe(
-      "Starting Traycer…",
-    );
-    expect(screen.queryByRole("progressbar")).toBeNull();
-    // The footer pair, exactly as the two surfaces before this one draw it:
-    // `Show details` with `Open settings` INLINE beside it ...
-    expect(
-      screen.getByTestId("local-host-loading-toggle-details"),
-    ).toBeTruthy();
-    expect(screen.getByTestId("host-boot-open-settings").textContent).toContain(
-      "Open settings",
-    );
-    // ... and NO action row of the card's own: nothing failed, nothing to
-    // retry, so an equal-weight row would be the "something is wrong, pick
-    // one" signal on a start that is fine.
-    expect(screen.queryByTestId("window-host-modal-open-settings")).toBeNull();
-    expect(screen.queryByTestId("window-host-modal-retry")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
-    // And no title/description: the headline is the one line.
-    expect(screen.queryByTestId("window-host-startup-card-title")).toBeNull();
-    expect(
-      screen.queryByTestId("window-host-startup-card-description"),
-    ).toBeNull();
-  });
-
-  it("cold-start on a REMOTE target while this machine's lane runs: the lane heading in the boot headline, never the boxed lane line", async () => {
-    // The second shape of the same launch: the desktop's reconciler is
-    // installing the local host underneath while the derived target is still
-    // the remote. The lane is real and it is this machine's, so the boot body
-    // narrates it the way every other phase would - its headline, plus the
-    // progress bar once a stage reports a percentage - instead of the
-    // bordered `LaneProgressLine` strip that titled faces use
-    // under their own description. That strip under NO title was the
-    // "weird-looking Setting up Traycer" card.
+  it("cold-start on a REMOTE target draws the launch mark, whatever this machine's lane is doing", async () => {
+    // A fresh install on an account with remote hosts derives a remote as
+    // effective while this machine's own host is still being installed.
     controllerStatus.data = {
       mutation: {
         kind: "ensure",
@@ -3443,27 +3368,19 @@ describe("<WindowHostModalHost />", () => {
         localBootIntent: false,
       },
       false,
-      undefined,
+      new MockTraycerCli(),
       GATE_BLOCKING,
     );
 
-    await waitFor(() => {
-      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
-    });
-    expect(screen.getByTestId("local-host-loading-stage").textContent).toBe(
-      "Setting up Traycer Host…",
-    );
-    // The lane has reported no percentage yet, so there is no bar to draw.
-    expect(screen.queryByRole("progressbar")).toBeNull();
+    const wait = await screen.findByTestId("window-host-startup-wait");
+    expect(within(wait).getByTestId("brand-entrance")).toBeTruthy();
+    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
     expect(screen.queryByTestId("window-host-modal-progress")).toBeNull();
-    // Still the healthy footer, still no action row.
-    expect(screen.getByTestId("host-boot-open-settings")).toBeTruthy();
-    expect(screen.queryByTestId("window-host-modal-open-settings")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("∅ on a REMOTE-only fleet keeps this machine's diagnostics OFF the card: the settled arm is the one place the target still gates", async () => {
-    // The counterweight to the two fixtures above. The healthy body lost its
-    // target gate; the SETTLED body did not, and must not - an attempt panel
+    // An attempt panel
     // about a local install under "No host is available" on a fleet this
     // machine is not part of blames the wrong computer. Title + description +
     // actions are that arm's whole story.
@@ -3490,19 +3407,14 @@ describe("<WindowHostModalHost />", () => {
     });
     expect(screen.queryByTestId("local-host-bootstrap-details")).toBeNull();
     expect(screen.queryByTestId("local-host-bootstrap-log-path")).toBeNull();
-    expect(screen.queryByTestId("local-host-loading-stage")).toBeNull();
     expect(
       screen.queryByTestId("local-host-loading-toggle-details"),
     ).toBeNull();
     expect(screen.getByTestId("window-host-modal-open-settings")).toBeTruthy();
   });
 
-  it("cold-start, healthy (stage: loading, no provisioningError): Retry, Report issue absent; Open settings present as a link; idle heading shown; no attempt summary", async () => {
-    // The markers MUST be available for this assertion to mean anything. The
-    // first version of this test left the status query empty, so the summary
-    // was absent because there was nothing to summarise - it passed with the
-    // cause guard deleted, and a kill probe is what caught it. Supplying
-    // markers makes the guard the only reason the summary stays away.
+  it("cold-start, healthy: the launch mark alone - no card, no actions, no attempt summary", async () => {
+    // Markers are available, so the summary is absent by choice.
     hostStatus.data = BOOTSTRAP_MARKERS;
     applySnapshot({
       attached: true,
@@ -3520,50 +3432,15 @@ describe("<WindowHostModalHost />", () => {
         localBootIntent: true,
       },
       false,
-      undefined,
+      new MockTraycerCli(),
       GATE_BLOCKING,
     );
 
-    // A LAUNCH renders the card, not the dialog - there is no app behind it
-    // to trap pointers over, and trapping them is what made every toast dead
-    // for the whole of setup.
-    await waitFor(() => {
-      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
-    });
-    expect(
-      screen.getByTestId("window-host-startup-card").getAttribute("data-cause"),
-    ).toBe("cold-start");
-    // `Open settings` lives INLINE on the footer row beside `Show details`
-    // here, not in an action row of its own - the same pair, in the same
-    // place, as the two boot surfaces that precede this one. A row of its own
-    // is what made the healthy card a four-line column of stray links.
-    const openSettings = screen.getByTestId("host-boot-open-settings");
-    expect(openSettings).toBeTruthy();
-    expect(screen.queryByTestId("window-host-modal-open-settings")).toBeNull();
-
-    expect(screen.getByTestId("local-host-loading-stage").textContent).toBe(
-      "Starting Traycer…",
-    );
+    const wait = await screen.findByTestId("window-host-startup-wait");
+    expect(within(wait).getByTestId("brand-entrance")).toBeTruthy();
+    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
     expect(screen.queryByTestId("local-host-bootstrap-details")).toBeNull();
-
-    // This is the reported defect's own state: a start with no failure of any
-    // kind. Retry and Report issue must both be absent.
-    expect(screen.queryByTestId("window-host-modal-retry")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
-
-    // ONE VOICE FOR THE EVENT. The card draws no title or description on a
-    // healthy start, so the lane's own heading is the only line - the
-    // "Setting up Traycer" / "Setting up Traycer Host…" / "Setting up…"
-    // stack the user reported is structurally unbuildable here.
-    expect(screen.queryByTestId("window-host-startup-card-title")).toBeNull();
-    expect(
-      screen.queryByTestId("window-host-startup-card-description"),
-    ).toBeNull();
-
-    // And the escape hatch survives the quiet: `AppHeader variant="host-loading"`
-    // has `navDisabled`, so this link is the ONLY route to Settings on screen.
-    // Dropping it for a tidier card is a lockout, not a simplification.
-    expect(openSettings.textContent).toContain("Open settings");
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("cold-start older host keeps the update title and exact remote description without Report issue", async () => {
@@ -3608,10 +3485,7 @@ describe("<WindowHostModalHost />", () => {
     ).toBeNull();
   });
 
-  it("cold-start, slow (stage: slow): Retry present, Report issue absent, Open settings present as a button", async () => {
-    // The row most likely to get this wrong later: Retry and Report issue sit
-    // adjacent in the same row and share the same underlying state, so it is
-    // easy for a change that means to unlock Retry to unlock both.
+  it("cold-start, slow (stage: slow): the launch mark with Retry and Open settings, and no Report issue", async () => {
     applySnapshot({
       attached: true,
       effectiveHostId: LOCAL_HOST_ID,
@@ -3634,21 +3508,10 @@ describe("<WindowHostModalHost />", () => {
       GATE_BLOCKING,
     );
 
-    await waitFor(() => {
-      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
-    });
-    expect(
-      screen.getByTestId("window-host-startup-card").getAttribute("data-cause"),
-    ).toBe("cold-start");
-    const openSettings = screen.getByTestId("window-host-modal-open-settings");
-    expect(openSettings).toBeTruthy();
-
-    // Slow promotes Retry (nothing has FAILED, but the wait has outrun the
-    // healthy band) without promoting Report issue - there is still no
-    // failure for a report to describe.
-    expect(screen.getByTestId("window-host-modal-retry")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
-    expect(openSettings.getAttribute("data-emphasis")).toBe("button");
+    const wait = await screen.findByTestId("window-host-startup-wait");
+    expect(within(wait).getByTestId("brand-entrance")).toBeTruthy();
+    expect(buttonsOf(wait)).toEqual(["Retry", "Open settings"]);
+    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
   });
 
   it("cold-start, settled failure (provisioningError set): Retry, Report issue and Open settings(button) present; spinner + stage line absent; attempt panel + log toggle present", async () => {
@@ -3701,25 +3564,13 @@ describe("<WindowHostModalHost />", () => {
     expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
     expect(openSettings.getAttribute("data-emphasis")).toBe("button");
 
-    // THE BODY, which this test used to say nothing about - and that silence was
-    // worse than an omission. The row was enumerated, so it read as covered,
-    // while the arm it covers went on drawing a live "Starting local Traycer
-    // Host…" beside the Retry and Report issue asserted above. The ∅ test has
-    // had this negative assertion all along; the arm that was actually broken
-    // did not.
-    //
-    // Positive first: the attempt panel is what this arm draws INSTEAD of the
-    // loading body, so its presence is what makes the absences below
-    // meaningful rather than vacuous.
+    // The attempt panel replaces the launch mark on this arm.
     expect(screen.getByTestId("local-host-bootstrap-details")).toBeTruthy();
     expect(
       screen.getByTestId("local-host-loading-toggle-details"),
     ).toBeTruthy();
 
-    expect(screen.queryByTestId("local-host-loading-stage")).toBeNull();
-    // The copy itself, not just the node: the stage line's fallback is the exact
-    // sentence this arm must not say, and asserting the testid alone would pass
-    // if the same string were reintroduced anywhere else in the card.
+    expect(screen.queryByTestId("window-host-startup-wait")).toBeNull();
     expect(document.body.textContent).not.toContain("Starting Traycer…");
   });
 
@@ -3737,7 +3588,7 @@ describe("<WindowHostModalHost />", () => {
       undefined,
     );
 
-    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+    expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
   });
 
   it("closes by re-derivation: a later snapshot naming a ready effective host makes the card disappear with no user interaction", async () => {
@@ -3767,7 +3618,7 @@ describe("<WindowHostModalHost />", () => {
     });
 
     await waitFor(() => {
-      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
     });
   });
 
@@ -4018,105 +3869,9 @@ describe("<WindowHostModalHost />", () => {
     expect(screen.queryByTestId("window-host-modal-update-host")).toBeNull();
   });
 
-  /**
-   * The two STRUCTURAL claims jsdom can answer.
-   *
-   * The finding has a third, geometric half - the toggle centring itself in an
-   * otherwise left-aligned card - and no assertion in this file touches it.
-   * `self-center` is a resolved box position, and jsdom computes no layout at
-   * all, so the only jsdom-visible form of that claim is "the class string does
-   * not contain `self-center`", which pins the fix's SPELLING and would pass
-   * happily on a build that re-centred the control by any other means. It is
-   * measured in a real engine instead, by
-   * `scripts/window-host-modal-alignment-browser.mjs`, and recorded as
-   * browser-verified-only rather than left reading as covered here.
-   *
-   * TWO LIMITS OF THAT HARNESS, stated here because this is where a reader comes
-   * looking for coverage:
-   *
-   *  1. It renders the COLD-START body only. Its existence check requires the
-   *     spinner, the stage line, the lane detail and the progress bar - four
-   *     members the ∅ body does not render - so pointing it at that arm makes it
-   *     FAIL rather than measure. The ∅ arm has no rendered alignment
-   *     measurement at all; the assertions below are its only coverage.
-   *  2. It cannot distinguish the shipped fix from `self-start` +
-   *     `justify-center`, which renders at the same left edge. Its own `PC4`
-   *     asserts that blindness as a truth table rather than admitting it in
-   *     prose, and the grep-style class guard is what actually pins it -
-   *     `src/__tests__/local-bootstrap-alignment-lint.test.ts`, where that exact
-   *     combination is one of the mutation proofs.
-   *
-   * WHY THE ∅ ARM HAS NO RENDERED MEASUREMENT, and what would make it need one.
-   *
-   * Deferred, not forgotten, and the argument is CONDITIONAL - which is the only
-   * reason a deferral is a decision rather than a gap. Both arms now route through
-   * the same `LocalHostBodyShell`, so alignment is shared BY CONSTRUCTION:
-   * measuring the cold-start arm measures the shell, and the ∅ arm uses that
-   * shell. A rendered ∅ measurement would be re-verifying one owner through a
-   * second door, and building it faithfully needs the readiness controller mounted
-   * in a browser fixture - approximating it would measure the fixture.
-   *
-   * ⚠ THE CONSTRUCTION ARGUMENT DIES the moment anyone gives the ∅ arm alignment
-   * of its own - a second root, or centring on one of its children. At that point
-   * the shared-owner reasoning no longer holds and the rendered measurement
-   * becomes required. What the shell does NOT cover either way is a CHILD carrying
-   * its own centring, which is precisely the `text-center` that survived on
-   * `local-host-loading-empty-tail` in the one branch nothing measured; the class
-   * guard covers its recurrence.
-   */
   describe("the local-bootstrap body's structure", () => {
-    it("gives BOTH local arms one body root, so alignment has an owner", async () => {
-      // The defect class: both bodies were fragments, so their children became
-      // direct children of the dialog's own column and each one carried its own
-      // alignment or none. Asserted per arm because the two arms are built by
-      // different branches of `buildBootBody` - fixing one and
-      // leaving the other is exactly how they drift.
+    it("gives the failure body one root, so alignment has an owner", async () => {
       hostStatus.data = BOOTSTRAP_MARKERS;
-      applySnapshot({
-        attached: true,
-        effectiveHostId: LOCAL_HOST_ID,
-        targetHostId: LOCAL_HOST_ID,
-        leases: [
-          lease({ hostId: LOCAL_HOST_ID, status: "connecting", dead: null }),
-        ],
-      });
-      renderHostWithGate(
-        { ...EMPTY_PRESENTATION, targetKind: "local", localBootIntent: true },
-        false,
-        new MockTraycerCli(),
-        GATE_BLOCKING,
-      );
-
-      await waitFor(() => {
-        expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
-      });
-      expect(
-        screen
-          .getByTestId("window-host-startup-card")
-          .getAttribute("data-cause"),
-      ).toBe("cold-start");
-
-      // ONE root, not one per child: two roots would re-create the same defect
-      // with the members regrouped.
-      expect(screen.getAllByTestId("local-host-body")).toHaveLength(1);
-      const coldStartBody = screen.getByTestId("local-host-body");
-      // The root actually CONTAINS the body's members. Without this the
-      // assertion above is satisfied by an empty div rendered beside them.
-      expect(
-        screen
-          .getByTestId("local-host-loading-stage")
-          .closest('[data-testid="local-host-body"]'),
-      ).toBe(coldStartBody);
-      expect(
-        screen
-          .getByTestId("local-host-loading-toggle-details")
-          .closest('[data-testid="local-host-body"]'),
-      ).toBe(coldStartBody);
-
-      cleanup();
-      useSelectionAuthorityStore.getState().reset();
-
-      // The ∅ arm, whose body is a different branch with different members.
       applySnapshot({
         attached: true,
         effectiveHostId: null,
@@ -4137,23 +3892,13 @@ describe("<WindowHostModalHost />", () => {
       await waitFor(() => {
         expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
       });
+      const body = screen.getByTestId("local-host-body");
       expect(
-        screen
-          .getByTestId("window-host-startup-card")
-          .getAttribute("data-cause"),
-      ).toBe("no-usable-host");
-      expect(screen.getAllByTestId("local-host-body")).toHaveLength(1);
-      const emptyArmBody = screen.getByTestId("local-host-body");
+        within(body).getByTestId("local-host-bootstrap-details"),
+      ).toBeTruthy();
       expect(
-        screen
-          .getByTestId("local-host-bootstrap-details")
-          .closest('[data-testid="local-host-body"]'),
-      ).toBe(emptyArmBody);
-      expect(
-        screen
-          .getByTestId("local-host-loading-toggle-details")
-          .closest('[data-testid="local-host-body"]'),
-      ).toBe(emptyArmBody);
+        within(body).getByTestId("local-host-loading-toggle-details"),
+      ).toBeTruthy();
     });
 
     it("puts the ∅ arm's attempt panel ABOVE the log toggle, not below it", async () => {
@@ -4984,7 +4729,7 @@ describe("<WindowHostModalHost />", () => {
       });
 
       expect(surface.getAttribute("data-testid")).toBe("window-host-modal");
-      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
     });
   });
 
@@ -5023,7 +4768,7 @@ describe("<WindowHostModalHost />", () => {
     }
 
     function expectCardWithoutDialog(): void {
-      expect(screen.getByTestId("window-host-startup-card-layer")).toBeTruthy();
+      expect(screen.getByTestId("window-host-startup-layer")).toBeTruthy();
       expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
     }
@@ -5044,7 +4789,7 @@ describe("<WindowHostModalHost />", () => {
         selectionRevision: 2,
       });
       expect(narratorSurface()).toBeNull();
-      expect(screen.queryByTestId("window-host-startup-card-layer")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
 
       applySnapshot({
         attached: true,
@@ -5058,8 +4803,27 @@ describe("<WindowHostModalHost />", () => {
       });
     });
 
+    it("draws nothing over the open page for a slow start, while the blocked window still gets the mark with Retry", async () => {
+      connectingLocalHost();
+      const presentation = {
+        ...COLD_START_PRESENTATION,
+        canManageHost: true,
+        stage: "slow" as const,
+      };
+      const open = renderStartPageHost(presentation, false, GATE_BLOCKING);
+      expect(narratorSurface()).toBeNull();
+      open.unmount();
+
+      renderHostWithController(
+        controllerFor(presentation, GATE_BLOCKING),
+        false,
+        undefined,
+      );
+      const wait = await screen.findByTestId("window-host-startup-wait");
+      expect(buttonsOf(wait)).toEqual(["Retry", "Open settings"]);
+    });
+
     it.each([
-      ["a slow start", { stage: "slow" as const }],
       [
         "a provisioning error",
         { provisioningError: new Error("bootstrap exited 1") },
@@ -5141,7 +4905,7 @@ describe("<WindowHostModalHost />", () => {
       });
       renderStartPageHost(COLD_START_PRESENTATION, false, GATE_BLOCKING);
       expect(narratorSurface()).toBeNull();
-      expect(screen.queryByTestId("window-host-startup-card-layer")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
 
       applySnapshot({
         attached: true,
