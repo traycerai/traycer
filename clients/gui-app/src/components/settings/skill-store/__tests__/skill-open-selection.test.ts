@@ -33,7 +33,7 @@ function needsApproval(
 ): readonly WaitingRow[] {
   return pickListing(TEAM_PICK, {
     reviewer: true,
-    newSkillsFrozen: false,
+    newSkillsMode: "self_evolving",
     traycerSkills: [],
     skills: [...skills],
   }).waiting;

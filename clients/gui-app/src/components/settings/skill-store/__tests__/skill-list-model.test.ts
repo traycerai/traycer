@@ -57,7 +57,12 @@ function answered(
   skills: readonly ListedSkill[],
   traycerSkills: readonly TraycerSkill[],
 ): SkillList {
-  return skillListSchema.parse({ reviewer: true, skills, traycerSkills });
+  return skillListSchema.parse({
+    reviewer: true,
+    newSkillsMode: "self_evolving",
+    skills,
+    traycerSkills,
+  });
 }
 
 /** What the page lists for `pick`, with Traycer's one skill on. */

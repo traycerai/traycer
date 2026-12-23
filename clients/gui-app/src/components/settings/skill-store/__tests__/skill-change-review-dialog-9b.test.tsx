@@ -108,7 +108,7 @@ function editedSkill(
 ): ListedSkill {
   return listedSkill({
     skillId: "review-rules",
-    frozen: true,
+    mode: "supervised",
     customized: true,
     source: {
       label: REPOSITORY,
@@ -280,7 +280,7 @@ describe("a repository's update to a skill edited here", () => {
             replaced: ["upstream-v1"],
             result: { version: resultVersion },
             reason,
-            frozen: null,
+            mode: null,
           },
         ]);
       });
@@ -421,7 +421,7 @@ describe("a repository's update to a skill edited here", () => {
             replaced: ["agent-v1", "upstream-v1"],
             result: { version: resultVersion },
             reason,
-            frozen: null,
+            mode: null,
           },
         ]);
       });
@@ -795,11 +795,11 @@ describe("declining a new skill that only waits", () => {
   });
 });
 
-describe("accepting an agent or member change on a Follows skill", () => {
+describe("accepting an agent or member change on a skill that follows its source", () => {
   const TEAM_NOTICE =
-    "Accepting moves this skill to Frozen so future changes wait for approval.";
+    "Accepting moves this skill to Supervised so future changes wait for approval.";
   const PERSONAL_NOTICE =
-    "Accepting moves this skill to Frozen so future changes wait for your approval.";
+    "Accepting moves this skill to Supervised so future changes wait for your approval.";
 
   /** The repository's skill as it follows it, with `change` waiting on it. */
   function following(
@@ -808,7 +808,7 @@ describe("accepting an agent or member change on a Follows skill", () => {
   ): SkillStoreShell {
     const shell = shellWith(
       editedSkill([change], {
-        mode: "follows",
+        mode: "auto_update",
         customized: false,
         ...fields,
       }),
@@ -821,7 +821,7 @@ describe("accepting an agent or member change on a Follows skill", () => {
     return shell;
   }
 
-  it("tells a team reviewer that accepting an agent text change moves the skill to Frozen", async () => {
+  it("tells a team reviewer that accepting an agent text change moves the skill to Supervised", async () => {
     const change = waitingChange({
       version: "agent-v1",
       name: "review-rules",
@@ -834,7 +834,7 @@ describe("accepting an agent or member change on a Follows skill", () => {
     expect(await within(review).findByText(TEAM_NOTICE)).toBeTruthy();
   });
 
-  it("uses Personal wording when reviewing an agent text change on a Personal Follows skill", async () => {
+  it("uses Personal wording when reviewing an agent text change on a Personal following skill", async () => {
     const change = waitingChange({
       version: "agent-v1",
       name: "review-rules",
@@ -888,7 +888,7 @@ describe("accepting an agent or member change on a Follows skill", () => {
       role: "editor",
     },
   ] as const)(
-    "omits the moves-to-Frozen notice for $label",
+    "omits the moves-to-Supervised notice for $label",
     async ({ change, reviewer, role }) => {
       mountSkillsPage(following(change, { reviewer }), "team", role);
       const review = await openReview(userEvent.setup(), "review-rules");

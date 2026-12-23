@@ -166,13 +166,12 @@ function overrideRow(input: {
 function storeSkillList(): SkillList {
   return {
     reviewer: false,
-    newSkillsFrozen: false,
+    newSkillsMode: "self_evolving",
     traycerSkills: [],
     skills: [
       {
         skillId: "skill-1",
         owner: { kind: "team", name: "Acme", environmentId: "env-a" },
-        frozen: false,
         mode: "self_evolving",
         source: null,
         reviewer: false,
@@ -3783,7 +3782,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       status: 200,
       text: JSON.stringify({
         reviewer: false,
-        newSkillsFrozen: false,
+        newSkillsMode: "self_evolving",
         skills: [],
       }),
     });

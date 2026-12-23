@@ -130,6 +130,7 @@ async function mountHostHarnessWithSource(
     kind: "answered",
     status: 200,
     text: JSON.stringify({
+      newSkillsMode: "self_evolving",
       skills: [listedSkill({ skillId: "cloud-visible-skill" })],
     }),
   });
@@ -1232,6 +1233,7 @@ describe("host extension segments", () => {
       kind: "answered",
       status: 200,
       text: JSON.stringify({
+        newSkillsMode: "self_evolving",
         skills: [copy],
         traycerSkills: [traycerSkill({ name: "traycer-plan" })],
       }),
@@ -1278,6 +1280,7 @@ describe("host extension segments", () => {
       kind: "answered",
       status: 200,
       text: JSON.stringify({
+        newSkillsMode: "self_evolving",
         skills: [],
         traycerSkills: [traycerSkill({ name: "traycer-review" })],
       }),
@@ -1324,6 +1327,7 @@ describe("host extension segments", () => {
       kind: "answered",
       status: 200,
       text: JSON.stringify({
+        newSkillsMode: "self_evolving",
         skills: [],
         traycerSkills: [
           traycerSkill({ name: "traycer-review" }),
@@ -1376,6 +1380,7 @@ describe("host extension segments", () => {
       kind: "answered",
       status: 200,
       text: JSON.stringify({
+        newSkillsMode: "self_evolving",
         skills: [],
         traycerSkills: [traycerSkill({ name: "traycer-review" })],
       }),

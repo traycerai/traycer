@@ -13,7 +13,7 @@ function wireSkill(fields: Record<string, unknown>): Record<string, unknown> {
   return {
     skillId: "s1",
     owner: { kind: "team", name: "Acme" },
-    frozen: false,
+    mode: "self_evolving",
     reviewer: true,
     shared: null,
     inUse: null,
@@ -47,11 +47,13 @@ const IN_USE = {
   changedAt: 1,
 };
 
+/** A `list` answer read in an environment whose new skills start Self-evolving. */
+function parseList(fields: Record<string, unknown>) {
+  return skillListSchema.parse({ newSkillsMode: "self_evolving", ...fields });
+}
+
 function nameOfOnly(skill: Record<string, unknown>): string {
-  const [listed] = skillListSchema.parse({
-    newSkillsFrozen: false,
-    skills: [skill],
-  }).skills;
+  const [listed] = parseList({ skills: [skill] }).skills;
   return skillName(listed);
 }
 
@@ -64,9 +66,8 @@ describe("the list answer", () => {
       { ...skill, name: "traycer-execute", off: { by: null, at: null } },
     ];
 
-    const parsed = skillListSchema.parse({
+    const parsed = parseList({
       reviewer: true,
-      newSkillsFrozen: false,
       traycerSkills,
       skills: [],
     });
@@ -76,20 +77,20 @@ describe("the list answer", () => {
   });
 
   it("reads an answer from a server that names no reviewer and none of Traycer's skills", () => {
-    const parsed = skillListSchema.parse({ skills: [] });
+    const parsed = parseList({ skills: [] });
 
     expect(parsed.reviewer).toBe(false);
     expect(parsed.traycerSkills).toEqual([]);
   });
 
   it("refuses a skill with nothing in use and nothing waiting", () => {
-    expect(skillListSchema.safeParse({ skills: [wireSkill({})] }).success).toBe(
-      false,
-    );
+    const answer = { newSkillsMode: "self_evolving", skills: [wireSkill({})] };
+
+    expect(skillListSchema.safeParse(answer).success).toBe(false);
   });
 
   it("normalizes an older server's inUse.usedInstead onto the listed skill and omits it from inUse", () => {
-    const [skill] = skillListSchema.parse({
+    const [skill] = parseList({
       skills: [
         wireSkill({
           inUse: { ...IN_USE, usedInstead: "winner-id" },
@@ -103,7 +104,7 @@ describe("the list answer", () => {
   });
 
   it("preserves an explicit top-level usedInstead: null even when inUse.usedInstead is set", () => {
-    const [skill] = skillListSchema.parse({
+    const [skill] = parseList({
       skills: [
         wireSkill({
           usedInstead: null,
@@ -148,29 +149,26 @@ describe("the write answer", () => {
   });
 });
 
-describe("the three-value mode and update source", () => {
+describe("the mode and update source", () => {
   it("keeps explicit mode and repo source metadata, defaulting source to null and repo customized to false", () => {
-    const parsed = skillListSchema.parse({
+    const parsed = parseList({
       skills: [
         wireSkill({
           skillId: "repo-untouched",
           inUse: IN_USE,
-          frozen: true,
-          mode: "frozen",
+          mode: "supervised",
           source: { kind: "repo", label: "acme/skills" },
         }),
         wireSkill({
           skillId: "repo-customized",
           inUse: IN_USE,
-          frozen: true,
-          mode: "frozen",
+          mode: "supervised",
           source: { kind: "repo", label: "acme/skills", customized: true },
         }),
         wireSkill({
           skillId: "repo-full",
           inUse: IN_USE,
-          frozen: true,
-          mode: "frozen",
+          mode: "supervised",
           source: {
             kind: "repo",
             label: "acme/skills",
@@ -185,14 +183,12 @@ describe("the three-value mode and update source", () => {
         wireSkill({
           skillId: "plain-skill",
           inUse: IN_USE,
-          frozen: false,
-          mode: "self_evolving",
         }),
       ],
     });
 
     const [untouchedRepo, customizedRepo, fullRepo, plain] = parsed.skills;
-    expect(untouchedRepo.mode).toBe("frozen");
+    expect(untouchedRepo.mode).toBe("supervised");
     expect(untouchedRepo.source).toEqual({
       kind: "repo",
       label: "acme/skills",
@@ -238,28 +234,6 @@ describe("the three-value mode and update source", () => {
     expect(plain.source).toBeNull();
     expect(skillSourceOf(plain)).toBeNull();
     expect(skillIsCustomized(plain)).toBe(false);
-  });
-
-  it("infers mode from frozen when an older server omits mode", () => {
-    const parsed = skillListSchema.parse({
-      skills: [
-        wireSkill({
-          skillId: "ordinary-frozen",
-          inUse: IN_USE,
-          frozen: true,
-        }),
-        wireSkill({
-          skillId: "ordinary-self",
-          inUse: IN_USE,
-          frozen: false,
-        }),
-      ],
-    });
-
-    expect(parsed.skills.map((skill) => [skill.skillId, skill.mode])).toEqual([
-      ["ordinary-frozen", "frozen"],
-      ["ordinary-self", "self_evolving"],
-    ]);
   });
 });
 

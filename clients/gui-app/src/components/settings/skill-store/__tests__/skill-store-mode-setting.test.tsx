@@ -63,8 +63,8 @@ function expectModeOptions(
   }
 }
 
-describe("ordinary skills offer two setting choices", () => {
-  it("shows only Self-evolving and Frozen on an ordinary skill in a team and updates the row lock on change", async () => {
+describe("skills with no source to update from offer three setting choices", () => {
+  it("offers Self-evolving, Supervised and Frozen on a skill made here in a team, and locks the row only while Frozen", async () => {
     const skill = listedSkill({
       skillId: "style-guide",
       mode: "self_evolving",
@@ -83,10 +83,11 @@ describe("ordinary skills offer two setting choices", () => {
       { name: "style-guide" },
     );
     shell.onWrite = (operation) => {
-      const nextMode = operation.mode === "frozen" ? "frozen" : "self_evolving";
-      shell.skills = [
-        { ...skill, mode: nextMode, frozen: nextMode === "frozen" },
-      ];
+      const nextMode: SkillMode =
+        operation.mode === "supervised" || operation.mode === "frozen"
+          ? operation.mode
+          : "self_evolving";
+      shell.skills = [{ ...skill, mode: nextMode }];
       return answered({
         outcome: "mode_set",
         skillId: "style-guide",
@@ -105,9 +106,6 @@ describe("ordinary skills offer two setting choices", () => {
     expect(modeLabelOf(dialog)).toBe("Self-evolving");
 
     const listbox = openModeSelect(dialog);
-    expect(
-      within(listbox).queryByTestId("skill-mode-option-follows"),
-    ).toBeNull();
     expectModeOptions(listbox, [
       {
         mode: "self_evolving",
@@ -115,12 +113,24 @@ describe("ordinary skills offer two setting choices", () => {
         description: "Agents change it at once.",
       },
       {
+        mode: "supervised",
+        label: "Supervised",
+        description: "Nothing changes until an admin accepts it.",
+      },
+      {
         mode: "frozen",
         label: "Frozen",
-        description: "Nothing changes until an admin accepts it.",
+        description: "Agents can't change it.",
       },
     ]);
     closeModeSelect();
+
+    chooseSkillMode(dialog, "supervised");
+    await findNotice("Set to Supervised.");
+    await waitFor(() => expect(modeLabelOf(dialog)).toBe("Supervised"));
+    expect(
+      within(await findListRow("style-guide")).queryByLabelText("Frozen"),
+    ).toBeNull();
 
     chooseSkillMode(dialog, "frozen");
     await findNotice("Set to Frozen.");
@@ -137,7 +147,7 @@ describe("ordinary skills offer two setting choices", () => {
     ).toBeNull();
   });
 
-  it("uses Personal wording on an ordinary skill in Personal", async () => {
+  it("uses Personal wording on a skill made here", async () => {
     const personalOrdinary = listedSkill({
       skillId: "personal-notes",
       owner: PERSONAL_OWNER,
@@ -171,16 +181,21 @@ describe("ordinary skills offer two setting choices", () => {
         description: "Agents change it at once.",
       },
       {
+        mode: "supervised",
+        label: "Supervised",
+        description: "Nothing changes until you accept it.",
+      },
+      {
         mode: "frozen",
         label: "Frozen",
-        description: "Nothing changes until you accept it.",
+        description: "Agents can't change it.",
       },
     ]);
     closeModeSelect();
   });
 });
 
-describe("restoring an earlier version from History onto a Follows skill", () => {
+describe("restoring an earlier version from History onto a skill that follows its source", () => {
   const WHOLE_ENVIRONMENT = [{ kind: "environment" }] as const;
 
   /** A skill that follows its repository, in use at `version`; `settled` is the repository's own. */
@@ -192,7 +207,7 @@ describe("restoring an earlier version from History onto a Follows skill", () =>
     return listedSkill({
       skillId: "deploy",
       owner,
-      mode: "follows",
+      mode: "auto_update",
       source: {
         label: "acme/skills",
         refKind: "branch",
@@ -266,14 +281,14 @@ describe("restoring an earlier version from History onto a Follows skill", () =>
       environment: "team" as const,
       role: "admin" as const,
       owner: { kind: "team" as const, name: "Acme" },
-      body: "Agents will use these edits again, and this skill will move to Frozen so future changes wait for approval.",
+      body: "Agents will use these edits again, and this skill will move to Supervised so future changes wait for approval.",
     },
     {
       label: "Personal",
       environment: "personal" as const,
       role: "owner" as const,
       owner: PERSONAL_OWNER,
-      body: "Agents will use these edits again, and this skill will move to Frozen so future changes wait for your approval.",
+      body: "Agents will use these edits again, and this skill will move to Supervised so future changes wait for your approval.",
     },
   ])(
     "opens the Restore this version? confirmation ($label copy), cancels without writing, and restores on confirm",
@@ -319,7 +334,7 @@ describe("restoring an earlier version from History onto a Follows skill", () =>
     },
   );
 
-  it("restores the repository's own version straight from History, without the moves-to-Frozen dialog", async () => {
+  it("restores the repository's own version straight from History, without the moves-to-Supervised dialog", async () => {
     const shell = shellWith(
       following({ kind: "team", name: "Acme" }, "reach-v2", "upstream-v1"),
     );
@@ -427,10 +442,10 @@ describe("restoring an earlier version from History onto a Follows skill", () =>
 });
 
 describe("sourced repository skills", () => {
-  it("renders From <source> chips, Follows <source> dropdown options, and Follow <source> again? confirmation", async () => {
+  it("offers a skill brought over from a branch Follows <source>, Supervised, Self-evolving and Frozen, and asks before a changed one follows again", async () => {
     const repoSkill = listedSkill({
       skillId: "repo-deploy",
-      mode: "frozen",
+      mode: "supervised",
       source: { kind: "repo", label: "acme/skills", customized: true },
       shared: "repo-v2",
       inUse: {
@@ -455,15 +470,14 @@ describe("sourced repository skills", () => {
       shell.skills = [
         {
           ...repoSkill,
-          mode: "follows",
-          frozen: true,
+          mode: "auto_update",
           source: { kind: "repo", label: "acme/skills", customized: false },
         },
       ];
       return answered({
         outcome: "mode_set",
         skillId: "repo-deploy",
-        mode: "follows",
+        mode: "auto_update",
         held: [],
         released: [],
       });
@@ -475,18 +489,18 @@ describe("sourced repository skills", () => {
     expect(await tooltipOf(within(row).getByText("From acme/skills"))).toBe(
       "Imported from acme/skills.",
     );
-    expect(within(row).getByLabelText("Frozen")).toBeTruthy();
+    expect(within(row).queryByLabelText("Frozen")).toBeNull();
 
     await user.click(row);
     const dialog = await screen.findByRole("dialog", { name: "repo-deploy" });
     expect(within(dialog).getByText("From acme/skills")).toBeTruthy();
     expect(within(dialog).getByText("Customized")).toBeTruthy();
-    expect(modeLabelOf(dialog)).toBe("Frozen");
+    expect(modeLabelOf(dialog)).toBe("Supervised");
 
     const listbox = openModeSelect(dialog);
     expectModeOptions(listbox, [
       {
-        mode: "follows",
+        mode: "auto_update",
         label: "Follows acme/skills",
         description:
           "Always the repository's version. An agent's change waits for an admin.",
@@ -495,18 +509,24 @@ describe("sourced repository skills", () => {
         mode: "self_evolving",
         label: "Self-evolving",
         description:
-          "Agents change it at once. Updates from acme/skills apply until it is changed here.",
+          "Agents change it at once. An update from acme/skills waits for an admin.",
+      },
+      {
+        mode: "supervised",
+        label: "Supervised",
+        description:
+          "Nothing changes until an admin accepts it, an update from acme/skills included.",
       },
       {
         mode: "frozen",
         label: "Frozen",
         description:
-          "Nothing changes until an admin accepts it, an update from acme/skills included.",
+          "Agents can't change it, and no update from acme/skills arrives.",
       },
     ]);
     closeModeSelect();
 
-    chooseSkillMode(dialog, "follows");
+    chooseSkillMode(dialog, "auto_update");
     const confirm = await screen.findByRole("dialog", {
       name: "Follow acme/skills again?",
     });
@@ -524,7 +544,7 @@ describe("sourced repository skills", () => {
       {
         kind: "set_mode",
         skillId: "repo-deploy",
-        mode: "follows",
+        mode: "auto_update",
         reason: "Switched to Follows acme/skills",
       },
     ]);
@@ -537,13 +557,12 @@ describe("sourced repository skills", () => {
     expect(within(rowAfter).queryByLabelText("Frozen")).toBeNull();
   });
 
-  it.each(["frozen", "self_evolving"] as const)(
+  it.each(["supervised", "frozen", "self_evolving"] as const)(
     "shows From <source> without Customized on an untouched %s repo skill and switches to Follows <source> immediately with no confirmation dialog",
     async (initialMode) => {
       const repoSkill = listedSkill({
         skillId: "repo-untouched",
         mode: initialMode,
-        frozen: initialMode === "frozen",
         source: { kind: "repo", label: "acme/skills" },
         shared: "repo-v1",
         inUse: {
@@ -561,11 +580,11 @@ describe("sourced repository skills", () => {
         { name: "repo-untouched" },
       );
       shell.onWrite = () => {
-        shell.skills = [{ ...repoSkill, mode: "follows", frozen: true }];
+        shell.skills = [{ ...repoSkill, mode: "auto_update" }];
         return answered({
           outcome: "mode_set",
           skillId: "repo-untouched",
-          mode: "follows",
+          mode: "auto_update",
           held: [],
           released: [],
         });
@@ -584,7 +603,7 @@ describe("sourced repository skills", () => {
       expect(within(dialog).getByText("From acme/skills")).toBeTruthy();
       expect(within(dialog).queryByText("Customized")).toBeNull();
 
-      chooseSkillMode(dialog, "follows");
+      chooseSkillMode(dialog, "auto_update");
 
       expect(
         screen.queryByRole("dialog", { name: "Follow acme/skills again?" }),
@@ -594,7 +613,7 @@ describe("sourced repository skills", () => {
         {
           kind: "set_mode",
           skillId: "repo-untouched",
-          mode: "follows",
+          mode: "auto_update",
           reason: "Switched to Follows acme/skills",
         },
       ]);
@@ -604,11 +623,11 @@ describe("sourced repository skills", () => {
     },
   );
 
-  it("sends a member's History restore on a Follows repo skill for approval without the moves-to-Frozen dialog", async () => {
+  it("sends a member's History restore on a following repo skill for approval without the moves-to-Supervised dialog", async () => {
     const repoSkill = listedSkill({
       skillId: "repo-deploy",
       reviewer: false,
-      mode: "follows",
+      mode: "auto_update",
       source: { kind: "repo", label: "acme/skills" },
       shared: "repo-v2",
       inUse: {
