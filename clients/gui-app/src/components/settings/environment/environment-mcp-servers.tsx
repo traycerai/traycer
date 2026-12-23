@@ -1,3 +1,5 @@
+import { AddToTeamButton } from "./add-to-team-button";
+import { useRereadAfterAddToTeam } from "@/hooks/environment/use-reread-after-add-to-team";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
@@ -1270,6 +1272,7 @@ function EnvironmentMcpServers({
   }, []);
   const serviceViewAllowed = services.isViewAllowed;
   const refetchConnectorServices = services.refetch;
+  const openedAddToTeam = useRereadAfterAddToTeam(services);
   const query = useConfigurationMcpServersQuery(false);
   const providers = useMcpProviders();
   const canEdit = useCanEditConfiguration();
@@ -2014,37 +2017,15 @@ function EnvironmentMcpServers({
                       usage={usage}
                       actions={
                         canEdit && source.kind === "pool" ? (
-                          <>
-                            <Button
-                              type="button"
-                              size="sm"
-                              data-connects={connectsMark(
-                                entry.id,
-                                service,
-                                connected,
-                              )}
-                              variant={connected ? "outline" : "default"}
-                              disabled={
-                                actionsHeld ||
-                                unifiedConnectStep(service).kind ===
-                                  "unavailable"
-                              }
-                              onClick={() => runService(service, undefined)}
-                            >
-                              <ServiceActionLabel
-                                connected={connected}
-                                disconnecting={disconnectingId === entry.id}
-                                connectLabel="Connect"
-                              />
-                            </Button>
-                            <DisconnectEventsButton
-                              service={service}
-                              pending={disconnectingId === entry.id}
-                              disabled={actionsHeld}
-                              onPress={disconnectService}
-                              environmentId={environmentId}
-                            />
-                          </>
+                          <ServiceOnlyActions
+                            service={service}
+                            environmentId={environmentId}
+                            disconnecting={disconnectingId === entry.id}
+                            held={actionsHeld}
+                            onRun={() => runService(service, undefined)}
+                            onAddToTeam={openedAddToTeam}
+                            onDisconnect={disconnectService}
+                          />
                         ) : null
                       }
                     />
@@ -2057,6 +2038,56 @@ function EnvironmentMcpServers({
         {writeDialogs}
       </section>
     </McpPage>
+  );
+}
+
+function ServiceOnlyActions(props: {
+  readonly service: EnvironmentConnectorSummary;
+  readonly environmentId: string;
+  readonly disconnecting: boolean;
+  readonly held: boolean;
+  readonly onRun: () => void;
+  readonly onAddToTeam: () => void;
+  readonly onDisconnect: (
+    service: EnvironmentConnectorSummary,
+    environmentId: string,
+  ) => void;
+}): ReactNode {
+  const { service, disconnecting, held } = props;
+  const connected = connectorServiceConnected(service);
+  const addUrl = "teamsAddUrl" in service ? service.teamsAddUrl : undefined;
+  return (
+    <>
+      {addUrl === undefined ? null : (
+        <AddToTeamButton
+          url={addUrl}
+          disabled={held}
+          variant={connected ? "outline" : "default"}
+          onOpen={props.onAddToTeam}
+        />
+      )}
+      <Button
+        type="button"
+        size="sm"
+        data-connects={connectsMark(service.catalogueId, service, connected)}
+        variant={connected || addUrl !== undefined ? "outline" : "default"}
+        disabled={held || unifiedConnectStep(service).kind === "unavailable"}
+        onClick={props.onRun}
+      >
+        <ServiceActionLabel
+          connected={connected}
+          disconnecting={disconnecting}
+          connectLabel="Connect"
+        />
+      </Button>
+      <DisconnectEventsButton
+        service={service}
+        pending={disconnecting}
+        disabled={held}
+        onPress={props.onDisconnect}
+        environmentId={props.environmentId}
+      />
+    </>
   );
 }
 
