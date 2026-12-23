@@ -842,6 +842,36 @@ describe("PublishedChatTile - head-keyed refresh", () => {
     expect(screen.queryByTestId("published-chat-notice")).toBeNull();
   });
 
+  it("hands the session view the chat's own run settings", async () => {
+    mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
+    const state = await readyState([FIRST_COHORT]);
+    if (state.kind !== "ready") throw new Error("expected a readable copy");
+    const settings = {
+      harnessId: "claude",
+      model: "claude-opus",
+      permissionMode: "supervised",
+      reasoningEffort: "high",
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+      ultracode: false,
+    } as const;
+    mockUseCloudChatTranscript.mockReturnValue({
+      ...state,
+      presented: {
+        ...state.presented,
+        settings: { ...settings, residual: {} },
+      },
+    });
+
+    renderTile();
+    await screen.findByTestId("chat-tile-session-view");
+
+    expect(
+      chatTileSessionViewCalls.at(-1)?.handle.store.getState().chat?.settings,
+    ).toEqual(settings);
+  });
+
   it("keeps rendering the session view through a loading refresh, and hands the SAME handle back once the next read is applied", async () => {
     mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
     const v1 = await readyState([FIRST_COHORT]);

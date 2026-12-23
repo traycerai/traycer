@@ -110,9 +110,9 @@ import { StoppedSandboxSendReceiptStrip } from "../stopped-sandbox-send-receipts
 describe("choosing Stop on an unclaimed send", () => {
   const FRESH = Date.now() + 60_000;
   const BACK_IN_COMPOSER_RECEIPT =
-    "Stopped api-refactor. Your message wasn't sent; it's back in the composer.";
+    "Stopped api-refactor. Your message wasn't sent. It's back in the composer.";
   const SAVED_DRAFT_RECEIPT =
-    "Stopped api-refactor. Your message wasn't sent; it's saved in your drafts.";
+    "Stopped api-refactor. Your message wasn't sent. It's saved in your drafts.";
   let restoreLocks: () => void = () => undefined;
   beforeEach(async () => {
     restoreLocks = await installLocksAndHydrateComposer();
@@ -539,7 +539,7 @@ describe("choosing Stop on an unclaimed send", () => {
 
   describe("on a task whose composer stages the message's own sandbox", () => {
     const ADD_AGENT_RECEIPT =
-      "Stopped api-refactor. Your message wasn't sent; it's in Add bot.";
+      "Stopped api-refactor. Your message wasn't sent. It's in Add bot.";
 
     afterEach(() => {
       __getOpenEpicRegistryForTests().disposeAll();
@@ -1545,7 +1545,7 @@ describe("choosing Stop on an unclaimed send", () => {
   );
 
   const SUSPENDED_DRAFT_RECEIPT =
-    "build-box is suspended. Your message wasn't sent; it's saved in your drafts.";
+    "build-box is suspended. Your message wasn't sent. It's saved in your drafts.";
 
   function expectNoStoppedReceipt(): void {
     expect(document.body.textContent).not.toContain("Stopped ");
@@ -1758,7 +1758,7 @@ describe("choosing Stop on an unclaimed send", () => {
 
     expect(document.body.textContent).not.toContain("Stopped ");
     expect(screen.getByTestId("sandbox-stopped-line").textContent).toBe(
-      "Your message wasn't sent; it's back in the composer.",
+      "Your message wasn't sent. It's back in the composer.",
     );
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     expect(createChatCalls()).toEqual([]);

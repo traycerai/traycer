@@ -1,6 +1,7 @@
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
+import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
 import {
   accountPreferencesServedByMainProcess,
   accountWriteLifetimeCurrent,
@@ -254,6 +255,7 @@ import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { introDraftMarker } from "@/components/task-bots/intro-drafts";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
+import { useStageRestingPick } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useStageDraftImages } from "../hooks/use-stage-draft-images";
 import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
@@ -1187,8 +1189,14 @@ function ComputerLandingComposer(
               stage.failure === null)),
       ),
   );
+  const { hosts: hostOptions } = useHostOptions();
+  useStageRestingPick({
+    surfaceKey: windowSurfaceKey,
+    hosts: hostOptions,
+    active: activityEnabled,
+  });
   const poolDefault = usePoolSandboxDefault({
-    hosts: useHostOptions().hosts,
+    hosts: hostOptions,
     surfaceKey: composerSurfaceKey,
     landingDraftId: stagedOwnerId,
     active: activityEnabled && !readinessController.startPageAwaitingHost,
@@ -1465,6 +1473,7 @@ function ComputerLandingComposer(
     chooseAnotherHostLabel,
     onOpenTerminalInstead: openStagedTerminal,
     onChooseAnotherHost: () => {
+      letGoOfPickedSandbox(composerSurfaceKey, null);
       void useStagedSandboxStore
         .getState()
         .pick(composerSurfaceKey, null, resolvedHostId);

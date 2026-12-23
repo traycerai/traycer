@@ -22,6 +22,28 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { SANDBOX_START_SLOT_UNAVAILABLE } from "@traycer/protocol/host/sandbox-control";
 import { sandboxWakeRefusalMessage } from "@traycer-clients/shared/host-client/sandbox-control";
 
+describe("a marked claim whose sandbox is awake", () => {
+  it("delivers its message once, with no Retry, on the list read before its run", async () => {
+    const row = await seedMarkedClaim("sending", false);
+    // The run moves the send's boundary past this read, as a real list's is.
+    mocks.listReadSentAt = Date.now();
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await waitFor(() => {
+      expect(servedPending(row)).toMatchObject({
+        dispatch: null,
+        delivery: { chatId: row.chatId },
+      });
+    });
+    await Promise.all(markedRuns());
+    expect(createChatCalls()).toHaveLength(1);
+    expect(syncCount("retry-driver")).toBe(0);
+    expect(syncCount("uncertain-driver")).toBe(0);
+    expect(mocks.wake).not.toHaveBeenCalled();
+  });
+});
+
 describe("a marked claim whose sandbox rests, woken by the person's Retry", () => {
   it("records the rest as uncertain once, then wakes, sends once and records the receipt", async () => {
     const row = await seedMarkedClaim("sending", false);

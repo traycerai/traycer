@@ -1,5 +1,6 @@
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { isPlainObject } from "@/lib/query/query-key-hash";
+import { changedRows } from "./changed-rows";
 
 /**
  * `next`, with every part equal to the same part of `held` given back as the
@@ -16,7 +17,25 @@ export function keepHeldValues(held: unknown, next: unknown): unknown {
   if (Array.isArray(held) && Array.isArray(next)) return keepItems(held, next);
   if (!isRecord(held) || !isRecord(next)) return next;
   if (!isPlainObject(held) || !isPlainObject(next)) return next;
-  return keepFields(held, next);
+  return keepFields(held, next, keepHeldValues);
+}
+
+/**
+ * {@link keepHeldValues} for one slice of the projection. A table's rows that
+ * say which of them changed keep every other row already, so they are taken as
+ * they are.
+ */
+export function keepHeldSlice<T>(held: unknown, next: T): T;
+export function keepHeldSlice(held: unknown, next: unknown): unknown {
+  if (!isRecord(held) || !isRecord(next)) return keepHeldValues(held, next);
+  if (!isPlainObject(held) || !isPlainObject(next)) return next;
+  return keepFields(held, next, (heldRows, nextRows) =>
+    isRecord(heldRows) &&
+    isRecord(nextRows) &&
+    changedRows(heldRows, nextRows) !== null
+      ? nextRows
+      : keepHeldValues(heldRows, nextRows),
+  );
 }
 
 function keepItems(
@@ -47,6 +66,7 @@ function keepItems(
 function keepFields(
   held: Readonly<Record<string, unknown>>,
   next: Readonly<Record<string, unknown>>,
+  keep: (held: unknown, next: unknown) => unknown,
 ): Readonly<Record<string, unknown>> {
   const keys = Object.keys(next);
   let same = Object.keys(held).length === keys.length;
@@ -54,7 +74,7 @@ function keepFields(
   for (let index = 0; index < keys.length; index += 1) {
     const key = keys[index];
     const had = Object.hasOwn(held, key);
-    const item = had ? keepHeldValues(held[key], next[key]) : next[key];
+    const item = had ? keep(held[key], next[key]) : next[key];
     if (same) {
       if (had && Object.is(item, held[key])) continue;
       same = false;

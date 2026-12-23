@@ -12,6 +12,7 @@ import {
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { taskRefusesAccess } from "@/stores/epics/open-epic/task-access";
 import {
   clearChatOwnerRetry,
   holdsPoolReader,
@@ -1707,6 +1708,10 @@ function useChatSessionBinding(
               redialHostForRetry(servingHostId);
             },
             fatalCloseNotification,
+            taskRefusesAccess: () => {
+              const epic = getOpenEpicRegistry().peek(factoryEpicId);
+              return epic === null || taskRefusesAccess(epic.store.getState());
+            },
             openedByAddress: expectation !== null,
             backgroundRecovery,
             ...(fromPool

@@ -23,6 +23,7 @@ import { withHostMutationErrorBoundary } from "@/lib/query/host-query-error-boun
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import {
   classifySendRefusal,
+  HOST_UNSUPPORTED_MESSAGE,
   teamPlanRequiredToastMessage,
   toastFromHostErrorOnFork,
   toastSendRefusal,
@@ -68,6 +69,56 @@ export function isAttachPromotionPending(error: unknown): boolean {
     error instanceof HostRpcError &&
     epicShareRefusalFromErrorCode(error.code)?.kind === "promotion-pending"
   );
+}
+
+/** Said when a sandbox may not open the task a message was sent to it with. */
+export const SANDBOX_CANNOT_OPEN_TASK_COPY =
+  "This sandbox can't open this task. Choose another sandbox or computer, then send again.";
+
+/**
+ * Said when the team's plan refuses the attachment of a new task to the
+ * sandbox that starts with it. A sandbox that is already up creates the task
+ * itself, which needs no attachment.
+ */
+export const TEAM_PLAN_STAGED_SEND_COPY =
+  "This team needs the Sync plan to start a task and its sandbox together. Start the sandbox first, then start the task on it.";
+
+/** {@link TEAM_PLAN_STAGED_SEND_COPY} for a plan refusal; `null` for any other failure. */
+export function stagedTeamPlanRefusalLine(error: unknown): string | null {
+  return error instanceof HostRpcError &&
+    error.code === "FORBIDDEN" &&
+    teamPlanRequiredToastMessage(error.message) !== null
+    ? TEAM_PLAN_STAGED_SEND_COPY
+    : null;
+}
+
+/** Said when the attachment got no answer before the send was given back. */
+export const STAGED_ATTACH_UNANSWERED_COPY =
+  "Traycer couldn't connect this task to the sandbox. Try again.";
+
+const attachedThisRun = new Set<string>();
+
+function attachedKey(epicId: string, teamId: string): string {
+  return `${teamId}:${epicId}`;
+}
+
+/** Whether this window attached the task to the team since it started. */
+export function taskAttachedThisRun(epicId: string, teamId: string): boolean {
+  return attachedThisRun.has(attachedKey(epicId, teamId));
+}
+
+/** Whether asking again cannot attach the task: the cloud refused it, or the computer predates it. */
+export function stagedAttachRefused(error: unknown): error is HostRpcError {
+  return (
+    error instanceof HostRpcError &&
+    (error.code === "FORBIDDEN" || isAttachEnvironmentUnsupported(error))
+  );
+}
+
+/** Why a {@link stagedAttachRefused} failure stopped the send. */
+export function stagedAttachRefusalLine(error: HostRpcError): string {
+  if (isAttachEnvironmentUnsupported(error)) return HOST_UNSUPPORTED_MESSAGE;
+  return stagedTeamPlanRefusalLine(error) ?? SANDBOX_CANNOT_OPEN_TASK_COPY;
 }
 
 /** The modal's message never left its composer, so a line says nothing of it. */
@@ -245,6 +296,7 @@ export function useEpicAttachEnvironment(
       // The team's arms for this task, refused while it was not attached,
       // answer now.
       onSuccess: (_response, variables, context) => {
+        attachedThisRun.add(attachedKey(variables.epicId, variables.teamId));
         if (!pressedSignInCurrent(variables.operation, context.userId)) return;
         reopenEnvironmentArms(variables.teamId, variables.epicId);
       },

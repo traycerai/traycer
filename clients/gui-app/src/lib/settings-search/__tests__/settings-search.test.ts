@@ -338,6 +338,15 @@ describe("settings search", () => {
     expect(landingFor("agent definitions", DESKTOP)).toBe("agents#<top>");
   });
 
+  it.each(["github", "unlink"])(
+    "finds Sessions for %s, where the person's GitHub link is unlinked",
+    (query) => {
+      expect(
+        searchSettings(query, DESKTOP).map((result) => result.entry.section),
+      ).toContain("devices");
+    },
+  );
+
   it("no longer offers Machine setup as a page of its own", () => {
     expect(
       searchSettings("machine setup", DESKTOP).some(

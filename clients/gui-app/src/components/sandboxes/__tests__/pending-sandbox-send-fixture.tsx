@@ -64,6 +64,10 @@ import type {
   SandboxCancelWakeFetchResult,
   SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  TaskEnvironmentAttachmentRequest,
+  TaskEnvironmentAttachmentResult,
+} from "@traycer-clients/shared/host-client/task-environment-attachment";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
@@ -517,6 +521,15 @@ const mocks = vi.hoisted(() => ({
   taskLookupHost: "task-host",
   /** The hosts asked, in order. */
   taskLookups: [] as string[],
+  /** What the task's own computer answers a team attachment's prepare step. */
+  attachPrepare: () => Promise.resolve({ attached: true }),
+  /** What the cloud answers a team attachment. */
+  attachTask:
+    vi.fn<
+      (
+        request: TaskEnvironmentAttachmentRequest,
+      ) => Promise<TaskEnvironmentAttachmentResult>
+    >(),
   /** Hosts whose client is not available here, as a host not dialled yet. */
   nullClientHosts: new Set<string>(),
   /** The account every host client's requests go out under; null: the signed-in one. */
@@ -622,7 +635,9 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     if (known !== undefined) return known;
     const created = {
       hostId,
+      getActiveHostId: () => hostId,
       request: (method: string, params: { readonly taskIds: string[] }) => {
+        if (method === "epic.attachEnvironment") return mocks.attachPrepare();
         if (method !== "epic.getTaskContexts")
           return Promise.reject(new Error(`unexpected ${method}`));
         mocks.taskLookups.push(hostId);
@@ -971,6 +986,20 @@ const hostBinding = vi.hoisted(() => {
       supportsCapacityWait: (): boolean => mocks.capacityWaitSupported,
       cancelSandboxWake: mocks.cancelSandboxWake,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
+      listEnvironments: () =>
+        Promise.resolve({
+          kind: "ok",
+          list: {
+            environments: [
+              {
+                ownerKind: "organization",
+                ownerId: "team-9",
+                environmentId: "env-team-9",
+              },
+            ],
+          },
+        }),
+      attachTaskEnvironment: mocks.attachTask,
       readSandboxSetupBuildLog: mocks.readSetupLog,
     },
     directory: {
@@ -1020,12 +1049,14 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   };
 });
 
+const noAppWideHost = vi.hoisted(() => ({ getActiveHostId: () => null }));
+
 vi.mock("@/lib/host/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
   return {
     ...actual,
     useHostClient: () =>
-      mocks.useRuntimeBinding ? actual.useHostClient() : null,
+      mocks.useRuntimeBinding ? actual.useHostClient() : noAppWideHost,
     useHostBinding: () =>
       mocks.useRuntimeBinding ? actual.useHostBinding() : hostBinding,
     // The failed line's real actions read the control plane through it.
@@ -2044,6 +2075,9 @@ beforeEach(() => {
   mocks.taskLookup = "confirmed-absent";
   mocks.taskLookupHost = "task-host";
   mocks.taskLookups.length = 0;
+  mocks.attachPrepare = () => Promise.resolve({ attached: true });
+  mocks.attachTask.mockReset();
+  mocks.attachTask.mockResolvedValue({ kind: "ok" });
   mocks.requestContextUserId = null;
   mocks.hostClient = null;
   mocks.modelsByHost.clear();

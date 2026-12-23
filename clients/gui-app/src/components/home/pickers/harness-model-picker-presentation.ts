@@ -39,9 +39,9 @@ interface HarnessModelPickerPresentationInput {
   readonly selection: HarnessModelSelection;
   readonly models: ReadonlyArray<ModelOption>;
   readonly selectedModel?: ModelOption | null;
-  /** The name a stage holds its pick under, which `models` may not list; empty
-   *  with no stage, or with no pick to name. */
-  readonly stagedModelName: string;
+  /** The name a pick sent to a sandbox is held under, which `models` may not
+   *  list; empty when the send runs on the host, or with no pick to name. */
+  readonly heldModelName: string;
   readonly reasoningFooter: ReasoningFooterConfig | null;
   readonly serviceTierFooter: ServiceTierFooterConfig | null;
   readonly maxModeContext?: MaxModeContext;
@@ -122,13 +122,13 @@ export function deriveHarnessModelPickerPresentation(
     harnessesPending,
     modelsPending,
     selectedHarnessAvailable,
-    stagedModelName,
+    heldModelName,
   } = input;
 
   const label = modelPickerLabel(
     selection,
-    stagedModelName.length > 0
-      ? stagedModelName
+    heldModelName.length > 0
+      ? heldModelName
       : findModelLabel(models, selection),
   );
   const reasoningLabel =

@@ -16,6 +16,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import {
   settleUsageBotSettings,
   openUsageBotSettings,
@@ -180,11 +181,7 @@ function UsageDisclosure(props: {
       >
         <span aria-hidden="true" className="flex items-center gap-0.5">
           {bots.slice(0, 3).map((bot) => (
-            <BotMascot
-              key={usageBotKey(bot)}
-              chatId={bot.botChatId}
-              appearance={null}
-            />
+            <UsageBotMascot key={usageBotKey(bot)} bot={bot} size="xs" />
           ))}
         </span>
         {bots.length === 1 ? "1 bot" : bots.length + " bots"}
@@ -192,6 +189,33 @@ function UsageDisclosure(props: {
       </Button>
       {expanded ? <UsageBotList {...props} /> : null}
     </>
+  );
+}
+
+/** An open task's own row is newer than the picture the usage read carried. */
+function UsageBotMascot(props: {
+  readonly bot: ConnectorUsageBot;
+  readonly size: "xs" | "sm";
+}): ReactNode {
+  const { bot, size } = props;
+  return (
+    <OpenTaskChatMark
+      epicId={bot.taskId}
+      chat={{
+        chatId: bot.botChatId,
+        ownerUserId: bot.botOwnerKey,
+        hostId: null,
+      }}
+      className="size-3.5"
+      mascotSize={size}
+      fallback={
+        <BotMascot
+          chatId={bot.botChatId}
+          appearance={bot.appearance ?? null}
+          size={size}
+        />
+      }
+    />
   );
 }
 
@@ -242,7 +266,7 @@ function UsageBotList(props: {
           key={usageBotKey(bot)}
           className="flex min-w-0 items-center gap-2 py-2"
         >
-          <BotMascot chatId={bot.botChatId} appearance={null} size="sm" />
+          <UsageBotMascot bot={bot} size="sm" />
           <span className="min-w-0 flex-1 truncate text-ui-sm">
             {bot.title}
           </span>

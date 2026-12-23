@@ -117,18 +117,22 @@ describe("worktree staging across windows on main's record", () => {
     });
   }
 
+  async function expectKept(draft: SharedStagedDraft): Promise<void> {
+    const narrated = draft.release();
+    await vi.waitFor(() => {
+      expect(shown(draft.following, draft.slot)).toContain("/pinned-pick");
+    });
+    expect(await onDisk(draft.pair)).toContain("/pinned-pick");
+    expect(shown(draft.pinned, draft.slot)).toContain("/pinned-pick");
+    expect(narrated).toEqual([]);
+  }
+
   it(
     "keeps the pick a pinned window shows when a window following the app-wide host lets go of the same draft's slot",
     async () => {
       try {
         const draft = await shareStagedDraft(undefined);
-        const narrated = draft.release();
-        await vi.waitFor(() => {
-          expect(shown(draft.following, draft.slot)).toContain("/pinned-pick");
-        });
-        expect(await onDisk(draft.pair)).toContain("/pinned-pick");
-        expect(shown(draft.pinned, draft.slot)).toContain("/pinned-pick");
-        expect(narrated).toEqual([]);
+        await expectKept(draft);
 
         // Once no other window shows that draft on that host, it clears.
         draft.pinned.opened.surface.useSurfaceHostSelectionStore
@@ -230,7 +234,7 @@ describe("worktree staging across windows on main's record", () => {
   );
 
   it(
-    "lets go of the pick when the other window's pin is on a host whose lease is dead",
+    "keeps the pick when the other window's pin is on a host whose lease is dead",
     async () => {
       try {
         const draft = await shareStagedDraft(undefined);
@@ -252,7 +256,8 @@ describe("worktree staging across windows on main's record", () => {
             },
           ],
         });
-        await expectReleased(draft);
+        await draft.pair.main.service.flush();
+        await expectKept(draft);
       } finally {
         await closeWindows();
       }

@@ -7,6 +7,7 @@ import type {
   ChatProjection,
   ChatsSlice,
 } from "@/stores/epics/open-epic/types";
+import { changedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
@@ -67,9 +68,10 @@ function sameRecordKeys(left: ChatProjection, right: ChatProjection): boolean {
 
 /** Whether both hold the same chats, with the same keys. */
 function sameRecordedChats(left: ChatsSlice, right: ChatsSlice): boolean {
-  const ids = Object.keys(right.byId);
+  const changed = changedRows(left.byId, right.byId);
+  const ids = changed ?? Object.keys(right.byId);
   return (
-    Object.keys(left.byId).length === ids.length &&
+    (changed !== null || Object.keys(left.byId).length === ids.length) &&
     ids.every(
       (id) =>
         Object.hasOwn(left.byId, id) &&

@@ -21,6 +21,7 @@ import type {
   HarnessOption,
   ModelOption,
 } from "@/components/home/data/landing-options";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ALL_PERMISSION_MODES } from "@traycer/protocol/persistence/epic/foundation";
 import { resetPaneActivationFocusIntentsForTests } from "@/components/epic-canvas/pane-activation";
 
@@ -44,6 +45,8 @@ interface MockHostClient {
 const mocks = vi.hoisted(() => ({
   harnesses: [] as HarnessOption[],
   catalogHarnesses: [] as CatalogHarness[],
+  /** The harness list's own failure, as a computer that sleeps leaves it. */
+  catalogHarnessesError: null as Error | null,
   modelsByHarness: new Map<string, ReadonlyArray<ModelOption>>(),
   /** Every harness whose models the picker asked its HOST for. */
   hostModelReads: new Set<string>(),
@@ -295,7 +298,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
     return {
       harnesses: activity.enabled ? mocks.catalogHarnesses : [],
       harnessesLoading: false,
-      harnessesError: null,
+      harnessesError: mocks.catalogHarnessesError,
       modelsLoading: false,
     };
   },
@@ -409,7 +412,7 @@ const STAGED_TARGET: StagedSandboxTarget = {
 };
 
 /** The person's Traycer pick, as the composer is seeded with it. */
-const TRAYCER_PICK = {
+const TRAYCER_PICK: ChatRunSettings = {
   ultracode: false,
   harnessId: "traycer",
   model: "traycer:claude-sonnet-5-5",
@@ -418,7 +421,14 @@ const TRAYCER_PICK = {
   serviceTier: null,
   agentMode: "regular",
   profileId: null,
-} as const;
+};
+
+/** A pick on a provider only the sandbox itself lists models for. */
+const CLAUDE_PICK: ChatRunSettings = {
+  ...TRAYCER_PICK,
+  harnessId: "claude",
+  model: "claude-opus",
+};
 
 /**
  * A composer's own toolbar store, fed by the real hook, under the real picker:
@@ -428,10 +438,11 @@ const TRAYCER_PICK = {
 function SandboxComposerPicker(props: {
   readonly hostId: string;
   readonly target: "staged" | "resting";
+  readonly pick: ChatRunSettings;
 }): ReactNode {
   const store = useComposerToolbarStore(
     null,
-    fallbackSeedSource(TRAYCER_PICK, null),
+    fallbackSeedSource(props.pick, null),
     null,
     {
       hostClient: null,
@@ -464,11 +475,12 @@ function SandboxComposerPicker(props: {
 function renderSandboxComposerPicker(
   hostId: string,
   target: "staged" | "resting",
+  pick: ChatRunSettings,
 ): void {
   render(
     <SurfaceActivityProvider active>
       <TooltipProvider delayDuration={0}>
-        <SandboxComposerPicker hostId={hostId} target={target} />
+        <SandboxComposerPicker hostId={hostId} target={target} pick={pick} />
       </TooltipProvider>
     </SurfaceActivityProvider>,
   );
@@ -477,6 +489,7 @@ function renderSandboxComposerPicker(
 describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud catalog", () => {
   beforeEach(() => {
     installHostWithTraycerOff();
+    mocks.catalogHarnessesError = null;
     mocks.hostModelReads.clear();
     mocks.hostModelsRefused = new Set(["traycer"]);
     mocks.unreachableHosts = new Set();
@@ -501,7 +514,7 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
   it("names a staged sandbox's Traycer model on the chip while the picker host refuses Traycer", async () => {
     useStagedSandboxStore.getState().stage(STAGED_SURFACE, STAGED_TARGET);
 
-    renderSandboxComposerPicker(HOST_ID, "staged");
+    renderSandboxComposerPicker(HOST_ID, "staged", TRAYCER_PICK);
 
     expect(
       await screen.findByRole("button", { name: /^Claude Sonnet 5\.5/ }),
@@ -513,7 +526,7 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
   it("names a resting chat's Traycer model, and lists the cloud's rows rather than calling the sandbox offline", async () => {
     mocks.unreachableHosts = new Set([SANDBOX_HOST_ID]);
 
-    renderSandboxComposerPicker(SANDBOX_HOST_ID, "resting");
+    renderSandboxComposerPicker(SANDBOX_HOST_ID, "resting", TRAYCER_PICK);
 
     fireEvent.click(
       await screen.findByRole("button", { name: /^Claude Sonnet 5\.5/ }),
@@ -534,7 +547,7 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
     mocks.cloud.data = undefined;
     mocks.cloud.isPending = true;
 
-    renderSandboxComposerPicker(SANDBOX_HOST_ID, "resting");
+    renderSandboxComposerPicker(SANDBOX_HOST_ID, "resting", TRAYCER_PICK);
     act(() => {
       expect(openActiveModelPickerForHarness("traycer", null)).toBe(true);
     });
@@ -542,5 +555,27 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
 
     expect(screen.getByText("Loading models")).toBeTruthy();
     expect(screen.queryByText(`${SANDBOX_HOST_ID} is offline`)).toBeNull();
+  });
+
+  it("names a resting chat's own model with no list to read, and says when models are listed", async () => {
+    mocks.unreachableHosts = new Set([SANDBOX_HOST_ID]);
+    mocks.harnesses = [];
+    mocks.catalogHarnesses = [];
+    mocks.catalogHarnessesError = new Error("HOST_UNAVAILABLE");
+
+    renderSandboxComposerPicker(SANDBOX_HOST_ID, "resting", CLAUDE_PICK);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^claude-opus/ }),
+    );
+    await screen.findByRole("textbox", { name: /^Search/ });
+
+    expect(screen.queryByText("Select model")).toBeNull();
+    expect(screen.queryByText("Couldn't load providers")).toBeNull();
+    expect(
+      screen.getByText(
+        "Models are listed once this sandbox is running. Your next message wakes it.",
+      ),
+    ).toBeTruthy();
   });
 });

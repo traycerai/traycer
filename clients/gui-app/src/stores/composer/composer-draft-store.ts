@@ -1250,8 +1250,9 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           scopedState,
           currentState.drafts,
         );
-        const decoded = parsePersistedComposerDrafts(
-          savedDraftRows(scopedState, held),
+        const decoded = replacementRows(
+          parsePersistedComposerDrafts(savedDraftRows(scopedState, held)),
+          currentState.drafts,
         );
         rememberReadRows(scopedState, held, decoded);
         // In the record's order, as a read that decoded every row gave them:
@@ -1798,6 +1799,32 @@ function rowsServedAsHeld(
       restamped = true;
   }
   return { kept, restamped };
+}
+
+/**
+ * The rows just read on the desktop, each with a reset epoch past the one this
+ * window holds when its document differs. Emptying the box after a send moves
+ * only this window's epoch, so the draft main puts back when the send is
+ * refused reads with the epoch the box already applied, and would stay hidden.
+ */
+function replacementRows(
+  read: Partial<Record<string, DraftState>>,
+  held: Partial<Record<string, DraftState>>,
+): Partial<Record<string, DraftState>> {
+  if (draftHome.kind !== "desktop") return read;
+  const rows = { ...read };
+  for (const [key, next] of Object.entries(read)) {
+    const current = held[key];
+    if (
+      next === undefined ||
+      current === undefined ||
+      next.resetEpoch > current.resetEpoch ||
+      JSON.stringify(next.content) === JSON.stringify(current.content)
+    )
+      continue;
+    rows[key] = { ...next, resetEpoch: current.resetEpoch + 1 };
+  }
+  return rows;
 }
 
 function rowsPreservedOverStaleOwnProjection(
