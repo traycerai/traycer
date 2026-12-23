@@ -3347,6 +3347,13 @@ describe("<EpicUsageDialog />", () => {
       expect(screen.queryByTestId("usage-cost-figure")).toBeNull();
       expect(screen.queryByTestId("factory-widget-usage")).toBeNull();
       expect(screen.queryByTestId("epic-usage-copy-image")).toBeNull();
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Usage" }));
+      await screen.findByTestId("usage-cost-figure");
+      fireEvent.mouseDown(screen.getByTestId("usage-metric-tokens"));
+      expect(
+        screen.getByTestId("usage-metric-tokens").getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(screen.getByTestId("epic-usage-copy-image")).toBeDefined();
     });
 
     it("switches the messages widget to internal without a new metrics request", async () => {

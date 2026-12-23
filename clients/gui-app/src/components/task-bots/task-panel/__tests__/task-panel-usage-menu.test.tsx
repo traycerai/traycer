@@ -569,7 +569,7 @@ describe("the task panel's More menu, its groups", () => {
       "host.factory.metrics",
     ]);
     await openMenu(true);
-    expect(screen.getByTestId("epic-usage-menu-item")).toBeDefined();
+    expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
     await userEvent
       .setup()
       .click(screen.getByRole("menuitem", { name: "Dashboard" }));
@@ -579,7 +579,27 @@ describe("the task panel's More menu, its groups", () => {
     expect(usageDialogs()).toHaveLength(0);
   }
 
-  it("opens Dashboard independently of Usage and places it in the current task tab", async () => {
+  it("switches between dashboard and usage with the same period and keeps work filters local", async () => {
+    await openDashboard();
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("usage-window-30"));
+    await user.type(
+      screen.getByTestId("factory-label-filter-input"),
+      "area=alerts{Enter}",
+    );
+    await user.click(screen.getByRole("tab", { name: "Usage" }));
+    expect(await screen.findByText("View full usage →")).toBeDefined();
+    expect(
+      screen.getByTestId("usage-window-30").getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(
+      screen.queryByRole("textbox", { name: "Filter work by label" }),
+    ).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "Dashboard" }));
+    expect(screen.getByText("area=alerts")).toBeDefined();
+  });
+
+  it("places the tabbed dashboard in the current task tab", async () => {
     await openDashboard();
     await userEvent
       .setup()
@@ -598,7 +618,9 @@ describe("the task panel's More menu, its groups", () => {
       name: "Comment on the dashboard or a widget",
     });
     await user.click(tool);
-    await user.click(within(tile).getByRole("heading", { name: "Dashboard" }));
+    await user.click(
+      within(tile).getByRole("tablist", { name: "Task reports" }),
+    );
     await user.keyboard("{Escape}");
     expect(document.activeElement).toBe(tool);
     expect(tool.getAttribute("aria-pressed")).toBe("false");
