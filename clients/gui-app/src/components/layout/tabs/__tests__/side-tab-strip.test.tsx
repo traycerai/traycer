@@ -6677,62 +6677,38 @@ describe("<SideTabStrip />", () => {
         listedCloudTask("e-beta", LISTING_VIEWER, null),
       ];
 
-      it.each([
-        {
-          sections: "the single Task section",
-          multiple: false,
-          sectionKey: "tasks",
-        },
-        {
-          sections: "multiple sections",
-          multiple: true,
-          sectionKey: "personal",
-        },
-      ])(
-        "keeps the focused section heading stable as $sections change",
-        async ({ multiple, sectionKey }) => {
-          phone.viewport = true;
-          if (multiple) {
-            useSideTabStripStore.setState({ groupBy: "environment" });
-          }
-          listing.viewerId = LISTING_VIEWER;
-          listing.tasks = multiple ? betaShared : betaPersonal;
-          openEpicTabs(["Alpha", "Beta"]);
-          await renderStrip("/elsewhere", LEFT_STRIP);
-          expect(
-            document.querySelectorAll("[data-task-list-section]"),
-          ).toHaveLength(multiple ? 2 : 1);
-          const heading = document.querySelector<HTMLElement>(
-            `[data-section-fold="${sectionKey}"]`,
-          );
-          expect(heading).not.toBeNull();
-          act(() => heading?.focus());
-          expect(document.activeElement).toBe(heading);
+      it("keeps the focused section heading stable as a second section comes and goes", async () => {
+        phone.viewport = true;
+        useSideTabStripStore.setState({ groupBy: "environment" });
+        listing.viewerId = LISTING_VIEWER;
+        listing.tasks = betaShared;
+        openEpicTabs(["Alpha", "Beta"]);
+        await renderStrip("/elsewhere", LEFT_STRIP);
+        const sections = (): NodeListOf<Element> =>
+          document.querySelectorAll("[data-task-list-section]");
+        const personalFold = (): HTMLElement | null =>
+          document.querySelector<HTMLElement>('[data-section-fold="personal"]');
+        expect(sections()).toHaveLength(2);
+        const heading = personalFold();
+        expect(heading).not.toBeNull();
+        act(() => heading?.focus());
+        expect(document.activeElement).toBe(heading);
 
-          setListing(betaShared);
-          await waitFor(() => {
-            expect(
-              document.querySelectorAll("[data-task-list-section]"),
-            ).toHaveLength(multiple ? 2 : 1);
-          });
-          expect(
-            document.querySelector(`[data-section-fold="${sectionKey}"]`),
-          ).toBe(heading);
-          expect(document.activeElement).toBe(heading);
+        setListing(betaPersonal);
+        await waitFor(() => {
+          expect(sections()).toHaveLength(1);
+        });
+        expect(personalFold()).toBe(heading);
+        expect(document.activeElement).toBe(heading);
 
-          setListing(betaPersonal);
-          await waitFor(() => {
-            expect(
-              document.querySelectorAll("[data-task-list-section]"),
-            ).toHaveLength(1);
-          });
-          expect(
-            document.querySelector(`[data-section-fold="${sectionKey}"]`),
-          ).toBe(heading);
-          expect(document.activeElement).toBe(heading);
-          phone.viewport = false;
-        },
-      );
+        setListing(betaShared);
+        await waitFor(() => {
+          expect(sections()).toHaveLength(2);
+        });
+        expect(personalFold()).toBe(heading);
+        expect(document.activeElement).toBe(heading);
+        phone.viewport = false;
+      });
 
       it("builds fixtures the protocol accepts", () => {
         expect(
@@ -6757,9 +6733,7 @@ describe("<SideTabStrip />", () => {
         const rows = screen
           .getByTestId("tab-epic-e-alpha")
           .closest("[data-strip-section]");
-        expect(
-          within(tablist).getByRole("button", { name: "Tasks, 2" }),
-        ).toBeTruthy();
+        expect(tablist.querySelector("[data-section-fold]")).toBeNull();
         expect(
           screen
             .getByTestId("tab-epic-e-alpha")
@@ -6874,7 +6848,7 @@ describe("<SideTabStrip />", () => {
       describe.each([
         {
           groupBy: "kind",
-          headingsAlone: 1,
+          headingsAlone: 0,
           extraSection: () => null,
         },
         {
