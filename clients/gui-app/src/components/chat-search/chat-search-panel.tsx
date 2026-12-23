@@ -168,7 +168,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
     roleFilter,
   ]);
   const { requestKey, showMoreChats, showMoreMessages, status } =
-    useChatSearchResults({ client, hostId, base });
+    useChatSearchResults({ client, hostId, base, lists: "both" });
   const { unsupported, awaitingHost, showComputerNeeded, showError } =
     searchAvailability({
       computerNeeded,

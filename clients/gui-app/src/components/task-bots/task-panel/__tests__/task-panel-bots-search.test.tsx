@@ -397,6 +397,26 @@ describe("TaskPanelBotsTab task search", () => {
     ).toContain("the matching passage");
   });
 
+  it("shows the message hit of a bot whose title matches too", async () => {
+    const user = userEvent.setup();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 2 },
+    });
+    // As the host answers: asked for with the titles, the messages leave out a
+    // chat whose title matches.
+    panel.searchHandler = (params) =>
+      answer(
+        params.chatLimit === null
+          ? [messageMatch(BOT_ID, "user", "the needle passage")]
+          : [],
+      );
+    render(<SearchPanel />);
+    await enterQuery(user, "Needle");
+    expect(
+      (await screen.findByTestId("task-panel-bots-search-message")).textContent,
+    ).toContain("the needle passage");
+  });
+
   it("asks the host nothing for a blank box", async () => {
     const user = userEvent.setup();
     render(<SearchPanel />);

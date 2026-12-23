@@ -14,9 +14,9 @@
  * ({@link useChatSearchHost}), the paging ({@link useChatSearchResults}) and
  * the row rendering, not the request.
  *
- * Both sections of the answer come back. The host keeps a chat whose TITLE
- * matched out of the message matches, so a surface that lists only those
- * leaves such a chat out altogether.
+ * A surface that shows title matches asks for both lists, and the host then
+ * keeps a chat whose TITLE matched out of the message matches. One that does
+ * not asks for the messages alone, which hold every chat they match.
  */
 import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -94,8 +94,12 @@ interface MessageHitsArgs {
 export function useChatSearchMessageHits(
   args: MessageHitsArgs,
 ): ChatSearchMessageHitsStatus {
-  return useChatSearchMessageHitsIn({ ...args, tiers: null, roleFilter: "any" })
-    .status;
+  return useChatSearchMessageHitsIn({
+    ...args,
+    tiers: null,
+    roleFilter: "any",
+    lists: "both",
+  }).status;
 }
 
 /** Message hits in `tiers`, and whether the host cannot search messages. */
@@ -110,17 +114,18 @@ export interface ChatSearchMessageHitsIn {
 
 /**
  * {@link useChatSearchMessageHits} for a surface that searches only some
- * kinds of text (`tiers`; `null` is the host's default corpus) or only some
- * authors' (`roleFilter`), and says so when the host cannot search messages
- * at all.
+ * kinds of text (`tiers`; `null` is the host's default corpus), only some
+ * authors' (`roleFilter`) or no titles (`lists`), and says so when the host
+ * cannot search messages at all.
  */
 export function useChatSearchMessageHitsIn(
   args: MessageHitsArgs & {
     readonly tiers: ReadonlyArray<ChatSearchTier> | null;
     readonly roleFilter: ChatSearchRoleFilter;
+    readonly lists: "both" | "messages";
   },
 ): ChatSearchMessageHitsIn {
-  const { client, hostId, query, scope, tiers, roleFilter } = args;
+  const { client, hostId, lists, query, scope, tiers, roleFilter } = args;
   const { hostReachable, methodUnsupported } = useChatSearchHost(
     hostId,
     client,
@@ -160,7 +165,7 @@ export function useChatSearchMessageHitsIn(
     tiers,
   ]);
   const { requestKey, showMoreChats, showMoreMessages, status } =
-    useChatSearchResults({ client, hostId, base });
+    useChatSearchResults({ client, hostId, base, lists });
 
   const asked =
     scope !== null && debouncedQuery.length >= CHAT_SEARCH_BODY_MIN_QUERY_CHARS;

@@ -9,6 +9,7 @@ import { releasedMethodNames } from "@traycer/protocol/host/__tests__/__fixtures
 import {
   chatSearchV10,
   chatSearchV11,
+  chatSearchV12,
 } from "@traycer/protocol/host/chat-search/contracts";
 import {
   CHAT_SEARCH_MAX_PAGE_SIZE,
@@ -36,18 +37,22 @@ const baseRequest = {
 };
 
 describe("chat.search is optional, not floor", () => {
-  it("is registered at 1.1, keeps the 1.0 contract, and has an unsupported degrade", () => {
+  it("is registered at 1.2, keeps the 1.0 and 1.1 contracts, and has an unsupported degrade", () => {
     expect(chatSearchV10.method).toBe(METHOD);
     expect(chatSearchV10.schemaVersion).toEqual({ major: 1, minor: 0 });
     expect(Object.hasOwn(hostRpcRegistry, METHOD)).toBe(true);
     expect(hostRpcRegistry[METHOD].degrade).toEqual({ kind: "unsupported" });
     expect(chatSearchV11.schemaVersion).toEqual({ major: 1, minor: 1 });
-    expect(hostRpcRegistry[METHOD][1].latestMinor).toBe(1);
+    expect(hostRpcRegistry[METHOD][1].latestMinor).toBe(2);
     expect(hostRpcRegistry[METHOD][1].versions[0]?.contract).toBe(
       chatSearchV10,
     );
     expect(hostRpcRegistry[METHOD][1].versions[1]?.contract).toBe(
       chatSearchV11,
+    );
+    expect(chatSearchV12.schemaVersion).toEqual({ major: 1, minor: 2 });
+    expect(hostRpcRegistry[METHOD][1].versions[2]?.contract).toBe(
+      chatSearchV12,
     );
   });
 
@@ -64,7 +69,7 @@ describe("chat.search is optional, not floor", () => {
     );
     expect(split.optionalManifest[METHOD]).toEqual({
       major: 1,
-      minor: 1,
+      minor: 2,
     });
     expect(split.manifest[METHOD]).toBeUndefined();
   });
@@ -124,6 +129,19 @@ describe("chatSearchRequestSchema", () => {
         chatLimit: CHAT_SEARCH_MAX_PAGE_SIZE + 1,
       }).success,
     ).toBe(false);
+  });
+
+  it("takes null for either limit on 1.2 and refuses it on 1.1 and 1.0", () => {
+    for (const patch of [{ chatLimit: null }, { messageLimit: null }]) {
+      const request = { ...baseRequest, ...patch };
+      expect(chatSearchV12.requestSchema.safeParse(request).success).toBe(true);
+      expect(chatSearchV11.requestSchema.safeParse(request).success).toBe(
+        false,
+      );
+      expect(chatSearchV10.requestSchema.safeParse(request).success).toBe(
+        false,
+      );
+    }
   });
 
   it("rejects an empty tiers array and an unknown tier", () => {
