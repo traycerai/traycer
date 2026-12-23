@@ -756,6 +756,7 @@ export const HOST_METHOD_POLL_TABLE = {
   "chat.locateRow": { ...LATEST_SCHEDULING, poll: null },
   // Search as you type: a newer query supersedes an older one, and never
   // polled - the caller asks again when the query changes.
+  "chat.find": { ...LATEST_SCHEDULING, poll: null },
   "chat.search": { ...LATEST_SCHEDULING, poll: null },
   // Settings are successive intents for one chat's runtime. Keep one active
   // request and replace its waiting tail with the newest complete payload.

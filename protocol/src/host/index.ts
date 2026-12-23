@@ -9,6 +9,7 @@ export * from "./chat/feedback-draft";
 export * from "./chat/mcp-app";
 export * from "./chat-fork";
 export * from "./a2a-review";
+export * from "./chat-find";
 export * from "./chat-search";
 export * from "./comments";
 export * from "./config";

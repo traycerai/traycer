@@ -768,6 +768,7 @@ import {
 } from "@traycer/protocol/host/port-forward";
 import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/contracts";
 import { chatForkGetV10 } from "@traycer/protocol/host/chat-fork/contracts";
+import { chatFindV10 } from "@traycer/protocol/host/chat-find/contracts";
 import {
   chatSearchUpgradeV10ToV11,
   chatSearchV10,
@@ -9070,6 +9071,18 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       latestMinor: 0,
       versions: {
         0: { contract: chatLocateRowV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // The messages of one open chat that contain a text. Off-floor: without it
+  // find covers the messages the client holds.
+  "chat.find": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: chatFindV10, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },
