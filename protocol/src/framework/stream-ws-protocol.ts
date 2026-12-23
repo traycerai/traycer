@@ -102,6 +102,15 @@ export const STREAM_CAPABILITY_CLOUD_VERDICT_UPDATE = "cloudVerdictUpdate";
 export const STREAM_CAPABILITY_TEAM_CREDENTIAL_STATE = "teamCredentialState";
 
 /**
+ * Client declaration that it follows the host's credential state while it stays connected. The host
+ * then sends `HOST_CREDENTIAL_STATE` on a `mux.v1` connection each time the state differs from the
+ * last one it reported. The frame only reports: a client MUST NOT mint a credential in answer to it,
+ * since an enrolled host refuses the handoff.
+ */
+export const STREAM_CAPABILITY_HOST_CREDENTIAL_STATE_UPDATES =
+  "hostCredentialStateUpdates";
+
+/**
  * What the host reports about its own device credential in `openAck`.
  *
  *   - `missing`      - the host holds no credential and can accept a handoff.
