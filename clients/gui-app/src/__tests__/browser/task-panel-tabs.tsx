@@ -130,6 +130,7 @@ function manyMatches(): ChatSearchMessageMatch[] {
     title: `Many hit ${index}`,
     lifecycleState: "active",
     updatedAt: NOW - 60_000 - index,
+    mark: null,
     matchCount: 1,
     best: {
       messageId: `task-panel-tabs-many-message-${index}`,
@@ -153,6 +154,7 @@ function botMatch(
     title: "Release helper",
     lifecycleState: "active",
     updatedAt: NOW - 60_000,
+    mark: null,
     matchCount: 1,
     best,
     messages: [],
