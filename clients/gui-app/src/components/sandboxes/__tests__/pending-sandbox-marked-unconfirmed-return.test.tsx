@@ -1,13 +1,25 @@
 // The harness installs the desktop bridge before the stores load: keep it first.
 import {
   endLandingNeverIssued,
+  answerHost,
+  CODEX_READY,
+  createChatCalls,
+  deferred,
   main,
   mocks,
+  NEW_TARGET,
+  pendingSendSurfaceKey,
+  SANDBOX_HOST,
+  TEAM_TARGET,
+  toast,
+  useStagedSandboxStore,
+  waitForCreateChats,
   mount,
   mountWithoutTask,
   receiptRecordedFor,
   seedUnconfirmedMarkedAt,
   publishAccountBinding,
+  publishDeliveryBinding,
   endLanding,
   recoveryDraftIdOf,
   reloadFromMain,
@@ -17,6 +29,14 @@ import {
 } from "./marked-pending-send-harness";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, waitFor } from "@testing-library/react";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { TaskEnvironmentAttachmentResult } from "@traycer-clients/shared/host-client/task-environment-attachment";
+import {
+  SANDBOX_CANNOT_OPEN_TASK_COPY,
+  STAGED_ATTACH_UNANSWERED_COPY,
+  TEAM_PLAN_STAGED_SEND_COPY,
+} from "@/hooks/epic/use-epic-attach-environment-mutation";
+import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 
 /** How long a held check or a lookup that could not tell waits before it asks again. */
 const RETRY_MS = 30_000;
@@ -206,7 +226,7 @@ describe("an unconfirmed marked send its landing left behind", () => {
 
   it("returns an issued send whose task host cannot tell once its deadline passed", async () => {
     mocks.taskLookup = null;
-    const row = await seedUnconfirmedMarkedAt(Date.now() - 91_000);
+    const row = await seedUnconfirmedMarkedAt(Date.now() - 91_000, NEW_TARGET);
     publishAccountBinding();
     endLanding(row);
     await reloadFromMain();
@@ -230,6 +250,221 @@ describe("an unconfirmed marked send its landing left behind", () => {
     });
     expect(main.drafts.has(recoveryDraftIdOf(row.id))).toBe(true);
   });
+});
+
+describe("a marked send its landing left behind, on a team's new sandbox", () => {
+  /** The task exists, and the window that created it is gone. */
+  async function leftOnTeamSandbox(createdAt: number) {
+    mocks.taskLookup = "found";
+    const row = await seedUnconfirmedMarkedAt(createdAt, TEAM_TARGET);
+    publishAccountBinding();
+    endLanding(row);
+    await reloadFromMain();
+    const said = vi.spyOn(toast, "error");
+    onTestFinished(() => {
+      said.mockRestore();
+    });
+    mount();
+    return { row, said };
+  }
+
+  it("is confirmed only once its task is attached to the team", async () => {
+    const attached = deferred<TaskEnvironmentAttachmentResult>();
+    mocks.attachTask.mockReturnValue(attached.promise);
+    const { row } = await leftOnTeamSandbox(Date.now());
+    await waitFor(() => {
+      expect(mocks.attachTask).toHaveBeenCalledTimes(1);
+    });
+    expect(JSON.parse(main.raw(row.pendingKey) ?? "null")).toMatchObject({
+      epicConfirmed: false,
+    });
+
+    await act(async () => {
+      attached.resolve({ kind: "ok" });
+      await attached.promise;
+    });
+
+    await waitFor(() => {
+      expect(JSON.parse(main.raw(row.pendingKey) ?? "null")).toMatchObject({
+        epicConfirmed: true,
+      });
+    });
+    expect(mocks.attachTask).toHaveBeenCalledWith(
+      expect.objectContaining({ environmentId: "env-team-9" }),
+    );
+    expect(main.commits).toBe(0);
+  });
+
+  it.each([
+    ["the team's plan", "team_plan_required", TEAM_PLAN_STAGED_SEND_COPY],
+    ["the person's access", "forbidden", SANDBOX_CANNOT_OPEN_TASK_COPY],
+  ] as const)(
+    "goes back to Drafts once, with the reason, when the attachment is refused for %s",
+    async (_name, kind, line) => {
+      mocks.attachTask.mockResolvedValue({ kind });
+      const { row, said } = await leftOnTeamSandbox(Date.now());
+
+      await waitFor(() => {
+        expect(main.commits).toBe(1);
+      });
+      expect([...main.drafts.keys()]).toEqual([recoveryDraftIdOf(row.id)]);
+      expect(main.raw(row.pendingKey)).toBe("null");
+      await waitFor(() => {
+        expect(said.mock.calls.map(([message]) => message)).toEqual([line]);
+      });
+      expect(receiptRecordedFor(row.id)).toBeDefined();
+      expect(mocks.attachTask).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("goes back to Drafts when the task's computer predates the attachment", async () => {
+    mocks.attachPrepare = () =>
+      Promise.reject(
+        new HostRpcError({
+          code: "E_HOST_UNSUPPORTED",
+          message: "This host does not support task attachments.",
+          requestId: "request-attach-unsupported",
+          method: "epic.attachEnvironment",
+          fatalDetails: null,
+        }),
+      );
+    const { row, said } = await leftOnTeamSandbox(Date.now());
+
+    await waitFor(() => {
+      expect(main.commits).toBe(1);
+    });
+    expect(main.drafts.has(recoveryDraftIdOf(row.id))).toBe(true);
+    await waitFor(() => {
+      expect(said.mock.calls.map(([message]) => message)).toEqual([
+        HOST_UNSUPPORTED_MESSAGE,
+      ]);
+    });
+    expect(mocks.attachTask).not.toHaveBeenCalled();
+  });
+
+  it("asks again after no answer, and is confirmed once attached", async () => {
+    mocks.attachTask.mockResolvedValueOnce({ kind: "no_response" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { row } = await leftOnTeamSandbox(Date.now());
+    await act(() => vi.advanceTimersByTimeAsync(RETRY_MS - 1));
+    expect(mocks.attachTask).toHaveBeenCalledTimes(1);
+    expect(main.commits).toBe(0);
+    expect(JSON.parse(main.raw(row.pendingKey) ?? "null")).toMatchObject({
+      epicConfirmed: false,
+    });
+
+    await act(() => vi.advanceTimersByTimeAsync(RETRY_MS));
+
+    expect(mocks.attachTask).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(main.raw(row.pendingKey) ?? "null")).toMatchObject({
+      epicConfirmed: true,
+    });
+    expect(main.drafts.size).toBe(0);
+  });
+
+  it("goes back to Drafts when the attachment has no answer by the deadline", async () => {
+    mocks.attachTask.mockResolvedValue({ kind: "no_response" });
+    const { row, said } = await leftOnTeamSandbox(Date.now() - 91_000);
+
+    await waitFor(() => {
+      expect(main.commits).toBe(1);
+    });
+    expect([...main.drafts.keys()]).toEqual([recoveryDraftIdOf(row.id)]);
+    await waitFor(() => {
+      expect(said.mock.calls.map(([message]) => message)).toEqual([
+        STAGED_ATTACH_UNANSWERED_COPY,
+      ]);
+    });
+  });
+
+  it("goes back to Drafts when its task exists but nothing names its sandbox", async () => {
+    mocks.taskLookup = "found";
+    const row = await seedUnconfirmedMarkedAt(Date.now(), TEAM_TARGET);
+    publishAccountBinding();
+    endLanding(row);
+    main.setRaw(row.stageKey, "null");
+    await reloadFromMain();
+    mount();
+
+    await waitFor(() => {
+      expect(main.commits).toBe(1);
+    });
+    expect(main.drafts.has(recoveryDraftIdOf(row.id))).toBe(true);
+    expect(mocks.attachTask).not.toHaveBeenCalled();
+  });
+});
+
+describe("a marked send an older version confirmed before its task was attached", () => {
+  async function leftConfirmed() {
+    const row = await seedUnconfirmedMarkedAt(
+      Date.now() - 60 * 60_000,
+      TEAM_TARGET,
+    );
+    main.setRaw(
+      row.pendingKey,
+      JSON.stringify({
+        ...JSON.parse(main.raw(row.pendingKey) ?? "null"),
+        epicConfirmed: true,
+      }),
+    );
+    useStagedSandboxStore
+      .getState()
+      .report(pendingSendSurfaceKey(row.id), { failure: null });
+    publishDeliveryBinding();
+    endLanding(row);
+    await reloadFromMain();
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const said = vi.spyOn(toast, "error");
+    onTestFinished(() => {
+      said.mockRestore();
+    });
+    mount();
+    return { row, said };
+  }
+
+  it("goes back to Drafts once, with the reason, and creates no agent", async () => {
+    mocks.attachTask.mockResolvedValue({ kind: "team_plan_required" });
+    const { row, said } = await leftConfirmed();
+
+    await waitFor(() => {
+      expect(main.commits).toBe(1);
+    });
+    expect([...main.drafts.keys()]).toEqual([recoveryDraftIdOf(row.id)]);
+    await waitFor(() => {
+      expect(said.mock.calls.map(([message]) => message)).toEqual([
+        TEAM_PLAN_STAGED_SEND_COPY,
+      ]);
+    });
+    expect(receiptRecordedFor(row.id)).toBeDefined();
+    expect(createChatCalls()).toHaveLength(0);
+  });
+
+  it.each([
+    ["attached", { kind: "ok" }],
+    ["checked without an answer", { kind: "no_response" }],
+  ] as const)(
+    "is delivered only once its task is %s",
+    async (_name, answer) => {
+      const checked = deferred<TaskEnvironmentAttachmentResult>();
+      mocks.attachTask.mockReturnValue(checked.promise);
+      await leftConfirmed();
+      await waitFor(() => {
+        expect(mocks.attachTask).toHaveBeenCalledTimes(1);
+      });
+      expect(createChatCalls()).toHaveLength(0);
+
+      await act(async () => {
+        checked.resolve(answer);
+        await checked.promise;
+      });
+
+      await waitForCreateChats(1);
+      expect(main.commits).toBe(0);
+    },
+  );
 });
 
 /** A record written before sends named their task's host. */

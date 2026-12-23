@@ -60,9 +60,9 @@ import {
 } from "@/lib/epics/report-epic-create-refusal";
 import {
   ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY,
-  isAttachEnvironmentUnsupported,
   isAttachPromotionPending,
   pressedSignInCurrent,
+  stagedTeamPlanRefusalLine,
   useEpicAttachmentClient,
   useEpicAttachEnvironment,
 } from "@/hooks/epic/use-epic-attach-environment-mutation";
@@ -3583,10 +3583,9 @@ export function useLandingComposerActions(
         // here is theirs to hear about.
         if (!sameAccount() || !handed.isCurrent()) return;
         const returned = giveBack();
-        const line = landingAttachRefusalLine(
-          classifySendRefusal(error),
-          returned,
-        );
+        const line =
+          stagedTeamPlanRefusalLine(error) ??
+          landingAttachRefusalLine(classifySendRefusal(error), returned);
         if (line !== null) toastSendRefusal(error, line);
         if (returned === null || !isAttachPromotionPending(error)) return;
         void discardCreatedIfEmpty({ epicId, hostId }).then((discarded) => {
@@ -3617,15 +3616,6 @@ export function useLandingComposerActions(
           (createdOwner?.kind === "team" ? createdOwner.teamId : null)
           ? args.sandboxTeamId
           : null;
-      const reportAttachRefusal = (error: unknown): void => {
-        if (desktop === undefined) {
-          attachRefused(error);
-          return;
-        }
-        if (!currentDesktopIssue()) return;
-        const line = landingAttachRefusalLine(classifySendRefusal(error), null);
-        if (line !== null) toastSendRefusal(error, line);
-      };
       const landDesktopCreate = (): void => {
         if (!currentDesktopIssue()) return;
         args.onCreated?.(epicId);
@@ -3683,13 +3673,13 @@ export function useLandingComposerActions(
               operation,
             });
           } catch (error) {
-            if (!isAttachEnvironmentUnsupported(error)) {
-              logLandingSendStop("attach-refused", {
-                code: error instanceof HostRpcError ? error.code : null,
-              });
-              reportAttachRefusal(error);
-              return;
-            }
+            logLandingSendStop("attach-refused", {
+              code: error instanceof HostRpcError ? error.code : null,
+            });
+            // On desktop the unconfirmed send's driver attaches again, then
+            // confirms it or gives the message back with the reason.
+            if (desktop === undefined) attachRefused(error);
+            return;
           }
         }
         if (desktop !== undefined) {

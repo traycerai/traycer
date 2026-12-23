@@ -2594,7 +2594,7 @@ describe("a send whose task may not exist yet", () => {
 });
 
 describe("a send recovered without its message going back to a task", () => {
-  const SAVED_LINE = "Your message wasn't sent; it's saved in your drafts.";
+  const SAVED_LINE = "Your message wasn't sent. It's saved in your drafts.";
   let restoreLocks: () => void = () => undefined;
   beforeEach(() => {
     restoreLocks = installImmediateExclusiveLocks();
@@ -4826,7 +4826,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         );
         expect(
           screen.getByText(
-            "Your message wasn't sent; it's saved in your drafts.",
+            "Your message wasn't sent. It's saved in your drafts.",
           ),
         ).toBeDefined();
         expect(
