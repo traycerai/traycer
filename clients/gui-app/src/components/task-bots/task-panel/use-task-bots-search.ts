@@ -111,6 +111,8 @@ export function useTaskBotsSearch(input: {
     scope,
     tiers: conversation.tiers,
     roleFilter: conversation.roleFilter,
+    // Titles are matched here, over what the panel lists.
+    lists: "messages",
   });
   const chats = useOpenTaskChatRows();
   const { artifacts, deletedArtifacts, uncheckedChatIds } =

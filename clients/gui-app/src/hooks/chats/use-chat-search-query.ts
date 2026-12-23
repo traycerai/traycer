@@ -8,6 +8,7 @@ import type {
   ChatSearchResponse,
 } from "@traycer/protocol/host/chat-search/schemas";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useChatSearchServesOneList } from "@/hooks/chats/use-chat-search-host";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import {
   CHAT_SEARCH_CHAT_PAGE_SIZE,
@@ -142,11 +143,20 @@ export function useChatSearchResults(args: {
   readonly hostId: string | null;
   /** `null` sends nothing - an empty query or a host known to lack search. */
   readonly base: ChatSearchBaseRequest | null;
+  /**
+   * `messages` for a surface that reads no title matches: a chat whose title
+   * matches is then among the message matches. A host before `chat.search@1.2`
+   * still leaves it out of them.
+   */
+  readonly lists: "both" | "messages";
 }): ChatSearchResults {
-  const { base, client, hostId } = args;
+  const { base, client, hostId, lists } = args;
+  // What to ask of a list whose rows are not read. An older host refuses
+  // `null`, so it is asked for as little as it takes.
+  const unread = useChatSearchServesOneList(hostId) ? null : 1;
   // The host is part of the request's identity: a cursor is the answering
   // host's, so a host switch under an unchanged query must reset paging.
-  const requestKey = base === null ? "" : JSON.stringify([hostId, base]);
+  const requestKey = base === null ? "" : JSON.stringify([hostId, base, lists]);
   const [paging, setPaging] = useState<Paging>({ key: "", steps: NO_STEPS });
   const steps = paging.key === requestKey ? paging.steps : NO_STEPS;
   const { status, nextSteps } = useHostQueries<
@@ -164,22 +174,25 @@ export function useChatSearchResults(args: {
               params: {
                 ...base,
                 chatCursor: null,
-                chatLimit: CHAT_SEARCH_CHAT_PAGE_SIZE,
+                chatLimit:
+                  lists === "both" ? CHAT_SEARCH_CHAT_PAGE_SIZE : unread,
                 messageCursor: null,
                 messageLimit: CHAT_SEARCH_MESSAGE_PAGE_SIZE,
               },
             },
-            // A step's answer is read only for the sections it pages; ask for
-            // as little of the other as the schema allows.
+            // A step's answer is read only for the sections it pages.
             ...steps.map(({ chatCursor, messageCursor }) => ({
               method: "chat.search" as const,
               params: {
                 ...base,
                 chatCursor,
-                chatLimit: chatCursor === null ? 1 : CHAT_SEARCH_CHAT_PAGE_SIZE,
+                chatLimit:
+                  chatCursor === null ? unread : CHAT_SEARCH_CHAT_PAGE_SIZE,
                 messageCursor,
                 messageLimit:
-                  messageCursor === null ? 1 : CHAT_SEARCH_MESSAGE_PAGE_SIZE,
+                  messageCursor === null
+                    ? unread
+                    : CHAT_SEARCH_MESSAGE_PAGE_SIZE,
               },
             })),
           ],

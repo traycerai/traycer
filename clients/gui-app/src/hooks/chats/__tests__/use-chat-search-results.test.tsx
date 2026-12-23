@@ -14,6 +14,10 @@ import {
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
   ChatSearchChatMatch,
   ChatSearchMessageMatch,
@@ -26,6 +30,10 @@ import {
   type ChatSearchResults,
   type ChatSearchStatus,
 } from "@/hooks/chats/use-chat-search-query";
+import {
+  CHAT_SEARCH_CHAT_PAGE_SIZE,
+  CHAT_SEARCH_MESSAGE_PAGE_SIZE,
+} from "@/lib/chat-search/chat-search-results";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 
@@ -93,7 +101,7 @@ interface SearchProps {
   readonly query: string;
 }
 
-function renderSearch(host: Host) {
+function renderSearch(host: Host, lists: "both" | "messages") {
   const queryClient = new QueryClient({
     // The hook decides whether to retry; this only says how soon.
     defaultOptions: { queries: { retryDelay: 1_000 } },
@@ -128,6 +136,7 @@ function renderSearch(host: Host) {
         client: hostId === mockLocalHostEntry.hostId ? local : remote,
         hostId,
         base: { ...BASE, query },
+        lists,
       }),
     {
       initialProps: { hostId: mockLocalHostEntry.hostId, query: "needle" },
@@ -188,6 +197,7 @@ function twoSections(request: ChatSearchRequest): ChatSearchResponse {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  resetNegotiatedManifests();
 });
 
 describe("useChatSearchResults: a search that is not over", () => {
@@ -196,12 +206,14 @@ describe("useChatSearchResults: a search that is not over", () => {
     let answer: (response: ChatSearchResponse) => void = () => {
       throw new Error("no follow-up was asked");
     };
-    const { result, requests } = renderSearch((request) =>
-      request.chatCursor === null
-        ? page({ chatNextCursor: "chats-2", messageNextCursor: "messages-2" })
-        : new Promise<ChatSearchResponse>((resolve) => {
-            answer = resolve;
-          }),
+    const { result, requests } = renderSearch(
+      (request) =>
+        request.chatCursor === null
+          ? page({ chatNextCursor: "chats-2", messageNextCursor: "messages-2" })
+          : new Promise<ChatSearchResponse>((resolve) => {
+              answer = resolve;
+            }),
+      "both",
     );
     await advance(0);
 
@@ -232,7 +244,7 @@ describe("useChatSearchResults: a search that is not over", () => {
     const { result, requests } = renderSearch(() => {
       served += 1;
       return page({ messageNextCursor: `page-${served + 1}` });
-    });
+    }, "both");
     await advance(1_000);
 
     expect(requests).toHaveLength(21);
@@ -266,7 +278,7 @@ describe("useChatSearchResults: a follow-up the host refuses", () => {
         method: "chat.search",
         fatalDetails: null,
       });
-    });
+    }, "both");
     // Past the follow-up, so its refusal has reached the hook.
     await advance(1_000);
 
@@ -284,7 +296,7 @@ describe("useChatSearchResults: a follow-up the host refuses", () => {
 describe("useChatSearchResults: show more", () => {
   it("pages only the section that was pressed", async () => {
     vi.useFakeTimers();
-    const { result, requests } = renderSearch(twoSections);
+    const { result, requests } = renderSearch(twoSections, "both");
     await advance(0);
 
     act(() => {
@@ -316,7 +328,7 @@ describe("useChatSearchResults: show more", () => {
     { change: "a host switch", next: { hostId: mockRemoteHostEntry.hostId } },
   ])("drops the collected pages on $change", async ({ next }) => {
     vi.useFakeTimers();
-    const { result, requests, rerender } = renderSearch(twoSections);
+    const { result, requests, rerender } = renderSearch(twoSections, "both");
     await advance(0);
     act(() => {
       result.current.showMoreChats("chats-2");
@@ -337,6 +349,64 @@ describe("useChatSearchResults: show more", () => {
   });
 });
 
+describe.each([
+  { host: "a 1.2 host", minor: 2, unread: null },
+  { host: "a 1.1 host", minor: 1, unread: 1 },
+])(
+  "useChatSearchResults: a list not read, against $host",
+  ({ minor, unread }) => {
+    function limitsOf(requests: ReadonlyArray<ChatSearchRequest>) {
+      return requests.map((request) => [
+        request.chatLimit,
+        request.messageLimit,
+      ]);
+    }
+
+    function negotiate(): void {
+      recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+        "chat.search": { major: 1, minor },
+      });
+    }
+
+    it(`asks ${String(unread)} of the chats for a surface that reads messages only`, async () => {
+      vi.useFakeTimers();
+      negotiate();
+      const { result, requests } = renderSearch(twoSections, "messages");
+      await advance(0);
+      act(() => {
+        result.current.showMoreMessages("messages-2");
+      });
+      await advance(0);
+
+      expect(limitsOf(requests)).toEqual([
+        [unread, CHAT_SEARCH_MESSAGE_PAGE_SIZE],
+        [unread, CHAT_SEARCH_MESSAGE_PAGE_SIZE],
+      ]);
+    });
+
+    it(`asks ${String(unread)} of the list a show-more page does not read`, async () => {
+      vi.useFakeTimers();
+      negotiate();
+      const { result, requests } = renderSearch(twoSections, "both");
+      await advance(0);
+      act(() => {
+        result.current.showMoreChats("chats-2");
+      });
+      await advance(0);
+      act(() => {
+        result.current.showMoreMessages("messages-2");
+      });
+      await advance(0);
+
+      expect(limitsOf(requests)).toEqual([
+        [CHAT_SEARCH_CHAT_PAGE_SIZE, CHAT_SEARCH_MESSAGE_PAGE_SIZE],
+        [CHAT_SEARCH_CHAT_PAGE_SIZE, unread],
+        [unread, CHAT_SEARCH_MESSAGE_PAGE_SIZE],
+      ]);
+    });
+  },
+);
+
 describe("useChatSearchResults: a failing request", () => {
   it("is sent again past two failures, and reads as failing from the third", async () => {
     vi.useFakeTimers();
@@ -344,7 +414,7 @@ describe("useChatSearchResults: a failing request", () => {
     const { result, requests } = renderSearch(() => {
       if (down) throw new Error("socket dropped");
       return page({ chatMatches: [titled("title-1")] });
-    });
+    }, "both");
     await advance(0);
     await advance(1_000);
     expect(requests).toHaveLength(2);
@@ -370,7 +440,7 @@ describe("useChatSearchResults: a failing request", () => {
         method: "chat.search",
         fatalDetails: null,
       });
-    });
+    }, "both");
     await advance(0);
 
     expect(result.current.status).toEqual({
@@ -386,10 +456,12 @@ describe("useChatSearchResults: a host still indexing", () => {
   it("asks again after 10 s when nothing was found, and shows what has appeared", async () => {
     vi.useFakeTimers();
     let indexed = false;
-    const { result, requests } = renderSearch(() =>
-      indexed
-        ? page({ chatMatches: [titled("title-1")] })
-        : page({ indexState: "partial" }),
+    const { result, requests } = renderSearch(
+      () =>
+        indexed
+          ? page({ chatMatches: [titled("title-1")] })
+          : page({ indexState: "partial" }),
+      "both",
     );
     await advance(0);
     expect(readyOf(result.current.status).recheck).not.toBeNull();
@@ -415,7 +487,7 @@ describe("useChatSearchResults: a host still indexing", () => {
           15_000,
         );
       });
-    });
+    }, "both");
     await advance(0);
 
     // The recheck goes out at 10 s and answers at 25 s, past the next tick.
@@ -437,7 +509,7 @@ describe("useChatSearchResults: a host still indexing", () => {
       return messageCursor === "new"
         ? page({ messageMatches: [matched("chat-1")] })
         : page({ indexState: "partial" });
-    });
+    }, "both");
     await advance(100);
     expect(readyOf(result.current.status).recheck).not.toBeNull();
 
@@ -449,7 +521,7 @@ describe("useChatSearchResults: a host still indexing", () => {
 
   it("does not ask again once the index is complete", async () => {
     vi.useFakeTimers();
-    const { result, requests } = renderSearch(() => page({}));
+    const { result, requests } = renderSearch(() => page({}), "both");
     await advance(0);
 
     await advance(60_000);
