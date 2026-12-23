@@ -235,6 +235,10 @@ import {
   epicMigrationPhaseSchema,
   epicPromotionStateSchema,
 } from "@traycer/protocol/host/epic/subscribe";
+import {
+  REFUSED_CHANGES_MAX,
+  refusedChangeSchema,
+} from "@traycer/protocol/host/epic/refused-changes";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 const permissionRoleSchema = getRecordSchema(
@@ -947,7 +951,7 @@ const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
 /**
  * `@1.3` optional sync-status fields carried on `snapshot` and
  * `cloudSyncStatus` for room-free tasks whose outbound sync and inbound live
- * invalidation run on separate planes. Both default to `false` when omitted so
+ * invalidation run on separate planes. Omitted means `false`, or none, so
  * legacy room-backed tasks and older hosts stay unchanged.
  */
 const epicStatusNativeSyncFields = {
@@ -955,6 +959,14 @@ const epicStatusNativeSyncFields = {
   liveUpdatesDelayed: lazySchema(() => z.boolean().optional()),
   /** True when the task's outbound sync batch is blocked by a refusal (e.g. forbidden). */
   outboundSyncBlocked: lazySchema(() => z.boolean().optional()),
+  /**
+   * This person's offline changes the server refused later, at most
+   * {@link REFUSED_CHANGES_MAX}. Every frame carries the whole list; absent
+   * means there are none or the host does not say.
+   */
+  refusedChanges: lazySchema(() =>
+    z.array(refusedChangeSchema).max(REFUSED_CHANGES_MAX).optional(),
+  ),
 };
 
 const epicStatusSubscribeSnapshotFrameSchemaV13 = lazySchema(() =>
@@ -1013,6 +1025,7 @@ export function epicStatusFrameForNegotiatedMinor(
       chatMigrationGeneration: _chatMigrationGeneration,
       liveUpdatesDelayed: _liveUpdatesDelayed,
       outboundSyncBlocked: _outboundSyncBlocked,
+      refusedChanges: _refusedChanges,
       ...projected
     } = frame;
     return epicStatusFrameBelowChatMigration(projected, negotiatedMinor);
@@ -1021,6 +1034,7 @@ export function epicStatusFrameForNegotiatedMinor(
     const {
       liveUpdatesDelayed: _liveUpdatesDelayed,
       outboundSyncBlocked: _outboundSyncBlocked,
+      refusedChanges: _refusedChanges,
       ...projected
     } = frame;
     return epicStatusFrameBelowChatMigration(projected, negotiatedMinor);
