@@ -15,6 +15,7 @@ import {
   type BrowserCdpCommand,
   type BrowserCdpFrameInfo,
   type BrowserCdpResult,
+  type BrowserCdpV211CommandKind,
 } from "@traycer/protocol/host/browser/contracts";
 import type { BrowserCompositionOperation } from "./composition";
 
@@ -213,6 +214,13 @@ export async function dispatchCuratedCdp(
     }
     case "cdpApplyTextEdit":
       throw new Error("Field edits require the native field reader handler");
+    case "cdpTouchSelectionHandle":
+    case "cdpDropTouchSelectionHandle":
+    case "cdpRefreshTouchSelection":
+    case "cdpTouchMenuAction":
+      throw new Error(
+        "Touch gesture commands require the desktop touch handler",
+      );
     case "cdpReleaseObject":
     case "cdpDispatchMouseEvent":
     case "cdpDispatchPointerEvent":
@@ -290,7 +298,10 @@ export async function resolveClosedRoot(
 
 function sendCommand(
   send: CuratedCdpSend,
-  command: Exclude<BrowserCdpCommand, { kind: "cdpApplyTextEdit" }>,
+  command: Exclude<
+    BrowserCdpCommand,
+    { kind: "cdpApplyTextEdit" | BrowserCdpV211CommandKind }
+  >,
 ): Promise<unknown> {
   return send(
     CURATED_CDP_METHOD_BY_KIND[command.kind],

@@ -36,9 +36,11 @@ import type {
   BrowserAnnotationStartResult,
 } from "../ipc-contracts/browser-annotation-types";
 import type { PipCaptureIpcPayload } from "../ipc-contracts/pip-capture-types";
+import { claimGuestPresses } from "./guest-press-claims";
 import { subscribe } from "./subscribe";
 
 export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
+  claimGuestPresses();
   return {
     browserView: {
       openSessionsStream: (input) =>

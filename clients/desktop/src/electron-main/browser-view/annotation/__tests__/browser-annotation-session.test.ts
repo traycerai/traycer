@@ -278,6 +278,10 @@ class FakeWebContents {
 
   reloadIgnoringCache(): void {}
 
+  getZoomFactor(): number {
+    return 1;
+  }
+
   capturePage(): Promise<BrowserViewCapturedImage> {
     this.captureCount += 1;
     this.expressionsAtCapture = evaluateExpressions(this.debugger);

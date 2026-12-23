@@ -1,4 +1,8 @@
-import type { NativeCaptureFocusObservation } from "@traycer/protocol/host/browser/native-capture";
+import type {
+  NativeCaptureFocusObservation,
+  NativeCaptureTouchGestureReport,
+  NativeCaptureVideoHelperCdpMethod,
+} from "@traycer/protocol/host/browser/native-capture";
 import type { BrowserFieldReaderSample } from "@traycer/protocol/host/browser/field-reader";
 import { log } from "../../app/logger";
 import type {
@@ -48,10 +52,20 @@ export interface NativeCaptureStreamHandlers {
   readonly onOpened: () => void;
   readonly onTextFocusEnabled?: () => void;
   readonly onTextFieldEnabled?: () => void;
+  readonly onTouchGesturesEnabled?: () => void;
   readonly onTextFieldObservation?: (
     enabled: boolean,
     observationGeneration: number,
   ) => void;
+  readonly onVideoHelperOpen?: (helperId: string, url: string) => void;
+  readonly onVideoHelperCdpSend?: (
+    helperId: string,
+    callId: number,
+    method: NativeCaptureVideoHelperCdpMethod,
+    params: Record<string, unknown>,
+  ) => void;
+  readonly onVideoHelperRepaint?: (helperId: string) => void;
+  readonly onVideoHelperClose?: (helperId: string) => void;
   readonly onAck: (sequence: number) => void;
   readonly onConfigure: (params: NativeCaptureParams) => void;
   /**
@@ -73,6 +87,37 @@ export interface NativeCaptureStream extends NativeCaptureOutput {
     sample: BrowserFieldReaderSample,
     observationGeneration: number,
   ) => void;
+  readonly sendPageScale?: (
+    navigationGeneration: number,
+    pageScaleFactor: number,
+  ) => void;
+  readonly sendTouchGesture?: (
+    navigationGeneration: number,
+    report: NativeCaptureTouchGestureReport,
+  ) => void;
+  readonly sendTouchGlide?: (
+    navigationGeneration: number,
+    active: boolean,
+  ) => void;
+  readonly sendTapSettled?: (navigationGeneration: number) => void;
+  readonly sendVideoHelperOpened?: (
+    helperId: string,
+    ok: boolean,
+    error: string | null,
+  ) => void;
+  readonly sendVideoHelperCdpResult?: (
+    helperId: string,
+    callId: number,
+    ok: boolean,
+    result: unknown,
+    error: string | null,
+  ) => void;
+  readonly sendVideoHelperCdpEvent?: (
+    helperId: string,
+    method: "Runtime.bindingCalled",
+    params: { readonly name: string; readonly payload: string },
+  ) => void;
+  readonly sendVideoHelperClosed?: (helperId: string, reason: string) => void;
 }
 
 export interface NativeCaptureCoordinatorDeps {
@@ -235,6 +280,113 @@ export class NativeCaptureCoordinator {
       onTextFieldObservation: (enabled, observationGeneration) => {
         if (current())
           source.setTextFieldObservation?.(enabled, observationGeneration);
+      },
+      onTouchGesturesEnabled: () => {
+        if (!current()) return;
+        source.enableTouchGestures?.({
+          pageScale: (navigationGeneration, pageScaleFactor) => {
+            if (current())
+              active?.stream?.sendPageScale?.(
+                navigationGeneration,
+                pageScaleFactor,
+              );
+          },
+          touchGesture: (navigationGeneration, report) => {
+            if (current())
+              active?.stream?.sendTouchGesture?.(navigationGeneration, report);
+          },
+          touchGlide: (navigationGeneration, activeGlide) => {
+            if (current())
+              active?.stream?.sendTouchGlide?.(
+                navigationGeneration,
+                activeGlide,
+              );
+          },
+          tapSettled: (navigationGeneration) => {
+            if (current())
+              active?.stream?.sendTapSettled?.(navigationGeneration);
+          },
+        });
+      },
+      onVideoHelperOpen: (helperId, url) => {
+        if (!current()) return;
+        if (source.videoHelper === undefined) {
+          active?.stream?.sendVideoHelperOpened?.(
+            helperId,
+            false,
+            "Video helper is not supported on this capture source.",
+          );
+          return;
+        }
+        source.videoHelper
+          .open(helperId, url, {
+            onCdpEvent: (id, method, params) => {
+              if (current())
+                active?.stream?.sendVideoHelperCdpEvent?.(id, method, params);
+            },
+            onClosed: (id, reason) => {
+              if (current())
+                active?.stream?.sendVideoHelperClosed?.(id, reason);
+            },
+          })
+          .then(
+            () => {
+              if (current())
+                active?.stream?.sendVideoHelperOpened?.(helperId, true, null);
+            },
+            (error: unknown) => {
+              if (current()) {
+                active?.stream?.sendVideoHelperOpened?.(
+                  helperId,
+                  false,
+                  error instanceof Error ? error.message : String(error),
+                );
+              }
+            },
+          );
+      },
+      onVideoHelperCdpSend: (helperId, callId, method, params) => {
+        if (!current()) return;
+        if (source.videoHelper === undefined) {
+          active?.stream?.sendVideoHelperCdpResult?.(
+            helperId,
+            callId,
+            false,
+            null,
+            "Video helper is not supported on this capture source.",
+          );
+          return;
+        }
+        source.videoHelper.sendCdp(helperId, method, params).then(
+          (result) => {
+            if (current()) {
+              active?.stream?.sendVideoHelperCdpResult?.(
+                helperId,
+                callId,
+                true,
+                result === undefined ? null : result,
+                null,
+              );
+            }
+          },
+          (error: unknown) => {
+            if (current()) {
+              active?.stream?.sendVideoHelperCdpResult?.(
+                helperId,
+                callId,
+                false,
+                null,
+                error instanceof Error ? error.message : String(error),
+              );
+            }
+          },
+        );
+      },
+      onVideoHelperRepaint: (helperId) => {
+        if (current()) source.videoHelper?.repaint(helperId);
+      },
+      onVideoHelperClose: (helperId) => {
+        if (current()) source.videoHelper?.close(helperId);
       },
       onOpened: () => {
         if (current()) producer.start();

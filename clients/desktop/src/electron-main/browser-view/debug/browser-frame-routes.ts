@@ -284,6 +284,15 @@ export class BrowserFrameRoutes {
     this.refreshFrameBranch(frameId, recordedParentFrameId, sessionId);
   }
 
+  /** Whether `params` name the page `sessionId` is for, not one inside it. */
+  isSessionPage(params: Record<string, unknown>, sessionId: string): boolean {
+    const frameId = stringValue(recordValue(params.frame)?.id);
+    return (
+      frameId !== null &&
+      this.childSessionByTargetId.get(frameId)?.sessionId === sessionId
+    );
+  }
+
   handleFrameDetached(
     params: Record<string, unknown>,
     sessionId: string | undefined,

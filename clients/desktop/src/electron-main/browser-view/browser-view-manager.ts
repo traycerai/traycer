@@ -6,7 +6,7 @@ import {
 import { config } from "../../config";
 import { createHash } from "node:crypto";
 import { inheritInputDeadline } from "./manager/browser-input-turn";
-import type { BrowserWindowConstructorOptions } from "electron";
+import type { BrowserWindowConstructorOptions, Point } from "electron";
 import type {
   BrowserCdpCommand,
   BrowserCdpResult,
@@ -14,6 +14,7 @@ import type {
   BrowserViewportGeometry,
 } from "@traycer/protocol/host/browser/contracts";
 import type { NativeCaptureDrawSignal } from "./capture/cdp-screencast-source";
+import { dispatchLongPressContextClick } from "./manager/long-press-context-click";
 import type { NativeCaptureSource } from "./capture/native-capture-source";
 import type { RelayedDialog } from "./capture/native-dialog-relay";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
@@ -88,7 +89,7 @@ import {
 } from "./manager/browser-view-entry";
 import {
   BrowserViewEntryFactory,
-  steppedEntryZoom,
+  steppedZoom,
 } from "./manager/browser-view-entry-factory";
 import {
   BrowserViewUserActivation,
@@ -219,6 +220,13 @@ interface BrowserViewManagerOptions {
   ) => Promise<boolean>;
   /** Device pixels per CSS pixel of the display the window is on. */
   readonly displayScaleFactor: (windowId: string) => number;
+  /** The zoom of the window's own page, which Electron gives its tabs too. */
+  readonly windowZoom: (windowId: string) => number;
+  readonly isWindowFocused: (windowId: string) => boolean;
+  /** Where the system's mouse pointer is, in screen DIPs. */
+  readonly pointerScreenPoint: () => Point;
+  /** Where a point of a window's own page is on the screen; null once the window is gone. */
+  readonly windowScreenPoint: (windowId: string, point: Point) => Point | null;
   readonly createPopupWindowOptions: () => BrowserWindowConstructorOptions;
   readonly createPopupWindow: (input: {
     readonly windowOptions: BrowserWindowConstructorOptions;
@@ -471,9 +479,61 @@ export class BrowserViewManager {
               userInput: "",
             },
       devicePixelRatio: (entry) =>
-        options.displayScaleFactor(
-          entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
-        ) * entry.webContents.getZoomFactor(),
+        this.viewport.effectiveDevicePixelRatio(
+          entry,
+          options.displayScaleFactor(
+            entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
+          ),
+        ),
+      pageZoom: (entry) => this.viewport.effectiveSurfaceScale(entry),
+      landedSize: (entry) => this.viewport.landedSize(entry),
+      isRescaling: (entry) => this.viewport.isRescaling(entry),
+      triggerLongPressContextMenu: async (
+        entry,
+        clientX,
+        clientY,
+        issuedAt,
+        refusal,
+      ) => {
+        if (!this.entries.isCurrent(entry) || entry.webContents.isDestroyed()) {
+          return;
+        }
+        const debugSession = this.debugSessions.ensure(entry);
+        const suppressNativePopup = (event: unknown): void => {
+          if (
+            typeof event === "object" &&
+            event !== null &&
+            "preventDefault" in event &&
+            typeof event.preventDefault === "function"
+          ) {
+            event.preventDefault();
+          }
+        };
+        entry.webContents.on("context-menu", suppressNativePopup);
+        try {
+          await this.userActivation.whileDriven(entry, "command", async () => {
+            await dispatchLongPressContextClick(
+              (command, issuedAt, refusal) =>
+                this.agentFocus.dispatchInput(
+                  entry,
+                  debugSession,
+                  { kind: "root" },
+                  command,
+                  issuedAt,
+                  refusal,
+                ),
+              issuedAt,
+              refusal,
+              clientX,
+              clientY,
+            );
+          });
+        } finally {
+          if (!entry.webContents.isDestroyed()) {
+            entry.webContents.off("context-menu", suppressNativePopup);
+          }
+        }
+      },
       now: Date.now,
     });
     this.agentFocus = new BrowserViewAgentFocus({
@@ -497,6 +557,30 @@ export class BrowserViewManager {
       options.isScreenLocked,
       options.isWindowHeldDrawing,
       options.holdWindowDrawing,
+    );
+    this.viewport.configurePhoneDensity({
+      ensureDebugSession: (entry) => this.debugSessions.ensure(entry),
+      displayScaleFactor: options.displayScaleFactor,
+      windowZoom: options.windowZoom,
+      isWindowFocused: options.isWindowFocused,
+      windowPage: (windowId) =>
+        options.getFocusWindow(windowId)?.webContents ?? null,
+      pointerScreenPoint: options.pointerScreenPoint,
+      windowScreenPoint: options.windowScreenPoint,
+      onRescaled: (entry) => {
+        this.nativeCapture.observeRescaled(entry);
+      },
+      onLayoutLost: (entry) => {
+        this.nativeCapture.observeLayoutLost(entry);
+      },
+      onPressDropped: (entry) => {
+        this.nativeCapture.observeDesktopInput(entry, "press");
+        this.nativeCapture.observeDesktopInput(entry, "release");
+      },
+    });
+    this.viewport.attachDebugSessions(this.debugSessions);
+    this.viewport.configureEmbedderZoomLock(
+      (windowId) => options.getFocusWindow(windowId)?.webContents ?? null,
     );
     this.find = new BrowserViewFind({
       entries: this.entries,
@@ -553,6 +637,12 @@ export class BrowserViewManager {
       entries: this.entries,
       annotations: this.annotations,
       find: this.find,
+      observeGuestMouse: (entry, mouse, sender) =>
+        this.viewport.noteGuestMouse(entry, mouse, sender),
+      takeGuestMouse: (entry, mouse, pressSender) =>
+        this.viewport.takeGuestMouse(entry, mouse, pressSender),
+      takeMisroutedPress: (entry, press) =>
+        this.viewport.takeMisroutedPress(entry, press),
       popups: this.popups,
       chords: this.chords,
       observePrimaryProfileOrigin: options.observePrimaryProfileOrigin,
@@ -569,6 +659,7 @@ export class BrowserViewManager {
           });
         });
       },
+      pageZoom: (entry) => this.viewport.pageZoom(entry),
       refreshViewport: (entry) => {
         void this.viewport
           .refreshAfterNavigation(entry)
@@ -613,6 +704,7 @@ export class BrowserViewManager {
       isRemoteDebuggingOn: options.isRemoteDebuggingOn,
       observeNavigation: (entry, event) => {
         this.nativeCapture.observeNavigation(entry, event);
+        if (event === "commit") this.viewport.noteDocumentReplaced(entry);
       },
       userActivation: this.userActivation,
     });
@@ -670,6 +762,7 @@ export class BrowserViewManager {
       for (const entry of this.entries.guestValues()) {
         entry.debugSession?.syncFileChooserInterception();
       }
+      this.viewport.refreshDisplayScale();
     });
     this.offDownloadChange = options.onDownloadChange((change) => {
       this.handleDownloadChange(change);
@@ -961,6 +1054,10 @@ export class BrowserViewManager {
     }
   }
 
+  refreshDisplayScale(): void {
+    this.viewport.refreshDisplayScale();
+  }
+
   applyElectronTabViewport(
     input: BrowserViewElectronViewport,
   ): Promise<BrowserViewportGeometry> {
@@ -973,6 +1070,11 @@ export class BrowserViewManager {
         return applied;
       }),
     );
+  }
+
+  isElectronTabTouchConfirmed(input: BrowserViewNativeTabCapability): boolean {
+    const entry = this.findExactNativeEntry(input);
+    return entry !== null && this.viewport.isTouchConfirmed(entry);
   }
 
   canTrustCertificateError(
@@ -1268,6 +1370,13 @@ export class BrowserViewManager {
     // Read before the first wait: an input still waiting when the host resets
     // the tab's input is not sent after the reset.
     const issuedAt = debugSession.inputResetCount();
+    // Also before it: a busy page holds a step back long after the finger moved.
+    if (
+      command.kind === "cdpDispatchTouchEvent" &&
+      input.target.kind === "root"
+    ) {
+      debugSession.touchArrived(command);
+    }
     if (
       command.kind === "cdpApplyTextEdit" &&
       command.operation.kind === "read"
@@ -1376,6 +1485,7 @@ export class BrowserViewManager {
     for (const entry of Array.from(this.entries.guestValues())) {
       void this.closeEntry(entry);
     }
+    this.nativeCapture.dispose();
     this.popups.dispose();
     this.annotations.dispose();
     this.agentFocus.dispose();
@@ -1696,7 +1806,10 @@ export class BrowserViewManager {
     entry: BrowserViewEntry,
     direction: 1 | -1,
   ): Promise<void> {
-    return this.trySetEntryZoom(entry, steppedEntryZoom(entry, direction));
+    return this.trySetEntryZoom(
+      entry,
+      steppedZoom(this.viewport.pageZoom(entry), direction),
+    );
   }
 
   private async trySetEntryZoom(
@@ -1876,7 +1989,9 @@ export class BrowserViewManager {
     if (entry.internalNavigation) return;
     const webContents = this.readLiveWebContents(entry);
     if (webContents === null) return;
-    const readings = readNavigationReadings(webContents);
+    const readings = readNavigationReadings(webContents, () =>
+      this.viewport.pageZoom(entry),
+    );
     if (readings === null) return;
     const change: BrowserViewNativeTabStatusChange = {
       ...entry.identity.key,
@@ -2127,7 +2242,10 @@ export class BrowserViewManager {
  * One failure means the whole status frame is unreliable, so they share a
  * single guard rather than three nullable levels.
  */
-function readNavigationReadings(webContents: BrowserViewWebContents): {
+function readNavigationReadings(
+  webContents: BrowserViewWebContents,
+  readPageZoom: () => number,
+): {
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
   readonly zoomPercent: number;
@@ -2138,7 +2256,7 @@ function readNavigationReadings(webContents: BrowserViewWebContents): {
     return {
       canGoBack: navigationHistory.canGoBack(),
       canGoForward: navigationHistory.canGoForward(),
-      zoomPercent: Math.round(webContents.getZoomFactor() * 100),
+      zoomPercent: Math.round(readPageZoom() * 100),
     };
   } catch {
     return null;
