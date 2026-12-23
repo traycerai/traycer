@@ -32,8 +32,7 @@ const VERB_MOVING: Record<SandboxLifecycleVerb, string> = {
 
 /**
  * The verb whose done word names the state the row reached, which need not
- * be the one pressed: a suspend whose purge found the guest unreachable
- * lands `stopped`.
+ * be the one pressed: a suspend that joined a stop lands `stopped`.
  */
 function verbReached(
   pressed: SandboxLifecycleVerb,

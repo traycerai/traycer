@@ -721,8 +721,7 @@ export const sandboxAutomationOpenResponseSchema: z.ZodType<SandboxAutomationOpe
 /**
  * `POST /api/sandboxes/:id/{suspend,resume,stop,start}` (`200` at rest,
  * `202` still moving): the row where the operation left it, which need not be
- * the verb's own state (a suspend whose purge found the guest unreachable
- * lands `stopped`).
+ * the verb's own state (a suspend that joined a stop lands `stopped`).
  */
 export interface SandboxLifecycleVerbResponse {
   readonly sandbox: SandboxSummary;
@@ -1257,6 +1256,15 @@ export function sandboxNoRoomMessage(
   return failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
     failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE
     ? "No room to start this sandbox right now. Its files are safe."
+    : null;
+}
+
+/** The sentence for a Suspend the sandbox never answered, or null for another failure. */
+export function sandboxSuspendUnansweredMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === "suspend-unanswered"
+    ? "The sandbox didn't answer, so it stays awake. Try again, or stop it."
     : null;
 }
 
