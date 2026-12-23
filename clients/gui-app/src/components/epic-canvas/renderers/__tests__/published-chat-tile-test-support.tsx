@@ -1433,6 +1433,8 @@ export function mountPublishedChatCanvas() {
     readonly serveFromB: () => Promise<void>;
     /** B goes away after it served. */
     readonly loseB: () => void;
+    /** A third computer serves once B is gone. */
+    readonly serveFromC: () => void;
   }
 
   interface PendingPoolCopyRead {
@@ -1747,6 +1749,7 @@ export function mountPublishedChatCanvas() {
         hosts: [
           fleetHost(OWNER_NODE.hostId, "remote"),
           fleetHost("host-1", "remote"),
+          fleetHost(LEGACY_TEAM_SANDBOX_HOST_ID, "remote"),
         ],
       },
       initialIdentityKey: "account-canvas-chat-switch",
@@ -1772,28 +1775,33 @@ export function mountPublishedChatCanvas() {
       ],
     });
     if (!attach.ok) throw new Error("selection authority attach failed");
+    const serveFrom = (hostId: string, sessionId: string): void => {
+      authority.engine.ingestEvidence(reporterId, attach.incarnationId, {
+        kind: "session",
+        hostId,
+        sessionId,
+        transition: "established",
+        transportKind: "remote-relay",
+        at: authority.clock.now(),
+      });
+      authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS + 1);
+      publishTestSelectionAuthority(authority.engine);
+    };
     const fixture: CanvasAuthorityFixture = {
       authority,
       reporterId,
       incarnationId: attach.incarnationId,
       ownerSessionId,
       serveFromB: () => {
-        authority.engine.ingestEvidence(reporterId, attach.incarnationId, {
-          kind: "session",
-          hostId: "host-1",
-          sessionId: "canvas-b-session",
-          transition: "established",
-          transportKind: "remote-relay",
-          at: authority.clock.now(),
-        });
-        authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS + 1);
-        publishTestSelectionAuthority(authority.engine);
+        serveFrom("host-1", "canvas-b-session");
         return Promise.resolve();
       },
       loseB: () => {
         markHostDead(fixture, "host-1", "canvas-b-session");
         publishTestSelectionAuthority(authority.engine);
       },
+      serveFromC: () =>
+        serveFrom(LEGACY_TEAM_SANDBOX_HOST_ID, "canvas-c-session"),
     };
     handleHostIds.set(
       session,

@@ -949,7 +949,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     );
   });
 
-  it("asks the first computer that serves the app and keeps its text once that computer is gone", async () => {
+  it("asks the first computer that serves the app and keeps its text once that computer is gone and another serves", async () => {
     const authority = createCanvasAuthority("dead");
     const { replicaHosts } = answerWithoutContent();
     await openUnreachableChat(liveChatNode("left-out-chat-late-computer"));
@@ -963,6 +963,15 @@ describe("TabGroupView with the live and published chat renderers", () => {
     act(() => authority.loseB());
     expect(authority.authority.engine.snapshot().servingPeer).toEqual({
       kind: "pool",
+    });
+    await advanceLegendListTime(0);
+    expect(screen.queryByText("Kept in the old room")).not.toBeNull();
+    expect(replicaHosts).toEqual(["host-1"]);
+
+    act(() => authority.serveFromC());
+    expect(authority.authority.engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: LEGACY_TEAM_SANDBOX_HOST_ID,
     });
     await advanceLegendListTime(0);
     expect(screen.queryByText("Kept in the old room")).not.toBeNull();
