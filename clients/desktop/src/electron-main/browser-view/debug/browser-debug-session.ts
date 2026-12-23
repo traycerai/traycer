@@ -63,8 +63,6 @@ const INPUT_RESET_MESSAGE = "The tab's input was reset before this was sent.";
 const FRESH_VISIT_WORLD = "traycerFreshVisit";
 const SET_DEVICE_METRICS = "Emulation.setDeviceMetricsOverride";
 const CLEAR_DEVICE_METRICS = "Emulation.clearDeviceMetricsOverride";
-/** An id no phone gives a finger. */
-const UNUSED_TOUCH_ID = 1_000_000;
 
 interface BrowserDebugSessionOptions {
   readonly webContents: BrowserDebugWebContents;
@@ -1074,11 +1072,12 @@ export class BrowserDebugSession {
     if (at === undefined) return;
     const countedTwice =
       plan.nextContactCount - Math.max(1, plan.previousContactCount);
+    const id = this.touchFrames.unusedTouchId();
     for (let i = 0; i < countedTwice; i += 1) {
       void this.webContents.debugger
         .sendCommand(
           "Input.dispatchTouchEvent",
-          { type: "touchEnd", touchPoints: [{ ...at, id: UNUSED_TOUCH_ID }] },
+          { type: "touchEnd", touchPoints: [{ ...at, id }] },
           plan.sessionId,
         )
         .catch(() => undefined);
