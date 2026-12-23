@@ -60,17 +60,35 @@ describe("the GitLab project choices", () => {
     );
   });
 
-  it.each([
-    { side: "server", schema: gitlabProjectChoicesResponseSchema },
-    { side: "reader", schema: gitlabProjectChoicesResponseReaderSchema },
-  ])("lists from none up to the limit for the $side", ({ schema }) => {
+  it("lists from none up to the limit for the server, and past it for the reader", () => {
     const accepts = (count: number) =>
-      schema.safeParse(choicesOf(count)).success;
+      gitlabProjectChoicesResponseSchema.safeParse(choicesOf(count)).success;
+    const longer = choicesOf(GITLAB_PROJECT_CHOICES_LIMIT + 1);
 
     expect(accepts(0)).toBe(true);
     expect(accepts(GITLAB_PROJECT_CHOICES_LIMIT)).toBe(true);
     expect(accepts(GITLAB_PROJECT_CHOICES_LIMIT + 1)).toBe(false);
+    expect(gitlabProjectChoicesResponseReaderSchema.parse(longer)).toEqual(
+      longer,
+    );
   });
+
+  it.each([
+    { handle: "later-handle", read: true },
+    { handle: "", read: false },
+  ])(
+    "refuses the handle '$handle' from the server; the reader takes it: $read",
+    ({ handle, read }) => {
+      const answer = { ...choices, handle };
+
+      expect(gitlabProjectChoicesResponseSchema.safeParse(answer).success).toBe(
+        false,
+      );
+      expect(
+        gitlabProjectChoicesResponseReaderSchema.safeParse(answer).success,
+      ).toBe(read);
+    },
+  );
 
   it.each([
     { length: 0, accepted: false },

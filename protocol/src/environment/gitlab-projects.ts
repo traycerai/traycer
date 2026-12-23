@@ -33,8 +33,10 @@ const gitlabProjectChoiceSchema = lazySchema(() =>
 );
 
 /**
- * The list a person ticks. A save names it by `handle`. `more` says GitLab
- * has projects the list leaves out, which `all` covers too.
+ * The list a person ticks. A save names it by `handle`. Each project appears
+ * once. `selected` says whether that project is on now, also while `all` is
+ * true. `more` says GitLab has projects the list leaves out, which `all`
+ * covers too.
  */
 export const gitlabProjectChoicesResponseSchema = lazySchema(() =>
   z.strictObject({
@@ -46,11 +48,11 @@ export const gitlabProjectChoicesResponseSchema = lazySchema(() =>
       .max(GITLAB_PROJECT_CHOICES_LIMIT),
   }),
 );
+/** Takes any handle and any number of projects, so a later server can change both. */
 export const gitlabProjectChoicesResponseReaderSchema = lazySchema(() =>
   gitlabProjectChoicesResponseSchema.strip().extend({
-    projects: z
-      .array(gitlabProjectChoiceSchema.strip())
-      .max(GITLAB_PROJECT_CHOICES_LIMIT),
+    handle: z.string().min(1),
+    projects: z.array(gitlabProjectChoiceSchema.strip()),
   }),
 );
 export type GitlabProjectChoicesResponse = z.infer<
