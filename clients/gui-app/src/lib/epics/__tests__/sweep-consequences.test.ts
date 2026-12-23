@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  consentCoversRow,
   distinctExternalEpicIds,
   finalSweepButtonLabel,
   isBulkScopeRow,
@@ -165,5 +166,50 @@ describe("sweep consequence copy", () => {
     ]);
     expect(reconciled.has("/wt/maybe")).toBe(false);
     expect(reconciled.get("/wt/fail")?.kind).toBe("failed");
+  });
+});
+
+describe("consentCoversRow", () => {
+  const selected = new Set(["epic-1"]);
+  const unlanded = (uncommittedCount: number): EpicSweepWorktreeRow =>
+    row({
+      note: "not-landed",
+      entry: { ...row({ note: null }).entry, uncommittedCount },
+    });
+  const sharedWith = (...epicIds: readonly string[]): EpicSweepWorktreeRow =>
+    row({
+      note: "shared",
+      entry: {
+        ...row({ note: null }).entry,
+        owners: epicIds.map((epicId) => ({
+          epicId,
+          ownerKind: "chat" as const,
+          ownerId: `chat-${epicId}`,
+          updatedAt: 1,
+        })),
+      },
+    });
+
+  it.each([
+    ["in use, now safe", row({ note: "in-use" }), row({ note: null }), true],
+    ["still in use", row({ note: "in-use" }), row({ note: "in-use" }), true],
+    ["safe, now in use", row({ note: null }), row({ note: "in-use" }), false],
+    ["in use, now unlanded", row({ note: "in-use" }), unlanded(1), false],
+    ["the same unlanded work", unlanded(1), unlanded(1), true],
+    ["more unlanded work", unlanded(1), unlanded(2), false],
+    [
+      "one of the shown Tasks",
+      sharedWith("epic-1", "epic-2", "epic-3"),
+      sharedWith("epic-1", "epic-2"),
+      true,
+    ],
+    [
+      "a Task that was not shown",
+      sharedWith("epic-1", "epic-2"),
+      sharedWith("epic-1", "epic-3"),
+      false,
+    ],
+  ])("%s", (_name, consented, fresh, covered) => {
+    expect(consentCoversRow(consented, fresh, selected)).toBe(covered);
   });
 });

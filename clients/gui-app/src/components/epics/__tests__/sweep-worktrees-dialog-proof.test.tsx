@@ -162,27 +162,10 @@ function inUseRow(worktreePath: string, branch: string): EpicSweepWorktreeRow {
   };
 }
 
-/**
- * The pre-proof shape of an in-use row: already flagged `in-use` (so a
- * manual check on it counts as "previously in-use" for reconciliation), but
- * without a settled holder inventory yet.
- */
-function inUseUnknownRow(
-  worktreePath: string,
-  branch: string,
-): EpicSweepWorktreeRow {
-  return {
-    entry: worktreeEntry({ worktreePath, branch, inUse: true }),
-    tier: "in-use",
-    defaultChecked: false,
-    disabled: false,
-    note: "in-use",
-    holders: [],
-    holdersStatus: "unknown",
-  };
-}
-
-function renderDialog(epicIds: ReadonlyArray<string> | null) {
+function renderDialog(
+  epicIds: ReadonlyArray<string> | null,
+  onOpenChange: (open: boolean) => void,
+) {
   return render(
     <SweepWorktreesDialog
       epicIds={epicIds}
@@ -190,7 +173,7 @@ function renderDialog(epicIds: ReadonlyArray<string> | null) {
       hostChoice={null}
       fleetPending={false}
       taskTitle="Task"
-      onOpenChange={vi.fn()}
+      onOpenChange={onOpenChange}
     />,
   );
 }
@@ -213,6 +196,7 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
       (input: { readonly epicId: string }) => input,
     );
     vi.mocked(toast.info).mockReset();
+    vi.mocked(toast.error).mockReset();
   });
 
   afterEach(() => {
@@ -225,7 +209,7 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
     testState.prove.mockImplementation(() =>
       Promise.resolve([safeRow("/wt/a", "fresh-branch")]),
     );
-    renderDialog(["epic-1"]);
+    renderDialog(["epic-1"], vi.fn());
 
     fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
 
@@ -245,7 +229,7 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
   it("still fires prove, with the button enabled, while the mutation is pending", () => {
     testState.rows = [safeRow("/wt/a", "feat-a")];
     testState.mutationPending = true;
-    renderDialog(["epic-1"]);
+    renderDialog(["epic-1"], vi.fn());
 
     const confirm = screen.getByTestId("sweep-worktrees-confirm");
     expect(confirm.hasAttribute("disabled")).toBe(false);
@@ -254,32 +238,60 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
     expect(testState.prove).toHaveBeenCalledTimes(1);
   });
 
-  it("opens review when the proof comes back in-use, and does not mutate", async () => {
-    // Reconciliation keeps a row only when it was ALREADY in-use at click
-    // time (a newly-in-use row is dropped, not reviewed) - so the row starts
-    // in-use with an unresolved holder inventory, and the click is what
-    // resolves it.
-    testState.rows = [inUseUnknownRow("/wt/a", "feat-a")];
-    renderDialog(["epic-1"]);
+  it("opens the review at the click, and checks and removes only after Confirm closes the dialog", async () => {
+    testState.rows = [inUseRow("/wt/a", "feat-a")];
+    const deferred = deferredProve();
+    testState.prove.mockImplementation(() => deferred.promise);
+    const onOpenChange = vi.fn();
+    renderDialog(["epic-1"], onOpenChange);
     fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
-    testState.prove.mockImplementation(() =>
-      Promise.resolve([inUseRow("/wt/a", "feat-a")]),
-    );
 
     fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
 
-    await waitFor(() => {
-      expect(screen.getByTestId("sweep-worktrees-confirm").textContent).toBe(
-        "Confirm and remove 1 worktree",
-      );
-    });
+    expect(screen.getByText("Review this sweep")).toBeTruthy();
+    expect(testState.prove).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
+
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+      "Sweeping 1 worktree in the background…",
+    );
     expect(testState.mutate).not.toHaveBeenCalled();
+
+    deferred.resolve([inUseRow("/wt/a", "feat-a")]);
+    await waitFor(() => {
+      expect(testState.mutate).toHaveBeenCalledTimes(1);
+    });
+    // Landing the removal must not close a dialog reopened in the meantime.
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a reopened dialog's rows as sweeping while they are still being checked", async () => {
+    testState.rows = [safeRow("/wt/a", "feat-a")];
+    const deferred = deferredProve();
+    testState.prove.mockImplementation(() => deferred.promise);
+    const view = renderDialog(["epic-1"], vi.fn());
+    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
+    view.unmount();
+
+    renderDialog(["epic-1"], vi.fn());
+
+    expect(screen.getByText("Sweeping…")).toBeTruthy();
+    expect(
+      screen.getByTestId("sweep-worktrees-confirm").hasAttribute("disabled"),
+    ).toBe(true);
+    deferred.resolve([safeRow("/wt/a", "feat-a")]);
+    await waitFor(() => {
+      expect(testState.mutate).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("removes nothing and stays on Choose when the proof resolves empty", async () => {
     testState.rows = [safeRow("/wt/a", "feat-a")];
     testState.prove.mockImplementation(() => Promise.resolve([]));
-    renderDialog(["epic-1"]);
+    renderDialog(["epic-1"], vi.fn());
 
     fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
 
@@ -288,8 +300,11 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
     });
     expect(testState.mutate).not.toHaveBeenCalled();
     expect(screen.queryByText("Review this sweep")).toBeNull();
-    // The dialog is open for this session, so it says nothing in a toast.
-    expect(toast.info).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(toast.info).toHaveBeenLastCalledWith(
+        "Nothing was removed — the selected worktrees changed while they were being checked.",
+      );
+    });
   });
 
   it("removes nothing and stays on Choose when the proof rejects", async () => {
@@ -297,23 +312,27 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
     testState.prove.mockImplementation(() =>
       Promise.reject(new Error("network down")),
     );
-    renderDialog(["epic-1"]);
+    renderDialog(["epic-1"], vi.fn());
 
     fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
 
     await waitFor(() => {
-      expect(testState.prove).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "Nothing was removed — the selected worktrees couldn't be checked.",
+      );
     });
     expect(testState.mutate).not.toHaveBeenCalled();
     expect(screen.queryByText("Review this sweep")).toBeNull();
-    expect(screen.getByTestId("sweep-worktrees-confirm")).toBeTruthy();
+    expect(
+      screen.getByTestId("sweep-worktrees-confirm").hasAttribute("disabled"),
+    ).toBe(false);
   });
 
   it("never blocks on the dialog: an all-safe proof still mutates after unmount", async () => {
     testState.rows = [safeRow("/wt/a", "feat-a")];
     const deferred = deferredProve();
     testState.prove.mockImplementation(() => deferred.promise);
-    const view = renderDialog(["epic-1"]);
+    const view = renderDialog(["epic-1"], vi.fn());
 
     fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
     expect(testState.prove).toHaveBeenCalledTimes(1);
@@ -326,13 +345,9 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
     });
   });
 
-  it("never blocks on the dialog: an in-use proof parks a review and toasts after unmount", async () => {
-    // Same pre-condition as the in-use review case above: the row must
-    // already be in-use at click time, or reconciliation drops it instead of
-    // parking it.
-    testState.rows = [inUseUnknownRow("/wt/a", "feat-a")];
-    const view = renderDialog(["epic-1"]);
-    fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
+  it("asks again, removing nothing, when the check finds a consequence that was not agreed to", async () => {
+    testState.rows = [safeRow("/wt/a", "feat-a")];
+    const view = renderDialog(["epic-1"], vi.fn());
     const deferred = deferredProve();
     testState.prove.mockImplementation(() => deferred.promise);
 
@@ -341,30 +356,32 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
     deferred.resolve([inUseRow("/wt/a", "feat-a")]);
 
     await waitFor(() => {
-      expect(toast.info).toHaveBeenCalled();
+      expect(toast.info).toHaveBeenLastCalledWith(
+        "Sweep needs your confirmation.",
+        expect.anything(),
+      );
     });
-    const message = vi.mocked(toast.info).mock.calls[0]?.[0];
-    expect(message).toContain("needs your confirmation");
+    expect(testState.mutate).not.toHaveBeenCalled();
     expect(useSweepSessionStore.getState().parked.size).toBe(1);
 
     // Re-opened on the SAME session (same host, same Task set): the parked
     // review is picked up rather than left for a toast nobody will see twice.
-    renderDialog(["epic-1"]);
+    renderDialog(["epic-1"], vi.fn());
 
     await waitFor(() => {
       expect(screen.getByTestId("sweep-worktrees-confirm").textContent).toBe(
         "Confirm and remove 1 worktree",
       );
     });
+    expect(screen.getByTestId("sweep-inventory-changed")).toBeTruthy();
     expect(useSweepSessionStore.getState().parked.size).toBe(0);
   });
 
   it("toast action activates the first Task but parks the full original target on the proven host", async () => {
     const epicIds = ["epic-1", "epic-2"] as const;
     testState.hostId = "host-a";
-    testState.rows = [inUseUnknownRow("/wt/a", "feat-a")];
-    const view = renderDialog(epicIds);
-    fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
+    testState.rows = [safeRow("/wt/a", "feat-a")];
+    const view = renderDialog(epicIds, vi.fn());
     const deferred = deferredProve();
     testState.prove.mockImplementation(() => deferred.promise);
 
@@ -372,9 +389,9 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
     view.unmount();
     deferred.resolve([inUseRow("/wt/a", "feat-a")]);
 
-    await waitFor(() => expect(toast.info).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(toast.info).toHaveBeenCalledTimes(2));
     testState.hostId = "host-b";
-    const options = vi.mocked(toast.info).mock.calls[0]?.[1];
+    const options = vi.mocked(toast.info).mock.calls[1]?.[1];
     if (
       options === undefined ||
       !("action" in options) ||

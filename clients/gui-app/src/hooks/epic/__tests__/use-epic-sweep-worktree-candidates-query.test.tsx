@@ -75,14 +75,18 @@ const BASE_WALK_PARAMS = {
   forceRefresh: false,
 } as const;
 
-function forcedProbeParams(activityPaths: readonly string[]) {
+function cachedReadParams(activityPaths: readonly string[]) {
   return {
     includeActivity: true,
-    activityPaths,
+    activityPaths: [...activityPaths],
     cursor: null,
     limit: null,
-    forceRefresh: true,
+    forceRefresh: false,
   };
+}
+
+function forcedProbeParams(activityPaths: readonly string[]) {
+  return { ...cachedReadParams(activityPaths), forceRefresh: true };
 }
 
 // Reassigned per test/act - the messenger's single registered handler
@@ -101,9 +105,9 @@ let listHoldersHandler: (
 ) => WorktreeListHoldersResponse = () => ({ holders: [] });
 
 /**
- * Wires the two-request act-time flow: the un-probed base walk returns
- * `baseEntries` (owner discovery only), the forced selection-mode probe
- * returns `probedEntries` (the rows the dialog derives from).
+ * Wires the first-open flow: the un-probed base walk and the host's cached rows
+ * return `baseEntries`, the forced selection-mode probe returns
+ * `probedEntries` (the rows the dialog settles on).
  */
 function mockActTimeProbe(
   baseEntries: ReadonlyArray<StubEntry>,
@@ -196,6 +200,7 @@ describe("useEpicSweepWorktreeCandidatesForClient", () => {
     const { result } = renderCandidates(["epic-1"]);
     await waitFor(() => {
       expect(result.current.rows).toHaveLength(3);
+      expect(result.current.isPending).toBe(false);
     });
     expect(result.current.hostId).toBe("host-1");
     const byPath = new Map(
@@ -219,14 +224,15 @@ describe("useEpicSweepWorktreeCandidatesForClient", () => {
       disabled: false,
       note: "not-landed",
     });
-    // The wire shape of the act-time proof: one cheap owner-discovery walk,
-    // then ONE forced probe scoped to exactly the Task-owned paths (the
-    // foreign worktree is never probed nor listed).
-    expect(requestParams(0)).toEqual(BASE_WALK_PARAMS);
-    expect(requestParams(1)).toEqual(
-      forcedProbeParams(["/wt/landed", "/wt/base", "/wt/review"]),
-    );
-    expect(messenger.calls).toHaveLength(2);
+    // One cheap owner-discovery walk, the host's cached rows, then ONE forced
+    // probe, both scoped to exactly the Task-owned paths (the foreign worktree
+    // is never probed nor listed).
+    const ownedPaths = ["/wt/landed", "/wt/base", "/wt/review"];
+    expect(messenger.calls.map((call) => call.params)).toEqual([
+      BASE_WALK_PARAMS,
+      cachedReadParams(ownedPaths),
+      forcedProbeParams(ownedPaths),
+    ]);
   });
 
   it("catches freshly-dirtied worktrees the cached listing still calls clean", async () => {
@@ -253,6 +259,7 @@ describe("useEpicSweepWorktreeCandidatesForClient", () => {
     const { result } = renderCandidates(["epic-1"]);
     await waitFor(() => {
       expect(result.current.rows).toHaveLength(1);
+      expect(result.current.isPending).toBe(false);
     });
     expect(result.current.rows[0]).toMatchObject({
       tier: "review",
@@ -288,8 +295,9 @@ describe("useEpicSweepWorktreeCandidatesForClient", () => {
 
     const { result } = renderCandidates(["epic-1"]);
     await waitFor(() => {
-      expect(result.current.rows[0]?.tier).toBe("review");
+      expect(result.current.isPending).toBe(false);
     });
+    expect(result.current.rows[0]?.tier).toBe("review");
     expect(result.current.checkedAt).toBe(100);
     expect(result.current.canRefresh).toBe(true);
 
@@ -301,8 +309,11 @@ describe("useEpicSweepWorktreeCandidatesForClient", () => {
       expect(result.current.rows[0]?.tier).toBe("merged");
     });
     expect(result.current.checkedAt).toBe(200);
-    expect(messenger.calls).toHaveLength(4);
-    expect(requestParams(3)).toEqual(forcedProbeParams(["/wt/recheck"]));
+    // A refresh already has rows to show, so it goes straight to the proof.
+    expect(messenger.calls.slice(3).map((call) => call.params)).toEqual([
+      BASE_WALK_PARAMS,
+      forcedProbeParams(["/wt/recheck"]),
+    ]);
   });
 
   it("keeps the last snapshot visible while a fresh proof is in flight", async () => {
@@ -332,6 +343,7 @@ describe("useEpicSweepWorktreeCandidatesForClient", () => {
     const { result } = renderCandidates(["epic-1"]);
     await waitFor(() => {
       expect(result.current.checkedAt).toBe(100);
+      expect(result.current.isPending).toBe(false);
     });
 
     pauseForcedProbe = true;
@@ -388,6 +400,50 @@ describe("useEpicSweepWorktreeCandidatesForClient", () => {
     });
     expect(result.current.checkedAt).toBe(123);
     unmount();
+  });
+
+  it("lets an in-use row be chosen from the host's cached rows while the proof runs, and proves with fresh ones", async () => {
+    const busy = entry({ worktreePath: "/wt/busy", inUse: true });
+    const queryClient = new QueryClient();
+    // Seeded from another surface's read, which carries no holder inventory.
+    queryClient.setQueryData<WorktreeListAllForHostResponseV16>(
+      hostQueryKeys.method<HostRpcRegistry, "worktree.listAllForHost">(
+        "host-1",
+        "worktree.listAllForHost",
+        cachedReadParams([busy.worktreePath]),
+      ),
+      { worktrees: [busy], nextCursor: null },
+    );
+    let releaseProof: () => void = () => undefined;
+    const proofHeld = new Promise<void>((resolve) => {
+      releaseProof = resolve;
+    });
+    worktreeHandler = async (params) => {
+      if (!params.forceRefresh) {
+        return { worktrees: [busy], nextCursor: null };
+      }
+      await proofHeld;
+      return { worktrees: [{ ...busy, inUse: false }], nextCursor: null };
+    };
+    const { result } = renderCandidatesWithQueryClient(["epic-1"], queryClient);
+
+    await waitFor(() => {
+      expect(result.current.rows[0]).toMatchObject({
+        note: "in-use",
+        disabled: false,
+      });
+    });
+    expect(result.current.isPending).toBe(true);
+
+    const proved = result.current.prove();
+    releaseProof();
+    expect((await proved)[0]?.entry.inUse).toBe(false);
+    // The sweep joined the proof already running.
+    expect(
+      messenger.calls.filter(
+        (call) => call.method === "worktree.listAllForHost",
+      ),
+    ).toHaveLength(3);
   });
 
   it("marks shared rows checkable-unchecked, in-use checkable-unchecked, and unresolved rows disabled", async () => {
@@ -507,9 +563,11 @@ describe("useEpicSweepWorktreeCandidatesForClient", () => {
       "/wt/one",
       "/wt/two",
     ]);
-    expect(requestParams(1)).toEqual(
-      forcedProbeParams(["/wt/shared", "/wt/one", "/wt/two"]),
-    );
+    await waitFor(() => {
+      expect(messenger.calls.at(-1)?.params).toEqual(
+        forcedProbeParams(["/wt/shared", "/wt/one", "/wt/two"]),
+      );
+    });
   });
 
   it("skips the forced probe entirely when the Task owns no worktrees", async () => {

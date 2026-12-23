@@ -75,8 +75,8 @@ export function SweepWorktreesReview(props: {
             className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-ui-sm text-foreground"
             data-testid="sweep-inventory-changed"
           >
-            What is running changed. Review the updated consequences before
-            continuing.
+            These worktrees changed, so nothing was removed. Review the updated
+            consequences before continuing.
           </p>
         ) : null}
         {props.snapshot.pendingUncertain.length > 0 ? (

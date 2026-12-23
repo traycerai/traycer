@@ -116,6 +116,37 @@ export function unprovenRowHint(row: EpicSweepWorktreeRow): string {
   return `Not proven landed — ${punctuated}`;
 }
 
+/**
+ * Whether what the person agreed to for a worktree still covers what a fresh
+ * check found there. Agreeing to stop work in an in-use worktree covers
+ * whatever is running when the delete runs, so its holders are not compared;
+ * a loss or an affected Task the person was not shown is never covered.
+ */
+export function consentCoversRow(
+  consented: EpicSweepWorktreeRow,
+  fresh: EpicSweepWorktreeRow,
+  selectedEpicIds: ReadonlySet<string>,
+): boolean {
+  if (fresh.note === null) return true;
+  if (fresh.note !== consented.note) return false;
+  switch (fresh.note) {
+    case "in-use":
+      return true;
+    case "not-landed":
+      return unprovenRowHint(fresh) === unprovenRowHint(consented);
+    case "shared": {
+      const shown = new Set(
+        distinctExternalEpicIds([consented], selectedEpicIds),
+      );
+      return distinctExternalEpicIds([fresh], selectedEpicIds).every((epicId) =>
+        shown.has(epicId),
+      );
+    }
+    case "checking":
+      return false;
+  }
+}
+
 export function selectAllCountCopy(input: {
   readonly selected: number;
   readonly total: number;
