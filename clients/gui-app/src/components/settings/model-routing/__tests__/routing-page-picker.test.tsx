@@ -12,6 +12,11 @@ import { VirtuosoMockContext } from "react-virtuoso";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { FallbackPolicy } from "@traycer/protocol/host/fallback-policy";
+import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import {
+  pinProfile,
+  providerState,
+} from "@/components/providers/__tests__/profile-pin-fixtures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { seededRoutingPolicy } from "../routing-draft";
 import { RoutingPage } from "../routing-page";
@@ -24,9 +29,14 @@ const hostBindingMock = vi.hoisted(() => ({
   current: null as { readonly hostClient: unknown } | null,
 }));
 
+const providersMock = vi.hoisted(() => ({
+  current: [] as readonly ProviderCliState[],
+}));
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersList: () => ({ data: { providers: [] } }),
-  useProvidersListForClient: () => ({ data: { providers: [] } }),
+  useProvidersList: () => ({ data: { providers: providersMock.current } }),
+  useProvidersListForClient: () => ({
+    data: { providers: providersMock.current },
+  }),
 }));
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => false,
@@ -144,6 +154,7 @@ const row = (modelFamily: string) => ({
 
 afterEach(() => {
   cleanup();
+  providersMock.current = [];
   resetNegotiatedManifests();
 });
 
@@ -210,6 +221,41 @@ describe("the page with its picker", () => {
     expect(within(order).getByText("Goes here")).toBeTruthy();
     expect(page.computer.calls).toContain("previewTierGroups");
     expect(page.writes).toHaveLength(0);
+  });
+
+  it("names an account the walk answers with by another of its ids", async () => {
+    providersMock.current = [
+      providerState({
+        providerId: "claude-code",
+        authStatus: "authenticated",
+        profiles: [
+          pinProfile({
+            profileId: "listed-work",
+            label: "Work",
+            kind: "managed",
+            enabled: true,
+            authStatus: "authenticated",
+            aliases: ["folder-work"],
+            personNotice: null,
+            terminalOnThisComputer: false,
+            otherNames: [],
+          }),
+        ],
+      }),
+    ];
+    const page = mount({
+      ...PLAIN,
+      policy: {
+        ...POLICY,
+        tierGroups: [
+          { id: "standard", candidates: [row("sonnet"), row("opus")] },
+        ],
+      },
+    });
+    page.computer.walkAccount = "folder-work";
+    await page.user.click(screen.getByRole("button", { name: "Test a model" }));
+    const order = await screen.findByRole("list", { name: "Order tried" });
+    expect(await within(order).findByText("Opus on Work")).toBeTruthy();
   });
 
   it("asks the computer again once the accounts still being checked answer", async () => {
