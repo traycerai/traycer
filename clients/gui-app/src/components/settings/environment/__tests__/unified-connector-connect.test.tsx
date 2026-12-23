@@ -2033,6 +2033,54 @@ describe("unified connector return broker", () => {
       ).toBe(false);
     });
 
+    it.each([
+      { outcome: "refused", readbackRow: toolsOnly, second: null },
+      {
+        outcome: "approved",
+        readbackRow: complete,
+        second: Promise.resolve({
+          kind: "connected",
+          actionSnapshot: complete.actionSnapshot,
+          githubLink: null,
+        }),
+      },
+    ])(
+      "finishes a trip from its return link after a restart without opening the browser, the second approval $outcome",
+      async ({ readbackRow, second }) => {
+        const started = trip({ readbackRow: toolsOnly, second: null }, {});
+        await beginConnector(started.press, started.runtime);
+        const [record] = structuredClone([...started.store.records.values()]);
+        started.live.value = false;
+        retireSignedOutConnections();
+
+        const restarted = trip(
+          { readbackRow, second },
+          {
+            admittedRows: [readbackRow],
+            otherAttemptIds: [record.attemptId, NEXT_ID],
+          },
+        );
+        restarted.store.records.set(record.attemptId, record);
+        await restoreConnectorReturns(restarted.runtime, restarted.press.cloud);
+        expect(returnView(jiraKey)?.state.kind).toBe("waiting");
+        deliverConnectorReturn({
+          attemptId: record.attemptId,
+          receipt: RECEIPT_PROOF,
+        });
+        await vi.waitFor(() => expect(returnView(jiraKey)).toBeNull());
+
+        expect(redemptions(restarted).map(({ id }) => id)).toEqual(
+          second ? [record.attemptId, NEXT_ID] : [record.attemptId],
+        );
+        expect(
+          restarted.requests.filter(({ path }) => path.endsWith("/prepare")),
+        ).toEqual([]);
+        expect(
+          restarted.writes.filter((write) => write.startsWith("open:")),
+        ).toEqual([]);
+      },
+    );
+
     it("keeps the attempt and says where to finish when Copy link is refused", async () => {
       const test = trip(
         { readbackRow: toolsOnly, second: null },
