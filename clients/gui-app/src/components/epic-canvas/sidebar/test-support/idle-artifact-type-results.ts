@@ -10,6 +10,7 @@ export const IDLE_ARTIFACT_TYPE_RESULTS: ArtifactTypeResults = {
   results: [],
   isFetching: false,
   hasPreviousPage: false,
+  previousPageLabel: "Previous",
   hasNextPage: false,
   previousPage: () => undefined,
   nextPage: () => undefined,

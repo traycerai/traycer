@@ -65,6 +65,7 @@ interface TestHolder {
 
 const INACTIVE_SEARCH: ArtifactSearchResults = {
   searchActive: false,
+  scopeNotice: null,
   results: [],
   response: null,
   computerNeeded: false,
@@ -80,6 +81,7 @@ const holder = vi.hoisted((): TestHolder => ({
   role: "owner",
   search: {
     searchActive: false,
+    scopeNotice: null,
     results: [],
     response: null,
     computerNeeded: false,
@@ -367,6 +369,18 @@ describe("switcher Artifacts search", () => {
     });
     render(<SwitcherArtifactsList {...PROPS} />);
     expect(renderedArtifactNames()).toEqual(["Alpha spec"]);
+  });
+
+  it("shows the supported types alongside an empty partial search", () => {
+    seedTwoArtifacts();
+    holder.search = searchState({
+      scopeNotice: "Searching only Ticket on this computer.",
+      response: { results: [], outcome: "ready", truncated: false },
+    });
+    render(<SwitcherArtifactsList {...PROPS} />);
+    const notice = screen.getByText("Searching only Ticket on this computer.");
+    expect(notice.closest(".sr-only")).toBeNull();
+    expect(notice.textContent).toContain("No artifacts match your search.");
   });
 
   it("tells an unsupported host apart from a failure and from no matches", () => {

@@ -302,7 +302,7 @@ describe("artifact text search under the Type filter", () => {
       toggle(EPIC_ID, "file");
       toggle(EPIC_ID, "spec");
 
-      mount({ epicId: EPIC_ID, query: "needle" });
+      const view = mount({ epicId: EPIC_ID, query: "needle" });
 
       expect(currentAsk().options.enabled).toBe(true);
       expect(currentAsk().params).toMatchObject({
@@ -310,6 +310,19 @@ describe("artifact text search under the Type filter", () => {
         filters: { kinds: ["spec", "ticket"] },
         limit: 50,
       });
+      expect(view.result.current.scopeNotice).toBe(
+        "Searching only Spec and Ticket on this computer.",
+      );
+    });
+
+    it("says nothing about the scope when every chosen kind is Markdown", () => {
+      toggle(EPIC_ID, "spec");
+      toggle(EPIC_ID, "ticket");
+
+      const view = mount({ epicId: EPIC_ID, query: "needle" });
+
+      expect(currentAsk().params.filters.kinds).toEqual(["spec", "ticket"]);
+      expect(view.result.current.scopeNotice).toBeNull();
     });
 
     it("sends nothing, and reports the selection unsupported, when no chosen kind is Markdown", () => {
@@ -321,6 +334,7 @@ describe("artifact text search under the Type filter", () => {
       expect(host.asked.every((ask) => !ask.options.enabled)).toBe(true);
       expect(view.result.current.isUnsupported).toBe(true);
       expect(view.result.current.results).toEqual([]);
+      expect(view.result.current.scopeNotice).toBeNull();
     });
 
     it("still sends no kind filter for an empty selection", () => {
@@ -335,9 +349,10 @@ describe("artifact text search under the Type filter", () => {
     toggle(EPIC_ID, "file");
     toggle(EPIC_ID, "spec");
 
-    mount({ epicId: EPIC_ID, query: "needle" });
+    const view = mount({ epicId: EPIC_ID, query: "needle" });
 
     expect(currentAsk().params.filters.kinds).toEqual(["file", "spec"]);
+    expect(view.result.current.scopeNotice).toBeNull();
   });
 
   it("sends nothing, reporting the selection unsupported, to a host that does not advertise the search", () => {
@@ -348,6 +363,7 @@ describe("artifact text search under the Type filter", () => {
 
     expect(host.asked.every((ask) => !ask.options.enabled)).toBe(true);
     expect(view.result.current.isUnsupported).toBe(true);
+    expect(view.result.current.scopeNotice).toBeNull();
   });
 
   it("drops the retained answer when the negotiated version changes", () => {

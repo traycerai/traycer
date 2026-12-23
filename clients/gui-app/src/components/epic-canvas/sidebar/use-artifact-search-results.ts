@@ -10,6 +10,7 @@
  * them was edited.
  */
 import { useId, useMemo, useState } from "react";
+import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type {
   SearchArtifactHit,
   SearchArtifactsResponse,
@@ -19,18 +20,23 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSearchArtifacts } from "@/hooks/epic/use-epic-search-artifacts-query";
 import { useEpicIndexConfirmation } from "@/hooks/epic/use-epic-index-question";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
-import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
+import {
+  EPIC_NODE_LABELS,
+  isMarkdownArtifactKind,
+} from "@/lib/artifacts/node-display";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useArtifactTypeFilter } from "@/stores/epics/left-panel-store";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
+const typeNames = new Intl.ListFormat("en", { type: "conjunction" });
 const EMPTY_HITS: ReadonlyArray<SearchArtifactHit> = Object.freeze([]);
 
 export interface ArtifactSearchResults {
   /** Whether a non-blank query is in flight or answered. */
   readonly searchActive: boolean;
+  readonly scopeNotice: string | null;
   /** The response's hits; none before the first response. */
   readonly results: ReadonlyArray<SearchArtifactHit>;
   /** The response the results came from, for `truncated` / `outcome`. */
@@ -111,13 +117,12 @@ export function useArtifactSearchResults(args: {
       (query.error !== null && isUnservedMethodCode(query.error.code)));
   const isError = query.isError && !computerNeeded && !isUnsupported;
 
+  const status = { searchActive, computerNeeded, isUnsupported, isError };
   return {
-    searchActive,
+    ...status,
+    scopeNotice: describePartialSearch(status, kinds.length, wireKinds),
     results: response === null ? EMPTY_HITS : response.results,
     response,
-    computerNeeded,
-    isUnsupported,
-    isError,
     isFetching: query.isFetching,
     refetch: () => {
       if (selectionUnsupported) return;
@@ -125,6 +130,26 @@ export function useArtifactSearchResults(args: {
       void query.refetch();
     },
   };
+}
+
+function describePartialSearch(
+  status: Pick<
+    ArtifactSearchResults,
+    "searchActive" | "computerNeeded" | "isUnsupported" | "isError"
+  >,
+  selectedCount: number,
+  wireKinds: readonly EpicArtifactKind[],
+): string | null {
+  if (
+    !status.searchActive ||
+    status.computerNeeded ||
+    status.isUnsupported ||
+    status.isError ||
+    wireKinds.length >= selectedCount
+  )
+    return null;
+  const labels = wireKinds.map((kind) => EPIC_NODE_LABELS[kind]);
+  return `Searching only ${typeNames.format(labels)} on this computer.`;
 }
 
 /**

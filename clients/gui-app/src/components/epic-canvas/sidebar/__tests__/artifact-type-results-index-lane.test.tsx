@@ -9,7 +9,10 @@
 import {
   act,
   cleanup,
+  fireEvent,
+  render,
   renderHook,
+  screen,
   waitFor,
   type RenderHookResult,
 } from "@testing-library/react";
@@ -33,6 +36,7 @@ import {
   useTypeResultsView,
   type TypeResultsView,
 } from "../test-support/artifact-type-filter-fixture";
+import { ArtifactTypePage } from "../epic-sidebar-artifact-type-results";
 
 const EPIC_ID = "epic-type-results";
 const OTHER_EPIC_ID = "epic-type-results-other";
@@ -672,35 +676,94 @@ describe("the Type filter's results of a task read through the index lane", () =
       });
       expect(asks()).toHaveLength(2);
     });
+  });
 
-    it("retries a transport failure, which is no unavailable answer, with one more ask", async () => {
-      vi.useFakeTimers();
-      try {
-        const settleFor = (ms: number) =>
-          act(async () => {
-            await vi.advanceTimersByTimeAsync(ms);
-          });
-        rig.questions.fail("searchTitles", "the connection dropped");
-        toggle("spec");
-        const view = mount(EPIC_ID);
-        await settleFor(0);
-        await settleFor(0);
-        await settleFor(10_000);
-        expect(view.result.current.results.state).toBe("error");
-        const before = asks().length;
-        rig.questions.answer("searchTitles", page(["back"], null, "spec"));
+  describe("the Type results page", () => {
+    function TypePage(): ReactNode {
+      const { results } = useTypeResultsView(EPIC_ID);
+      return (
+        <ArtifactTypePage page={results}>
+          {results.results.map((hit) => (
+            <p key={hit.artifactId}>{hit.title}</p>
+          ))}
+        </ArtifactTypePage>
+      );
+    }
 
-        act(() => {
-          view.result.current.results.retry();
-        });
-        await settleFor(0);
-        await settleFor(10_000);
+    it("returns to the first page when the last 32 cursors are exhausted", async () => {
+      rig.questions.answer("searchTitles", (request) => {
+        const index =
+          request.cursor === null ? 0 : Number(request.cursor.slice(1));
+        return page([`p${index}`], `c${index + 1}`, "spec");
+      });
+      toggle("spec");
+      render(<TypePage />, { wrapper: Wrapper });
+      await screen.findByText("Title p0");
 
-        expect(titles(view)).toEqual(["Title back"]);
-        expect(asks()).toHaveLength(before + 1);
-      } finally {
-        vi.useRealTimers();
+      for (let index = 1; index <= 34; index += 1) {
+        fireEvent.click(screen.getByRole("button", { name: "Next" }));
+        await screen.findByText(`Title p${index}`);
       }
+      for (let index = 33; index >= 2; index -= 1) {
+        fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+        await screen.findByText(`Title p${index}`);
+      }
+      fireEvent.click(screen.getByRole("button", { name: "First page" }));
+      await screen.findByText("Title p0");
+      expect(
+        screen
+          .getByRole("button", { name: "Previous" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(
+        asks().every(
+          (ask) => ask.kinds.length === 1 && ask.kinds[0] === "spec",
+        ),
+      ).toBe(true);
+    }, 30_000);
+
+    it("omits Retry while the index is unavailable", async () => {
+      rig.questions.answer("searchTitles", {
+        kind: "unavailable",
+        reason: "notOpen",
+      });
+      toggle("spec");
+      render(<TypePage />, { wrapper: Wrapper });
+      await screen.findByText("Artifacts aren’t available yet.");
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     });
+
+    it("does not offer another retry after the one recovery request fails", async () => {
+      rig.questions.answer("searchTitles", () => {
+        rig.questions.fail("searchTitles", "the connection dropped");
+        return { kind: "unavailable", reason: "loading" };
+      });
+      toggle("spec");
+      render(<TypePage />, { wrapper: Wrapper });
+      await waitFor(() => {
+        expect(asks()).toHaveLength(2);
+        expect(rig.queryClient.isFetching()).toBe(0);
+      });
+      expect(screen.getByText("Artifacts aren’t available yet.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    });
+
+    it("retries a transport failure with one more request and shows the hits", async () => {
+      rig.questions.fail("searchTitles", "the connection dropped");
+      toggle("spec");
+      render(<TypePage />, { wrapper: Wrapper });
+      const retry = await screen.findByRole(
+        "button",
+        { name: "Retry" },
+        { timeout: 10000 },
+      );
+      const before = asks().length;
+      rig.questions.answer("searchTitles", page(["back"], null, "spec"));
+
+      fireEvent.click(retry);
+      await screen.findByText("Title back");
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(asks()).toHaveLength(before + 1);
+    }, 15000);
   });
 });

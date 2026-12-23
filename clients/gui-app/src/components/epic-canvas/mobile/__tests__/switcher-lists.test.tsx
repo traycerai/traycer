@@ -94,6 +94,7 @@ const holder = vi.hoisted((): Holder => ({
   ownerHostIdByNodeId: {},
   search: {
     searchActive: false,
+    scopeNotice: null,
     results: [],
     response: null,
     computerNeeded: false,
@@ -265,6 +266,7 @@ const PROPS = { epicId: "epic-1", tabId: "tab-1", onClose: () => {} };
 
 const INACTIVE_SEARCH: ArtifactSearchResults = {
   searchActive: false,
+  scopeNotice: null,
   results: [],
   response: null,
   computerNeeded: false,

@@ -13,6 +13,35 @@ import type {
   ArtifactTypeResults,
 } from "./use-artifact-type-results";
 
+export function ArtifactSearchStatus({
+  scopeNotice,
+  message,
+}: {
+  readonly scopeNotice: string | null;
+  readonly message: string;
+}) {
+  return (
+    <p
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      className={
+        scopeNotice === null
+          ? "sr-only"
+          : "px-3 py-1 text-ui-xs text-muted-foreground"
+      }
+    >
+      {scopeNotice === null ? (
+        message
+      ) : (
+        <>
+          {scopeNotice} <span className="sr-only">{message}</span>
+        </>
+      )}
+    </p>
+  );
+}
+
 export function ArtifactResultRevealButton({
   title,
   onClick,
@@ -72,7 +101,7 @@ export function ArtifactTypePage({
             onClick={page.previousPage}
             disabled={!page.hasPreviousPage}
           >
-            Previous
+            {page.previousPageLabel}
           </Button>
           <Button
             type="button"
@@ -123,14 +152,16 @@ function TypePageBody({
         }
         description={null}
         action={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={page.retry}
-          >
-            Retry
-          </Button>
+          page.state === "error" ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={page.retry}
+            >
+              Retry
+            </Button>
+          ) : null
         }
         testId="epic-artifact-type-results-error"
       />

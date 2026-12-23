@@ -45,6 +45,7 @@ export interface ArtifactTypeResults {
   readonly results: readonly ArtifactTypeHit[];
   readonly isFetching: boolean;
   readonly hasPreviousPage: boolean;
+  readonly previousPageLabel: "Previous" | "First page";
   readonly hasNextPage: boolean;
   readonly previousPage: () => void;
   readonly nextPage: () => void;
@@ -301,11 +302,20 @@ function typePageNavigation({
   readonly setPage: (update: (current: TypePage) => TypePage) => void;
 }): Pick<
   ArtifactTypeResults,
-  "hasPreviousPage" | "hasNextPage" | "previousPage" | "nextPage"
+  | "hasPreviousPage"
+  | "previousPageLabel"
+  | "hasNextPage"
+  | "previousPage"
+  | "nextPage"
 > {
   return {
     hasPreviousPage:
-      active && (indexed ? page.previous.length > 0 : projected.page > 0),
+      active && (indexed ? page.cursor !== null : projected.page > 0),
+    // Beyond the retained cursor history only the first page is addressable.
+    previousPageLabel:
+      indexed && page.cursor !== null && page.previous.length === 0
+        ? "First page"
+        : "Previous",
     hasNextPage:
       state === "ready" && (indexed ? nextCursor !== null : projected.hasNext),
     previousPage: () => {
@@ -314,9 +324,10 @@ function typePageNavigation({
         if (current !== page) return current;
         if (!indexed)
           return { ...page, projectedPage: Math.max(0, projected.page - 1) };
+        if (page.cursor === null) return current;
         const cursor = page.previous.at(-1);
         return cursor === undefined
-          ? current
+          ? firstPage(page.scope)
           : { ...page, cursor, previous: page.previous.slice(0, -1) };
       });
     },
@@ -353,8 +364,9 @@ function typeResultsState(input: {
   if (!input.active) return "idle";
   if (!input.indexed) return input.projected ? "ready" : "loading";
   if (input.refreshing) return "loading";
-  if (input.error || input.answerKind === "cursorExpired") return "error";
+  // A failed recovery retains the unavailable answer and its spent allowance.
   if (input.answerKind === "unavailable") return "unavailable";
+  if (input.error || input.answerKind === "cursorExpired") return "error";
   return input.answerKind === "answer" ? "ready" : "loading";
 }
 

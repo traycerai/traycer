@@ -64,7 +64,10 @@ import {
   useArtifactIndexTree,
   type ArtifactIndexTree,
 } from "@/stores/epics/artifact-index/use-artifact-index-tree";
-import { ArtifactTypePage } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-type-results";
+import {
+  ArtifactSearchStatus,
+  ArtifactTypePage,
+} from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-type-results";
 import { useArtifactPinRequest } from "@/stores/epics/artifact-index/use-artifact-pin-request";
 import {
   useArtifactTypeResults,
@@ -948,9 +951,7 @@ function SwitcherArtifactSearchResults(props: {
   });
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <p className="sr-only" role="status" aria-live="polite">
-        {status}
-      </p>
+      <ArtifactSearchStatus scopeNotice={search.scopeNotice} message={status} />
       <SwitcherArtifactSearchBody {...props} />
     </div>
   );

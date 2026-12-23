@@ -101,6 +101,7 @@ import { cn } from "@/lib/utils";
 import { useArtifactTreeSurface } from "./artifact-tree-surface";
 import {
   ArtifactResultRevealButton,
+  ArtifactSearchStatus,
   ArtifactTypeResultsRegion,
 } from "./epic-sidebar-artifact-type-results";
 import { useArtifactTypeResults } from "./use-artifact-type-results";
@@ -569,9 +570,10 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
         ? createPortal(inputRow, headerSlot)
         : null}
 
-      <p className="sr-only" role="status" aria-live="polite">
-        {statusMessage}
-      </p>
+      <ArtifactSearchStatus
+        scopeNotice={search.scopeNotice}
+        message={statusMessage}
+      />
 
       {searchActive ? (
         <ArtifactSearchResultsRegion

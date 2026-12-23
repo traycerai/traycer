@@ -145,6 +145,7 @@ const EPIC_ID = "epic-switcher-index";
 const TAB_ID = "tab-switcher-index";
 const INACTIVE_SEARCH: ArtifactSearchResults = {
   searchActive: false,
+  scopeNotice: null,
   results: [],
   response: null,
   computerNeeded: false,
