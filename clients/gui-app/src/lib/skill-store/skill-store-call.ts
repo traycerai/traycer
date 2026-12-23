@@ -14,6 +14,7 @@ import {
   skillRepositoryScanAnswerSchema,
   skillSeenSchema,
   newSkillsSettingSchema,
+  skillNameTakenSchema,
   skillStaleSchema,
   skillWrittenSchema,
   type NewSkillsMode,
@@ -76,7 +77,7 @@ const NOT_ADMITTED_CODES: ReadonlySet<string> = new Set([
   "environment_action_forbidden",
 ]);
 
-/** The refusals the app can explain, each with the line its notice shows under the first. */
+/** The refusals explained by their code alone, each with the line its notice shows under the first. */
 const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["skill_reviewer_only", "Only an admin can do this."],
   ["skill_personal_reviewer_only", "Only an admin can do this."],
@@ -85,6 +86,19 @@ const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
     "Under this name it can apply only to bots and tasks.",
   ],
 ]);
+
+/** The line a refusal's notice shows under the first; undefined for one the app cannot explain. */
+function explainedRefusal(body: unknown): string | undefined {
+  const taken = skillNameTakenSchema.safeParse(body);
+  if (taken.success) {
+    const { name, repository } = taken.data.details;
+    return repository === undefined
+      ? `${name} is already here. Remove it first to restore this one.`
+      : `${name} already comes from ${repository}.`;
+  }
+  const code = errorBodyCode(body);
+  return code === null ? undefined : EXPLAINED_REFUSALS.get(code);
+}
 
 interface SkillStoreAnswer {
   readonly status: number;
@@ -108,8 +122,7 @@ async function callSkillStore(
   if (result.kind === "unauthorized" || result.status === 401)
     throw new Error("Sign in again.");
   const body = jsonOf(result.text);
-  const code = errorBodyCode(body);
-  const explained = code === null ? undefined : EXPLAINED_REFUSALS.get(code);
+  const explained = explainedRefusal(body);
   if (explained !== undefined) throw new Error(explained);
   return { status: result.status, body };
 }
