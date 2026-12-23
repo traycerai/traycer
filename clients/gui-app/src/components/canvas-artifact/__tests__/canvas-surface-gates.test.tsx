@@ -15,7 +15,6 @@ import type {
   SandboxFrameProps,
   SandboxSource,
 } from "@/components/sandbox/sandbox-frame";
-import { readCanvasLayout } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   SandboxBridgeHost,
@@ -30,7 +29,7 @@ import type { CanvasFrameEvents } from "../canvas-frame";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
 import { canvasElement } from "./canvas-edit-test-support";
 import type { CanvasFlowNode } from "../canvas-node-context";
-import type { CanvasLayoutStore } from "../canvas-layout-store";
+import type { CanvasLayoutStorePort } from "../canvas-layout-store";
 import {
   ARTIFACT_ID,
   storeFromFixture,
@@ -237,7 +236,7 @@ interface Options {
   readonly frameEvents: CanvasFrameEvents | null;
   readonly onAddError: CanvasArtifactEditorProps["onAddError"];
   /** Edits made before the editor mounts, e.g. a board marked playable. */
-  readonly prepare: ((store: CanvasLayoutStore) => void) | null;
+  readonly prepare: ((store: CanvasLayoutStorePort) => void) | null;
 }
 
 const DEFAULTS: Options = {
@@ -258,7 +257,6 @@ function mount(overrides: Partial<Options>) {
       <CanvasArtifactEditor
         artifactId={ARTIFACT_ID}
         store={store}
-        awareness={null}
         user={{ name: "Ada", color: "#112233" }}
         sourceForBoard={(path) =>
           options.live &&
@@ -453,7 +451,7 @@ describe("a view-only canvas (the phone)", () => {
     act(() => {
       dragStop(new MouseEvent("mouseup"), moved, [moved]);
     });
-    expect(readCanvasLayout(store.handle).boards[HOME]).toMatchObject({
+    expect(store.getLatestLayout().boards[HOME]).toMatchObject({
       x: 0,
       y: 0,
     });

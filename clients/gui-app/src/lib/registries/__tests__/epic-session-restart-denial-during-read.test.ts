@@ -7,7 +7,6 @@ import type { BridgeMessageEventLike } from "@traycer-clients/shared/replica-run
 import { expect, it, onTestFinished } from "vitest";
 import * as Y from "yjs";
 import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
-import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
@@ -243,17 +242,18 @@ it("keeps the outgoing writer while a live pool winner loses proof during the ch
       rig.artifactId
     ] === true;
   expect(displayedWriter()).toBe("writable");
-  const retainedPermission = epicStatusSubscribeServerFrameSchemaV11.parse({
-    hasBinaryPayload: false,
-    authorityEpoch: epoch,
-    securityEpoch: 2,
-    kind: "permissionChanged",
-    permissionRole: "owner",
-  });
-  if (retainedPermission.kind !== "permissionChanged")
-    throw new Error("expected a retained permission transition");
+  // A finished conversion gives the task a new store: the live session has to
+  // prove its records and role again.
+  const converting = {
+    ...poolStatusLaneSnapshot(epoch),
+    migration: { state: "running" as const, progress: null },
+  };
   await act(async () => {
-    candidate.status.onTransition(retainedPermission, true);
+    candidate.status.onSnapshot(converting, true);
+    candidate.status.onSnapshot(
+      poolStatusLaneSnapshot(`${epoch}-converted`),
+      true,
+    );
     await candidateWorker.flush();
   });
   await waitFor(() =>

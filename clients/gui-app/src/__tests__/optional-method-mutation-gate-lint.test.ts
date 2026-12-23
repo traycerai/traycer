@@ -201,7 +201,6 @@ const FORMER_FLOOR_METHODS_WITH_CALL_SITES = [
   "epic.revokeCollaborator",
   "epic.setCommentThreadResolved",
   "epic.updateTitle",
-  "phase.migrateToEpic",
   "providers.addCustomPath",
   "providers.deleteEnvOverride",
   "providers.list",

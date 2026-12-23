@@ -1,9 +1,4 @@
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import {
-  applyCanvasJson,
-  openCanvasLayout,
-  type CanvasJsonV1,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
 import { describe, expect, it } from "vitest";
@@ -203,94 +198,6 @@ describe("receipted replay bases and acknowledged archives", () => {
     }
   });
 
-  it("proves an acknowledged canvas edit when the successor contains its original update", () => {
-    const source = new Y.Doc();
-    const seed = new Y.Doc();
-    function layout(title: string): CanvasJsonV1 {
-      return {
-        v: 1,
-        title,
-        pages: [{ id: "page-a", name: "Page A" }],
-        boards: {},
-        notes: {},
-        order: [],
-      };
-    }
-    function write(
-      doc: Y.Doc,
-      value: CanvasJsonV1,
-      baseline: CanvasJsonV1 | null,
-    ) {
-      applyCanvasJson(openCanvasLayout(doc, "spec"), value, {
-        protectedBoardPaths: [],
-        baseline,
-      });
-    }
-    try {
-      const before = layout("Before save");
-      const after = layout("Locally acknowledged");
-      write(source, before, null);
-      const baseUpdate = Y.encodeStateAsUpdate(source);
-      const baseVector = Y.encodeStateVector(source);
-      write(source, after, before);
-      const archive = [
-        {
-          artifactId: "spec",
-          binding: "binding-a",
-          attachment: "attachment-a",
-          cutId: "cut-a",
-          publishedSeq: null,
-          source: {
-            sourceDocGuid: "source-guid",
-            includedLocalSequence: 1,
-            baseUpdate,
-            localUpdate: Y.encodeStateAsUpdate(source),
-            rawUpdate: Y.encodeStateAsUpdate(source, baseVector),
-          },
-        },
-      ];
-      write(seed, before, null);
-      const proofBefore = proveAcknowledgedArchive(
-        "spec",
-        archive,
-        {
-          update: Y.encodeStateAsUpdate(seed),
-          receipt: undefined,
-        },
-        false,
-      );
-      expect(proofBefore).toBeNull();
-      Y.applyUpdate(seed, archive[0].source.localUpdate);
-      const proofAfter = proveAcknowledgedArchive(
-        "spec",
-        archive,
-        {
-          update: Y.encodeStateAsUpdate(seed),
-          receipt: undefined,
-        },
-        false,
-      );
-      expect(proofAfter?.cuts.get("cut-a")).toBe(true);
-      const peerRevision = new Y.Doc();
-      write(peerRevision, layout("Different peer revision"), null);
-      expect(
-        proveAcknowledgedArchive(
-          "spec",
-          archive,
-          {
-            update: Y.encodeStateAsUpdate(peerRevision),
-            receipt: undefined,
-          },
-          false,
-        ),
-      ).toBeNull();
-      peerRevision.destroy();
-    } finally {
-      source.destroy();
-      seed.destroy();
-    }
-  });
-
   describe("an acknowledged cut and the seed's receipt for its document", () => {
     // The window's document: a published paragraph, then two acknowledged
     // words, each its own cut.
@@ -384,6 +291,45 @@ describe("receipted replay bases and acknowledged archives", () => {
         "cut-a": true,
         "cut-b": false,
       });
+    });
+
+    it("proves nothing for a cut without the beginning of its history", () => {
+      const source = paragraphDoc("spec", "Notes", 490);
+      const receipt = coverage("source-guid", source);
+      const known = Y.encodeStateVector(source);
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText("Unsaved")]);
+      source
+        .getXmlFragment(artifactBodyFragmentName("spec"))
+        .insert(1, [paragraph]);
+      const seed = paragraphDoc("spec", "Notes", 491);
+      const partial = Y.encodeStateAsUpdate(source, known);
+      const cut = {
+        artifactId: "spec",
+        binding: "binding-a",
+        attachment: "attachment-a",
+        cutId: "partial",
+        publishedSeq: null,
+        source: {
+          sourceDocGuid: "source-guid",
+          baseUpdate: Y.encodeStateAsUpdate(new Y.Doc()),
+          localUpdate: partial,
+          rawUpdate: partial,
+          includedLocalSequence: 1,
+        },
+      };
+      expect(
+        proveAcknowledgedArchive(
+          "spec",
+          [cut],
+          {
+            update: Y.encodeStateAsUpdate(seed),
+            receipt,
+            publishedSeq: undefined,
+          },
+          false,
+        ),
+      ).toBeNull();
     });
 
     it("proves nothing from a receipt for another document", () => {

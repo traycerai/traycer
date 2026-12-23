@@ -12,9 +12,8 @@
  * arrives through {@link EpicRuntimeWorkerHost.installCore}, which is the one
  * named seam that phase adds. Until something installs a core, the host is a
  * fully working bridge over an empty runtime: it records the bootstrap's facts,
- * it forwards logs, and it answers the reads it can answer - `{ bytes: null }`
- * for an attachment, which is the honest "not available from here" every
- * surviving caller already handles, and not a throw.
+ * it forwards logs, and it answers every call with its "not available from
+ * here" value, which every caller already handles, and not a throw.
  *
  * The two things a core needs from OUTSIDE the worker are reachable here before
  * it exists: `bootstrapFacts()` (the window it serves), and `streams` -
@@ -78,15 +77,6 @@ export type EnqueuedWriteCommand = RuntimeWorkerCallResponse<"command/enqueue">;
  * the runtime does travels outward as events.
  */
 export interface EpicRuntimeWorkerCore {
-  /**
-   * Content-addressed attachment bytes from the root replica, or `null` when
-   * this replica does not hold the hash.
-   *
-   * Returns the bytes; the host owns handing over the buffer. A core that
-   * returned a view into a live decode buffer would otherwise have that buffer
-   * transferred out from under it.
-   */
-  readAttachmentBytes(hash: string): Promise<Uint8Array | null>;
   /**
    * The cold bytes for an artifact body, or `null` when this replica cannot
    * serve one. The live `Y.Doc` is built from these on the MAIN thread, which
@@ -172,16 +162,6 @@ export interface EpicRuntimeWorkerCore {
    */
   enqueueWriteCommand(intent: unknown): Promise<EnqueuedWriteCommand>;
   adoptReplacementWrites(request: RuntimeWriteAdoptionRequest): boolean;
-  /**
-   * Wait for attachment bytes. Settles `null` on cancel or teardown, never on
-   * a timeout - "resolves when they land" is the contract.
-   */
-  awaitAttachmentBytes(
-    awaitId: number,
-    hash: string,
-  ): Promise<Uint8Array | null>;
-  /** Stop a wait. `false` when the id was never pending or has settled. */
-  cancelAttachmentAwait(awaitId: number): boolean;
   /** The chat creations held open now, for a session swap to carry. */
   readPendingChatCreations(): readonly unknown[];
   dispose(): void;
@@ -207,7 +187,7 @@ export interface EpicRuntimeWorkerCore {
  *
  * The awaiting answer states nothing it does not know: `docGuid: null` because
  * no bytes were cut so no identity was cut either (and fabricating one is
- * forbidden - `artifact-room-tier.ts:325`), `hostStateVector: null` because
+ * forbidden - `artifact-body-tier.ts`), `hostStateVector: null` because
  * there is no coverage to claim, `awarenessFrames: []` because presence rides
  * an INSTALL and there is no doc for a peer to be present in yet - the retry's
  * own answer carries the real set. `seedMode` is the union's inert `"full"`,
@@ -221,7 +201,7 @@ export interface ArtifactBodyMaterialization {
    * The identity these bytes were cut at, or `null` when the arm states none.
    *
    * `null` is the `@1` arm's truth carried forward, never a value invented
-   * here - `artifact-room-tier.ts:325` forbids fabricating one. A `null` guid
+   * here - `artifact-body-tier.ts` forbids fabricating one. A `null` guid
    * marks the body FORWARD-ONLY: the lease bridge installs it and never posts
    * a demote for it, because `settleColdState` decides its refusal on an
    * identity and would refuse these bytes anyway.
@@ -390,30 +370,6 @@ export function startEpicRuntimeWorkerHost(
   }
 
   const handlers: RuntimeWorkerCallHandlers = {
-    "attachment/read": async (request) => {
-      const held =
-        core === null ? null : await core.readAttachmentBytes(request.hash);
-      if (held === null)
-        return { value: { bytes: null }, transfer: NO_TRANSFER };
-      // COPIED FIRST, because these bytes are the replica's, not ours.
-      //
-      // `readAttachmentBytes` returns the value held in the root doc's
-      // `attachments` map BY REFERENCE. `takeBytesForTransfer` transfers a
-      // full-span standalone buffer in place - a judgement about GEOMETRY,
-      // sound only for a buffer the caller owns - so handing it this array
-      // detaches the one still sitting in the `Y.Map`. The attachment reads as
-      // zero bytes from then on, for every later reader.
-      //
-      // The pre-existing comment here worried about the opposite case, "a
-      // window onto a buffer the replica is still using": a VIEW is the arm
-      // the helper already copies. A locally-pasted attachment is stored as a
-      // standalone full-span array, which is exactly the arm it transfers.
-      const prepared = takeBytesForTransfer(held.slice());
-      return {
-        value: { bytes: prepared.bytes },
-        transfer: prepared.transfer,
-      };
-    },
     "body/materialize": async (request) => {
       const held = core === null ? null : await core.materializeBody(request);
       if (held === null) {
@@ -560,26 +516,6 @@ export function startEpicRuntimeWorkerHost(
         value: await core.updateBody(request),
         transfer: NO_TRANSFER,
       };
-    },
-    "attachment/await": async (request) => {
-      // `null` without a core, immediately: there is no replica to wait on, and
-      // a wait that never settles is the park this pair exists to avoid.
-      const bytes =
-        core === null
-          ? null
-          : await core.awaitAttachmentBytes(request.awaitId, request.hash);
-      if (bytes === null)
-        return { value: { bytes: null }, transfer: NO_TRANSFER };
-      // Same ownership rule as `attachment/read` above - the waiter resolves
-      // with the map's own value, so it is copied before it can be
-      // transferred out from under the replica.
-      const encoded = takeBytesForTransfer(bytes.slice());
-      return { value: { bytes: encoded.bytes }, transfer: encoded.transfer };
-    },
-    "attachment/cancel": (request) => {
-      const cancelled =
-        core === null ? false : core.cancelAttachmentAwait(request.awaitId);
-      return Promise.resolve({ value: { cancelled }, transfer: NO_TRANSFER });
     },
     "chat-creations/read": () => {
       // None without a core: the swap then carries nothing.

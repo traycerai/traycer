@@ -125,11 +125,12 @@ export function CanvasTweaksPanel(props: {
         action.setMessage("Wait for the artboard to finish loading.");
         return false;
       }
-      return await action.apply(target, {
+      const saved = await action.apply(target, {
         kind: "set-css-variable",
         name,
         value: value === "" ? null : value,
       });
+      return saved !== null;
     } catch {
       action.setMessage("The change could not be saved. Try again.");
       return false;

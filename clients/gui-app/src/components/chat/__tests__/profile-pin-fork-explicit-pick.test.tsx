@@ -59,16 +59,14 @@ vi.mock("@/lib/host", async (importOriginal) => {
 });
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({
-    data: [
-      {
-        hostId: "tab-host-id",
-        label: "Tab host",
-        kind: "local",
-        websocketUrl: "ws://127.0.0.1:0/tab-host-id",
-        version: "0.0.0-mock",
-        transportDialability: "dialable",
-      },
-    ],
+    data: ["tab-host-id", "other-host-id"].map((hostId) => ({
+      hostId,
+      label: hostId,
+      kind: "local",
+      websocketUrl: `ws://127.0.0.1:0/${hostId}`,
+      version: "0.0.0-mock",
+      transportDialability: "dialable",
+    })),
   }),
 }));
 vi.mock("@/hooks/chats/use-clone-source-owner", () => ({

@@ -4,6 +4,14 @@ import {
   isJsonValue,
 } from "@traycer/protocol/persistence/chat-sync/json";
 import * as Y from "yjs";
+import {
+  joinTypedText,
+  keepsWordsOf,
+  textChanges,
+  walk,
+  type Range,
+} from "./join-typed-text";
+import { isRecord } from "./prosemirror-json";
 
 type BodyChild = Y.XmlElement | Y.XmlText;
 
@@ -28,6 +36,12 @@ export type ChildPlacement =
     }
   | { readonly kind: "insert"; readonly local: BodyChild }
   | {
+      /** What the writer typed in text the seed has nothing left of. */
+      readonly kind: "typed-run";
+      readonly base: readonly Y.XmlText[];
+      readonly local: readonly Y.XmlText[];
+    }
+  | {
       readonly kind: "text";
       readonly base: Y.XmlText;
       readonly local: Y.XmlText;
@@ -39,6 +53,16 @@ export type ChildPlacement =
       readonly leaves: readonly Y.XmlText[];
       readonly base: readonly Y.XmlText[];
       readonly local: readonly Y.XmlText[];
+    }
+  | {
+      /** Text both changed: what each typed in it stays, once. */
+      readonly kind: "joined-run";
+      readonly seed: Y.XmlText;
+      readonly leaves: readonly Y.XmlText[];
+      readonly base: readonly Y.XmlText[];
+      readonly local: readonly Y.XmlText[];
+      /** What the writer typed that the seed already has. */
+      readonly landed: Range | null;
     }
   | {
       readonly kind: "element";
@@ -111,9 +135,13 @@ export type ServedBlock = (seed: {
   readonly child: Y.XmlElement | Y.XmlText;
 }) => boolean;
 
+/** The content key the writer's block has after the last edit being placed. */
+export type HeldLastState = (block: string) => string | null;
+
 interface Placing {
   readonly previous: BodyBlockTargets | undefined;
   readonly later: HeldLaterState | undefined;
+  readonly last: HeldLastState | undefined;
   readonly served: ServedBlock | undefined;
 }
 
@@ -542,21 +570,270 @@ function mergeSlot(
   return theirsThenOurs(base, authored, seed, placing);
 }
 
-/** Both stay, unless the server's seed already holds the writer's words. */
+/**
+ * The paragraph stays once, with what both typed in it, unless the server's
+ * seed already holds the writer's words. Two texts that have too little in
+ * common to be one paragraph both stay.
+ */
 function theirsThenOurs(
   base: Block | undefined,
   authored: Block | undefined,
   seed: Block | undefined,
-  { later, served }: Placing,
+  { previous, later, last, served }: Placing,
 ): Block[] {
+  if (authored === undefined || seed === undefined)
+    return [...asBlocks(seed), ...asBlocks(authored)];
+  if (later?.(authored.id, seed)) return coalesce(authored, seed);
+  // Words only this window shows cannot be written next to for the server.
+  if (served?.(seed) === false) return [seed, authored];
+  if (served !== undefined) {
+    const landed = typedTextLanded(base, authored, seed, {
+      last: last?.(authored.id) ?? null,
+      earlier: previous?.get(authored.id)?.kind === "peer-match",
+    });
+    if (landed ?? holdsAuthoredText(base, authored, seed))
+      return keepLandedText(base, authored, seed, landed);
+  }
+  const joined = base && joinTextblock(base, authored, seed, null);
+  return joined ? [joined] : [seed, authored];
+}
+
+/** The seed's paragraph, with the marks the writer changed beside the text of
+ * theirs that it already has. */
+function keepLandedText(
+  base: Block | undefined,
+  authored: Block,
+  seed: Block,
+  landed: Range | false | null,
+): Block[] {
+  const marked =
+    base && landed && lacksMarkChange(base, authored, seed, landed)
+      ? joinTextblock(base, authored, seed, landed)
+      : null;
+  return marked ? [marked] : coalesce(authored, seed);
+}
+
+/** Equal letters two people type at one place by chance are fewer. */
+const LANDED_LETTERS = 3;
+
+/**
+ * The text this edit typed, where it is the start, or all, of what the writer
+ * has left to place there, already in the seed; `false` where it is not. An
+ * edit is often one character, and another person may have typed the same
+ * one, so it takes the rest of the writer's text, or enough letters of it, or
+ * an earlier edit found there. `null` where the edit is not text added in one
+ * place.
+ */
+function typedTextLanded(
+  base: Block | undefined,
+  authored: Block,
+  seed: Block,
+  {
+    last,
+    earlier,
+  }: { readonly last: string | null; readonly earlier: boolean },
+): Range | false | null {
+  const before = base && plainParagraphCharacters(base);
+  const ours = plainParagraphCharacters(authored);
+  const theirs = plainParagraphCharacters(seed);
+  if (!before || !ours || !theirs || last === null) return null;
+  const changes = textChanges(before, ours);
+  const typed = changes[0];
+  if (changes.length !== 1 || typed.baseFrom !== typed.baseTo) return null;
+  const addedAt = (text: readonly string[]) =>
+    textChanges(before, text).find(
+      ({ baseFrom, baseTo }) =>
+        baseFrom === typed.baseFrom && baseTo === typed.baseTo,
+    );
+  const rest = Array.from(textOfKey(last));
+  const theirAddition = addedAt(theirs);
+  const ourAddition = addedAt(rest);
+  if (!theirAddition || !ourAddition) return false;
+  const landed = landedRun(
+    theirs.slice(theirAddition.from, theirAddition.to),
+    rest.slice(ourAddition.from, ourAddition.to),
+    earlier,
+  );
+  const start = theirAddition.from + landed.from;
+  const kept = characterMarks(seed);
+  const holds =
+    landed.length >= typed.to - typed.from &&
+    characterMarks(authored)
+      .slice(typed.from, typed.to)
+      .every((marks, index) =>
+        marks.every((mark) => mark.isInSet(kept[start + index] ?? [])),
+      );
+  return holds ? typed : false;
+}
+
+/** Whether the writer changed a mark outside the text they `typed`, and the
+ * seed does not have that change. */
+function lacksMarkChange(
+  base: Block,
+  authored: Block,
+  seed: Block,
+  typed: Range,
+): boolean {
+  const was = characterMarks(base);
+  const own = characterMarks(authored);
+  const kept = characterMarks(seed);
+  const changes = textChanges(
+    paragraphCharacters(base) ?? [],
+    paragraphCharacters(seed) ?? [],
+  );
+  for (const part of walk(was.length, changes)) {
+    if (!("side" in part)) continue;
+    const before = was[part.base];
+    const seeded = kept[part.side];
+    const after =
+      own[
+        part.base < typed.from ? part.base : part.base + typed.to - typed.from
+      ];
+    if (
+      before.some((mark) => !mark.isInSet(after) && mark.isInSet(seeded)) ||
+      after.some((mark) => !mark.isInSet(before) && !mark.isInSet(seeded))
+    )
+      return true;
+  }
+  return false;
+}
+
+function endsWithAll(text: readonly string[], end: readonly string[]): boolean {
+  const start = text.length - end.length;
+  return (
+    start >= 0 &&
+    end.every((character, index) => character === text[start + index])
+  );
+}
+
+function letterCount(characters: readonly string[]): number {
+  return characters.filter((character) => /\S/u.test(character)).length;
+}
+
+/**
+ * The start of `left`, what the writer has still to place, as `added` already
+ * holds it, and where. All of it may stand behind another person's text, where
+ * an earlier return put it. Two words can begin alike: short of all of it,
+ * only what ends with a word in `added` counts. Too few letters count for
+ * nothing, unless an `earlier` edit was found there.
+ */
+function landedRun(
+  added: readonly string[],
+  left: readonly string[],
+  earlier: boolean,
+): { readonly from: number; readonly length: number } {
+  const enough = earlier || letterCount(left) >= LANDED_LETTERS;
+  if (enough && endsWithAll(added, left))
+    return { from: added.length - left.length, length: left.length };
+  let length = sharedPrefix(added, left);
+  if (length < left.length || !enough)
+    while (length > 0 && /\S/u.test(added[length] ?? " ")) length--;
+  const certain =
+    earlier ||
+    length === left.length ||
+    letterCount(left.slice(0, length)) >= LANDED_LETTERS;
+  return { from: 0, length: certain ? length : 0 };
+}
+
+function textOfKey(key: string): string {
+  const value: unknown = JSON.parse(key);
+  if (!isRecord(value) || !Array.isArray(value.content)) return "";
+  return value.content
+    .map((child: unknown) =>
+      isRecord(child) && typeof child.text === "string" ? child.text : "",
+    )
+    .join("");
+}
+
+function runCharacters(leaves: readonly Y.XmlText[]): string[] {
+  return leaves.flatMap((leaf) => {
+    const delta: unknown = leaf.toDelta();
+    if (!Array.isArray(delta)) return [];
+    return delta.flatMap((op: unknown) =>
+      isRecord(op) && typeof op.insert === "string"
+        ? Array.from(op.insert)
+        : [],
+    );
+  });
+}
+
+function textblock(block: Block) {
+  if (!(block.child instanceof Y.XmlElement)) return null;
+  const value = block.body.values.get(block.child);
+  if (!value || !("type" in value) || !value.isTextblock) return null;
+  return { value, ...inlineRuns(children(block.child)) };
+}
+
+/** One paragraph the writer and the seed both changed, joined in place. */
+function joinTextblock(
+  base: Block,
+  authored: Block,
+  seed: Block,
+  landed: Range | null,
+): Block | null {
+  const before = textblock(base);
+  const ours = textblock(authored);
+  const theirs = textblock(seed);
   if (
-    authored &&
-    seed &&
-    (later?.(authored.id, seed) ||
-      (served?.(seed) === true && holdsAuthoredText(base, authored, seed)))
+    authored.id !== base.id ||
+    !(base.child instanceof Y.XmlElement) ||
+    !(authored.child instanceof Y.XmlElement) ||
+    !(seed.child instanceof Y.XmlElement) ||
+    before === null ||
+    ours === null ||
+    theirs === null ||
+    before.value.type !== ours.value.type ||
+    before.value.type !== theirs.value.type ||
+    !keepsWordsOf(theirs.value.textContent, before.value.textContent)
   )
-    return coalesce(authored, seed);
-  return [...asBlocks(seed), ...asBlocks(authored)];
+    return null;
+  // A mention or another inline element either side changed is not text.
+  const inline = (block: Block, elements: readonly Y.XmlElement[]): string =>
+    elements.map((element) => contentKey(block.body, element)).join();
+  const elements = inline(base, before.elements);
+  if (
+    inline(authored, ours.elements) !== elements ||
+    inline(seed, theirs.elements) !== elements
+  )
+    return null;
+  const parts = theirs.runs.flatMap((leaves, index): ChildPlacement[] => {
+    const element = theirs.elements.at(index);
+    const after: ChildPlacement[] =
+      element === undefined ? [] : [{ kind: "keep", seed: element }];
+    if (leaves.length === 0) {
+      const run = { base: before.runs[index], local: ours.runs[index] };
+      const typed = joinTypedText(
+        runCharacters(run.base),
+        runCharacters(run.local),
+        [],
+      ).some(({ kind }) => kind === "add");
+      return typed ? [{ kind: "typed-run", ...run }, ...after] : after;
+    }
+    return [
+      {
+        kind: "joined-run",
+        seed: leaves[0],
+        leaves,
+        base: before.runs[index],
+        local: ours.runs[index],
+        landed,
+      },
+      ...leaves
+        .slice(1)
+        .map((leaf): ChildPlacement => ({ kind: "keep", seed: leaf })),
+      ...after,
+    ];
+  });
+  return {
+    ...seed,
+    placement: {
+      kind: "element",
+      base: base.child,
+      local: authored.child,
+      seed: seed.child,
+      children: parts,
+    },
+  };
 }
 
 /**
@@ -685,6 +962,7 @@ function validContainerChildren(
 ) {
   let match = value.type.contentMatch;
   for (const part of parts) {
+    if (part.kind === "typed-run") return false;
     const child =
       part.kind === "insert"
         ? authored.values.get(part.local)

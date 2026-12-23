@@ -248,9 +248,7 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => [],
 }));
-vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
-  useEpicAttachmentBytesPresence: () => null,
-}));
+vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({}));
 vi.mock("@/hooks/use-epic-store", () => ({
   useMaybeEpicStore: () => null,
 }));

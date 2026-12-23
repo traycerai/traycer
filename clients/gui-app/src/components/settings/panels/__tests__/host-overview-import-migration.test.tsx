@@ -43,7 +43,6 @@ const dataTabQueryProbe = vi.hoisted(() => ({
   calls: [] as Array<{
     readonly client: unknown;
     readonly method: string;
-    readonly options: unknown;
   }>,
 }));
 vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
@@ -65,7 +64,6 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
       dataTabQueryProbe.calls.push({
         client: args.client,
         method: args.method,
-        options: args.options,
       });
       return actual.useHostQuery(args);
     },
@@ -275,15 +273,6 @@ function isVisible(element: HTMLElement): boolean {
   return element.closest("[hidden]") === null;
 }
 
-function hasDisabledQueryOption(options: unknown): boolean {
-  return (
-    typeof options === "object" &&
-    options !== null &&
-    "enabled" in options &&
-    options.enabled === false
-  );
-}
-
 beforeEach(() => {
   vi.clearAllMocks();
   importStatusProbe.calls = 0;
@@ -336,13 +325,6 @@ describe("Host Overview · Import & migration", () => {
       status: "unreachable",
       client: null,
     };
-    recordNegotiatedHostMethods(PICKED_HOST, [
-      ...ALL_OVERVIEW_METHODS,
-      "epic.artifactVersionSettings.get",
-      "epic.artifactVersionSettings.setEnabled",
-      "epic.artifactVersionSettings.setRetentionPolicy",
-      "epic.artifactVersionSettings.clearHistory",
-    ]);
 
     renderPanel();
 
@@ -356,9 +338,6 @@ describe("Host Overview · Import & migration", () => {
       ),
     ).toBeNull();
     expect(pane.queryByTestId("host-import-migration")).toBeNull();
-    expect(isVisible(pane.getByTestId("artifact-version-settings"))).toBe(
-      false,
-    );
     expect(isVisible(pane.getByTestId("host-file-edit-snapshots"))).toBe(false);
     expect(pane.queryByTestId("settings-import-sessions")).toBeNull();
     expect(pane.queryByTestId("settings-reattempt-migration")).toBeNull();
@@ -366,14 +345,6 @@ describe("Host Overview · Import & migration", () => {
       false,
     );
     expect(importStatusProbe.calls).toBe(0);
-    expect(
-      dataTabQueryProbe.calls.some(
-        (call) =>
-          call.method === "epic.artifactVersionSettings.get" &&
-          call.client === null &&
-          hasDisabledQueryOption(call.options),
-      ),
-    ).toBe(true);
     expect(
       dataTabQueryProbe.calls.some(
         (call) =>

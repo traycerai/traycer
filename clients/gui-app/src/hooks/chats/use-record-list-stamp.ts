@@ -314,9 +314,10 @@ export function useRecordListStreamStamp(
     // The stamp goes regardless. It was advanced by a delta whose apply this
     // client cannot describe, so it may not be sent whatever repairs it.
     stamp.hold(null, null, null, null);
-    // Re-read EVEN WITH A READ IN FLIGHT - `refetch` cancels that read and
-    // re-dispatches. A read already on the wire cannot be trusted to state
-    // the field: one dispatched after the delta's announcement carried the
+    // Re-read EVEN WITH A READ IN FLIGHT - `refetch` cancels a read that
+    // carried a stamp and re-dispatches, and reads once more after one that
+    // asked for a snapshot. A read already on the wire cannot be trusted to
+    // state the field: one dispatched after the delta's announcement carried the
     // stamp that announcement advanced, so the host answers `unchanged`, no
     // row reaches the store, and that answer's own `hold` re-arms the stamp
     // dropped above. Every later poll is then `unchanged` too, and the row

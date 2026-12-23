@@ -666,7 +666,12 @@ export class PendingTask {
     this.view.setState({ deliveryError: step.message });
   }
 
-  refused(attempt: DraftSubmissionAttempt, kind: string): void {
+  /** `message` is the host's own refusal, where it gave one. */
+  refused(
+    attempt: DraftSubmissionAttempt,
+    kind: string,
+    message: string | null,
+  ): void {
     if (this.attempt !== attempt) return;
     if (kind === "mismatch") {
       // These IDs belong to the original. Return follow-ups without making
@@ -680,6 +685,7 @@ export class PendingTask {
     this.madeNothing(attempt);
     if (kind === "missing-attachment-bytes")
       this.view.setState({ imageError: "Couldn’t deliver the images." });
+    else if (message !== null) this.view.setState({ deliveryError: message });
   }
 
   finish(attempt: DraftSubmissionAttempt): void {

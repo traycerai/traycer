@@ -73,6 +73,7 @@ import {
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { rememberHistoryFirstPage } from "@/lib/view-replica/history-replica";
 import {
+  ownedCloudHistoryRow,
   historyPageFromAddress,
   type HistoryListedPage,
 } from "@/lib/history-composition/history-row-peer";
@@ -272,6 +273,45 @@ interface FetchCloudEpicTasksFirstPageOptions {
   readonly queryClient: QueryClient;
 }
 
+function offlineFirstPage(
+  { hostId, userId }: { readonly hostId: string; readonly userId: string },
+  options: FetchCloudEpicTasksFirstPageOptions,
+  composition: Omit<ComposeHistoryPageInput, "page">,
+  local: ListTasksResponse,
+): ListTasksResponse {
+  const cached =
+    options.request.filters === null
+      ? options.queryClient.getQueryData<ListTasksResponse>(
+          cloudEpicTasksQueryKey(hostId, userId, options.request),
+        )
+      : undefined;
+  const eligible =
+    cached?.tasks.filter((task) =>
+      ownedCloudHistoryRow(task, hostId, userId),
+    ) ?? [];
+  // Keep the pool cache account-scoped. Projection supplies the computer.
+  if (hostId === POOL_HOST_ID)
+    return { ...UNAVAILABLE_POOL_HISTORY_PAGE, tasks: eligible };
+  if (!eligible.length || composition.contribution.kind !== "contributed")
+    return local;
+  const pending = new Set(composition.contribution.read.syncPendingTaskIds);
+  const supplied = new Set(local.tasks.map((row) => row.epic?.light?.id));
+  const tasks = eligible.filter(
+    (row) =>
+      row.epic?.light &&
+      pending.has(row.epic.light.id) &&
+      !supplied.has(row.epic.light.id),
+  );
+  if (!tasks.length) return local;
+  return composeHistoryPage({
+    ...composition,
+    page: historyPageFromAddress(
+      { ...UNAVAILABLE_POOL_HISTORY_PAGE, tasks },
+      hostId,
+    ),
+  });
+}
+
 /**
  * Fetches one first page and admits it before exposing it to any Query writer.
  * This is the public first-page delivery API for History.
@@ -334,11 +374,16 @@ export function fetchCloudEpicTasksFirstPageByHostId(
         ) {
           throw poolResult.reason;
         }
-        if (hostId === POOL_HOST_ID) return UNAVAILABLE_POOL_HISTORY_PAGE;
+        const fallback = offlineFirstPage(
+          { hostId, userId },
+          options,
+          composition,
+          local,
+        );
         return trackHistoryRead(
           options.queryClient,
           readSequence,
-          admitCloudEpicTasksFirstPage(local, { hostId, userId }),
+          admitCloudEpicTasksFirstPage(fallback, { hostId, userId }),
         );
       }
       const { response, answeringHostId } = poolResult.value;

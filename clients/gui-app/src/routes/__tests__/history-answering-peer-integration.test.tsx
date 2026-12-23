@@ -1,3 +1,23 @@
+import "fake-indexeddb/auto";
+import { createIndexedDbViewReplicaBackend } from "@traycer-clients/shared/view-replica/indexeddb-backend";
+import { ViewReplicaStore } from "@traycer-clients/shared/view-replica/store";
+import {
+  historyReplicaAddress,
+  historyReplicaService,
+} from "@/lib/view-replica/history-replica";
+import {
+  VIEW_REPLICA_DB_NAME,
+  viewReplicaStore,
+} from "@/lib/view-replica/view-replica-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { removeDeletedEpicsFromCloudTaskCaches } from "@/lib/cloud-epic-tasks-query/cache";
+import {
+  buildHistoryItemsFromTasks,
+  canDeleteHistoryItem,
+  canEditHistoryItemTitle,
+  EMPTY_LOCAL_HOMED_TASK_IDS,
+} from "@/components/home/data/home-page.data";
+import { preservedCloudLocalHistoryRow } from "@/lib/history-composition/test-support/history-wire-fixtures";
 import {
   USER_ID,
   TEAM_HOST_ID,
@@ -76,6 +96,173 @@ import {
 import { observeOwnHistoryRecordChange } from "@/hooks/home/use-optimistic-activity-history-items";
 
 describe("History routes its loader, hook, and retained pages through one answering peer", () => {
+  const poolOwner = (id: string, userId: string) =>
+    poolListedTaskAt16({
+      id,
+      title: id,
+      grant: directHistoryGrant("owner", userId),
+      pinned: false,
+      updatedAt: 1,
+    });
+
+  it("keeps only the previous pool owner's pending row when offline History settles", async () => {
+    const owner = poolOwner("owned", USER_ID);
+    expect(owner).not.toHaveProperty("home");
+    const previous = new ViewReplicaStore(
+      createIndexedDbViewReplicaBackend(
+        () => globalThis.indexedDB,
+        VIEW_REPLICA_DB_NAME,
+      ),
+    );
+    await previous.warm(USER_ID);
+    const address = historyReplicaAddress(
+      USER_ID,
+      POOL_HOST_ID,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    if (!address) throw new Error("Missing replica address");
+    previous.write(
+      historyReplicaService,
+      address,
+      settledPoolHistoryPage(
+        [owner, poolOwner("removed", USER_ID), poolOwner("wrong", "different")],
+        false,
+        undefined,
+      ),
+      { observedAt: 100, sourceGeneration: null },
+    );
+    await previous.drain();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const messenger = new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => "offline-replica",
+      handlers: {
+        "epic.localHistory.read": () => ({
+          ...emptyLocalHistory,
+          tombstonedEpicIds: ["removed"],
+          syncPendingTaskIds: ["owned", "wrong", "removed", "unknown"],
+        }),
+      },
+    });
+    const binding = await makeBinding(
+      client,
+      messenger,
+      TEAM_HOST_ID,
+      undefined,
+    );
+    for (const hostId of [TEAM_HOST_ID, POOL_HOST_ID])
+      recordNegotiatedHostManifest(hostId, {
+        "epic.listTasks": { major: 1, minor: 12 },
+        "epic.localHistory.read": { major: 1, minor: 1 },
+      });
+    await mountServingPeer(
+      { kind: "computer", hostId: TEAM_HOST_ID },
+      [],
+      TEAM_HOST_ID,
+    );
+    useAuthStore.setState({ status: "unverified" });
+    await viewReplicaStore.warm(USER_ID);
+    const { result, unmount } = renderHook(
+      () => useCloudEpicTasksQuery(undefined, { enabled: true }),
+      { wrapper: makeWrapper(client, binding) },
+    );
+    try {
+      await waitFor(() => {
+        expect(result.current.query.isSuccess).toBe(true);
+        expect(result.current.firstPage?.completeness?.cloudPage).toBe(
+          "unavailable",
+        );
+        expect(result.current.tasks.map((t) => t.epic?.light?.id)).toEqual([
+          "owned",
+        ]);
+      });
+      const [item] = buildHistoryItemsFromTasks(
+        result.current.tasks,
+        1,
+        USER_ID,
+        EMPTY_LOCAL_HOMED_TASK_IDS,
+      );
+      expect(item).toMatchObject({
+        permissionRole: "owner",
+        listedByPeerId: POOL_HOST_ID,
+        isLocalHome: false,
+        syncPending: true,
+      });
+      expect(canEditHistoryItemTitle(item, false)).toBe(false);
+      expect(canDeleteHistoryItem(item, false)).toBe(false);
+    } finally {
+      unmount();
+      await viewReplicaStore.evict({ kind: "identity-retired" });
+    }
+  });
+
+  it("keeps a stale computer contribution behind the account delete and retains a real orphan", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const stale = { ...poolOwner("gone", USER_ID), home: "cloud" as const };
+    const orphan = preservedCloudLocalHistoryRow("orphan", "Orphan", 100, 1);
+    const messenger = new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => "stale-contribution",
+      handlers: {
+        "epic.listTasks": () =>
+          settledPoolHistoryPage(
+            [poolOwner("gone", USER_ID)],
+            false,
+            undefined,
+          ),
+        "epic.localHistory.read": () => ({
+          ...emptyLocalHistory,
+          localRows: "present" as const,
+          preservedRows: [stale, orphan],
+          syncPendingTaskIds: ["gone"],
+        }),
+      },
+    });
+    const binding = await makeBinding(
+      client,
+      messenger,
+      TEAM_HOST_ID,
+      undefined,
+    );
+    for (const hostId of [TEAM_HOST_ID, POOL_HOST_ID])
+      recordNegotiatedHostManifest(hostId, {
+        "epic.listTasks": { major: 1, minor: 12 },
+        "epic.localHistory.read": { major: 1, minor: 1 },
+      });
+    await mountServingPeer(
+      { kind: "computer", hostId: TEAM_HOST_ID },
+      [],
+      TEAM_HOST_ID,
+    );
+    const { result } = renderHook(
+      () => useCloudEpicTasksQuery(undefined, { enabled: true }),
+      { wrapper: makeWrapper(client, binding) },
+    );
+    await waitFor(() =>
+      expect(
+        result.current.tasks.find((t) => t.epic?.light?.id === "gone")
+          ?.syncPending,
+      ).toBe(true),
+    );
+    act(() =>
+      removeDeletedEpicsFromCloudTaskCaches(
+        client,
+        { hostId: null, userId: USER_ID },
+        ["gone", "orphan"],
+      ),
+    );
+    await waitFor(() =>
+      expect(result.current.tasks.map((t) => t.epic?.light?.id)).toEqual([
+        "orphan",
+      ]),
+    );
+    expect(result.current.tasks[0]?.preservation).toBe("orphaned-local-edits");
+  });
+
   it("uses one pool first-page request for the actual route loader and mounted History hook", async () => {
     const queryClient = new QueryClient({
       defaultOptions: {

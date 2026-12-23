@@ -80,6 +80,7 @@ import {
   __setHostAgentActivityHealthForTests,
 } from "@/stores/agent-activity-store";
 import {
+  installTestOwedBodyWorkOwner,
   openStoreForTestAtHost,
   type OpenStoreForTestOptions,
   type OpenedStoreForTest,
@@ -1102,6 +1103,114 @@ describe("open-session durability status in the connection pill", () => {
       expect(pill().getAttribute("aria-label")).toBe("All changes synced");
     } finally {
       seed.destroy();
+      releaseBody();
+      handle.dispose();
+    }
+  });
+
+  it('says "Saving changes" until an edit the computer refused is stored and synced', async () => {
+    const rig = await openStatusRig(
+      COMPUTER_HOST_ID,
+      statusSnapshotForComputerWithArmedProtection(),
+      null,
+      BODY_ARTIFACT_ID,
+    );
+    const { handle, callbacks, artifactLanes } = rig;
+    installTestOwedBodyWorkOwner(handle);
+    const texts: string[] = [];
+    // The hover text: the drawn state holds "Saving changes" a moment longer.
+    const hover = (): string => pill().getAttribute("aria-label") ?? "";
+    const watched = handle.store.subscribe(() => {
+      const probe = screen.queryByTestId("epic-connection-status-probe");
+      if (probe !== null) texts.push(probe.getAttribute("aria-label") ?? "");
+    });
+    let releaseBody = (): void => undefined;
+    const reopened = new Y.Doc();
+    try {
+      renderStatus(handle, undefined);
+      await waitForPill();
+      await waitForSyncedPill();
+      releaseBody = await editUnacknowledgedStatusBody(rig, "Typed text");
+      expect(hover()).toBe("Saving changes");
+
+      // A full disk: the computer cannot store the edit and opens the
+      // document again from what it has, without the edit.
+      const lane = artifactLanes[0];
+      const address = {
+        authorityEpoch: lane.authorityEpoch,
+        artifactId: BODY_ARTIFACT_ID,
+      };
+      const unavailable = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "unavailable",
+        ...address,
+        code: "bodyUnavailable",
+        reason: "log write",
+        terminal: false,
+        hasBinaryPayload: false,
+      });
+      const doc = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "doc",
+        ...address,
+        docGuid: "status-pill-reopened-body",
+        stateVectorBase64: encodeDocStateVectorBase64(reopened),
+        hasBinaryPayload: true,
+      });
+      if (unavailable.kind !== "unavailable" || doc.kind !== "doc")
+        throw new Error("unexpected frame");
+      texts.length = 0;
+      await act(async () => {
+        lane.callbacks.onUnavailable(unavailable);
+        await drain(handle);
+      });
+      texts.push(hover());
+      await act(async () => {
+        lane.callbacks.onDoc(doc, Y.encodeStateAsUpdate(reopened));
+        await drain(handle);
+      });
+      await waitFor(() =>
+        expect(lane.updates.at(-1)?.docGuid).toBe("status-pill-reopened-body"),
+      );
+      expect(hover()).toBe("Saving changes");
+
+      // Stored on the computer, not sent on yet.
+      for (const { docGuid, update } of lane.updates)
+        if (docGuid === doc.docGuid) Y.applyUpdate(reopened, update);
+      const ack = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "docAck",
+        ...address,
+        docGuid: doc.docGuid,
+        coverageStateVectorBase64: encodeDocStateVectorBase64(reopened),
+        hasBinaryPayload: false,
+      });
+      if (ack.kind !== "docAck") throw new Error("expected an ack");
+      const dirty = (value: boolean) => {
+        const frame = epicStatusSubscribeServerFrameSchemaV12.parse({
+          kind: "dirtyChanged",
+          authorityEpoch: lane.authorityEpoch,
+          dirty: value,
+          hasBinaryPayload: false,
+        });
+        if (frame.kind !== "dirtyChanged")
+          throw new Error("expected a dirty change");
+        return frame;
+      };
+      await act(async () => {
+        callbacks.onTransition(dirty(true), true);
+        lane.callbacks.onDocAck(ack);
+        await drain(handle);
+      });
+      expect(handle.store.getState().isDirty).toBe(false);
+      expect(hover()).toBe("Saving changes");
+      expect(texts).not.toContain("All changes synced");
+
+      await act(async () => {
+        callbacks.onTransition(dirty(false), true);
+        await drain(handle);
+      });
+      await waitForSyncedPill();
+    } finally {
+      watched();
+      reopened.destroy();
       releaseBody();
       handle.dispose();
     }

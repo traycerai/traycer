@@ -528,6 +528,7 @@ const TEAMMATE_BOTS =
           ),
         ],
         { artifactIds: [] },
+        new Set(),
       )
     : [];
 if (TEAMMATES !== null) {

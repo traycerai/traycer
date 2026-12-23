@@ -62,10 +62,8 @@ export function buildNotificationActivationEnvelope(input: {
   };
 }
 
-/** Feed identity travels as a delimited string everywhere else in the
- * renderer (`merged-notifications.ts`'s `hostFeedId`/`appLocalFeedId`/
- * `globalFeedId`, `cloud-notifications-store.ts`'s `cloudNotificationFeedId`);
- * this reconstructs the same shape from an envelope's structured feed field
+/** The v1 decoder accepts in-flight global activations from older apps.
+ * This reconstructs the same shape from an envelope's structured feed field
  * without importing the store layer. The cloud feed id is scoped to
  * `notificationId` alone (server-owned identity) - `originHostId` is not
  * part of it; it stays on the envelope for the focus-bridge's separate

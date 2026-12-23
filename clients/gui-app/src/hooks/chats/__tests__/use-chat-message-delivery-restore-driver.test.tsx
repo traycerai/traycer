@@ -12,7 +12,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
+import type { ChatMessageDeliveryV169 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
@@ -174,7 +174,7 @@ function withdrawnDelivery(
   messageId: string,
   revision: number,
   options: { readonly restore: JsonContent },
-): ChatMessageDeliveryV142 {
+): ChatMessageDeliveryV169 {
   return {
     messageId,
     revision,
@@ -193,8 +193,9 @@ function withdrawnDelivery(
 function emitSnapshot(
   callbacks: ChatStreamCallbacks,
   options: {
-    readonly messageDelivery?: ChatMessageDeliveryV142 | null;
+    readonly messageDelivery?: ChatMessageDeliveryV169 | null;
     readonly canAct?: boolean;
+    readonly ownerUserId?: string;
   },
 ): void {
   callbacks.onConnectionStatus("open", null, null, null);
@@ -224,7 +225,7 @@ function emitSnapshot(
       chat,
       access: {
         role: "owner",
-        ownerUserId: OWNER_ID,
+        ownerUserId: options.ownerUserId ?? OWNER_ID,
         canAct: options.canAct ?? true,
       },
       queue: { status: "idle", items: [] },
@@ -243,6 +244,45 @@ function emitSnapshot(
       messageDelivery: options.messageDelivery ?? null,
     },
   });
+}
+
+/** The stored row of the opening of `message-1`, sent by this account. */
+function storedOpening(progress: {
+  readonly committed: boolean;
+  readonly withdrawn?: true;
+}) {
+  const scope = { hostId: HOST_ID, userId: OWNER_ID, epicId: EPIC_ID };
+  return {
+    key: initialChatHandoffKey(scope),
+    ...scope,
+    chatId: CHAT_ID,
+    status: "sending",
+    content: RESTORED,
+    settings: {
+      ultracode: false,
+      harnessId: "codex",
+      model: "gpt-5-codex",
+      permissionMode: "supervised",
+      reasoningEffort: null,
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+    },
+    worktreeIntent: null,
+    placement: null,
+    opensNewTask: true,
+    clientActionId: "cai-1",
+    messageId: "message-1",
+    failureReason: null,
+    createdAt: 1,
+    updatedAt: 1,
+    opening: {
+      draftId: "draft-opening",
+      request: {},
+      intent: null,
+      ...progress,
+    },
+  };
 }
 
 function mountDriver(
@@ -539,7 +579,7 @@ describe("useChatMessageDeliveryRestoreDriver: one restoration per message, howe
   it("an older withdrawal cannot replace the newer started delivery or restore its prompt", async () => {
     const harness = createHarness();
     handles.push(harness.handle);
-    const started: ChatMessageDeliveryV142 = {
+    const started: ChatMessageDeliveryV169 = {
       messageId: "message-1",
       revision: 5,
       state: {
@@ -639,6 +679,111 @@ describe("useChatMessageDeliveryRestoreDriver: reload (coordinator addendum #4)"
     expect(secondFrame.messageId).toBe("message-1");
     expect(secondFrame.expectedRevision).toBe(4);
     expect(secondFrame.clientActionId).not.toBe(firstFrame.clientActionId);
+  });
+});
+
+/**
+ * A chat on a Team computer belongs to the computer, not to the person who
+ * wrote in it, and every member of the team may act in it.
+ */
+describe("useChatMessageDeliveryRestoreDriver: a chat a Team computer owns", () => {
+  const TEAM_COMPUTER_ID = "env-restore-driver";
+
+  afterEach(() => {
+    useInitialChatHandoffStore.getState().resetForTests();
+  });
+
+  /** One app of the signed-in account on that chat, its delivery as `sender`'s. */
+  async function openTeamChat(input: {
+    readonly senderUserId?: string;
+    readonly restoreClaimed: boolean;
+  }): Promise<Harness> {
+    const harness = createHarness();
+    handles.push(harness.handle);
+    const delivery = withdrawnDelivery("message-1", 4, { restore: RESTORED });
+    if (delivery.state.phase !== "withdrawn") throw new Error("unreachable");
+    emitSnapshot(harness.callbacks(), {
+      ownerUserId: TEAM_COMPUTER_ID,
+      messageDelivery: {
+        ...delivery,
+        state: { ...delivery.state, restoreClaimed: input.restoreClaimed },
+        ...(input.senderUserId === undefined
+          ? {}
+          : { senderUserId: input.senderUserId }),
+      },
+    });
+    mountDriver(harness.handle, CHAT_ID, OWNER_ID);
+    await settleRestore();
+    return harness;
+  }
+
+  it("gives the sender the text once, also after a reload, and forgets the unsent opening", async () => {
+    const scope = { hostId: HOST_ID, userId: OWNER_ID, epicId: EPIC_ID };
+    window.localStorage.setItem(
+      recordMapStorageKey(
+        persistKey(STORE_KEYS.initialChatHandoff),
+        initialChatHandoffKey(scope),
+      ),
+      JSON.stringify(storedOpening({ committed: true })),
+    );
+    expect(refreshInitialHandoff(scope, false)).toMatchObject({
+      messageId: "message-1",
+    });
+
+    const first = await openTeamChat({
+      senderUserId: OWNER_ID,
+      restoreClaimed: false,
+    });
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
+    expect(first.sent).toHaveLength(1);
+    expect(firstSentFrame(first)).toMatchObject({
+      messageId: "message-1",
+      expectedRevision: 4,
+    });
+    // Nothing is left that could send the opening beside the person's Send.
+    expect(refreshInitialHandoff(scope, false)).toBeNull();
+
+    cleanup();
+    first.handle.dispose();
+    const reloaded = await openTeamChat({
+      senderUserId: OWNER_ID,
+      restoreClaimed: false,
+    });
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
+    // The host still shows it unclaimed, so the confirmation goes again.
+    expect(reloaded.sent).toHaveLength(1);
+    expect(firstSentFrame(reloaded).messageId).toBe("message-1");
+  });
+
+  it("gives it on another device of the sender while nobody has taken it", async () => {
+    // No record of the send here: only the host's text and its sender.
+    const device = await openTeamChat({
+      senderUserId: OWNER_ID,
+      restoreClaimed: false,
+    });
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
+    expect(device.sent).toHaveLength(1);
+  });
+
+  it("leaves it alone on another device once the sender has it back", async () => {
+    const device = await openTeamChat({
+      senderUserId: OWNER_ID,
+      restoreClaimed: true,
+    });
+    expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(RESTORED);
+    expect(device.sent).toHaveLength(0);
+  });
+
+  it.each([
+    ["another member sent it", "another-member"],
+    ["an older host does not name the sender", undefined],
+  ])("gives nothing and confirms nothing when %s", async (_, senderUserId) => {
+    const member = await openTeamChat({
+      ...(senderUserId === undefined ? {} : { senderUserId }),
+      restoreClaimed: false,
+    });
+    expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(RESTORED);
+    expect(member.sent).toHaveLength(0);
   });
 });
 
@@ -972,38 +1117,7 @@ describe("useChatMessageDeliveryRestoreDriver: a plain browser without Web Locks
         // replay would otherwise consume.
         window.localStorage.setItem(
           handoffKey,
-          JSON.stringify({
-            key: initialChatHandoffKey(handoffScope),
-            ...handoffScope,
-            chatId: CHAT_ID,
-            status: "sending",
-            content: RESTORED,
-            settings: {
-              ultracode: false,
-              harnessId: "codex",
-              model: "gpt-5-codex",
-              permissionMode: "supervised",
-              reasoningEffort: null,
-              serviceTier: null,
-              agentMode: "regular",
-              profileId: null,
-            },
-            worktreeIntent: null,
-            placement: null,
-            opensNewTask: true,
-            clientActionId: "cai-1",
-            messageId: "message-1",
-            failureReason: null,
-            createdAt: 1,
-            updatedAt: 1,
-            opening: {
-              draftId: "draft-opening",
-              request: {},
-              intent: null,
-              committed: true,
-              withdrawn: true,
-            },
-          }),
+          JSON.stringify(storedOpening({ committed: true, withdrawn: true })),
         );
         // The driver's own read recognizes it, so the block below is its guard
         // and not an unreadable row.

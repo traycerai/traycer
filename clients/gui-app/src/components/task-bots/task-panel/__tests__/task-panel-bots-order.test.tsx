@@ -50,7 +50,11 @@ function mountWithOrder(
   chats: ChatProjection[],
   botOrders: OrganizationView["botOrders"],
 ): MountedPanel {
-  botsListState.teammates = teammateTaskBots([TEAMMATE], { artifactIds: [] });
+  botsListState.teammates = teammateTaskBots(
+    [TEAMMATE],
+    { artifactIds: [] },
+    new Set(),
+  );
   const mounted = mountBotsList(chats);
   mounted.view.rerender(
     <OrganizationBotOrderFixture botOrders={botOrders}>

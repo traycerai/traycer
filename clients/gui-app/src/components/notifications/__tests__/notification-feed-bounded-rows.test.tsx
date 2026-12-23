@@ -1,3 +1,6 @@
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { publishCloudRows, commentEntry } from "./collaboration-feed-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -9,7 +12,6 @@ import {
   within,
 } from "@testing-library/react";
 import { useRef, type ReactNode } from "react";
-import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -22,20 +24,9 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { NotificationsMobileSheet } from "@/components/notifications/notifications-mobile-sheet";
 import { NotificationsPopover } from "@/components/notifications/notifications-popover";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
-import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
-import {
-  type NotificationEntry,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
-import {
-  type NotificationRoomEntryMap,
-  NOTIFICATIONS_ARRAY_KEY,
-  createNotificationRoomEntryMap,
-} from "@traycer/protocol/notifications/notification-room";
 import type {
   HostNotificationEntry,
   HostNotificationsAttentionCursor,
@@ -48,11 +39,6 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
-import {
-  __resetNotificationsStoreForTests,
-  openNotificationsStream,
-  useNotificationsStore,
-} from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -88,8 +74,6 @@ const KEYBOARD_WALK_ROWS = 24;
 /** More Attention rows than the window mounts, so the last one starts out of the document. */
 const BOUNDARY_ATTENTION_ROWS = 20;
 const BOUNDARY_RECENT_ROWS = 10;
-
-const reconnectEngine = createHostReconnectEngine();
 
 const hostRequestMock = vi.hoisted(() =>
   vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
@@ -212,20 +196,6 @@ function installScrollportOffsetHeight(): () => void {
   };
 }
 
-function seedEntries(
-  callbacks: NotificationsStreamCallbacks,
-  entries: ReadonlyArray<NotificationEntry>,
-): void {
-  const donor = new Y.Doc();
-  const arr = donor.getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY);
-  donor.transact(() => {
-    for (const entry of entries) {
-      arr.push([createNotificationRoomEntryMap(entry)]);
-    }
-  });
-  callbacks.onSnapshot({ schemaVersion: "2" }, Y.encodeStateAsUpdate(donor));
-}
-
 interface TargetCapture {
   epicId: string | null;
   tabId: string | null;
@@ -345,9 +315,15 @@ function createTestQueryClient(): QueryClient {
 
 function renderRouter(router: AnyRouter): void {
   render(
-    <QueryClientProvider client={createTestQueryClient()}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
+    <NotificationFeedModeContext.Provider
+      value={
+        useCloudNotificationsStore.getState().hasSnapshot ? "cloud" : "local"
+      }
+    >
+      <QueryClientProvider client={createTestQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </NotificationFeedModeContext.Provider>,
   );
 }
 
@@ -559,27 +535,6 @@ function seedCenter(
   return feed;
 }
 
-function threadEntry(
-  id: string,
-  epicId: string,
-  artifactId: string,
-  threadId: string,
-): NotificationEntry {
-  return {
-    id,
-    createdAt: 1,
-    readAt: null,
-    event: {
-      kind: NOTIFICATION_EVENT_TYPES.COMMENT_ADDED,
-      epicId,
-      artifactId,
-      artifactType: "ticket",
-      threadId,
-      actorName: "Alice",
-    },
-  };
-}
-
 function bindHostClient(): void {
   const hostClient: StubHostClient = {
     request: hostRequestMock,
@@ -696,6 +651,7 @@ describe("bounded notification rows", () => {
   let restoreInnerWidth: (() => void) | null = null;
 
   beforeEach(() => {
+    useCloudNotificationsStore.getState().reset();
     restoreOffsetHeight = installScrollportOffsetHeight();
     useAuthStore
       .getState()
@@ -708,7 +664,6 @@ describe("bounded notification rows", () => {
     hostRequestMock.mockReset();
     hostRequestMock.mockImplementation(() => Promise.resolve({}));
     hostBindingState.current = null;
-    __resetNotificationsStoreForTests();
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
     resetPopoverFilters();
@@ -744,7 +699,6 @@ describe("bounded notification rows", () => {
     useAuthStore.getState().setSignedOut();
     hostBindingState.current = null;
     __resetHostNotificationsStoreForTests();
-    __resetNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
     resetPopoverFilters();
   });
@@ -1013,18 +967,17 @@ describe("bounded notification rows", () => {
     const onNavigate = vi.fn();
     const router = buildRouterWithCapture(captured, onNavigate);
 
-    openNotificationsStream(
-      reconnectEngine,
-      (callbacks) => {
-        act(() => {
-          seedEntries(callbacks, [
-            threadEntry("route-1", "epic-xyz", "art-7", "thread-9"),
-          ]);
-        });
-        return { applyUpdate: () => {}, close: () => {} };
-      },
-      null,
-    );
+    bindHostClient();
+    hostRequestMock.mockResolvedValue({ status: "applied", version: 2 });
+    publishCloudRows([
+      commentEntry({
+        id: "route-1",
+        updatedAt: 1,
+        epicId: "epic-xyz",
+        artifactId: "art-7",
+        threadId: "thread-9",
+      }),
+    ]);
 
     renderRouter(router);
 
@@ -1044,9 +997,7 @@ describe("bounded notification rows", () => {
     expect(captured.focusThreadId).toBe("thread-9");
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(
-      useNotificationsStore
-        .getState()
-        .entries.find((item) => item.id === "route-1")?.readAt,
+      useCloudNotificationsStore.getState().rows["cloud:route-1"]?.entry.readAt,
     ).toBeTypeOf("number");
   });
 });

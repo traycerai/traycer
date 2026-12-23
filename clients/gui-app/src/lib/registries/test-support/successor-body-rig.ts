@@ -412,7 +412,7 @@ export function paragraphTexts(fragment: Y.XmlFragment): string[] {
   return texts;
 }
 
-function firstParagraphText(fragment: Y.XmlFragment): Y.XmlText {
+export function firstParagraphText(fragment: Y.XmlFragment): Y.XmlText {
   const paragraph = fragment.get(0);
   if (!(paragraph instanceof Y.XmlElement))
     throw new Error("expected the first paragraph");

@@ -36,7 +36,7 @@ import type {
 } from "@traycer-clients/shared/replica-runtime";
 
 /** The linger window these tests drive. Any positive number; the bridge takes
- * its production value from `ARTIFACT_ROOM_LEASE_POLICY.cooldownMs`. */
+ * its production value from `ARTIFACT_BODY_LEASE_POLICY.cooldownMs`. */
 const LINGER_MS = 60_000;
 /** Deliberately small, so the cap is reachable in a test. */
 const MAX_HOT = 3;
@@ -752,7 +752,7 @@ describe("constraint 3 (legacy @1 arm) — a room-keyed re-acquire revives the s
  * it moved too; the tier's remaining cooldown governs its cold copy. One
  * linger per object, each at its owner.
  *
- * The property it protects is stated in `artifact-room-tier.ts`: the cap is "a
+ * The property it protects is stated in `artifact-body-tier.ts`: the cap is "a
  * backstop ceiling, NOT the reclaim mechanism; the linger timer is." In UX
  * terms, a tab switch that remounts a tile must not pay to re-materialize the
  * body — which is a claim about work NOT done, so these pins COUNT.

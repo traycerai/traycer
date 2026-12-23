@@ -12,7 +12,6 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import * as Y from "yjs";
 import {
   afterEach,
   beforeEach,
@@ -34,7 +33,7 @@ import {
 } from "./canvas-edit-test-support";
 import { CanvasSelectionOverlay } from "../canvas-selection-overlay";
 import { CanvasFrameEventsContext } from "../canvas-surface-context";
-import { CanvasLayoutStore } from "../canvas-layout-store";
+import { RecordsCanvasLayoutStore } from "../records-canvas-layout-store";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
@@ -227,7 +226,7 @@ function mountProviderInPane(
   const pending: Deferred[] = [];
   const boardSelects: (string | null)[] = [];
   let reportedView: CanvasCommentView | null = null;
-  const layoutStore = new CanvasLayoutStore(new Y.Doc(), artifactId);
+  const layoutStore = new RecordsCanvasLayoutStore("epic-1", artifactId);
   const nodeKeyDowns = vi.fn<(event: unknown) => void>();
   // The overlay keeps the selection alive by asking the page where it is.
   vi.spyOn(host, "elementBox").mockResolvedValue(element("").box);
