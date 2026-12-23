@@ -560,9 +560,12 @@ function listedConnectorModel(
     owned: service,
     connected: connection === "connected",
     // The server list can hold a sign-in the combined read doesn't show yet.
+    // A switched-off server holds one that nothing uses.
     partly:
       connection === "partly_connected" ||
-      (connection === "not_connected" && connectorSignedIn(server)),
+      (connection === "not_connected" &&
+        server.item !== null &&
+        connectorSignedIn(server)),
   };
 }
 
@@ -884,18 +887,18 @@ function ListedConnectorRow(props: {
         <>
           {catalogue === null ? null : status}
           {row.idle ? (
-            <>
-              <ConnectorUsage usage={props.usage} service={model.service} />
-              <GitlabProjects
-                service={model.service}
-                environmentId={props.environmentId}
-                canEdit={props.canEdit}
-                held={row.held}
-              />
-            </>
+            <ConnectorUsage usage={props.usage} service={model.service} />
           ) : null}
           {row.controls ? (
             <ConnectorReturnControls view={row.controls} />
+          ) : null}
+          {row.idle ? (
+            <GitlabProjects
+              service={model.service}
+              environmentId={props.environmentId}
+              canEdit={props.canEdit}
+              held={row.held}
+            />
           ) : null}
           {row.idle && offersConnect(model, catalogue) ? (
             <ListedConnectorButtons
@@ -1158,11 +1161,12 @@ function foldedConnectorEntry(
     return null;
   }
   const service = serviceRows.find((row) => row.catalogueId === entry.id);
-  if (
-    service === undefined ||
-    service.tools?.status === "connected" ||
-    service.events?.status === "connected"
-  ) {
+  if (service === undefined || service.tools?.status === "connected") {
+    return null;
+  }
+  // Beside a connected bot only an entry without an item folds: a computer's
+  // own settings hang on an item.
+  if (service.events?.status === "connected" && server.item !== null) {
     return null;
   }
   const namedServerId = service.tools === null ? null : service.tools.serverId;
