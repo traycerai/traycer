@@ -5,6 +5,7 @@ export const BOT_CONNECTION_COPY = {
   audience: "Who can message",
   botAccess: "People with access to this bot",
   environmentAccess: "Everyone in the environment",
+  anyoneAccess: "Anyone who can comment or post",
   event: "Event",
   systemEvent: (provider: string) => `${provider} event`,
   openIn: (provider: string) => `Open in ${provider}`,

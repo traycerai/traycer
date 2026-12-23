@@ -49,12 +49,11 @@ afterEach(() => {
 function skillListFixture(): SkillList {
   return {
     reviewer: false,
-    newSkillsFrozen: false,
+    newSkillsMode: "self_evolving",
     skills: [
       {
         skillId: "skill-1",
         owner: { kind: "team", name: "Acme", environmentId: "env-a" },
-        frozen: false,
         mode: "self_evolving",
         source: null,
         reviewer: false,

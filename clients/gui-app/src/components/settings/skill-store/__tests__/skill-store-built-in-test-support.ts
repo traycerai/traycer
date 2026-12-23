@@ -212,8 +212,7 @@ export function setAdoptedCopy(
     readonly skillId: string;
     readonly version: string;
     readonly waiting: ListedSkill["waiting"];
-    readonly frozen: boolean;
-    readonly mode?: SkillMode;
+    readonly mode: SkillMode;
   },
 ): void {
   shell.skills = [
@@ -221,8 +220,7 @@ export function setAdoptedCopy(
       skillId: adopted.skillId,
       builtIn: { name: adopted.name, settled: adopted.version },
       shared: adopted.version,
-      frozen: adopted.frozen,
-      ...(adopted.mode === undefined ? {} : { mode: adopted.mode }),
+      mode: adopted.mode,
       inUse: null,
       waiting: adopted.waiting,
     }),
@@ -312,7 +310,7 @@ export function pendingRemovedShell(): SkillStoreShell {
     skillId: "copy-removed",
     builtIn: { name: "traycer-removed", settled: "marker-v1" },
     shared: "marker-v1",
-    frozen: true,
+    mode: "supervised",
     inUse: null,
     waiting: [first, second],
   });

@@ -50,6 +50,8 @@ import type {
   TileOpenPlan,
 } from "./intent";
 import type { MobileTileOpenTarget } from "./mobile-tile-open-target-context";
+import { dedupeStaleMovedChatBeforeOpen } from "@/lib/chats/chat-tab-ownership";
+import { queryClient } from "@/lib/query-client";
 import { openTileHit, resolveTileOpen } from "./resolve-tile-open";
 import { markTileOpenRequested } from "./tile-open-provenance";
 
@@ -203,6 +205,27 @@ export function openTileExistingInstanceId(
     : (openTileHit(intent, canvas)?.instanceId ?? null);
 }
 
+function maybeDedupeStaleMovedChat(
+  epicId: string | null,
+  tabId: string,
+  intent: TileOpenIntent,
+): void {
+  if (
+    epicId === null ||
+    intent.node.type !== "chat" ||
+    !intent.dedupe ||
+    intent.modifiers?.middle === true
+  ) {
+    return;
+  }
+  dedupeStaleMovedChatBeforeOpen({
+    queryClient,
+    epicId,
+    tabId,
+    node: intent.node,
+  });
+}
+
 function openTileThrough(
   intent: TileOpenIntent,
   navigateNested: NavigateNestedFocus,
@@ -226,7 +249,13 @@ function openTileThrough(
   if (intent.addressAuthority === undefined)
     markTileOpenRequested(intent.node.instanceId);
   const store = useEpicCanvasStore.getState();
-  const canvas = store.canvasByTabId[tabId] ?? createEmptyCanvas();
+  const epicId = store.tabsById[tabId]?.epicId ?? null;
+  // When opening a moved chat on its current host, swap any remaining stale
+  // tab for the same bot on an old host in place so one bot never has two open
+  // tabs on different hosts.
+  maybeDedupeStaleMovedChat(epicId, tabId, intent);
+  const latestStore = useEpicCanvasStore.getState();
+  const canvas = latestStore.canvasByTabId[tabId] ?? createEmptyCanvas();
   const plan = resolveTileOpen({
     intent,
     settings: useSettingsStore.getState().tilePlacement,
@@ -238,13 +267,12 @@ function openTileThrough(
     mobileSlots: mobileSlotsForOpen(canvas, tabId, options.mobileTarget),
   });
   if (intent.addressAuthority === undefined) markExistingOpenRequested(plan);
-  const epicId = store.tabsById[tabId]?.epicId ?? null;
   releaseFloatClaimedByCanvas(intent, epicId);
   const target = execute({
     plan,
     node: intent.node,
     source: intent.source,
-    store,
+    store: latestStore,
     navigateNested,
     epicId,
     pipOrigin: options.pipOrigin,

@@ -9,7 +9,10 @@ import type {
   BotWebhook,
   IssuedBotWebhook,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
-import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment/connector-bot-audience";
+import type {
+  ConnectorBotAudienceResponse,
+  ConnectorBotWhoCanMessage,
+} from "@traycer/protocol/environment/connector-bot-audience";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type {
   ConnectorMentionChoice,
@@ -209,8 +212,10 @@ interface ServerState {
   pictureStageGate: Promise<void> | null;
   /** Fails each picture.stage with this. */
   pictureStageFailure: BotConnectorSettingsFailure | null;
-  /** A picture.update stores the picture, then answers unavailable. */
-  pictureUpdateLost: boolean;
+  /** Holds each picture.update until it settles; it then lands or is refused. */
+  pictureUpdateGate: Promise<void> | null;
+  /** Fails each picture.update with this, storing nothing. */
+  pictureUpdateFailure: BotConnectorSettingsFailure | null;
   /** Runs just after a picture.stage is answered. */
   onPictureStaged: (() => void) | null;
 }
@@ -349,7 +354,13 @@ function answerChannelUpdate(
     current.provider === channel.provider ? channel : current,
   );
   if (state.widenAudienceAfterProvider === write.provider) {
-    state.audience = { audience: "environment", updatedAt: LATER };
+    state.audience = {
+      audience: "environment",
+      ...(state.audience.whoCanMessage === undefined
+        ? {}
+        : { whoCanMessage: "anyone" }),
+      updatedAt: LATER,
+    };
     state.widenAudienceAfterProvider = null;
   }
   return { kind: "ok", answer: { op: "channels.update", channel } };
@@ -504,10 +515,18 @@ function answerBindingRemove(
 
 function answerAudienceUpdate(
   state: ServerState,
-  audience: ConnectorBotAudienceResponse["audience"],
+  choice: ConnectorBotWhoCanMessage,
 ): BotConnectorSettingsResult {
   if (state.audienceUpdateFailure !== null) return state.audienceUpdateFailure;
-  state.audience = { audience, updatedAt: LATER };
+  const knowsAnyone = state.audience.whoCanMessage !== undefined;
+  // A server that knows two choices refuses the third.
+  if (choice === "anyone" && !knowsAnyone) return { kind: "unavailable" };
+  state.audience = {
+    audience: choice === "anyone" ? "environment" : choice,
+    ...(knowsAnyone ? { whoCanMessage: choice } : {}),
+    updatedAt: LATER,
+  };
+  state.picture = { ...state.picture, updatedAt: LATER };
   return {
     kind: "ok",
     answer: { op: "audience.update", audience: state.audience },
@@ -681,6 +700,9 @@ function pictureAnswers(
         return staged;
       }
       case "picture.update": {
+        if (state.pictureUpdateFailure !== null) {
+          return state.pictureUpdateFailure;
+        }
         const { pictureId, expectedUpdatedAt } = request.write;
         const named = state.picture.pictureId === pictureId;
         if (!named && expectedUpdatedAt !== state.picture.updatedAt) {
@@ -701,7 +723,6 @@ function pictureAnswers(
           };
           state.audience = { ...state.audience, updatedAt };
         }
-        if (state.pictureUpdateLost) return { kind: "unavailable" };
         return {
           kind: "ok",
           answer: { op: "picture.update", picture: state.picture },
@@ -948,7 +969,8 @@ export function createServer(init: Partial<ServerState>): Server {
     onPictureRead: null,
     pictureStageGate: null,
     pictureStageFailure: null,
-    pictureUpdateLost: false,
+    pictureUpdateGate: null,
+    pictureUpdateFailure: null,
     onPictureStaged: null,
     ...init,
   };
@@ -1031,6 +1053,8 @@ function gateFor(
       return state.claimGate;
     case "channels.update":
       return state.channelUpdateGate;
+    case "picture.update":
+      return state.pictureUpdateGate;
     case "bindings.update":
       return state.bindingUpdateGate;
     case "bindings.remove":
@@ -1061,6 +1085,7 @@ export interface HarnessOptions {
   readonly pictureRoutes: boolean;
   readonly bot: ConnectorBotKey;
   readonly botName: string;
+  readonly teamBot: boolean;
   readonly canEdit: boolean;
   readonly saving: boolean;
 }
@@ -1074,7 +1099,13 @@ interface Mounted {
   readonly unmount: () => void;
 }
 
+/** Answers every picture request as a server without the picture routes does. */
+export function withoutPictureRoutes(server: Server): void {
+  server.state.pictureFailure = { kind: "not_found" };
+}
+
 export function mount(server: Server, options: HarnessOptions): Mounted {
+  if (!options.pictureRoutes) withoutPictureRoutes(server);
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { queryKeyHashFn: hashAppQueryKey, retryDelay: 0 },
@@ -1096,6 +1127,7 @@ export function mount(server: Server, options: HarnessOptions): Mounted {
     queryClient,
     runnerHost,
     rerender: (next, nextServer) => {
+      if (!next.pictureRoutes) withoutPictureRoutes(nextServer);
       view.rerender(
         createElement(HarnessTree, {
           queryClient,
@@ -1113,6 +1145,7 @@ export const EDITABLE: HarnessOptions = {
   pictureRoutes: false,
   bot: BOT,
   botName: "Triage Bot",
+  teamBot: false,
   canEdit: true,
   saving: false,
 };

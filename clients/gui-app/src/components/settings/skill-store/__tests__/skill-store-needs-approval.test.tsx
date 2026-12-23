@@ -223,6 +223,7 @@ describe("the Needs approval strip", () => {
         ],
       },
     ];
+    shell.newSkillsMode = "supervised";
     shell.addVersion(
       "w-first",
       { "SKILL.md": "first line\n" },
@@ -272,7 +273,7 @@ describe("the Needs approval strip", () => {
     expect(within(review).getByText("Applies to")).toBeTruthy();
     expect(within(review).getByText("All of traycerai")).toBeTruthy();
     const choice = labeledModeSelectOf(review, "Once accepted");
-    expect(modeValue(choice)).toBe("Frozen");
+    expect(modeValue(choice)).toBe("Supervised");
     expect(choice.hasAttribute("disabled")).toBe(false);
     expect(
       within(review).getByRole("button", { name: "Decline both" }),

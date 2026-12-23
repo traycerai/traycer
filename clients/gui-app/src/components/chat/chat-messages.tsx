@@ -80,6 +80,7 @@ import {
 } from "@/components/chat/chat-transcript-row-height-memory";
 import {
   planTranscriptHydration,
+  skeletonOrdinalByRowId,
   unhydratedRowCount,
 } from "@/stores/chats/transcript-window";
 import {
@@ -3351,9 +3352,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         viewMessages,
         transcriptWindow === null
           ? null
-          : transcriptWindow.skeleton.flatMap((entry) =>
-              entry === undefined ? [] : [entry.rowId],
-            ),
+          : skeletonOrdinalByRowId(transcriptWindow.skeleton).keys(),
       ),
     [viewMessages, transcriptWindow],
   );

@@ -8,6 +8,7 @@ import { goBack, goForward } from "@/lib/commands/actions/history-navigation";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type {
+  EpicArtifactRef,
   EpicCanvasTileRef,
   EpicNodeRef,
 } from "@/stores/epics/canvas/types";
@@ -33,6 +34,11 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { commitPlainTerminalDeletion } from "@/lib/terminals/plain-terminal-presentation-invalidation";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  cacheChatSession,
+  holdsCachedChatSession,
+} from "@/lib/registries/__tests__/cached-chat-session-fixture";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 
 const VIEWER_USER_ID = "viewer-a";
 
@@ -94,7 +100,7 @@ function bindActiveHost(): string {
 
 /** A chat tile ref bound to the active host - the only ref kind the cloud-known
  * exemption applies to. */
-function chatRef(hostId: string): EpicNodeRef {
+function chatRef(hostId: string): EpicArtifactRef {
   return {
     id: "chat-a",
     instanceId: "inst-chat-a",
@@ -1525,5 +1531,81 @@ describe("goBack / goForward — preview-reopen closed sub-tabs", () => {
         ? findPaneById(canvas.root, canvas.activePaneId)
         : null;
     expect(pane?.previewTabId).toBeNull();
+  });
+});
+
+describe("goBack — a closed chat tile whose bot moved computers", () => {
+  afterEach(() => {
+    __getChatSessionRegistryForTests().disposeAll();
+  });
+
+  /** Opens then closes the viewer's chat, and steps back onto its entry. */
+  function goBackOntoMovedChat(meanwhile: (tabId: string) => void): {
+    readonly tabId: string;
+    readonly closed: EpicArtifactRef;
+  } {
+    const hostId = bindActiveHost();
+    const closed = { ...chatRef(hostId), ownerUserId: VIEWER_USER_ID };
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("e1", "Task");
+    store.openTileInTab(tabId, closed);
+    const paneId = requirePaneId(tabId);
+    store.closeCanvasTab(tabId, paneId, closed.instanceId);
+    seedCloudChatList(hostId, [cloudRow(closed.id, true, "host-new")]);
+    meanwhile(tabId);
+
+    const landing = nestedHref("e1", tabId, paneId, closed.instanceId);
+    const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
+    vi.spyOn(history, "go").mockImplementation(() => {});
+    goBack({ history });
+    return { tabId, closed };
+  }
+
+  it("restores it on the new computer under a fresh instance, forgetting the old one", () => {
+    const { tabId, closed } = goBackOntoMovedChat(() => {});
+
+    const restoredId = requirePreviewTabId(tabId);
+    expect(restoredId).not.toBe(closed.instanceId);
+    expect(tileByContentId(tabId, closed.id)).toEqual({
+      ...closed,
+      instanceId: restoredId,
+      hostId: "host-new",
+    });
+    expect(
+      useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId]?.[
+        closed.instanceId
+      ],
+    ).toBeUndefined();
+  });
+
+  it("ends the new computer's stale refusal from an earlier move", () => {
+    const destination = { epicId: "e1", chatId: "chat-a", hostId: "host-new" };
+
+    goBackOntoMovedChat(() => {
+      cacheChatSession(destination, "CHAT_NOT_VISIBLE");
+    });
+
+    expect(holdsCachedChatSession(destination)).toBe(false);
+  });
+
+  it("goes to the tab already open on the new computer rather than adding one", () => {
+    const current: EpicArtifactRef = {
+      ...chatRef("host-new"),
+      instanceId: "inst-chat-current",
+      ownerUserId: VIEWER_USER_ID,
+    };
+    const { tabId } = goBackOntoMovedChat((openTabId) => {
+      const store = useEpicCanvasStore.getState();
+      store.openTileInTab(openTabId, current);
+      store.openTileInTab(openTabId, SPEC_A);
+    });
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const pane = findPaneById(canvas?.root ?? null, requirePaneId(tabId));
+    expect(pane?.tabInstanceIds).toEqual([
+      current.instanceId,
+      SPEC_A.instanceId,
+    ]);
+    expect(pane?.activeTabId).toBe(current.instanceId);
   });
 });

@@ -68,7 +68,7 @@ function newSkillProposal(
   return listedSkill({
     skillId,
     shared: null,
-    frozen: true,
+    mode: "supervised",
     inUse: null,
     waiting: [
       waitingChange({
@@ -93,7 +93,7 @@ function ordinaryChangeSkill(
   return listedSkill({
     skillId,
     shared: `${skillId}-v1`,
-    frozen: true,
+    mode: "supervised",
     inUse: {
       version: `${skillId}-v1`,
       name: skillId,
@@ -125,7 +125,7 @@ function customizedBuiltInUpdate(input: {
     owner: input.owner,
     builtIn: { name, settled: `${skillId}-settled` },
     shared: `${skillId}-ours`,
-    frozen: true,
+    mode: "supervised",
     inUse: {
       version: `${skillId}-ours`,
       name,
@@ -155,7 +155,7 @@ function competingBuiltInSkill(input: {
     reviewer: input.reviewer,
     builtIn: { name, settled: `${skillId}-settled` },
     shared: `${skillId}-ours`,
-    frozen: true,
+    mode: "supervised",
     inUse: {
       version: `${skillId}-ours`,
       name,
@@ -191,7 +191,7 @@ function competingOrdinarySkill(
   return listedSkill({
     skillId,
     shared: `${skillId}-v1`,
-    frozen: true,
+    mode: "supervised",
     inUse: {
       version: `${skillId}-v1`,
       name: skillId,
@@ -266,7 +266,7 @@ describe("Needs approval rows and Variation A header", () => {
     const removalSkill = listedSkill({
       skillId: "legacy-hook",
       shared: "legacy-v1",
-      frozen: true,
+      mode: "supervised",
       inUse: {
         version: "legacy-v1",
         name: "legacy-hook",
@@ -287,7 +287,7 @@ describe("Needs approval rows and Variation A header", () => {
     const scopeSkill = listedSkill({
       skillId: "scope-only",
       shared: "scope-v1",
-      frozen: true,
+      mode: "supervised",
       inUse: {
         version: "scope-v1",
         name: "scope-only",
@@ -310,7 +310,7 @@ describe("Needs approval rows and Variation A header", () => {
       skillId: "copy-bundled",
       builtIn: { name: "bundled", settled: "bundled-v0" },
       shared: "bundled-v0",
-      frozen: true,
+      mode: "auto_update",
       inUse: null,
       waiting: [
         waitingChange({
@@ -513,12 +513,12 @@ describe("Needs approval rows and Variation A header", () => {
 });
 
 describe("Needs approval bulk Accept and Decline", () => {
-  it("accepts straightforward changes (including a new skill as frozen and an uncustomized built-in update) immediately without confirmation", async () => {
+  it("accepts straightforward changes (including a new skill on how new skills start here and an uncustomized built-in update) immediately without confirmation", async () => {
     const uncustomizedBuiltIn = listedSkill({
       skillId: "copy-bundled",
       builtIn: { name: "bundled", settled: "bundled-v0" },
       shared: "bundled-v0",
-      frozen: true,
+      mode: "auto_update",
       inUse: null,
       waiting: [
         waitingChange({
@@ -555,7 +555,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["deploy-w1"],
         result: { version: "deploy-w1" },
         reason: "Accepted",
-        frozen: true,
+        mode: "self_evolving",
       },
       {
         kind: "reconcile",
@@ -564,7 +564,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["triage-w1"],
         result: { version: "triage-w1" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
       {
         kind: "reconcile",
@@ -573,7 +573,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["bundled-v1"],
         result: { version: "bundled-v1" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
     ]);
     await waitFor(() =>
@@ -665,7 +665,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["deploy-w1"],
         result: { version: "deploy-w1" },
         reason: "Accepted",
-        frozen: true,
+        mode: "self_evolving",
       },
       {
         kind: "reconcile",
@@ -674,7 +674,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["triage-w1"],
         result: { version: "triage-w1" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
       {
         kind: "reconcile",
@@ -683,7 +683,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["changed-traycer-v2"],
         result: { version: "changed-traycer-v2" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
     ]);
     await waitFor(() =>
@@ -816,7 +816,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["triage-w1"],
         result: { version: "triage-w1" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
       {
         kind: "reconcile",
@@ -825,7 +825,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["changed-traycer-v2"],
         result: { version: "changed-traycer-v2" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
     ]);
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -895,7 +895,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["triage-w1"],
         result: { version: "triage-v1" },
         reason: "Declined",
-        frozen: null,
+        mode: null,
       },
       {
         kind: "reconcile",
@@ -904,7 +904,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["changed-traycer-v2"],
         result: { version: "copy-changed-ours" },
         reason: "Declined",
-        frozen: null,
+        mode: null,
       },
     ]);
     await waitFor(() =>
@@ -964,7 +964,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["triage-w1"],
         result: { version: "triage-v1" },
         reason: "Declined",
-        frozen: null,
+        mode: null,
       },
       {
         kind: "reconcile",
@@ -973,7 +973,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["review-agent-w1", "review-traycer-w2"],
         result: { version: "copy-review-ours" },
         reason: "Declined",
-        frozen: null,
+        mode: null,
       },
     ]);
     await waitFor(() =>
@@ -1037,7 +1037,7 @@ describe("2 changes competing review dialog", () => {
       replaced: ["review-agent-w1", "review-traycer-w2"],
       result: { version: "review-traycer-w2" },
       reason: "Accepted",
-      frozen: null,
+      mode: null,
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
@@ -1071,7 +1071,7 @@ describe("2 changes competing review dialog", () => {
       replaced: ["review-agent-w1", "review-traycer-w2"],
       result: { version: "copy-review-ours" },
       reason: "Declined",
-      frozen: null,
+      mode: null,
     });
   });
 
@@ -1262,7 +1262,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const releaseSkill = listedSkill({
       skillId: "release-skill",
       shared: "release-v1",
-      frozen: true,
+      mode: "supervised",
       inUse: {
         version: "release-v1",
         name: "release-skill",
@@ -1282,7 +1282,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const hotfixSkill = listedSkill({
       skillId: "hotfix-skill",
       shared: "hotfix-v1",
-      frozen: true,
+      mode: "supervised",
       inUse: {
         version: "hotfix-v1",
         name: "hotfix-skill",
@@ -2041,7 +2041,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         replaced: ["beta-w1"],
         result: { version: "beta-w1" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
     ]);
     await waitFor(() =>
@@ -2137,7 +2137,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const closedBot = byBotChat("chat-closed", null, null);
     const competing = listedSkill({
       skillId: "notes",
-      frozen: true,
+      mode: "supervised",
       shared: "notes-v1",
       inUse: {
         version: "notes-v1",

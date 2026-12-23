@@ -11,9 +11,8 @@ export interface PicturedOption {
 
 /**
  * Pick one of a few values, each drawn as the real thing rather than named: a
- * radio group of pictures (Context usage's Style, Model's Reasoning control,
- * Side tab view). Radix supplies the radio semantics and the keyboard, as it
- * does for `SegmentedControl`: one Tab stop, arrows move and select.
+ * radio group of pictures (Context usage's Style, Model's Reasoning control).
+ * Radix supplies the radio semantics and the keyboard, as it does for `SegmentedControl`: one Tab stop, arrows move and select.
  */
 export function PicturedOptions(props: {
   readonly label: string;

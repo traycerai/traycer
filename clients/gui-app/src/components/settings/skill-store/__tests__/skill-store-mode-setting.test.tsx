@@ -56,8 +56,8 @@ function expectModeOptions(
   }
 }
 
-describe("ordinary and derived skills offer two setting choices", () => {
-  it("shows only Self-evolving and Frozen on an ordinary skill in a team and updates the row lock on change", async () => {
+describe("skills with no source to update from offer three setting choices", () => {
+  it("offers Self-evolving, Supervised and Frozen on a skill made here in a team, and locks the row only while Frozen", async () => {
     const skill = listedSkill({
       skillId: "style-guide",
       mode: "self_evolving",
@@ -76,10 +76,11 @@ describe("ordinary and derived skills offer two setting choices", () => {
       { name: "style-guide" },
     );
     shell.onWrite = (operation) => {
-      const nextMode = operation.mode === "frozen" ? "frozen" : "self_evolving";
-      shell.skills = [
-        { ...skill, mode: nextMode, frozen: nextMode === "frozen" },
-      ];
+      const nextMode: SkillMode =
+        operation.mode === "supervised" || operation.mode === "frozen"
+          ? operation.mode
+          : "self_evolving";
+      shell.skills = [{ ...skill, mode: nextMode }];
       return answered({
         outcome: "mode_set",
         skillId: "style-guide",
@@ -98,9 +99,6 @@ describe("ordinary and derived skills offer two setting choices", () => {
     expect(modeLabelOf(dialog)).toBe("Self-evolving");
 
     const listbox = openModeSelect(dialog);
-    expect(
-      within(listbox).queryByTestId("skill-mode-option-follows"),
-    ).toBeNull();
     expectModeOptions(listbox, [
       {
         mode: "self_evolving",
@@ -108,12 +106,24 @@ describe("ordinary and derived skills offer two setting choices", () => {
         description: "Agents change it at once.",
       },
       {
+        mode: "supervised",
+        label: "Supervised",
+        description: "Nothing changes until an admin accepts it.",
+      },
+      {
         mode: "frozen",
         label: "Frozen",
-        description: "Nothing changes until an admin accepts it.",
+        description: "Agents can't change it.",
       },
     ]);
     closeModeSelect();
+
+    chooseSkillMode(dialog, "supervised");
+    await findNotice("Set to Supervised.");
+    await waitFor(() => expect(modeLabelOf(dialog)).toBe("Supervised"));
+    expect(
+      within(await findListRow("style-guide")).queryByLabelText("Frozen"),
+    ).toBeNull();
 
     chooseSkillMode(dialog, "frozen");
     await findNotice("Set to Frozen.");
@@ -130,7 +140,7 @@ describe("ordinary and derived skills offer two setting choices", () => {
     ).toBeNull();
   });
 
-  it("uses Personal wording on an ordinary skill and offers only two choices on a derived copy of a built-in", async () => {
+  it("uses Personal wording on a skill made here, and offers the same three choices on a derived copy of a built-in", async () => {
     const personalOrdinary = listedSkill({
       skillId: "personal-notes",
       owner: PERSONAL_OWNER,
@@ -185,9 +195,14 @@ describe("ordinary and derived skills offer two setting choices", () => {
         description: "Agents change it at once.",
       },
       {
+        mode: "supervised",
+        label: "Supervised",
+        description: "Nothing changes until you accept it.",
+      },
+      {
         mode: "frozen",
         label: "Frozen",
-        description: "Nothing changes until you accept it.",
+        description: "Agents can't change it.",
       },
     ]);
     closeModeSelect();
@@ -201,25 +216,19 @@ describe("ordinary and derived skills offer two setting choices", () => {
     });
     const derivedListbox = openModeSelect(derivedDialog);
     expect(
-      within(derivedListbox).queryByTestId("skill-mode-option-follows"),
-    ).toBeNull();
-    expectModeOptions(derivedListbox, [
-      {
-        mode: "self_evolving",
-        label: "Self-evolving",
-        description: "Agents change it at once.",
-      },
-      {
-        mode: "frozen",
-        label: "Frozen",
-        description: "Nothing changes until you accept it.",
-      },
+      within(derivedListbox)
+        .getAllByRole("option")
+        .map((option) => option.getAttribute("data-testid")),
+    ).toEqual([
+      "skill-mode-option-self_evolving",
+      "skill-mode-option-supervised",
+      "skill-mode-option-frozen",
     ]);
     closeModeSelect();
   });
 });
 
-describe("built-in skills start on Follows Traycer and support all three settings", () => {
+describe("built-in skills start on Follows Traycer and support all four settings", () => {
   it("shows Built-in with no lock icon on an untouched built-in and uses Personal wording in Personal", async () => {
     const personalShell = shellWith();
     mountBuiltInPageWithOptions(personalShell, true, "owner", {
@@ -240,7 +249,7 @@ describe("built-in skills start on Follows Traycer and support all three setting
     const listbox = openModeSelect(dialog);
     expectModeOptions(listbox, [
       {
-        mode: "follows",
+        mode: "auto_update",
         label: "Follows Traycer",
         description:
           "Always Traycer's version. An agent's change waits for you.",
@@ -252,10 +261,16 @@ describe("built-in skills start on Follows Traycer and support all three setting
           "Agents change it at once. Updates from Traycer apply until it is changed here.",
       },
       {
+        mode: "supervised",
+        label: "Supervised",
+        description:
+          "Nothing changes until you accept it, an update from Traycer included.",
+      },
+      {
         mode: "frozen",
         label: "Frozen",
         description:
-          "Nothing changes until you accept it, an update from Traycer included.",
+          "Agents can't change it, and no update from Traycer arrives.",
       },
     ]);
     closeModeSelect();
@@ -282,8 +297,7 @@ describe("built-in skills start on Follows Traycer and support all three setting
           skillId: "copy-new",
           version: "pinned-v1",
           waiting: [],
-          frozen: true,
-          mode: "follows",
+          mode: "auto_update",
         });
         shell.addVersion(
           "pinned-v1",
@@ -298,7 +312,6 @@ describe("built-in skills start on Follows Traycer and support all three setting
       }
       shell.skills = shell.skills.map((skill) => ({
         ...skill,
-        frozen: true,
         mode: "frozen",
       }));
       return answered({
@@ -345,7 +358,7 @@ describe("built-in skills start on Follows Traycer and support all three setting
     expect(within(dialog).queryByText("Newer host folder copy.")).toBeNull();
     const row = await findListRow("traycer-new");
     expect(await tooltipOf(within(row).getByLabelText("Frozen"))).toBe(
-      "Frozen. Nothing changes until an admin accepts it.",
+      "Frozen. Agents can't change it.",
     );
   });
 });
@@ -354,8 +367,7 @@ describe("switching back to Follows Traycer", () => {
   it("asks once with Personal wording on a Customized built-in, cancels cleanly, and confirms to switch back with no Reset menu item", async () => {
     const customPersonal = changedSkill({
       owner: PERSONAL_OWNER,
-      mode: "frozen",
-      frozen: true,
+      mode: "supervised",
     });
     const shell = shellWith(customPersonal);
     shell.onWrite = () => {
@@ -365,7 +377,7 @@ describe("switching back to Follows Traycer", () => {
           owner: PERSONAL_OWNER,
           builtIn: { name: "traycer-changed", settled: "settled-v1" },
           shared: "settled-v1",
-          mode: "follows",
+          mode: "auto_update",
           inUse: null,
           waiting: [],
         }),
@@ -373,7 +385,7 @@ describe("switching back to Follows Traycer", () => {
       return answered({
         outcome: "mode_set",
         skillId: "copy-changed",
-        mode: "follows",
+        mode: "auto_update",
         held: [],
         released: [],
       });
@@ -390,7 +402,7 @@ describe("switching back to Follows Traycer", () => {
     ).toBeNull();
     await user.keyboard("{Escape}");
 
-    chooseSkillMode(dialog, "follows");
+    chooseSkillMode(dialog, "auto_update");
     const confirm = await screen.findByRole("dialog", {
       name: "Follow Traycer again?",
     });
@@ -407,7 +419,7 @@ describe("switching back to Follows Traycer", () => {
     );
     expect(shell.writes()).toEqual([]);
 
-    chooseSkillMode(dialog, "follows");
+    chooseSkillMode(dialog, "auto_update");
     await confirmFollowAgain(user, "Traycer");
 
     await findNotice("Set to Follows Traycer.");
@@ -415,7 +427,7 @@ describe("switching back to Follows Traycer", () => {
       {
         kind: "set_mode",
         skillId: "copy-changed",
-        mode: "follows",
+        mode: "auto_update",
         reason: "Switched to Follows Traycer",
       },
     ]);
@@ -427,8 +439,9 @@ describe("switching back to Follows Traycer", () => {
 
   it.each([
     {
-      label: "an uncustomized Frozen built-in with a waiting Traycer update",
-      initialMode: "frozen" as const,
+      label:
+        "an uncustomized Supervised built-in with a waiting Traycer update",
+      initialMode: "supervised" as const,
       waiting: [
         waitingChange({
           version: "traycer-v2",
@@ -461,13 +474,11 @@ describe("switching back to Follows Traycer", () => {
         { name: "traycer-new" },
       );
       shell.onWrite = () => {
-        shell.skills = [
-          { ...copy, mode: "follows", frozen: true, waiting: [] },
-        ];
+        shell.skills = [{ ...copy, mode: "auto_update", waiting: [] }];
         return answered({
           outcome: "mode_set",
           skillId: "copy-new",
-          mode: "follows",
+          mode: "auto_update",
           held: [],
           released: [],
         });
@@ -477,7 +488,7 @@ describe("switching back to Follows Traycer", () => {
       await user.click(await findListRow("traycer-new"));
       const dialog = await screen.findByRole("dialog", { name: "traycer-new" });
 
-      chooseSkillMode(dialog, "follows");
+      chooseSkillMode(dialog, "auto_update");
 
       expect(
         screen.queryByRole("dialog", { name: "Follow Traycer again?" }),
@@ -487,7 +498,7 @@ describe("switching back to Follows Traycer", () => {
         {
           kind: "set_mode",
           skillId: "copy-new",
-          mode: "follows",
+          mode: "auto_update",
           reason: "Switched to Follows Traycer",
         },
       ]);
@@ -499,7 +510,7 @@ describe("switching back to Follows Traycer", () => {
   );
 });
 
-describe("restoring an earlier customized version from History onto a Follows skill", () => {
+describe("restoring an earlier customized version from History onto a skill that follows its source", () => {
   function followingWithCustomHistory(
     owner: ListedSkill["owner"],
   ): SkillStoreShell {
@@ -509,7 +520,7 @@ describe("restoring an earlier customized version from History onto a Follows sk
         owner,
         builtIn: { name: "traycer-new", settled: "traycer-v2" },
         shared: "traycer-v2",
-        mode: "follows",
+        mode: "auto_update",
         inUse: null,
       }),
     );
@@ -544,14 +555,14 @@ describe("restoring an earlier customized version from History onto a Follows sk
       environment: "team" as const,
       role: "admin" as const,
       owner: { kind: "team" as const, name: "Acme" },
-      body: "Agents will use these edits again, and this skill will move to Frozen so future changes wait for approval.",
+      body: "Agents will use these edits again, and this skill will move to Supervised so future changes wait for approval.",
     },
     {
       label: "Personal",
       environment: "personal" as const,
       role: "owner" as const,
       owner: PERSONAL_OWNER,
-      body: "Agents will use these edits again, and this skill will move to Frozen so future changes wait for your approval.",
+      body: "Agents will use these edits again, and this skill will move to Supervised so future changes wait for your approval.",
     },
   ])(
     "opens the Restore this version? confirmation ($label copy), cancels without writing, and restores on confirm",
@@ -608,7 +619,7 @@ describe("restoring an earlier customized version from History onto a Follows sk
     },
   );
 
-  it("restores builtIn.settled directly from History onto a Follows built-in without opening the moves-to-Frozen dialog", async () => {
+  it("restores builtIn.settled directly from History onto a following built-in without opening the moves-to-Supervised dialog", async () => {
     const shell = shellWith(
       listedSkill({
         skillId: "copy-new",
@@ -618,7 +629,7 @@ describe("restoring an earlier customized version from History onto a Follows sk
           places: [{ kind: "bot", chatId: "chat-scribe", name: "Scribe" }],
         },
         shared: "reach-v2",
-        mode: "follows",
+        mode: "auto_update",
         inUse: null,
       }),
     );
@@ -701,7 +712,7 @@ describe("restoring an earlier customized version from History onto a Follows sk
         owner,
         builtIn: { name: "traycer-new", settled: "traycer-v2" },
         shared: "traycer-v2",
-        mode: "follows",
+        mode: "auto_update",
         inUse: null,
         waiting: [waitingChange({ version: "agent-w1", name: "traycer-new" })],
       }),
@@ -750,7 +761,7 @@ describe("restoring an earlier customized version from History onto a Follows sk
         owner,
         builtIn: { name: "traycer-new", settled: "traycer-v3" },
         shared: "traycer-v3",
-        mode: "follows",
+        mode: "auto_update",
         inUse: null,
       }),
     ];
@@ -804,10 +815,10 @@ describe("restoring an earlier customized version from History onto a Follows sk
 });
 
 describe("sourced repository skills", () => {
-  it("renders From <source> chips, Follows <source> dropdown options, and Follow <source> again? confirmation", async () => {
+  it("offers a skill brought over from a branch Follows <source>, Supervised, Self-evolving and Frozen, and asks before a changed one follows again", async () => {
     const repoSkill = listedSkill({
       skillId: "repo-deploy",
-      mode: "frozen",
+      mode: "supervised",
       source: { kind: "repo", label: "acme/skills", customized: true },
       shared: "repo-v2",
       inUse: {
@@ -832,15 +843,14 @@ describe("sourced repository skills", () => {
       shell.skills = [
         {
           ...repoSkill,
-          mode: "follows",
-          frozen: true,
+          mode: "auto_update",
           source: { kind: "repo", label: "acme/skills", customized: false },
         },
       ];
       return answered({
         outcome: "mode_set",
         skillId: "repo-deploy",
-        mode: "follows",
+        mode: "auto_update",
         held: [],
         released: [],
       });
@@ -852,18 +862,18 @@ describe("sourced repository skills", () => {
     expect(await tooltipOf(within(row).getByText("From acme/skills"))).toBe(
       "Imported from acme/skills.",
     );
-    expect(within(row).getByLabelText("Frozen")).toBeTruthy();
+    expect(within(row).queryByLabelText("Frozen")).toBeNull();
 
     await user.click(row);
     const dialog = await screen.findByRole("dialog", { name: "repo-deploy" });
     expect(within(dialog).getByText("From acme/skills")).toBeTruthy();
     expect(within(dialog).getByText("Customized")).toBeTruthy();
-    expect(modeLabelOf(dialog)).toBe("Frozen");
+    expect(modeLabelOf(dialog)).toBe("Supervised");
 
     const listbox = openModeSelect(dialog);
     expectModeOptions(listbox, [
       {
-        mode: "follows",
+        mode: "auto_update",
         label: "Follows acme/skills",
         description:
           "Always the repository's version. An agent's change waits for an admin.",
@@ -872,18 +882,24 @@ describe("sourced repository skills", () => {
         mode: "self_evolving",
         label: "Self-evolving",
         description:
-          "Agents change it at once. Updates from acme/skills apply until it is changed here.",
+          "Agents change it at once. An update from acme/skills waits for an admin.",
+      },
+      {
+        mode: "supervised",
+        label: "Supervised",
+        description:
+          "Nothing changes until an admin accepts it, an update from acme/skills included.",
       },
       {
         mode: "frozen",
         label: "Frozen",
         description:
-          "Nothing changes until an admin accepts it, an update from acme/skills included.",
+          "Agents can't change it, and no update from acme/skills arrives.",
       },
     ]);
     closeModeSelect();
 
-    chooseSkillMode(dialog, "follows");
+    chooseSkillMode(dialog, "auto_update");
     const confirm = await screen.findByRole("dialog", {
       name: "Follow acme/skills again?",
     });
@@ -901,7 +917,7 @@ describe("sourced repository skills", () => {
       {
         kind: "set_mode",
         skillId: "repo-deploy",
-        mode: "follows",
+        mode: "auto_update",
         reason: "Switched to Follows acme/skills",
       },
     ]);
@@ -914,13 +930,12 @@ describe("sourced repository skills", () => {
     expect(within(rowAfter).queryByLabelText("Frozen")).toBeNull();
   });
 
-  it.each(["frozen", "self_evolving"] as const)(
+  it.each(["supervised", "frozen", "self_evolving"] as const)(
     "shows From <source> without Customized on an untouched %s repo skill and switches to Follows <source> immediately with no confirmation dialog",
     async (initialMode) => {
       const repoSkill = listedSkill({
         skillId: "repo-untouched",
         mode: initialMode,
-        frozen: initialMode === "frozen",
         source: { kind: "repo", label: "acme/skills" },
         shared: "repo-v1",
         inUse: {
@@ -938,11 +953,11 @@ describe("sourced repository skills", () => {
         { name: "repo-untouched" },
       );
       shell.onWrite = () => {
-        shell.skills = [{ ...repoSkill, mode: "follows", frozen: true }];
+        shell.skills = [{ ...repoSkill, mode: "auto_update" }];
         return answered({
           outcome: "mode_set",
           skillId: "repo-untouched",
-          mode: "follows",
+          mode: "auto_update",
           held: [],
           released: [],
         });
@@ -961,7 +976,7 @@ describe("sourced repository skills", () => {
       expect(within(dialog).getByText("From acme/skills")).toBeTruthy();
       expect(within(dialog).queryByText("Customized")).toBeNull();
 
-      chooseSkillMode(dialog, "follows");
+      chooseSkillMode(dialog, "auto_update");
 
       expect(
         screen.queryByRole("dialog", { name: "Follow acme/skills again?" }),
@@ -971,7 +986,7 @@ describe("sourced repository skills", () => {
         {
           kind: "set_mode",
           skillId: "repo-untouched",
-          mode: "follows",
+          mode: "auto_update",
           reason: "Switched to Follows acme/skills",
         },
       ]);
@@ -981,11 +996,11 @@ describe("sourced repository skills", () => {
     },
   );
 
-  it("sends a member's History restore on a Follows repo skill for approval without the moves-to-Frozen dialog", async () => {
+  it("sends a member's History restore on a following repo skill for approval without the moves-to-Supervised dialog", async () => {
     const repoSkill = listedSkill({
       skillId: "repo-deploy",
       reviewer: false,
-      mode: "follows",
+      mode: "auto_update",
       source: { kind: "repo", label: "acme/skills" },
       shared: "repo-v2",
       inUse: {

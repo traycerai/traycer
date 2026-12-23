@@ -73,6 +73,7 @@ import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appeara
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
 import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
+import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import {
@@ -647,11 +648,13 @@ function BotSettingsFormWithConnectors(
     ? props.mascot
     : (props.chat.appearance ?? null);
   const mentions = useBotMentions(bot, canEdit);
+  const teamBot = useHostOwnerTeamId(props.chat.hostId) !== null;
   const channels = useBotChannelsForm({
     mentionRows: mentions.installed.length > 0,
     mentionOpen: mentions.active !== null,
     bot,
     botName: props.chat.title,
+    teamBot,
     saved: {
       appearance,
       look: chatMascot(props.chat.id, appearance),
@@ -845,35 +848,34 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const slot = useWriteSlot<"save" | "ask">();
   const maySave = useLiveFlag(canEditTask);
   const maySaveOwn = useLiveFlag(canWriteOwn);
-  const saveFields = useMutation<
-    ReadonlyArray<string>,
-    Error,
-    ReadonlyArray<FieldWrite>
-  >({
-    mutationKey: epicMutationKeys.saveBotSettings(),
-    mutationFn: async (writes) => {
-      if (!maySave() || (canWriteOwn && !maySaveOwn()))
-        return writes.map((item) => item.field);
-      const failed = await unsavedFields(writes);
-      if (
-        writes.some(
-          (item) =>
-            item.phase === "mention-name" ||
-            item.phase === "mentions" ||
-            item.field === NAME_FIELD,
+  const saveFields = useMutation<ReadonlyArray<string>, Error, BotSettingsSave>(
+    {
+      mutationKey: epicMutationKeys.saveBotSettings(),
+      mutationFn: async ({ writes, sendPicture }) => {
+        if (!maySave() || (canWriteOwn && !maySaveOwn()))
+          return writes.map((item) => item.field);
+        const failed = await unsavedFields(writes, sendPicture);
+        if (
+          writes.some(
+            (item) =>
+              item.phase === "mention-name" ||
+              item.phase === "mentions" ||
+              item.field === NAME_FIELD,
+          )
         )
-      )
-        await connectors?.mentions.refreshNames();
-      if (failed.includes("Mention name")) {
-        connectors?.channels.setPanel(null);
-        setTab("channels");
-      }
-      return failed;
+          await connectors?.mentions.refreshNames();
+        if (failed.includes("Mention name")) {
+          connectors?.channels.setPanel(null);
+          setTab("channels");
+        }
+        return failed;
+      },
+      onSuccess: (failed) => {
+        if (failed.length === 0)
+          closeSettingsOf(epicId, chat.id, props.opening);
+      },
     },
-    onSuccess: (failed) => {
-      if (failed.length === 0) closeSettingsOf(epicId, chat.id, props.opening);
-    },
-  });
+  );
   const shownName = name.trim().length > 0 ? name.trim() : chat.title;
   const nameTaken = useNameTakenByOtherBot(chat, name);
   // Every field is locked while Save runs: Save sent what they held, and its
@@ -919,24 +921,25 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           ),
       });
     }
-    const mascotField = lookFieldOf({
-      chatId: chat.id,
-      saved: appearance,
-      edited: mascot,
-      writable: canWriteOwn,
-      appearanceSupported,
-      connectors,
-      writeAppearance: async (look) =>
-        (
-          await setAppearance.mutateAsync({
-            epicId,
-            chatId: chat.id,
-            hostId,
-            appearance: look,
-          })
-        ).updated,
-    });
-    if (mascotField !== null) writes.push(mascotField);
+    const writesLook =
+      canWriteOwn &&
+      appearanceSupported &&
+      (appearance === null || !drawsSameMascot(chat.id, appearance, mascot));
+    if (writesLook) {
+      writes.push({
+        field: MASCOT_FIELD,
+        write: async () =>
+          (
+            await setAppearance.mutateAsync({
+              epicId,
+              chatId: chat.id,
+              hostId,
+              appearance: mascot,
+            })
+          ).updated,
+      });
+    }
+    const savedLook = writesLook ? mascot : appearance;
     const trimmedDescription = description.trim();
     if (
       canWriteOwn &&
@@ -966,7 +969,14 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
         setTab("channels");
         return;
       }
-      await saveFields.mutateAsync(writes);
+      await saveFields.mutateAsync({
+        writes,
+        sendPicture: async () =>
+          connectors?.channels.sendPicture({
+            appearance: savedLook,
+            look: chatMascot(chat.id, savedLook),
+          }),
+      });
     };
     void submit()
       .catch(() => undefined)
@@ -1311,68 +1321,17 @@ function closeSettingsOf(
 const NAME_FIELD = "Name";
 const MASCOT_FIELD = "Mascot";
 
-/**
- * The Mascot field a Save sends from the form: the look, when the person may
- * write it, the host takes it and it changed, then the bot's picture.
- */
-function lookFieldOf(args: {
-  readonly chatId: string;
-  readonly saved: ChatAppearance | null;
-  readonly edited: ChatAppearance;
-  readonly writable: boolean;
-  readonly appearanceSupported: boolean;
-  readonly connectors: BotConnectorForms | null;
-  readonly writeAppearance: (look: ChatAppearance) => Promise<boolean>;
-}): FieldWrite | null {
-  const { chatId, saved, edited } = args;
-  const writesLook =
-    args.writable &&
-    args.appearanceSupported &&
-    (saved === null || !drawsSameMascot(chatId, saved, edited));
-  return mascotFieldOf({
-    connectors: args.writable ? args.connectors : null,
-    saved: writesLook ? edited : saved,
-    chatId,
-    writeLook: writesLook ? () => args.writeAppearance(edited) : null,
-  });
-}
-
-/**
- * The Mascot field of a Save: the look, when it changed, and the bot's
- * picture. The look saved on the host is what the bot is, so it is written
- * first; only once the host applied it does the picture step run for the
- * look the host now holds (`saved`), sending its picture when the stored one
- * does not show it. Every Save runs that step while the bot is live on a
- * chat platform, so a picture that did not land is sent by the next Save,
- * with nothing undone or sent on its own. Null when the Save has neither.
- */
-function mascotFieldOf(args: {
-  readonly connectors: BotConnectorForms | null;
-  readonly saved: ChatAppearance | null;
-  readonly chatId: string;
-  readonly writeLook: (() => Promise<boolean>) | null;
-}): FieldWrite | null {
-  const picture =
-    args.connectors === null
-      ? null
-      : args.connectors.channels.pictureStep({
-          appearance: args.saved,
-          look: chatMascot(args.chatId, args.saved),
-        });
-  const { writeLook } = args;
-  if (writeLook === null && picture === null) return null;
-  return {
-    field: MASCOT_FIELD,
-    write: async () => {
-      if (writeLook !== null && !(await writeLook())) return false;
-      return picture === null || picture();
-    },
-  };
+/** What one press of Save sends. */
+interface BotSettingsSave {
+  readonly writes: ReadonlyArray<FieldWrite>;
+  /** The bot's picture on Slack. No field of the form, so it fails none. */
+  readonly sendPicture: () => Promise<void>;
 }
 
 /** Includes dependent fields skipped when a prerequisite did not land. */
 async function unsavedFields(
   writes: ReadonlyArray<FieldWrite>,
+  sendPicture: () => Promise<void>,
 ): Promise<ReadonlyArray<string>> {
   // Trigger writes need a settled binding list. An audience failure can
   // refresh it, and each install refreshes all the connector reads.
@@ -1391,6 +1350,9 @@ async function unsavedFields(
         if (item.phase === phase) failed.add(item.field);
       continue;
     }
+    // After every other write: the audience's moves the version the picture
+    // is sent against. A look the host does not hold is not sent.
+    if (phase === "install" && !failed.has(MASCOT_FIELD)) await sendPicture();
     const fields = writes.filter((item) => item.phase === phase);
     if (fields.length === 0) continue;
     const skipInstall = phase === "install" && failed.has(MASCOT_FIELD);

@@ -129,7 +129,7 @@ describe("an opened built-in", () => {
         skillId: "copy-new",
         builtIn: { name: "traycer-new", settled: "marker-v1" },
         shared: "marker-v1",
-        frozen: true,
+        mode: "auto_update",
         inUse: null,
         waiting: [
           waitingChange({
@@ -231,7 +231,7 @@ describe("an opened built-in", () => {
   it("says Traycer has an update on a customized built-in, and Review opens the update with Keep yours and Take Traycer's", async () => {
     const shell = shellWith(
       changedSkill({
-        frozen: true,
+        mode: "supervised",
         shared: "ours-v1",
         inUse: {
           version: "ours-v1",

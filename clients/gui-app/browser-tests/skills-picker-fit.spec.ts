@@ -118,7 +118,7 @@ async function openSkillsPage(
         return { kind: "no_response" };
       const body = route === "activity"
         ? { skills: [], readAt: 1, seenUpTo: null }
-        : { skills: [], reviewer: true, newSkillsFrozen: false };
+        : { skills: [], reviewer: true, newSkillsMode: "self_evolving" };
       return { kind: "answered", status: 200, text: JSON.stringify(body) };
     };
     useAuthStore.setState({

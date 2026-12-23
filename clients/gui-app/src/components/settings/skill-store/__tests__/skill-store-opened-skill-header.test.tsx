@@ -120,7 +120,7 @@ describe("the line under an opened skill's description when a change waits", () 
     const shell = shellOf(
       skill("notes", {
         reviewer,
-        frozen: true,
+        mode: "supervised",
         waiting: [
           waitingChange({
             version: "w1",

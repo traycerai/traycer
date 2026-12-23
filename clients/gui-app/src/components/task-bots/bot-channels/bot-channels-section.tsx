@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, Copy, Plus, X } from "lucide-react";
-import { connectorBotAudienceSchema } from "@traycer/protocol/environment/connector-bot-audience";
+import { connectorBotWhoCanMessageSchema } from "@traycer/protocol/environment/connector-bot-audience";
 import type {
   BotChannel,
   BotChannelProvider,
@@ -292,7 +292,7 @@ function AudienceField(props: {
         value={value}
         disabled={props.locked}
         onValueChange={(next) => {
-          const parsed = connectorBotAudienceSchema.safeParse(next);
+          const parsed = connectorBotWhoCanMessageSchema.safeParse(next);
           if (parsed.success) form.setAudience(parsed.data);
         }}
       >
@@ -300,7 +300,7 @@ function AudienceField(props: {
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          {connectorBotAudienceSchema.options.map((audience) => (
+          {form.audienceChoices.map((audience) => (
             <SelectItem key={audience} value={audience}>
               {AUDIENCE_LABELS[audience]}
             </SelectItem>
