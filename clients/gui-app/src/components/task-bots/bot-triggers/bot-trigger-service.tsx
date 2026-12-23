@@ -63,9 +63,9 @@ function useTriggerDraftScopeEffects(args: {
   const optionsClosed = scope.status === "not_connected";
   const complete = scope.status === "ready" && !scope.hasMore;
   const blocked =
-    draftScopeKey === ALL_SCOPE
-      ? complete && places.length === 0
-      : draftScopeKey !== null && scope.status === "unavailable";
+    draftScopeKey !== null &&
+    ((complete && places.length === 0) ||
+      (draftScopeKey !== ALL_SCOPE && scope.status === "unavailable"));
   const onlyPlace =
     draftScopeKey === null && complete && places.length === 1
       ? places[0].key
@@ -418,11 +418,13 @@ function ScopePicker(props: {
     !known
       ? [{ key: scopeKey, label: scopeKey }, ...places]
       : places;
+  // A place whose name could not be read shows the prompt, not a blank.
+  const shown = options.find((option) => option.key === scopeKey);
   return (
     <div className="flex flex-col gap-1.5">
       {options.length > 0 ? (
         <Select
-          value={scopeKey ?? ""}
+          value={shown?.key ?? ""}
           onValueChange={props.onScopeKey}
           disabled={props.disabled}
         >

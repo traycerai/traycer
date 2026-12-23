@@ -829,6 +829,7 @@ describe("Add by hand", () => {
     await user.click(within(github).getByRole("checkbox", { name: "Push" }));
     fireEvent.change(branchInput(), { target: { value: "g2-branch" } });
     const second = await openService("Linear");
+    expect(document.activeElement).toBe(second);
     expect(screen.getAllByRole("group", { name: /^New / })).toHaveLength(2);
     fireEvent.keyDown(within(second).getByRole("combobox", { name: "Scope" }), {
       key: "ArrowDown",
@@ -990,6 +991,51 @@ describe("Add by hand", () => {
     expect(saveGateText()).toBe("open");
     expect(only(server, "bindings.create")).toHaveLength(0);
   });
+
+  it.each([
+    {
+      name: "ends up empty",
+      change: { options: [] },
+      status: "No teams available. Check your access.",
+      picker: undefined,
+    },
+    {
+      name: "fails to load",
+      change: { optionsFailure: { kind: "unavailable" } },
+      status: "Couldn't load teams.",
+      picker: "Choose a team",
+    },
+  ] as const)(
+    "keeps Save off for a chosen place when the list then $name",
+    async ({ change, status, picker }) => {
+      const server = createServer({ options: TEAMS });
+      const user = userEvent.setup();
+      const queryClient = mount(server, { ...BASE, services: [LINEAR_ALL] });
+      await scopeLoaded("Linear");
+      await waitFor(() => {
+        openCombobox("Scope");
+        chooseOption("Core");
+      });
+      await user.click(
+        screen.getByRole("checkbox", { name: "Issue resolved" }),
+      );
+      expect(saveButton().disabled).toBe(false);
+
+      Object.assign(server.state, change);
+      await act(async () => {
+        await queryClient.invalidateQueries({
+          queryKey: ["bot-connector-settings", "options"],
+        });
+      });
+
+      await screen.findByText(status);
+      expect(
+        screen.queryByRole("combobox", { name: "Scope" })?.textContent,
+      ).toBe(picker);
+      expect(saveGateText()).toBe("blocked");
+      expect(saveButton().disabled).toBe(true);
+    },
+  );
 
   it.each([
     {

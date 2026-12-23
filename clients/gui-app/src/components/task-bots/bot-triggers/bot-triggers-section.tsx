@@ -11,6 +11,7 @@ import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-sett
 import {
   serviceDraftKey,
   type BotTriggersController,
+  type PickedTriggerService,
 } from "@/hooks/bot-triggers/use-bot-triggers";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
@@ -26,7 +27,7 @@ export function BotTriggersSection(props: {
   const { controller } = props;
   const { adding, setAdding } = controller;
   const bot = props.bot;
-  const justPicked = useRef(false);
+  const justPicked = useRef<string | null>(null);
   const viewer = useBotConnectorViewer();
   const showSave = props.saveMode === "button" && controller.phase === "ready";
   const listKey = controller.bindings
@@ -66,7 +67,7 @@ export function BotTriggersSection(props: {
           services={controller.services}
           disabled={controller.saving}
           onPick={(picked) => {
-            justPicked.current = true;
+            justPicked.current = cardKey(picked);
             setAdding(picked);
           }}
           onConnect={props.onConnectors}
@@ -80,10 +81,7 @@ export function BotTriggersSection(props: {
               key={
                 service.provider === "webhook"
                   ? hashAppQueryKey(botConnectorQueryKeys.webhook(viewer, bot))
-                  : serviceDraftKey(
-                      service.provider,
-                      service.installKey ?? service.provider,
-                    )
+                  : cardKey(service)
               }
               service={service}
               bot={bot}
@@ -91,8 +89,9 @@ export function BotTriggersSection(props: {
               listKey={listKey}
               // The pressed service leaves with the list, so focus moves on.
               newTriggerRef={(node) => {
-                if (node === null || !justPicked.current) return;
-                justPicked.current = false;
+                if (node === null || justPicked.current !== cardKey(service))
+                  return;
+                justPicked.current = null;
                 node.focus();
               }}
               onConnectors={props.onConnectors}
@@ -127,6 +126,10 @@ export function BotTriggersSection(props: {
       ) : null}
     </section>
   );
+}
+
+function cardKey({ provider, installKey }: PickedTriggerService): string {
+  return serviceDraftKey(provider, installKey ?? provider);
 }
 
 function UnavailableEdits(props: {
