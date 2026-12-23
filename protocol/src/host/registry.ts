@@ -35,8 +35,10 @@ import {
   epicCreateChatV16,
   epicCreateChatV17,
   epicCreateChatV18,
+  epicCreateChatV19,
   epicCreateChatUpgradeV16ToV17,
   epicCreateChatUpgradeV17ToV18,
+  epicCreateChatUpgradeV18ToV19,
   epicCreateChatUpgradeV15ToV16,
   epicUpdateChatRunSettingsV13,
   epicGetChatRunSettingsV42,
@@ -10238,7 +10240,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.createChat": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 8,
+      latestMinor: 9,
       versions: {
         0: {
           contract: epicCreateChatV10,
@@ -10299,6 +10301,13 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         8: {
           contract: epicCreateChatV18,
           upgradeFromPreviousVersion: epicCreateChatUpgradeV17ToV18,
+        },
+        // v1.9: the same shapes. A first Send's thread may run on another
+        // computer than its bot, and may name its own folders. A `@1.8` host
+        // refuses both, so a caller sending either needs `@1.9`.
+        9: {
+          contract: epicCreateChatV19,
+          upgradeFromPreviousVersion: epicCreateChatUpgradeV18ToV19,
         },
       },
       downgradePathsFromLatest: {},

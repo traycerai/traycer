@@ -22,6 +22,7 @@ import {
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
+import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type {
   BotChannelProvider,
   BotChannelWrite,
@@ -34,6 +35,7 @@ import type {
   ConnectedBotChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
+import type { BotChannelConnectOptions } from "@/components/task-bots/bot-channels/slack-app-channel";
 import {
   sameSignIn,
   type BotConnectorSettingsClient,
@@ -219,6 +221,15 @@ interface ServerState {
   pictureUpdateFailure: BotConnectorSettingsFailure | null;
   /** Runs just after a picture.stage is answered. */
   onPictureStaged: (() => void) | null;
+  slackApp: SlackAppState;
+  slackAppFailure: BotConnectorSettingsFailure | null;
+  slackAppGetGate: Promise<void> | null;
+  slackAppConnectGate: Promise<void> | null;
+  slackAppDisconnectGate: Promise<void> | null;
+  onSlackAppConnect: (() => SlackAppState | BotConnectorSettingsResult) | null;
+  onSlackAppDisconnect:
+    | ((installKey: string) => SlackAppState | BotConnectorSettingsResult)
+    | null;
 }
 
 /**
@@ -885,6 +896,60 @@ function isWebhookRequest(
   );
 }
 
+const DEFAULT_OWN_SLACK_INSTALL_KEY = "11111111-1111-4111-8111-111111111111";
+
+function isSettingsResult(
+  value: SlackAppState | BotConnectorSettingsResult,
+): value is BotConnectorSettingsResult {
+  return "kind" in value;
+}
+
+function answerSlackApp(
+  state: ServerState,
+  request: Extract<
+    BotConnectorSettingsRequest,
+    { op: "slack-app.get" | "slack-app.connect" | "slack-app.disconnect" }
+  >,
+): BotConnectorSettingsResult {
+  if (request.op === "slack-app.get") {
+    return (
+      state.slackAppFailure ?? {
+        kind: "ok",
+        answer: { op: "slack-app.get", slackApp: state.slackApp },
+      }
+    );
+  }
+  if (request.op === "slack-app.connect") {
+    if (state.onSlackAppConnect !== null) {
+      const custom = state.onSlackAppConnect();
+      if (isSettingsResult(custom)) return custom;
+      state.slackApp = custom;
+    } else {
+      state.slackApp = {
+        state: "connected",
+        installKey: DEFAULT_OWN_SLACK_INSTALL_KEY,
+        name: "Triage Bot",
+        openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
+      };
+    }
+    return {
+      kind: "ok",
+      answer: { op: "slack-app.connect", slackApp: state.slackApp },
+    };
+  }
+  if (state.onSlackAppDisconnect !== null) {
+    const custom = state.onSlackAppDisconnect(request.write.installKey);
+    if (isSettingsResult(custom)) return custom;
+    state.slackApp = custom;
+  } else {
+    state.slackApp = { state: "none", refusal: null };
+  }
+  return {
+    kind: "ok",
+    answer: { op: "slack-app.disconnect", slackApp: state.slackApp },
+  };
+}
+
 function answerSettings(
   state: ServerState,
   answerPicture: PictureAnswer,
@@ -895,6 +960,13 @@ function answerSettings(
   const binding = answerBindings(state, request);
   if (binding !== undefined) return binding;
   if (isPictureRequest(request)) return answerPicture(request);
+  if (
+    request.op === "slack-app.get" ||
+    request.op === "slack-app.connect" ||
+    request.op === "slack-app.disconnect"
+  ) {
+    return answerSlackApp(state, request);
+  }
   if (request.op === "usage.list") return { kind: "not_found" };
   if (request.op === "descriptors.list") return answerDescriptors(state);
   if (isMentionSettingsRequest(request)) return answerMentions(state, request);
@@ -976,6 +1048,13 @@ export function createServer(init: Partial<ServerState>): Server {
     pictureUpdateGate: null,
     pictureUpdateFailure: null,
     onPictureStaged: null,
+    slackApp: { state: "unavailable" },
+    slackAppFailure: null,
+    slackAppGetGate: null,
+    slackAppConnectGate: null,
+    slackAppDisconnectGate: null,
+    onSlackAppConnect: null,
+    onSlackAppDisconnect: null,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -1063,6 +1142,12 @@ function gateFor(
       return state.bindingUpdateGate;
     case "bindings.remove":
       return state.removeGate;
+    case "slack-app.get":
+      return state.slackAppGetGate;
+    case "slack-app.connect":
+      return state.slackAppConnectGate;
+    case "slack-app.disconnect":
+      return state.slackAppDisconnectGate;
     default:
       return null;
   }
@@ -1092,6 +1177,11 @@ export interface HarnessOptions {
   readonly teamBot: boolean;
   readonly canEdit: boolean;
   readonly saving: boolean;
+  readonly onConnect?: (
+    provider: BotChannelProvider | ConnectorMentionChoice["provider"],
+    success: () => void,
+    options: BotChannelConnectOptions | undefined,
+  ) => void;
 }
 
 interface Mounted {

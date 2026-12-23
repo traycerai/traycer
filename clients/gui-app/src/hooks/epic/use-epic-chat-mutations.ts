@@ -38,6 +38,7 @@ import { useHostMutation } from "@/hooks/host/use-host-query";
 import {
   CREATE_CHAT_ANNOTATION_REQUIREMENT,
   CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
+  CREATE_CHAT_THREAD_PLACE_REQUIREMENT,
   CREATE_CHAT_THREAD_REQUIREMENT,
 } from "@/lib/host/read-negotiated-method-version";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
@@ -108,6 +109,18 @@ import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 /**
+ * Whether a draft's thread names its own computer or folders. One on its bot's
+ * computer inherits the bot's settings, and a fork stays where its source is.
+ */
+function placesItsThread(request: CreateChatRequestV18): boolean {
+  return (
+    Boolean(request.thread) &&
+    !request.forkSource &&
+    (request.overrideMask === undefined || request.workspaceMode !== undefined)
+  );
+}
+
+/**
  * Draft receipts may point at an existing chat; never seed the proposal.
  * Host-parametric because top-level bot drafts can switch target computers
  * before first Send and dispatch on that chosen host's client.
@@ -129,7 +142,10 @@ export function useEpicSendChatDraft(
     method: "epic.createChat",
     sendPending: (sender, request, send, signal) =>
       sendWhenChatFileReady(sender, request, send, signal),
-    requiredHostMethodVersion: () => CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
+    requiredHostMethodVersion: (request) =>
+      placesItsThread(request)
+        ? CREATE_CHAT_THREAD_PLACE_REQUIREMENT
+        : CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
     mapVariables(request) {
       refuseChatOnOlderComputer(request.epicId, request.hostId);
       if (!current(request))

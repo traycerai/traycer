@@ -7,7 +7,6 @@ import {
   EPIC,
   HOST,
   locks,
-  mountDraftTile,
   mountDraftTileRig,
   startDraftTileCase,
   USER,
@@ -255,13 +254,6 @@ beforeEach(() => {
 afterEach(endDraftTileCase);
 
 describe("ChatDraftTile New bot draft", () => {
-  it("offers no computer or folder controls on a thread draft", async () => {
-    await mountDraftTile(() => Promise.resolve(), [], {});
-    await untilClockless(() => bodySeam.latestProps !== null);
-
-    expect(composerBody().workspaceControls).toBeNull();
-  });
-
   it("seeds the picker from the latest conversation on the selected computer, else from that computer's folders", async () => {
     const folderRead = Promise.withResolvers<WorktreeGetBindingResponse>();
     const { draft, messenger } = await mountDraftTileRig({

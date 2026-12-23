@@ -27,7 +27,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
-const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
+export const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
 
 interface DirectConnectorScope {
   readonly environmentId: string;

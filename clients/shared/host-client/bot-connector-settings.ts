@@ -49,6 +49,11 @@ import {
   type ConnectorBotPictureResponse,
 } from "@traycer/protocol/environment/connector-bot-picture";
 import {
+  slackAppDisconnectSchema,
+  slackAppResponseReaderSchema,
+  type SlackAppState,
+} from "@traycer/protocol/environment/connector-slack-app";
+import {
   connectorTriggerDescriptorsResponseReaderSchema,
   type ConnectorTriggerDescriptors,
 } from "@traycer/protocol/environment/connector-trigger-descriptors";
@@ -158,6 +163,18 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     bot: connectorBotKeySchema,
   }),
   z.strictObject({
+    op: z.literal("slack-app.get"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("slack-app.connect"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("slack-app.disconnect"),
+    write: slackAppDisconnectSchema,
+  }),
+  z.strictObject({
     op: z.literal("mentions.list"),
     bot: connectorBotKeySchema,
   }),
@@ -260,6 +277,18 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "channels.claim";
       readonly url: string;
+    }
+  | {
+      readonly op: "slack-app.get";
+      readonly slackApp: SlackAppState;
+    }
+  | {
+      readonly op: "slack-app.connect";
+      readonly slackApp: SlackAppState;
+    }
+  | {
+      readonly op: "slack-app.disconnect";
+      readonly slackApp: SlackAppState;
     }
   | {
       readonly op: "mentions.list";
@@ -462,6 +491,30 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         path: "channels/telegram/claim",
         query: null,
         body: request.bot,
+      };
+    case "slack-app.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/slack-app",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "slack-app.connect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/slack-app/connect",
+        query: null,
+        body: request.bot,
+      };
+    case "slack-app.disconnect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/slack-app/disconnect",
+        query: null,
+        body: request.write,
       };
     case "mentions.list":
       return {
@@ -678,6 +731,14 @@ function answerOf(
     case "channels.claim": {
       const parsed = botTelegramClaimAnswerReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, url: parsed.data.url } : null;
+    }
+    case "slack-app.get":
+    case "slack-app.connect":
+    case "slack-app.disconnect": {
+      const parsed = slackAppResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, slackApp: parsed.data.slackApp }
+        : null;
     }
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
@@ -919,6 +980,12 @@ export async function botConnectorSettingsViaHttp(
     abort.clear();
   }
   const body = parsedText(answer.text);
+  if (checked.data.op === "slack-app.get" && answer.status === 404) {
+    return {
+      kind: "ok",
+      answer: { op: "slack-app.get", slackApp: { state: "unavailable" } },
+    };
+  }
   if (answer.status < 200 || answer.status >= 300) {
     return failureOf(request, answer.status, body);
   }

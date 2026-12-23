@@ -66,6 +66,7 @@ import {
   sameOffer,
   selectedPart,
   SetupRefusal,
+  targetConnectStep,
   unifiedConnectStep,
 } from "./connector-selection";
 import { runConnectorOperation } from "./connector-return-operation";
@@ -111,7 +112,11 @@ export interface ConnectorPress {
   readonly read: ConnectorServicesFencedRead | null;
   readonly target:
     | GithubTarget
-    | { kind: "service"; row: EnvironmentConnectorSummary }
+    | {
+        kind: "service";
+        row: EnvironmentConnectorSummary;
+        reconnect?: boolean;
+      }
     | { kind: "custom"; serverId: string; updatedAt: string };
 }
 
@@ -812,7 +817,10 @@ class Connection {
       requireCustomServer(servers, target, current);
     }
     const row = target.kind === "service" ? target.row : null;
-    const step = row === null ? null : unifiedConnectStep(row);
+    const step = targetConnectStep(
+      row,
+      target.kind === "service" && target.reconnect === true,
+    );
     if (step?.kind === "done") {
       this.remove();
       return null;

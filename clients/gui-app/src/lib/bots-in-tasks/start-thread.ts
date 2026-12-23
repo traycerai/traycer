@@ -17,6 +17,7 @@ import { displayTitle } from "@/lib/display-title";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import {
   CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
+  CREATE_CHAT_THREAD_PLACE_REQUIREMENT,
   CREATE_CHAT_THREAD_REQUIREMENT,
   readNegotiatedMethodVersion,
 } from "@/lib/host/read-negotiated-method-version";
@@ -92,6 +93,17 @@ export function sendsThreadDrafts(version: NegotiatedMethodVersion): boolean {
   return negotiatedAtLeast(version, CREATE_CHAT_DRAFT_SEND_REQUIREMENT.version);
 }
 
+/**
+ * Whether the host may start a thread away from its bot. One this app has not
+ * reached yet may: it answers for itself at the Send.
+ */
+export function placesThreads(version: NegotiatedMethodVersion): boolean {
+  return (
+    version === null ||
+    negotiatedAtLeast(version, CREATE_CHAT_THREAD_PLACE_REQUIREMENT.version)
+  );
+}
+
 function negotiatedAtLeast(
   version: NegotiatedMethodVersion,
   required: { readonly major: number; readonly minor: number },
@@ -123,10 +135,11 @@ function openDraft(
     readonly thread: CreateChatThread | null;
     readonly fork: ThreadFork | null;
     readonly anchorTitle: string | null;
+    readonly anchorText: string | null;
   },
   quote: JsonContent | null,
 ): void {
-  const { thread, fork, anchorTitle } = target;
+  const { thread, fork, anchorTitle, anchorText } = target;
   const handle = getOpenEpicRegistry().peek(epicId);
   const userId = useAuthStore.getState().profile?.userId;
   const initialCanvas = useEpicCanvasStore.getState();
@@ -156,7 +169,7 @@ function openDraft(
   };
   const createAndOpen = () =>
     createChatDraft(
-      { epicId, userId, hostId, thread, fork, anchorTitle },
+      { epicId, userId, hostId, thread, fork, anchorTitle, anchorText },
       quote,
     ).then((draft) => {
       if (!stillOpen()) return closeChatDraft(userId, draft.id);
@@ -330,14 +343,13 @@ async function unusedDraftTab(input: {
   if (canvas === undefined) return null;
   for (const ref of Object.values(canvas.tilesByInstanceId)) {
     if (ref?.type !== "chat-draft") continue;
-    if (input.thread !== null && ref.hostId !== input.hostId) continue;
     const draft =
       useChatDrafts.getState().get(ref.id) ??
       (await readChatDraft(input.userId, ref.id));
     if (
       draft !== undefined &&
-      draft.hostId === input.hostId &&
-      (input.thread === null || draft.hostId === ref.hostId) &&
+      // A fresh thread's draft is the bot's wherever it has since been moved.
+      (input.thread !== null || draft.hostId === input.hostId) &&
       unusedDraftFor(draft, input)
     )
       return ref;
@@ -374,7 +386,11 @@ function unusedDraftFor(
 }
 
 export function createTaskBot(taskId: string): void {
-  openDraft(taskId, { thread: null, fork: null, anchorTitle: null }, null);
+  openDraft(
+    taskId,
+    { thread: null, fork: null, anchorTitle: null, anchorText: null },
+    null,
+  );
 }
 
 export function startFreshThread(taskId: string, botChatId: string): void {
@@ -497,6 +513,7 @@ export function createBotThreadWithDraft(
       },
       fork: start.fork,
       anchorTitle: anchorTitle(anchor),
+      anchorText: anchor?.text ?? null,
     },
     start.draft,
   );
