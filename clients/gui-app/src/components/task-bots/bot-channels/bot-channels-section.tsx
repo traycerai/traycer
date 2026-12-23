@@ -672,6 +672,8 @@ function ChannelList(
     // Until the two reads agree, the mentions' row is the only one.
     if (mentions.services.some((service) => service.provider === provider))
       return null;
+    if (sandboxRemoved && entry.state === "connected" && !entry.enabled)
+      return null;
     if (entry.state === "connected" && provider === "telegram")
       return {
         provider,
@@ -688,8 +690,7 @@ function ChannelList(
       const { disabled, onPress } = chatMenu(provider);
       return connectRow(provider, locked || disabled, onPress);
     }
-    if (entry.state === "connected" && provider === "slack") {
-      if (sandboxRemoved && !entry.enabled) return null;
+    if (entry.state === "connected" && provider === "slack")
       return {
         provider,
         connected: true,
@@ -704,7 +705,6 @@ function ChannelList(
           </ChannelRow>
         ),
       };
-    }
     // Discord and Teams are answered with the mentions once connected.
     if (
       entry.state === "connected" ||
@@ -756,9 +756,7 @@ function ChannelList(
             disabled={
               removeLocked || mentions.pending || mentions.names.opening
             }
-            onChange={(next) =>
-              mentions.leave(() => mentions.toggle(service, next))
-            }
+            onChange={(next) => mentions.toggle(service, next)}
           />
         </ChannelRow>
       ),

@@ -419,6 +419,24 @@ describe("a bot whose sandbox was removed", () => {
     expect(within(channels).queryByRole("switch")).toBeNull();
   });
 
+  it("leaves out Telegram when it is off", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    openDialogAtTab(
+      createServer({
+        channels: [ENABLED_SLACK, { ...TELEGRAM, enabled: false }],
+      }),
+      OWNER_ID,
+      false,
+      "channels",
+    );
+
+    const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    await within(channels).findByRole("button", { name: "Slack" });
+    expect(within(channels).queryByRole("button", { name: "Telegram" })).toBe(
+      null,
+    );
+  });
+
   it("removes the webhook, and offers no new one", async () => {
     taskHosts.view = listed(REMOVED_SANDBOX);
     const webhook = {

@@ -60,6 +60,7 @@ export interface BotMentionsForm {
   readonly refreshNames: () => Promise<void>;
   readonly leave: (next: () => void) => void;
   readonly show: (service: MentionService) => void;
+  /** Leaves an open name edit first. */
   readonly toggle: (service: MentionService, on: boolean) => void;
   readonly choose: (
     service: MentionService,
@@ -269,15 +270,15 @@ export function useBotMentions(
   const refresh = () =>
     refreshBotConnectorReads(client, botConnectorReadsOf(viewer, bot));
 
+  function close(next: () => void) {
+    update((current) => ({ ...current, open: null }));
+    next();
+  }
   function leave(next: () => void) {
-    const finish = () => {
-      update((current) => ({ ...current, open: null }));
-      next();
-    };
-    if (names.lostTarget || (!names.editing && !names.pending)) finish();
+    if (names.lostTarget || (!names.editing && !names.pending)) close(next);
     else
       void names.accept().then((ok) => {
-        if (ok) finish();
+        if (ok) close(next);
       });
   }
   function choose(
@@ -311,9 +312,16 @@ export function useBotMentions(
     const stored = live.find(
       (item) => item.identity === service.identity,
     )?.choice;
-    if (on && stored && stored.state !== "removed")
-      choose(service, stored.state, stored.scopes, null);
-    else choose(service, on ? "everywhere" : "removed", [], null);
+    const next = () => {
+      if (on && stored && stored.state !== "removed")
+        choose(service, stored.state, stored.scopes, null);
+      else choose(service, on ? "everywhere" : "removed", [], null);
+    };
+    // Going off drops this service's name edit, refused or not. The check is
+    // still awaited: its answer would bring the edit back.
+    if (!on && names.editing?.provider === service.provider)
+      void names.accept().then(() => close(next));
+    else leave(next);
   }
 
   const writes: BotSettingsFieldWrite[] = [];

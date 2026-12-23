@@ -1309,6 +1309,37 @@ describe("leaving a mention submenu for a chat row", () => {
   });
 });
 
+describe("switching a service off while its name is edited", () => {
+  it("drops a refused name and saves only the removal", async () => {
+    const server = alphaServer([ENABLED_SLACK]);
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await sectionLoaded();
+    const github = await openService("GitHub");
+    await typeAlphaName(user, github, "Taken Reviewer");
+    server.state.mentionNameFailure = { kind: "mention_taken" };
+    await user.keyboard("{Escape}");
+    await within(github).findByText("Taken in GitHub · Alpha");
+
+    const region = screen.getByRole("region", { name: "Channels" });
+    const toggle = within(region).getByRole("switch", { name: "GitHub" });
+    await user.click(toggle);
+    await waitFor(() =>
+      expect(toggle.getAttribute("aria-checked")).toBe("false"),
+    );
+    expect(screen.queryByRole("dialog", { name: "GitHub" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(opsOf(server, "mentions.update")).toHaveLength(1),
+    );
+    expect(opsOf(server, "mentions.update")[0]).toMatchObject({
+      write: { ...BOT, provider: "github", scopeKeys: [] },
+    });
+    expect(opsOf(server, "mention-name.update")).toHaveLength(0);
+  });
+});
+
 describe("a failed channels read leaves the mention part drawn", () => {
   it("draws mention rows and their panel beside Retry when the first channels read fails", async () => {
     const server = alphaServer([NOT_CONNECTED_SLACK]);
